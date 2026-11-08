@@ -484,16 +484,53 @@ def test_baseline_filters_by_initial_release_date_and_index_year_window(monkeypa
     assert any(u.endswith("2026/old-but-listed-in-2026.json") for u in http.calls)
 
 
-def test_limit_caps_items_and_stops_fetching(monkeypatch):
+def _advisory(adv_id: str, *cves: str) -> Dict[str, Any]:
+    """SAMPLE_ADVISORY with its own tracking id and one vulnerability per CVE given."""
+    doc = copy.deepcopy(SAMPLE_ADVISORY)
+    doc["document"]["tracking"]["id"] = adv_id
+    template = SAMPLE_ADVISORY["vulnerabilities"][0]
+    doc["vulnerabilities"] = [dict(copy.deepcopy(template), cve=cve) for cve in cves]
+    return doc
+
+
+def test_limit_stops_fetching_at_an_advisory_end_and_keeps_its_items_whole(monkeypatch):
+    """2026-11-08: the item limit counts (advisory, CVE) items and is checked before each advisory is read; the items
+    of an advisory read are never cut. Ten advisories naming two CVEs each, limit 3: the run reads two (2 items, then
+    4) and returns all four, one advisory's items past the limit at most."""
     routes: Dict[str, Any] = {"index.txt": _index(*[f"2026/a{i:02d}.json" for i in range(10)])}
     for i in range(10):
-        routes[f"2026/a{i:02d}.json"] = copy.deepcopy(SAMPLE_ADVISORY)
+        routes[f"2026/a{i:02d}.json"] = _advisory(
+            f"ICSA-26-300-{i:02d}", f"CVE-2026-{1000 + 2 * i}", f"CVE-2026-{1001 + 2 * i}"
+        )
     http = _FakeHTTP(routes)
     c = _collector(http, monkeypatch)
     items = c.collect(limit=3, push_to_misp=False, baseline=True, baseline_days=730)
-    # The limit cuts the (advisory, CVE) items; the three left name two CVEs (2026-10-16 per-CVE merge).
-    assert len(items) == 2
-    assert sum(1 for u in http.calls if u.endswith(".json")) == 2  # 2 advisories × 2 CVEs ≥ 3
+    fetched = [u[len(BASE) :] for u in http.calls if u.endswith(".json")]
+    assert len(fetched) == 2
+    read_cves = sorted(v["cve"] for path in fetched for v in routes[path]["vulnerabilities"])
+    assert sorted(i["cve_id"] for i in items) == read_cves and len(items) == 4
+
+
+def test_limit_never_cuts_the_items_of_an_advisory_the_cursor_passes(monkeypatch):
+    """2026-11-08: an item limit of 1 (only an override such as ``EDGEGUARD_MAX_ENTRIES`` sets one for CISA ICS) and
+    an advisory naming two CVEs. The run cut its items to the limit after the cursor had taken the advisory's change
+    time, so the second CVE was not pushed until the advisory changed again. Every item of an advisory read is
+    pushed; the cursor moves to that advisory and the advisory the limit left unread waits after it."""
+    changed = "2026-10-09T06:00:00.000000Z"
+    http = _FakeHTTP(
+        {
+            "changes.csv": _changes(("2026/b.json", "2026-10-09T07:00:00.000000Z"), ("2026/a.json", changed)),
+            "2026/a.json": _advisory("ICSA-26-282-01", "CVE-2026-1001", "CVE-2026-1002"),
+            "2026/b.json": _advisory("ICSA-26-282-02", "CVE-2026-1003"),
+        }
+    )
+    c = _collector(http, monkeypatch, push_ok=2)
+    st = c.collect(limit=1, push_to_misp=True, baseline=False)
+    assert st["success"] is True
+    assert [u[len(BASE) :] for u in http.calls if u.endswith(".json")] == ["2026/a.json"]
+    pushed = c.misp_writer.push_items.call_args[0][0]
+    assert sorted(i["cve_id"] for i in pushed) == ["CVE-2026-1001", "CVE-2026-1002"]
+    mod.update_source_incremental.assert_called_once_with("cisa_ics", cisa_ics_last_change_ts=changed)
 
 
 def test_max_advisories_per_run_cap_applies(monkeypatch):
