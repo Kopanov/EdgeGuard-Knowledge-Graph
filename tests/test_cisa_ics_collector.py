@@ -533,6 +533,46 @@ def test_limit_never_cuts_the_items_of_an_advisory_the_cursor_passes(monkeypatch
     mod.update_source_incremental.assert_called_once_with("cisa_ics", cisa_ics_last_change_ts=changed)
 
 
+def test_limit_does_not_count_the_overlap_re_reads(monkeypatch):
+    """2026-11-08: the advisories changed at or before the stored cursor, read again because of the 24 h overlap, do
+    not count toward the item limit. Counted, the advisory at the cursor (two CVEs, limit 1) used up every later run's
+    limit before any advisory changed after it was read, and the cursor never moved again. An advisory that shares
+    the cursor's change time is a re-read too, so the one the limit left unread at that time is read by the next
+    run."""
+    t1, t2 = "2026-10-08T06:00:00.000000Z", "2026-10-09T06:00:00.000000Z"
+    http = _FakeHTTP(
+        {
+            "changes.csv": _changes(("2026/c.json", t2), ("2026/b.json", t1), ("2026/a.json", t1)),
+            "2026/a.json": _advisory("ICSA-26-281-11", "CVE-2026-1001", "CVE-2026-1002"),
+            "2026/b.json": _advisory("ICSA-26-281-12", "CVE-2026-1003"),
+            "2026/c.json": _advisory("ICSA-26-282-13", "CVE-2026-1004"),
+        }
+    )
+    state: Dict[str, Any] = {}
+    monkeypatch.setattr(mod, "get_source_incremental", lambda _s: dict(state))
+    monkeypatch.setattr(mod, "update_source_incremental", lambda _s, **kw: state.update(kw))
+    pushed: list[str] = []
+
+    def push_items(items: Any, *_a: Any, **_k: Any) -> tuple[int, int]:
+        pushed.extend(i["cve_id"] for i in items)
+        return len(items), 0
+
+    def run() -> list[str]:
+        http.calls.clear()
+        c = _collector(http, monkeypatch)
+        c.misp_writer.push_items.side_effect = push_items
+        assert c.collect(limit=1, push_to_misp=True, baseline=False)["success"] is True
+        return [u[len(BASE) :] for u in http.calls if u.endswith(".json")]
+
+    # No cursor: a is read and reaches the limit; b (same change time) and c wait.
+    assert run() == ["2026/a.json"]
+    assert state["cisa_ics_last_change_ts"] == t1
+    # Cursor t1: a and b are re-reads and do not count; c counts and is read.
+    assert run() == ["2026/a.json", "2026/b.json", "2026/c.json"]
+    assert state["cisa_ics_last_change_ts"] == t2
+    assert sorted(set(pushed)) == ["CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"]
+
+
 def test_max_advisories_per_run_cap_applies(monkeypatch):
     monkeypatch.setattr(mod, "CISA_ICS_MAX_ADVISORIES_PER_RUN", 2)
     routes: Dict[str, Any] = {"index.txt": _index(*[f"2026/a{i:02d}.json" for i in range(5)])}

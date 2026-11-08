@@ -875,10 +875,15 @@ class CISAICSCollector:
         undated.sort(reverse=True)
         return [p for _, p in dated] + undated, cutoff
 
+    @staticmethod
+    def _stored_cursor() -> Tuple[Optional[str], Optional[datetime]]:
+        """The stored incremental cursor (``cisa_ics_last_change_ts``) as written and as a UTC datetime."""
+        cursor = (get_source_incremental(SOURCE_ID).get("cisa_ics_last_change_ts") or "").strip() or None
+        return cursor, (_parse_dt(cursor) if cursor else None)
+
     def _select_incremental_paths(self) -> Tuple[List[str], Dict[str, str]]:
         """Paths changed since the stored cursor (minus overlap), oldest first, with their change timestamps."""
-        cursor = (get_source_incremental(SOURCE_ID).get("cisa_ics_last_change_ts") or "").strip() or None
-        cursor_dt = _parse_dt(cursor) if cursor else None
+        cursor, cursor_dt = self._stored_cursor()
         if cursor_dt is not None:
             since = cursor_dt - timedelta(seconds=CISA_ICS_INCREMENTAL_OVERLAP_SEC)
             logger.info(f"CISA ICS incremental: cursor={cursor} (overlap {CISA_ICS_INCREMENTAL_OVERLAP_SEC}s)")
@@ -1104,7 +1109,8 @@ class CISAICSCollector:
         checked before each advisory is read: once the count reaches it, the run reads no more advisories for their
         items, and every advisory it read keeps all of its items. A run passes the limit by at most one advisory's
         items, and the cursor, which moves to the newest change time among the advisories read, never passes an item
-        the limit left out.
+        the limit left out. On a scheduled run, the advisories changed at or before the stored cursor, read again
+        only because of the overlap, do not count, so the advisory at the cursor cannot use up the next run's limit.
         """
         if not self.is_enabled():
             logger.info(
@@ -1140,7 +1146,10 @@ class CISAICSCollector:
         record_failures: List[Dict[str, Any]] = []
         change_ts: Dict[str, str] = {}
         processed_max_ts: Optional[str] = None
-        # The (advisory, CVE) items the item limit counts.
+        # The stored cursor of a scheduled run; the advisories changed at or before it are the overlap's re-reads.
+        cursor_dt: Optional[datetime] = None
+        # The (advisory, CVE) items the item limit counts: every item of a baseline; on a scheduled run, those of
+        # the advisories changed after the stored cursor.
         counted_items = 0
         left_by_limit = 0
 
@@ -1154,6 +1163,7 @@ class CISAICSCollector:
                 paths, cutoff = self._select_baseline_paths(baseline_days)
             else:
                 paths, change_ts = self._select_incremental_paths()
+                cursor_dt = self._stored_cursor()[1]
                 cutoff = None
             stats["candidates"] = len(paths)
 
@@ -1333,7 +1343,11 @@ class CISAICSCollector:
                         continue
                 self._keep_record(records, record_failures, record, failure)
                 processed.extend(items)
-                counted_items += len(items)
+                # The overlap's re-reads (changed at or before the stored cursor) do not count toward the item limit:
+                # counted, the advisory at the cursor alone could reach it and stop every later run at itself.
+                changed = _parse_dt(change_ts.get(path))
+                if cursor_dt is None or changed is None or changed > cursor_dt:
+                    counted_items += len(items)
 
             if left_by_limit:
                 logger.info(
