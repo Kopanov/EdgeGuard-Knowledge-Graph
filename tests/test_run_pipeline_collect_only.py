@@ -9,7 +9,8 @@ from MISP by the modules the DAGs run (``run_misp_to_neo4j.py``, ``build_relatio
 * ``--baseline``, ``--fresh-baseline``, ``--baseline-days`` and ``--stix-flow`` exit 2 with directions before the
   pipeline is built, its lock taken, anything wiped or a collector run: the ``edgeguard`` baseline commands on every
   install, ``airflow dags trigger`` as the raw alternative; the refusal and ``--help`` need no configuration (a
-  shell without ``NEO4J_PASSWORD`` or the MISP settings, on which ``config`` cannot be imported);
+  shell without ``NEO4J_PASSWORD`` or the MISP settings, on which ``config`` cannot be imported), and the Python
+  processes those checks start write no bytecode into the checkout;
 * the update mode runs every enabled collector once, as the scheduled DAGs call it (the source's incremental
   limit, ``push_to_misp=True``, no baseline flag), under the pipeline lock, and opens no Neo4j driver; its exit
   status follows the collectors' results (the status dicts of the 730-day DAG run of 2026-11-01);
@@ -243,7 +244,9 @@ class TestTheRefusalNeedsNoConfiguration:
     @staticmethod
     def _run(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
         # A clean environment: no NEO4J_* or MISP_* variable, no PYTHONPATH; the working directory is empty.
-        env = {"PATH": os.defpath, "HOME": str(tmp_path)}
+        # PYTHONDONTWRITEBYTECODE stays set: the control imports ``config`` from ``src/``, and without it the child
+        # writes ``src/__pycache__/config.cpython-*.pyc`` into the checkout whatever the test run itself asked for.
+        env = {"PATH": os.defpath, "HOME": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"}
         return subprocess.run(
             [sys.executable, *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False
         )
@@ -253,6 +256,21 @@ class TestTheRefusalNeedsNoConfiguration:
         done = self._run(tmp_path, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); import config")
         assert done.returncode == 1
         assert "Required environment variable NEO4J_PASSWORD is not set." in done.stderr
+
+    def test_the_child_writes_no_bytecode(self, tmp_path):
+        """A test run leaves nothing in the checkout: a module the child imports gets no ``__pycache__`` next to
+        it. The probe module lives in a temporary directory, so the check holds whether or not the test run
+        itself writes bytecode, and fails with the child environment that dropped ``PYTHONDONTWRITEBYTECODE``."""
+        directory = tmp_path / "probe"
+        directory.mkdir()
+        (directory / "probe_module.py").write_text("VALUE = 1\n")
+        code = (
+            f"import sys; sys.path.insert(0, {str(directory)!r}); import probe_module; print(sys.dont_write_bytecode)"
+        )
+        done = self._run(tmp_path, "-c", code)
+        assert done.returncode == 0, done.stderr
+        assert done.stdout == "True\n"
+        assert sorted(path.name for path in directory.iterdir()) == ["probe_module.py"]
 
     @pytest.mark.parametrize(
         "argv", [["--baseline"], ["--fresh-baseline", "--baseline-days", "7"], ["--stix-flow", "--baseline"]]
