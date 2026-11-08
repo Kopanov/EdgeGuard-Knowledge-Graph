@@ -22,9 +22,17 @@ from misp_fakes import FakeMisp, Response  # noqa: E402
 from collectors import misp_writer  # noqa: E402
 from collectors.misp_writer import MISPWriter, _allot_to_parts, _attribute_report_ids, _event_name  # noqa: E402
 
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 _REAL_SPLIT_MIN = misp_writer._EVENT_SPLIT_MIN  # read before the fixture lowers it
 BASE = f"EdgeGuard-urlhaus-{TODAY}"
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(misp_writer, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

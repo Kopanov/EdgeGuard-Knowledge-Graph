@@ -1805,6 +1805,13 @@ def _allot_to_parts(
     return chunks, [rest[k : k + cap] for k in range(0, len(rest), cap)]
 
 
+def _event_date() -> str:
+    """The UTC date, ``YYYY-MM-DD``, of the events a push writes to now (``_event_name``): the day of the clock
+    when it is read. 2026-11-08: the single place the writer reads the clock for an event's day, so that a test
+    pins the day once and a run that crosses midnight UTC compares the same day."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
 def _event_name(source: str, date: str, part: int = 1) -> str:
     """``EdgeGuard-<source>-<date>``; part 2 and later append ``-part<N>`` (2026-10, see ``_event_split_above``).
     The first part keeps the name events had before the split. Readers take the source as the second
@@ -2446,9 +2453,7 @@ class MISPWriter:
         ``push_items`` asks it during a back-off cooldown, after each 30 s step while the cooldown has at least the
         probe's timeouts left, and ends the cooldown when MISP answers."""
         try:
-            name = _event_name(
-                sanitize_value(str(source), max_length=50), datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            )
+            name = _event_name(sanitize_value(str(source), max_length=50), _event_date())
             self._restsearch_event_page(name, 1, timeout=self.COOLDOWN_PROBE_TIMEOUT, quiet=True)
             return True
         except Exception as e:
@@ -2988,7 +2993,7 @@ class MISPWriter:
         """
         source = sanitize_value(source, max_length=50)
 
-        date = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date = date or _event_date()
         event_name = _report_event_name(source, date) if reports else _event_name(source, date, part)
 
         try:
@@ -3126,7 +3131,7 @@ class MISPWriter:
         so far and returns False: no part is created then, since the one the lookup missed may exist.
         """
         source = sanitize_value(source, max_length=50)
-        date = date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date = date or _event_date()
         parts = list(part_ids)
         try:
             while True:
@@ -4403,7 +4408,7 @@ class MISPWriter:
 
         for item_position, item in enumerate(items):
             source = item.get("tag", "unknown")
-            date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            date = _event_date()
             key = (source, date)
             items_per_source[str(source)] = items_per_source.get(str(source), 0) + 1
 
@@ -6035,7 +6040,7 @@ class MISPWriter:
     def _report_event_id(self, source: str) -> Tuple[Optional[str], str]:
         """The event new records of *source* go to, and the problem when there is none: the day event, or its
         ``-reports`` companion when the day event holds more than ``_event_split_above`` attributes (0 = never)."""
-        date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date = _event_date()
         try:
             day_event = self._get_or_create_event(source, date)
         except Exception as e:
