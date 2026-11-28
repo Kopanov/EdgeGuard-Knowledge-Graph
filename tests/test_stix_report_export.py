@@ -141,10 +141,15 @@ def _graph(name: str, **changes: Any) -> _Graph:
     return _Graph(plan.label, _stored(name, **changes), links)
 
 
+def _owned(edge: Dict[str, Any]) -> bool:
+    """Whether Query A and Query B read the edge's facts: EdgeGuard's own edge (created or enriched) only."""
+    return edge.get("edgeguard_managed") is True or edge.get("edgeguard_enriched") is True
+
+
 def _order_key(link: stix_exporter._ReportLink, target: Dict[str, Any], edge: Dict[str, Any]) -> tuple:
     keys = tuple(str(target.get(p) or "") for p, _ in rl.LINK_TARGETS[link.relationship].keys)
     if link.relationship == rl.REPORTS_INDICATOR:
-        return (0 if edge.get("match_type") == rl.MATCH_TYPE else 1,) + keys
+        return (0 if _owned(edge) and edge.get("match_type") == rl.MATCH_TYPE else 1,) + keys
     return keys
 
 
@@ -165,10 +170,10 @@ def _refs_row(graph: _Graph) -> Dict[str, Any]:
         for target, edge in _ordered(graph, link)[: link.cap + 1]:
             item = {p: target.get(p) for p in link.key_props}
             if link.relationship == rl.REPORTS_TECHNIQUE:
-                item["cited"] = [edge.get("cited_ids")]
+                item["cited"] = [edge.get("cited_ids")] if _owned(edge) and edge.get("cited_ids") is not None else []
             if link.relationship == rl.ADVISES_ON_CVE:
                 facts = {k: edge.get(k) for k in stix_exporter._ADVISES_ON_CVE_FACTS}
-                item["pairs"] = [facts] if report_open and edge.get("edgeguard_managed") is True else []
+                item["pairs"] = [facts] if report_open and _owned(edge) else []
             items.append(item)
         row[f"{link.relationship}_refs"] = items
         row[f"{link.relationship}_total"] = len(graph.links.get(link.relationship, []))
@@ -556,9 +561,14 @@ def test_t9_12_the_records_own_list_is_kept_ahead_of_the_join_members():
     order = "ORDER BY listed_rank, t.indicator_type, t.value, t.uuid"
     assert stix_exporter._REPORT_REFS_STATEMENT.count(order) == 1
     assert stix_exporter._REPORT_TARGETS_STATEMENTS[(TR, 2)].count(order) == 1
-    assert "min(CASE WHEN e.match_type = $listed_match_type THEN 0 ELSE 1 END) AS listed_rank" in (
-        stix_exporter._REPORT_REFS_STATEMENT
+    # the record's own list is read from EdgeGuard's own edges only (a partner's 'source_report' edge does not rank its
+    # target among them), in both statements
+    owned_rank = (
+        "min(CASE WHEN (e.edgeguard_managed = true OR e.edgeguard_enriched = true) "
+        "AND e.match_type = $listed_match_type THEN 0 ELSE 1 END) AS listed_rank"
     )
+    assert stix_exporter._REPORT_REFS_STATEMENT.count(owned_rank) == 1
+    assert stix_exporter._REPORT_TARGETS_STATEMENTS[(TR, 2)].count(owned_rank) == 1
 
 
 def test_t9_12_a_type_within_its_cap_is_not_flagged():
@@ -636,6 +646,18 @@ def test_t9_12_every_statement_reads_edgeguard_targets_only_and_no_tactic_or_x_t
         assert all(s.startswith("(t.edgeguard_managed = true OR t.edgeguard_enriched = true)") for s in subqueries)
         assert "Tactic" not in statement
     assert not any(link.stix_type.startswith("x-") for link in stix_exporter._REPORT_LINKS)
+
+
+def test_t9_12_cited_ids_and_pair_facts_are_read_from_edgeguard_s_own_edges_only():
+    """Query A collects a technique link's ``cited_ids`` and an open advisory's pair facts from EdgeGuard's own edges
+    only: a partner's edge of the type names its target but adds nothing to ``x_edgeguard_cited_ids`` or
+    ``x_edgeguard_advises_on_cve`` (as REST and GraphQL, ``report_queries.EDGE_OWNED``)."""
+    owned = "(e.edgeguard_managed = true OR e.edgeguard_enriched = true)"
+    statement = stix_exporter._REPORT_REFS_STATEMENT
+    assert statement.count(f"collect(CASE WHEN {owned} THEN e.cited_ids END) AS cited") == 1
+    assert statement.count(f"collect(CASE WHEN r.tlp IN $open AND {owned} THEN e {{") == 1
+    assert "collect(e." not in statement and stix_exporter._REPORT_EDGE_OWNED == owned
+    assert stix_exporter._CVE_ADVISORY_REFS_STATEMENT.count(f"AND {owned} THEN e {{") == 1
 
 
 def test_t9_12_cited_ids_and_pair_facts_come_from_the_kept_links_only():

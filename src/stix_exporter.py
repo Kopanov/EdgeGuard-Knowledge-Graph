@@ -1092,17 +1092,22 @@ def report_object_ref_mappings() -> List[Dict[str, Any]]:
 # A target of a report link: created or enriched by EdgeGuard (a partner's node is never exported; the report itself
 # is read with ``report_queries.IDENTIFIED_REPORT``).
 _REPORT_TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
+# An edge whose facts Query A and Query B read: EdgeGuard's own (another writer's edge of a report link type still
+# names its target, but its ``match_type``, ``cited_ids`` and pair facts are never the report's), as REST and GraphQL.
+_REPORT_EDGE_OWNED = report_queries.EDGE_OWNED
 
 
 def _report_link_order(link: _ReportLink) -> Tuple[str, str]:
     """``(aggregates, ORDER BY)`` of a row's targets, one entry per target: the natural key (and ``uuid``), except for
-    ``REPORTS_INDICATOR``: the record's own list first (``match_type = 'source_report'``), then the members beyond it
-    (``otx_pulse_attribute``), each by ``(indicator_type, value)``. Query A and Query B use the same order, so the
-    targets an export includes are the first of those its report's ``object_refs`` name."""
+    ``REPORTS_INDICATOR``: the record's own list first (``match_type = 'source_report'`` on EdgeGuard's own edge), then
+    the rest (``otx_pulse_attribute``, and a target whose only ``source_report`` edge is a partner's), each by
+    ``(indicator_type, value)``. Query A and Query B use the same order, so the targets an export includes are the
+    first of those its report's ``object_refs`` name."""
     keys = ", ".join(f"t.{node_prop}" for node_prop, _row_field in report_links.LINK_TARGETS[link.relationship].keys)
     if link.relationship == report_links.REPORTS_INDICATOR:
         return (
-            "min(CASE WHEN e.match_type = $listed_match_type THEN 0 ELSE 1 END) AS listed_rank",
+            f"min(CASE WHEN {_REPORT_EDGE_OWNED} AND e.match_type = $listed_match_type THEN 0 ELSE 1 END) "
+            "AS listed_rank",
             f"listed_rank, {keys}, t.uuid",
         )
     return "count(e) AS edges", f"{keys}, t.uuid"
@@ -1110,19 +1115,16 @@ def _report_link_order(link: _ReportLink) -> Tuple[str, str]:
 
 def _report_refs_column(link: _ReportLink) -> str:
     """Query A's two columns of a row: ``<TYPE>_refs`` (the first ``cap + 1`` targets in the row's order, each its key
-    properties and the edge facts the SDO reads: a technique link's ``cited_ids``, an open advisory's pair facts) and
-    ``<TYPE>_total`` (the targets linked); null on a report of the other label."""
+    properties and the edge facts the SDO reads from EdgeGuard's own edges: a technique link's ``cited_ids``, an open
+    advisory's pair facts) and ``<TYPE>_total`` (the targets linked); null on a report of the other label."""
     aggregate, order = _report_link_order(link)
     item = ", ".join(f"{prop}: t.{prop}" for prop in link.key_props)
     if link.relationship == report_links.REPORTS_TECHNIQUE:
-        aggregate += ", collect(e.cited_ids) AS cited"
+        aggregate += f", collect(CASE WHEN {_REPORT_EDGE_OWNED} THEN e.cited_ids END) AS cited"
         item += ", cited: cited"
     elif link.relationship == report_links.ADVISES_ON_CVE:
         facts = ", ".join(f".{prop}" for prop in _ADVISES_ON_CVE_FACTS)
-        aggregate += (
-            ", collect(CASE WHEN r.tlp IN $open AND (e.edgeguard_managed = true OR e.edgeguard_enriched = true) "
-            f"THEN e {{{facts}}} END) AS pairs"
-        )
+        aggregate += f", collect(CASE WHEN r.tlp IN $open AND {_REPORT_EDGE_OWNED} THEN e {{{facts}}} END) AS pairs"
         item += ", pairs: pairs"
     pattern = f"(r)-[e:{link.relationship}]->(t:{link.target_label})"
     return (

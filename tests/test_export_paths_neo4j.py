@@ -982,7 +982,8 @@ def test_a_partner_edge_is_neither_a_second_link_nor_the_advisory_s_statement(cl
     """REST and GraphQL read report links as STIX Query A does: one entry per target (a partner's second edge does not
     repeat it or raise a total), edge facts only from EdgeGuard's own edge (a partner edge's text never shows as the
     advisory's statement), and a target only a partner's edge joins listed once without facts; the totals equal the
-    STIX ``x_edgeguard_object_ref_counts``."""
+    STIX ``x_edgeguard_object_ref_counts``, and the STIX report's ``x_edgeguard_cited_ids`` are the ``cited_ids`` of
+    EdgeGuard's technique edge that REST shows (the partner edge's ids are not the report's)."""
     _query_api, graphql_api = _api_modules()
     recs = _write_report_graph(client, raw_driver)
     _partner_edges(raw_driver, recs)
@@ -1033,17 +1034,20 @@ def test_a_partner_edge_is_neither_a_second_link_nor_the_advisory_s_statement(cl
     ga = next(x for x in result.data["threatReports"] if x["recordRef"] == a_ref)
     assert (ga["malwareTotal"], ga["actorsTotal"], ga["malware"], ga["actors"]) == (1, 1, ["emotet"], ["apt28"])
 
-    stix = {}
+    stix, bundles = {}, {}
     for ref in (a_ref, v_ref):
         resp = rest.get(f"/stix/export/report/{ref}")
         assert resp.status_code == 200
-        stix[ref] = _report_sdo(resp.json())["x_edgeguard_object_ref_counts"]
+        bundles[ref] = resp.json()
+        stix[ref] = _report_sdo(bundles[ref])["x_edgeguard_object_ref_counts"]
     assert stix[v_ref]["ADVISES_ON_CVE"] == advises["total"]
     assert stix[a_ref]["REPORTS_MALWARE"] == detail["REPORTS_MALWARE"]["total"]
     assert stix[a_ref]["REPORTS_ACTOR"] == detail["REPORTS_ACTOR"]["total"]
     assert stix[a_ref]["REPORTS_TECHNIQUE"] == techniques["total"]
+    rest_cited = sorted({c for i in techniques["items"] for c in i["cited_ids"] or []})
+    assert _report_sdo(bundles[a_ref])["x_edgeguard_cited_ids"] == rest_cited == ["T1059"]
 
-    for body in (listing, detail, advises, log4shell, other, actor, result.data):
+    for body in (listing, detail, advises, log4shell, other, actor, result.data, bundles):
         text = json.dumps(body)
         assert "PARTNER" not in text and "partner_fix" not in text
 
@@ -1468,4 +1472,63 @@ def test_object_refs_keep_the_records_own_list_ahead_of_the_join_members(client,
     included = {o["id"] for o in bundle["objects"] if o["type"] == "indicator"}
     assert included == {
         _stix_ref_for("Indicator", {"indicator_type": "domain", "value": f"z{k:05d}.example"}) for k in range(500)
+    }
+
+
+def test_the_records_own_list_is_read_from_edgeguard_s_edges_only(client, raw_driver, rest):
+    """A partner's ``REPORTS_INDICATOR`` edge with ``match_type: 'source_report'`` does not put its target in the
+    record's own list. ``b00008`` (EdgeGuard's join edge, ``otx_pulse_attribute``, beside the partner's) and
+    ``b00009`` (the partner's edge alone) rank with the join members, so ``limit=3`` includes the three listed
+    indicators ``z00000``-``z00002`` (both partner-joined ones sort before them by value). Both stay referenced and
+    counted, and REST shows the match types of EdgeGuard's edges: ``otx_pulse_attribute`` and none."""
+    import report_records as rr
+    from stix_exporter import StixExporter, _stix_ref_for
+
+    ref = "alienvault_otx:" + "d" * 24
+    with raw_driver.session() as session:
+        session.run(
+            f"""
+            CREATE (r:ThreatReport:{LABEL} {{record_ref: $ref, record_id: $rid, uuid: $uuid, tlp: 'white',
+                    edgeguard_managed: true, title: 'pulse with partner edges', source: ['alienvault_otx'],
+                    published: datetime('2026-11-01T00:00:00Z'), first_imported_at: datetime('2026-11-02T00:00:00Z'),
+                    last_updated: datetime('2026-11-03T00:00:00Z'), links_updated_at: datetime('2026-11-04T00:00:00Z'),
+                    indicator_count: 5, indicators_listed: 3}})
+            WITH r
+            UNWIND [['z00000', 'source_report'], ['z00001', 'source_report'], ['z00002', 'source_report'],
+                    ['a00003', 'otx_pulse_attribute'], ['a00004', 'otx_pulse_attribute'],
+                    ['b00008', 'otx_pulse_attribute'], ['b00009', null]] AS pair
+            CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: pair[0] + '.example',
+                    uuid: 'u-own-' + pair[0], edgeguard_managed: true}})
+            FOREACH (_ IN CASE WHEN pair[1] IS NULL THEN [] ELSE [1] END |
+                CREATE (r)-[:REPORTS_INDICATOR {{edgeguard_managed: true, match_type: pair[1]}}]->(i))
+            FOREACH (_ IN CASE WHEN pair[0] STARTS WITH 'b' THEN [1] ELSE [] END |
+                CREATE (r)-[:REPORTS_INDICATOR {{match_type: 'source_report', sources: ['partner']}}]->(i))
+            """,
+            ref=ref,
+            rid="d" * 24,
+            uuid=rr.report_uuid(ref, "ThreatReport"),
+        ).consume()
+
+    def sid(name):
+        return _stix_ref_for("Indicator", {"indicator_type": "domain", "value": f"{name}.example"})
+
+    names = ["z00000", "z00001", "z00002", "a00003", "a00004", "b00008", "b00009"]
+    bundle = StixExporter(client).export_report(ref, depth=2, limit=3)
+    _strict_stix(bundle)
+    report = _report_sdo(bundle)
+    assert set(report["object_refs"]) == {sid(n) for n in names}
+    assert report["x_edgeguard_object_ref_counts"]["REPORTS_INDICATOR"] == 7
+    included = {o["id"] for o in bundle["objects"] if o["type"] == "indicator"}
+    assert included == {sid("z00000"), sid("z00001"), sid("z00002")}
+
+    detail = {e["relationship_type"]: e for e in rest.get(f"/reports/{ref}").json()["links"]}["REPORTS_INDICATOR"]
+    match_types = {i["value"]: i["match_type"] for i in detail["items"]}
+    assert match_types == {
+        "z00000.example": "source_report",
+        "z00001.example": "source_report",
+        "z00002.example": "source_report",
+        "a00003.example": "otx_pulse_attribute",
+        "a00004.example": "otx_pulse_attribute",
+        "b00008.example": "otx_pulse_attribute",
+        "b00009.example": None,
     }

@@ -355,7 +355,9 @@ asks `depth=1`, and one that needs a single advisory asks its own
   indicators; the others are joined from the indicators' own OTX
   records), each part by type and value. `x_edgeguard_object_ref_counts`
   gives the number of linked objects per link type. Only nodes EdgeGuard
-  created or enriched are named, never a partner's node.
+  created or enriched are named, never a partner's node. The order and
+  `x_edgeguard_cited_ids` read EdgeGuard's own links only: another
+  writer's link to a named node adds nothing to them.
 - **Resolving `object_refs` outside the bundle.** The bundle includes at
   most `limit` (at most 500) targets per link type, the first in the
   order above, so ask `limit=500` to get as many as the export gives.
@@ -799,6 +801,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report records, other writers' links: the indicator order and `x_edgeguard_cited_ids` read EdgeGuard's own links only.
 - 2026-11-28 — Report records, after review: `modified` is unchanged by `EDGEGUARD_MISP_PUBLIC_URL`; the size of a `cve` bundle with its advisories; how to resolve `object_refs` outside the bundle; `/search/indicator` (not `/reports`) lists an indicator's reports; a record reference is matched exactly; `depth` shortens the query for `report` and a `cve` bundle's advisories; a report's `x_edgeguard_last_modified` in the `+00:00` form; TLP 2.0 markings as an open point.
 - 2026-11-28 — Report records: the `report` type (`/stix/export/report/`, `report_object_refs` in `/stix/types`), its `report` SDO (name and published fallbacks, graph-only `object_refs` with fixed caps and the record's own indicators first, no relationship objects, the unlinked header, TLP:AMBER without a level and no text below green, `x_edgeguard_advises_on_cve`), CISA ICS advisories in `cve` bundles, extension definition 1.8.0 with the node facts of the NVD, KEV and ATT&CK records, ATT&CK page URLs without a trailing slash, and the smoke script's `--report`.
 - 2026-11-28 — Wording: the SSVC extension properties are CISA's SSVC decision points.
