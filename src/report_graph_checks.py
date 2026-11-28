@@ -217,9 +217,11 @@ LINK_PHASE_KEYS: Dict[str, FrozenSet[str]] = {
         + _LINK_STATE_KEYS
     ),
 }
+# The re-link hold the sync sets on a node whose row does not bind (``report_nodes.RELINK_HOLD_KEYS``).
+RELINK_HOLD_KEYS: FrozenSet[str] = frozenset(("relink_held_at",))
 # Every key an EdgeGuard report node may hold (17u).
 ALLOWED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
-    label: ROW_KEYS[label] | MARKER_KEYS | LINK_PHASE_KEYS[label] for label in REPORT_NODE_LABELS
+    label: ROW_KEYS[label] | MARKER_KEYS | LINK_PHASE_KEYS[label] | RELINK_HOLD_KEYS for label in REPORT_NODE_LABELS
 }
 _RESTRICTED_COMMON = (
     "record_ref",
@@ -243,15 +245,17 @@ LINK_PHASE_STATED_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(("malware_names", "actor_names", "invalid_attack_ids")),
     VULNERABILITY_ADVISORY: frozenset(),
 }
-# Every key a restricted report node may hold (17f, build spec B14): ids, dates, counts, markers and link state;
-# never a title, summary, summary_truncated, description_length or a stated name list.
+# Every key a restricted report node may hold (17f, build spec B14): ids, dates, counts, markers, link state and the
+# re-link hold; never a title, summary, summary_truncated, description_length or a stated name list.
 RESTRICTED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(_RESTRICTED_COMMON + ("indicator_count", "indicators_listed"))
     | MARKER_KEYS
-    | (LINK_PHASE_KEYS[THREAT_REPORT] - LINK_PHASE_STATED_KEYS[THREAT_REPORT]),
+    | (LINK_PHASE_KEYS[THREAT_REPORT] - LINK_PHASE_STATED_KEYS[THREAT_REPORT])
+    | RELINK_HOLD_KEYS,
     VULNERABILITY_ADVISORY: frozenset(_RESTRICTED_COMMON + ("kind", "cve_count", "product_count"))
     | MARKER_KEYS
-    | (LINK_PHASE_KEYS[VULNERABILITY_ADVISORY] - LINK_PHASE_STATED_KEYS[VULNERABILITY_ADVISORY]),
+    | (LINK_PHASE_KEYS[VULNERABILITY_ADVISORY] - LINK_PHASE_STATED_KEYS[VULNERABILITY_ADVISORY])
+    | RELINK_HOLD_KEYS,
 }
 # The keys a node write always sets to a value (17c), by label and by open (white, clear, green) or restricted TLP.
 _REQUIRED_COMMON = (

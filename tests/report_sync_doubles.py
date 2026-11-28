@@ -10,8 +10,9 @@ event and path.
 
 ``ReportGraph`` stands in for the Neo4j client's report methods (``report_node_states``, ``merge_reports_batch``,
 ``restrict_report_nodes``, ``delete_report_nodes``; 2026-11-28 also the link pass's ``report_link_context_rows``,
-``write_report_links`` and ``join_capped_report_indicators``) over an in-memory node store, with the results the real
-client returns. Its link write validates the plans as the client does (``neo4j_client._report_link_work``), links a
+``write_report_links`` and ``join_capped_report_indicators``, and the re-link hold ``hold_report_relinks``) over an
+in-memory node store, with the results the real client returns. As the real node write, a write of an EdgeGuard node
+removes its re-link hold (``report_nodes.RELINK_HELD_AT``, kept by no node write). Its link write validates the plans as the client does (``neo4j_client._report_link_work``), links a
 row when its target is in ``targets`` (or ``target_exists`` says so), and writes the node counters and the link state
 (``links_pending`` cleared, the retry backoff) the real statements write.
 """
@@ -203,6 +204,9 @@ class ReportGraph:
         self.fail_delete = False
         self.restricts: List[tuple] = []
         self.fail_restrict = False
+        # The re-link holds (label, refs) of every hold_report_relinks call; fail_hold: none is written.
+        self.holds: List[tuple] = []
+        self.fail_hold = False
         self.on_call: Optional[Callable[[str], None]] = None
         # The link pass (2026-11-28): target keys that exist, by link type (the key fields of
         # ``report_links.LINK_TARGETS`` in order), or a callable (rel_type, key) -> bool; the links written (record_ref,
@@ -243,6 +247,8 @@ class ReportGraph:
             node.update(copy.deepcopy(row.props))
             node.update(label=label, record_ref=row.record_ref)
             node["links_pending"] = True if changed else bool(node.get("links_pending", False))
+            if node.get("edgeguard_managed"):
+                node.pop(rn.RELINK_HELD_AT, None)
             self.nodes[row.record_ref] = node
             written.add(row.record_ref)
         self.writes.append((label, sorted(r.record_ref for r in rows)))
@@ -267,6 +273,22 @@ class ReportGraph:
             written.add(row["record_ref"])
         failed = {r["record_ref"]: "not written" for r in rows if r["record_ref"] not in written}
         return neo4j_client.ReportWriteResult(frozenset(written), failed)
+
+    def hold_report_relinks(self, label, record_refs):
+        """An EdgeGuard node of *label* gets the hold (an earlier one stays); a ref of no such node is not written."""
+        self._note("hold_report_relinks")
+        refs = list(dict.fromkeys(record_refs))
+        self.holds.append((label, refs))
+        if self.fail_hold:
+            return neo4j_client.ReportWriteResult(frozenset(), {ref: "not written" for ref in refs})
+        written = set()
+        for ref in refs:
+            node = self.nodes.get(ref)
+            if node is None or node.get("label") != label or not node.get("edgeguard_managed"):
+                continue
+            node[rn.RELINK_HELD_AT] = node.get(rn.RELINK_HELD_AT) or datetime.now(timezone.utc)
+            written.add(ref)
+        return neo4j_client.ReportWriteResult(frozenset(written), {r: "not written" for r in refs if r not in written})
 
     def delete_report_nodes(self, label, record_refs, reason, *, event_id=None):
         self._note("delete_report_nodes")

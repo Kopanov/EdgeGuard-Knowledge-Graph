@@ -709,6 +709,49 @@ def test_restrict_counts_a_ref_not_returned_and_a_failed_statement():
         client.restrict_report_nodes("Indicator", [])
 
 
+# --------------------------------------------------------------------------- the re-link hold (2026-11-28)
+
+
+@pytest.mark.parametrize("label", [TR, VA])
+def test_the_relink_hold_statement_contract(label):
+    """The hold sets ``relink_held_at`` alone, keeps an earlier hold, matches only an EdgeGuard node of *label*; no
+    node write keeps it (closed schema), a restricted node does."""
+    query = nc.REPORT_RELINK_HOLD_QUERIES[label]
+    assert f"MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true" in query
+    assert "SET n.relink_held_at = coalesce(n.relink_held_at, datetime())" in query
+    assert _written_props(query) == {("n", rn.RELINK_HELD_AT)}
+    assert "MERGE" not in query and "DELETE" not in query and "apoc." not in query
+    assert query.rstrip().endswith("RETURN collect(n.record_ref) AS refs")
+    assert rn.RELINK_HELD_AT not in _keep_keys(nc.REPORT_MERGE_QUERIES[label]) | _keep_unless_restricted(
+        nc.REPORT_MERGE_QUERIES[label]
+    ), "a node write removes the hold"
+    assert rn.RELINK_HELD_AT in rn.RESTRICTED_KEEP[label] and rn.RELINK_HELD_AT in rn.ALLOWED[label]
+    with pytest.raises(ValueError):
+        nc._report_relink_hold_query("Indicator")
+
+
+def test_the_relink_hold_sends_each_ref_once_and_counts_a_ref_not_returned():
+    refs = ["cisa_ics:ICSA-26-001-01", "cisa_ics:ICSA-26-001-02", "cisa_ics:ICSA-26-001-01", "", None]
+    client = _client(lambda query, params: {"refs": params["refs"][:1]})
+    result = client.hold_report_relinks(VA, refs)
+    ((query, params, timeout),) = client.driver.calls
+    assert query == nc.REPORT_RELINK_HOLD_QUERIES[VA] and timeout and timeout > 0
+    assert params == {"refs": ["cisa_ics:ICSA-26-001-01", "cisa_ics:ICSA-26-001-02"]}
+    assert result.written == {"cisa_ics:ICSA-26-001-01"} and result.failed == {"cisa_ics:ICSA-26-001-02": "not written"}
+
+    def raising(query, params):
+        raise nc.neo4j_exceptions.ClientError("cannot store a value")
+
+    result = _client(raising).hold_report_relinks(TR, ["alienvault_otx:1"])
+    assert result.failed == {"alienvault_otx:1": "non_retryable ClientError"}
+    client = _client()
+    client.driver = None
+    result = client.hold_report_relinks(TR, ["alienvault_otx:1"])
+    assert result.failed == {"alienvault_otx:1": "no connection to Neo4j"}
+    with pytest.raises(ValueError):
+        _client().hold_report_relinks("Indicator", [])
+
+
 # --------------------------------------------------------------------------- the writer pin (PR4-6 item 1)
 
 _REPORT_LABEL_RE = r"(?:ThreatReport|VulnerabilityAdvisory)"
@@ -726,6 +769,7 @@ def _report_statements():
 
     statements = {f"merge {label}": nc.REPORT_MERGE_QUERIES[label] for label in rn.REPORT_NODE_LABELS}
     statements.update({f"restrict {label}": nc.REPORT_RESTRICT_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
+    statements.update({f"hold {label}": nc.REPORT_RELINK_HOLD_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
     statements.update({f"delete {label}": nc.report_delete_query(label) for label in rn.REPORT_NODE_LABELS})
     statements.update({f"links {name}": statement for name, statement in rl.REPORT_LINK_STATEMENTS.items()})
     for module in ("neo4j_client.py", "enrichment_jobs.py", "report_links.py"):
@@ -781,6 +825,8 @@ def test_every_report_writer_sets_only_allowed_keys():
     assert {"merge ThreatReport", "merge VulnerabilityAdvisory"} <= set(judged), "the node writes are judged"
     assert {"tlp", "report_tag_tlp", "last_updated"} <= judged["restrict ThreatReport"]
     assert {"uuid", "edgeguard_managed", "first_imported_at", "last_updated"} <= judged["merge ThreatReport"]
+    for label in rn.REPORT_NODE_LABELS:
+        assert judged[f"hold {label}"] == set(rn.RELINK_HOLD_KEYS), "2026-11-28: the re-link hold"
     # 2026-11-28: the link writer's node counters and link state, and the capped join's stamp (PR9-7 item 2)
     for rel_type in rl.REPORT_LINK_TYPES:
         assert set(rl.TYPE_NODE_COUNTERS[rel_type]) == judged[f"links counters {rel_type}"], rel_type

@@ -627,7 +627,7 @@ the services' settings module for the OTX industry table, so `NEO4J_PASSWORD` an
 when `.env` is sourced):
 
 ```bash
-python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
+python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --require-otx-reports \
     --report-state checkpoints/baseline_checkpoint.json --sync-state state/edgeguard_last_neo4j_sync.json \
     --misp --json > baseline_acceptance.json
 ```

@@ -107,6 +107,9 @@ SPEC_LINK_PHASE = {
         "links_retry_after", "links_updated_at",
     },
 }  # fmt: skip
+# 2026-11-28 (review): the re-link hold of a node whose row does not bind; kept by a restricted node, kept by no node
+# write.
+SPEC_RELINK_HOLD = {"relink_held_at"}
 SPEC_RESTRICTED_ROW = {
     "record_ref", "record_id", "source", "url", "published", "last_modified", "revision", "tlp",
     "report_tag_tlp", "misp_event_ids", "misp_report_timestamp", "record_digest", "node_rules_version",
@@ -119,8 +122,13 @@ SPEC_RESTRICTED_KEEP = {
     TR: SPEC_RESTRICTED_ROW
     | {"indicator_count", "indicators_listed"}
     | SPEC_MARKERS
-    | (SPEC_LINK_PHASE[TR] - SPEC_STATED_LISTS[TR]),
-    VA: SPEC_RESTRICTED_ROW | {"kind", "cve_count", "product_count"} | SPEC_MARKERS | SPEC_LINK_PHASE[VA],
+    | (SPEC_LINK_PHASE[TR] - SPEC_STATED_LISTS[TR])
+    | SPEC_RELINK_HOLD,
+    VA: SPEC_RESTRICTED_ROW
+    | {"kind", "cve_count", "product_count"}
+    | SPEC_MARKERS
+    | SPEC_LINK_PHASE[VA]
+    | SPEC_RELINK_HOLD,
 }
 
 
@@ -132,7 +140,8 @@ def test_the_schema_is_the_specified_one(label):
     assert rn.RESTRICTED_KEEP[label] == SPEC_RESTRICTED_KEEP[label]
     assert rn.LINK_PHASE_STATED_LISTS[label] == SPEC_STATED_LISTS[label]
     assert "actor_names_dropped" in rn.RESTRICTED_KEEP[label] or label == VA, "a count, not a name list"
-    assert rn.ALLOWED[label] == SPEC_ROW_KEYS[label] | SPEC_MARKERS | SPEC_LINK_PHASE[label]
+    assert rn.RELINK_HOLD_KEYS == SPEC_RELINK_HOLD
+    assert rn.ALLOWED[label] == SPEC_ROW_KEYS[label] | SPEC_MARKERS | SPEC_LINK_PHASE[label] | SPEC_RELINK_HOLD
     for never in ("title", "summary", "summary_truncated", "description_length"):
         assert never not in rn.RESTRICTED_KEEP[label]
     for never in ("description", "raw_data", "tags", "publisher"):

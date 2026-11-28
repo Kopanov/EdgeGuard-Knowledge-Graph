@@ -479,7 +479,11 @@ SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
 
 # A counter, read with a window of the sync cadence (4 days, EdgeGuardSyncReportRecordsRejected): it grows once per
 # sync that lists the row, so the alert stays on from one such sync to the next. A row in an event the next
-# incremental run does not list is not counted again until a full sync or a change to the event; the
+# incremental run does not list is not counted again until a full sync or a change to the event, or until the re-link
+# pass reads it again: a record due for re-linking that no listed event holds is read again and counted once when its
+# row does not bind (its node is then held out of the pass until its event is listed again, ``relink_held_at``), and
+# when that pass reads an event's reports index (above EDGEGUARD_REPORT_RELINK_VIEW_MAX records due) the event's items
+# that are no report rows count ``invalid/item`` on each run that reads it ([REPORT-RELINK]). The
 # [REPORT-SYNC-REJECTED] / [REPORT-SYNC-INVALID] log lines name the rows ([REPORT-SYNC-ITEM] the items of an answer
 # that are no rows, ``invalid/item``). ``reason`` is ``rejected/<step>`` or ``invalid/<step>``
 # (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``).

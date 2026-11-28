@@ -357,7 +357,11 @@ def relink_due(state: Mapping[str, Any], link_rules: Mapping[str, str], now: dat
     """Whether a report node whose record the run did not read is due for re-linking (build spec PR5-7 item 2): its
     links are pending, its stored ``link_rules`` are not the current ones of its label (*link_rules*: label -> the
     string ``link_rules_string`` gives; a node never linked has none), or its unresolved members are due for another
-    try (``retry_due``)."""
+    try (``retry_due``). Never a node held out of the pass (``report_nodes.RELINK_HELD_AT`` set, 2026-11-28): its row
+    did not bind when last read, so it waits until its event is listed again or a full sync writes it (the node write
+    removes the hold)."""
+    if state.get(report_nodes.RELINK_HELD_AT) is not None:
+        return False
     if state.get("links_pending") is True:
         return True
     label = state.get("label")

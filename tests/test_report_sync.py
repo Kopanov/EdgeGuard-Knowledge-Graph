@@ -1577,14 +1577,17 @@ class TestUnboundRowsWithANode:
         assert sync.stats["report_nodes_restricted_unbound"] == 0 and sync.stats["report_unbound_rows_with_node"] == 1
 
     def test_an_unbound_row_of_a_public_record_is_counted_and_left_as_it_is(self):
+        """2026-11-28: the node is only held out of the re-link pass (``relink_held_at``), nothing else changes."""
         graph = _seeded_graph(201)
         ref = _ref_of(ICS_ROWS[0])
         before = copy.deepcopy(graph.nodes[ref])
         events = _events(201)
         events[ICS_EVENT]["EventReport"][0] = _broken_block(events[ICS_EVENT]["EventReport"][0])
         sync = _phase(events, graph, "incremental")
-        assert graph.nodes[ref] == before and graph.restricts == []
-        assert sync.stats["report_unbound_rows_with_node"] == 1
+        held = graph.nodes[ref].pop(rn.RELINK_HELD_AT)
+        assert held is not None and graph.nodes[ref] == before and graph.restricts == []
+        assert graph.holds == [("VulnerabilityAdvisory", [ref])]
+        assert sync.stats["report_unbound_rows_with_node"] == 1 and sync.stats["report_relink_held"] == 1
 
     def test_a_carried_report_level_counts_for_a_row_read_through_the_index(self):
         graph = _seeded_graph(201)

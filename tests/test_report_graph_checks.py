@@ -78,6 +78,7 @@ def test_the_node_schema_is_the_writers(label):
     assert rgc.MARKER_KEYS == rn.MARKERS
     assert rgc.ROW_KEYS[label] == rn.ROW_KEYS[label]
     assert rgc.LINK_PHASE_KEYS[label] == rn.LINK_PHASE_NODE_PROPS[label]
+    assert rgc.RELINK_HOLD_KEYS == rn.RELINK_HOLD_KEYS
     assert rgc.ALLOWED_NODE_KEYS[label] == rn.ALLOWED[label]
     assert rgc.RESTRICTED_NODE_KEYS[label] == rn.RESTRICTED_KEEP[label]
     assert rgc.LINK_PHASE_STATED_KEYS[label] == rn.LINK_PHASE_STATED_LISTS[label]

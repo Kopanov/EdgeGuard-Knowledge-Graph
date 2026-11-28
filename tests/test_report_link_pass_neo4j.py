@@ -308,6 +308,45 @@ def test_a_node_restricted_because_its_row_no_longer_binds_loses_its_edge_text_i
     assert _node(raw, ZULT)["links_pending"] is False
 
 
+def test_a_due_record_whose_row_no_longer_binds_is_read_once_held_and_released_by_its_node_write(database, monkeypatch):
+    """Review fix 2026-11-28: both OTX records are due (retry time passed) and their event, which the next runs do not
+    list, is renamed in MISP (the rows no longer bind). The first run reads them again, counts them rejected once and
+    holds the nodes out of the re-link pass (``relink_held_at``, which 17u and 17f allow); the next run neither reads
+    nor counts them. Once their event is listed again under its name, the node write removes the hold and the next
+    due re-link reads the record again."""
+    raw = database
+    _run(raw, _events(), monkeypatch, incremental=False)
+    _cypher(raw, "MATCH (r:ThreatReport) SET r.links_retry_after = datetime() - duration('PT1M')")
+    events = copy.deepcopy(_events())
+    events["302"]["info"] = "Not an EdgeGuard event"
+    first = _run(raw, events, monkeypatch, rows=[index_row(201)], incremental=True, since=SINCE)
+    assert first.stats["report_records_rejected"]["alienvault_otx"] == {"rejected/event_name": 2}
+    assert first.stats["report_relink_held"] == 2 and first.stats["report_errors"] == 0
+    held = {ref: _node(raw, ref)[rn.RELINK_HELD_AT] for ref in (BRAODO, ZULT)}
+    assert all(held.values())
+    rows = {lb: _cypher(raw, rgc.CLOSED_SCHEMA_QUERIES[lb], **rgc.node_params(lb))[0] for lb in rgc.REPORT_NODE_LABELS}
+    assert rgc.closed_schema_verdict(rows)[0] is True, rows
+    client = _client()
+    try:
+        states = {s["record_ref"]: s for s in client.report_node_states() or []}
+    finally:
+        client.close()
+    assert isinstance(states[ZULT][rn.RELINK_HELD_AT], datetime), "the state read gives the hold"
+
+    again = _run(raw, events, monkeypatch, rows=[index_row(201)], incremental=True, since=SINCE)
+    assert not [p for p in again.session.paths("GET") if p.startswith("/eventReports/")], "held: not read again"
+    assert again.stats["report_records_rejected"].get("alienvault_otx", {}) == {}, "not counted again"
+    assert {ref: _node(raw, ref)[rn.RELINK_HELD_AT] for ref in (BRAODO, ZULT)} == held, "the first hold stays"
+
+    listed = _run(raw, _events(), monkeypatch, incremental=True, since=SINCE)
+    assert listed.stats["report_records"]["alienvault_otx"]["written"] == 2, "the hold is part of the node's state"
+    assert all(rn.RELINK_HELD_AT not in _node(raw, ref) for ref in (BRAODO, ZULT)), "the node write removes it"
+    _cypher(raw, "MATCH (r:ThreatReport {record_ref: $ref}) SET r.links_pending = true", ref=ZULT)
+    sync = _run(raw, _events(), monkeypatch, rows=[index_row(201)], incremental=True, since=SINCE)
+    assert f"/eventReports/view/{OTX_UUIDS[ZULT]}" in sync.session.paths("GET"), "due again: read again"
+    assert _node(raw, ZULT)["links_pending"] is False
+
+
 def test_a_node_write_that_restricts_a_record_restamps_its_links_even_when_the_link_write_fails(database, monkeypatch):
     """Review fix 2026-11-28 (build spec §3.2: edge tlp = node tlp, restricted links carry no stated text): the node
     write re-stamps the node's EdgeGuard links in its own statement, so a link write that then fails (the run fails)

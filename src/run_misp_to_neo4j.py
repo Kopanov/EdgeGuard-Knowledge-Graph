@@ -2025,6 +2025,15 @@ class AcceptedReport(NamedTuple):
     written: bool  # the write succeeded
 
 
+def _listing_unreadable(entry: EventReports) -> Tuple[int, int]:
+    """The parts of an event's report listing the sync cannot read: ``(items, rows)``, the items of the answer that
+    are no report rows (``EventReports.skipped``) and the rows without a canonical uuid. Either may be the record of
+    any node of the event: the reconcile deletes no node of such an event as absent, and the re-link pass reads the
+    due records of such an event again as for an event the run did not list (2026-11-28)."""
+    no_uuid = sum(1 for row in entry.rows if not report_records.is_canonical_uuid(row.uuid))
+    return int(entry.skipped or 0), no_uuid
+
+
 def _int_or_zero(value: Any) -> int:
     """A stored count as an int: a whole number as it is, anything else (None, a bool, text) 0."""
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
@@ -2065,6 +2074,9 @@ def _report_phase_stats() -> Dict[str, Any]:
         # TLP MISP now gives them (``_restrict_unbound_report_nodes``).
         "report_unbound_rows_with_node": 0,
         "report_nodes_restricted_unbound": 0,
+        # EdgeGuard report nodes this run held out of the re-link pass (2026-11-28, ``report_nodes.RELINK_HELD_AT``):
+        # kept for a row that does not bind, or read again by the re-link pass and soft-deleted in MISP.
+        "report_relink_held": 0,
         # The link pass (build spec PR5-7 item 4): template rows sent, links created (the capped join's included),
         # deleted (token deletes), linked beyond a capped record's list; members without a target by link type; stated
         # adversary names the chain set aside and ATT&CK values that are no id; records whose node the link write did
@@ -6971,16 +6983,22 @@ class MISPToNeo4jSync:
     ) -> List[Dict[str, Any]]:
         """The stored states of the EdgeGuard report nodes due for re-linking whose record this run did not read
         (build spec PR5-7 item 2, ``report_links.relink_due``: links pending, link rules not the current ones of the
-        node's label, or unresolved members past their retry time), pending ones first, then by ``record_ref``.
+        node's label, or unresolved members past their retry time; never a node held out of the pass because its row
+        did not bind when last read), pending ones first, then by ``record_ref``.
 
         Left out: a node whose uuid a row of the run names (bound or not), a record accepted this run, and a node
-        naming an event the run listed completely (its record was read, or the reconcile decides about it). The
-        stored states are the ones the phase read at its start (``report_node_states``: every report node with the
-        fields the predicate needs), so no second read is made."""
+        naming an event the run listed completely and readably (its record was read, or the reconcile decides about
+        it). An event whose complete listing holds an item that is no report row or a row without a canonical uuid
+        (``_listing_unreadable``) does not count as listed here: such an item may be a due record, which is neither
+        read nor deleted as absent there, so it is read again as for an event the run did not list. The stored
+        states are the ones the phase read at its start (``report_node_states``: every report node with the fields
+        the predicate needs), so no second read is made."""
         now = datetime.now(timezone.utc)
         rules = self._report_link_rules()
         listed_uuids = {str(row.uuid).lower() for entry in inbox.values() for row in entry.rows if row.uuid}
-        listed_events = {str(key) for key, entry in inbox.items() if entry.listing_complete}
+        listed_events = {
+            str(key) for key, entry in inbox.items() if entry.listing_complete and not any(_listing_unreadable(entry))
+        }
         taken = {a.record_ref for a in accepted}
         due: List[Dict[str, Any]] = []
         for state in self._managed_report_states(states):
@@ -6999,7 +7017,9 @@ class MISPToNeo4jSync:
         PR5-7): any node ``_report_relink_candidates`` gives."""
         return bool(self._report_relink_candidates(states, {}, []))
 
-    def _reread_report_records(self, due: List[Dict[str, Any]]) -> Tuple[List[EventReports], Dict[str, int]]:
+    def _reread_report_records(
+        self, due: List[Dict[str, Any]], counted_events: Optional[set] = None
+    ) -> Tuple[List[EventReports], Dict[str, int]]:
         """Read the records of the nodes *due* for re-linking again from MISP (build spec PR5-7 item 2), as inbox
         entries of their events for the binding and the node write.
 
@@ -7017,7 +7037,10 @@ class MISPToNeo4jSync:
         the event's entry carries it (an event with such items and none of the due records gets an entry of its own),
         so ``_bind_report_rows`` counts it in ``report_items_unreadable`` and as ``invalid/item``, logged
         ``[REPORT-SYNC-ITEM]``, exactly as for a listed event; a due record it may hide is not found and counts as
-        failed. A view answer that holds no report row is a failed read of its record (``fetch_event_report``).
+        failed. The items of an event the run listed (*counted_events*: the run's inbox, whose binding counted them
+        already; a due record of such an event is read again when its listing held an item the sync cannot read) are
+        not counted again. A view answer that holds no report row is a failed read of its record
+        (``fetch_event_report``).
         Returns the entries and the counts ``read`` (rows read), ``failed`` and ``by_index`` (1 when the per-event path
         was used)."""
         import config
@@ -7028,6 +7051,7 @@ class MISPToNeo4jSync:
         items_by_event: Dict[str, int] = {}
         failed: List[str] = []
         uuids = [str(s.get("uuid") or "").lower() for s in due]
+        counted = {str(e) for e in (counted_events or ())}
         streak = [0]
 
         def spent() -> bool:
@@ -7058,7 +7082,7 @@ class MISPToNeo4jSync:
                     break
                 rows = self.fetch_event_reports(event_id, relink=True)
                 note(rows is not None)
-                if rows is not None and rows.skipped:
+                if rows is not None and rows.skipped and event_id not in counted:
                     items_by_event[event_id] = int(rows.skipped)
                 for row in rows or ():
                     if row.uuid in wanted:
@@ -7115,8 +7139,11 @@ class MISPToNeo4jSync:
         (``_report_relink_candidates``), at most ``EDGEGUARD_REPORT_RELINK_MAX`` (500) per run, read again from MISP
         (``_reread_report_records``), bound and written as the listed ones are (``_bind_report_rows``,
         ``_write_report_nodes`` with the state comparison of an incremental run, ``_restrict_unbound_report_nodes``),
-        and returned for the link pass. The rows count in ``report_records`` like listed rows. Nodes beyond the bound
-        are counted (``report_relink_deferred``) and wait for the next run (WARNING ``[REPORT-RELINK]``)."""
+        and returned for the link pass. The rows count in ``report_records`` like listed rows. A node whose row read
+        again does not bind, or is soft-deleted in MISP (``_hold_deleted_relinks``), is held out of the pass
+        (``report_nodes.RELINK_HELD_AT``): it is not read and counted again on every run, only once its event is
+        listed again or on a full sync. Nodes beyond the bound are counted (``report_relink_deferred``) and wait for
+        the next run (WARNING ``[REPORT-RELINK]``)."""
         import config
 
         counts = {"due": 0, "read": 0, "failed": 0, "deferred": 0, "by_index": 0}
@@ -7138,7 +7165,7 @@ class MISPToNeo4jSync:
         due = due[:limit]
         if not due:
             return [], counts
-        entries, reread = self._reread_report_records(due)
+        entries, reread = self._reread_report_records(due, set(inbox))
         counts.update(read=reread["read"], failed=reread["failed"], by_index=reread["by_index"])
         if not entries:
             return [], counts
@@ -7151,6 +7178,7 @@ class MISPToNeo4jSync:
             return [], counts
         relinked = self._write_report_nodes(bound, by_ref, "incremental")
         self._restrict_unbound_report_nodes(states, relinked)
+        self._hold_deleted_relinks(states, relinked)
         logger.info(
             "[REPORT-RELINK] %d record(s) read again for their links (%s): %d bound, %d written",
             counts["read"],
@@ -7159,6 +7187,33 @@ class MISPToNeo4jSync:
             sum(1 for a in relinked if a.written),
         )
         return relinked, counts
+
+    def _hold_deleted_relinks(self, states: List[Dict[str, Any]], relinked: List[AcceptedReport]) -> None:
+        """The records the re-link pass read again whose rows are soft-deleted in MISP (``deleted_in_misp``,
+        2026-11-28): the pass runs no reconcile, so their nodes stay until the reconcile of their event deletes them
+        (the event listed again, or a full sync). They are held out of the re-link pass (``_hold_report_relinks``) so
+        that they are not read and counted again on every run until then; one WARNING ``[REPORT-RELINK]`` names
+        their ``record_ref``."""
+        rows = list(getattr(self, "_report_deleted_rows", None) or [])
+        if not rows:
+            return
+        by_uuid = {str(s.get("uuid") or "").lower(): s for s in self._managed_report_states(states) if s.get("uuid")}
+        taken = {str(a.node.uuid).lower() for a in relinked}
+        held: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            uuid = str(row.uuid or "").lower()
+            if uuid in by_uuid and uuid not in taken:
+                held.setdefault(uuid, by_uuid[uuid])
+        if not held:
+            return
+        refs = sorted(str(s["record_ref"]) for s in held.values())
+        logger.warning(
+            "[REPORT-RELINK] %d record(s) read again for their links are soft-deleted in MISP: their nodes are kept "
+            "until the reconcile of their event and held out of the re-link pass until it is listed again: %s",
+            len(refs),
+            ", ".join(refs[:_REPORT_LOG_REFS]) + (" ..." if len(refs) > _REPORT_LOG_REFS else ""),
+        )
+        self._hold_report_relinks(list(held.values()))
 
     def _run_report_link_pass(self, accepted: List[AcceptedReport], mode: str) -> Dict[str, Any]:
         """The link pass (build spec PR5-5 to PR5-7): one pass after all event loops, so that every target a record
@@ -7317,8 +7372,9 @@ class MISPToNeo4jSync:
         7. a source whose rows were all rejected for their organisation is a report error (``[REPORT-BINDING-ORG]``);
         8. the gating TLP (``report_records.sync_gating_tlp``) and node row (``report_nodes.node_row``) per record;
         9. the selection (above), 10. the node writes; the count of nodes left on another node rule version
-           (``_count_report_nodes_of_other_rules``); a node whose row no longer binds restricted when MISP now gives
-           it a stricter TLP (``_restrict_unbound_report_nodes``, tighten only); the link pass
+           (``_count_report_nodes_of_other_rules``); a node whose row no longer binds held out of the re-link pass and
+           restricted when MISP now gives it a stricter TLP (``_restrict_unbound_report_nodes``, tighten only); the
+           link pass
            (``_run_report_link_pass``); the reconcile of deleted and gone records (``_reconcile_reports``).
 
         Counts go to ``stats`` (``report_records`` by source and outcome, ``report_errors`` and the rest of
@@ -7423,7 +7479,8 @@ class MISPToNeo4jSync:
         An item of a report answer that is no report row (``EventReports.skipped``) is no row: it counts in
         ``report_items_unreadable`` (and as ``invalid/item`` in ``report_records_rejected``) under the source its
         event's name gives, logged per event (``[REPORT-SYNC-ITEM]``). The rows that do not bind (invalid, rejected,
-        not a record) are kept in ``_report_unbound`` for ``_restrict_unbound_report_nodes``.
+        not a record) are kept in ``_report_unbound`` for ``_restrict_unbound_report_nodes``, the soft-deleted ones in
+        ``_report_deleted_rows``.
 
         A systematic organisation mismatch (step 7) fails the run: a source of which no record was accepted and whose
         rows were all rejected for their organisation. On an incremental run, whose window may hold only another
@@ -7438,6 +7495,9 @@ class MISPToNeo4jSync:
         org_cache: Dict[str, Any] = self.__dict__.setdefault("_writer_org_cache", {})
         unbound: List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]] = []
         self._report_unbound = unbound
+        # The soft-deleted rows (``deleted_in_misp``), for the re-link pass's hold (``_relink_report_records``).
+        deleted_rows: List[report_records.ReportRow] = []
+        self._report_deleted_rows = deleted_rows
         stored = stored_uuids or set()
 
         def writer_org() -> Tuple[Optional[str], Optional[str]]:
@@ -7511,6 +7571,7 @@ class MISPToNeo4jSync:
                     chosen[ref] = (entry, row, read)
                 elif read.kind == report_records.KIND_DELETED:
                     counts["deleted_in_misp"] += 1
+                    deleted_rows.append(row)
                 elif read.kind == report_records.KIND_NOT_RECORD:
                     counts["not_record"] += 1
                     unbound.append((entry, row, read))
@@ -7590,8 +7651,10 @@ class MISPToNeo4jSync:
     @staticmethod
     def _report_state_equal(props: Dict[str, Any], state: Optional[Dict[str, Any]]) -> bool:
         """Whether a node's stored state equals its row's state key (build spec PR4-4 step 9): the report timestamp,
-        the record digest, the gating TLP, the report tags' TLP, the event ids and the node rule version."""
-        if state is None:
+        the record digest, the gating TLP, the report tags' TLP, the event ids and the node rule version. A node held
+        out of the re-link pass (``report_nodes.RELINK_HELD_AT``, 2026-11-28) never equals its row: its row binds
+        again, and the node write removes the hold."""
+        if state is None or state.get(report_nodes.RELINK_HELD_AT) is not None:
             return False
         stored = (
             state.get("misp_report_timestamp"),
@@ -7760,7 +7823,10 @@ class MISPToNeo4jSync:
         A row of the run that is invalid (with a canonical uuid), rejected or not a record (``_report_unbound``) and
         whose uuid is an EdgeGuard node no record accepted this run wrote keeps that node, which is not deleted for it
         (``_reconcile_reports``). Such rows are counted (``report_unbound_rows_with_node``) and named, uuid and the
-        node's ``record_ref`` only, in one WARNING per event (``[REPORT-SYNC-UNBOUND]``). When the most restrictive of
+        node's ``record_ref`` only, in one WARNING per event (``[REPORT-SYNC-UNBOUND]``). The node is held out of the
+        re-link pass (``_hold_report_relinks``), for the rows of a listed event and those the re-link pass read again
+        alike, so a row that does not bind is not read and counted again on every run while its event is not listed;
+        a node write (the row binds again) removes the hold. When the most restrictive of
         the event's ``tlp:`` tags, the report's own (the view's tags, else the level the node carries) and the node's
         stored ``tlp`` is restricted and stricter than the stored ``tlp``, the node is rewritten in place at that
         level as a restricted node (``Neo4jClient.restrict_report_nodes``: only ``RESTRICTED_KEEP`` stays, no sector
@@ -7812,11 +7878,12 @@ class MISPToNeo4jSync:
         for event_id, names in sorted(kept.items(), key=lambda kv: _numeric_key(kv[0])):
             logger.warning(
                 "[REPORT-SYNC-UNBOUND] event=%s: %d row(s) that do not bind still have a report node (kept, not "
-                "written): %s",
+                "written; held out of the re-link pass until its event is listed again): %s",
                 event_id,
                 len(names),
                 ", ".join(names[:_REPORT_LOG_REFS]) + (" ..." if len(names) > _REPORT_LOG_REFS else ""),
             )
+        self._hold_report_relinks([by_uuid[uuid] for uuid in sorted(seen)])
         if not plans:
             return
         neo4j = getattr(self, "neo4j", None)
@@ -7842,6 +7909,33 @@ class MISPToNeo4jSync:
                 len(names),
                 ", ".join(names[:_REPORT_LOG_REFS]) + (" ..." if len(names) > _REPORT_LOG_REFS else ""),
             )
+
+    def _hold_report_relinks(self, held: List[Dict[str, Any]]) -> None:
+        """Hold the EdgeGuard report nodes of the stored states *held* out of the re-link pass (2026-11-28,
+        ``Neo4jClient.hold_report_relinks``, ``report_nodes.RELINK_HELD_AT``): their rows did not bind when this run
+        read them. A node already held keeps its hold and is not written again. Counted in ``report_relink_held``; a
+        failed write is a report error (``stage=relink_hold``): the node stays due and is read again next run."""
+        by_label: Dict[str, List[str]] = {}
+        for state in held:
+            if state.get(report_nodes.RELINK_HELD_AT) is not None:
+                continue
+            by_label.setdefault(str(state["label"]), []).append(str(state["record_ref"]))
+        if not by_label:
+            return
+        neo4j = getattr(self, "neo4j", None)
+        for label, refs in sorted(by_label.items()):
+            try:
+                result = neo4j.hold_report_relinks(label, refs)  # type: ignore[union-attr]
+                written = set(result.written) & set(refs)
+            except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+                written = set()
+                logger.error("[REPORT-SYNC-FAILED] stage=relink_hold %s: %s", label, type(exc).__name__)
+            self.stats["report_relink_held"] = int(self.stats.get("report_relink_held", 0) or 0) + len(written)
+            if len(written) < len(refs):
+                self._report_error(
+                    "relink_hold",
+                    f"{label}: {len(refs) - len(written)} report node(s) not held out of the re-link pass",
+                )
 
     def _reconcile_reports(self, inbox: Dict[str, EventReports], states: List[Dict[str, Any]], mode: str) -> None:
         """Delete the report nodes of records deleted in MISP or gone from it (2026-11-28, build spec PR4-5, O3).
@@ -7896,8 +7990,8 @@ class MISPToNeo4jSync:
                 continue
             deleted = own_deleted(entry)
             present = {row.uuid for row in entry.rows}
-            no_uuid = sum(1 for row in entry.rows if not report_records.is_canonical_uuid(row.uuid))
-            unreadable = int(entry.skipped or 0) + no_uuid
+            items, no_uuid = _listing_unreadable(entry)
+            unreadable = items + no_uuid
             kept_absent = 0
             for s in by_event.get(event_id, []):
                 uuid = str(s.get("uuid") or "").lower()
@@ -7916,7 +8010,7 @@ class MISPToNeo4jSync:
                     "[REPORT-SYNC-RECONCILE] event=%s: %d item(s) that are no report rows and %d row(s) without a "
                     "canonical uuid; no report node of this event deleted as absent (%d kept)",
                     event_id,
-                    int(entry.skipped or 0),
+                    items,
                     no_uuid,
                     kept_absent,
                 )
@@ -8041,7 +8135,8 @@ class MISPToNeo4jSync:
     def _report_summary_extra_lines(self) -> List[str]:
         """The run summary's further report lines, each only when its count is above 0 (counts only):
         ``[REPORT-TAGS-UNREAD]`` (records gated without their report tags), ``[REPORT-SYNC-RULES]`` (nodes on another
-        node rule version), ``[REPORT-SYNC-UNBOUND]`` (rows that do not bind with a node, and the nodes restricted)."""
+        node rule version), ``[REPORT-SYNC-UNBOUND]`` (rows that do not bind with a node, the nodes restricted, and the
+        nodes newly held out of the re-link pass)."""
         stats = self.stats
         lines: List[str] = []
         unread = stats.get("report_tags_unread") or {}
@@ -8059,11 +8154,13 @@ class MISPToNeo4jSync:
                 "(NEO4J_FULL_SYNC=true) writes them again"
             )
         unbound = int(stats.get("report_unbound_rows_with_node", 0) or 0)
-        if unbound:
+        held = int(stats.get("report_relink_held", 0) or 0)
+        if unbound or held:
             lines.append(
                 f"[REPORT-SYNC-UNBOUND] {unbound} row(s) that do not bind still have a report node; "
                 f"{int(stats.get('report_nodes_restricted_unbound', 0) or 0)} of those nodes restricted to a stricter "
-                "TLP MISP gives them"
+                f"TLP MISP gives them; {held} node(s) newly held out of the re-link pass until their event is listed "
+                "again"
             )
         return lines
 
@@ -8148,6 +8245,7 @@ class MISPToNeo4jSync:
         self._otx_gate_notes = {}
         self._writer_org_failure = None
         self._report_unbound = []
+        self._report_deleted_rows = []
         self.stats.update(_report_phase_stats())
         self.stats["start_time"] = datetime.now(timezone.utc).isoformat()
 

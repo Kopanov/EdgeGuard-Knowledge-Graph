@@ -235,6 +235,11 @@ class TestLinkRebuild:
         advisory = {"label": VA, "link_rules": "", "links_pending": False, "unresolved_total": 0}
         assert rl.relink_due(advisory, rules, NOW) is False
         assert rl.relink_due({**advisory, "link_rules": None}, rules, NOW) is True
+        # 2026-11-28: a node held out of the pass (its row did not bind when last read) is never due
+        held = {rn.RELINK_HELD_AT: NOW - timedelta(days=40)}
+        for due in ({**linked, "links_pending": True}, {**linked, "link_rules": None}, retry):
+            assert rl.relink_due({**due, **held}, rules, NOW) is False
+        assert rl.relink_due({**retry, rn.RELINK_HELD_AT: None}, rules, NOW) is True
 
 
 # --------------------------------------------------------------------------- the pass over the run's records
@@ -596,6 +601,176 @@ class TestRelink:
         assert f"/eventReports/view/{OTX_UUIDS[ref]}" not in misp.paths("GET")
         assert sync.stats["report_records_rejected"]["alienvault_otx"] == {"rejected/event_id": 1}
         assert sync.stats["report_records"]["alienvault_otx"]["listed"] == 1 and sync.stats["report_relink"]["due"] == 0
+
+    @pytest.mark.parametrize("why", ["retry", "pending", "rules"])
+    def test_a_due_record_whose_row_no_longer_binds_is_read_once_and_held(self, why, caplog):
+        """2026-11-28 (review): a due node whose row read again does not bind is kept, counted once and held out of
+        the pass (``relink_held_at``): the next runs that do not list its event neither read nor count it again, as
+        main's counter says (a row in an event the next incremental run does not list is not counted again until a
+        full sync or a change to the event). Nothing clears its due state otherwise (only a link write does)."""
+        graph = _linked_graph()
+        ref, other = OTX_REFS
+        if why == "retry":
+            _due_now(graph, ref)
+        elif why == "pending":
+            graph.nodes[ref]["links_pending"] = True
+        else:
+            graph.nodes[ref]["link_rules"] = "an-older-rule-set"
+        events = _events(201, 302)
+        events[OTX_EVENT]["info"] = "Not an EdgeGuard event"  # the row now fails binding (rejected/event_name)
+        view = f"/eventReports/view/{OTX_UUIDS[ref]}"
+        with caplog.at_level(logging.WARNING):
+            first = _phase(_events(201), graph, "incremental", misp=ReportMisp(events))
+        assert first.stats["report_records_rejected"]["alienvault_otx"] == {"rejected/event_name": 1}
+        assert first.stats["report_relink_held"] == 1 and first.stats["report_errors"] == 0
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None and rn.RELINK_HELD_AT not in graph.nodes[other]
+        assert f"[REPORT-SYNC-UNBOUND] event={OTX_EVENT}: 1 row(s)" in caplog.text
+        assert any(
+            line.startswith("[REPORT-SYNC-UNBOUND] 1 row(s)") and "1 node(s) newly held" in line
+            for line in first._report_summary_extra_lines()
+        )
+        held_at = graph.nodes[ref][rn.RELINK_HELD_AT]
+        for _run in range(2):
+            misp = ReportMisp(events)
+            again = _phase(_events(201), graph, "incremental", misp=misp)
+            assert view not in misp.paths("GET"), "its event is not listed and nothing changed: not read again"
+            assert again.stats["report_records_rejected"].get("alienvault_otx", {}) == {}, "not counted again"
+            assert again.stats["report_relink"]["due"] == 0 and again.stats["report_relink_held"] == 0
+            assert graph.nodes[ref][rn.RELINK_HELD_AT] == held_at, "the first hold stays"
+        assert ref in graph.nodes, "the node is kept"
+
+    def test_a_held_node_is_released_by_the_write_of_its_row_once_it_binds_again(self):
+        """The event of a held node is listed again (a change to the event) and its row binds, its state otherwise
+        unchanged: the node is written (not ``unchanged``: the hold is part of its state) and the write removes the
+        hold, so the re-link pass reads it again the next time it is due."""
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        _due_now(graph, ref)
+        events = _events(201, 302)
+        events[OTX_EVENT]["info"] = "Not an EdgeGuard event"
+        _phase(_events(201), graph, "incremental", misp=ReportMisp(events))
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None
+        sync = _phase(_events(201, 302), graph, "incremental")
+        assert rn.RELINK_HELD_AT not in graph.nodes[ref]
+        counts = sync.stats["report_records"]["alienvault_otx"]
+        assert (counts["written"], counts["unchanged"]) == (1, 1), "the held node is written, the other unchanged"
+        _due_now(graph, ref)
+        misp = ReportMisp(_events(201, 302))
+        _phase(_events(201), graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{OTX_UUIDS[ref]}" in misp.paths("GET"), "due again: read again"
+
+    def test_a_listed_row_that_stops_binding_holds_its_node(self):
+        """The hold is set wherever a row that does not bind keeps its node, a listed row too: a node whose listed row
+        stopped binding is not read and counted again by the re-link pass on the next run that does not list its
+        event."""
+        graph = _linked_graph()
+        events = _events(201, 302)
+        events[OTX_EVENT]["info"] = "Not an EdgeGuard event"
+        listed = _phase(events, graph, "incremental")
+        assert listed.stats["report_records_rejected"]["alienvault_otx"] == {"rejected/event_name": 2}
+        assert all(graph.nodes[ref][rn.RELINK_HELD_AT] is not None for ref in OTX_REFS)
+        for ref in OTX_REFS:
+            _due_now(graph, ref)
+        misp = ReportMisp(events)
+        sync = _phase(_events(201), graph, "incremental", misp=misp)
+        assert not [p for p in misp.paths("GET") if p.startswith("/eventReports/")]
+        assert sync.stats["report_records_rejected"].get("alienvault_otx", {}) == {}
+
+    def test_a_due_record_read_again_soft_deleted_in_misp_is_held_until_its_event_is_listed(self, caplog):
+        """The re-link pass runs no reconcile: a due record whose row read again is soft-deleted keeps its node
+        (counted ``deleted_in_misp`` once) and is held, so it is not read again on every run; the reconcile of its
+        event deletes the node once the event is listed again."""
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        _due_now(graph, ref)
+        events = _events(201, 302)
+        for row in events[OTX_EVENT]["EventReport"]:
+            if row["uuid"] == OTX_UUIDS[ref]:
+                row["deleted"] = True
+        with caplog.at_level(logging.WARNING):
+            first = _phase(_events(201), graph, "incremental", misp=ReportMisp(events))
+        assert first.stats["report_records"]["alienvault_otx"]["deleted_in_misp"] == 1
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None and first.stats["report_relink_held"] == 1
+        assert "[REPORT-RELINK] 1 record(s) read again for their links are soft-deleted in MISP" in caplog.text
+        assert first.stats["report_errors"] == 0
+        misp = ReportMisp(events)
+        again = _phase(_events(201), graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{OTX_UUIDS[ref]}" not in misp.paths("GET")
+        assert again.stats["report_records"]["alienvault_otx"]["deleted_in_misp"] == 0
+        _phase(events, graph, "incremental")
+        assert ref not in graph.nodes, "the reconcile of its listed event deletes it"
+
+    def test_a_hold_that_cannot_be_written_is_a_report_error_and_the_record_is_read_again(self):
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        _due_now(graph, ref)
+        graph.fail_hold = True
+        events = _events(201, 302)
+        events[OTX_EVENT]["info"] = "Not an EdgeGuard event"
+        sync = _phase(_events(201), graph, "incremental", misp=ReportMisp(events))
+        assert sync.stats["report_errors"] == 1 and sync.stats["report_relink_held"] == 0
+        assert rn.RELINK_HELD_AT not in graph.nodes[ref]
+        graph.fail_hold = False
+        misp = ReportMisp(events)
+        _phase(_events(201), graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{OTX_UUIDS[ref]}" in misp.paths("GET"), "not held: read again"
+
+    @pytest.mark.parametrize("view_max", [None, "0"])
+    @pytest.mark.parametrize("how", ["item", "no_uuid"])
+    def test_a_due_record_hidden_by_an_unreadable_part_of_its_listed_event_is_read_again(
+        self, how, view_max, monkeypatch, caplog
+    ):
+        """2026-11-28 (review): the run lists the event of a pending node completely, but the listing holds an item
+        that is no report row (``EventReports.skipped``) or a row without a canonical uuid where the node's record
+        is. The reconcile keeps the node (``[REPORT-SYNC-RECONCILE]``) and no row of the run names it, so the event
+        does not count as listed for the re-link pass: the record is read again (by its uuid, or per event above the
+        view bound) and linked, so its links do not stay pending (17i)."""
+        if view_max is not None:
+            monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", view_max)
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        graph.nodes[ref]["links_pending"] = True
+        listed = _events(201, 302)
+        hidden = []
+        for row in listed[OTX_EVENT]["EventReport"]:
+            if row["uuid"] != OTX_UUIDS[ref]:
+                hidden.append(row)
+            elif how == "item":
+                hidden.append(None)  # an item that is no report row
+            else:
+                hidden.append({**row, "uuid": "not-a-uuid"})  # a row without a canonical uuid
+        listed[OTX_EVENT]["EventReport"] = hidden
+        misp = ReportMisp(_events(201, 302))  # MISP answers the record by its uuid and in its event's index
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(listed, graph, "incremental", misp=misp)
+        reads = [p for p in misp.paths("GET") if p.startswith("/eventReports/")]
+        if view_max is None:
+            assert reads == [f"/eventReports/view/{OTX_UUIDS[ref]}"]
+        else:
+            assert reads == [f"/eventReports/index/event_id:{OTX_EVENT}/context:all"]
+        assert sync.stats["report_relink"]["due"] == 1 and sync.stats["report_relink"]["read"] == 1
+        assert graph.nodes[ref]["links_pending"] is False, "linked"
+        assert f"[REPORT-SYNC-RECONCILE] event={OTX_EVENT}" in caplog.text and ref in graph.nodes
+        assert sync.stats["report_errors"] == 0
+        assert sync.stats["report_items_unreadable"]["alienvault_otx"] == (1 if how == "item" else 0)
+
+    def test_the_items_of_a_listed_event_read_again_per_event_are_counted_once(self, monkeypatch):
+        """A due record of a listed event whose listing held an unreadable item is read again per event: the items
+        of that event's index answer were counted by the run's binding of its listing, and are not counted again."""
+        monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", "0")
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        graph.nodes[ref]["links_pending"] = True
+        listed = _events(201, 302)
+        listed[OTX_EVENT]["EventReport"] = [
+            None if row["uuid"] == OTX_UUIDS[ref] else row for row in listed[OTX_EVENT]["EventReport"]
+        ]
+        misp = ReportMisp(_events(201, 302))
+        misp.index_answer[OTX_EVENT] = lambda _attempt: Response(200, misp.index_body(OTX_EVENT) + [None])
+        sync = _phase(listed, graph, "incremental", misp=misp)
+        assert sync.stats["report_relink"]["read"] == 1 and graph.nodes[ref]["links_pending"] is False
+        assert sync.stats["report_items_unreadable"]["alienvault_otx"] == 1, "the listing's item, once"
+        assert sync.stats["report_records_rejected"]["alienvault_otx"] == {"invalid/item": 1}
 
     def test_nothing_listed_but_a_record_due_runs_the_pass(self):
         graph = _linked_graph()

@@ -2657,7 +2657,8 @@ RETURN r.uuid AS uuid,
        r.unresolved_cves AS unresolved_cves, r.unresolved_malware AS unresolved_malware,
        r.unresolved_actors AS unresolved_actors, r.unresolved_techniques AS unresolved_techniques,
        r.unresolved_sectors AS unresolved_sectors, r.indicator_count AS indicator_count,
-       r.indicators_listed AS indicators_listed, r.links_write_id_indicators AS links_write_id_indicators
+       r.indicators_listed AS indicators_listed, r.links_write_id_indicators AS links_write_id_indicators,
+       r.relink_held_at AS relink_held_at
 """
 REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
     "uuid",
@@ -2686,6 +2687,8 @@ REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
     "indicator_count",
     "indicators_listed",
     "links_write_id_indicators",
+    # 2026-11-28: the re-link hold of a node whose row did not bind (``report_nodes.RELINK_HELD_AT``).
+    "relink_held_at",
 )
 
 
@@ -2848,6 +2851,26 @@ def _report_restrict_query(label: str) -> str:
 
 
 REPORT_RESTRICT_QUERIES: Dict[str, str] = {label: _report_restrict_query(label) for label in REPORT_NODE_LABELS}
+
+
+def _report_relink_hold_query(label: str) -> str:
+    """The statement that holds EdgeGuard report nodes of *label* (named by ``$refs``) out of the re-link pass
+    (2026-11-28): their rows did not bind when the sync last read them (``report_nodes.RELINK_HELD_AT``). It sets the
+    hold to the time of the first such run and keeps an earlier one; it changes nothing else. A node write removes it
+    (no node write keeps it). A partner's node is never matched. Plain Cypher; it returns the ``record_ref`` of every
+    node it found."""
+    if label not in REPORT_NODE_LABELS:
+        raise ValueError(f"{label!r} is not a report label")
+    held = _validate_prop_name(report_nodes.RELINK_HELD_AT)
+    return (
+        "UNWIND $refs AS ref\n"
+        f"MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true\n"
+        f"SET n.{held} = coalesce(n.{held}, datetime())\n"
+        "RETURN collect(n.record_ref) AS refs"
+    )
+
+
+REPORT_RELINK_HOLD_QUERIES: Dict[str, str] = {label: _report_relink_hold_query(label) for label in REPORT_NODE_LABELS}
 
 
 def _report_param_bytes(cypher_row: Mapping[str, Any]) -> int:
@@ -6281,6 +6304,43 @@ class Neo4jClient:
                     failed[row["record_ref"]] = "not written" if outcome.ok else outcome.reason
         if written or failed:
             logger.info("[REPORT-NODES] %s: %d restricted in place, %d failed", label, len(written), len(failed))
+        return ReportWriteResult(frozenset(written), failed)
+
+    def hold_report_relinks(self, label: str, record_refs: Sequence[str]) -> ReportWriteResult:
+        """Hold EdgeGuard report nodes of *label* out of the re-link pass (2026-11-28): the nodes kept for rows that
+        did not bind (the sync's ``_hold_report_relinks``). One statement (``REPORT_RELINK_HOLD_QUERIES[label]``) per
+        ``REPORT_BATCH_ROWS`` refs, retried on a transient error; a ref the statement did not return (no such
+        EdgeGuard node) counts as ``not written``. Logs counts only. Raises ValueError for any other *label*."""
+        if label not in REPORT_RELINK_HOLD_QUERIES:
+            raise ValueError(f"{label!r} is not a report label")
+        query = REPORT_RELINK_HOLD_QUERIES[label]
+        source_id = next(src for src, lbl in report_records.REPORT_LABELS.items() if lbl == label)
+        refs = [ref for ref in dict.fromkeys(record_refs) if isinstance(ref, str) and ref]
+        failed: Dict[str, str] = {}
+        written: set = set()
+        if refs and not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=relink_hold %s: no connection to Neo4j", label)
+            return ReportWriteResult(frozenset(), {ref: "no connection to Neo4j" for ref in refs})
+        for start in range(0, len(refs), REPORT_BATCH_ROWS):
+            batch = refs[start : start + REPORT_BATCH_ROWS]
+            outcome = _execute_batch_with_retry_rows(
+                self.driver,
+                query,
+                label=label,
+                source_id=source_id,
+                batch_len=len(batch),
+                query_kwargs={"refs": batch},
+            )
+            returned = {value for value in outcome.values if isinstance(value, str)} if outcome.ok else set()
+            for ref in batch:
+                if ref in returned:
+                    written.add(ref)
+                else:
+                    failed[ref] = "not written" if outcome.ok else outcome.reason
+        if written or failed:
+            logger.info(
+                "[REPORT-NODES] %s: %d held out of the re-link pass, %d failed", label, len(written), len(failed)
+            )
         return ReportWriteResult(frozenset(written), failed)
 
     def report_node_states(self) -> Optional[List[Dict[str, Any]]]:
