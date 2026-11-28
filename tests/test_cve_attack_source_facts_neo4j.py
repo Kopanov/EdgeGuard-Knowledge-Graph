@@ -354,3 +354,28 @@ def test_lists_exactly_at_their_cap_are_not_flagged_truncated(graph):
     assert rows["CVE-2026-64370"]["reference_urls_truncated"] is False
     assert len(rows["CVE-2026-6785"]["advisory_urls"]) == 5
     assert rows["CVE-2026-6785"]["advisory_urls_truncated"] is False
+
+
+@pytest.mark.parametrize("path", ["batch", "single"])
+def test_a_legacy_nvd_copy_removes_a_stored_reference_urls_truncated(graph, path):
+    """CVE-2014-6271's full NVD record stored the flag true; a copy written before 2026-11-07 (the collector's first
+    10 URLs, no ``references``) cannot say whether NVD listed more, so its write removes the flag (it stored false
+    through ``bool(None)``), on the batched and the single CVE write alike."""
+    from test_cve_source_facts import TestSyncParse
+
+    client, driver = graph
+    query = (
+        "MATCH (c:CVE {cve_id: 'CVE-2014-6271'}) RETURN c.reference_urls_truncated AS flag, c.reference_urls AS urls"
+    )
+    assert _rows(driver, query)[0]["flag"] is True
+    sync = MISPToNeo4jSync(neo4j_client=MagicMock())
+    attribute = TestSyncParse.legacy_nvd_attribute("CVE-2014-6271")
+    item = sync.parse_attribute(attribute, {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []})[0]
+    assert item["reference_urls_truncated"] is None
+    if path == "batch":
+        assert client.merge_cves_batch([(item, "nvd")]) == [True]
+    else:
+        assert client.merge_cve(item, "nvd") is True
+    _label_everything(driver)
+    (row,) = _rows(driver, query)
+    assert row["flag"] is None and len(row["urls"]) == 10

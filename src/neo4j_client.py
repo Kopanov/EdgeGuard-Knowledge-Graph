@@ -1794,7 +1794,9 @@ def _clean_string_list(value: Any) -> List[str]:
 def _nvd_only_values(data: Dict) -> Dict[str, Any]:
     """The ``_NVD_ONLY_CVE_PROPS`` of NVD's record (2026-11-28) as the NVD statement's parameters: a list as strings
     (an empty one None, which removes the property), the analysis state as a string, and each ``_truncated`` flag
-    a boolean when its list is present, else None."""
+    the record's boolean when its list is present, else None. A flag the record does not know (None: an NVD copy
+    written before 2026-11-07 that holds the collector's first 10 URLs) stays None, which removes the property; it
+    never becomes false, which would claim the list is whole."""
     values: Dict[str, Any] = {}
     for prop in _NVD_ONLY_CVE_LISTS:
         values[prop] = _clean_string_list(data.get(prop)) or None
@@ -1802,7 +1804,8 @@ def _nvd_only_values(data: Dict) -> Dict[str, Any]:
     values["nvd_vuln_status"] = status.strip() if isinstance(status, str) and status.strip() else None
     for flag, list_prop in _NVD_ONLY_FLAG_LISTS.items():
         present = values.get(list_prop) if list_prop in values else (_clean_string_list(data.get(list_prop)) or None)
-        values[flag] = bool(data.get(flag)) if present else None
+        stated = data.get(flag)
+        values[flag] = stated if present and isinstance(stated, bool) else None
     return values
 
 

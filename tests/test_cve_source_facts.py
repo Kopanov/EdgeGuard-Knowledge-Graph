@@ -58,6 +58,12 @@ def _kev_meta(cve_id: str) -> Dict[str, Any]:
     return meta
 
 
+def nc_nvd_only(data: Dict[str, Any]) -> Dict[str, Any]:
+    import neo4j_client as nc
+
+    return nc._nvd_only_values(data)
+
+
 def _live_meta(source: str, value: str) -> Dict[str, Any]:
     row = next(r for r in LIVE["attributes"] if r["source"] == source and r["attribute"]["value"] == value)
     meta = nvd_meta_of_comment(row["attribute"]["comment"])
@@ -566,6 +572,40 @@ class TestSyncParse:
         assert sync.stats["cve_source_values_skipped"] == {"reference_urls": 1}
         extra, fill = nc._cve_node_props(parsed, "cisa_ics")
         assert len({**extra, **fill}["reference_urls"]) == 10
+
+    @staticmethod
+    def legacy_nvd_attribute(cve_id: str) -> Dict[str, Any]:
+        """NVD's attribute of ``cve_id`` in the form MISP holds it from before 2026-11-07: the collector's first 10
+        URLs in ``reference_urls``, no ``references`` (constructed from the real record by removing the key)."""
+        collector = NVDCollector.__new__(NVDCollector)
+        collector.tag = collector.source_name = "nvd"
+        attribute = WRITER.create_vulnerability_attribute(dict(collector._vulnerability_item(NVD[cve_id])))
+        meta = nvd_meta_of_comment(attribute["comment"])
+        assert meta is not None and meta.pop("references")
+        attribute["comment"] = "NVD_META:" + json.dumps(meta)
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, cve_id + "legacy")), event_id="601", timestamp="1")
+        return attribute
+
+    def test_a_legacy_nvd_copy_writes_no_reference_urls_truncated(self):
+        """CVE-2014-6271 written before 2026-11-07 (10 URLs of NVD's 171): whether NVD listed more is unknown, so the
+        item's flag is None and so is the NVD statement's parameter, which removes the property; ``bool(None)``
+        would store false, claiming the list is whole."""
+        import neo4j_client as nc
+
+        item = self._parse(
+            self.legacy_nvd_attribute("CVE-2014-6271"), {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []}
+        )
+        assert item["nvd_record"] is True and len(item["reference_urls"]) == facts.REFERENCE_URLS_CAP
+        assert item["reference_urls_truncated"] is None
+        row = nc._prepare_cve_write(dict(item), "nvd")
+        assert row is not None and row["nvd"]["reference_urls_truncated"] is None
+        assert row["nvd"]["exploit_urls"] is None and row["nvd"]["exploit_urls_truncated"] is None, "no tagged list"
+
+    def test_the_nvd_flags_follow_the_record(self):
+        urls = {"reference_urls": ["https://a.example/1"]}
+        for stated, expected in ((True, True), (False, False), (None, None), ("true", None), (1, None)):
+            assert nc_nvd_only({**urls, "reference_urls_truncated": stated})["reference_urls_truncated"] is expected
+        assert nc_nvd_only({"reference_urls_truncated": True})["reference_urls_truncated"] is None, "no list"
 
     def test_a_real_otx_item_carries_no_owned_fact(self):
         item = self._live("alienvault_otx", "CVE-2026-105133")
