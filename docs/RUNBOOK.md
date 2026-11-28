@@ -691,7 +691,7 @@ Each entry: symptom → detection signal → remediation.
 
 ## Requesting a full MISP → Neo4j sync (`NEO4J_FULL_SYNC`)
 
-- **When.** An incremental sync writes only the attributes whose MISP `timestamp` moved, so a change that touches no attribute (event-level tags), a Neo4j restored from a dump older than MISP, a curated layer removed by hand, or a graph synced before a release that reads more of the attributes (the list-source facts of `TF_META`, § *List-source values not lifted*) needs a full sync. A full sync only adds and updates: it removes nothing an earlier release wrote, such as the empty rule lists (§ *Empty rule lists on a graph kept across 2026-11-28*) or the `raw_data` of an edge, which is the record that created the edge; a Neo4j rebuild (Neo4j cleared, MISP kept) removes them.
+- **When.** An incremental sync writes only the attributes whose MISP `timestamp` moved, so a change that touches no attribute (event-level tags), a Neo4j restored from a dump older than MISP, a curated layer removed by hand, or a graph synced before a release that reads more of the attributes (the list-source facts of `TF_META`, § *List-source values not lifted*; the CVE source facts of `NVD_META` and the ATT&CK platforms, domains and tool aliases of the MITRE tags) needs a full sync. A full sync only adds and updates: it removes nothing an earlier release wrote, such as the empty rule lists (§ *Empty rule lists on a graph kept across 2026-11-28*) or the `raw_data` of an edge, which is the record that created the edge; a Neo4j rebuild (Neo4j cleared, MISP kept) removes them.
 - **How.** Set the Airflow Variable and let the next scheduled run pick it up, or trigger one now:
   ```bash
   docker compose exec airflow airflow variables set NEO4J_FULL_SYNC true

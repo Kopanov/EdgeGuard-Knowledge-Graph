@@ -132,16 +132,13 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-# 2026-11-28: the list-source facts the sync lifts from ``TF_META`` (checks 17v, 17x and 17y). Standard library
-# only.
-import feed_facts  # noqa: E402
-
 # The Neo4j address, credentials and User-Agent of every request (no remote default).
 # Standard library only (no driver, no config): the revoked ATT&CK ids of check 9b, the ATT&CK
 # software ids in malware family names of checks 10a4 / 10a5, and (2026-10-16) the campaign evidence
 # of checks 13c / 13d / 13f, which ``build_campaign_nodes`` reads from the same module (2026-11-06: with
 # the shared malware, by the same query and the same setting).
 import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's cwe ids, recomputed
+import feed_facts  # noqa: E402  — 2026-11-28, checks 17v, 17x, 17y: the list-source facts of ``TF_META``
 import neo4j_http_endpoint  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
