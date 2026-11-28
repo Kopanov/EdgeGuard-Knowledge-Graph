@@ -808,7 +808,10 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
             assert (actors["merged"], actors["errors"]) == (2, 0)
             twins = enrichment_jobs.merge_malware_attack_twins(client)
             assert (twins["merged"], twins["errors"]) == (1, 0)
-        lines = [r.getMessage() for r in caplog.records]
+        # EdgeGuard's log lines only: the driver's own loggers (``neo4j``, ``neo4j.*``; not ``neo4j_client``) quote the
+        # text of this test's fixture statements in a notification (the partner links above: a cartesian product) once
+        # an earlier test file of the same run has left the root logger at INFO.
+        lines = [r.getMessage() for r in caplog.records if r.name != "neo4j" and not r.name.startswith("neo4j.")]
         # links given names: 2 + 2 + 2 + 1 of the white reports 0, 1, 3 and 4; restricted: the amber report and the
         # white one beside the partner's amber link
         (actor_line,) = [line for line in lines if line.startswith("[ACTOR-ALIAS-MERGE] batch 1/1: merged")]
