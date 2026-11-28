@@ -638,3 +638,385 @@ def test_the_actor_summary_lists_the_malware_a_campaign_rests_on(raw_driver, res
     assert data["campaigns"] == ["fin7 Campaign"]
     apt28 = rest.get("/actors/APT28/summary").json()
     assert (apt28["malware"], apt28["malware_used"], apt28["malware_used_total"]) == (["emotet"], [], 0)
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-28: the report routes on a real Neo4j (build spec PR9-2, PR9-11, T9-20, T9-25)
+# ---------------------------------------------------------------------------
+# Report nodes written by the real node writer (``Neo4jClient.merge_reports_batch``) from records read from the test
+# MISP (``tests/fixtures/report_records_live_2026_11_27``, white and green only; the amber copies are rebuilt from
+# them), so ``published`` is stored as the writer stores it (DATETIME). The links are created here in the shape the
+# link writer gives them (it is tested on its own); one partner node (no ownership marker) is linked too.
+REPORT_RECORDS = TESTS / "fixtures" / "report_records_live_2026_11_27"
+
+
+def _report_record(name):
+    import json
+
+    import report_records as rr
+
+    fixture = json.loads((REPORT_RECORDS / "records" / f"{name}.json").read_text(encoding="utf-8"))
+    row = fixture["event_report_index_row"]["EventReport"]
+    return rr.record_from_content(row["content"]), row
+
+
+def _rebuilt_record(record, **fields):
+    import report_records as rr
+
+    given = {k: v for k, v in record.items() if k not in ("schema", "source", "record_ref", "digest")}
+    given.update(fields)
+    return rr.build_record(record["source"], given, max_indicators=rr.INDICATORS_HARD_MAX)
+
+
+def _report_row(record, row, tlp=None):
+    import report_nodes as rn
+
+    return rn.node_row(
+        record,
+        misp_event_id=row["event_id"],
+        misp_report_timestamp=int(row["timestamp"]),
+        tlp=tlp or record["tlp"],
+        report_tag_tlp=record["tlp"],
+        description_edited=False,
+    )
+
+
+def _write_report_graph(client, raw_driver):
+    """Seven report nodes and their links; returns {short name: record}.
+
+    A white OTX pulse (``a``, IOCONTROL, energy, 2024-12-11) with links of all six types, an amber copy of it (``c``,
+    same ``published``) linked to the same malware and actor, a green pulse (``b``, 2015) linked to the actor, an
+    undated white copy (``d``, no links), two white advisories (``v`` 2026-10-08 energy, ``w`` 2025-05-29
+    healthcare) and an amber advisory copy (``x``, ``w``'s date), all three advising on CVE-2021-44228."""
+    import report_records as rr
+    from node_identity import compute_node_uuid
+
+    a, a_row = _report_record("alienvault_otx_otx_actor_malware_energy")
+    b, b_row = _report_record("alienvault_otx_otx_tlp_green")
+    c = _rebuilt_record(a, record_id="0" * 24)
+    d = _rebuilt_record(a, record_id="f" * 24)
+    v, v_row = _report_record("cisa_ics_ics_multi_cve_remediations")
+    w, w_row = _report_record("cisa_ics_ics_medical_kind")
+    x = _rebuilt_record(w, record_id="ICSA-99-999-99")
+    with raw_driver.session() as session:
+        for source_id in rr.REPORT_SOURCES:
+            session.run(
+                f"CREATE (:Source:{LABEL} {{source_id: $source_id, uuid: $uuid}})",
+                source_id=source_id,
+                uuid=compute_node_uuid("Source", {"source_id": source_id}),
+            ).consume()
+    try:
+        assert client.merge_reports_batch(
+            "ThreatReport",
+            [_report_row(a, a_row), _report_row(b, b_row), _report_row(c, a_row, "amber"), _report_row(d, a_row)],
+        ).written
+        assert client.merge_reports_batch(
+            "VulnerabilityAdvisory",
+            [_report_row(v, v_row), _report_row(w, w_row), _report_row(x, w_row, "amber")],
+        ).written
+    finally:
+        with raw_driver.session() as session:
+            session.run(
+                f"MATCH (n) WHERE (n:ThreatReport OR n:VulnerabilityAdvisory) AND NOT n:{LABEL} SET n:{LABEL}"
+            ).consume()
+    links = f"""
+    MATCH (a:ThreatReport {{record_ref: $a}}), (b:ThreatReport {{record_ref: $b}}), (c:ThreatReport {{record_ref: $c}}),
+          (d:ThreatReport {{record_ref: $d}}), (v:VulnerabilityAdvisory {{record_ref: $v}}),
+          (w:VulnerabilityAdvisory {{record_ref: $w}}), (x:VulnerabilityAdvisory {{record_ref: $x}}),
+          (m:Malware:{LABEL} {{name: 'emotet'}}), (ac:ThreatActor:{LABEL} {{name: 'apt28'}}),
+          (cve:CVE:{LABEL} {{cve_id: 'CVE-2021-44228'}}), (t:Technique:{LABEL} {{mitre_id: 'T1059'}}),
+          (sec:Sector:{LABEL} {{name: 'energy'}}), (i:Indicator:{LABEL} {{value: '203.0.113.5'}})
+    REMOVE d.published
+    CREATE (partner:Malware:{LABEL} {{name: 'partner-family', uuid: 'u-partner'}})
+    CREATE (a)-[:REPORTS_MALWARE {{edgeguard_managed: true, match_type: 'source_report', cited_names: ['IOCONTROL']}}]->(m)
+    CREATE (a)-[:REPORTS_MALWARE {{edgeguard_managed: true, match_type: 'source_report'}}]->(partner)
+    CREATE (a)-[:REPORTS_ACTOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(ac)
+    CREATE (a)-[:REPORTS_CVE {{edgeguard_managed: true, match_type: 'source_report'}}]->(cve)
+    CREATE (a)-[:REPORTS_TECHNIQUE {{edgeguard_managed: true, match_type: 'source_report', cited_ids: ['T1059']}}]->(t)
+    CREATE (a)-[:STATES_TARGETED_SECTOR {{edgeguard_managed: true, match_type: 'source_report',
+            cited_industries: ['Energy']}}]->(sec)
+    CREATE (a)-[:REPORTS_INDICATOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(i)
+    CREATE (c)-[:REPORTS_MALWARE {{edgeguard_managed: true, match_type: 'source_report'}}]->(m)
+    CREATE (c)-[:REPORTS_ACTOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(ac)
+    CREATE (b)-[:REPORTS_ACTOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(ac)
+    CREATE (v)-[:ADVISES_ON_CVE {{edgeguard_managed: true, match_type: 'source_report', summary: 'pair summary v',
+            summary_truncated: false, remediation_categories: ['vendor_fix'], affected_product_names: ['openPDC'],
+            affected_product_count: 1, affected_products_truncated: false}}]->(cve)
+    CREATE (v)-[:STATES_DEPLOYMENT_SECTOR {{edgeguard_managed: true, match_type: 'source_report',
+            cited_sectors: ['Energy']}}]->(sec)
+    CREATE (w)-[:ADVISES_ON_CVE {{edgeguard_managed: true, match_type: 'source_report', summary: 'pair summary w',
+            remediation_categories: ['none_available'], affected_product_count: 2}}]->(cve)
+    CREATE (x)-[:ADVISES_ON_CVE {{edgeguard_managed: true, match_type: 'source_report', affected_product_count: 1}}]->(cve)
+    WITH a
+    MATCH (tx:Technique:{LABEL}) WHERE tx.mitre_id STARTS WITH 'T10' AND tx.mitre_id <> 'T1059'
+    CREATE (a)-[:REPORTS_TECHNIQUE {{edgeguard_managed: true, match_type: 'source_report'}}]->(tx)
+    """
+    refs = {k: r["record_ref"] for k, r in {"a": a, "b": b, "c": c, "d": d, "v": v, "w": w, "x": x}.items()}
+    with raw_driver.session() as session:
+        session.run(links, **refs).consume()
+    return {"a": a, "b": b, "c": c, "d": d, "v": v, "w": w, "x": x}
+
+
+def _refs(body, records):
+    by_ref = {r["record_ref"]: k for k, r in records.items()}
+    return [by_ref[item["record_ref"]] for item in body["reports"]]
+
+
+def test_the_report_list_orders_by_published_with_nulls_last_and_counts_the_links(client, raw_driver, rest):
+    """``GET /reports`` on stored nodes: newest ``published`` first, the undated report last, ties by ``record_ref``
+    (the amber copy ``alienvault_otx:000...`` before ``a``); the totals count EdgeGuard targets only (the partner
+    malware is not counted or named); an open report names its first 10 links per kind in natural-key order, the
+    restricted ones show their totals and null name lists (B61) and no text."""
+    recs = _write_report_graph(client, raw_driver)
+    body = rest.get("/reports").json()
+    assert _refs(body, recs) == ["v", "x", "w", "c", "a", "b", "d"]
+    assert (body["total"], body["limit"], body["offset"]) == (7, 20, 0)
+    items = dict(zip(_refs(body, recs), body["reports"], strict=True))
+    a = items["a"]
+    assert a["title"] == recs["a"]["title"] and a["text_withheld"] is False and a["node_label"] == "ThreatReport"
+    assert a["published"].startswith("2024-12-11T19:19:59.738")
+    assert (a["malware"], a["actors"], a["cves"], a["sectors"]) == (
+        ["emotet"],
+        ["apt28"],
+        ["CVE-2021-44228"],
+        ["energy"],
+    )
+    assert a["techniques"] == [f"T10{k:02d}" for k in range(1, 11)]
+    totals = {k: a[k] for k in a if k.endswith("_total")}
+    assert totals == {
+        "indicators_total": 1,
+        "cves_total": 1,
+        "malware_total": 1,
+        "actors_total": 1,
+        "techniques_total": 13,
+        "sectors_total": 1,
+    }
+    c = items["c"]
+    assert c["text_withheld"] is True and "title" not in c and "summary" not in c and "report_tags" not in c
+    assert [c[k] for k in ("malware", "actors", "cves", "techniques", "sectors")] == [None] * 5
+    assert (c["malware_total"], c["actors_total"], c["techniques_total"]) == (1, 1, 0)
+    v = items["v"]
+    assert (v["cves"], v["cves_total"], v["sectors_total"]) == (["CVE-2021-44228"], 1, 1)
+    assert "malware" not in v and "indicators_total" not in v and v["node_label"] == "VulnerabilityAdvisory"
+    x = items["x"]
+    assert x["cves"] is None and x["cves_total"] == 1 and "vendors" not in x
+    assert {k: items["d"][k] for k in totals} == dict.fromkeys(totals, 0) and "published" not in items["d"]
+    for item in body["reports"]:
+        assert not {"record_digest", "link_versions", "links_updated_at", "edgeguard_managed"} & set(item)
+    page = rest.get("/reports?limit=2&offset=1").json()
+    assert _refs(page, recs) == ["x", "w"] and page["total"] == 7
+
+
+def test_the_report_list_filters_on_stored_values(client, raw_driver, rest):
+    """since / until against the stored DATETIME (``>=`` and ``<``; a value without a zone is UTC, an offset is
+    honoured), the source, zone, country (with and without Worldwide), vendor, link filters (open reports only)
+    and linked."""
+    recs = _write_report_graph(client, raw_driver)
+
+    def refs(query):
+        resp = rest.get(f"/reports?{query}")
+        assert resp.status_code == 200, (query, resp.text)
+        return _refs(resp.json(), recs)
+
+    assert refs("since=2024-12-11T19:19:59.738Z") == ["v", "x", "w", "c", "a"]
+    assert refs("until=2024-12-11T19:19:59.738Z") == ["b"]
+    assert refs("since=2025-05-29T06:00:00") == ["v", "x", "w"]
+    assert refs("since=2025-05-29T08:00:01%2B02:00") == ["v"]
+    assert refs("since=2015-01-01&until=2025-01-01") == ["c", "a", "b"]
+    assert refs("source=otx") == ["c", "a", "b", "d"]
+    assert refs("source=cisa_ics") == ["v", "x", "w"]
+    assert refs("zone=energy") == ["a", "d"]
+    assert refs("deployment_zone=energy") == ["v"]
+    assert refs("country=us") == ["a", "d"]
+    assert refs("country=US&include_worldwide=true") == ["v", "w", "a", "d"]
+    assert refs("vendor=GRID%20protection%20alliance") == ["v"]
+    assert refs("malware=EMOTET") == ["a"]
+    assert refs("actor=APT28") == ["a", "b"]
+    assert refs("cve=cve-2021-44228") == ["v", "w", "a"]
+    assert refs("linked=true") == ["v", "x", "w", "c", "a", "b"]
+    assert refs("linked=false") == ["d"]
+    assert rest.get("/reports?actor=APT28").json()["total"] == 2
+
+
+def test_one_report_lists_its_links_per_type(client, raw_driver, rest):
+    """``GET /reports/{identifier}`` by record_ref, uuid and ``report--<UUID>``: one entry per link type of the label,
+    EdgeGuard targets only, items in natural-key order with the edge facts (``cited_ids``, ``match_type``, the
+    ADVISES_ON_CVE pair facts); a restricted report shows its totals and no items; an unknown one is a 404."""
+    import report_records as rr
+
+    recs = _write_report_graph(client, raw_driver)
+    a = rest.get(f"/reports/{recs['a']['record_ref']}").json()
+    assert a["report"]["record_id"] == recs["a"]["record_id"] and a["report"]["text_withheld"] is False
+    entries = {e["relationship_type"]: e for e in a["links"]}
+    assert list(entries) == [
+        "REPORTS_INDICATOR",
+        "REPORTS_CVE",
+        "REPORTS_MALWARE",
+        "REPORTS_ACTOR",
+        "REPORTS_TECHNIQUE",
+        "STATES_TARGETED_SECTOR",
+    ]
+    assert entries["REPORTS_INDICATOR"]["items"] == [
+        {"indicator_type": "ipv4", "value": "203.0.113.5", "active": True, "match_type": "source_report"}
+    ]
+    assert entries["REPORTS_MALWARE"] == {
+        "relationship_type": "REPORTS_MALWARE",
+        "target_label": "Malware",
+        "total": 1,
+        "items": [{"name": "emotet"}],
+    }
+    techniques = entries["REPORTS_TECHNIQUE"]
+    assert techniques["total"] == 13 and [i["mitre_id"] for i in techniques["items"]] == sorted(
+        [f"T10{k:02d}" for k in range(1, 13)] + ["T1059"]
+    )
+    assert techniques["items"][-1] == {
+        "mitre_id": "T1059",
+        "name": "Command and Scripting Interpreter",
+        "cited_ids": ["T1059"],
+    }
+    assert entries["REPORTS_CVE"]["items"] == [{"cve_id": "CVE-2021-44228", "cvss_score": 10.0, "severity": "CRITICAL"}]
+    assert entries["STATES_TARGETED_SECTOR"]["items"] == [{"name": "energy", "cited_industries": ["Energy"]}]
+
+    v_uuid = rr.record_uuid(recs["v"])
+    for identifier in (v_uuid, v_uuid.upper(), f"report--{v_uuid.upper()}"):
+        v = rest.get(f"/reports/{identifier}").json()
+        assert v["report"]["record_ref"] == recs["v"]["record_ref"], identifier
+    advises, deployment = v["links"]
+    assert advises["items"] == [
+        {
+            "cve_id": "CVE-2021-44228",
+            "cvss_score": 10.0,
+            "severity": "CRITICAL",
+            "summary": "pair summary v",
+            "summary_truncated": False,
+            "remediation_categories": ["vendor_fix"],
+            "affected_product_names": ["openPDC"],
+            "affected_product_count": 1,
+            "affected_products_truncated": False,
+        }
+    ]
+    assert deployment == {
+        "relationship_type": "STATES_DEPLOYMENT_SECTOR",
+        "target_label": "Sector",
+        "total": 1,
+        "items": [{"name": "energy", "cited_sectors": ["Energy"]}],
+    }
+    c = rest.get(f"/reports/{recs['c']['record_ref']}").json()
+    assert c["report"]["text_withheld"] is True and "title" not in c["report"]
+    assert {e["relationship_type"]: (e["total"], e["items"]) for e in c["links"]}["REPORTS_ACTOR"] == (1, None)
+    assert all(e["items"] is None for e in c["links"])
+    missing = rest.get("/reports/alienvault_otx:ffffffffffffffffffffffff0")
+    assert missing.status_code == 404 and missing.json() == {"detail": "Report not found"}
+
+
+def test_the_advisories_of_a_cve_newest_first_restricted_counted(client, raw_driver, rest):
+    recs = _write_report_graph(client, raw_driver)
+    body = rest.get("/vulnerabilities/cve%202021%2044228/advisories").json()
+    assert body["cve_id"] == "CVE-2021-44228"
+    assert [i["advisory"]["record_ref"] for i in body["advisories"]] == [
+        recs["v"]["record_ref"],
+        recs["w"]["record_ref"],
+    ]
+    assert (body["total"], body["restricted_total"]) == (2, 1)
+    assert body["advisories"][0]["remediation_categories"] == ["vendor_fix"]
+    assert body["advisories"][1]["summary"] == "pair summary w" and body["advisories"][1]["affected_product_count"] == 2
+    assert body["advisories"][0]["advisory"]["title"] == recs["v"]["title"]
+    none = rest.get("/vulnerabilities/CVE-2020-0001/advisories").json()
+    assert (none["advisories"], none["total"], none["restricted_total"]) == ([], 0, 0)
+
+
+def test_the_actor_summary_lists_its_newest_open_reports(client, raw_driver, rest):
+    """PR9-11 (B66): the newest open ThreatReports that name the actor, the amber copy counted, not listed."""
+    recs = _write_report_graph(client, raw_driver)
+    data = rest.get("/actors/APT28/summary").json()
+    assert [r["record_ref"] for r in data["reports"]] == [recs["a"]["record_ref"], recs["b"]["record_ref"]]
+    assert data["reports"][0] == {
+        "record_ref": recs["a"]["record_ref"],
+        "title": recs["a"]["title"],
+        "published": data["reports"][0]["published"],
+        "url": recs["a"]["url"],
+    }
+    assert data["reports"][0]["published"].startswith("2024-12-11T19:19:59.738")
+    assert data["reports_total"] == 3
+    assert data["campaigns"] == ["apt28 campaign"]
+
+
+def test_the_actor_summary_keeps_five_reports(client, raw_driver, rest):
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (ac:ThreatActor:{LABEL} {{name: 'apt28'}}) UNWIND range(1, 7) AS k "
+            f"CREATE (r:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:' + toString(k), uuid: 'u-r' + toString(k), "
+            "edgeguard_managed: true, tlp: 'white', title: 'pulse ' + toString(k), "
+            "published: datetime('2026-11-0' + toString(k) + 'T00:00:00Z')}) "
+            "CREATE (r)-[:REPORTS_ACTOR {edgeguard_managed: true}]->(ac)"
+        ).consume()
+    data = rest.get("/actors/apt28/summary").json()
+    assert [r["title"] for r in data["reports"]] == [f"pulse {k}" for k in (7, 6, 5, 4, 3)]
+    assert data["reports_total"] == 7
+
+
+def test_the_indicator_search_lists_at_most_ten_reports(raw_driver, rest):
+    """PR4-12 (T9-20): the ThreatReport kind of ``/search/indicator``, newest first, at most 10 of 12."""
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (i:Indicator:{LABEL} {{value: '203.0.113.5'}}) UNWIND range(10, 21) AS k "
+            f"CREATE (r:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:' + toString(k), uuid: 'u-s' + toString(k), "
+            "edgeguard_managed: true, tlp: 'white', title: 'pulse ' + toString(k), "
+            "published: datetime('2026-10-' + toString(k) + 'T00:00:00Z')}) "
+            "CREATE (r)-[:REPORTS_INDICATOR {edgeguard_managed: true, match_type: 'source_report'}]->(i)"
+        ).consume()
+    body = rest.post("/search/indicator", json={"value": "203.0.113.5"}).json()
+    reports = [
+        n for n, rel in zip(body["related"], body["relationships"], strict=True) if "ThreatReport" in rel["labels"]
+    ]
+    assert [r["title"] for r in reports] == [f"pulse {k}" for k in range(21, 11, -1)]
+
+
+def _index_names(raw_driver):
+    with raw_driver.session() as session:
+        return {r["name"] for r in session.run("SHOW INDEXES YIELD name RETURN name")}
+
+
+def test_full_text_search_on_the_real_indexes(client, raw_driver, rest):
+    """``GET /search`` on the two full-text indexes created from their definitions (``text_search``): every term is
+    required; the open reports that hold the words are found, the amber copy of the same record holds no text and is
+    not; an entity without a TLP counts at the deployment default; every input of the T9-7 table runs without a Lucene
+    parse error; a missing index is named in ``unavailable`` and 503 follows when every searched index is missing.
+    The indexes this test creates are dropped again."""
+    import text_search
+
+    recs = _write_report_graph(client, raw_driver)
+    before = _index_names(raw_driver)
+    try:
+        with raw_driver.session() as session:
+            for definition in text_search.FULLTEXT_INDEX_DEFINITIONS.values():
+                session.run(definition).consume()
+            session.run("CALL db.awaitIndexes(120)").consume()
+        body = rest.get("/search?q=IOCONTROL%20cyberweapon").json()
+        assert body["terms"] == ["IOCONTROL", "cyberweapon"] and body["unavailable"] == []
+        assert sorted(h["record_ref"] for h in body["reports"]) == sorted(
+            [recs["a"]["record_ref"], recs["d"]["record_ref"]]
+        )
+        assert all(h["text_withheld"] is False and h["score"] > 0 for h in body["reports"])
+        assert rest.get("/search?q=IOCONTROL%20shellshock").json()["reports"] == []  # AND: both words required
+        green = rest.get("/search?q=ChinaZ&kind=reports").json()
+        assert [h["record_ref"] for h in green["reports"]] == [recs["b"]["record_ref"]] and green["entities"] == []
+        entities = rest.get("/search?q=emotet&kind=entities").json()
+        assert entities["reports"] == [] and entities["entities"][0]["name"] == "emotet"
+        assert entities["entities"][0]["node_label"] == "Malware" and entities["entities"][0]["tlp"] == "white"
+        for text in ("title:x", "*", "foo~2", '"unbalanced', "(a", "a AND OR b", "NOT x", "x\\", "a/b", "&&", "||",
+                     "🔥", "IOCONTROL​"):  # fmt: skip
+            resp = rest.get("/search", params={"q": text})
+            assert resp.status_code == 200, (text, resp.text)
+        assert len(rest.get("/search", params={"q": "IOCONTROL​"}).json()["reports"]) == 2
+        with raw_driver.session() as session:
+            session.run(f"DROP INDEX {text_search.REPORT_TEXT_INDEX} IF EXISTS").consume()
+        partial = rest.get("/search?q=emotet").json()
+        assert partial["unavailable"] == ["report_text"] and partial["entities"][0]["name"] == "emotet"
+        gone = rest.get("/search?q=emotet&kind=reports")
+        assert gone.status_code == 503 and "unavailable" in gone.json()["detail"].lower()
+    finally:
+        with raw_driver.session() as session:
+            for name in sorted(_index_names(raw_driver) - before):
+                session.run(f"DROP INDEX `{name}` IF EXISTS").consume()
+    assert _index_names(raw_driver) == before

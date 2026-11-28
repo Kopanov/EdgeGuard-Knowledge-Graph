@@ -184,7 +184,7 @@ Every retrieval path and its coverage per label: [docs/RUNBOOK.md § Retrieving 
 
 | Interface | Address | Use |
 |---|---|---|
-| REST API | `127.0.0.1:8000` | Sector queries, indicator search, actor summaries |
+| REST API | `127.0.0.1:8000` | Sector queries, indicator search, actor summaries, report records, full-text search |
 | STIX 2.1 export | REST `/stix/export/…` | Bundles around an indicator, actor, technique or CVE |
 | Wazuh CDB export | REST `/export/wazuh/cdb` | Indicator and CVE lists for Wazuh rules |
 | GraphQL API | `127.0.0.1:4001` | CVEs, indicators, actors, malware, tools, techniques, campaigns |
