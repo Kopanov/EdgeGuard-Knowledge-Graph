@@ -775,7 +775,13 @@ These three bridges are planned; no pipeline path writes them today. The Vulnera
 > edges, so an entity merges across sources on its natural key alone. The
 > constraints below mirror the live Cypher in `Neo4jClient.create_constraints`
 > (`src/neo4j_client.py`). **Single source of truth** is the source file;
-> this block is a snapshot and may drift between releases.
+> this block is a snapshot and may drift between releases. The schema setup
+> creates each constraint `IF NOT EXISTS` and never drops a live one: an old
+> constraint is dropped only in a shape EdgeGuard declared under its name and
+> no longer declares (`src/constraint_shapes.py`: the compound keys of
+> v2026.3.28 that end in `tag`, and `vulnerability_key`). A constraint Neo4j
+> cannot build (nodes that break it) is logged at WARNING (`[SCHEMA]`) and
+> counted as an error.
 
 ```cypher
 // EdgeGuard constraints — single-key (no tag); entities merge across sources
@@ -1170,6 +1176,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Constraints: the schema setup drops the compound keys of v2026.3.28 only in their old shape, so it no longer drops and rebuilds the live keys at every startup; a constraint it cannot create is a WARNING and an error.
 - 2026-11-28 — Constraints: 20, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`); the old key `vulnerability_key` is dropped only in a shape EdgeGuard declared.
 - 2026-11-28 — Report routes: each linked node counted and listed once, edge facts from EdgeGuard's own link only; `/vulnerabilities/{cve_id}/advisories` and the actor summary count open reports only (`restricted_total` removed); the stated-value filters of `/reports` match open reports only; an identifier over 300 characters is the fixed 404; the access log keeps paths without query strings; the report view fields are typed in the OpenAPI document.
 - 2026-11-28 — STIX: the `report` export type (`report_object_refs` in `/stix/types`), CISA ICS advisories in `cve` bundles and extension definition 1.8.0 with the report properties and the NVD, KEV, ATT&CK and file node facts.

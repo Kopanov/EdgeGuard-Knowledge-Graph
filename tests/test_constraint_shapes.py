@@ -358,3 +358,99 @@ def test_validate_does_not_judge_findings_as_edgeguard_nodes():
     block = text[start : text.index("\ndef ", start + 1)]
     assert "n:Indicator OR n:CVE OR n:Malware" in block and '"Indicator",' in block
     assert '"Vulnerability"' not in block and "n:Vulnerability" not in block
+
+
+# --------------------------------------------------------------------------- #
+# The compound keys of v2026.3.28 (2026-11-28): dropped by shape, the live keys never
+# --------------------------------------------------------------------------- #
+
+_COMPOUND = {
+    "cve_key": ("CVE", ("cve_id", "tag")),
+    "indicator_key": ("Indicator", ("indicator_type", "value", "tag")),
+    "malware_key": ("Malware", ("name", "tag")),
+    "actor_key": ("ThreatActor", ("name", "tag")),
+    "technique_key": ("Technique", ("mitre_id", "tag")),
+    "tactic_key": ("Tactic", ("mitre_id", "tag")),
+    "campaign_key": ("Campaign", ("name", "tag")),
+    "cvssv2_key": ("CVSSv2", ("cve_id", "tag")),
+    "cvssv30_key": ("CVSSv30", ("cve_id", "tag")),
+    "cvssv31_key": ("CVSSv31", ("cve_id", "tag")),
+    "cvssv40_key": ("CVSSv40", ("cve_id", "tag")),
+}
+
+
+def _declared():
+    src = inspect.getsource(nc.Neo4jClient.create_constraints)
+    return {
+        name: (label, [p.strip().split(".", 1)[1] for p in props.split(",")])
+        for name, label, props in re.findall(
+            r"CREATE CONSTRAINT (\w+) IF NOT EXISTS FOR \(\w+:(\w+)\) REQUIRE \(([^)]*)\) IS UNIQUE", src
+        )
+    }
+
+
+class TestCompoundKeys:
+    def test_the_table_holds_exactly_the_old_shapes(self):
+        """The shapes of v2026.3.28 (13ce3e45). ``tool_key`` came on 2026-03-31 with its single key and never had
+        another, so it has no entry."""
+        table = {k: v for k, v in cs.OBSOLETE_CONSTRAINT_SHAPES.items() if k != "vulnerability_key"}
+        assert table == {name: (shape,) for name, shape in _COMPOUND.items()}
+        assert "tool_key" not in cs.OBSOLETE_CONSTRAINT_SHAPES
+
+    def test_each_name_is_declared_with_its_single_key(self):
+        declared = _declared()
+        for name, (label, props) in _COMPOUND.items():
+            assert declared[name] == (label, [p for p in props if p != "tag"]), name
+
+    def test_no_live_key_is_dropped_by_name(self):
+        src = inspect.getsource(nc.Neo4jClient.create_constraints)
+        by_name = set(re.findall(r"DROP CONSTRAINT (\w+) IF EXISTS", src))
+        assert not by_name & set(_declared()), sorted(by_name & set(_declared()))
+        assert by_name == {
+            "device_key",
+            "networkservice_key",
+            "softwareversion_key",
+            "application_key",
+            "role_key",
+            "user_key",
+        }
+
+    @pytest.mark.parametrize("name", sorted(_COMPOUND))
+    def test_the_old_shape_is_dropped_and_the_live_one_kept(self, name):
+        label, props = _COMPOUND[name]
+        old = _constraint(name, [label], list(props))
+        live = _constraint(name, [label], [p for p in props if p != "tag"])
+        session = _Session([old])
+        assert nc.Neo4jClient._drop_obsolete_constraints(session) == 0
+        assert _drops(session) == [f"DROP CONSTRAINT {name} IF EXISTS"]
+        session = _Session([live])
+        assert nc.Neo4jClient._drop_obsolete_constraints(session) == 0
+        assert _drops(session) == []
+
+    def test_a_setup_on_the_live_schema_drops_nothing_of_it(self):
+        client = nc.Neo4jClient.__new__(nc.Neo4jClient)
+        rows = [_constraint(n, [lbl], props) for n, (lbl, props) in _declared().items()]
+        session = _Session(rows)
+        client.driver = _Driver(session)
+        assert client.create_constraints()[1] == 0
+        dropped = {s.split()[2] for s in _drops(session)}
+        assert not dropped & set(_declared()), dropped
+
+
+class _FailingCreateSession(_Session):
+    def run(self, query, parameters=None, **kwargs):
+        if query.startswith("CREATE CONSTRAINT cve_key "):
+            raise nc.neo4j_exceptions.DatabaseError("Neo.DatabaseError.Schema.ConstraintCreationFailed")
+        return super().run(query, parameters, **kwargs)
+
+
+def test_a_constraint_neo4j_cannot_create_counts_as_an_error(caplog):
+    """A DatabaseError on CREATE (``ConstraintCreationFailed``: nodes that break the key) is an error and a WARNING;
+    until 2026-11-28 it counted as a success at DEBUG, so a lost key went unnoticed."""
+    client = nc.Neo4jClient.__new__(nc.Neo4jClient)
+    session = _FailingCreateSession([])
+    client.driver = _Driver(session)
+    with caplog.at_level(logging.WARNING, logger="neo4j_client"):
+        made, errors = client.create_constraints()
+    assert errors == 1 and made == len(_declared()) - 1
+    assert "[SCHEMA] constraint not created: CREATE CONSTRAINT cve_key" in caplog.text

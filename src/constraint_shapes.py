@@ -3,7 +3,10 @@
 ``Neo4jClient.create_constraints`` reads ``OBSOLETE_CONSTRAINTS_QUERY`` once and drops a constraint of
 ``OBSOLETE_CONSTRAINT_SHAPES`` only when it is a uniqueness constraint whose label and properties are a shape EdgeGuard
 declared under that name and no longer declares. A database an older build created converges without manual DDL, and
-a constraint another system created under one of these names in another shape stays.
+a constraint another system created under one of these names in another shape stays. A live key is never dropped:
+until 2026-11-28 the schema setup dropped the compound keys of v2026.3.28 by name, and so dropped and rebuilt the
+single keys declared under the same names at every startup (13 uniqueness indexes, 13 s for ``indicator_key`` on
+the test instance), with no uniqueness in between and a failed rebuild unnoticed.
 
 ``Vulnerability`` is the ResilMesh scanner finding. A scanner reports the same CVE on several hosts or software
 versions, each as a finding of its own, so several findings share one ``cve_id``. EdgeGuard declares no constraint on
@@ -30,6 +33,18 @@ UNIQUENESS_TYPES: Tuple[str, ...] = ("NODE_PROPERTY_UNIQUENESS", "UNIQUENESS")
 OBSOLETE_CONSTRAINT_SHAPES: Dict[str, Tuple[Tuple[str, Tuple[str, ...]], ...]] = {
     # from v2026.3.28 on (cve_id, tag), from 2026-03-31 on (cve_id); declared until 2026-11-28
     "vulnerability_key": (("Vulnerability", ("cve_id",)), ("Vulnerability", ("cve_id", "tag"))),
+    # the compound keys of v2026.3.28, which ended in ``tag``; since 2026-03-31 these names hold single keys
+    "cve_key": (("CVE", ("cve_id", "tag")),),
+    "indicator_key": (("Indicator", ("indicator_type", "value", "tag")),),
+    "malware_key": (("Malware", ("name", "tag")),),
+    "actor_key": (("ThreatActor", ("name", "tag")),),
+    "technique_key": (("Technique", ("mitre_id", "tag")),),
+    "tactic_key": (("Tactic", ("mitre_id", "tag")),),
+    "campaign_key": (("Campaign", ("name", "tag")),),
+    "cvssv2_key": (("CVSSv2", ("cve_id", "tag")),),
+    "cvssv30_key": (("CVSSv30", ("cve_id", "tag")),),
+    "cvssv31_key": (("CVSSv31", ("cve_id", "tag")),),
+    "cvssv40_key": (("CVSSv40", ("cve_id", "tag")),),
 }
 
 OBSOLETE_CONSTRAINTS_QUERY = (

@@ -217,6 +217,16 @@ class TestSharedSchema:
         # so a constraint ResilMesh names so for its own finding key stays
         assert "vulnerability_key" not in created
         assert "vulnerability_key" not in dropped, "vulnerability_key must be dropped by shape, not by name"
+        # 2026-11-28: no live key is dropped by name; the six partner names are the only name-only drops
+        assert dropped == {
+            "device_key",
+            "networkservice_key",
+            "softwareversion_key",
+            "application_key",
+            "role_key",
+            "user_key",
+        }
+        assert not dropped & set(created)
         assert set(constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES["vulnerability_key"]) == {
             ("Vulnerability", ("cve_id",)),
             ("Vulnerability", ("cve_id", "tag")),

@@ -3617,22 +3617,10 @@ class Neo4jClient:
         with self.driver.session() as session:
             error_count += self._drop_obsolete_constraints(session)
 
-        # Migration: drop old compound (name/cve_id, tag) constraints before creating
-        # single-key ones. Harmless if they don't exist (IF EXISTS).
+        # 2026-11-28: the compound (name/cve_id, tag) keys of v2026.3.28 are dropped by shape above, so the
+        # single keys declared under the same names are never dropped; until 2026-11-28 a name-only drop here
+        # dropped and rebuilt them at every schema setup.
         old_constraints = [
-            "DROP CONSTRAINT cve_key IF EXISTS",
-            "DROP CONSTRAINT malware_key IF EXISTS",
-            "DROP CONSTRAINT actor_key IF EXISTS",
-            "DROP CONSTRAINT technique_key IF EXISTS",
-            "DROP CONSTRAINT tactic_key IF EXISTS",
-            "DROP CONSTRAINT campaign_key IF EXISTS",
-            "DROP CONSTRAINT tool_key IF EXISTS",
-            "DROP CONSTRAINT indicator_key IF EXISTS",
-            # Drop old compound CVSS constraints (cve_id, tag) → single-key (cve_id)
-            "DROP CONSTRAINT cvssv31_key IF EXISTS",
-            "DROP CONSTRAINT cvssv2_key IF EXISTS",
-            "DROP CONSTRAINT cvssv30_key IF EXISTS",
-            "DROP CONSTRAINT cvssv40_key IF EXISTS",
             # 2026-10 shared-database contract: UNIQUE constraints EdgeGuard used to declare on
             # partner-owned labels (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT). Dropped on every run
             # so a database created by an older build converges without manual DDL; a no-op once absent.
@@ -3745,9 +3733,11 @@ class Neo4jClient:
                     logger.info(f"Constraint created: {constraint[:50]}...")
                     success_count += 1
                 except neo4j_exceptions.DatabaseError as e:
-                    # Constraint may already exist or be unsupported
-                    logger.debug(f"Constraint (may exist): {e}")
-                    success_count += 1  # Not a failure if it exists
+                    # 2026-11-28: an error, not a success. ``IF NOT EXISTS`` makes an existing constraint a no-op;
+                    # a DatabaseError is a constraint Neo4j could not build (``ConstraintCreationFailed``: nodes
+                    # that break it), so the key is missing until the data is fixed.
+                    logger.warning("[SCHEMA] constraint not created: %s (%s: %s)", constraint[:90], type(e).__name__, e)
+                    error_count += 1
                 except Exception as e:
                     logger.warning(f"Constraint error: {e}")
                     error_count += 1

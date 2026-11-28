@@ -129,7 +129,10 @@ if a constraint is declared for it. The six partner names are dropped by name
 (`DROP CONSTRAINT <name> IF EXISTS`); a constraint name another system may
 reuse is dropped only in a shape EdgeGuard declared under it
 (`src/constraint_shapes.py`, `OBSOLETE_CONSTRAINT_SHAPES`), as
-`vulnerability_key` is.
+`vulnerability_key` is. To change the key of a constraint, add its old shape
+under its name there: the schema setup then drops the old one and creates the
+new one, and never drops the live key (a drop by name would rebuild it at every
+startup, with no uniqueness in between).
 
 ### 5. Add a uuid index
 
@@ -391,6 +394,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Changing a constraint's key: add the old shape to `OBSOLETE_CONSTRAINT_SHAPES`; never drop a live key by name.
 - 2026-11-28 — Shared labels: `Vulnerability` joins them; an old constraint whose name another system may reuse is dropped by shape (`src/constraint_shapes.py`).
 - 2026-11-28 — The checklist names 16 touchpoints (the report labels `ThreatReport` and `VulnerabilityAdvisory` showed nine more than the seven listed): the stats labels after `_ALLOWED_NODE_LABELS`, the per-source and per-zone counts, the CLI, health check and DAG quality-check lists, the never-aging list, the guard test and the acceptance lists; plus the removal of stale sector labels by a label that sets its own, and the delivery counts a label with one `SOURCED_FROM` edge per source record must stay out of.
 - 2026-11-02 — A label with a `zone` list is added to `SECTOR_LABELLED_NODE_LABELS` (touchpoint 7, no test catches its omission), so that `apply_sector_labels` gives its nodes their sector labels and `sector_labels_follow_zones` checks them; the checklist named six touchpoints.
