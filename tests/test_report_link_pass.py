@@ -481,6 +481,23 @@ class TestRelink:
         assert not [p for p in misp.paths("GET") if p.startswith("/eventReports/view/")]
         assert OTX_REFS[0] not in graph.nodes, "absent from its complete listing: deleted"
 
+    def test_a_row_of_the_run_that_does_not_bind_is_not_read_again(self):
+        """The row of a due node is listed this run in another event (its node names event 302, which the run does
+        not list) and does not bind there (it names event 302): it counts once, as a rejected row of the run, and
+        the node is not read again by its uuid."""
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        _due_now(graph, ref)
+        events = _events(201, 302)
+        other = copy.deepcopy(events[OTX_EVENT])
+        other.update(id="250", info="EdgeGuard-alienvault_otx-2026-11-25", Attribute=[])
+        other["EventReport"] = [r for r in other["EventReport"] if r["uuid"] == OTX_UUIDS[ref]]
+        misp = ReportMisp({**events, "250": other})
+        sync = _phase({ICS_EVENT: events[ICS_EVENT], "250": other}, graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{OTX_UUIDS[ref]}" not in misp.paths("GET")
+        assert sync.stats["report_records_rejected"]["alienvault_otx"] == {"rejected/event_id": 1}
+        assert sync.stats["report_records"]["alienvault_otx"]["listed"] == 1 and sync.stats["report_relink"]["due"] == 0
+
     def test_nothing_listed_but_a_record_due_runs_the_pass(self):
         graph = _linked_graph()
         _due_now(graph, OTX_REFS[1])

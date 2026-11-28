@@ -313,10 +313,12 @@ clearing:
    docker compose build && docker compose up -d --force-recreate
    ```
    Deployed onto a graph that is kept (no wipe and fresh baseline, e.g. a host updated between baselines), the
-   first MISP → Neo4j sync after the update that brings report nodes runs in full by itself: the sync state file
-   carries no `report_nodes` marker yet, so `run_neo4j_sync` logs `Sync mode: FULL — the state file predates
-   report nodes` and writes a node for every record, those of events no incremental run would list included; the
-   successful run stamps the marker. To do it at once, request a full sync (`NEO4J_FULL_SYNC=true`, RUNBOOK
+   first MISP → Neo4j sync after the update that brings report nodes, or their links, runs in full by itself: the
+   sync state file carries no `report_nodes` marker 2 yet (none before report nodes, 1 after a sync that wrote the
+   nodes but no links), so `run_neo4j_sync` logs `Sync mode: FULL — the state file predates report nodes or report
+   links` and writes and links every record in that run, those of events no incremental run would list included
+   (an incremental run reads at most `EDGEGUARD_REPORT_RELINK_MAX` of those per run); the successful run stamps the
+   marker. To do it at once, request a full sync (`NEO4J_FULL_SYNC=true`, RUNBOOK
    § "Requesting a full MISP → Neo4j sync"), then run the acceptance script with `--require-otx-reports
    --require-cisa-ics` and check that `report_schema_present` and `report_refs_resolve` pass.
    With the monitoring stack running, restart Prometheus after an update that changes `prometheus/alerts.yml`: `docker compose -f docker-compose.yml -f docker-compose.monitoring.yml restart prometheus`. The file is mounted on its own, so neither the recreate above nor `/-/reload` loads the new rules ([docs/PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md)).
@@ -754,6 +756,7 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — Fresh-baseline acceptance: the mandatory list-source fact checks `list_source_edge_facts`, `feed_fact_shapes` and `feed_fact_precision`. On the test instance's graph of 2026-11-26 (765,594 nodes, before the facts existed) each of their statements took at most 9 s. On a graph kept across this release, (f) of `feed_fact_precision` clears only on a rebuild or the one-off cleanup, not on a full sync.
 - 2026-11-28 — Report nodes on a kept graph: the first sync after the update runs in full by itself (the sync state file's `report_nodes` marker), with the acceptance check to run after it; the report checks also judge the stated name lists of restricted reports and the description on an OTX CVE's copy.
 - 2026-11-28 — Report records in the graph: the acceptance script judges the report nodes (`ThreatReport`, `VulnerabilityAdvisory`; the "Report nodes" row) and takes `--require-otx-reports`, `--report-state` and `--sync-state`; `cisa_ics_source_present` and `default_sources_delivered` count the edges of the items, never the report nodes' own edges.
+- 2026-11-28 — Report links on a kept graph: the sync state file's `report_nodes` marker is 2, so the first sync after the update that brings the links runs in full and links every record in that run.
 - 2026-11-28 — Report links: the six link types of a `ThreatReport` are EdgeGuard relationship types, and the provenance row also requires `match_type`, `confidence_score`, `tlp` and `link_version` on them.
 - 2026-11-08 — Feed-family INDICATES: of several nodes a label names without separators, the one ATT&CK node when every other is OTX-only; the detail lists those labels under `attack_preferred`.
 - 2026-11-08 — CISA ICS is on by default: step 2 runs the baseline with it and the acceptance script with `--require-cisa-ics`; step 6 turns it back on only for a graph built with `EDGEGUARD_ENABLE_CISA_ICS=false`; `default_sources_delivered` counts `cisa_ics` among the default sources. Step 0: the read-only check of the MISP writer key for report records (`MISPWriter.report_preflight`: `perm_tagger`, no `perm_sync_authoritative`, the report tags present or `perm_tag_editor`), with the fix when it fails. Step 4 runs the acceptance script with `--require-cisa-ics`.
