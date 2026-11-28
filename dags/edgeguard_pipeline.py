@@ -1646,8 +1646,33 @@ def _sync_window_overlap() -> timedelta:
     return overlap
 
 
+def _sync_xcom(sync) -> dict:
+    """The XCom of a successful MISP -> Neo4j sync task (2026-11-28): ``synced`` (True: the chain checks read the
+    XCom as the task's marker, so it stays truthy), ``report_records`` (the report rows by source and outcome) and
+    ``report_members_unresolved`` (members the report records name that the graph does not hold, by source and kind),
+    copied from the run's stats; empty when the stats hold none."""
+    stats = getattr(sync, "stats", None)
+    stats = stats if isinstance(stats, dict) else {}
+
+    def _counts(value) -> dict:
+        if not isinstance(value, dict):
+            return {}
+        return {
+            str(source): {str(k): int(v or 0) for k, v in inner.items()}
+            for source, inner in value.items()
+            if isinstance(inner, dict)
+        }
+
+    return {
+        "synced": True,
+        "report_records": _counts(stats.get("report_records")),
+        "report_members_unresolved": _counts(stats.get("report_members_unresolved")),
+    }
+
+
 def run_neo4j_sync(**context):
-    """Run the Neo4j sync pipeline."""
+    """Run the Neo4j sync pipeline. On success it returns ``_sync_xcom`` (``check_neo4j_quality`` logs the report
+    records from it)."""
     import json
 
     _skip_while_baseline_holds_lock("run_neo4j_sync", context)
@@ -1787,6 +1812,8 @@ def run_neo4j_sync(**context):
                 _clear_full_sync_request()
             logger.info("Neo4j sync completed successfully")
             record_dag_run("edgeguard_pipeline", "success")
+            # 2026-11-28: the report records of the run, for check_neo4j_quality.
+            return _sync_xcom(sync)
         else:
             detail = (
                 getattr(sync, "_last_sync_failure_reason", None)
@@ -2289,8 +2316,31 @@ def check_neo4j_quality(**kwargs):
         logger.info("Neo4j sync complete - %s", datetime.now(timezone.utc).isoformat())
         for label, count in counts.items():
             logger.info("%s: %s", label, count)
+        _log_sync_report_records(kwargs.get("ti") or kwargs.get("task_instance"))
     finally:
         client.close()
+
+
+def _log_sync_report_records(ti) -> None:
+    """Log the report records of the run's sync from the ``run_neo4j_sync`` XCom (``_sync_xcom``, 2026-11-28); nothing
+    when the sync skipped or the XCom cannot be read."""
+    if ti is None:
+        return
+    try:
+        xcom = ti.xcom_pull(task_ids="run_neo4j_sync")
+    except Exception as e:  # never fail the quality check on its log line
+        logger.debug("run_neo4j_sync XCom not readable: %s", e)
+        return
+    records = xcom.get("report_records") if isinstance(xcom, dict) else None
+    if not isinstance(records, dict):
+        return
+    for source, outcomes in sorted(records.items()):
+        if isinstance(outcomes, dict):
+            logger.info(
+                "Report records %s: %s",
+                source,
+                ", ".join(f"{outcome} {count}" for outcome, count in outcomes.items()),
+            )
 
 
 check_neo4j_quality_task = PythonOperator(
@@ -3135,6 +3185,8 @@ def run_baseline_full_sync(**context):
 
     from run_misp_to_neo4j import MISPToNeo4jSync
 
+    # 2026-11-28: the counter series the sync adds to (the rejected report rows) exist at 0 before it runs.
+    ensure_metrics_server()
     logger.info("[BASELINE] Starting full MISP→Neo4j sync (all history)")
     sync_started_at = datetime.now(timezone.utc)
     sync = MISPToNeo4jSync()
@@ -3166,8 +3218,9 @@ def run_baseline_full_sync(**context):
         logger.error(
             "[BASELINE] Failed to write sync state file %s: %s — the next scheduled sync runs in full", state_file, e
         )
-    # XCom marker read by assert_baseline_postconditions on Airflow 3 (2026-10-12).
-    return {"synced": True}
+    # XCom marker read by assert_baseline_postconditions on Airflow 3 (2026-10-12); since 2026-11-28 with the run's
+    # report records (``_sync_xcom``), which stays truthy for the chain check.
+    return _sync_xcom(sync)
 
 
 def run_baseline_build_relationships(**context):

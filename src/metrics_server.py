@@ -40,7 +40,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
-from typing import Dict, Optional
+from typing import Dict, Mapping, Optional, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -438,6 +438,52 @@ SYNC_EVENTS_PAGED_INCOMPLETE = Gauge(
     "Events of the most recent MISP->Neo4j sync run fetched in pages with fewer attribute rows than the "
     "MISP index lists ([PAGED-FETCH-INCOMPLETE])",
     multiprocess_mode="mostrecent",
+)
+
+# 2026-11-28: report records in the MISP -> Neo4j sync (``MISPToNeo4jSync._run_report_phase``). Per run, every
+# (source, outcome) pair is set, 0 when absent: the rows MISP listed (``listed``) and what became of each (written,
+# unchanged, deleted_in_misp, rejected, invalid, not_record, failed; they sum to ``listed``); the report nodes the run
+# deleted by reason; the report steps that failed (listing, writer organisation, node states, node write, links,
+# reconcile), which fail the run; and the members a report names that the graph does not hold. Read by
+# EdgeGuardSyncReportErrors. ``source`` is ``alienvault_otx``, ``cisa_ics`` or ``other`` (a row of neither source).
+SYNC_REPORT_RECORDS = Gauge(
+    "edgeguard_sync_report_records",
+    "Report rows of the most recent MISP->Neo4j sync run by source and outcome (listed = the sum of the others)",
+    ["source", "outcome"],
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_REPORT_NODES_DELETED = Gauge(
+    "edgeguard_sync_report_nodes_deleted",
+    "Report nodes the most recent MISP->Neo4j sync run deleted, by source and reason (row_deleted, absent_in_event, "
+    "event_gone)",
+    ["source", "reason"],
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_REPORT_ERRORS = Gauge(
+    "edgeguard_sync_report_errors",
+    "Report steps that failed in the most recent MISP->Neo4j sync run (listing, writer organisation, node states, "
+    "node write, links, reconcile); a value above 0 fails the run",
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
+    "edgeguard_sync_report_members_unresolved",
+    "Members the report records of the most recent MISP->Neo4j sync run name that the graph does not hold, by source "
+    "and kind",
+    ["source", "kind"],
+    multiprocess_mode="mostrecent",
+)
+
+# A counter, not a per-run gauge: an incremental run that does not list the event again would clear a gauge while the
+# record is still missing from the graph. ``reason`` is ``rejected/<step>`` or ``invalid/<step>``
+# (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``). Read by EdgeGuardSyncReportRecordsRejected.
+SYNC_REPORT_RECORDS_REJECTED = Counter(
+    "edgeguard_sync_report_records_rejected_total",
+    "Report rows the MISP->Neo4j sync did not take into the graph because they failed binding (rejected) or could "
+    "not be read (invalid), by source and reason",
+    ["source", "reason"],
 )
 
 # PR-N31 (post-PR-N29 follow-up, 2026-04-25): MISP fetch fallback activity.
@@ -960,6 +1006,11 @@ def start_series_at_zero() -> int:
     for source in REPORT_SOURCES:
         REPORT_PENDING_GIVEN_UP.labels(source=source).inc(0)
         created += 1
+    # 2026-11-28: the report rows the sync rejected, by source and reason (EdgeGuardSyncReportRecordsRejected).
+    for source in REPORT_SOURCES:
+        for reason in report_rejection_reasons():
+            SYNC_REPORT_RECORDS_REJECTED.labels(source=source, reason=reason).inc(0)
+            created += 1
     return created
 
 
@@ -1269,6 +1320,40 @@ def record_sync_event_accounting(
     SYNC_EVENTS_PROCESSED.set(max(events_processed, 0))
     SYNC_EVENTS_FAILED.set(max(events_failed, 0))
     SYNC_EVENTS_PAGED_INCOMPLETE.set(max(events_paged_incomplete, 0))
+
+
+def report_rejection_reasons() -> Tuple[str, ...]:
+    """The ``reason`` values of ``edgeguard_sync_report_records_rejected_total``: ``rejected/<step>`` and
+    ``invalid/<step>`` of ``report_records.classify_report``."""
+    from report_records import INVALID_REASONS, REJECTED_REASONS
+
+    return tuple(f"rejected/{r}" for r in REJECTED_REASONS) + tuple(f"invalid/{r}" for r in INVALID_REASONS)
+
+
+def record_sync_report_records(
+    report_records: Mapping[str, Mapping[str, int]],
+    nodes_deleted: Mapping[str, Mapping[str, int]],
+    report_errors: int,
+    members_unresolved: Mapping[str, Mapping[str, int]],
+    rejected: Optional[Mapping[str, Mapping[str, int]]] = None,
+) -> None:
+    """Export the report records of one MISP->Neo4j sync run (2026-11-28): every (source, outcome), (source,
+    reason) and (source, kind) pair the mappings hold is set, 0 included, so a pair that was not 0 in the previous
+    run is reset; *rejected* (rows by source and ``rejected/<step>`` / ``invalid/<step>``) is added to the counter."""
+    for source, outcomes in report_records.items():
+        for outcome, value in outcomes.items():
+            SYNC_REPORT_RECORDS.labels(source=source, outcome=outcome).set(max(int(value or 0), 0))
+    for source, reasons in nodes_deleted.items():
+        for reason, value in reasons.items():
+            SYNC_REPORT_NODES_DELETED.labels(source=source, reason=reason).set(max(int(value or 0), 0))
+    SYNC_REPORT_ERRORS.set(max(int(report_errors or 0), 0))
+    for source, kinds in members_unresolved.items():
+        for kind, value in kinds.items():
+            SYNC_REPORT_MEMBERS_UNRESOLVED.labels(source=source, kind=kind).set(max(int(value or 0), 0))
+    for source, reasons in (rejected or {}).items():
+        for reason, value in reasons.items():
+            if int(value or 0) > 0:
+                SYNC_REPORT_RECORDS_REJECTED.labels(source=source, reason=reason).inc(int(value))
 
 
 def record_neo4j_sync_task_limit(seconds: float) -> None:

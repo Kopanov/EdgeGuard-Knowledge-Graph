@@ -828,6 +828,18 @@ def report_pending_max_days() -> int:
     return max(1, _env_int("EDGEGUARD_REPORT_PENDING_MAX_DAYS", 7))
 
 
+REPORT_SYNC_MAX_DELETIONS_DEFAULT = 100
+
+
+def report_sync_max_deletions() -> int:
+    """``EDGEGUARD_REPORT_SYNC_MAX_DELETIONS`` (default 100; 0 disables deletion, 2026-11-28): the most report nodes
+    (``ThreatReport``, ``VulnerabilityAdvisory``) one MISP -> Neo4j sync may delete for records deleted in MISP or
+    gone from their event. A run that would delete more deletes none, logs ``[REPORT-SYNC-RECONCILE-REFUSED]`` and
+    fails. A value that is not a whole number, or is negative, uses the default."""
+    value = _env_int("EDGEGUARD_REPORT_SYNC_MAX_DELETIONS", REPORT_SYNC_MAX_DELETIONS_DEFAULT)
+    return value if value >= 0 else REPORT_SYNC_MAX_DELETIONS_DEFAULT
+
+
 def misp_public_url() -> Optional[str]:
     """``EDGEGUARD_MISP_PUBLIC_URL`` (optional, 2026-11-28): the address MISP's users open it at, without a trailing
     slash. When set, the API gives each report node its MISP page (``misp_report_url``,

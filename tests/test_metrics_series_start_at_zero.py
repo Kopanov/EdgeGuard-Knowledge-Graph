@@ -36,6 +36,19 @@ from report_records import REPORT_SOURCES  # noqa: E402
 
 COLLECTED = "edgeguard_indicators_collected_total"
 GIVEN_UP = "edgeguard_report_pending_given_up_total"
+REJECTED = "edgeguard_sync_report_records_rejected_total"
+# 2026-11-28: the reasons of the report rows the sync rejects (``report_records.classify_report``).
+REJECTION_REASONS = (
+    "rejected/event_id",
+    "rejected/event_name",
+    "rejected/org",
+    "rejected/org_untrusted",
+    "rejected/uuid",
+    "invalid/uuid",
+    "invalid/shape",
+    "invalid/schema",
+    "invalid/block",
+)
 
 # A task process: metrics_server imported as the DAG module imports it, then one step.
 _FUNCTION_CHILD = r"""
@@ -167,7 +180,8 @@ def _key(name: str, **labels: str) -> tuple:
 
 def _expected_zero_series() -> set:
     collected = {_key(COLLECTED, source=s, zone="global", status="success") for s in COLLECT_SOURCES_CANONICAL}
-    return collected | {_key(GIVEN_UP, source=s) for s in REPORT_SOURCES}
+    rejected = {_key(REJECTED, source=s, reason=r) for s in REPORT_SOURCES for r in REJECTION_REASONS}
+    return collected | {_key(GIVEN_UP, source=s) for s in REPORT_SOURCES} | rejected
 
 
 def _labelled(values: dict) -> set:
@@ -184,7 +198,11 @@ class TestMultiProcess:
         proc = _child(tmp_path, metrics_dir, _FUNCTION_CHILD, str(_SRC), "zero")
 
         expected = _expected_zero_series()
-        assert _line(proc, "CREATED=") == len(expected) == len(COLLECT_SOURCES_CANONICAL) + len(REPORT_SOURCES)
+        assert (
+            _line(proc, "CREATED=")
+            == len(expected)
+            == len(COLLECT_SOURCES_CANONICAL) + len(REPORT_SOURCES) * (1 + len(REJECTION_REASONS))
+        )
         values = _aggregate(metrics_dir)
         assert {key: values.get(key) for key in expected} == dict.fromkeys(expected, 0.0)
         # Nothing else: no gauge (a source that never runs gets no edgeguard_source_health series, so
@@ -203,7 +221,7 @@ class TestMultiProcess:
         assert values[_key(GIVEN_UP, source="cisa_ics")] == 2.0
         assert values[_key(GIVEN_UP, source="alienvault_otx")] == 0.0
         assert values[_key(COLLECTED, source="threatfox", zone="global", status="success")] == 0.0
-        counters = {key for key in _labelled(values) if key[0] in (COLLECTED, GIVEN_UP)}
+        counters = {key for key in _labelled(values) if key[0] in (COLLECTED, GIVEN_UP, REJECTED)}
         assert counters == _expected_zero_series(), "the run added to the same series, it made no new one"
 
     def test_creating_the_series_again_keeps_their_counts(self, tmp_path):
@@ -291,3 +309,13 @@ class TestCoverage:
         assert wrapper.index("ensure_metrics_server()") < wrapper.index("collector.collect(")
         sync = dag[dag.index("def run_neo4j_sync") :]
         assert sync.index("ensure_metrics_server()") < sync.index("def ", 1), "the sync task creates them too"
+        # 2026-11-28: the baseline's full sync too (the rejected report rows counter starts at 0 there).
+        baseline = dag[dag.index("def run_baseline_full_sync") :]
+        assert baseline.index("ensure_metrics_server()") < baseline.index("sync.run(")
+
+    def test_the_rejection_reasons_are_the_binding_steps(self):
+        import metrics_server
+        from report_records import INVALID_REASONS, REJECTED_REASONS
+
+        assert metrics_server.report_rejection_reasons() == REJECTION_REASONS
+        assert len(REJECTION_REASONS) == len(REJECTED_REASONS) + len(INVALID_REASONS)

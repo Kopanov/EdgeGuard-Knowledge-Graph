@@ -920,6 +920,11 @@ INVALID_REASONS: Tuple[str, ...] = ("uuid", "shape", "schema", "block")
 REJECTED_REASONS: Tuple[str, ...] = ("event_id", "event_name", "org", "org_untrusted", "uuid")
 
 
+def is_canonical_uuid(value: Any) -> bool:
+    """Whether *value* is a uuid in MISP's canonical form (lower-case 8-4-4-4-12 hex)."""
+    return isinstance(value, str) and bool(_CANONICAL_UUID_RE.match(value))
+
+
 def report_deleted_state(row: Any) -> Optional[bool]:
     """Whether MISP holds a report row as soft-deleted, read from the row's ``deleted``: True for ``True``, ``1``,
     ``"1"`` and ``"true"``; False for ``False``, ``0``, ``"0"`` and ``"false"`` (strings trimmed, case ignored);
@@ -1114,6 +1119,39 @@ def _last_sentinel_line(content: str) -> Optional[str]:
     return content[at : end if end >= 0 else len(content)]
 
 
+class ContentRead(NamedTuple):
+    """What a report row's content holds, read once (``read_content``): the sync reads each content right after the
+    event's fetch and keeps this instead of the text."""
+
+    chars: int
+    sha16: Optional[str]  # the first 16 hex characters of the content's SHA-256 (log lines)
+    # "none": no content; "absent": no sentinel line; "other": the last sentinel line is not schema v1's; "v1": it is;
+    # "unread": the content was not parsed (a row that is not live; ``read_content(..., parse=False)``).
+    sentinel: str
+    record: Optional[Dict[str, Any]]  # ``record_from_content`` for sentinel "v1"; None when the block is not valid
+
+
+CONTENT_SENTINEL_STATES: Tuple[str, ...] = ("none", "absent", "other", "v1", "unread")
+
+
+def read_content(content: Any, *, parse: bool = True) -> ContentRead:
+    """Read a report content once: its length, ``content_sha256`` prefix, sentinel state and record
+    (``record_from_content``). With *parse* False only the length and digest are read (``sentinel`` "unread"): the
+    sync does so for a row that is soft-deleted or whose deletion state cannot be read, whose content binding never
+    reads (``classify_report`` steps 1 and 3)."""
+    if not isinstance(content, str):
+        return ContentRead(0, None, "none", None)
+    sha16 = content_sha256(content)[:16]
+    if not parse:
+        return ContentRead(len(content), sha16, "unread", None)
+    line = _last_sentinel_line(content)
+    if line is None:
+        return ContentRead(len(content), sha16, "absent", None)
+    if line != SENTINEL:
+        return ContentRead(len(content), sha16, "other", None)
+    return ContentRead(len(content), sha16, "v1", record_from_content(content))
+
+
 def classify_report(
     row: ReportRow,
     *,
@@ -1122,6 +1160,7 @@ def classify_report(
     event_orgc: Any,
     writer_org: Any,
     trusted: bool,
+    content_read: Optional[ContentRead] = None,
 ) -> ReportRead:
     """How the sync reads *row*, listed in the event *event_id* named *event_info* (``Event.info``).
 
@@ -1147,10 +1186,17 @@ def classify_report(
     8. the record's uuid (``record_uuid``) is not the row's: ``rejected/uuid``;
     9. otherwise ``record``, with ``description_edited`` when the description no longer matches the block's digest.
 
-    The report's ``name`` and tags are never read. ``record`` is set for kind ``record`` only."""
+    The report's ``name`` and tags are never read. ``record`` is set for kind ``record`` only.
+
+    *content_read*: the content as ``read_content`` read it, for a row whose text the caller no longer holds (the
+    sync); steps 4 and 5 then use it instead of ``row.content``, with the same result. A content read with
+    ``parse=False`` raises ValueError when the row reaches step 4."""
     content = row.content
-    chars = len(content) if isinstance(content, str) else 0
-    sha16 = content_sha256(content)[:16] if isinstance(content, str) else None
+    if content_read is not None:
+        chars, sha16 = content_read.chars, content_read.sha16
+    else:
+        chars = len(content) if isinstance(content, str) else 0
+        sha16 = content_sha256(content)[:16] if isinstance(content, str) else None
 
     def read(kind: str, reason: Optional[str] = None, *, uuid: Optional[str] = row.uuid) -> ReportRead:
         return ReportRead(kind, reason, uuid, None, False, chars, sha16)
@@ -1163,14 +1209,15 @@ def classify_report(
         return read(KIND_REJECTED, "event_id")
     if row.deleted:
         return read(KIND_DELETED)
-    if not isinstance(content, str):
+    if content_read is None:
+        content_read = read_content(content)
+    if content_read.sentinel == "unread":
+        raise ValueError("the content of a live row was not parsed (read_content(..., parse=False))")
+    if content_read.sentinel in ("none", "absent"):
         return read(KIND_NOT_RECORD)
-    sentinel = _last_sentinel_line(content)
-    if sentinel is None:
-        return read(KIND_NOT_RECORD)
-    if sentinel != SENTINEL:
+    if content_read.sentinel != "v1":
         return read(KIND_INVALID, "schema")
-    record = record_from_content(content)
+    record = content_read.record
     if record is None:
         return read(KIND_INVALID, "block")
     if not isinstance(event_info, str) or not report_event_info_pattern(record["source"]).match(event_info):
@@ -1203,6 +1250,12 @@ def _most_restrictive(levels: Sequence[str]) -> Optional[str]:
         if best is None or TLP_RANK[level] > TLP_RANK[best]:
             best = level
     return best
+
+
+def most_restrictive_tlp_tag(names: Optional[Iterable[Any]]) -> Optional[str]:
+    """The most restrictive level of the ``tlp:`` tags among *names* (a ``tlp:`` tag of no known level counts as
+    amber), or None when none is a ``tlp:`` tag. The sync's OTX copy gate reads an attribute's tags with it."""
+    return _most_restrictive(_tag_levels(names or []))
 
 
 def sync_gating_tlp(

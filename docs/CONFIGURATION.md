@@ -204,6 +204,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_REPORT_MAX_INDICATORS` | `2000` | Indicators an OTX report record lists, the first in (MISP type, value) order; the record keeps the pulse's exact total (0 to 20,000) |
 | `EDGEGUARD_MISP_REPORT_THROTTLE_SEC` | `0.1` | Pause between two report records of one push (0 to 60) |
 | `EDGEGUARD_REPORT_PENDING_MAX_DAYS` | `7` | Days after its first failed push a report record is given up from its source's `report_pending` list, once a push has tried it past that deadline, or once its source record has failed to be fetched for longer than that (at least 1) |
+| `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` | `100` | Report nodes (`ThreatReport`, `VulnerabilityAdvisory`) one MISP → Neo4j sync may delete for records deleted in MISP or gone from their event; a run that would delete more deletes none, logs `[REPORT-SYNC-RECONCILE-REFUSED]` and fails (`0` disables deletion; a value that is not a whole number, or is negative, uses `100`) |
 | `EDGEGUARD_ZONE_DETECT_THRESHOLD` | `1.5` | Minimum keyword score for a sector in one text |
 | `EDGEGUARD_ZONE_ITEM_THRESHOLD` | `1.5` | Minimum combined keyword score of an item |
 | `EDGEGUARD_EARLIEST_IOC_DATE` | `1995-01-01` | Earliest source date accepted as first-seen |
@@ -473,10 +474,11 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` (100; 0 disables deletion): the most report nodes one MISP → Neo4j sync may delete; `docker-compose.yml` forwards it.
 - 2026-11-08 — CISA ICS is on by default: `EDGEGUARD_ENABLE_CISA_ICS` defaults to `true`, and `false` turns the source off; the section is named "Source flags" and says which values turn a flag on. Report records: `MISPWriter.push_reports` writes new records to the `EdgeGuard-<source>-<date>-reports` companion event once the day event holds more attributes than `EDGEGUARD_MISP_EVENT_SPLIT_ABOVE`, which the split paragraph also states. `EDGEGUARD_DEFAULT_TLP` applies to attributes only: a report record without a known level is written as amber (distribution 0, `tlp:amber`), and an OTX pulse without a known level copies none of its text onto its items. The `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` row names the reads for `report_pending` records that a run that pushes makes beyond the cap (up to 100 advisories); `EDGEGUARD_THREATFOX_MAX_PER_RUN` counts ThreatFox IOC records, before the records of one value are merged into one indicator. `docker-compose.yml` does not forward `EDGEGUARD_CISA_ICS_BASE_URL`. The main text gives no measurement dates: the URLhaus export size (about 63,000 URLs, measured 2026-10-24) and the shared-malware counts of `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (from the 730-day baseline of 2026-11-03) are stated without them.
 - 2026-11-07 — Report records: a CISA ICS run reads the advisories of up to 100 records of its `report_pending` list for their records. The scheduled CISA ICS run's writer is given its task's end, so a failing streak of its item push also stops 10 minutes before that end.
 - 2026-11-07 — The OTX collector writes a report record per pulse: `EDGEGUARD_REPORT_MAX_INDICATORS`, `EDGEGUARD_MISP_REPORT_THROTTLE_SEC` and `EDGEGUARD_REPORT_PENDING_MAX_DAYS` take effect for it, and `EDGEGUARD_OTX_RETRY_PER_RUN` also bounds the fetches by id of the pulses whose record waits on `report_pending`. `EDGEGUARD_REPORT_PENDING_MAX_DAYS` also gives up a record whose source record keeps failing to be fetched. The scheduled OTX writer is given its task's end.

@@ -41,8 +41,8 @@ def _syncer() -> MISPToNeo4jSync:
     return MISPToNeo4jSync(neo4j_client=MagicMock())
 
 
-def _ioc(comment: str, value: str = "203.0.113.7") -> dict:
-    return {"type": "ip-dst", "value": value, "uuid": UUID, "comment": comment, "Tag": []}
+def _ioc(comment: str, value: str = "203.0.113.7", *, tags: tuple = ()) -> dict:
+    return {"type": "ip-dst", "value": value, "uuid": UUID, "comment": comment, "Tag": [{"name": t} for t in tags]}
 
 
 def _malware(comment: str) -> dict:
@@ -70,11 +70,12 @@ def test_indicator_with_a_non_object_meta_is_kept_without_metadata(comment, even
 
 
 def test_otx_list_valued_keys_accept_only_lists():
+    # 2026-11-28: a white pulse on a tlp:white attribute, so the sync's copy gate keeps the copies read here.
     comment = (
-        'OTX_META:{"pulse_id":"p1","report_ids":"p2","mf":"Emotet","pa":"Emotet::apt28",'
+        'OTX_META:{"pulse_id":"p1","report_ids":"p2","mf":"Emotet","pa":"Emotet::apt28","pulse_tlp":"white",'
         '"attack_ids":"T1059","targeted_countries":"DE","pulse_tags":"c2","otx_industries":"Finance"}'
     )
-    item, _ = _syncer().parse_attribute(_ioc(comment), _OTX_EVENT)
+    item, _ = _syncer().parse_attribute(_ioc(comment, tags=("tlp:white",)), _OTX_EVENT)
     assert item["pulse_id"] == "p1", "the scalar keys of the object are still read"
     assert item["attack_ids"] == [] and item["targeted_countries"] == []
     assert item["pulse_tags"] == [] and item["otx_industries"] == []
@@ -90,8 +91,9 @@ def test_well_formed_otx_and_tf_comments_parse_as_before():
         '"attributed_to":"","pulse_id":"p1","report_ids":["p2"],"indicator_role":"c2","is_active":true,'
         '"mf":["Emotet"],"pa":["Emotet::apt28"]}'
     )
-    # 2026-11-28: the pulse name is OTX's only (the attribute's ``source:`` tag), as every OTX attribute carries it.
-    item, _ = _syncer().parse_attribute({**_ioc(otx), "Tag": [{"name": "source:AlienVault-OTX"}]}, _OTX_EVENT)
+    # 2026-11-28: the pulse name is OTX's only (the attribute's ``source:`` tag), as every OTX attribute carries it;
+    # a green pulse on a tlp:green attribute, so the sync's copy gate keeps the copies read here.
+    item, _ = _syncer().parse_attribute(_ioc(otx, tags=("source:AlienVault-OTX", "tlp:green")), _OTX_EVENT)
     assert item["attack_ids"] == ["T1059"] and item["targeted_countries"] == ["DE"]
     assert item["pulse_tags"] == ["c2"] and item["pulse_references"] == ["https://example.org/r"]
     assert item["otx_industries"] == ["Finance"] and item["pulse_tlp"] == "green"
@@ -171,11 +173,11 @@ def test_otx_list_elements_that_neo4j_cannot_store_are_dropped():
     """``n.attack_ids`` / ``n.targeted_countries`` are node properties: a list holding a map or mixed
     types failed the indicator batch (and the run). Strings stay as they are, numbers become strings."""
     comment = (
-        'OTX_META:{"pulse_id":"p1","attack_ids":[{"id":"T1059"},"T1566",["T1071"],null,true],'
+        'OTX_META:{"pulse_id":"p1","attack_ids":[{"id":"T1059"},"T1566",["T1071"],null,true],"pulse_tlp":"white",'
         '"targeted_countries":["DE",5],"pulse_tags":[{"t":"c2"}],"otx_industries":["Finance",2.5],'
         '"report_ids":["p2",{"id":"p3"}],"mf":[["Emotet"],"Qakbot"]}'
     )
-    item, _ = _syncer().parse_attribute(_ioc(comment), _OTX_EVENT)
+    item, _ = _syncer().parse_attribute(_ioc(comment, tags=("tlp:white",)), _OTX_EVENT)
     assert item["attack_ids"] == ["T1566"]
     assert item["targeted_countries"] == ["DE", "5"]
     assert item["pulse_tags"] == [] and item["otx_industries"] == ["Finance", "2.5"]

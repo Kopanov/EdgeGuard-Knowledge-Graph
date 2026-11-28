@@ -181,9 +181,9 @@ So one source can appear as `otx` in one panel and as `alienvault_otx` in anothe
 | `edgeguard_otx_retry_pulses` | Gauge | - | OTX pulses on the retry list after the latest scheduled OTX run that pushed: pulses whose items MISP did not store in batches it answered, which later runs fetch by id ([COLLECTORS.md](COLLECTORS.md#scheduled-runs-the-retry-list)); set to 0 by a fresh baseline's wipe (read by `EdgeGuardOtxRetryPulsesWaiting`) |
 | `edgeguard_otx_retry_oldest_failure_timestamp_seconds` | Gauge | - | First failure (Unix time) of the pulse that has waited longest on the OTX retry list after that run; `0` when the list is empty (read by `EdgeGuardOtxRetryPulsesWaiting`) |
 | `edgeguard_otx_retry_given_up_total` | Counter | - | OTX pulses given up from the retry list (`[OTX-RETRY-GAVE-UP]`): still failing `EDGEGUARD_OTX_RETRY_MAX_DAYS` after their first failure and tried since, or beyond `EDGEGUARD_OTX_RETRY_MAX_PULSES` (read by `EdgeGuardOtxRetryPulsesGivenUp`) |
-| `edgeguard_report_pending_records` | Gauge | `source` | Report records on the source's `report_pending` list (`alienvault_otx`, `cisa_ics`), set whenever the list is written: records whose MISP Event Report push failed or was not tried, which later pushes write again ([MISP_SOURCES.md](MISP_SOURCES.md#report-records-event-reports)); set to 0 by a fresh baseline's wipe. For `alienvault_otx` every OTX run that pushes sets it, after each batch of 100 records and once in a run without records ([COLLECTORS.md](COLLECTORS.md#report-records)); the CISA ICS collector sets it (`source="cisa_ics"`) on every run that pushes. No alert reads it yet |
+| `edgeguard_report_pending_records` | Gauge | `source` | Report records on the source's `report_pending` list (`alienvault_otx`, `cisa_ics`), set whenever the list is written: records whose MISP Event Report push failed or was not tried, which later pushes write again ([MISP_SOURCES.md](MISP_SOURCES.md#report-records-event-reports)); set to 0 by a fresh baseline's wipe. For `alienvault_otx` every OTX run that pushes sets it, after each batch of 100 records and once in a run without records ([COLLECTORS.md](COLLECTORS.md#report-records)); the CISA ICS collector sets it (`source="cisa_ics"`) on every run that pushes. Read by `EdgeGuardReportPendingWaiting` |
 | `edgeguard_report_pending_oldest_failure_timestamp_seconds` | Gauge | `source` | First failure (Unix time) of the record that has waited longest on the source's `report_pending` list; `0` when the list is empty |
-| `edgeguard_report_pending_given_up_total` | Counter | `source` | Report records given up from the source's `report_pending` list (`[REPORT-GAVE-UP]`): still failing `EDGEGUARD_REPORT_PENDING_MAX_DAYS` after their first failure and tried since, or their source record failing to be fetched for that long. Both series exist at 0 from the start of the first collector task ([Counter series start at 0](#counter-series-start-at-0)), so a panel or `increase()` shows 0 before the first give-up |
+| `edgeguard_report_pending_given_up_total` | Counter | `source` | Report records given up from the source's `report_pending` list (`[REPORT-GAVE-UP]`): still failing `EDGEGUARD_REPORT_PENDING_MAX_DAYS` after their first failure and tried since, or their source record failing to be fetched for that long. Both series exist at 0 from the start of the first collector task ([Counter series start at 0](#counter-series-start-at-0)), so a panel or `increase()` shows 0 before the first give-up. Read by `EdgeGuardReportPendingGivenUp` |
 
 ### MISP Metrics
 
@@ -290,6 +290,11 @@ that; a run that stops earlier fails and keeps the previous values.
 | `edgeguard_sync_events_processed` | Gauge | - | Events whose `sync_to_neo4j` completed successfully |
 | `edgeguard_sync_events_failed` | Gauge | - | Events that failed permanently (first pass + retry pass + cap exhaustion) |
 | `edgeguard_sync_events_paged_incomplete` | Gauge | - | Events of the last sync fetched in pages whose pages brought fewer attribute rows than the MISP index lists (`[PAGED-FETCH-INCOMPLETE]`; the run stays green). Read by `EdgeGuardSyncPagedFetchIncomplete` |
+| `edgeguard_sync_report_records` | Gauge | `source`, `outcome` | Report rows of the last sync by source (`alienvault_otx`, `cisa_ics`, `other` for a row of neither) and outcome: `listed` and what became of each row (`written`, `unchanged`, `deleted_in_misp`, `rejected`, `invalid`, `not_record`, `failed`; they sum to `listed`). Every pair is set, 0 included |
+| `edgeguard_sync_report_nodes_deleted` | Gauge | `source`, `reason` | Report nodes the last sync deleted (`row_deleted`, `absent_in_event`, `event_gone`) |
+| `edgeguard_sync_report_errors` | Gauge | - | Report steps of the last sync that failed; above 0 the run failed. Read by `EdgeGuardSyncReportErrors` |
+| `edgeguard_sync_report_members_unresolved` | Gauge | `source`, `kind` | Members the report records of the last sync name that the graph does not hold (counters, not errors) |
+| `edgeguard_sync_report_records_rejected_total` | Counter | `source`, `reason` | Report rows the sync rejected (`rejected/<step>`) or could not read (`invalid/<step>`); a counter so that a record still missing keeps counting after an incremental run that does not list it. Read by `EdgeGuardSyncReportRecordsRejected` |
 
 ### Source-truthful Timestamp Pipeline
 
@@ -515,14 +520,17 @@ calls `start_series_at_zero()` in `src/metrics_server.py`):
 
 - `edgeguard_indicators_collected_total{zone="global", status="success"}` for every collector name
   (`COLLECT_SOURCES_CANONICAL` in `src/collector_allowlist.py`), the series a run's count is added to;
-- `edgeguard_report_pending_given_up_total` for `alienvault_otx` and `cisa_ics`.
+- `edgeguard_report_pending_given_up_total` for `alienvault_otx` and `cisa_ics`;
+- `edgeguard_sync_report_records_rejected_total` for `alienvault_otx` and `cisa_ics` and every `reason`
+  (`rejected/event_id`, `rejected/event_name`, `rejected/org`, `rejected/org_untrusted`, `rejected/uuid`,
+  `invalid/uuid`, `invalid/shape`, `invalid/schema`, `invalid/block`).
 
 A series that exists keeps its value: the task adds 0. A task is a new process, so the series also come back
 with the first collector task after the multi-process directory was emptied, and a run of one source creates
 the series of every other source before that source's first run. `EdgeGuardNoIndicatorsCollected` therefore
 counts the first run after a first deployment or an emptied directory. No gauge is set, so a source that never
 runs has no `edgeguard_source_health` series and the alert does not fire for it. `run_neo4j_sync` creates the
-series too (it calls `ensure_metrics_server()`). The `metrics` service does not: it only reads the directory,
+series too (it calls `ensure_metrics_server()`), and so does the baseline's `full_neo4j_sync`. The `metrics` service does not: it only reads the directory,
 and a process that keeps running cannot put a series back once its file was removed with the directory's
 contents.
 
@@ -619,7 +627,7 @@ def ensure_metrics_server():
 ### Built-in Alert Rules
 
 `prometheus/alerts.yml` is the canonical source of truth; it
-defines **46 alert rules** and 3 recording rules in nine groups
+defines **50 alert rules** and 3 recording rules in nine groups
 (`edgeguard_collection`, `edgeguard_circuit_breaker`, `edgeguard_health`,
 `edgeguard_pipeline`, `edgeguard_containers`, `edgeguard_sync_integrity`,
 `edgeguard_neo4j`, `edgeguard_host_disk`,
@@ -637,6 +645,8 @@ list (including the disk, inode and `build_relationships` alerts), grep
 | `EdgeGuardSourceAccessDenied` | A collector was skipped with `reason_class=*_auth_denied` in the last 25 hours: the provider refuses the request (rejected or revoked API key, blocked client). The task is green and nothing is collected; check with `python src/source_key_check.py` | warning |
 | `EdgeGuardOtxRetryPulsesWaiting` | `edgeguard_otx_retry_pulses > 0` and the oldest pulse on the OTX retry list first failed more than 24 hours ago (`edgeguard_otx_retry_oldest_failure_timestamp_seconds`), for 30m: its items have failed up to one retry per run (more when Airflow retries a red run) while the cursor and the other pulses moved on. Nothing is lost yet; find the cause in the `collect_otx` log ([RUNBOOK.md](RUNBOOK.md), "OTX retry backlog and given-up pulses"), where `EdgeGuardDAGRunFailures` and `EdgeGuardSourceUnhealthy` firing for the same runs are explained | warning |
 | `EdgeGuardOtxRetryPulsesGivenUp` | `edgeguard_otx_retry_given_up_total` rose in the last 24 hours, or appeared for the first time: OTX pulses left the retry list without being stored (`EDGEGUARD_OTX_RETRY_MAX_DAYS`, `EDGEGUARD_OTX_RETRY_MAX_PULSES`) and no scheduled run collects them. Warning, not critical: the loss is bounded to the pulses the `[OTX-RETRY-GAVE-UP]` lines name, holds nothing else back, and a baseline whose window reaches their `modified` collects them once the cause is fixed; for pulses given up by age `EdgeGuardOtxRetryPulsesWaiting` has fired for six days before, and pulses given up beyond the cap mean the list overflowed | warning |
+| `EdgeGuardReportPendingWaiting` | `edgeguard_report_pending_records > 0` for a source and the record that has waited longest on its `report_pending` list first failed more than 24 hours ago, for 30m: the record's MISP Event Report push keeps failing, so MISP and the graph lack the record (its items are in MISP) | warning |
+| `EdgeGuardReportPendingGivenUp` | `edgeguard_report_pending_given_up_total` rose for a source in the last 24 hours, or appeared for the first time: report records left the `report_pending` list without reaching MISP (`EDGEGUARD_REPORT_PENDING_MAX_DAYS`); the `[REPORT-GAVE-UP]` lines name them | warning |
 | `EdgeGuardCircuitBreakerOpen` | Circuit open | critical |
 | `EdgeGuardServiceDown` | Health check fail | critical |
 | `EdgeGuardAirflowSchedulerDown` | `edgeguard_airflow_component_healthy{component="scheduler"} == 0` for 5m: Airflow reports its scheduler not healthy: no heartbeat within its health-check threshold, or the API server cannot read the metadata database (`metadatabase` is then `0` too). No task starts, and a DAG run shown as running neither progresses nor reaches its `dagrun_timeout`, which only the scheduler enforces. Restore the metadata database first when it is down, then restart Airflow without triggering or pausing the DAG; a task still running at the restart runs again from its start ([RUNBOOK.md](RUNBOOK.md), "Airflow scheduler or triggerer stopped") | critical |
@@ -651,6 +661,8 @@ list (including the disk, inode and `build_relationships` alerts), grep
 | `EdgeGuardSyncEventsFailed` | Any MISP event in the last sync landed in `events_failed` | critical |
 | `EdgeGuardSyncCoverageGap` | `events_index_total ≠ events_processed + events_failed` — silent skip detected | critical |
 | `EdgeGuardSyncPagedFetchIncomplete` | `edgeguard_sync_events_paged_incomplete > 0` for 10m: the last sync fetched an event in pages and received fewer attribute rows than the MISP index lists. The rows received are synced and the run is green; an incremental sync does not write the missed rows, so after fixing the cause request a full sync ([RUNBOOK.md](RUNBOOK.md) § *Large MISP events fetched in pages*) | warning |
+| `EdgeGuardSyncReportRecordsRejected` | `edgeguard_sync_report_records_rejected_total` rose for a source in the last 25 hours, or appeared for the first time: the MISP→Neo4j sync did not take report rows into the graph because they failed binding or could not be read (`[REPORT-SYNC-REJECTED]`, `[REPORT-SYNC-INVALID]`; the `reason` label names the step). Single rows leave the run green ([RUNBOOK.md](RUNBOOK.md) § *Report records in the MISP → Neo4j sync*) | warning |
+| `EdgeGuardSyncReportErrors` | `edgeguard_sync_report_errors > 0` for 10m: report steps of the last sync failed (listing, writer organisation, node states, node write, links, reconcile); the run failed and kept `last_sync` | warning |
 | `EdgeGuardNeo4jLabelDropBig` | Per-label node count dropped >50% against the same label a day earlier (`offset 1d`); fed by the node counts recorded after every sync (the Grafana panel "Neo4j Node Count Change (24 h) by Label" shows the same comparison) | critical |
 | `EdgeGuardMispBatchPermanentFailure` | MISP push 5xx exhausted retries | critical |
 | `EdgeGuardMispPushStopped` | `edgeguard_misp_push_stopped_total` rose in the last hour, or appeared for the first time: a MISP push stopped because MISP kept failing for longer than its cap (`EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`, 900 s; the baseline's `EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC_BASELINE`, 3600 s); the items not sent count as failed and wait for a later run ([RUNBOOK.md](RUNBOOK.md), "MISP push stopped (MISP kept failing)") | critical |
@@ -851,6 +863,7 @@ _Last updated: 2026-11-28_
 ## History
 
 - 2026-11-28 — New counter `edgeguard_sync_feed_fact_values_dropped_total{source,reason}` (list-source values the sync did not lift; no alert).
+- 2026-11-28 — Report records in the MISP→Neo4j sync: the gauges `edgeguard_sync_report_records`, `edgeguard_sync_report_nodes_deleted`, `edgeguard_sync_report_errors` and `edgeguard_sync_report_members_unresolved` and the counter `edgeguard_sync_report_records_rejected_total` (its series start at 0 in every collector task, `run_neo4j_sync` and the baseline's `full_neo4j_sync`); the alerts `EdgeGuardReportPendingWaiting`, `EdgeGuardReportPendingGivenUp`, `EdgeGuardSyncReportRecordsRejected` and `EdgeGuardSyncReportErrors` (warning; 50 alert rules). Before, a run whose report records all failed ended green, and no alert read the `report_pending` metrics.
 - 2026-11-08 — Every collector task creates, before its collector runs, the `success` series of `edgeguard_indicators_collected_total` of every collector and the `edgeguard_report_pending_given_up_total` series of both report sources at 0 ([Counter series start at 0](#counter-series-start-at-0)). A series created by its first run's count added nothing to `increase()`: after a first deployment or an emptied multi-process directory, `EdgeGuardNoIndicatorsCollected` fired for every source that had collected, until that source's next run (8 sources after a 730-day baseline), and the given-up counter had no series until its first give-up.
 - 2026-11-08 — The source-label table places the report_pending metrics (`edgeguard_report_pending_records`, `edgeguard_report_pending_oldest_failure_timestamp_seconds`, `edgeguard_report_pending_given_up_total`) with the metrics that carry the canonical source id.
 - 2026-11-07 — The CISA ICS collector writes report records and sets `edgeguard_report_pending_records`, `edgeguard_report_pending_oldest_failure_timestamp_seconds` and `edgeguard_report_pending_given_up_total` for `source="cisa_ics"`.

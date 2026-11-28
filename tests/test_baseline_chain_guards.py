@@ -98,7 +98,11 @@ class TestPostcheckFailsWithoutTheChainMarkers:
         sync = MagicMock()
         sync.run.return_value = True
         with patch("run_misp_to_neo4j.MISPToNeo4jSync", return_value=sync) as sync_class:
-            assert ep.run_baseline_full_sync(ti=self._ti({"baseline_start": {"started": True}})) == {"synced": True}
+            assert ep.run_baseline_full_sync(ti=self._ti({"baseline_start": {"started": True}})) == {
+                "synced": True,
+                "report_records": {},
+                "report_members_unresolved": {},
+            }
         # 2026-10-16: no time of the run reaches the sync or the aging job; both age at the database's
         # current time (``indicator_aging``).
         sync_class.assert_called_once_with()
