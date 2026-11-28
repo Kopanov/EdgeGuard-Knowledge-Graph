@@ -54,7 +54,7 @@ for _p in (TESTS.parent / "src", TESTS):
         sys.path.insert(0, str(_p))
 
 from test_attack_revoked_objects import _ext, _group, _parse, _rel, _sdo, _software, _technique  # noqa: E402
-from test_description_ranking import SINGLE_PARAMS, apply_statement  # noqa: E402  (the ranked SET)
+from test_description_ranking import SINGLE_PARAMS, apply_statement, without_flags  # noqa: E402  (the ranked SET)
 
 import neo4j_client  # noqa: E402
 import run_misp_to_neo4j  # noqa: E402
@@ -391,7 +391,7 @@ def merged(*records: tuple, stored: dict | None = None) -> dict:
         keys.add((label, key))
         _apply(node, query, params)
     assert len(keys) == 1, f"the records name different nodes: {keys}"
-    return node
+    return without_flags(node)
 
 
 def description_of(node: dict):
@@ -712,7 +712,7 @@ class TestSyncEndToEnd:
         assert len({(label, key) for label, key, _q, _p in merges}) == 1
         for _label, _key, query, params in merges:
             _apply(node, query, params)
-        return node
+        return without_flags(node)
 
     @pytest.mark.parametrize(("kind", "otx_name"), [("malware", "Cobalt Strike"), ("actor", "Dragonfly")])
     @pytest.mark.parametrize("first", ["mitre", "otx"])

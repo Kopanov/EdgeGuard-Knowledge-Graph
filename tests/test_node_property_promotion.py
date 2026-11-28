@@ -30,11 +30,23 @@ def assert_ranked_description(call, label: str, text: str, source: str) -> None:
     ranking = ranking_for_label(label)
     query, params = call[0][0], call[1]
     block = ranking.set_cypher(
-        "n", "n", "$ranked_description", "$ranked_description_source", "$ranked_description_rank"
+        "n",
+        "n",
+        "$ranked_description",
+        "$ranked_description_source",
+        "$ranked_description_rank",
+        "$ranked_description_truncated",
+        "$ranked_description_length",
     )
     assert block in query, f"{label}.description must be promoted through the source ranking"
     assert (params["ranked_description"], params["ranked_description_source"]) == (text, source)
     assert params["ranked_description_rank"] == ranking.rank(source)
+    # 2026-11-28: the flags of the record's text travel with it (``RankedDescription``).
+    record = ranking.record(text, source)
+    assert (params["ranked_description_truncated"], params["ranked_description_length"]) == (
+        record.truncated,
+        record.length,
+    )
 
 
 @pytest.fixture

@@ -44,7 +44,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from test_cve_attack_vector import _otx_cve_item  # noqa: E402  (the OTX collector's cve_references item)
-from test_description_ranking import SINGLE_PARAMS, apply_statement  # noqa: E402  (the ranked SET)
+from test_description_ranking import SINGLE_PARAMS, apply_statement, without_flags  # noqa: E402  (the ranked SET)
 
 import neo4j_client  # noqa: E402
 from collectors import misp_writer  # noqa: E402
@@ -177,7 +177,7 @@ def _merged_items(*items: dict, stored: dict | None = None) -> dict:
     for item in items:
         assert client.merge_cve(item, source_id=item["tag"])
         _apply(node, *_node_statement(session, "CVE"))
-    return node
+    return without_flags(node)
 
 
 def _record_text(item: dict) -> dict:
@@ -513,7 +513,7 @@ class TestOtherWritePaths:
             item = synced_key(f"CVE-2025-21042__source:{source}")
             assert client.merge_vulnerability(item, source_id=item["tag"])
             _apply(node, *_node_statement(session, "Vulnerability"))
-        assert node == _record_text(synced_key("CVE-2025-21042__source:NVD"))
+        assert without_flags(node) == _record_text(synced_key("CVE-2025-21042__source:NVD"))
 
     @pytest.mark.parametrize(
         ("label", "extra_props", "fill_props"),
@@ -557,10 +557,16 @@ class TestOtherWritePaths:
                 f"ELSE CASE WHEN n.{prop} IS NULL OR n.{prop} = '' THEN item.{prop} ELSE n.{prop} END END"
             ) in query
         block = CVE_DESCRIPTIONS.set_cypher(
-            "n", "n, item", "item.description", "item.description_source", "item.description_rank"
+            "n",
+            "n, item",
+            "item.description",
+            "item.description_source",
+            "item.description_rank",
+            "item.description_truncated",
+            "item.description_length",
         )
         assert query.count(block) == 1
-        assert not re.search(r"\bn\.description(_source)? = ", query.replace(block, ""))
+        assert not re.search(r"\bn\.description(_source|_truncated|_length)? = ", query.replace(block, ""))
         assert block + "\n" in query and query.index(block) < query.index("MATCH (s:Source")
         rows = [c.kwargs["batch"][0] for c in batch_calls]
         assert [row["nvd_record"] for row in rows] == [False, True]
@@ -582,7 +588,13 @@ class TestOtherWritePaths:
             [synced_key("CVE-2015-5477__source:AlienVault-OTX")], source_id="alienvault_otx"
         )
         (row,) = [c.kwargs["batch"][0] for c in session.run.call_args_list if c.args and "UNWIND $batch" in c.args[0]]
-        assert not {"description", "description_source", "description_rank"} & set(row)
+        assert not {
+            "description",
+            "description_source",
+            "description_rank",
+            "description_truncated",
+            "description_length",
+        } & set(row)
 
     @pytest.mark.parametrize(("method", "var"), [("merge_resilmesh_cve", "c"), ("merge_resilmesh_vulnerability", "v")])
     def test_resilmesh_native_writes_rank_below_every_feed(self, method, var):
@@ -591,9 +603,17 @@ class TestOtherWritePaths:
             {"cve_id": "CVE-2025-21042", "name": "x", "status": ["active"], "description": "p"}
         )
         query, params = session.run.call_args_list[-1].args[0], session.run.call_args_list[-1].kwargs
-        block = CVE_DESCRIPTIONS.set_cypher(var, var, "$description", "$description_source", "$description_rank")
+        block = CVE_DESCRIPTIONS.set_cypher(
+            var,
+            var,
+            "$description",
+            "$description_source",
+            "$description_rank",
+            "$description_truncated",
+            "$description_length",
+        )
         assert query.count(block) == 1
-        assert not re.search(rf"\b{var}\.description(_source)? = ", query.replace(block, ""))
+        assert not re.search(rf"\b{var}\.description(_source|_truncated|_length)? = ", query.replace(block, ""))
         assert (params["description"], params["description_source"], params["description_rank"]) == (
             "p",
             "resilmesh",

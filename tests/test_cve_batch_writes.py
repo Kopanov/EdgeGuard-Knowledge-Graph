@@ -212,6 +212,8 @@ class TestRowsAreMergeCveParameters:
                 "description": node.pop("ranked_description", None),
                 "description_source": node.pop("ranked_description_source", None),
                 "description_rank": node.pop("ranked_description_rank", None),
+                "description_truncated": node.pop("ranked_description_truncated", None),
+                "description_length": node.pop("ranked_description_length", None),
                 "fill_props": {k[len("fill_") :]: node.pop(k) for k in list(node) if k.startswith("fill_")},
             }
             expected_node["set_props"] = node  # what is left: the properties the record sets

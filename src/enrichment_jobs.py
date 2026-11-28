@@ -1376,6 +1376,9 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     # (2026-10-16, ``_alias_merge_apply_cypher``), so "discard" never splits them.
     "description": "discard",
     "description_source": "discard",
+    # 2026-11-28: the description's flags, set afterwards with the description the ranking keeps.
+    "description_truncated": "discard",
+    "description_length": "discard",
     "confidence_score": "discard",
     "tag": "discard",
     "active": "discard",
@@ -1575,15 +1578,21 @@ def _alias_merge_apply_cypher(
     and ``c``; the actor merge has none). ``list_props`` are wrapped back into lists after the merge."""
     duplicate_condition = f"\n  AND {duplicate_guard}" if duplicate_guard else ""
     ranking = ranking_for_label(label)
+    # 2026-11-28: the description's flags (``description_truncated``, ``description_length``) are those of the
+    # description the ranking keeps, also when that description came from a duplicate.
     kept_description = (
         f",\n     {ranking.best_of_cypher('c', 'dups')} AS described\n"
         "WITH c, n_dups, dups, described.description AS kept_description,\n"
-        "     described.description_source AS kept_description_source"
+        "     described.description_source AS kept_description_source,\n"
+        "     described.description_truncated AS kept_description_truncated,\n"
+        "     described.description_length AS kept_description_length"
         if ranking is not None
         else ""
     )
     set_description = (
         "node.description = kept_description,\n    node.description_source = kept_description_source,\n    "
+        "node.description_truncated = kept_description_truncated,\n    "
+        "node.description_length = kept_description_length,\n    "
         if ranking is not None
         else ""
     )

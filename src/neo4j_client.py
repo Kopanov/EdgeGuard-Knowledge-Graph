@@ -1230,14 +1230,23 @@ def _cve_node_props(data: Dict, source_id: str) -> Tuple[Dict, Dict]:
 
 
 # 2026-10-16: properties written only through the description's source ranking (``description_ranking``),
-# never as extra or fill properties of ``merge_node_with_source``.
-_RANKED_DESCRIPTION_PROPS = frozenset({"description", "description_source"})
+# never as extra or fill properties of ``merge_node_with_source``; 2026-11-28 also the description's flags, which
+# move only with the winning text.
+_RANKED_DESCRIPTION_PROPS = frozenset(
+    {"description", "description_source", "description_truncated", "description_length"}
+)
 
 # 2026-10-16: the description of a ``merge_vulnerabilities_batch`` row by the source ranking. Rows of one
 # batch come from one source; two rows of one batch for one node are decided against the node as the
 # statement found it, and the later row's text is kept when both win (the same source revising itself).
 _BATCH_RANKED_DESCRIPTION = CVE_DESCRIPTIONS.set_cypher(
-    "n", "n, item", "item.description", "item.description_source", "item.description_rank"
+    "n",
+    "n, item",
+    "item.description",
+    "item.description_source",
+    "item.description_rank",
+    "item.description_truncated",
+    "item.description_length",
 )
 
 
@@ -1855,7 +1864,7 @@ SET n.confidence_score = CASE
         ELSE {_dedup_concat_clause("n.misp_attribute_ids", "[row.misp_attribute_id]")} END,
     {",\n    ".join(_cve_batch_node_prop_item(prop) for prop in _CVE_NODE_PROPS)},
     n.tlp = CASE WHEN row.tlp IS NULL THEN n.tlp ELSE {_tlp_most_restrictive_clause("n.tlp", "row.tlp")} END
-{CVE_DESCRIPTIONS.set_cypher("n", "n, row", "row.description", "row.description_source", "row.description_rank")}
+{CVE_DESCRIPTIONS.set_cypher("n", "n, row", "row.description", "row.description_source", "row.description_rank", "row.description_truncated", "row.description_length")}
 """
 
 
@@ -1966,6 +1975,8 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "description": description.text if description else None,
         "description_source": description.source if description else None,
         "description_rank": description.rank if description else None,
+        "description_truncated": description.truncated if description else None,
+        "description_length": description.length if description else None,
     }
 
     # _upsert_sourced_relationship
@@ -3506,11 +3517,19 @@ class Neo4jClient:
             # (``description_ranking``), decided once after every other property is set.
             if description is not None and ranking is not None:
                 query += "\n" + ranking.set_cypher(
-                    "n", "n", "$ranked_description", "$ranked_description_source", "$ranked_description_rank"
+                    "n",
+                    "n",
+                    "$ranked_description",
+                    "$ranked_description_source",
+                    "$ranked_description_rank",
+                    "$ranked_description_truncated",
+                    "$ranked_description_length",
                 )
                 params_extra["ranked_description"] = description.text
                 params_extra["ranked_description_source"] = description.source
                 params_extra["ranked_description_rank"] = description.rank
+                params_extra["ranked_description_truncated"] = description.truncated
+                params_extra["ranked_description_length"] = description.length
 
             if params_extra:
                 key_str = ", ".join(f"{k}={v}" for k, v in key_props.items())
@@ -5242,6 +5261,8 @@ class Neo4jClient:
                         batch_item["description"] = ranked.text
                         batch_item["description_source"] = ranked.source
                         batch_item["description_rank"] = ranked.rank
+                        batch_item["description_truncated"] = ranked.truncated
+                        batch_item["description_length"] = ranked.length
                     if item.get("cvss_score") is not None:
                         batch_item["cvss_score"] = item["cvss_score"]
                     if item.get("severity"):
@@ -7335,7 +7356,7 @@ class Neo4jClient:
         SET v.status = coalesce($status, v.status),
             v.last_updated = datetime(),
             v.uuid = coalesce(v.uuid, $vuln_uuid)
-        {CVE_DESCRIPTIONS.set_cypher("v", "v", "$description", "$description_source", "$description_rank")}
+        {CVE_DESCRIPTIONS.set_cypher("v", "v", "$description", "$description_source", "$description_rank", "$description_truncated", "$description_length")}
         """
         ranked = CVE_DESCRIPTIONS.record(data.get("description"), RESILMESH_NATIVE_SOURCE)
         try:
@@ -7349,6 +7370,8 @@ class Neo4jClient:
                     description=ranked.text if ranked else None,
                     description_source=RESILMESH_NATIVE_SOURCE,
                     description_rank=ranked.rank if ranked else 0,
+                    description_truncated=ranked.truncated if ranked else None,
+                    description_length=ranked.length if ranked else None,
                     timeout=NEO4J_READ_TIMEOUT,
                 ).consume()
             logger.info(f"Created/updated ResilMesh Vulnerability: {name}")
@@ -7390,7 +7413,7 @@ class Neo4jClient:
             c.first_seen = CASE WHEN c.first_seen IS NULL THEN datetime() ELSE c.first_seen END,
             c.last_updated = datetime(),
             c.uuid = coalesce(c.uuid, $cve_uuid)
-        {CVE_DESCRIPTIONS.set_cypher("c", "c", "$description", "$description_source", "$description_rank")}
+        {CVE_DESCRIPTIONS.set_cypher("c", "c", "$description", "$description_source", "$description_rank", "$description_truncated", "$description_length")}
         """
         ranked = CVE_DESCRIPTIONS.record(data.get("description"), RESILMESH_NATIVE_SOURCE)
         try:
@@ -7404,6 +7427,8 @@ class Neo4jClient:
                     description=ranked.text if ranked else None,
                     description_source=RESILMESH_NATIVE_SOURCE,
                     description_rank=ranked.rank if ranked else 0,
+                    description_truncated=ranked.truncated if ranked else None,
+                    description_length=ranked.length if ranked else None,
                     published=data.get("published"),
                     last_modified=data.get("last_modified"),
                     cpe_type=data.get("cpe_type"),

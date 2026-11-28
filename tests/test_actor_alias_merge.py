@@ -560,14 +560,20 @@ class TestPropertyStrategy:
         chosen = query.index(f"{ENTITY_DESCRIPTIONS.best_of_cypher('c', 'dups')} AS described")
         kept = query.index(
             "WITH c, n_dups, dups, described.description AS kept_description,\n"
-            "     described.description_source AS kept_description_source"
+            "     described.description_source AS kept_description_source,\n"
+            "     described.description_truncated AS kept_description_truncated,\n"
+            "     described.description_length AS kept_description_length"
         )
         merge_call = query.index("CALL apoc.refactor.mergeNodes(")
         set_after = query.index(
-            "SET node.description = kept_description,\n    node.description_source = kept_description_source,"
+            "SET node.description = kept_description,\n    node.description_source = kept_description_source,\n    "
+            "node.description_truncated = kept_description_truncated,\n    "
+            "node.description_length = kept_description_length,"
         )
         assert chosen < kept < merge_call < set_after
         assert self.STRATEGY["description_source"] == "discard"
+        # 2026-11-28: the flags move with the kept description, never by APOC's strategy.
+        assert self.STRATEGY["description_truncated"] == self.STRATEGY["description_length"] == "discard"
 
 
 # ---------------------------------------------------------------------------
