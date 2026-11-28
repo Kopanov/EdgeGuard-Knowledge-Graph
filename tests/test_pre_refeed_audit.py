@@ -49,9 +49,12 @@ class TestSectorEdgesNeverTargetGlobalAndAreInferences:
 
     def test_acceptance_script_polices_global_edges(self):
         script = (_REPO / "scripts" / "verify_fresh_baseline.py").read_text()
-        # mandatory, judged by the count of links to ``global`` (the detail also reports the sector links judged)
+        # mandatory, judged by the count of links to ``global`` (the detail also reports the sector links judged);
+        # 2026-11-28: the report links that state a sector are counted apart and fail it too
         assert "(g:Sector {name: 'global'})" in script
-        assert 'rep.add("no_global_sector_edges", r.get("c") == 0, {**r, "judged_edges": ' in script
+        assert 'rep.add(\n        "no_global_sector_edges",\n        r.get("c") == 0 and stated_global == 0,' in script
+        assert '"judged_edges": sector_links.get("sector_links")' in script
+        assert "stated_global = _one(rgc.STATED_GLOBAL_SECTOR_QUERY)" in script
 
 
 # --------------------------------------------------------------------------- A1: per-property array caps

@@ -1,0 +1,307 @@
+"""
+Read-only: every ThreatReport's links, member by member, against the record MISP holds (2026-11-28).
+
+For each OTX report record MISP holds (read and bound as the sync binds it, ``src/misp_report_reader.py``: the named
+report index of every report event, ``context:all``) that has its ``ThreatReport`` node in the graph, the script plans
+the record's links again with the sync's own rules (``report_links.plan_links``, a link context read from the graph,
+the node's TLP and MISP events) and compares them per link type with the report's EdgeGuard ``source_report`` links
+(``src/report_link_audit.py``):
+
+- ``missing``: a planned member whose node exists but has no link from the report;
+- ``extra``: a link to a member the record does not state;
+- ``unresolved``: a planned member no node stands for (links are MATCH-only; the sync counts them too).
+
+The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
+For an unresolved url, filename, registry key or bitcoin member it also counts the Indicator nodes of the same type
+whose value equals it in another case and that share a MISP event with the report: MISP drops a value from an event
+that holds it in another case already, so the record's spelling has no node of its own. The script never links on such
+a match. Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
+
+Env: the Neo4j HTTP Query API of ``scripts/verify_fresh_baseline.py`` (``NEO4J_HTTP_URL``, ``NEO4J_USER``,
+``NEO4J_PASSWORD``, ``NEO4J_DATABASE``, ``NEO4J_HTTP_USER_AGENT``) and MISP (``MISP_URL``, ``MISP_API_KEY``,
+``MISP_HTTP_USER_AGENT``, ``EDGEGUARD_MISP_HTTP_HOST``, ``EDGEGUARD_SSL_VERIFY``). The sector rule reads the services'
+settings module (``config``), which needs ``NEO4J_PASSWORD`` and ``MISP_API_KEY`` set.
+
+Usage:
+  set -a; . ./.env; set +a
+  python scripts/verify_report_links.py                      # every record
+  python scripts/verify_report_links.py --sample 200 --json  # 200 records (by the sha256 of their ref)
+  python scripts/verify_report_links.py --record alienvault_otx:67cee3481de685393015d1b3
+  python scripts/verify_report_links.py --report-state checkpoints/baseline_checkpoint.json
+
+Exit code 0 = no record whose links are written (``links_pending`` false) differs from its plan; 1 = at least one
+does, or a record could not be planned; 2 = MISP, Neo4j or the ``--report-state`` file could not be read. A record
+whose links are pending is reported (``[PENDING]``) and leaves the exit code unchanged: the next sync rebuilds it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+_SRC = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+import misp_report_reader  # noqa: E402
+import neo4j_http_endpoint  # noqa: E402
+import report_graph_checks as rgc  # noqa: E402
+
+# The member types MISP compares case-insensitively when it drops a duplicate within an event (build spec PR5-9): their
+# graph indicator types (``graph_member_keys.MISP_TO_GRAPH_TYPE`` of url, filename, regkey, btc; pinned by a test).
+CASE_FOLD_TYPES: Tuple[str, ...] = ("url", "filename", "registry", "bitcoin")
+_REFS_PER_READ = 200
+_KEYS_PER_READ = 5000
+
+
+def _post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+    """One read-only statement over the HTTP Query API (``neo4j_http_endpoint``)."""
+    body = json.dumps({"statement": statement, "parameters": params or {}, "accessMode": "Read"}).encode()
+    req = neo4j_http_endpoint.query_request(body)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 — the configured Neo4j
+        payload = json.loads(resp.read().decode())
+    if payload.get("errors"):
+        raise RuntimeError(f"Neo4j answered an error ({len(payload['errors'])})")
+    data = payload["data"]
+    return [dict(zip(data["fields"], row, strict=True)) for row in data["values"]]
+
+
+def _chunks(items: Sequence[Any], size: int) -> List[Sequence[Any]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def load_report_state(path: str) -> Dict[str, Dict[str, Any]]:
+    """``report_graph_checks.report_state_refs`` of a checkpoint JSON. Raises ValueError (naming the file and the error
+    type only) when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path}: {type(exc).__name__}") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: not a JSON object")
+    return rgc.report_state_refs(data)
+
+
+def choose_records(
+    misp: misp_report_reader.MispReports,
+    nodes: Mapping[str, Mapping[str, Any]],
+    *,
+    excluded: Iterable[str] = (),
+    records: Sequence[str] = (),
+    sample: Optional[int] = None,
+) -> Tuple[List[str], Dict[str, int]]:
+    """The OTX records MISP holds that have an EdgeGuard node (*nodes* by ref), without the *excluded* refs; only
+    *records* when given; the first *sample* by ``report_link_audit.sample_order`` when given. Also the counts left
+    out (no node, excluded, not asked for)."""
+    import report_link_audit as audit
+
+    left_out = {"without_node": 0, "excluded": 0, "not_asked": 0}
+    excluded_set = set(excluded)
+    asked = set(records)
+    chosen: List[str] = []
+    for ref, rec in sorted(misp.records.items()):
+        if rec.source != rgc.LABEL_SOURCES[rgc.THREAT_REPORT]:
+            continue
+        if asked and ref not in asked:
+            left_out["not_asked"] += 1
+        elif ref in excluded_set:
+            left_out["excluded"] += 1
+        elif ref not in nodes:
+            left_out["without_node"] += 1
+        else:
+            chosen.append(ref)
+    if sample is not None:
+        ordered = sorted(chosen, key=audit.sample_order)
+        left_out["not_asked"] += max(0, len(ordered) - sample)
+        chosen = sorted(ordered[: max(0, sample)])
+    return chosen, left_out
+
+
+def case_fold_matches(
+    unresolved: Mapping[str, Sequence[Tuple[Any, ...]]],
+    events: Mapping[str, Sequence[Any]],
+    post: Any = None,
+) -> Dict[str, int]:
+    """Per record ref, its unresolved REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that an Indicator node of the
+    same type equals in another case and that shares one of the report's MISP events (*events* by ref): MISP's
+    case-insensitive duplicate drop within an event. Diagnostic only."""
+    post = post or _post
+    wanted: Dict[str, List[Tuple[str, str]]] = {}
+    for ref, keys in unresolved.items():
+        for key in keys:
+            if len(key) == 2 and key[0] in CASE_FOLD_TYPES and isinstance(key[1], str):
+                wanted.setdefault(f"{key[0]}|{key[1].lower()}", []).append((ref, key[1]))
+    if not wanted:
+        return {}
+    rows = post(rgc.CASE_FOLD_MATCH_QUERY, {"types": list(CASE_FOLD_TYPES), "lowered": dict.fromkeys(wanted, True)})
+    out: Dict[str, int] = {}
+    for row in rows:
+        itype, value = row.get("indicator_type"), row.get("value")
+        if not isinstance(itype, str) or not isinstance(value, str):
+            continue
+        node_events = {str(e) for e in row.get("misp_event_ids") or []}
+        for ref, stated in wanted.get(f"{itype}|{value.lower()}", []):
+            if value != stated and node_events & {str(e) for e in events.get(ref) or []}:
+                out[ref] = out.get(ref, 0) + 1
+    return out
+
+
+def verify(
+    misp: misp_report_reader.MispReports,
+    *,
+    excluded: Iterable[str] = (),
+    records: Sequence[str] = (),
+    sample: Optional[int] = None,
+    post: Any = None,
+) -> Dict[str, Any]:
+    """The comparison (no output): per record, per link type, the counts; the records that differ; what was left out."""
+    import report_link_audit as audit
+    import report_links
+    from attack_revoked import load_revoked_ids
+    from attack_software_names import CYPHER_FOLDED_FAMILIES_READ
+    from canonical_threat_actors import ReferenceUnavailable, load_canonical_reference
+
+    post = post or _post
+    nodes = {
+        str(n["record_ref"]): n
+        for n in post(rgc.MISP_MATCH_NODES_QUERY)
+        if n.get("label") == rgc.THREAT_REPORT and n.get("managed") is True and isinstance(n.get("record_ref"), str)
+    }
+    chosen, left_out = choose_records(misp, nodes, excluded=excluded, records=records, sample=sample)
+    out: Dict[str, Any] = {"records": len(chosen), "left_out": left_out, "results": [], "not_planned": 0}
+    if not chosen:
+        out["differing_written"] = []
+        out["differing_pending"] = []
+        return out
+    try:
+        reference = load_canonical_reference()
+    except ReferenceUnavailable:
+        reference = None
+    ctx = report_links.build_link_context(
+        reference=reference,
+        revoked=load_revoked_ids(),
+        malware_rows=post(CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": report_links.MITRE_SOURCE}),
+        actor_rows=post(report_links.CYPHER_LINK_ACTORS_READ),
+    )
+    plans = []
+    for ref in chosen:
+        try:
+            plans.append(audit.plan_record(misp.records[ref].record, nodes[ref], ctx))
+        except Exception:  # noqa: BLE001 — counted, never the record's text
+            out["not_planned"] += 1
+    links: Dict[str, Dict[str, Any]] = {}
+    for chunk in _chunks([p.record_ref for p in plans], _REFS_PER_READ):
+        by_ref: Dict[str, List[Dict[str, Any]]] = {}
+        for row in post(rgc.RECORD_LINKS_QUERY, rgc.record_links_params(chunk)):
+            by_ref.setdefault(str(row.get("record_ref")), []).append(row)
+        links.update({ref: audit.links_by_type(rows) for ref, rows in by_ref.items()})
+    existing: Dict[str, Set[Any]] = {}
+    for rel_type, keys in audit.unlinked_planned(plans, links).items():
+        found: Set[Any] = set()
+        for chunk in _chunks(sorted(keys, key=repr), _KEYS_PER_READ):
+            rows = post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
+            found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
+        existing[rel_type] = found
+    diffs = {p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing) for p in plans}
+    folds = case_fold_matches(
+        {ref: d[report_links.REPORTS_INDICATOR].unresolved for ref, d in diffs.items()},
+        {ref: nodes[ref].get("misp_event_ids") or [] for ref in diffs},
+        post,
+    )
+    written: List[str] = []
+    pending: List[str] = []
+    for ref, per_type in sorted(diffs.items()):
+        differs = any(d.missing or d.extra for d in per_type.values())
+        is_pending = nodes[ref].get("links_pending") is not False
+        if differs:
+            (pending if is_pending else written).append(ref)
+        out["results"].append(
+            {
+                "record_ref": ref,
+                "links_pending": is_pending,
+                "types": {
+                    t: {
+                        "planned": d.planned,
+                        "linked": d.linked,
+                        "missing": len(d.missing),
+                        "extra": len(d.extra),
+                        "unresolved": len(d.unresolved),
+                        "stale_versions": d.stale_versions,
+                    }
+                    for t, d in per_type.items()
+                },
+                "unresolved_case_fold_matches_in_event": folds.get(ref, 0),
+            }
+        )
+    out["by_type"] = audit.diff_totals(diffs)
+    out["differing_written"] = written
+    out["differing_pending"] = pending
+    out["case_fold_matches"] = sum(folds.values())
+    return out
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.strip().split("\n\n")[0])
+    ap.add_argument("--sample", type=int, metavar="N", help="compare N records (the first by the sha256 of their ref)")
+    ap.add_argument("--record", action="append", default=[], metavar="REF", help="compare this record (repeatable)")
+    ap.add_argument(
+        "--report-state",
+        metavar="PATH",
+        help="the checkpoint JSON: leave out the records on report_pending and report_not_in_misp",
+    )
+    ap.add_argument("--json", action="store_true", help="print the full result as JSON")
+    args = ap.parse_args(argv)
+    if args.sample is not None and args.sample < 0:
+        ap.error("--sample must be 0 or more")
+    try:
+        state = load_report_state(args.report_state) if args.report_state else None
+    except ValueError as exc:
+        print(f"ERROR: cannot read {exc}", file=sys.stderr)
+        return 2
+    try:
+        reader = misp_report_reader.MispReportReader(misp_report_reader.settings_from_env())
+        misp = misp_report_reader.read_report_records(reader)
+    except misp_report_reader.MispReadError as exc:
+        print(f"ERROR: cannot read MISP's report records: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = verify(
+            misp,
+            excluded=rgc.excluded_refs(state) if state is not None else (),
+            records=args.record,
+            sample=args.sample,
+        )
+    except neo4j_http_endpoint.Neo4jHttpEndpointError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    except (urllib.error.URLError, OSError, RuntimeError) as exc:
+        print(f"ERROR: cannot query Neo4j: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, default=str))
+    else:
+        for item in result["results"]:
+            differing = {t: c for t, c in item["types"].items() if c["missing"] or c["extra"]}
+            if differing or item["unresolved_case_fold_matches_in_event"]:
+                mark = "PENDING" if item["links_pending"] else "DIFF"
+                print(
+                    f"[{mark}] {item['record_ref']}: {json.dumps(differing)} "
+                    f"case-fold matches in its event: {item['unresolved_case_fold_matches_in_event']}"
+                )
+        print(f"\nby type: {json.dumps(result.get('by_type', {}))}")
+        print(f"left out: {json.dumps(result['left_out'])}; not planned: {result['not_planned']}")
+        print(
+            f"RESULT: {result['records']} records compared; {len(result['differing_written'])} differ with their links "
+            f"written, {len(result['differing_pending'])} with their links pending"
+        )
+    return 1 if result["differing_written"] or result["not_planned"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

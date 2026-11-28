@@ -92,7 +92,20 @@ holds anything but ids, dates and counts, a sector label or an edge with stated 
 copy of a pulse that is not public carries the pulse's text (17g), when a record an item cites has no report node
 and is on neither of the collectors' record lists (17h), and when an EdgeGuard report node holds a key outside its
 schema (17u); 17b reports the inventory. The delivery checks (10, 10i, 15) count the edges of the CVE / item nodes
-only, never the report nodes' own ``SOURCED_FROM`` edges.
+only, never the report nodes' own ``SOURCED_FROM`` edges. Since the report links of 2026-11-28 (``REPORTS_INDICATOR``,
+``REPORTS_CVE``, ``REPORTS_MALWARE``, ``REPORTS_ACTOR``, ``REPORTS_TECHNIQUE``, ``STATES_TARGETED_SECTOR``) it fails
+when a report's links are pending or do not follow the counters its node keeps (17i), when a report link does not join
+its report label to its target label, name its record alone, carry its report's TLP, a link version and its type's
+evidence label at that label's confidence, or carries a dropped key (17j), when a public report's stated sectors and
+its STATES_TARGETED_SECTOR links differ, or its OTX items record it as stating a sector it does not state (17k; a
+revised report is a warning), when fewer than 90% of the reports' CVE members resolve (17m; the indicator members are a
+warning) and when a report link points at the ``global`` marker (10a3); 17n warns about the malware, actors and
+techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
+standard library, read-only) and fails when a record MISP holds up to the ``--sync-state`` cutoff has no node or another
+digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in MISP or does not bind (17o), and when a
+sample of the records (every capped and restricted one, 50 others) planned again by the sync's rules differs from its
+links, or an uncapped report's indicator and CVE links differ from its items' citations without an explanation (17p,
+``src/report_link_audit.py``).
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -110,6 +123,14 @@ Env (``src/neo4j_http_endpoint.py``):
   NEO4J_PASSWORD   basic-auth password
   NEO4J_HTTP_USER_AGENT  User-Agent (default: a browser's)
 
+Env of MISP, read with ``--misp`` only (``src/misp_report_reader.py``; 17p also loads the services' settings module
+for the OTX industry table, which needs ``NEO4J_PASSWORD`` and ``MISP_API_KEY``):
+  MISP_URL         base URL (default: https://localhost:8443)
+  MISP_API_KEY     the writer's key (the sync's)
+  MISP_HTTP_USER_AGENT     User-Agent (default: a browser's)
+  EDGEGUARD_MISP_HTTP_HOST  Host header, as the services send it
+  EDGEGUARD_SSL_VERIFY / SSL_VERIFY  TLS verification (default: verify)
+
 Env of the deployment the checks follow (``src/campaign_evidence.py``):
   EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS  actors from which a malware is shared (default 7; 0 = off):
                    the list for a campaign without the one its build recorded (a partner's, or one
@@ -126,14 +147,18 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   # after a baseline with OTX and CISA ICS, the collectors' record lists and the sync state at hand (17h, 17b):
   python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
       --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --json
+  # the same, with MISP's report records compared (17o, 17p; or pause the scheduled DAGs instead of --sync-state):
+  python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
+      --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --misp --json
 
 Another instance: source its credentials and name its address on the same line:
   set -a; . ./.env.edgeguard; set +a
   NEO4J_HTTP_URL=<instance HTTP address> python scripts/verify_fresh_baseline.py
 
 Exit code 0 = every mandatory check passed; 1 = at least one failed; 2 = could
-not reach Neo4j, NEO4J_HTTP_URL / NEO4J_HTTP is not a valid http(s) URL, or a
-``--report-state`` / ``--sync-state`` file cannot be read. A warning
+not reach Neo4j, NEO4J_HTTP_URL / NEO4J_HTTP is not a valid http(s) URL, a
+``--report-state`` / ``--sync-state`` file cannot be read, or (``--misp``) a MISP request did not answer
+HTTP 200 with JSON. A warning
 (``[WARN]``; ``ok: false`` with ``mandatory: false`` in the JSON) is reported and leaves
 the exit code unchanged.
 """
@@ -163,9 +188,10 @@ import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's
 import feed_facts  # noqa: E402  — 2026-11-28, checks 17v, 17x, 17y: the list-source facts of ``TF_META``
 import neo4j_http_endpoint  # noqa: E402
 
-# 2026-11-28: the report nodes (checks 17a-17h, 17u): the statements and verdicts the baseline postcheck (INV-7)
-# reads too, and the uuid formula of a report record (``report_records``, standard library at import; it reads
-# ``node_identity`` when called). Neither imports ``config``.
+# 2026-11-28: the report nodes and their links (checks 17a-17p, 17u): the statements and verdicts the baseline
+# postcheck (INV-7) reads too, and the uuid formula of a report record (``report_records``, standard library at
+# import; it reads ``node_identity`` when called). Neither imports ``config``. ``--misp`` loads the MISP reader
+# (``misp_report_reader``, standard library) and 17p the sync's link rules (``report_link_audit``) when they run.
 import report_graph_checks as rgc  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
@@ -1617,13 +1643,15 @@ def _report_node_checks(
     require_cisa_ics: bool,
     report_state: Optional[Dict[str, Dict[str, Any]]],
     sync_cutoff: Optional[str],
+    misp: Any = None,
 ) -> None:
-    """Checks 17a-17h and 17u (2026-11-28): the report nodes the sync writes from the report records in MISP
-    (``report_graph_checks``, whose statements the baseline postcheck runs for INV-7). Every check over a set is
+    """Checks 17a-17p and 17u (2026-11-28): the report nodes the sync writes from the report records in MISP and their
+    links (``report_graph_checks``, whose statements the baseline postcheck runs for INV-7). Every check over a set is
     informational on an empty set ("not exercised"), fails on any defect, and a missing count fails.
     ``report_state`` is the collectors' record lists read from ``--report-state`` (``report_state_refs``), None
     without the flag; ``sync_cutoff`` the ``last_sync`` of ``--sync-state`` (the time up to which MISP's report
-    records are in the graph), None without it."""
+    records are in the graph), None without it; ``misp`` the report records read from MISP with ``--misp``
+    (``misp_report_reader.read_report_records``), None without it (17o and 17p are then "not run")."""
     labels = rgc.REPORT_NODE_LABELS
 
     # 17a. The constraints and indexes of the report labels (the record_ref keys, uuid and published indexes,
@@ -1701,6 +1729,59 @@ def _report_node_checks(
     )
     rep.add("report_refs_resolve", ok, detail)
 
+    # 17i. The report links follow the counters the link writer keeps on their node (REPORTS_MALWARE and REPORTS_ACTOR
+    #      from 1 up to the counter: the enrichment merges may collapse two links), the cited ids of the techniques
+    #      their revoked ids, and no report's links are pending.
+    rep.add(
+        "report_links_follow_counters",
+        *rgc.links_follow_counters_verdict(
+            {
+                label: _one(rgc.LINKS_FOLLOW_COUNTERS_QUERIES[label], rgc.links_follow_counters_params())
+                for label in labels
+            }
+        ),
+    )
+
+    # 17j. Every EdgeGuard report link joins its report label to its target label, names its record alone, carries
+    #      its report's TLP, a link version and its type's evidence label and confidence (otx_pulse_attribute only from
+    #      a capped report), and no dropped key.
+    rep.add(
+        "report_links_state_their_evidence",
+        *rgc.link_evidence_verdict(
+            {t: _one(rgc.LINK_EVIDENCE_QUERIES[t], rgc.link_evidence_params(t)) for t in rgc.REPORT_REL_TYPES}
+        ),
+    )
+
+    # 17k (ThreatReport). A public report's stated sectors and its STATES_TARGETED_SECTOR links, both ways, and the
+    #      sectors its OTX items record it as stating (stated_refs) among them; a revised report's items are a warning.
+    ok, detail, revised_ok = rgc.stated_sectors_verdict(
+        _one(rgc.STATED_SECTORS_QUERY, rgc.stated_sectors_params()),
+        _one(rgc.OTX_STATED_REFS_QUERY, rgc.stated_sectors_params()),
+    )
+    rep.add("report_stated_sectors_follow_zones", ok, detail)
+    rep.add(
+        "report_stated_sectors_of_revised_reports",
+        revised_ok,
+        {k: detail["item_statements"].get(k) for k in ("not_stated_revised", "examples")},
+        mandatory=False,
+    )
+
+    # 17m. The members resolve: the reports' CVE pairs (mandatory) and indicator pairs (a warning; with
+    #      --report-state the pulses on the OTX item retry list left out) at a share of at least 0.9.
+    retry = [ref for lists in (report_state or {}).values() for ref in lists.get("retry") or []]
+    (cve_ok, cve_detail), (ind_ok, ind_detail) = rgc.members_resolve_verdict(
+        _one(rgc.MEMBERS_RESOLVE_QUERY, rgc.members_resolve_params(retry)), state_given=report_state is not None
+    )
+    rep.add("report_members_resolve", cve_ok, cve_detail)
+    rep.add("report_indicator_members_resolve", ind_ok, ind_detail, mandatory=False)
+
+    # 17n. The malware, actors and techniques the reports name that no node stands for (a warning; counts and record
+    #      refs only).
+    rep.add("report_names_unresolved", *rgc.names_unresolved_verdict(_one(rgc.NAMES_UNRESOLVED_QUERY)), mandatory=False)
+
+    # 17o, 17p. MISP's report records against the nodes and a sample of their links (with --misp).
+    _report_misp_checks(rep, misp, sync_cutoff=sync_cutoff)
+
     # 17u. Closed schema: an EdgeGuard report node holds no key outside its label's schema.
     rep.add(
         "report_closed_schema",
@@ -1708,6 +1789,105 @@ def _report_node_checks(
             {label: _one(rgc.CLOSED_SCHEMA_QUERIES[label], rgc.node_params(label)) for label in labels}
         ),
     )
+
+
+def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
+    """The ``--sync-state`` cutoff (ISO 8601 with a zone) as epoch seconds, the unit of a report timestamp."""
+    return int(datetime.fromisoformat(sync_cutoff).timestamp()) if sync_cutoff else None
+
+
+def _report_misp_checks(rep: Report, misp: Any, *, sync_cutoff: Optional[str]) -> None:
+    """Checks 17o and 17p (2026-11-28): *misp* is what ``misp_report_reader.read_report_records`` read with
+    ``--misp`` (None without it: both are informational, "not run")."""
+    if misp is None:
+        note = {"note": "not run: pass --misp (MISP_URL, MISP_API_KEY) to compare the graph with MISP's report records"}
+        rep.add("report_records_match_misp", None, note)
+        rep.add("report_links_match_misp_sample", None, note)
+        return
+    cutoff = _cutoff_seconds(sync_cutoff)
+    nodes = _post(rgc.MISP_MATCH_NODES_QUERY)
+    unbound = {
+        source: [{"uuid": u.get("uuid"), "kind": u.get("kind"), "reason": u.get("reason")} for u in rows]
+        for source, rows in misp.unbound.items()
+    }
+    ok, detail = rgc.misp_records_verdict(misp.by_source(), unbound, nodes, cutoff=cutoff)
+    detail["events_read"] = {source: len(ids) for source, ids in misp.events.items()}
+    detail["rows"] = misp.rows
+    rep.add("report_records_match_misp", ok, detail)
+    _report_links_sample_check(rep, misp, nodes, cutoff=cutoff)
+
+
+def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any]], *, cutoff: Optional[int]) -> None:
+    """17p: every capped, every restricted and up to 50 other records planned again against their links, and the
+    oracle: every uncapped report's REPORTS_INDICATOR / REPORTS_CVE against its items' citations."""
+    # The sync's link rules, with the settings module the sector rule reads (``config``: loaded here only).
+    import report_link_audit as audit
+    import report_links
+
+    node_by_ref = {
+        str(n["record_ref"]): n
+        for n in nodes
+        if n.get("label") == rgc.THREAT_REPORT and n.get("managed") is True and isinstance(n.get("record_ref"), str)
+    }
+    judged = {
+        ref: rec
+        for ref, rec in misp.records.items()
+        if rec.source == rgc.LABEL_SOURCES[rgc.THREAT_REPORT]
+        and ref in node_by_ref
+        and node_by_ref[ref].get("links_pending") is False
+        and (cutoff is None or (rec.timestamp if isinstance(rec.timestamp, int) else -1) <= cutoff)
+    }
+    sample = audit.select_sample(judged, node_by_ref)
+    sampled = [ref for refs in sample.values() for ref in refs]
+    diffs: Dict[str, Dict[str, Any]] = {}
+    not_planned = 0
+    if sampled:
+        try:
+            reference = load_canonical_reference()
+        except ReferenceUnavailable:
+            reference = None
+        malware_rows = _post(CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": report_links.MITRE_SOURCE})
+        actor_rows = _post(report_links.CYPHER_LINK_ACTORS_READ)
+        ctx = report_links.build_link_context(
+            reference=reference, revoked=load_revoked_ids(), malware_rows=malware_rows, actor_rows=actor_rows
+        )
+        plans = []
+        for ref in sampled:
+            try:
+                plans.append(audit.plan_record(judged[ref].record, node_by_ref[ref], ctx))
+            except Exception:  # noqa: BLE001 — a record the rules cannot plan is counted, never its text
+                not_planned += 1
+        links: Dict[str, Dict[str, Any]] = {}
+        for chunk in _chunks([p.record_ref for p in plans], 200):
+            by_ref: Dict[str, List[Dict[str, Any]]] = {}
+            for row in _post(rgc.RECORD_LINKS_QUERY, rgc.record_links_params(chunk)):
+                by_ref.setdefault(str(row.get("record_ref")), []).append(row)
+            links.update({ref: audit.links_by_type(rows) for ref, rows in by_ref.items()})
+        existing: Dict[str, set] = {}
+        for rel_type, keys in audit.unlinked_planned(plans, links).items():
+            found: set = set()
+            for chunk in _chunks(sorted(keys, key=repr), 5000):
+                rows = _post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
+                found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
+            existing[rel_type] = found
+        diffs = {p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing) for p in plans}
+    ok, detail = audit.sample_verdict(diffs, sample, not_planned=not_planned)
+    oracle_judged = (_one(rgc.ORACLE_REPORTS_QUERY, rgc.oracle_params()).get("refs") or []) if judged else []
+    oracle_ok, oracle_detail = audit.oracle_verdict(
+        [ref for ref in oracle_judged if ref in judged],
+        {ref: rec.record for ref, rec in judged.items()},
+        _post(rgc.ORACLE_LINKED_QUERY, rgc.oracle_params()) if oracle_judged else [],
+        _post(rgc.ORACLE_CITED_QUERY, rgc.oracle_params()) if oracle_judged else [],
+    )
+    rep.add(
+        "report_links_match_misp_sample",
+        rgc.combined_verdict((ok, oracle_ok)),
+        {"plan": detail, "citations": oracle_detail},
+    )
+
+
+def _chunks(items: List[Any], size: int) -> List[List[Any]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
 
 
 def run_checks(
@@ -1720,6 +1900,7 @@ def run_checks(
     require_otx_reports: bool = False,
     report_state: Optional[Dict[str, Dict[str, Any]]] = None,
     sync_cutoff: Optional[str] = None,
+    misp: Any = None,
 ) -> Report:
     rep = Report()
 
@@ -2205,8 +2386,15 @@ def run_checks(
 
     # 10a3. `global` is the "no sector" marker: no TARGETS / AFFECTS edge may point at it (2026-10 audit:
     #       the old graph carried ~270k such edges at confidence 1.0).
+    #       2026-11-28: the report links that state a sector (STATES_TARGETED_SECTOR, STATES_DEPLOYMENT_SECTOR) are
+    #       counted apart (``stated_links_to_global``); ``judged_edges`` stays the TARGETS / AFFECTS links.
     r = _one("MATCH ()-[r:TARGETS|AFFECTS]->(g:Sector {name: 'global'}) RETURN count(r) AS c")
-    rep.add("no_global_sector_edges", r.get("c") == 0, {**r, "judged_edges": sector_links.get("sector_links")})
+    stated_global = _one(rgc.STATED_GLOBAL_SECTOR_QUERY).get("stated_links_to_global")
+    rep.add(
+        "no_global_sector_edges",
+        r.get("c") == 0 and stated_global == 0,
+        {**r, "stated_links_to_global": stated_global, "judged_edges": sector_links.get("sector_links")},
+    )
 
     # 10b. Sector coverage (informational; the "measure" input for demo day): how many nodes of
     #      each EdgeGuard label are linked to each Sector. 2026-10 sector-focus build adds
@@ -2583,6 +2771,7 @@ def run_checks(
         require_cisa_ics=require_cisa_ics,
         report_state=report_state,
         sync_cutoff=sync_cutoff,
+        misp=misp,
     )
 
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
@@ -2629,6 +2818,17 @@ def load_sync_cutoff(path: str) -> str:
     return stamp.isoformat()
 
 
+def read_misp_reports() -> Any:
+    """``--misp`` (2026-11-28): every report record MISP holds, read and bound as the sync binds it
+    (``misp_report_reader``, standard library; ``MISP_URL``, ``MISP_API_KEY``, ``MISP_HTTP_USER_AGENT``,
+    ``EDGEGUARD_MISP_HTTP_HOST``, ``EDGEGUARD_SSL_VERIFY``). Raises ``MispReadError`` (a RuntimeError) on a request
+    that does not answer HTTP 200 with JSON: the script exits 2."""
+    import misp_report_reader
+
+    reader = misp_report_reader.MispReportReader(misp_report_reader.settings_from_env())
+    return misp_report_reader.read_report_records(reader)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true", help="print the full report as JSON")
@@ -2664,7 +2864,14 @@ def main() -> int:
     ap.add_argument(
         "--sync-state",
         metavar="PATH",
-        help="the sync state file: its last_sync is reported as the time up to which MISP's records are synced",
+        help="the sync state file: its last_sync is the time up to which MISP's records are synced (17b; 17o and "
+        "17p judge only the records MISP holds up to it)",
+    )
+    ap.add_argument(
+        "--misp",
+        action="store_true",
+        help="read MISP's report records (MISP_URL, MISP_API_KEY; read-only) and compare them with the report nodes "
+        "(17o) and a sample of their links (17p); without it both are informational",
     )
     args = ap.parse_args()
 
@@ -2679,6 +2886,13 @@ def main() -> int:
     except StateFileError as exc:
         print(f"ERROR: cannot read {exc}", file=sys.stderr)
         return 2
+    misp = None
+    if args.misp:
+        try:
+            misp = read_misp_reports()
+        except RuntimeError as exc:  # misp_report_reader.MispReadError: the request and its status, never a body
+            print(f"ERROR: cannot read MISP's report records: {exc}", file=sys.stderr)
+            return 2
     try:
         rep = run_checks(
             args.require_ics,
@@ -2689,6 +2903,7 @@ def main() -> int:
             require_otx_reports=args.require_otx_reports,
             report_state=report_state,
             sync_cutoff=sync_cutoff,
+            misp=misp,
         )
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
         print(f"ERROR: cannot query {url}: {exc}", file=sys.stderr)
