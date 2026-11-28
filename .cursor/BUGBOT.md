@@ -485,7 +485,8 @@ The sync writes one node per report record in MISP, only through `Neo4jClient.me
 - on the report `SOURCED_FROM` edge: `raw_data`, `zones`, `stated_zones`, `stated_refs`, `source_id`, `+= $props`, or `source_refs` other than `[record_ref]`;
 - a `source_id` property on a report node (`source_id` is the key of `Source` nodes; the row's `source_id` serves the `Source` MATCH only);
 - a deletion of report nodes outside `Neo4jClient.delete_report_nodes` (EdgeGuard's nodes only, audited, under `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS`), a deletion when a listing failed, a row that cannot be read or bound counted as absent, an `absent_in_event` deletion for an event whose listing holds an unreadable item, and a `row_deleted` deletion for a soft-deleted row naming another event;
-- a REST route or reader that returns report node properties without `report_nodes.api_projection` (`query_api._node_props` applies it; `/admin/query` alone returns raw rows);
+- a REST route, GraphQL resolver or reader that returns report node properties without `report_nodes.api_projection` (`query_api._node_props` and `graphql_api` apply it; `/admin/query` alone returns raw rows); a REST or GraphQL answer that carries a restricted report's name lists, link items or `ADVISES_ON_CVE` pair facts (they give totals only: the statements of `src/report_queries.py` read lists under `r.tlp IN $open`), or a link filter (`cve`, `actor`, `malware`) without `r.tlp IN $open`; a filter value of the report routes (`report_queries.report_filter`, shared by REST and GraphQL) interpolated into Cypher instead of bound;
+- full-text search text that reaches Cypher other than through `text_search.lucene_query` (every Lucene operator escaped, the backslash first; operator words lower-cased; at most 200 characters and 16 terms), an interpolated index name (it is bound as `$index`), a report hit without `node.tlp IN $open`, or a log line that holds the search text (its length and term count only);
 - a report log line that holds content, a title, a description, a block field of a rejected or invalid row, a MISP answer body or `str()` of a Neo4j or JSON error: report lines carry event id, row uuid, `record_ref` (only once a row is bound), lengths, `content_sha16`, counts, reason codes and exception type names;
 - a report-phase failure (rule tables, listing, organisation read, state read, node row, node write, restrict, reconcile, the phase itself) that does not count in `report_errors`, or that is added to `total_errors` / `events_failed` instead;
 - a full-text index definition outside `src/text_search.py`, or a changed definition under an existing index name (`IF NOT EXISTS` keeps the old one);
@@ -1069,6 +1070,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report APIs: GraphQL reads report nodes through the projection; no restricted report's name lists, link items or pair facts in REST or GraphQL, link filters on open reports only, filter values bound; full-text text only through `lucene_query`, the index name bound.
 - 2026-11-28 — Report links: the STIX rule for report SDOs (`object_refs` from the graph with fixed caps, no relationship object, the projection's values, AMBER without a level).
 - 2026-11-28 — The sync's MISP → STIX converter is removed (it had no caller), and with it the rules on its SCO labels and its event-zone merge; the `parse_attribute` zone rule stays.
 - 2026-11-28 — Report link names through the merges: the group level the merge statement raises the links to gates the names, and family names are decided by the family rule.

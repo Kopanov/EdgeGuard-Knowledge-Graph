@@ -357,8 +357,9 @@ and `/search/indicator` (REST) find the pulses of an indicator.
 - `labels` are an open pulse's tags.
 - Extension properties of every report: `x_edgeguard_revision`,
   `x_edgeguard_last_modified`, `x_edgeguard_object_ref_counts`,
-  `x_edgeguard_cited_ids` (the ATT&CK ids the pulse cited that ATT&CK
-  revoked into a referenced technique), for a pulse
+  `x_edgeguard_cited_ids` (the ATT&CK ids the pulse cited for a
+  referenced technique, given when one of them is a revoked id ATT&CK
+  replaced by that technique), for a pulse
   `x_edgeguard_indicator_count` and `x_edgeguard_indicators_listed`, for
   an advisory `x_edgeguard_advisory_kind` (`ICSA`, `ICSMA`),
   `x_edgeguard_cve_count` and `x_edgeguard_product_count`; of an open
