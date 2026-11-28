@@ -744,8 +744,8 @@ _Last updated: 2026-11-28_
 
 ## History
 
-- 2026-11-28 — MISP push accounting: the types whose case MISP changes on save are listed in `src/misp_value_rules.py`.
 - 2026-11-28 — Baseline DAG: `baseline_postcheck` fails the run on INV-7 (the report records the collectors pushed reached the graph as report nodes); INV-6 counts the `SOURCED_FROM` edges of a source's items, not those of its report nodes.
+- 2026-11-28 — MISP push accounting: the types whose case MISP changes on save are listed in `src/misp_value_rules.py`.
 - 2026-11-08 — Troubleshooting, event view: the sync reads an event fetched whole as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters, and reads it with them (PyMISP `get_event`, then REST) after a `[MISP-VIEW-FALLBACK]` warning.
 - 2026-11-08 — `collect_cisa_ics` runs by default in `edgeguard_daily` and the baseline; `EDGEGUARD_ENABLE_CISA_ICS=false` skips it with success. `baseline_clean`: what the wipe clears: the checkpoint file with the whole incremental state, the OTX retry list and the `report_pending` lists included, and their gauges set to empty lists; the EdgeGuard events with their `-part<N>` and `-reports` events and Event Reports. MISP's log entries stay.
 - 2026-11-07 — The writer of the scheduled `collect_cisa_ics` is given its task's end (`task_ends_at`) too.

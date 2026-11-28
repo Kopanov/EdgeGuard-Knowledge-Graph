@@ -13,7 +13,9 @@ of a deployment):
   in 15 s on the iMac, and never the ``?event_id=`` form, which lists every event's reports);
 * each row is bound by ``report_records.classify_report`` with the event's name, its creator organisation and its tags
   from the index row, and ``source_trust.is_attribute_creator_trusted`` when an allowlist is set; a record listed in
-  two events is the newer row (else the later event), as the sync takes it.
+  two events is the newer row (else the later event), as the sync takes it;
+* an item of an answer that is no report row (``ReportRowList.skipped``) is no row, as in the sync
+  (``report_items_unreadable``): counted per source in ``items_unreadable``, never among the rows' kinds.
 
 Settings (read when called): ``MISP_URL`` (default ``https://localhost:8443``, as the services'), ``MISP_API_KEY``,
 ``MISP_HTTP_USER_AGENT`` (default a browser's: a Cloudflare proxy rejects urllib's own agent, as for Neo4j in
@@ -238,12 +240,14 @@ class MispRecord(NamedTuple):
 class MispReports:
     """What ``read_report_records`` read: ``records`` by record ref; ``unbound`` per source, the rows that do not
     bind (``uuid`` when canonical, ``kind``, ``reason``, ``event_id``); ``rows`` per source, the count of each kind;
-    ``events`` per source, the event ids read."""
+    ``events`` per source, the event ids read; ``items_unreadable`` per source, the items of the report answers that
+    are no report rows (no row, so in no kind; the sync counts them alike, ``report_items_unreadable``)."""
 
     records: Dict[str, MispRecord] = field(default_factory=dict)
     unbound: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     rows: Dict[str, Dict[str, int]] = field(default_factory=dict)
     events: Dict[str, List[str]] = field(default_factory=dict)
+    items_unreadable: Dict[str, int] = field(default_factory=dict)
 
     def by_source(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
         """``report_graph_checks.misp_records_verdict``'s *misp*: source -> record_ref -> uuid, timestamp, digest,
@@ -274,6 +278,7 @@ def read_report_records(
         unbound={s: [] for s in report_records.REPORT_SOURCES},
         rows={s: {} for s in report_records.REPORT_SOURCES},
         events={s: [] for s in report_records.REPORT_SOURCES},
+        items_unreadable=dict.fromkeys(report_records.REPORT_SOURCES, 0),
     )
     for event in events if events is not None else reader.report_events():
         rows = reader.event_reports(event.id)
@@ -281,7 +286,8 @@ def read_report_records(
         counts = out.rows.setdefault(event.source, {})
         trusted_event = is_trusted({"Orgc": event.orgc or {}})
         if rows.skipped:
-            counts["invalid"] = counts.get("invalid", 0) + int(rows.skipped)
+            # Items that are no report rows: no row of any kind (the sync's ``report_items_unreadable``).
+            out.items_unreadable[event.source] = out.items_unreadable.get(event.source, 0) + int(rows.skipped)
         for row in rows:
             read = report_records.classify_report(
                 row,

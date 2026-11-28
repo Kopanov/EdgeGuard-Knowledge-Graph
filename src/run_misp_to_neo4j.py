@@ -2997,7 +2997,8 @@ class MISPToNeo4jSync:
         """One report row from ``GET /eventReports/view/<uuid>`` (lower-case uuid, live check L2), or None after a
         ``stage=report_view`` line (a uuid that is not canonical, a 4xx, a body that holds no row, retries exhausted):
         ``ERROR [REPORT-SYNC-FAILED]``, or with *relink* (the link pass, for a record its run did not list,
-        2026-11-28) ``WARNING [REPORT-RELINK]``."""
+        2026-11-28) ``WARNING [REPORT-RELINK]``. An answer that is no report row is such a body: a failed read of the
+        record, never a row."""
         uuid_text = str(report_uuid or "").strip().lower()
         if not report_records.is_canonical_uuid(uuid_text):
             self._report_read_failed(relink, False, "stage=report_view the report uuid is not canonical")
@@ -7011,12 +7012,20 @@ class MISPToNeo4jSync:
         removed by the reconcile of its event, not here). After ``REPORT_RELINK_MAX_TRANSIENT_FAILURES`` requests in a
         row that failed for MISP as a whole (each after its retries) the pass sends no further request: the records not
         read count as failed (one WARNING), so a MISP outage after the listing cannot hold the link pass for hours.
+
+        An item of an event's reports index that is no report row (``ReportRowList.skipped``) is no row here either:
+        the event's entry carries it (an event with such items and none of the due records gets an entry of its own),
+        so ``_bind_report_rows`` counts it in ``report_items_unreadable`` and as ``invalid/item``, logged
+        ``[REPORT-SYNC-ITEM]``, exactly as for a listed event; a due record it may hide is not found and counts as
+        failed. A view answer that holds no report row is a failed read of its record (``fetch_event_report``).
         Returns the entries and the counts ``read`` (rows read), ``failed`` and ``by_index`` (1 when the per-event path
         was used)."""
         import config
 
         counts = {"read": 0, "failed": 0, "by_index": 0}
         rows_by_event: Dict[str, Dict[str, report_records.ReportRow]] = {}
+        # Per event of the per-event path: the items of its index answer that are no report rows.
+        items_by_event: Dict[str, int] = {}
         failed: List[str] = []
         uuids = [str(s.get("uuid") or "").lower() for s in due]
         streak = [0]
@@ -7049,14 +7058,16 @@ class MISPToNeo4jSync:
                     break
                 rows = self.fetch_event_reports(event_id, relink=True)
                 note(rows is not None)
+                if rows is not None and rows.skipped:
+                    items_by_event[event_id] = int(rows.skipped)
                 for row in rows or ():
                     if row.uuid in wanted:
                         rows_by_event.setdefault(event_id, {})[row.uuid] = row
                         found.add(row.uuid)
             failed.extend(sorted(wanted - found))
         entries: List[EventReports] = []
-        for event_id in sorted(rows_by_event, key=_numeric_key):
-            rows = list(rows_by_event[event_id].values())
+        for event_id in sorted(set(rows_by_event) | set(items_by_event), key=_numeric_key):
+            rows = list(rows_by_event.get(event_id, {}).values())
             meta = None if spent() else self.fetch_event_meta(event_id, relink=True)
             if meta is not None:
                 note(True)
@@ -7064,7 +7075,7 @@ class MISPToNeo4jSync:
                 note(False)
             if not meta:
                 # None: the request failed (or was not sent); {}: MISP lists no such event (gone). Both are tried
-                # again next run.
+                # again next run; the event's items that are no rows are not counted, as its rows are not.
                 failed.extend(row.uuid for row in rows if row.uuid)
                 continue
             info = meta.get("info") if isinstance(meta.get("info"), str) else None
@@ -7075,7 +7086,8 @@ class MISPToNeo4jSync:
             reads = tuple(report_records.read_content(r.content, parse=r.deleted is False) for r in rows)
             kept = tuple(r._replace(content=None) for r in rows)
             orgc = self._event_orgc({}, meta)
-            entries.append(EventReports(event_id, info, orgc, event_tags, "relink", False, False, kept, reads, 0))
+            items = items_by_event.get(event_id, 0)
+            entries.append(EventReports(event_id, info, orgc, event_tags, "relink", False, False, kept, reads, items))
             counts["read"] += len(rows)
         counts["failed"] = len(failed)
         if spent():

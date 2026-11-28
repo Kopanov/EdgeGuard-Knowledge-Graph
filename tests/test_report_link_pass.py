@@ -496,6 +496,41 @@ class TestRelink:
         assert sync.stats["report_relink"]["by_index"] == 1 and sync.stats["report_relink"]["read"] == 2
         assert set(_written_plans(graph)) == set(OTX_REFS)
 
+    def test_items_of_an_event_index_that_are_no_report_rows_count_apart_as_for_a_listed_event(
+        self, monkeypatch, caplog
+    ):
+        """2026-11-28 (the sync's rule for a listed event, ``report_items_unreadable``): an item of an event's reports
+        index that is no report row is no row of the re-link pass either: it counts in ``report_items_unreadable``
+        and as ``invalid/item``, logged ``[REPORT-SYNC-ITEM]``, never as a listed or invalid row; also for an event
+        a due node names whose index holds no due record (here only such an item)."""
+        graph = _linked_graph()
+        for ref in OTX_REFS:
+            _due_now(graph, ref)
+        graph.nodes[OTX_REFS[0]]["misp_event_ids"] = [OTX_EVENT, "250"]
+        monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", "1")
+        events = _events(201, 302)
+        other = copy.deepcopy(events[OTX_EVENT])
+        other.update(id="250", info="EdgeGuard-alienvault_otx-2026-11-25", Attribute=[], EventReport=[])
+        misp = ReportMisp({**events, "250": other})
+        misp.index_answer[OTX_EVENT] = lambda _attempt: Response(200, misp.index_body(OTX_EVENT) + [None])
+        misp.index_answer["250"] = lambda _attempt: Response(200, ["not a report row"])
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(_events(201), graph, "incremental", misp=misp)
+        stats = sync.stats
+        assert stats["report_relink"]["by_index"] == 1
+        assert (stats["report_relink"]["read"], stats["report_relink"]["failed"]) == (2, 0)
+        assert stats["report_items_unreadable"]["alienvault_otx"] == 2
+        assert stats["report_records_rejected"]["alienvault_otx"] == {"invalid/item": 2}
+        counts = stats["report_records"]["alienvault_otx"]
+        assert counts["listed"] == 2 and counts["invalid"] == 0, "the items are no rows"
+        assert counts["listed"] == sum(n for outcome, n in counts.items() if outcome != "listed")
+        assert f"[REPORT-SYNC-ITEM] event={OTX_EVENT}: 1 item(s)" in caplog.text
+        assert "[REPORT-SYNC-ITEM] event=250: 1 item(s)" in caplog.text
+        assert "[REPORT-SYNC-INVALID]" not in caplog.text
+        assert set(_written_plans(graph)) == set(OTX_REFS)
+        warn, line = sync._report_summary_line()
+        assert warn is True and "; 2 unreadable items;" in line
+
     def test_a_record_that_cannot_be_read_again_is_counted_and_stays_due(self, caplog):
         graph = _linked_graph()
         ref = OTX_REFS[0]

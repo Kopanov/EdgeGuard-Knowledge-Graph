@@ -287,6 +287,27 @@ def test_the_records_bind_as_the_sync_binds_them():
     }
 
 
+def test_an_item_that_is_no_report_row_is_counted_apart_never_as_a_row():
+    """2026-11-28, as the sync counts it (``report_items_unreadable``, ``[REPORT-SYNC-ITEM]``): an item of a report
+    answer that is no report row (not an object, or an index item whose ``EventReport`` is no object) is no row: it
+    counts in ``items_unreadable`` under the event's source and in no kind of ``rows`` (not ``invalid``); the event's
+    readable rows still bind."""
+    events = [
+        _event("137", "EdgeGuard-alienvault_otx-2026-11-08-reports"),
+        _event("152", "EdgeGuard-cisa_ics-2026-11-08"),
+    ]
+    fake = _misp(events, {"137": [_report_row(ENERGY), "not a row", {"EventReport": None}], "152": [_report_row(ICS)]})
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    assert out.items_unreadable == {"alienvault_otx": 2, "cisa_ics": 0}
+    assert out.rows == {"alienvault_otx": {"record": 1}, "cisa_ics": {"record": 1}}
+    assert all("invalid" not in kinds for kinds in out.rows.values())
+    assert out.unbound == {"alienvault_otx": [], "cisa_ics": []} and len(out.records) == 2
+    clean = mrr.read_report_records(
+        mrr.MispReportReader(_settings(), opener=_misp(events, {"137": [_report_row(ENERGY)], "152": []}))
+    )
+    assert clean.items_unreadable == {"alienvault_otx": 0, "cisa_ics": 0}
+
+
 def test_a_foreign_event_rejects_its_rows():
     events = [
         _event("137", "EdgeGuard-alienvault_otx-2026-11-08-reports", orgc_uuid="11111111-1111-4111-8111-111111111111")

@@ -5380,6 +5380,20 @@ class TestReportMispChecks:
         assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 2}
         assert sample["detail"]["plan"]["compared"] == 2 and "links" in graph.calls
         assert sample["detail"]["citations"]["judged_records"] == 2
+        assert _check(rep, "report_records_match_misp")["detail"]["items_unreadable"] == {}
+
+    def test_items_that_are_no_report_rows_are_listed_apart_never_as_rows(self, vfb, monkeypatch):
+        """2026-11-28, as the sync counts them (``report_items_unreadable``): the reader's ``items_unreadable`` is in
+        17o's detail, and the rows' kinds stay those of the rows (no ``invalid`` for an item)."""
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        misp = _misp_reports(records)
+        misp.items_unreadable = {"alienvault_otx": 2, "cisa_ics": 0}
+        rep = self._run(vfb, monkeypatch, graph, misp)
+        detail = _check(rep, "report_records_match_misp")["detail"]
+        assert detail["items_unreadable"] == {"alienvault_otx": 2, "cisa_ics": 0}
+        assert detail["rows"] == {"alienvault_otx": {}, "cisa_ics": {}}
+        assert _check(rep, "report_records_match_misp")["ok"] is True, "every node's record is among MISP's"
 
     def test_a_record_without_its_node_fails_17o_unless_newer_than_the_last_sync(self, vfb, monkeypatch):
         records = _live_records()

@@ -1813,6 +1813,9 @@ def _report_misp_checks(rep: Report, misp: Any, *, sync_cutoff: Optional[str]) -
     ok, detail = rgc.misp_records_verdict(misp.by_source(), unbound, nodes, cutoff=cutoff)
     detail["events_read"] = {source: len(ids) for source, ids in misp.events.items()}
     detail["rows"] = misp.rows
+    # Items of MISP's report answers that are no report rows: no row (as the sync counts them, [REPORT-SYNC-ITEM]);
+    # a node whose record one hides counts as extra (its record is not among MISP's).
+    detail["items_unreadable"] = dict(getattr(misp, "items_unreadable", None) or {})
     rep.add("report_records_match_misp", ok, detail)
     _report_links_sample_check(rep, misp, nodes, cutoff=cutoff)
 
