@@ -179,7 +179,7 @@ Target: complete before the next 730-day baseline.
 **Files covered:**
 - `src/collectors/collector_utils.py` (shared validation)
 - `src/collectors/misp_writer.py` (write-side: event dedup, attribute dedup, cross-event dedup prefetch)
-- `src/run_misp_to_neo4j.py` (read-side: `_attribute_to_stix21`, `sync_to_neo4j`, per-type batches)
+- `src/run_misp_to_neo4j.py` (read-side: `parse_attribute`, `sync_to_neo4j`, per-type batches)
 - `src/neo4j_client.py` (Cypher MERGE with natural-key UNIQUE constraints)
 - `src/source_trust.py` (creator-org allowlist check, fires here)
 - `src/config.py` (`detect_zones_from_item`, `detect_zones_from_text`)
@@ -279,7 +279,7 @@ Target: complete before the next 730-day baseline.
 **Files covered:**
 - `src/config.py` (`SECTOR_KEYWORDS`, `detect_zones_from_text`, `detect_zones_from_item`)
 - `src/collectors/*` (per-collector zone-hint injection)
-- `src/run_misp_to_neo4j.py` (zone extraction from attribute tags in `_attribute_to_stix21`)
+- `src/run_misp_to_neo4j.py` (zone extraction from attribute tags in `parse_attribute`)
 
 ---
 
@@ -306,10 +306,11 @@ This keeps the cost of lying in a diagram at exactly "CI fails," which is the on
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Files covered: the sync's attribute read is `parse_attribute` (the MISP → STIX converter named before is removed).
 - 2026-11-08 — The data path counts 11 collectors on by default (CISA ICS among them) and MalwareBazaar flag-guarded.
 - 2026-11-01 — The sync writes the CVEs of a chunk with `merge_cves_batch` (in batches) instead of one `merge_cve` call per CVE.
 - 2026-11-01 — § 1 names the `edgeguard_baseline` DAG in `dags/edgeguard_pipeline.py` as the orchestration of a baseline (it named `src/run_pipeline.py`, which the DAG does not use).

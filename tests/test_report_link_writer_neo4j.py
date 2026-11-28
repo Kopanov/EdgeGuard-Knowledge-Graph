@@ -900,3 +900,47 @@ def test_t5_8_step_9b_s_own_cypher_gives_the_variants_of_family_variants(raw_dri
         assert cypher.get(name, []) == sorted(rl.family_variants(name.strip().lower(), folded)), name
     assert cypher["Cobalt Strike - S0154"] == ["cobalt strike", "cobalt strike - s0154"]
     assert "Spyware" not in cypher and cypher["AgentTesla"] == ["agent tesla"]
+
+
+# --------------------------------------------------------------------------- T9-19: the exported modified
+
+
+def _exported_modified(client, ref: str) -> str:
+    import copy
+
+    import stix2
+
+    from stix_exporter import StixExporter
+
+    bundle = StixExporter(client).export_report(ref)
+    stix2.parse(copy.deepcopy(bundle), allow_custom=False)
+    (report,) = [o for o in bundle["objects"] if o["type"] == "report"]
+    return report["modified"]
+
+
+def test_t9_19_a_rebuild_and_a_capped_join_move_the_exported_modified(client, raw_driver):
+    """T9-19 (link writer): a rebuild (PR5-5) and a mode (ii) join that creates an edge each stamp
+    ``links_updated_at``, and the report's exported ``modified`` moves with it (PR9-7 item 1); a join that creates
+    nothing leaves both as they are. The node write is not repeated, so only the link stamp can move ``modified``."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=7)
+    ref = capped["record_ref"]
+    _capped_setup(raw_driver, ref)
+    _run(raw_driver, "MATCH (i:Indicator) SET i.edgeguard_managed = true")
+    _write_node(client, raw_driver, capped)
+    plan = rl.plan_links(capped, _ctx(), misp_event_ids=["137"])
+    client.write_report_links([plan])
+    node = _report(raw_driver, ref)
+    first = _exported_modified(client, ref)
+    assert node["links_updated_at"] > node["last_updated"]
+    assert first == node["links_updated_at"].to_native().strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"
+
+    client.write_report_links([plan])
+    rebuilt = _exported_modified(client, ref)
+    assert rebuilt > first and _report(raw_driver, ref)["last_updated"] == node["last_updated"]
+
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 0, ())
+    assert _exported_modified(client, ref) == rebuilt, "a join that creates nothing leaves modified"
+    _indicator(raw_driver, "ipv4", "198.51.100.6", cites=[ref])
+    _run(raw_driver, "MATCH (i:Indicator {value: '198.51.100.6'}) SET i.edgeguard_managed = true")
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 1, (ref,))
+    assert _exported_modified(client, ref) > rebuilt

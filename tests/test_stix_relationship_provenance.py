@@ -91,12 +91,12 @@ class TestRecordLinks:
             ("alienvault_otx", "5f3c9e", "https://otx.alienvault.com/pulse/5f3c9e"),
             ("threatfox", "1234567", "https://threatfox.abuse.ch/ioc/1234567/"),
             ("urlhaus", "3374851", "https://urlhaus.abuse.ch/url/3374851/"),
-            ("mitre_attck", "G0016", "https://attack.mitre.org/groups/G0016/"),
-            ("mitre_attck", "S0002", "https://attack.mitre.org/software/S0002/"),
-            ("mitre_attck", "T1566.001", "https://attack.mitre.org/techniques/T1566/001/"),
-            ("mitre_attck", "TA0001", "https://attack.mitre.org/tactics/TA0001/"),
-            ("mitre_attck", "M1032", "https://attack.mitre.org/mitigations/M1032/"),
-            ("mitre_attck", "C0047", "https://attack.mitre.org/campaigns/C0047/"),
+            ("mitre_attck", "G0016", "https://attack.mitre.org/groups/G0016"),
+            ("mitre_attck", "S0002", "https://attack.mitre.org/software/S0002"),
+            ("mitre_attck", "T1566.001", "https://attack.mitre.org/techniques/T1566/001"),
+            ("mitre_attck", "TA0001", "https://attack.mitre.org/tactics/TA0001"),
+            ("mitre_attck", "M1032", "https://attack.mitre.org/mitigations/M1032"),
+            ("mitre_attck", "C0047", "https://attack.mitre.org/campaigns/C0047"),
             ("mitre_attck", "not-an-id", None),
             ("coreideas", "claim:4b6d411b", None),
             ("misp_galaxy", "u-1", None),
@@ -116,7 +116,7 @@ class TestRecordLinks:
         )
         assert refs == [
             {"source_name": "coreideas", "external_id": "claim:9"},
-            {"source_name": "mitre_attck", "external_id": "G0016", "url": "https://attack.mitre.org/groups/G0016/"},
+            {"source_name": "mitre_attck", "external_id": "G0016", "url": "https://attack.mitre.org/groups/G0016"},
         ]
         many = sx._external_references([f"alienvault_otx:p{n}" for n in range(50)])
         assert len(many) == sx._MAX_EXTERNAL_REFERENCES
@@ -249,9 +249,9 @@ class TestSro:
         # vulnerabilities; 1.3.0 (2026-10-15) the explainability properties; 1.4.0 (2026-10-15) EPSS
         # and CISA's SSVC on vulnerabilities; 1.5.0 (2026-10-16) the evidence types of campaign links;
         # 1.6.0 (2026-10-16) the source of an SDO's description; 1.7.0 (2026-10-16) the aging of an
-        # indicator.
-        assert definition["version"] == "1.7.0"
-        assert definition["modified"] == "2026-10-16T18:00:00.000Z"
+        # indicator; 1.8.0 (2026-11-28) report SDOs and the node facts of the NVD, KEV and ATT&CK records.
+        assert definition["version"] == "1.8.0"
+        assert definition["modified"] == "2026-11-28T00:00:00.000Z"
 
     def test_a_campaign_link_carries_the_types_it_rests_on(self):
         """2026-10-16: a campaign link names the relationship types it rests on; the SRO carries them

@@ -184,10 +184,10 @@ Every retrieval path and its coverage per label: [docs/RUNBOOK.md § Retrieving 
 
 | Interface | Address | Use |
 |---|---|---|
-| REST API | `127.0.0.1:8000` | Sector queries, indicator search, actor summaries |
-| STIX 2.1 export | REST `/stix/export/…` | Bundles around an indicator, actor, technique or CVE |
+| REST API | `127.0.0.1:8000` | Sector queries, indicator search, actor summaries, report records, full-text search |
+| STIX 2.1 export | REST `/stix/export/…` | Bundles around an indicator, actor, technique, CVE or report record (an OTX pulse or CISA ICS advisory as a STIX `report`) |
 | Wazuh CDB export | REST `/export/wazuh/cdb` | Indicator and CVE lists for Wazuh rules |
-| GraphQL API | `127.0.0.1:4001` | CVEs, indicators, actors, malware, tools, techniques, campaigns |
+| GraphQL API | `127.0.0.1:4001` | CVEs, indicators, actors, malware, tools, techniques, campaigns, threat reports and advisories |
 | Neo4j | `127.0.0.1:7474`, `:7687` | Browser and Bolt, shared with ResilMesh |
 | Metrics | `127.0.0.1:8001` | Prometheus endpoint of the pipeline |
 | Graph Explorer | served by hand | Browser views of the graph |
@@ -217,16 +217,18 @@ curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" -H "Content-Type: application/json" \
      http://localhost:4001/graphql
 ```
 
-The root fields are `cve`, `vulnerabilities`, `indicators`, `threatActors`, `malware`, `tools`, `techniques`, `tactics` and `campaigns`; every type carries its node's `tlp`. GraphiQL is served only with `EDGEGUARD_GRAPHQL_PLAYGROUND=true`.
+The root fields are `cve`, `vulnerabilities`, `indicators`, `threatActors`, `malware`, `tools`, `techniques`, `tactics`, `campaigns`, `threatReports`, `vulnerabilityAdvisories`, `threatReport` and `vulnerabilityAdvisory`; every type carries its node's `tlp`, and a report below green shows no text ([docs/RESILMESH_INTEROPERABILITY.md § 8.3](docs/RESILMESH_INTEROPERABILITY.md#83-isim-graphql-schema-coverage-for-edgeguard-data)). GraphiQL is served only with `EDGEGUARD_GRAPHQL_PLAYGROUND=true`.
 
 ### STIX 2.1 example
 
 ```bash
 curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
      "http://localhost:8000/stix/export/actor/APT28"
+curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
+     "http://localhost:8000/stix/export/report/cisa_ics:ICSA-26-281-02"
 ```
 
-The export returns a deterministic STIX 2.1 bundle (strict `stix2.parse`): every relationship keeps its provenance, the EdgeGuard extension definition declares the `x_edgeguard_*` properties, and TLP markings come from the graph. Guide for consumers: [docs/RESILMESH_QUICKSTART_STIX.md](docs/RESILMESH_QUICKSTART_STIX.md).
+The export returns a deterministic STIX 2.1 bundle (strict `stix2.parse`): every relationship keeps its provenance, the EdgeGuard extension definition declares the `x_edgeguard_*` properties, and TLP markings come from the graph. A report record is a STIX `report` whose `object_refs` name what it links to. Guide for consumers: [docs/RESILMESH_QUICKSTART_STIX.md](docs/RESILMESH_QUICKSTART_STIX.md).
 
 ### Graph Explorer
 

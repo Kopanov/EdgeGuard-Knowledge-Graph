@@ -824,28 +824,17 @@ class TestEmptyRuleLists:
         assert "coalesce(item.yara_rules, [])" not in query and "coalesce(item.sigma_rules, [])" not in query
 
     def test_the_apis_return_null_for_a_node_without_them(self):
-        """On a rebuilt graph a node without rule lists has no property: GraphQL and the REST graph view give
-        ``null``, not ``[]`` (the fields are Optional). Read from the sources, so no API module is imported: the
-        REST view's query returns the column and its handler reads it with ``r.get(..., [])``, which gives the
-        null of a returned column and ``[]`` only for a column the query does not return."""
-        from neo4j import Record
-
+        """On a rebuilt graph a node without rule lists has no property: GraphQL gives ``null``, not ``[]`` (the
+        fields are Optional). ``abuse_categories`` is written by no path, so neither GraphQL nor the REST graph view
+        returns it (2026-11-28). Read from the sources, so no API module is imported."""
         graphql = (SRC / "graphql_api.py").read_text()
         schema = (SRC / "graphql_schema.py").read_text()
         view = (SRC / "query_api.py").read_text()
-        assert 'yara_rules=n.get("yara_rules")' in graphql and 'abuse_categories=n.get("abuse_categories")' in graphql
-        assert (
-            "yara_rules: Optional[List[str]] = None" in schema
-            and "abuse_categories: Optional[List[int]] = None" in schema
-        )
+        assert 'yara_rules=n.get("yara_rules")' in graphql and "yara_rules: Optional[List[str]] = None" in schema
+        assert "abuse_categories" not in graphql and "abuse_categories" not in schema
         block = re.search(r"elif view == GraphView\.indicators:(.*?)elif view == GraphView\.", view, re.S)
         assert block is not None, "the indicators view of the REST graph"
-        query, handler = block.group(1).split("session.run(", 1)
-        assert re.search(r"\bn\.abuse_categories AS abuse_categories\b", query), "the query returns the column"
-        assert '"abuse_categories": r.get("abuse_categories", [])' in handler
-        # what the handler's get gives on the driver's records
-        assert Record({"value": "203.0.113.5", "abuse_categories": None}).get("abuse_categories", []) is None
-        assert Record({"value": "203.0.113.5"}).get("abuse_categories", []) == [], "a column not returned reads []"
+        assert "abuse_categories" not in block.group(1)
 
 
 # ------------------------------------------------------------------------------------------ T7-14 accounting

@@ -481,7 +481,6 @@ class TestGraphExplorer:
             "cisa_action_due": "2022-07-10",
             "cisa_notes": "",
             "cisa_cwes": [],
-            "version_constraints": None,
             "description": "KEV text",
             "description_source": "cisa_kev",
         }
@@ -662,12 +661,84 @@ class TestGraphqlTlp:
             "Tactic",
             "Tool",
             "Campaign",
+            "ThreatReport",  # 2026-11-28: a report's current gating level
+            "VulnerabilityAdvisory",
         ):
             fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
             assert "tlp" in fields, name
-        for name in ("CVSSv2", "CVSSv30", "CVSSv31", "CVSSv40"):  # parts of a CVE: its tlp applies
+        # Parts of a CVE (its tlp applies) and (2026-11-28) of an advisory (its tlp applies).
+        for name in ("CVSSv2", "CVSSv30", "CVSSv31", "CVSSv40", "AdvisoryCveLink"):
             fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
             assert "tlp" not in fields, name
+
+
+# ---------------------------------------------------------------------------
+# T9-21: fields no writer fills are not served
+# ---------------------------------------------------------------------------
+
+# ``version_constraints`` (the NVD version ranges stay in MISP), ``sandbox_verdicts`` (no writer) and
+# ``abuse_categories`` (the sync never writes it) were always null or ``[]`` (2026-11-28).
+_GHOST_FIELDS = ("version_constraints", "sandbox_verdicts", "abuse_categories")
+
+
+class TestGhostFields:
+    def test_the_graphql_schema_has_none_of_them(self):
+        import graphql_schema
+
+        sdl = graphql_api.schema.as_str()
+        for snake in _GHOST_FIELDS:
+            camel = re.sub(r"_(\w)", lambda m: m.group(1).upper(), snake)
+            assert camel not in sdl and snake not in sdl, snake
+        for name in ("CVE", "Vulnerability", "Indicator"):
+            fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
+            assert not fields & set(_GHOST_FIELDS), name
+        assert "threat_category" in {f.name for f in graphql_schema.Indicator.__strawberry_definition__.fields}
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "{ indicators { value abuseCategories } }",
+            "{ indicators { value sandboxVerdicts } }",
+            "{ vulnerabilities { cveId versionConstraints } }",
+            '{ cve(cveId: "CVE-2021-44228") { cveId versionConstraints } }',
+        ],
+    )
+    def test_a_client_that_selects_one_gets_a_validation_error(self, monkeypatch, query):
+        monkeypatch.setattr(graphql_api, "_client", _ConnectedClient(_Session()))
+        result = graphql_api.schema.execute_sync(query)
+        assert result.errors and "Cannot query field" in result.errors[0].message
+
+    def test_the_graph_explorer_rows_have_none_of_them(self, monkeypatch):
+        indicator = {
+            "value": "203.0.113.5",
+            "ind_type": "ipv4",
+            "zones": ["energy"],
+            "confidence": 0.8,
+            "abuse_categories": [18, 22],
+            "sandbox_verdicts": "{}",
+        }
+        vulnerability = {
+            "cve_id": "CVE-2015-5477",
+            "cvss_score": 7.8,
+            "severity": "HIGH",
+            "zones": ["global"],
+            "version_constraints": "[]",
+            "description": "text",
+        }
+        session = _Session(
+            [
+                ("MATCH (n:Indicator)", _Result([indicator])),
+                ("WHERE (n:Vulnerability OR n:CVE)", _Result([vulnerability])),
+            ]
+        )
+        client = _rest(monkeypatch, session)
+        for view, node_id in (("indicators", "indicator:203.0.113.5"), ("vulnerabilities", "vuln:CVE-2015-5477")):
+            resp = client.get(f"/graph/explore?view={view}")
+            assert resp.status_code == 200, resp.text
+            node = next(n["data"] for n in resp.json()["nodes"] if n["data"]["id"] == node_id)
+            assert not set(node) & set(_GHOST_FIELDS), (view, sorted(node))
+        for query, _params in session.calls:
+            assert not any(field in query for field in _GHOST_FIELDS), query
 
 
 # ---------------------------------------------------------------------------
@@ -1024,9 +1095,45 @@ class TestStixTypes:
             assert rel in returns["actor"], rel
         assert "SUBTECHNIQUE_OF" in returns["technique"]
         assert "threat actors and malware (EXPLOITS)" in returns["cve"]
-        # Every graph relationship an export walks is in the table (IN_TACTIC is a kill-chain phase).
+        assert "ADVISES_ON_CVE" in returns["cve"]
+        # Every graph relationship an export walks is in the SRO table (IN_TACTIC is a kill-chain phase) or, for the
+        # report links (2026-11-28), in ``report_object_refs``: a report's links are its object_refs, never SROs.
         walked = set(re.findall(r"\b[A-Z][A-Z_]{4,}\b", " ".join(returns.values())))
-        assert walked <= {r["graph_relationship"] for r in data["relationship_mappings"]}, walked
+        known = {r["graph_relationship"] for r in data["relationship_mappings"]} | {
+            r["graph_relationship"] for r in data["report_object_refs"]
+        }
+        assert walked <= known, walked - known
+        assert set(stix_exporter.report_links.REPORT_LINK_TYPES) <= walked, "the report entry names all 8 types"
+
+    def test_the_report_type_and_its_object_refs(self, monkeypatch):
+        """T9-18: the object types, ``report_object_refs`` == ``_REPORT_LINKS``, the example and the primary
+        relation of the report entry."""
+        data = _rest(monkeypatch, _Session()).get("/stix/types").json()
+        assert {t["name"] for t in data["object_types"]} == {"indicator", "actor", "technique", "cve", "report"}
+        report = next(t for t in data["object_types"] if t["name"] == "report")
+        assert report["example"] == "cisa_ics:ICSA-26-281-02"
+        assert "alienvault_otx:<pulse id>" in report["identifier"] and "report uuid" in report["identifier"]
+        # the record reference is matched exactly; the STIX id form is accepted too
+        assert "exact and case-sensitive" in report["identifier"] and "report--<uuid>" in report["identifier"]
+        assert report["primary_relation"] == (
+            "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)"
+        )
+        rows = data["report_object_refs"]
+        assert [
+            (r["report_label"], r["graph_relationship"], r["target_label"], r["target_type"], r["depth"], r["cap"])
+            for r in rows
+        ] == [
+            (link.label, link.relationship, link.target_label, link.stix_type, link.depth, link.cap)
+            for link in stix_exporter._REPORT_LINKS
+        ]
+        sro_types = {r["graph_relationship"] for r in data["relationship_mappings"]}
+        assert not sro_types & {r["graph_relationship"] for r in rows}, "a report link is never an SRO"
+
+    @pytest.mark.parametrize("object_type", ["campaign", "reports"])
+    def test_an_unsupported_type_names_report_in_the_fixed_text(self, monkeypatch, object_type):
+        resp = _rest(monkeypatch, _Session()).get(f"/stix/export/{object_type}/x")
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Unsupported object_type. Use one of: indicator, actor, technique, cve, report."
 
 
 # ---------------------------------------------------------------------------

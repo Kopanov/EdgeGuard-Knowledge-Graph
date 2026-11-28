@@ -160,8 +160,7 @@ populates the MISP 2.4.120+ native fields:
 **These are the source-truthful ones.** Do NOT confuse with:
 
 - `Attribute.timestamp` — MISP's internal write-time epoch int. NOT a
-  source claim. Used by MISP for sync/dedup. It is an epoch, not ISO:
-  the manual STIX fallback passes it through `coerce_iso` before use.
+  source claim. Used by MISP for sync/dedup. It is an epoch, not ISO.
 
 ### Layer 3 — Neo4j: nodes vs. SOURCED_FROM edges
 
@@ -324,7 +323,7 @@ gives byte-identical objects:
 | Any object without one of these times | `2026-10-11T00:00:00.000Z` (`_PROVENANCE_OBJECTS_CREATED`) | The later of `created` and the `modified` source above |
 | Producer identity, extension definition | Fixed constants in the code | Fixed constants, moved forward when the object's content changes |
 
-#### Indicator SDO (STIX 2.1 §3.2)
+#### Indicator SDO (STIX 2.1 §4.7)
 
 | STIX field | Required | Maps to | Notes |
 |------------|----------|---------|-------|
@@ -339,7 +338,7 @@ gives byte-identical objects:
 | `x_edgeguard_last_updated`         | custom | Not emitted | The indicator's `modified` does not follow concept 4, so the property is left out: a full sync that writes the same data again does not change the exported indicator |
 | `x_edgeguard_first_seen_inferred`  | custom | `true` if `valid_from` came from the fallback chain (concept 3 or the SDO's `created`); absent / `false` otherwise | Lets consumers filter for source-truthful evidence only |
 
-#### Vulnerability SDO (STIX 2.1 §3.4)
+#### Vulnerability SDO (STIX 2.1 §4.19)
 
 A Vulnerability SDO represents the CVE itself. Its `created` / `modified` follow
 `_producer_created_modified`, as for every SDO other than the Indicator; the CVE's own
@@ -357,62 +356,36 @@ timeline is carried in extension properties:
 
 Only Indicator SDOs carry `x_edgeguard_first_seen_inferred`; a Vulnerability SDO has no `valid_from`.
 
-#### Report SDO (manual STIX fallback)
+#### Report SDO (STIX 2.1 §4.16)
 
-The export (`src/stix_exporter.py`, `GET /stix/export/{object_type}/{identifier}`) emits no Report SDO. The MISP → STIX converter of `run_misp_to_neo4j.py`
-(`convert_to_stix21`, with its manual fallback `_manual_convert_to_stix21` and that fallback's per-attribute
-`_attribute_to_stix21`) builds one, and no pipeline step or
-API calls that converter ([ARCHITECTURE.md § Pipeline flow](ARCHITECTURE.md#pipeline-flow-what-actually-runs-where));
-the rows below describe the converter only.
-
-Reports are EdgeGuard-generated container objects. Their `created` is
-*today* (when we generated the report) — this is correct STIX semantics.
-The 2013-CVE-shows-as-2013 information lives **inside** the contained
-Indicator/Vulnerability SDOs that the Report references via `object_refs`.
+A `ThreatReport` (an OTX pulse) or `VulnerabilityAdvisory` (a CISA ICS advisory) node leaves the export as a
+`report` (`GET /stix/export/report/{identifier}`; an advisory also inside a CVE bundle at depth 2). The report is
+the source's record, not a container EdgeGuard generates, so every time comes from the node and none from the
+clock (`_report_created_modified`):
 
 | STIX field | Maps to | Notes |
 |------------|---------|-------|
-| `created`     | `now()` | The Report itself is new |
-| `modified`    | `now()` | Just generated |
-| `published`   | `now()` | When we published the Report |
-| `object_refs` | The contained SDO IDs | Each refd SDO carries source-truthful timestamps internally |
+| `created`  | Concept 3 (`n.first_imported_at`) via `_producer_created_modified` | When EdgeGuard first stored the record |
+| `modified` | The latest of `created`, concept 4 (`n.last_updated`) and `n.links_updated_at` | Moves when the record is written again or its links change: the link writer, the capped OTX join and the actor alias and malware twin merges stamp `links_updated_at`, so a changed `object_refs` is a new version |
+| `published` | The record's `published` (the source's publication date), else its `last_modified`, else `created` | The last two set `x_edgeguard_published_estimated: true` |
+| `x_edgeguard_last_modified` | The record's `last_modified` (the source's last revision) | ISO 8601 in the `+00:00` form of the other `x_edgeguard_*` times (`_extension_value`), not the STIX timestamp form |
 
-In the manual fallback:
-- Report SDO `created` / `modified` / `published` are `now()`; `Event.date`
-  (a date-only string, not a valid STIX timestamp) is not used
-- Each contained Indicator SDO gets the manual-fallback `valid_from`
-  chain: MISP `Attribute.first_seen` → `Attribute.timestamp` → now(), the
-  last two with the inferred flag (the primary `_indicator_sdo` path ends
-  at the SDO's `created` instead of now(); see the chain below);
-  `_attribute_to_stix21` passes the MISP `attribute.timestamp` (a Unix
-  epoch int) through `coerce_iso` before using it as `valid_from`
+`links_updated_at` is an internal property: it leaves only as `modified`. A `clear --label` of a link target's
+label deletes report links without moving it, until the next full sync rebuilds the links.
 
 ### `valid_from` fallback chain
 
 ```
 valid_from = source_reported_first_at IF available
           ELSE first_imported_at + set x_edgeguard_first_seen_inferred=true
-          ELSE the SDO's created + set x_edgeguard_first_seen_inferred=true   (primary path)
-          ELSE now() + set x_edgeguard_first_seen_inferred=true               (manual-fallback path)
+          ELSE the SDO's created + set x_edgeguard_first_seen_inferred=true
 ```
 
 | Branch | When | `x_edgeguard_first_seen_inferred` |
 |--------|------|-----------------------------------|
-| (1) Source-truthful | `r.source_reported_first_at IS NOT NULL` from any edge (primary path) — OR MISP-native `Attribute.first_seen` (manual-fallback path) | absent (or `false`) |
-| (2) Inferred from import time | source claim absent BUT `n.first_imported_at` present (primary path) — OR MISP `Attribute.timestamp` present (manual-fallback path: when MISP first ingested the datum, analogous to `first_imported_at`) | `true` |
-| (3) Inferred from the SDO's `created` (primary path) | both absent: the SDO's `created` (`n.created_at`, else the fixed `2026-10-11T00:00:00.000Z`), so a re-export gives the same value | `true` |
-| (3) Inferred from now() (manual-fallback path) | both absent in a MISP attribute converted without a node | `true` |
-
-**Manual-fallback path note.** The
-``run_misp_to_neo4j._attribute_to_stix21`` path re-emits STIX directly
-from MISP attributes without first writing to Neo4j (the converter's
-fallback when PyMISP's ``to_stix2()`` is unavailable). In that path, the canonical concept-3
-analogue is **MISP ``Attribute.timestamp``** — the MISP-internal
-write-time epoch for the attribute. It's not Neo4j's
-``first_imported_at`` (that doesn't exist for this attribute yet) but
-it's the closest available signal: MISP first ingested the datum at
-that timestamp.  Better than wall-clock ``now()`` because it preserves
-at least the MISP-side ingest history.
+| (1) Source-truthful | `r.source_reported_first_at IS NOT NULL` from any edge | absent (or `false`) |
+| (2) Inferred from import time | source claim absent BUT `n.first_imported_at` present | `true` |
+| (3) Inferred from the SDO's `created` | both absent: the SDO's `created` (`n.created_at`, else the fixed `2026-10-11T00:00:00.000Z`), so a re-export gives the same value | `true` |
 
 A conscientious consumer (e.g. ResilMesh's analyst-facing UI) can filter
 for `x_edgeguard_first_seen_inferred IS NULL` to show only
@@ -532,9 +505,9 @@ its first import, and a campaign whose last seen is no feed's record time.
 ## References
 
 - STIX 2.1 spec: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html
-- §3.2 Indicator SDO: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html#_muftrcpnf89v
-- §3.4 Vulnerability SDO
-- §3.6 Report SDO
+- §4.7 Indicator SDO: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html#_muftrcpnf89v
+- §4.19 Vulnerability SDO
+- §4.16 Report SDO
 - Source registry: `src/source_registry.py`
 - Knowledge graph schema: [`docs/KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md)
 - ResilMesh interop: [`docs/RESILMESH_INTEROPERABILITY.md`](RESILMESH_INTEROPERABILITY.md)
@@ -545,6 +518,8 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.
+- 2026-11-28 — Report SDO: the subsection describes the export's report SDO of a report node (times from the node, `modified` following `links_updated_at`, the `published` fallback). The MISP → STIX converter of `run_misp_to_neo4j.py` it described before is removed (no caller), and with it the converter's branches of the `valid_from` chain and the note on them.
 - 2026-11-28 — Layer 3: report nodes hold their record's `published` and `last_modified` on the node as DATE_TIME; `misp_report_timestamp` is MISP's write time of the report, no source claim.
 - 2026-11-06 — Campaign seen dates: the indicators a campaign counts exclude those of a shared malware that no record of the actor's links reported (a link to a shared malware, an ATT&CK `uses` or a curated claim, had given a campaign the family's first and last dates). Dates only widen, so a graph built before keeps the wider span until a fresh baseline.
 - 2026-11-02 — Report SDO: the STIX export emits none; the subsection describes the MISP → STIX converter of `run_misp_to_neo4j.py`, which no pipeline step or API calls (the subsection read as part of the export contract).

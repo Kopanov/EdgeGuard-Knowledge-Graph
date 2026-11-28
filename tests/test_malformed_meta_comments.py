@@ -12,7 +12,7 @@ Now a value other than a JSON object counts as no metadata (warning with the att
 list-valued keys accept only lists, and well-formed comments parse exactly as before. The lists
 keep only their strings and numbers (numbers as strings): they become node properties, and Neo4j
 refuses a property list holding a map, a list, a null or mixed types, which failed the whole
-batch. The STIX conversion reads a tool's comment the same way.
+batch. A tool's comment is read the same way.
 """
 
 from __future__ import annotations
@@ -225,26 +225,23 @@ def _tool(comment: str) -> dict:
 @pytest.mark.parametrize(
     "payload", ["null", "1", '"T1059"', '{"t":"T1059"}'], ids=["null", "number", "string", "t-string"]
 )
-def test_stix_tool_with_a_malformed_comment_is_converted_without_techniques(payload):
-    """``_attribute_to_stix21`` read the tool's comment with ``meta.get`` and caught no
-    ``AttributeError``: ``null`` dropped the whole event from the STIX conversion, and
-    ``{"t":"T1059"}`` gave one technique per character."""
-    stix = _syncer()._attribute_to_stix21(
-        _tool(f"MITRE_USES_TECHNIQUES:{payload}\nCredential dumper."), "ev", ["global"]
-    )
-    assert stix is not None and stix["type"] == "tool" and stix["name"] == "Mimikatz"
-    assert "x_edgeguard_uses_techniques" not in stix
-    assert stix["description"] == "Credential dumper."
+def test_tool_with_a_malformed_comment_keeps_its_description_without_techniques(payload, caplog):
+    """A tool's comment is read through the same guards: ``null`` no longer fails the event, and
+    ``{"t":"T1059"}`` gives no technique per character."""
+    with caplog.at_level(logging.WARNING):
+        item, _ = _syncer().parse_attribute(_tool(f"MITRE_USES_TECHNIQUES:{payload}\nCredential dumper."), _MITRE_EVENT)
+    assert item is not None and (item["type"], item["name"]) == ("tool", "Mimikatz")
+    assert item["uses_techniques"] == []
+    assert item["description"] == "Credential dumper."
 
 
-def test_stix_tool_with_a_well_formed_comment_is_converted_as_before():
-    stix = _syncer()._attribute_to_stix21(
-        _tool('MITRE_USES_TECHNIQUES:{"t":["T1003","T1059"]}\nCredential dumper.'), "ev", ["global"]
+def test_tool_with_a_well_formed_comment_parses_as_before():
+    item, _ = _syncer().parse_attribute(
+        _tool('MITRE_USES_TECHNIQUES:{"t":["T1003","T1059"]}\nCredential dumper.'), _MITRE_EVENT
     )
-    assert stix["x_edgeguard_uses_techniques"] == ["T1003", "T1059"]
-    assert stix["description"] == "Credential dumper."
-    stix = _syncer()._attribute_to_stix21(_tool('MITRE_USES_TECHNIQUES:["T1003",{"x":1}]'), "ev", ["global"])
-    assert stix["x_edgeguard_uses_techniques"] == ["T1003"], "the older bare-list form, as parse_attribute reads it"
+    assert item["uses_techniques"] == ["T1003", "T1059"] and item["description"] == "Credential dumper."
+    item, _ = _syncer().parse_attribute(_tool('MITRE_USES_TECHNIQUES:["T1003",{"x":1}]'), _MITRE_EVENT)
+    assert item["uses_techniques"] == ["T1003"], "the older bare-list form keeps its scalars"
 
 
 def _technique(comment: str) -> dict:

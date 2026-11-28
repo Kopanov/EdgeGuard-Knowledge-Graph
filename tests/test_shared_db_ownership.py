@@ -28,7 +28,7 @@ import node_identity  # noqa: E402
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 _WRITERS = ("neo4j_client.py", "build_relationships.py", "enrichment_jobs.py")
-_READERS = ("query_api.py", "graphql_api.py", "stix_exporter.py")
+_READERS = ("query_api.py", "graphql_api.py", "stix_exporter.py", "report_queries.py", "text_search.py")
 _NODE_MERGE = re.compile(r"MERGE \((?P<var>\w+):(?P<label>[\w{}]+)[ {)]")
 # Clause keywords that can precede a property write; "SET" alone must not match the SET inside
 # ON CREATE SET / ON MATCH SET.

@@ -264,19 +264,6 @@ def test_stix_pattern_takes_the_family_from_the_address(indicator_type, value, p
     stix2.Indicator(pattern=pattern, pattern_type="stix", valid_from="2026-01-01T00:00:00Z")
 
 
-def test_misp_to_stix_conversion_takes_the_family_from_the_address():
-    """``MISPToNeo4jSync.convert_to_stix21`` falls back to ``_attribute_to_stix21``: PyMISP has no
-    ``to_stix2``."""
-    sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-    sco = sync._attribute_to_stix21({"type": "ip-dst", "value": _IPV6, "uuid": _ATTRIBUTE_UUID}, "event-uuid")
-    assert (sco["type"], sco["id"], sco["value"]) == ("ipv6-addr", f"ipv6-addr--{_ATTRIBUTE_UUID}", _IPV6)
-    stix2.parse(sco)
-    sco = sync._attribute_to_stix21({"type": "ip-src", "value": _IPV4, "uuid": _ATTRIBUTE_UUID}, "event-uuid")
-    assert (sco["type"], sco["value"]) == ("ipv4-addr", _IPV4)
-    assert sync._value_to_stix_pattern("ip-src", _IPV6) == f"[ipv6-addr:value = '{_IPV6}']"
-    assert sync._value_to_stix_pattern("ip-dst", _IPV4) == f"[ipv4-addr:value = '{_IPV4}']"
-
-
 def test_keyword_query_for_ip_addresses_covers_both_families():
     import query_api
 
@@ -346,19 +333,6 @@ def test_misp_knows_the_certificate_fingerprint_type_and_every_indicator_type_th
 def test_certificate_fingerprint_pattern_is_on_x509_certificate(value, pattern):
     assert _build_pattern("x509-fingerprint-sha1", value) == pattern
     stix2.Indicator(pattern=pattern, pattern_type="stix", valid_from="2026-01-01T00:00:00Z")
-
-
-def test_misp_to_stix_conversion_of_a_certificate_fingerprint():
-    sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-    attribute = {"type": "x509-fingerprint-sha1", "value": _FINGERPRINT, "uuid": _ATTRIBUTE_UUID}
-    sco = sync._attribute_to_stix21(attribute, "event-uuid")
-    assert sco == {
-        "type": "x509-certificate",
-        "spec_version": "2.1",
-        "id": f"x509-certificate--{_ATTRIBUTE_UUID}",
-        "hashes": {"SHA-1": _FINGERPRINT},
-    }
-    stix2.parse(sco)
 
 
 def test_certificate_fingerprint_merge_key_folds_case():

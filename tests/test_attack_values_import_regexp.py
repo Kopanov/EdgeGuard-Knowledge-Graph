@@ -423,29 +423,6 @@ class TestARewrittenValueIsSkipped:
         assert "[ATTACK-VALUE]" in source
 
 
-class TestTheStixConversionReadsBothForms:
-    @pytest.mark.parametrize(
-        "value, stix_type, name, external_id",
-        [
-            ("T1059.003 - Windows Command Shell", "attack-pattern", "Windows Command Shell", "T1059.003"),
-            ("T1059.003: Windows Command Shell", "attack-pattern", "Windows Command Shell", "T1059.003"),
-            ("S0005 - Windows Credential Editor", "tool", "Windows Credential Editor", "S0005"),
-            ("TA0002 - Execution", "x-mitre-tactic", "Execution", "TA0002"),
-        ],
-    )
-    def test_attack_values_convert(self, syncer, value, stix_type, name, external_id):
-        obj = syncer._attribute_to_stix21(_text_attr(value), "event-uuid", ["global"])
-        assert obj is not None
-        assert (obj["type"], obj["name"], obj["external_references"][0]["external_id"]) == (
-            stix_type,
-            name,
-            external_id,
-        )
-
-    def test_a_rewritten_value_converts_to_nothing(self, syncer):
-        assert syncer._attribute_to_stix21(_text_attr("T1059.00%WINDIR%\\Command Shell"), "e", ["global"]) is None
-
-
 # --------------------------------------------------------------------------- the helper
 class TestParseAttackValue:
     def test_forms(self):

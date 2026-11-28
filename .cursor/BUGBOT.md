@@ -245,34 +245,11 @@ Flag new embedded JSON sentinels added on one side without the other, or truncat
 
 Default **`500`** (Python-side chunk size). **`0`** or **`all`** (case-insensitive) = **single pass** over the sorted item list — same peak-memory shape as unchunked sync (**OOM risk** on large backfills). Flag changes to **`_parse_neo4j_sync_chunk_size`** / **`sync_to_neo4j`** without updates to **`.env.example`**, **`docs/CONFIGURATION.md`**, **`docs/AIRFLOW_DAGS.md`**, and related ops docs.
 
-### STIX 2.1: never put `labels` on Cyber-observable Objects (SCOs)
-
-STIX 2.1 does not define **`labels`** on SCO types (`ipv4-addr`, `domain-name`, `file`, `url`, …). The PyMISP **`to_stix2()`** bundle path must call **`apply_edgeguard_zone_metadata_to_stix_dict()`** so zones go to **`x_edgeguard_zones`** on SCOs and **`labels`** only on SDOs.
-
-Flag any change that adds **`labels`** to SCO dicts in **`convert_to_stix21()`** or strips **`x_edgeguard_zones`** from observables.
-
 ---
 
 ## 4. ZONE & ENRICHMENT INTEGRITY — Blocking
 
 Each rule below has a test case that fails when the rule is broken; `scripts/debug_zone_check.py` runs the zone and linking logic standalone, without a Neo4j driver.
-
-### Zone combination must merge, not replace
-
-In `run_misp_to_neo4j.py`, `convert_to_stix21()` and `_manual_convert_to_stix21()`, the zone combination block must **merge** both sources:
-
-```python
-# CORRECT: merge, prefer specific sectors over global
-all_zones = set()
-if zone_from_name:
-    all_zones.add(zone_from_name)
-for z in zones_from_tags:
-    all_zones.add(z)
-specific = {z for z in all_zones if z != "global"}
-event_zones = sorted(specific) if specific else ["global"]
-```
-
-Flag any version that uses `if zone_from_name: event_zones = [zone_from_name]` — this silently discards tag-sourced zones. Example failure: event tags `zone:finance` + `zone:healthcare` → should produce `['finance','healthcare']`, and `zone:global` + `zone:healthcare` → `['healthcare']` (a specific sector wins over `global`). Event names carry no zone (`_extract_zone_from_event_name` returns None), so the name never adds one; an attribute's own specific zone tags take precedence over all of these (next rule).
 
 ### `parse_attribute` must use all three zone sources with priority layers
 
@@ -508,7 +485,8 @@ The sync writes one node per report record in MISP, only through `Neo4jClient.me
 - on the report `SOURCED_FROM` edge: `raw_data`, `zones`, `stated_zones`, `stated_refs`, `source_id`, `+= $props`, or `source_refs` other than `[record_ref]`;
 - a `source_id` property on a report node (`source_id` is the key of `Source` nodes; the row's `source_id` serves the `Source` MATCH only);
 - a deletion of report nodes outside `Neo4jClient.delete_report_nodes` (EdgeGuard's nodes only, audited, under `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS`), a deletion when a listing failed, a row that cannot be read or bound counted as absent, an `absent_in_event` deletion for an event whose listing holds an unreadable item, and a `row_deleted` deletion for a soft-deleted row naming another event;
-- a REST route or reader that returns report node properties without `report_nodes.api_projection` (`query_api._node_props` applies it; `/admin/query` alone returns raw rows);
+- a REST route, GraphQL resolver or reader that returns report node properties without `report_nodes.api_projection` (`query_api._node_props` and `graphql_api` apply it; `/admin/query` alone returns raw rows); a REST or GraphQL answer that carries a restricted report's name lists, link items or `ADVISES_ON_CVE` pair facts (they give totals only: the statements of `src/report_queries.py` read lists under `r.tlp IN $open`), or a link filter (`cve`, `actor`, `malware`) or stated-value filter (`zone`, `deployment_zone`, `country`, `vendor`) without `r.tlp IN $open`; a count keyed by a link target that includes restricted reports (the advisories of a CVE, the reports of an actor: a count per target tells what a restricted report links to); a reader of report links that counts or lists a target once per edge instead of once (`COUNT { ... RETURN DISTINCT t }`, `report_queries.PER_TARGET`), or reads an edge fact (the pair facts, `cited_ids`, `match_type`) from an edge without `(e.edgeguard_managed = true OR e.edgeguard_enriched = true)` (another writer's edge is never the report's statement); a filter value of the report routes (`report_queries.report_filter`, shared by REST and GraphQL) interpolated into Cypher instead of bound;
+- full-text search text that reaches Cypher other than through `text_search.lucene_query` (every Lucene operator escaped, the backslash first; operator words lower-cased; at most 200 characters and 16 terms), an interpolated index name (it is bound as `$index`), a report hit without `node.tlp IN $open`, or a log line that holds the search text (its length and term count only); an API entry point that does not install `access_log` (uvicorn's access line would carry a search text or filter value in the query string);
 - a report log line that holds content, a title, a description, a block field of a rejected or invalid row, a MISP answer body or `str()` of a Neo4j or JSON error: report lines carry event id, row uuid, `record_ref` (only once a row is bound), lengths, `content_sha16`, counts, reason codes and exception type names;
 - a report-phase failure (rule tables, listing, organisation read, state read, node row, node write, restrict, reconcile, the phase itself) that does not count in `report_errors`, or that is added to `total_errors` / `events_failed` instead;
 - a full-text index definition outside `src/text_search.py`, or a changed definition under an existing index name (`IF NOT EXISTS` keeps the old one);
@@ -518,6 +496,7 @@ The sync writes one node per report record in MISP, only through `Neo4jClient.me
 The sync links a `ThreatReport` to the members its record states, and a `VulnerabilityAdvisory` to the CVEs and deployment sectors its record names, only through `Neo4jClient.write_report_links` (plans from `report_links.plan_links`, an advisory's from `plan_advisory_links`; the templates `report_links._REPORT_LINK_CYPHER`) and, for a capped `ThreatReport`, the capped join (`CAPPED_JOIN_REBUILD_CYPHER`, `CAPPED_JOIN_UPDATE_CYPHER`), after all events. Flag:
 - a writer that creates, deletes or re-points an edge incident to a report label (`ThreatReport`, `VulnerabilityAdvisory`) and does not stamp the report's `links_updated_at` (STIX `modified` reads it): the link writer's state statement, the capped join outside a rebuild when it creates an edge, and the actor alias and Malware twin merges (`enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP`, before `apoc.refactor.mergeNodes`) each stamp it;
 - an actor alias or Malware twin merge that moves a report's `REPORTS_ACTOR` / `REPORTS_MALWARE` links without first setting their `cited_names` to the record's plan after the merge (`report_links.merged_cited_names`, computed in Python from the batch's citation read in the merge's own transaction, set by `enrichment_jobs._report_links_of_duplicates_cite` before `apoc.refactor.mergeNodes`; the links that collapse then keep one sorted list): flag its removal, the list computed in Cypher (Java's `trim`, `toLower` and sort order are not Python's), names written to a link of a restricted report, a restricted link, or a group the merge statement raises to a restricted level (`_strongest_on_parallel_edges` gives every link of the type between the report and the group, a partner's among them, the most restrictive level before the names are set: the citation read returns that level, `group_tlp`, by the same expression), a decision for a family name that is not the family rule's (`family_variants` with the merge's folded names, `folded_family_names`), a change to a partner's edge (the citation read reads only a partner link's `tlp`), and a 17p / `scripts/verify_report_links.py` comparison that no longer compares `cited_names` (`report_link_audit.compare_plan`, counts only);
+- a STIX path that exports a report link as a relationship object (`stix_exporter._SRO_BY_EDGE` holds none of the eight types; a report's links are its `object_refs`), builds a `report` SDO outside `stix_exporter._report_sdo` (text and extension values from `report_nodes.api_projection` only; the marking from the report's level, a missing one AMBER, never `_marking_ref_for`), reads `object_refs` other than from the graph with the fixed caps of `_REPORT_LINKS` (never bounded by `limit` or `depth`), orders Query B other than Query A (`_report_link_order`), reads an edge fact (`cited_ids`, `match_type`, the `ADVISES_ON_CVE` pair facts) in Query A or Query B without `stix_exporter._REPORT_EDGE_OWNED` (another writer's edge still names its target but is never the report's statement), or includes an SDO whose id is not among the report's `object_refs`;
 - a report link template or join that creates a node (links are MATCH-only), matches, changes or deletes an edge without `edgeguard_managed = true` (a partner's edge), sets `source`, `source_id`, `source_ids` or `report_ids`, or accumulates `sources` / `source_refs` instead of SETting them from the one record;
 - a report link statement that is not in `report_links.REPORT_LINK_STATEMENTS` (the writer pin of `tests/test_report_nodes_write.py` judges what each sets on a report node), a `tx.run` / `session.run` without a timeout or whose result is not consumed;
 - a restricted report's link that keeps `cited_names`, `cited_industries`, `cited_sectors` or the `ADVISES_ON_CVE` text (`summary`, `summary_truncated`, `remediation_categories`, `affected_product_names`, `affected_products_truncated`: `report_links.RESTRICTED_EDGE_TEXT`), or a `tlp` other than its node's (the node write `merge_reports_batch`, for a restricted row or a changed TLP, and `restrict_report_nodes` re-stamp them with the node in one statement, `neo4j_client._report_link_restamp_clause`); a restricted record's `link_version` that digests its stated members (it digests the record digest instead: every other input is on the node, so a version of stated names confirms a guessed name);
@@ -1091,6 +1070,11 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report links, STIX: Query A and Query B read `cited_ids`, `match_type` and the pair facts from EdgeGuard's own edges only, as REST and GraphQL do.
+- 2026-11-28 — Report APIs, review: stated-value filters on open reports only, no restricted count per link target, one entry per target with EdgeGuard's own edge facts, the access log without query strings.
+- 2026-11-28 — Report APIs: GraphQL reads report nodes through the projection; no restricted report's name lists, link items or pair facts in REST or GraphQL, link filters on open reports only, filter values bound; full-text text only through `lucene_query`, the index name bound.
+- 2026-11-28 — Report links: the STIX rule for report SDOs (`object_refs` from the graph with fixed caps, no relationship object, the projection's values, AMBER without a level).
+- 2026-11-28 — The sync's MISP → STIX converter is removed (it had no caller), and with it the rules on its SCO labels and its event-zone merge; the `parse_attribute` zone rule stays.
 - 2026-11-28 — Report link names through the merges: the group level the merge statement raises the links to gates the names, and family names are decided by the family rule.
 - 2026-11-28 — Report links through the merges: the actor alias and Malware twin merges set the `cited_names` of the report links they move (computed in Python), and 17p / `verify_report_links.py` compare them.
 - 2026-11-28 — Report node rules, review: the restrict-in-place writer and tighten-only TLP of rows that do not bind; no stated name list on a restricted node; no `absent_in_event` deletion beside an unreadable listing item, no `row_deleted` for a row of another event; every report-phase failure in `report_errors`; full-text index definitions in `src/text_search.py`.

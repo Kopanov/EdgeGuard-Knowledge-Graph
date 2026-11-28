@@ -459,8 +459,11 @@ clearing:
      NVD record shows the KEV's text over CISA ICS's, whatever the order of the events.
    - IPv6 indicators are `ipv6` and SSL Blacklist fingerprints `x509-fingerprint-sha1`.
    - The STIX bundles export every relationship with its provenance (extension definition
-     1.7.0, with the explainability properties, the source of each description,
-     `x_edgeguard_description_source`, and the aging of each indicator).
+     1.8.0, with the explainability properties, the source of each description,
+     `x_edgeguard_description_source`, the aging of each indicator, the node facts of the NVD,
+     KEV and ATT&CK records, and the report records as STIX `report` objects whose
+     `object_refs` name their links; `scripts/resilmesh_stix_smoke.sh` exports the newest
+     linked report).
    - Every indicator ages by one rule from its latest report (the source's own date capped
      at the MISP time) and is retired after 730 days without one; the per-source measurement
      of [RUNBOOK.md](RUNBOOK.md#indicator-aging) follows the baseline.
@@ -783,6 +786,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — STIX: extension definition 1.8.0 and the report records as STIX `report` objects in the hand-back list.
 - 2026-11-28 — 17p causes: a `cited_names` difference can be a partner's link the merge collapsed with EdgeGuard's.
 - 2026-11-28 — Report link checks, merges: 17p also fails on a `REPORTS_ACTOR` / `REPORTS_MALWARE` link whose `cited_names` differ from the plan.
 - 2026-11-28 — Acceptance: the CVE and ATT&CK source-fact rows (description flags, CWE names, NVD and KEV facts, CVSS scorer, ATT&CK properties, revoked ids, bounds) and `--require-cve-source-facts` after a fresh baseline or a Neo4j rebuild, also in the JSON handed back and kept with the baseline record; wording: CISA's SSVC decision points.

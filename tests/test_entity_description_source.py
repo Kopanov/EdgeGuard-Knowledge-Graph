@@ -6,7 +6,7 @@ ATT&CK's description of Cobalt Strike or Dragonfly was replaced by a report's te
 was merged after MITRE's. The sync's malware branch stored a comment that was only a
 ``MITRE_USES_TECHNIQUES`` block (an OTX family from a pulse without a description) as the description
 (``tail or description``), every branch that reads a block stored the raw comment when the block did not
-parse, and the STIX objects of the opt-in STIX flow carried the raw comment.
+parse.
 
 The rule now: the source ranking MITRE ATT&CK > a curated source > any other source decides the description,
 and the node names its source in ``description_source`` (``description_ranking``, 2026-10-16; until then
@@ -15,8 +15,7 @@ the first source to arrive kept its text; a Technique or Tactic took any record'
 items no description; the sync takes none from an OTX malware or actor attribute (MISP keeps the ones
 written before 2026-10, with the pulse's text after the block), none from a metadata block, a block that
 does not parse, a block after other text, or MISPWriter's placeholder for an item without text
-(``run_misp_to_neo4j._entity_comment_description``). The STIX objects follow the same rule, and the MITRE
-collector now gives tactics ATT&CK's description (the sync stored the placeholder "MITRE ATT&CK tactic").
+(``run_misp_to_neo4j._entity_comment_description``). The MITRE collector now gives tactics ATT&CK's description (the sync stored the placeholder "MITRE ATT&CK tactic").
 
 Fixtures: ATT&CK STIX objects in the shape of the ``mitre/cti`` bundle (the helpers of
 ``test_attack_revoked_objects.py``) with ATT&CK's ids, names and descriptions of Dragonfly (G0035),
@@ -57,7 +56,7 @@ from test_attack_revoked_objects import _ext, _group, _parse, _rel, _sdo, _softw
 from test_description_ranking import SINGLE_PARAMS, apply_statement, without_flags  # noqa: E402  (the ranked SET)
 
 import neo4j_client  # noqa: E402
-import run_misp_to_neo4j  # noqa: E402
+import report_records  # noqa: E402
 from collectors import misp_writer  # noqa: E402
 from collectors import otx_collector as oc  # noqa: E402
 from description_ranking import ENTITY_DESCRIPTIONS  # noqa: E402
@@ -297,15 +296,6 @@ def synced(attr: dict, source: str = "mitre_attck") -> dict:
     item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attr), _EVENTS[source])
     assert item is not None
     return item
-
-
-def stix(attr: dict) -> dict:
-    """The STIX object the sync's MISP → STIX conversion builds from *attr*."""
-    obj = MISPToNeo4jSync(neo4j_client=MagicMock())._attribute_to_stix21(
-        copy.deepcopy(attr), "00000000-0000-4000-8000-000000000000", ["global"]
-    )
-    assert obj is not None
-    return obj
 
 
 def text_after_block(attr: dict) -> str:
@@ -740,101 +730,11 @@ class TestSyncEndToEnd:
         assert description_of(node) is None
 
 
-# ================================================================ the MISP → STIX conversion
-class TestStixObjects:
-    @pytest.mark.parametrize(
-        ("kind", "stix_type"),
-        [
-            ("actor", "threat-actor"),
-            ("malware", "malware"),
-            ("tool", "tool"),
-            ("technique", "attack-pattern"),
-            ("tactic", "x-mitre-tactic"),
-        ],
-    )
-    def test_a_mitre_object_carries_the_synced_description(self, kind, stix_type):
-        attr = written(kind, mitre_items()[kind])
-        obj = stix(attr)
-        assert obj["type"] == stix_type
-        assert obj["description"] == synced(attr)["description"] != ""
-
-    @pytest.mark.parametrize(("name", "stix_type"), [("KATARU", "malware"), ("JeetBot", "threat-actor")])
-    def test_a_real_otx_attribute_gives_an_object_without_description(self, name, stix_type):
-        # Before 2026-10 the object carried the attribute's whole comment, block and pulse text.
-        obj = stix(as_misp_returns(REAL_OTX[name]))
-        assert obj["type"] == stix_type and obj["name"] == name
-        assert "description" not in obj
-
-    @pytest.mark.parametrize(
-        "case",
-        ["otx_block_only", "otx_before_2026_10", "cut_block", "tactic_placeholder", "tool_placeholder"],
-    )
-    def test_an_object_carries_no_block_placeholder_or_report_text(self, case):
-        # Before 2026-10 every one of these objects carried the raw comment as its description.
-        attr = {
-            "otx_block_only": lambda: written("malware", otx_item("malware", "KATARU", KATARU_PULSE)),
-            "otx_before_2026_10": lambda: written("actor", otx_item_before_2026_10("actor", "Dragonfly")),
-            "cut_block": lambda: cut_block(written("malware", mitre_items()["malware"])),
-            "tactic_placeholder": lambda: written(
-                "tactic", {"mitre_id": "TA0002", "name": "Execution", "shortname": "execution", "tag": "mitre_attck"}
-            ),
-            "tool_placeholder": lambda: written(
-                "tool", {"mitre_id": "S0002", "name": "Mimikatz", "tag": "mitre_attck"}
-            ),
-        }[case]()
-        assert "description" not in stix(attr)
-
-
-# ================================================================ PyMISP's own STIX conversion
-class TestPymispStixPath:
-    """``convert_to_stix21`` prefers PyMISP's ``MISPEvent.to_stix2`` when the installed PyMISP has it
-    (the pinned ``pymisp~=2.4`` allows such a version); its objects copy the attribute comment, so
-    they follow the same description rule as the manual conversion."""
-
-    def _convert(self, monkeypatch, objects, info):
-        import pymisp
-
-        class _Event:
-            def load(self, _event):
-                pass
-
-            def to_stix2(self):
-                return [dict(o) for o in objects]
-
-        monkeypatch.setattr(pymisp, "MISPEvent", _Event)
-        syncer = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
-        return syncer.convert_to_stix21({"info": info, "Tag": [], "Attribute": []})["objects"]
-
-    def test_entity_objects_follow_the_description_rule(self, monkeypatch):
-        objects = [
-            {
-                "type": "malware",
-                "id": "malware--1",
-                "name": "kazuar",
-                "description": 'MITRE_USES_TECHNIQUES:{"rt":["T1082"]}',
-            },
-            {
-                "type": "intrusion-set",
-                "id": "intrusion-set--1",
-                "name": "turla",
-                "description": "Threat actor from mitre_attck",
-            },
-            {"type": "tool", "id": "tool--1", "name": "mimikatz", "description": "Mimikatz is a credential dumper."},
-            {"type": "indicator", "id": "indicator--1", "description": 'OTX_META:{"pulse_id":"p1"}', "pattern": "[x]"},
-        ]
-        out = {o["id"]: o for o in self._convert(monkeypatch, objects, "EdgeGuard-mitre_attck-2026-10-15")}
-        assert "description" not in out["malware--1"], "a metadata block is no description"
-        assert "description" not in out["intrusion-set--1"], "MISPWriter's placeholder is no description"
-        assert out["tool--1"]["description"] == "Mimikatz is a credential dumper."
-        assert out["indicator--1"]["description"] == 'OTX_META:{"pulse_id":"p1"}', "only entity objects"
-
-    def test_an_otx_events_entity_text_is_dropped(self, monkeypatch):
-        objects = [
-            {"type": "malware", "id": "malware--2", "name": "kataru", "description": "A pulse about a campaign."}
-        ]
-        out = self._convert(monkeypatch, objects, "EdgeGuard-alienvault_otx-2026-10-09")
-        assert "description" not in out[0], "an OTX pulse's text describes the report"
-
-    def test_the_event_source(self):
-        assert run_misp_to_neo4j._event_source_id("EdgeGuard-alienvault_otx-2026-10-09") == "alienvault_otx"
-        assert run_misp_to_neo4j._event_source_id("Some analyst event") == ""
+# ================================================================ the source of an event name
+def test_the_event_source():
+    """An EdgeGuard event's name names its source (``report_records.report_event_info_pattern``, the pattern the
+    report records bind with); an analyst's event names none."""
+    pattern = report_records.report_event_info_pattern("alienvault_otx")
+    for info in ("EdgeGuard-alienvault_otx-2026-10-09", "EdgeGuard-alienvault_otx-2026-10-09-part2"):
+        assert pattern.match(info) and report_records.event_source(info) == "alienvault_otx", info
+    assert pattern.match("Some analyst event") is None and report_records.event_source("Some analyst event") is None

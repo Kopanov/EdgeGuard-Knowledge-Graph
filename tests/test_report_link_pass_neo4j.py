@@ -962,3 +962,61 @@ def test_t5_20_search_indicator_returns_report_neighbours_through_the_api_projec
     assert (
         reports[amber["record_ref"]]["text_withheld"] is True and reports[white["record_ref"]]["text_withheld"] is False
     )
+
+
+# --------------------------------------------------------------------------- T9-19: the exported modified
+
+
+def _exported_modified(client, ref: str) -> str:
+    """The STIX ``modified`` of the report *ref* (``export_report``; the bundle parses strictly)."""
+    import stix2
+
+    from stix_exporter import StixExporter
+
+    bundle = StixExporter(client).export_report(ref)
+    stix2.parse(copy.deepcopy(bundle), allow_custom=False)
+    (report,) = [o for o in bundle["objects"] if o["type"] == "report"]
+    return report["modified"]
+
+
+def test_t9_19_each_merge_moves_the_exported_modified_of_a_report_it_touches(database, monkeypatch, tmp_path):
+    """T9-19 (merges): ``merge_alias_duplicate_actors`` and ``merge_malware_attack_twins`` re-point a report's links
+    and stamp ``links_updated_at`` (PR9-7 item 3); the report's exported ``modified`` moves with each, and a report
+    neither merge touches keeps its ``modified``."""
+    import enrichment_jobs
+
+    raw = database
+    monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(tmp_path / "no_reference.json"))
+    monkeypatch.delenv(enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG, raising=False)
+    monkeypatch.delenv(enrichment_jobs._MALWARE_TWIN_MERGE_ENV_FLAG, raising=False)
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    _cypher(raw, MERGE_FIXTURE, cs_raw=_attack_raw("Cobalt Strike", "S0154"))
+    _cypher(raw, f"MATCH (n:{LABEL}) WHERE n:ThreatActor OR n:Malware SET n.edgeguard_managed = true")
+    both = _otx_record(
+        "aaaaaaaaaaaaaaaaaaaa0001", adversary="The Dukes, CozyDuke", malware_families=["Cobalt Strike - S0154"]
+    )
+    canonical_only = _otx_record("aaaaaaaaaaaaaaaaaaaa0002", adversary="APT29")
+    client = _client()
+    try:
+        for record in (both, canonical_only):
+            _write_report(client, raw, record)
+        ctx = rl.load_link_context(client, reference=None, revoked=RevokedAttackIds())
+        assert ctx is not None
+        plans = [rl.plan_links(r, ctx, misp_event_ids=["302"]) for r in (both, canonical_only)]
+        assert client.write_report_links(plans).written == {both["record_ref"], canonical_only["record_ref"]}
+        before = (
+            _exported_modified(client, both["record_ref"]),
+            _exported_modified(client, canonical_only["record_ref"]),
+        )
+        assert before[0] == _stamp(raw, both["record_ref"]).strftime("%Y-%m-%dT%H:%M:%S.%f")[:23] + "Z"
+
+        assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
+        after_actor = _exported_modified(client, both["record_ref"])
+        assert after_actor > before[0], "the actor merge moved the report's modified"
+        assert _exported_modified(client, canonical_only["record_ref"]) == before[1], "an untouched report keeps it"
+
+        assert enrichment_jobs.merge_malware_attack_twins(client)["merged"] == 1
+        assert _exported_modified(client, both["record_ref"]) > after_actor, "the malware twin merge moved it"
+        assert _exported_modified(client, canonical_only["record_ref"]) == before[1]
+    finally:
+        client.close()

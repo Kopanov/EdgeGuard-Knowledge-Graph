@@ -678,7 +678,8 @@ class TestActorSummary:
         assert data["name"] == "apt28"
         assert data["aliases"] == ["APT28", "Fancy Bear"]
         assert data["resolved_by"] == "name"
-        assert data["motivation"] == "espionage"  # falls back to primary_motivation
+        # 2026-11-28 (B58): no source gives them; deprecated and null even when a node still holds a value.
+        assert (data["sophistication"], data["motivation"]) == (None, None)
         assert data["malware"] == ["x-agent", "zebrocy"]
         assert data["malware_total"] == 12
         assert data["techniques"] == [{"mitre_id": "T1059", "name": "Command and Scripting Interpreter"}]

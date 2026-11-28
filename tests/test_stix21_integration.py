@@ -5,8 +5,8 @@ Test script for STIX 2.1 integration in EdgeGuard pipeline.
 This script tests:
 1. STIX library availability
 2. PyMISP to_stix2() functionality
-3. The MISP → STIX 2.1 conversion of the sync module; the pipeline's STIX import into Neo4j is
-   retired (2026-11-02)
+3. No STIX path in the pipeline or the sync module: the pipeline's STIX import into Neo4j is retired
+   (2026-11-02) and the sync's MISP-event STIX converter is removed (2026-11-28)
 """
 
 import logging
@@ -78,16 +78,33 @@ def test_pipeline_stix_integration():
         assert not hasattr(EdgeGuardPipeline, method), f"EdgeGuardPipeline.{method} is removed"
 
 
-def test_misp_to_neo4j_stix_conversion():
-    """Test the STIX conversion in run_misp_to_neo4j module."""
-    logger.info("\nTesting run_misp_to_neo4j STIX conversion...")
-
+def test_misp_to_neo4j_has_no_stix_converter():
+    """The sync's MISP-event STIX converter had no caller and is removed (2026-11-28): STIX leaves EdgeGuard only
+    through the graph exporter (GET /stix/export). The two helpers the attribute parse reads stay."""
+    import run_misp_to_neo4j
+    import stix_exporter
     from run_misp_to_neo4j import MISPToNeo4jSync
 
-    assert hasattr(MISPToNeo4jSync, "convert_to_stix21"), "MISPToNeo4jSync.convert_to_stix21 missing"
-    logger.info("✅ MISPToNeo4jSync.convert_to_stix21() available")
-    assert hasattr(MISPToNeo4jSync, "fetch_stix21_from_misp"), "MISPToNeo4jSync.fetch_stix21_from_misp missing"
-    logger.info("✅ MISPToNeo4jSync.fetch_stix21_from_misp() available")
+    for name in (
+        "_ENTITY_STIX_TYPES",
+        "_event_source_id",
+        "_filter_entity_stix_description",
+        "STIX_21_SCO_TYPES",
+        "apply_edgeguard_zone_metadata_to_stix_dict",
+    ):
+        assert not hasattr(run_misp_to_neo4j, name), f"run_misp_to_neo4j.{name} is removed"
+    for method in (
+        "convert_to_stix21",
+        "_manual_convert_to_stix21",
+        "_attribute_to_stix21",
+        "_escape_stix_value",
+        "_value_to_stix_pattern",
+        "fetch_stix21_from_misp",
+    ):
+        assert not hasattr(MISPToNeo4jSync, method), f"MISPToNeo4jSync.{method} is removed"
+    assert callable(MISPToNeo4jSync._extract_zone_from_event_name)
+    assert callable(run_misp_to_neo4j._entity_comment_description)
+    assert callable(stix_exporter._escape_stix_value), "the exporter's own pattern escaping stays"
 
 
 def main():
@@ -104,7 +121,7 @@ def main():
             "--tb=short",
             "-k",
             "test_stix_library or test_pymisp_stix_conversion "
-            "or test_pipeline_stix_integration or test_misp_to_neo4j_stix_conversion",
+            "or test_pipeline_stix_integration or test_misp_to_neo4j_has_no_stix_converter",
         ]
     )
 

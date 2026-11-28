@@ -56,7 +56,7 @@ def test_stix_types_discovery_endpoint():
     assert data["default_depth"] == 2
     assert data["supported_depths"] == [1, 2]
     types = {t["name"] for t in data["object_types"]}
-    assert types == {"indicator", "actor", "technique", "cve"}
+    assert types == {"indicator", "actor", "technique", "cve", "report"}
     # Every entry must carry an example identifier — the smoke script
     # reads these to drive the /stix/export calls.
     for entry in data["object_types"]:

@@ -263,6 +263,12 @@ def test_schema_introspection_has_expected_types(graphql_client):
         "CVSSv30",
         "CVSSv31",
         "CVSSv40",
+        # 2026-11-28: the report records and their filters.
+        "ThreatReport",
+        "VulnerabilityAdvisory",
+        "AdvisoryCveLink",
+        "ThreatReportFilter",
+        "VulnerabilityAdvisoryFilter",
     }
     assert expected.issubset(type_names), f"Missing types: {expected - type_names}"
 
@@ -417,12 +423,18 @@ def test_threat_actors_list(graphql_client):
     record.__getitem__ = MagicMock(side_effect=lambda k: node)
     session_ctx.run.return_value.__iter__ = MagicMock(return_value=iter([record]))
 
-    query = "{ threatActors { name sophistication primaryMotivation } }"
+    query = "{ threatActors { name sophistication primaryMotivation resourceLevel } }"
     resp = client.post("/graphql", json={"query": query})
     assert resp.status_code == 200
     data = resp.json()
     assert "errors" not in data, data.get("errors")
-    assert data["data"]["threatActors"][0]["name"] == "APT29"
+    # 2026-11-28 (B58): no source gives these three, so the fields are deprecated and null, whatever a node holds.
+    assert data["data"]["threatActors"][0] == {
+        "name": "APT29",
+        "sophistication": None,
+        "primaryMotivation": None,
+        "resourceLevel": None,
+    }
 
 
 def test_indicator_provenance_fields(gapi, graphql_client, monkeypatch):
@@ -577,6 +589,52 @@ def test_indicator_attribute_urls_skip_values_that_are_not_attribute_references(
     assert "errors" not in data, data.get("errors")
     urls = data["data"]["indicators"][0]["mispAttributeUrls"]
     assert urls == (None if expected is None else [f"https://misp.example.com/attributes/view/{v}" for v in expected])
+
+
+@pytest.mark.parametrize(
+    "public, internal, base",
+    [
+        ("https://misp.example.org/", "http://misp:80", "https://misp.example.org"),  # the public base wins
+        ("", "http://misp:80", "http://misp:80"),  # unset: MISP_URL, as before
+        ("https://misp.example.org", "", "https://misp.example.org"),
+        ("", "", None),  # neither: no link
+    ],
+)
+def test_indicator_misp_links_take_the_public_base_when_set(gapi, graphql_client, monkeypatch, public, internal, base):
+    """2026-11-28: the event and attribute links use EDGEGUARD_MISP_PUBLIC_URL (``MISP_PUBLIC_URL``) when it is set
+    and MISP_URL otherwise; the base is resolved per request from the two module attributes."""
+    client, session_ctx = graphql_client
+
+    monkeypatch.setattr(gapi, "MISP_PUBLIC_URL", public)
+    monkeypatch.setattr(gapi, "MISP_URL", internal)
+    uuid = "8814f87d-508e-4e63-8c56-637bb35f80af"
+    _one_indicator(session_ctx, misp_event_ids=["137"], misp_attribute_ids=[uuid])
+
+    resp = client.post("/graphql", json={"query": "{ indicators { mispEventUrls mispAttributeUrls } }"})
+    data = resp.json()
+    assert "errors" not in data, data.get("errors")
+    ind = data["data"]["indicators"][0]
+    if base is None:
+        assert ind == {"mispEventUrls": None, "mispAttributeUrls": None}
+    else:
+        assert ind == {
+            "mispEventUrls": [f"{base}/events/view/137"],
+            "mispAttributeUrls": [f"{base}/attributes/view/{uuid}"],
+        }
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, None), ("", None), ("   ", None), (" https://misp.example.org/ ", "https://misp.example.org")],
+)
+def test_the_public_misp_base_comes_from_its_setting(monkeypatch, value, expected):
+    import config
+
+    if value is None:
+        monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
+    else:
+        monkeypatch.setenv("EDGEGUARD_MISP_PUBLIC_URL", value)
+    assert config.misp_public_url() == expected
 
 
 def test_vulnerability_provenance_fields(graphql_client):

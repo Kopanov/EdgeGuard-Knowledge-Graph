@@ -5,14 +5,10 @@ the 2026-04-20 comprehensive multi-agent audit.
 These fixes all landed as one PR because each is a small defensive patch
 on a path that runs during every baseline / incremental sync:
 
-  * P0-3 (Bug Hunter HIGH) — ``_attribute_to_stix21`` MITRE tool + tactic
-    branches raised NameError on ``tag`` (the loop variable leaked from
-    an earlier branch only when ``attr_tags`` was non-empty), AND
-    returned dicts without an ``id`` field so the caller's
-    ``object_refs.append(stix_obj["id"])`` raised KeyError on every
-    MITRE tool/tactic regardless of tags, AND the returned shape had
-    ``mitre_id`` / ``zone`` / ``source`` / ``confidence_score`` at top
-    level — none of which are valid STIX 2.1 SDO fields.
+  * P0-3 (Bug Hunter HIGH) — the MITRE tool + tactic branches of the
+    sync's MISP-event STIX converter (``_attribute_to_stix21``). The
+    converter had no caller and was removed on 2026-11-28, with its tests;
+    STIX leaves EdgeGuard only through the graph exporter.
 
   * P0-4 (Bug Hunter HIGH) — four ``item.get(k, default)[:N]`` call sites
     in the error-recovery branches of ``_sync_single_item`` and the
@@ -27,9 +23,7 @@ on a path that runs during every baseline / incremental sync:
     counter jump from ~60 (end of window 0) to 5001 (start of window
     1). ``edgeguard baseline status`` reported meaningless page numbers.
 
-Each fix is source-pinned here against future regression. The STIX
-rewrites are also exercised behaviourally so we know they produce valid
-STIX 2.1 SDOs and don't NameError on empty tags.
+Each remaining fix is source-pinned here against future regression.
 """
 
 from __future__ import annotations
@@ -104,212 +98,6 @@ class TestNoneTypeSlicingInErrorHandlers:
 
         item_value_set = {"value": "203.0.113.5"}
         assert (item_value_set.get("value") or item_value_set.get("name") or "N/A")[:50] == "203.0.113.5"
-
-
-# ===========================================================================
-# Fix 2 (P0-3): STIX MITRE tool / tactic branches were broken
-# ===========================================================================
-
-
-# The tool and tactic branches of ``_attribute_to_stix21`` (2026-10-20: chosen by the kind
-# ``attack_values.parse_attack_value`` reads, no longer by one regular expression each).
-_TOOL_BRANCH = 'if attack.kind == "tool":'
-_TACTIC_BRANCH = 'if attack.kind == "tactic":'
-
-
-class TestStixMitreToolTacticRewrite:
-    """The MITRE tool + tactic branches of ``_attribute_to_stix21`` MUST
-    return valid STIX 2.1 SDOs — not Neo4j-shaped dicts — and MUST NOT
-    reference an undefined ``tag`` name (Bug Hunter HIGH)."""
-
-    @pytest.fixture(scope="class")
-    def source(self) -> str:
-        return (REPO_ROOT / "src" / "run_misp_to_neo4j.py").read_text()
-
-    def test_tool_branch_does_not_reference_undefined_tag(self, source: str) -> None:
-        """The tool-branch return block MUST NOT include the broken
-        ``"tag": tag`` or ``"source": [tag]`` — ``tag`` is not bound at
-        this scope and raises NameError when ``attr_tags`` is empty."""
-        # The old broken shape had these fields at the top level of the
-        # returned dict.  Make sure neither resurfaces.
-        # Note: ``"source": [tag]`` (with the undefined `tag` name) is
-        # the specific NameError source; grep for it precisely.
-        assert '"source": [tag]' not in source
-        assert '"tag": tag,' not in source
-
-    def test_tool_branch_returns_valid_stix21_tool_sdo(self, source: str) -> None:
-        """The tool-branch return MUST include ``spec_version`` and an
-        ``id`` of the form ``"tool--{attr_uuid}"`` — matching every
-        other SDO branch in the function."""
-        # Find the tool block
-        tool_idx = source.find(_TOOL_BRANCH)
-        assert tool_idx > 0
-        # End of the block = start of the tactic block
-        tactic_idx = source.find(_TACTIC_BRANCH, tool_idx)
-        assert tactic_idx > tool_idx
-        tool_block = source[tool_idx:tactic_idx]
-        assert '"type": "tool"' in tool_block
-        assert '"spec_version": "2.1"' in tool_block
-        assert '"id": f"tool--{attr_uuid}"' in tool_block
-        assert '"external_references"' in tool_block
-        assert "mitre-attack" in tool_block
-
-    def test_tactic_branch_uses_x_mitre_tactic_not_attack_pattern(self, source: str) -> None:
-        """Bugbot round-2 catch: MITRE tactics MUST be emitted as the
-        ``x-mitre-tactic`` custom type (MITRE ATT&CK STIX extension),
-        not as ``attack-pattern``.
-
-        Why: the STIX loader of ``run_pipeline.py`` (retired 2026-11-02)
-        routed ALL ``attack-pattern`` objects to ``merge_technique()``
-        and handled tactics only under ``"x-mitre-tactic"``; a STIX
-        consumer reads an ``attack-pattern`` as a technique, so a tactic
-        emitted as one would be taken for a technique."""
-        tactic_idx = source.find(_TACTIC_BRANCH)
-        assert tactic_idx > 0
-        tactic_block = source[tactic_idx : tactic_idx + 2000]
-        # Correct type + id prefix
-        assert '"type": "x-mitre-tactic"' in tactic_block
-        assert '"id": f"x-mitre-tactic--{attr_uuid}"' in tactic_block
-        # Wrong type must not resurface
-        assert '"type": "attack-pattern"' not in tactic_block, (
-            "tactics must NOT be emitted as attack-pattern — the consumer routes that type to merge_technique()"
-        )
-        assert '"id": f"attack-pattern--{attr_uuid}"' not in tactic_block
-        # Common structural requirements
-        assert '"spec_version": "2.1"' in tactic_block
-        assert '"x_edgeguard_mitre_kind": "tactic"' in tactic_block
-
-    def test_tool_branch_uses_x_edgeguard_for_edgeguard_specific_fields(self, source: str) -> None:
-        """``uses_techniques`` is EdgeGuard-specific, not STIX-standard,
-        so it MUST live under the ``x_edgeguard_*`` prefix per STIX 2.1
-        §3.1.1 custom-property convention — NOT as a top-level field."""
-        tool_idx = source.find(_TOOL_BRANCH)
-        tactic_idx = source.find(_TACTIC_BRANCH, tool_idx)
-        tool_block = source[tool_idx:tactic_idx]
-        assert "x_edgeguard_uses_techniques" in tool_block
-        # And the old STIX-illegal top-level ``"uses_techniques":`` must
-        # be gone (would be a top-level dict key, caught by a bare-word
-        # search distinguishing it from the x_edgeguard_ prefix).
-        assert '"uses_techniques":' not in tool_block.replace('"x_edgeguard_uses_techniques":', "")
-
-    def test_tool_branch_does_not_leak_neo4j_fields(self, source: str) -> None:
-        """Top-level ``confidence_score`` / ``zone`` / ``mitre_id`` are
-        Neo4j-internal concerns and aren't valid STIX 2.1 SDO fields."""
-        tool_idx = source.find(_TOOL_BRANCH)
-        tactic_idx = source.find(_TACTIC_BRANCH, tool_idx)
-        tool_block = source[tool_idx:tactic_idx]
-        for bad in ['"confidence_score":', '"zone":', '"mitre_id":']:
-            assert bad not in tool_block, (
-                f"top-level {bad} is invalid STIX 2.1 — move EdgeGuard fields under x_edgeguard_* or drop"
-            )
-
-
-class TestStixAttributeConversionDoesNotCrash:
-    """Behavioral check: exercise ``_attribute_to_stix21`` with inputs
-    that previously crashed (empty ``attr_tags`` on a MITRE tool/tactic)
-    and assert we now get back valid STIX 2.1 SDOs instead of a NameError
-    or a KeyError one level up."""
-
-    def _make_syncer(self, monkeypatch):
-        """Build a MISPToNeo4jSync without touching Neo4j or MISP.
-
-        The module is imported anew for the test (a reload would replace the classes of the module
-        other test modules imported at collection) and ``sys.modules`` gets the original back."""
-        # Avoid importing the whole module's side effects — just the class.
-        import importlib
-        from unittest.mock import patch
-
-        from stub_cleanup import drop_modules_for_test
-
-        drop_modules_for_test(monkeypatch, "run_misp_to_neo4j")
-
-        with (
-            patch.dict(
-                "os.environ",
-                {
-                    "NEO4J_URI": "bolt://localhost:7687",
-                    "NEO4J_USER": "neo4j",
-                    "NEO4J_PASSWORD": "x",
-                    "MISP_URL": "https://localhost",
-                    "MISP_API_KEY": "x",
-                },
-                clear=False,
-            ),
-            patch("neo4j_client.Neo4jClient") as _,
-        ):
-            mod = importlib.import_module("run_misp_to_neo4j")
-            # Bypass __init__ to avoid driver wiring — just bind the
-            # method off the class.
-            syncer = mod.MISPToNeo4jSync.__new__(mod.MISPToNeo4jSync)
-            return syncer
-
-    def test_tool_with_empty_tags_returns_valid_stix(self, monkeypatch) -> None:
-        """Pre-fix: empty ``attr_tags`` meant the old ``for tag in attr_tags``
-        loop body never ran, ``tag`` was never bound, and ``"tag": tag``
-        raised NameError. Post-fix: branch must return a valid STIX tool
-        SDO with id + spec_version + external_references."""
-        syncer = self._make_syncer(monkeypatch)
-        attr = {
-            "type": "text",
-            "value": "S0002: Mimikatz",
-            "uuid": "11111111-1111-1111-1111-111111111111",
-            "Tag": [],  # <-- the NameError trigger
-            "comment": "",
-        }
-        result = syncer._attribute_to_stix21(attr, "event-uuid-abc", event_zones=["global"])
-        assert result is not None
-        assert result["type"] == "tool"
-        assert result["spec_version"] == "2.1"
-        assert result["id"] == "tool--11111111-1111-1111-1111-111111111111"
-        # The caller does ``object_refs.append(result["id"])`` — that
-        # must not KeyError.
-        assert "id" in result
-        # Must have the MITRE ID reference, not a top-level mitre_id.
-        assert "mitre_id" not in result
-        refs = result.get("external_references") or []
-        assert any(r.get("external_id") == "S0002" and r.get("source_name") == "mitre-attack" for r in refs)
-
-    def test_tactic_with_empty_tags_returns_valid_stix(self, monkeypatch) -> None:
-        """Tactic branch was identically broken. Same NameError trigger,
-        same KeyError-on-caller.
-
-        Bugbot round-2 catch: tactics MUST use STIX type
-        ``x-mitre-tactic`` — NOT ``attack-pattern``. The consumer's
-        routing for ``attack-pattern`` goes to ``merge_technique``."""
-        syncer = self._make_syncer(monkeypatch)
-        attr = {
-            "type": "text",
-            "value": "TA0001: Initial Access",
-            "uuid": "22222222-2222-2222-2222-222222222222",
-            "Tag": [],
-            "comment": "",
-        }
-        result = syncer._attribute_to_stix21(attr, "event-uuid-xyz", event_zones=["global"])
-        assert result is not None
-        assert result["type"] == "x-mitre-tactic"
-        assert result["spec_version"] == "2.1"
-        assert result["id"] == "x-mitre-tactic--22222222-2222-2222-2222-222222222222"
-        assert result.get("x_edgeguard_mitre_kind") == "tactic"
-        refs = result.get("external_references") or []
-        assert any(r.get("external_id") == "TA0001" and r.get("source_name") == "mitre-attack" for r in refs)
-
-    def test_tool_with_mitre_uses_techniques_comment_parses(self, monkeypatch) -> None:
-        """The MITRE_USES_TECHNIQUES comment format must still parse,
-        with the result stashed under ``x_edgeguard_uses_techniques``
-        (not at top level, per STIX 2.1 custom-property rules)."""
-        syncer = self._make_syncer(monkeypatch)
-        attr = {
-            "type": "text",
-            "value": "S0002: Mimikatz",
-            "uuid": "33333333-3333-3333-3333-333333333333",
-            "Tag": [],
-            "comment": 'MITRE_USES_TECHNIQUES:{"t":["T1003","T1056"]}\nFree-form description here',
-        }
-        result = syncer._attribute_to_stix21(attr, "event-uuid-abc", event_zones=["global"])
-        assert result is not None
-        assert result["x_edgeguard_uses_techniques"] == ["T1003", "T1056"]
-        assert "uses_techniques" not in result  # top-level leaked field
-        assert result["description"] == "Free-form description here"
 
 
 # ===========================================================================

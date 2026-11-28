@@ -1,7 +1,7 @@
 """Graph → STIX 2.1 exporter.
 
 Builds STIX 2.1 bundles centred on a single seed object (indicator /
-threat actor / technique / CVE) plus the immediate threat-intel
+threat actor / technique / CVE / report record) plus the immediate threat-intel
 neighbourhood, so a STIX consumer (a threat-intelligence platform, a
 SIEM, ResilMesh) can enrich an asset with "what do we know about this
 indicator/actor/etc." without pulling the whole graph. The consumer
@@ -109,6 +109,17 @@ Export hardening (2026-10):
   latest ``modified``. Only an object without any such time takes the
   fixed ``_PROVENANCE_OBJECTS_CREATED``. No value comes from the clock, so
   ``stix2`` never stamps one.
+- **Report records (2026-11-28).** A ``ThreatReport`` (OTX pulse) or
+  ``VulnerabilityAdvisory`` (CISA ICS advisory) node is a STIX ``report``
+  (``_report_sdo``, ``export_report``) whose ``object_refs`` name the
+  EdgeGuard targets of its links, read from the graph with the fixed caps
+  of ``_REPORT_LINKS`` (never bounded by ``limit`` or ``depth``), so one
+  version (id, ``modified``) has one list; its links never become SROs.
+  Text leaves only through ``report_nodes.api_projection`` (none below
+  green), the marking is the report's level with a missing one AMBER, and
+  ``modified`` follows ``links_updated_at``. A report without a linked
+  object is not exported (empty bundle, ``ReportExport.unlinked``); a CVE
+  bundle holds the advisories on the CVE at depth 2.
 - **Indicator confidence and expiry.** ``confidence`` is the aged
   ``confidence_score`` on the 0–100 scale (else ``source_confidence``);
   ``valid_until`` is ``retired_at``, else the time the aging rule retires
@@ -125,13 +136,17 @@ import logging
 import re
 import unicodedata
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 from urllib.parse import quote
 
 import stix2
 
+import report_links
+import report_nodes
+import report_queries
+import report_records
 from attack_revoked import load_revoked_ids
-from attack_urls import ATTACK_URL_PATHS
+from attack_urls import attack_page_url
 
 logger = logging.getLogger(__name__)
 
@@ -494,8 +509,18 @@ _IDENTITY_MODIFIED = "2026-10-18T00:00:00.000Z"
 # 1.7.0 (2026-10-16): the aging of an indicator (``indicator_aging``): x_edgeguard_last_reported_at,
 #   _last_reported_source, _last_reported_ref, _source_confidence, _aging_basis, _aging_tier,
 #   _active and _retired_by on indicators. ``modified`` is later than that of 1.6.0.
-_EXTENSION_MODIFIED = "2026-10-16T18:00:00.000Z"
-_EXTENSION_VERSION = "1.7.0"
+# 1.8.0 (2026-11-28): report SDOs (``_report_sdo``: an OTX pulse, a CISA ICS advisory) and their properties
+#   (``_REPORT_EXTENSION_FIELDS``: x_edgeguard_object_ref_counts, _object_refs_truncated, _published_estimated, the
+#   record's counts and, for an open report, its stated lists and x_edgeguard_advises_on_cve); the node facts of the
+#   NVD, KEV and ATT&CK records and of the indicators' file facts (``_VULNERABILITY_PROMOTED_FIELDS`` and
+#   ``_NODE_FACT_FIELDS``: x_edgeguard_nvd_vuln_status, _exploit_urls, _cwe_names, _cvss_scored_by,
+#   _description_truncated, _description_length, _platforms, _attack_domains, _attack_url, _revoked_ids, _file_md5,
+#   ...). x_edgeguard_affected_products holds CPE strings only (a CISA ICS advisory's product names stay on its
+#   ADVISES_ON_CVE links). The external_references of a merged ThreatFox value's links name every ThreatFox record of
+#   the value (its ``source_refs``), and every ATT&CK page URL takes ATT&CK's own form, without a trailing slash
+#   (``attack_urls.attack_page_url``). ``modified`` is later than that of 1.7.0.
+_EXTENSION_MODIFIED = "2026-11-28T00:00:00.000Z"
+_EXTENSION_VERSION = "1.8.0"
 _EXTENSION_SCHEMA_URL = (
     "https://github.com/Kopanov/EdgeGuard-Knowledge-Graph/blob/main/docs/RESILMESH_QUICKSTART_STIX.md"
     "#edgeguard-extension-definition"
@@ -537,7 +562,94 @@ _VULNERABILITY_PROMOTED_FIELDS: Tuple[Tuple[str, str], ...] = (
     ("ssvc_technical_impact", "x_edgeguard_ssvc_technical_impact"),
     ("ssvc_version", "x_edgeguard_ssvc_version"),
     ("ssvc_timestamp", "x_edgeguard_ssvc_timestamp"),
+    # 2026-11-28 (extension 1.8.0): the facts of the NVD and CISA KEV records on the CVE node: NVD's record status, the
+    # reference URLs by tag and whether a list was cut, the CNA's affected vendors and products, the names of the
+    # CWE ids, KEV's short description, notes, forensic triage, vendor and product, which CVSS record gives
+    # ``x_edgeguard_cvss_score``, and whether the description was cut and its full length.
+    ("reference_urls_truncated", "x_edgeguard_reference_urls_truncated"),
+    ("nvd_vuln_status", "x_edgeguard_nvd_vuln_status"),
+    ("exploit_urls", "x_edgeguard_exploit_urls"),
+    ("exploit_urls_truncated", "x_edgeguard_exploit_urls_truncated"),
+    ("patch_urls", "x_edgeguard_patch_urls"),
+    ("patch_urls_truncated", "x_edgeguard_patch_urls_truncated"),
+    ("advisory_urls", "x_edgeguard_advisory_urls"),
+    ("advisory_urls_truncated", "x_edgeguard_advisory_urls_truncated"),
+    ("cna_vendors", "x_edgeguard_cna_vendors"),
+    ("cna_products", "x_edgeguard_cna_products"),
+    ("cwe_names", "x_edgeguard_cwe_names"),
+    ("cisa_short_description", "x_edgeguard_cisa_short_description"),
+    ("cisa_short_description_truncated", "x_edgeguard_cisa_short_description_truncated"),
+    ("cisa_notes", "x_edgeguard_cisa_notes"),
+    ("cisa_notes_truncated", "x_edgeguard_cisa_notes_truncated"),
+    ("cisa_forensic_triage", "x_edgeguard_cisa_forensic_triage"),
+    ("cisa_vendor_project", "x_edgeguard_cisa_vendor_project"),
+    ("cisa_product", "x_edgeguard_cisa_product"),
+    ("cvss_scored_by", "x_edgeguard_cvss_scored_by"),
+    ("description_truncated", "x_edgeguard_description_truncated"),
+    ("description_length", "x_edgeguard_description_length"),
 )
+
+# 2026-11-28 (extension 1.8.0): the node facts of the other labels, as top-level extension properties of their SDOs
+# (Neo4j property, STIX property), each when the node holds it: whether the ranked description was cut and its full
+# length; ATT&CK's platforms and domains, the object's ATT&CK page (``attack_url``) and the ids ATT&CK revoked into
+# it; an indicator's file facts (MD5, SHA-1 and size of the file a hash names).
+_DESCRIPTION_FLAG_FIELDS: Tuple[Tuple[str, str], ...] = (
+    ("description_truncated", "x_edgeguard_description_truncated"),
+    ("description_length", "x_edgeguard_description_length"),
+)
+_PLATFORMS = ("platforms", "x_edgeguard_platforms")
+_ATTACK_DOMAINS = ("attack_domains", "x_edgeguard_attack_domains")
+_ATTACK_URL = ("attack_url", "x_edgeguard_attack_url")
+_REVOKED_IDS = ("revoked_ids", "x_edgeguard_revoked_ids")
+_NODE_FACT_FIELDS: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "indicator": (
+        ("file_md5", "x_edgeguard_file_md5"),
+        ("file_sha1", "x_edgeguard_file_sha1"),
+        ("file_size", "x_edgeguard_file_size"),
+    ),
+    "malware": _DESCRIPTION_FLAG_FIELDS + (_PLATFORMS, _ATTACK_DOMAINS, _ATTACK_URL, _REVOKED_IDS),
+    "threatactor": _DESCRIPTION_FLAG_FIELDS + (_ATTACK_DOMAINS, _ATTACK_URL, _REVOKED_IDS),
+    "technique": _DESCRIPTION_FLAG_FIELDS + (_PLATFORMS, _ATTACK_URL, _REVOKED_IDS),
+    "tactic": _DESCRIPTION_FLAG_FIELDS + (_ATTACK_URL,),
+    "tool": _DESCRIPTION_FLAG_FIELDS + (_PLATFORMS, _ATTACK_DOMAINS, _ATTACK_URL, _REVOKED_IDS),
+}
+
+# 2026-11-28 (extension 1.8.0): the properties of a report SDO (``_report_sdo``) not declared before. Shown in both TLP
+# states: the counts of its links by relationship type and whether a type was cut at its cap, whether ``published``
+# is estimated, the record's revision and counts. Shown only for an open (white, clear, green) report: its stated
+# lists and facts and an advisory's facts per CVE (``x_edgeguard_advises_on_cve``, B64). ``x_edgeguard_last_modified``
+# and ``x_edgeguard_cited_ids`` are declared already, ``x_edgeguard_description_length`` with the node facts.
+_REPORT_FIELDS_ALWAYS: Tuple[Tuple[str, str], ...] = (
+    ("revision", "x_edgeguard_revision"),
+    ("indicator_count", "x_edgeguard_indicator_count"),
+    ("indicators_listed", "x_edgeguard_indicators_listed"),
+    ("kind", "x_edgeguard_advisory_kind"),
+    ("cve_count", "x_edgeguard_cve_count"),
+    ("product_count", "x_edgeguard_product_count"),
+)
+_REPORT_FIELDS_OPEN: Tuple[Tuple[str, str], ...] = (
+    ("description_length", "x_edgeguard_description_length"),
+    ("industries", "x_edgeguard_industries"),
+    ("targeted_countries", "x_edgeguard_targeted_countries"),
+    ("targeted_country_codes", "x_edgeguard_targeted_country_codes"),
+    ("adversary", "x_edgeguard_adversary"),
+    ("csaf_version", "x_edgeguard_csaf_version"),
+    ("vendors", "x_edgeguard_vendors"),
+    ("products", "x_edgeguard_products"),
+    ("deployment_sectors", "x_edgeguard_deployment_sectors"),
+    ("deployment_zones", "x_edgeguard_deployment_zones"),
+    ("deployment_countries", "x_edgeguard_deployment_countries"),
+    ("deployment_country_codes", "x_edgeguard_deployment_country_codes"),
+    ("vendor_headquarters", "x_edgeguard_vendor_headquarters"),
+    ("vendor_headquarters_codes", "x_edgeguard_vendor_headquarters_codes"),
+)
+_REPORT_EXTENSION_FIELDS: Tuple[str, ...] = (
+    "x_edgeguard_object_ref_counts",
+    "x_edgeguard_object_refs_truncated",
+    "x_edgeguard_published_estimated",
+    "x_edgeguard_truncated_fields",
+    "x_edgeguard_advises_on_cve",
+) + tuple(stix_key for _, stix_key in _REPORT_FIELDS_ALWAYS + _REPORT_FIELDS_OPEN)
 
 # 2026-10-16: the aging of an indicator (``indicator_aging``), as top-level extension properties of
 # the indicator SDO (Neo4j property, STIX property). ``source_confidence`` falls back to
@@ -557,39 +669,45 @@ _INDICATOR_AGING_FIELDS: Tuple[Tuple[str, str], ...] = (
 # extension definition declares this list as ``extension_properties``
 # (required for ``toplevel-property-extension``); a test asserts that no
 # emitted property is missing from it.
-EDGEGUARD_EXTENSION_PROPERTIES: Tuple[str, ...] = (
-    (
-        # Producer identity. ``x_edgeguard_git_sha`` and ``x_edgeguard_generated_at`` are no longer
-        # emitted (the export response's ``X-EdgeGuard-Git-Sha`` and ``Date`` headers carry them);
-        # they stay declared, which is valid and keeps definition version 1.7.0.
-        "x_edgeguard_exporter",
-        "x_edgeguard_git_sha",
-        "x_edgeguard_generated_at",
-        # Source-truthful and import-wall-clock timestamps (all SDO types)
-        "x_edgeguard_first_seen_at_source",
-        "x_edgeguard_last_seen_at_source",
-        "x_edgeguard_first_imported_at",
-        "x_edgeguard_last_updated",
-        "x_edgeguard_first_seen_inferred",
-        # Zones and MISP traceability
-        "x_edgeguard_zones",
-        "x_edgeguard_misp_event_ids",
-        "x_edgeguard_misp_attribute_ids",
-        # Relationship provenance on SROs (2026-10): who asserts the link, which records, which kind of evidence
-        "x_edgeguard_match_type",
-        "x_edgeguard_sources",
-        "x_edgeguard_source_refs",
-        # Explainability (2026-10): ids the sources cited before an ATT&CK revocation moved the link,
-        # and the actor nodes folded into an intrusion-set
-        "x_edgeguard_cited_ids",
-        "x_edgeguard_merged_from",
-        # Explainability (2026-10-16): the relationship types a campaign link rests on
-        "x_edgeguard_evidence_types",
-        # Explainability (2026-10-16): the source whose text an SDO's description is
-        "x_edgeguard_description_source",
+EDGEGUARD_EXTENSION_PROPERTIES: Tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            # Producer identity. ``x_edgeguard_git_sha`` and ``x_edgeguard_generated_at`` are no longer
+            # emitted (the export response's ``X-EdgeGuard-Git-Sha`` and ``Date`` headers carry them);
+            # they stay declared, which is valid.
+            "x_edgeguard_exporter",
+            "x_edgeguard_git_sha",
+            "x_edgeguard_generated_at",
+            # Source-truthful and import-wall-clock timestamps (all SDO types)
+            "x_edgeguard_first_seen_at_source",
+            "x_edgeguard_last_seen_at_source",
+            "x_edgeguard_first_imported_at",
+            "x_edgeguard_last_updated",
+            "x_edgeguard_first_seen_inferred",
+            # Zones and MISP traceability
+            "x_edgeguard_zones",
+            "x_edgeguard_misp_event_ids",
+            "x_edgeguard_misp_attribute_ids",
+            # Relationship provenance on SROs (2026-10): who asserts the link, which records, which kind of evidence
+            "x_edgeguard_match_type",
+            "x_edgeguard_sources",
+            "x_edgeguard_source_refs",
+            # Explainability (2026-10): ids the sources cited before an ATT&CK revocation moved the link,
+            # and the actor nodes folded into an intrusion-set
+            "x_edgeguard_cited_ids",
+            "x_edgeguard_merged_from",
+            # Explainability (2026-10-16): the relationship types a campaign link rests on
+            "x_edgeguard_evidence_types",
+            # Explainability (2026-10-16): the source whose text an SDO's description is
+            "x_edgeguard_description_source",
+        )
+        + tuple(stix_key for _, stix_key in _VULNERABILITY_PROMOTED_FIELDS)
+        + tuple(stix_key for _, stix_key in _INDICATOR_AGING_FIELDS)
+        # 2026-11-28 (1.8.0): the node facts of the other labels and the report SDO's properties. A name two of
+        # these lists share (``x_edgeguard_description_length``) is declared once.
+        + tuple(stix_key for fields in _NODE_FACT_FIELDS.values() for _, stix_key in fields)
+        + _REPORT_EXTENSION_FIELDS
     )
-    + tuple(stix_key for _, stix_key in _VULNERABILITY_PROMOTED_FIELDS)
-    + tuple(stix_key for _, stix_key in _INDICATOR_AGING_FIELDS)
 )
 
 _EXTENSION_PREFIX = "x_edgeguard_"
@@ -828,9 +946,9 @@ _RECORD_URL_TEMPLATES: Dict[str, str] = {
     "threatfox": "https://threatfox.abuse.ch/ioc/{id}/",
     "urlhaus": "https://urlhaus.abuse.ch/url/{id}/",
 }
-# ATT&CK id prefix → page (``TA`` before ``T``); sub-technique ``T1566.001`` → ``T1566/001``. 2026-11-28: the table
-# lives in ``attack_urls``, which the sync's ``attack_url`` node property reads too.
-_ATTACK_URL_PATHS: Tuple[Tuple[str, str], ...] = ATTACK_URL_PATHS
+# The ATT&CK page of an ATT&CK id (``mitre_attck`` records) is ``attack_urls.attack_page_url``: the id prefix's path
+# (``TA`` before ``T``), a sub-technique ``T1566.001`` as ``T1566/001``, no trailing slash; the sync's ``attack_url``
+# node property is the same value.
 # An ATT&CK software id (``S0039``): a tool carries it as its ``mitre-attack`` external reference.
 _ATTACK_SOFTWARE_ID_RE = re.compile(r"^S\d{4}$")
 # Bounds per SRO: an OTX-reported link can name hundreds of pulses.
@@ -847,6 +965,306 @@ _SRO_PROVENANCE_LISTS: Tuple[Tuple[str, str, Optional[int]], ...] = (
     # types they rest on (ATTRIBUTED_TO, USES_MALWARE and, on an indicator's link, INDICATES)
     ("evidence_types", "x_edgeguard_evidence_types", None),
 )
+
+
+# ---------------------------------------------------------------------------
+# Report SDOs (2026-11-28): report nodes and the objects they refer to
+# ---------------------------------------------------------------------------
+
+
+def _stix_ref_for(label: str, key_props: Mapping[str, Any]) -> str:
+    """The STIX id of a node of *label* from its key properties: the one expression of each report target's id, which
+    its SDO builder calls too, so the id in a report's ``object_refs`` is the id of the target's SDO.
+
+    Indicator ``indicator`` from ``(indicator_type, value)`` (each field escaped before the join), Malware ``malware``
+    from ``name``, ThreatActor ``intrusion-set`` from ``name``, Technique ``attack-pattern`` from ``mitre_id``, else
+    ``external_id``, else ``name``, CVE / Vulnerability ``vulnerability`` from ``cve_id``, else ``name``, Sector
+    ``identity`` from ``name``, else ``sector``. Raises ``ValueError`` for any other label."""
+    if label == "Indicator":
+        from node_identity import canonicalize_field_value
+
+        indicator_type = key_props.get("indicator_type", "")
+        value = key_props.get("value", "")
+        return _deterministic_id(
+            "indicator", f"{canonicalize_field_value(indicator_type)}|{canonicalize_field_value(value)}"
+        )
+    if label == "Malware":
+        return _deterministic_id("malware", key_props.get("name", ""))
+    if label == "ThreatActor":
+        return _deterministic_id("intrusion-set", key_props.get("name", ""))
+    if label == "Technique":
+        mitre_id = key_props.get("mitre_id") or key_props.get("external_id") or ""
+        return _deterministic_id("attack-pattern", mitre_id or key_props.get("name", mitre_id))
+    if label in ("CVE", "Vulnerability"):
+        return _deterministic_id("vulnerability", key_props.get("cve_id") or key_props.get("name") or "")
+    if label == "Sector":
+        return _deterministic_id("identity", key_props.get("name") or key_props.get("sector") or "")
+    raise ValueError(f"no STIX id rule for label {label!r}")
+
+
+def _report_stix_id(record_ref: Any) -> str:
+    """The STIX id of the report of *record_ref*: ``report--`` + ``report_records.report_uuid(record_ref, label)``,
+    which is the report node's uuid (both labels map to the STIX type ``report``)."""
+    from node_identity import canonicalize_field_value
+
+    return _deterministic_id("report", canonicalize_field_value(record_ref))
+
+
+class _ReportLink(NamedTuple):
+    """A row of ``_REPORT_LINKS``: a link type of a report label, the STIX type its targets export as, the target
+    properties their id reads (``_stix_ref_for``; the link writer matches a target on them, so a linked target holds
+    them and the builders' fallbacks never apply), the bundle depth at which an export includes the targets' SDOs,
+    and the fixed cap on the targets one report's ``object_refs`` name."""
+
+    label: str
+    relationship: str
+    target_label: str
+    stix_type: str
+    key_props: Tuple[str, ...]
+    depth: int
+    cap: int
+
+
+# The report links a report SDO's ``object_refs`` name (build spec PR9-4 item 2). The caps are constants, never
+# env-driven, and each is at least ``_MAX_LIMIT``, so the SDOs an export includes (at most ``limit`` per row) are among
+# the ``object_refs``. No row targets Tactic or an ``x-`` type (strict parsers reject an ``x-`` id in ``object_refs``).
+_REPORT_LINKS: Tuple[_ReportLink, ...] = (
+    _ReportLink("ThreatReport", report_links.REPORTS_MALWARE, "Malware", "malware", ("name",), 1, 500),
+    _ReportLink("ThreatReport", report_links.REPORTS_ACTOR, "ThreatActor", "intrusion-set", ("name",), 1, 500),
+    _ReportLink(
+        "ThreatReport", report_links.REPORTS_INDICATOR, "Indicator", "indicator", ("indicator_type", "value"), 2, 2000
+    ),
+    _ReportLink("ThreatReport", report_links.REPORTS_CVE, "CVE", "vulnerability", ("cve_id",), 2, 1000),
+    _ReportLink("ThreatReport", report_links.REPORTS_TECHNIQUE, "Technique", "attack-pattern", ("mitre_id",), 2, 500),
+    _ReportLink("ThreatReport", report_links.STATES_TARGETED_SECTOR, "Sector", "identity", ("name",), 2, 500),
+    _ReportLink("VulnerabilityAdvisory", report_links.ADVISES_ON_CVE, "CVE", "vulnerability", ("cve_id",), 1, 1000),
+    _ReportLink(
+        "VulnerabilityAdvisory", report_links.STATES_DEPLOYMENT_SECTOR, "Sector", "identity", ("name",), 2, 500
+    ),
+)
+_REPORT_LINKS_OF: Dict[str, Tuple[_ReportLink, ...]] = {
+    label: tuple(link for link in _REPORT_LINKS if link.label == label) for label in report_nodes.REPORT_NODE_LABELS
+}
+# The table is the link writer's: its link types per label and their target labels (raised at import, not asserted,
+# so ``python -O`` keeps the check).
+if {(link.label, link.relationship) for link in _REPORT_LINKS} != {
+    (label, rel_type) for label, types in report_links.LINK_TYPES.items() for rel_type in types
+} or any(
+    link.target_label != report_links.LINK_TARGETS[link.relationship].label
+    or link.key_props != tuple(prop for prop, _ in report_links.LINK_TARGETS[link.relationship].keys)
+    or link.cap < _MAX_LIMIT
+    or not isinstance(link.cap, int)
+    or link.depth not in (1, 2)
+    or link.stix_type.startswith("x-")
+    or link.target_label == "Tactic"
+    for link in _REPORT_LINKS
+):
+    raise RuntimeError("stix_exporter._REPORT_LINKS does not match the report link types of report_links")
+
+# The name of a report whose title cannot leave (restricted) or is empty, by label: the source's name of the record.
+_REPORT_NAME_PREFIX: Dict[str, str] = {
+    "ThreatReport": "AlienVault OTX pulse",
+    "VulnerabilityAdvisory": "CISA ICS advisory",
+}
+_REPORT_TYPES: Dict[str, List[str]] = {"ThreatReport": ["threat-report"], "VulnerabilityAdvisory": ["vulnerability"]}
+# What ``x_edgeguard_advises_on_cve`` shows of an open advisory's ADVISES_ON_CVE link (B64): the pair facts without the
+# entry's summary text.
+_ADVISES_ON_CVE_FACTS: Tuple[str, ...] = tuple(p for p in report_links.ADVISORY_PAIR_PROPS if p != "summary")
+
+
+def report_object_ref_mappings() -> List[Dict[str, Any]]:
+    """``_REPORT_LINKS`` as rows for the ``GET /stix/types`` discovery answer (``report_object_refs``): the report links
+    a report SDO's ``object_refs`` name, the STIX type of their targets, the depth at which an export includes the
+    targets' SDOs and the fixed cap per report. They are references, never relationship objects."""
+    return [
+        {
+            "report_label": link.label,
+            "graph_relationship": link.relationship,
+            "target_label": link.target_label,
+            "target_type": link.stix_type,
+            "depth": link.depth,
+            "cap": link.cap,
+        }
+        for link in _REPORT_LINKS
+    ]
+
+
+# A target of a report link: created or enriched by EdgeGuard (a partner's node is never exported; the report itself
+# is read with ``report_queries.IDENTIFIED_REPORT``).
+_REPORT_TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
+# An edge whose facts Query A and Query B read: EdgeGuard's own (another writer's edge of a report link type still
+# names its target, but its ``match_type``, ``cited_ids`` and pair facts are never the report's), as REST and GraphQL.
+_REPORT_EDGE_OWNED = report_queries.EDGE_OWNED
+
+
+def _report_link_order(link: _ReportLink) -> Tuple[str, str]:
+    """``(aggregates, ORDER BY)`` of a row's targets, one entry per target: the natural key (and ``uuid``), except for
+    ``REPORTS_INDICATOR``: the record's own list first (``match_type = 'source_report'`` on EdgeGuard's own edge), then
+    the rest (``otx_pulse_attribute``, and a target whose only ``source_report`` edge is a partner's), each by
+    ``(indicator_type, value)``. Query A and Query B use the same order, so the targets an export includes are the
+    first of those its report's ``object_refs`` name."""
+    keys = ", ".join(f"t.{node_prop}" for node_prop, _row_field in report_links.LINK_TARGETS[link.relationship].keys)
+    if link.relationship == report_links.REPORTS_INDICATOR:
+        return (
+            f"min(CASE WHEN {_REPORT_EDGE_OWNED} AND e.match_type = $listed_match_type THEN 0 ELSE 1 END) "
+            "AS listed_rank",
+            f"listed_rank, {keys}, t.uuid",
+        )
+    return "count(e) AS edges", f"{keys}, t.uuid"
+
+
+def _report_refs_column(link: _ReportLink) -> str:
+    """Query A's two columns of a row: ``<TYPE>_refs`` (the first ``cap + 1`` targets in the row's order, each its key
+    properties and the edge facts the SDO reads from EdgeGuard's own edges: a technique link's ``cited_ids``, an open
+    advisory's pair facts) and ``<TYPE>_total`` (the targets linked); null on a report of the other label."""
+    aggregate, order = _report_link_order(link)
+    item = ", ".join(f"{prop}: t.{prop}" for prop in link.key_props)
+    if link.relationship == report_links.REPORTS_TECHNIQUE:
+        aggregate += f", collect(CASE WHEN {_REPORT_EDGE_OWNED} THEN e.cited_ids END) AS cited"
+        item += ", cited: cited"
+    elif link.relationship == report_links.ADVISES_ON_CVE:
+        facts = ", ".join(f".{prop}" for prop in _ADVISES_ON_CVE_FACTS)
+        aggregate += f", collect(CASE WHEN r.tlp IN $open AND {_REPORT_EDGE_OWNED} THEN e {{{facts}}} END) AS pairs"
+        item += ", pairs: pairs"
+    pattern = f"(r)-[e:{link.relationship}]->(t:{link.target_label})"
+    return (
+        f"CASE WHEN r:{link.label} THEN COLLECT {{ MATCH {pattern} WHERE {_REPORT_TARGET_SCOPE} "
+        f"WITH t, {aggregate} ORDER BY {order} LIMIT {int(link.cap) + 1} RETURN {{{item}}} AS item }} END "
+        f"AS {link.relationship}_refs,\n"
+        f"       CASE WHEN r:{link.label} THEN COUNT {{ MATCH (r)-[:{link.relationship}]->(t:{link.target_label}) "
+        f"WHERE {_REPORT_TARGET_SCOPE} RETURN DISTINCT t }} END AS {link.relationship}_total"
+    )
+
+
+_REPORT_REFS_COLUMNS = ",\n       ".join(_report_refs_column(link) for link in _REPORT_LINKS)
+
+# Query A of ``export_report``: the report an identifier names (``record_ref`` or uuid, ``report_queries``, read
+# through each label's indexes) and the objects its ``object_refs`` name, read from the graph only (never bounded by
+# the export's ``limit`` or ``depth``).
+_REPORT_REFS_STATEMENT = (
+    report_queries.IDENTIFIED_REPORT + "WITH r ORDER BY r.record_ref LIMIT 1\n"
+    "RETURN r AS report, labels(r) AS labels,\n"
+    f"       {_REPORT_REFS_COLUMNS}"
+)
+
+# Query A of the advisories in a CVE bundle (B63): the advisories that ``ADVISES_ON_CVE`` the CVE's ``:CVE`` node, by
+# ``record_ref``, the first ``$limit``, and their ``object_refs``, in one statement.
+_CVE_ADVISORY_REFS_STATEMENT = (
+    "MATCH (c:CVE {cve_id: $cve_id})\n"
+    "WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true)\n"
+    "MATCH (r:VulnerabilityAdvisory)-[:ADVISES_ON_CVE]->(c)\n"
+    "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true)\n"
+    "WITH DISTINCT r ORDER BY r.record_ref LIMIT $limit\n"
+    "RETURN r AS report, labels(r) AS labels,\n"
+    f"       {_REPORT_REFS_COLUMNS}\n"
+    "ORDER BY r.record_ref"
+)
+
+
+def _report_targets_statement(label: str, depth: int) -> str:
+    """Query B of ``export_report``: the full properties of the targets of the rows of *label* with ``depth <=
+    depth``, the first ``$limit`` per row in Query A's order, as ``<TYPE>_nodes``."""
+    columns = []
+    for link in _REPORT_LINKS_OF[label]:
+        if link.depth > depth:
+            continue
+        aggregate, order = _report_link_order(link)
+        columns.append(
+            f"COLLECT {{ MATCH (r)-[e:{link.relationship}]->(t:{link.target_label}) WHERE {_REPORT_TARGET_SCOPE} "
+            f"WITH t, {aggregate} ORDER BY {order} LIMIT $limit RETURN t }} AS {link.relationship}_nodes"
+        )
+    return (
+        f"MATCH (r:{label}) WHERE r.record_ref = $record_ref\n"
+        "  AND (r.edgeguard_managed = true OR r.edgeguard_enriched = true)\n"
+        "WITH r ORDER BY r.uuid LIMIT 1\n"
+        "RETURN " + ",\n       ".join(columns)
+    )
+
+
+_REPORT_TARGETS_STATEMENTS: Dict[Tuple[str, int], str] = {
+    (label, depth): _report_targets_statement(label, depth)
+    for label in report_nodes.REPORT_NODE_LABELS
+    for depth in (1, 2)
+}
+
+
+class _ReportRefs(NamedTuple):
+    """What a report SDO refers to, from Query A: the ``object_refs`` (sorted, distinct), the linked total per
+    relationship type, whether a type was cut at its cap, the ``cited_ids`` of the kept technique links and, for an
+    open advisory, the pair facts of the kept CVE links (by ``cve_id``)."""
+
+    ids: Tuple[str, ...]
+    counts: Dict[str, int]
+    truncated: bool
+    cited_ids: Tuple[str, ...]
+    advises_on_cve: Tuple[Dict[str, Any], ...]
+
+
+def _report_refs(label: str, row: Mapping[str, Any]) -> _ReportRefs:
+    """``_ReportRefs`` of a Query A *row* of a report of *label*. A type over its cap keeps its first ``cap`` targets
+    in the row's order and sets ``truncated``; an item that is not a map (no shape Query A returns) is skipped."""
+    ids: set = set()
+    counts: Dict[str, int] = {}
+    truncated = False
+    cited: set = set()
+    pairs: Dict[str, Dict[str, Any]] = {}
+    for link in _REPORT_LINKS_OF.get(label, ()):
+        items = row.get(f"{link.relationship}_refs")
+        items = items if isinstance(items, list) else []
+        total = row.get(f"{link.relationship}_total")
+        counts[link.relationship] = total if isinstance(total, int) and not isinstance(total, bool) else len(items)
+        if len(items) > link.cap or counts[link.relationship] > link.cap:
+            truncated = True
+        for item in items[: link.cap]:
+            if not isinstance(item, dict):
+                continue
+            ids.add(_stix_ref_for(link.target_label, item))
+            if link.relationship == report_links.REPORTS_TECHNIQUE:
+                for cited_ids in item.get("cited") or []:
+                    cited.update(c for c in (cited_ids or []) if isinstance(c, str) and c)
+            elif link.relationship == report_links.ADVISES_ON_CVE:
+                # Every referenced CVE has an entry; its facts come from EdgeGuard's own link of an open advisory only
+                # (Query A reads no other), so a CVE linked by a partner's edge alone, or by a provenance-only link,
+                # has the cve_id alone.
+                cve_id = item.get("cve_id")
+                pair = next((p for p in item.get("pairs") or [] if isinstance(p, dict)), {})
+                if isinstance(cve_id, str) and cve_id:
+                    facts = {k: pair.get(k) for k in _ADVISES_ON_CVE_FACTS if pair.get(k) is not None}
+                    pairs[cve_id] = {"cve_id": cve_id, **facts}
+    return _ReportRefs(
+        ids=tuple(sorted(ids)),
+        counts=counts,
+        truncated=truncated,
+        cited_ids=tuple(sorted(cited)),
+        advises_on_cve=tuple(pairs[cve_id] for cve_id in sorted(pairs)),
+    )
+
+
+def _report_created_modified(props: Mapping[str, Any]) -> Dict[str, str]:
+    """``{created, modified}`` of a report SDO: ``created`` as every SDO's (``_producer_created_modified``),
+    ``modified`` the latest of ``created``, ``last_updated`` and ``links_updated_at`` (the link writers stamp it
+    whenever they create, delete or re-point an edge of the report, PR9-7). No time comes from the clock."""
+    created = _producer_created_modified(dict(props))["created"]
+    modified = created
+    for key in ("last_updated", "links_updated_at"):
+        modified = _later(modified, _time_of(props.get(key)))
+    return {"created": created, "modified": modified}
+
+
+def _report_marking_id(props: Mapping[str, Any]) -> str:
+    """The TLP marking of a report SDO: its ``tlp`` level, a missing or unknown one marked AMBER (a report is gated
+    at amber without a level, ``report_records.gating_tlp``; never the deployment default ``_marking_ref_for``
+    applies to other nodes)."""
+    level = report_records.tlp_level(props.get("tlp")) or report_records.UNKNOWN_TLP_GATES_AS
+    return _TLP_MARKING_BY_LEVEL[level].id
+
+
+class ReportExport(NamedTuple):
+    """The answer of ``StixExporter.report_export``: the bundle, and whether the report exists but refers to no
+    exported object (``unlinked``: the bundle is empty, B62)."""
+
+    bundle: Dict[str, Any]
+    unlinked: bool
 
 
 # ---------------------------------------------------------------------------
@@ -1620,8 +2038,229 @@ class StixExporter:
             s_sdo = self._node_to_sdo("Sector", sd)
             self._add(objects, s_sdo)
             self._add(objects, self._edge_to_sro("AFFECTS", seed_sdo["id"], s_sdo["id"], rel))
+        # 2026-11-28 (B63): the CISA ICS advisories on the CVE, each the SDO its own ``export_report`` gives.
+        for advisory_sdo in self._cve_advisory_sdos(cve_id, limit):
+            self._add(objects, advisory_sdo)
 
         return self._bundle(objects.values())
+
+    # ------------------------------------------------------------------
+    # Reports (2026-11-28)
+    # ------------------------------------------------------------------
+
+    def export_report(
+        self, identifier: str, depth: int = _DEFAULT_DEPTH, limit: int = _DEFAULT_LIMIT
+    ) -> Dict[str, Any]:
+        """Bundle one report record (an OTX pulse, a CISA ICS advisory) and the objects it refers to: the bundle of
+        ``report_export``."""
+        return self.report_export(identifier, depth=depth, limit=limit).bundle
+
+    def report_export(self, identifier: str, depth: int = _DEFAULT_DEPTH, limit: int = _DEFAULT_LIMIT) -> ReportExport:
+        """Bundle one report record and the objects it refers to (build spec PR9-4 item 5), and whether the report
+        exists but refers to no exported object.
+
+        *identifier* is the report's ``record_ref`` (``alienvault_otx:<pulse id>``, ``cisa_ics:<advisory id>``), its
+        uuid or ``report--<uuid>`` (``report_queries.report_identifier``), over both labels, EdgeGuard's nodes only.
+
+        - Query A reads the report and what its ``object_refs`` name (``_REPORT_REFS_STATEMENT``, ``_report_refs``):
+          the graph only, never bounded by *depth* or *limit*, so the report SDO is the same in every bundle.
+        - Query B reads the full properties of the targets of the rows with a depth up to *depth*, the first *limit*
+          (clamped to ``[1, _MAX_LIMIT]``) per row in Query A's order; their SDOs join the bundle. An included SDO
+          whose id is not among the ``object_refs`` is logged as an ERROR and left out. No relationship object is
+          emitted: the report's links are its ``object_refs``.
+        - A report that refers to no exported object gives the empty bundle, one log line and ``unlinked`` true
+          (B62); an unknown identifier gives the empty bundle with ``unlinked`` false, as the other types do.
+        """
+        self._reset_export_cache()
+        limit = _clamp_limit(limit)
+        depth = 1 if depth < 2 else 2
+        try:
+            record_ref, node_uuid = report_queries.report_identifier(identifier)
+        except report_queries.ReportQueryError:
+            logger.debug("[stix-export] report identifier refused (length %d)", len(str(identifier or "")))
+            return ReportExport(self._empty_bundle(), False)
+        rows = self._run(
+            _REPORT_REFS_STATEMENT,
+            {
+                "record_ref": record_ref,
+                "uuid": node_uuid,
+                "open": list(report_queries.OPEN_TLP_LEVELS),
+                "listed_match_type": report_links.MATCH_TYPE,
+            },
+        )
+        row = rows[0] if rows else {}
+        report = row.get("report") if isinstance(row, dict) else None
+        label = report_nodes.report_label_of(_labels_of(report, row.get("labels") if isinstance(row, dict) else None))
+        if report is None or label is None:
+            return ReportExport(self._empty_bundle(), False)
+        props = dict(report)
+        refs = _report_refs(label, row)
+        report_ref = str(props.get("record_ref") or "")
+        if not refs.ids:
+            logger.info("[stix-export] report %s: no linked exported object; not exported", report_ref)
+            return ReportExport(self._empty_bundle(), True)
+
+        target_rows = self._run(
+            _REPORT_TARGETS_STATEMENTS[(label, depth)],
+            {"record_ref": report_ref, "limit": limit, "listed_match_type": report_links.MATCH_TYPE},
+        )
+        target_row = target_rows[0] if target_rows and isinstance(target_rows[0], dict) else {}
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        for link in _REPORT_LINKS_OF[label]:
+            if link.depth > depth:
+                continue
+            nodes = target_row.get(f"{link.relationship}_nodes")
+            for node in (nodes if isinstance(nodes, list) else [])[:limit]:
+                if node is not None:
+                    targets.append((link.target_label, dict(node)))
+        self._prefetch_source_aggregates(targets)
+
+        objects: Dict[str, Dict[str, Any]] = {}
+        referenced = set(refs.ids)
+        outside = 0
+        for target_label, target_props in targets:
+            sdo = self._node_to_sdo(target_label, target_props)
+            if sdo["id"] not in referenced:
+                outside += 1
+                continue
+            self._add(objects, sdo)
+        if outside:
+            logger.error(
+                "[stix-export] report %s: %d included object(s) not among its object_refs left out", report_ref, outside
+            )
+        self._add(objects, self._report_sdo(label, props, refs))
+        return ReportExport(self._bundle(objects.values()), False)
+
+    def _cve_advisory_sdos(self, cve_id: str, limit: int) -> List[Dict[str, Any]]:
+        """The SDOs of the CISA ICS advisories that ``ADVISES_ON_CVE`` the ``:CVE`` node *cve_id* (B63), the first
+        *limit* by ``record_ref``, their ``object_refs`` read in one statement (``_CVE_ADVISORY_REFS_STATEMENT``).
+        Each is the SDO the advisory's own ``export_report`` gives. A ThreatReport joins no bundle but its own."""
+        rows = self._run(
+            _CVE_ADVISORY_REFS_STATEMENT,
+            {
+                "cve_id": cve_id,
+                "limit": limit,
+                "open": list(report_queries.OPEN_TLP_LEVELS),
+                "listed_match_type": report_links.MATCH_TYPE,
+            },
+        )
+        sdos: List[Dict[str, Any]] = []
+        for row in rows:
+            report = row.get("report") if isinstance(row, dict) else None
+            if report is None:
+                continue
+            label = report_nodes.report_label_of(_labels_of(report, row.get("labels")))
+            if label != report_nodes.VULNERABILITY_ADVISORY:
+                continue
+            sdo = self._report_sdo(label, dict(report), _report_refs(label, row))
+            if sdo is not None:
+                sdos.append(sdo)
+        return sdos
+
+    def _report_sdo(self, label: str, props: Dict[str, Any], refs: _ReportRefs) -> Optional[Dict[str, Any]]:
+        """The STIX ``report`` SDO of a report node of *label* (build spec PR9-4 item 4); None when *refs* name no
+        object (stix2 refuses an empty ``object_refs``; such a report is not exported, B62).
+
+        Every text and extension value comes from the API projection (``report_nodes.api_projection``), so a
+        restricted (amber, red, unknown TLP) report carries no title, summary, tags or stated list: its name is the
+        source's name of the record, it has no ``description`` or ``labels``. The times alone come from *props*:
+        ``created`` / ``modified`` (``_report_created_modified``; ``links_updated_at`` leaves only as ``modified``).
+        ``published`` is the record's date, else its last modification, else ``created``, the latter two flagged
+        ``x_edgeguard_published_estimated``. The marking is the report's TLP, a missing or unknown level AMBER
+        (``_report_marking_id``)."""
+        if not refs.ids:
+            return None
+        view = report_nodes.api_projection(props, [label])
+        open_text = view.get("text_withheld") is False
+        record_ref = str(view.get("record_ref") or props.get("record_ref") or "")
+        record_id = str(view.get("record_id") or record_ref.partition(":")[2])
+        stix_id = _report_stix_id(record_ref)
+        node_uuid = props.get("uuid")
+        if node_uuid and stix_id != f"report--{node_uuid}":
+            logger.error("[stix-export] report %s: node uuid differs from its STIX id; the STIX id is kept", record_ref)
+        title = view.get("title") if open_text else None
+        name = (
+            title.strip() if isinstance(title, str) and title.strip() else f"{_REPORT_NAME_PREFIX[label]} {record_id}"
+        )
+        created_modified = _report_created_modified(props)
+        published = _time_of(view.get("published"))
+        estimated = published is None
+        if published is None:
+            published = _time_of(view.get("last_modified")) or created_modified["created"]
+        marking = _report_marking_id(props)
+        kwargs: Dict[str, Any] = {
+            "id": stix_id,
+            "name": name,
+            "report_types": list(_REPORT_TYPES[label]),
+            "published": published,
+            "object_refs": list(refs.ids),
+            "created_by_ref": EDGEGUARD_IDENTITY_ID,
+            "object_marking_refs": [marking],
+            "allow_custom": True,
+            **created_modified,
+        }
+        summary = view.get("summary") if open_text else None
+        if isinstance(summary, str) and summary.strip():
+            kwargs["description"] = summary
+        external_references = self._report_external_references(record_ref, view, open_text)
+        if external_references:
+            kwargs["external_references"] = external_references
+        tags = [t for t in (_listify(view.get("report_tags")) or []) if t.strip()] if open_text else []
+        if tags:
+            kwargs["labels"] = tags
+        sdo = _to_dict(stix2.Report(**kwargs))
+
+        extension: Dict[str, Any] = {
+            # The ISO-8601 form of every other x_edgeguard_* time (``_extension_value``), not the STIX timestamp form.
+            "x_edgeguard_last_modified": _extension_value(view.get("last_modified")),
+            "x_edgeguard_object_ref_counts": dict(sorted(refs.counts.items())),
+            "x_edgeguard_object_refs_truncated": True if refs.truncated else None,
+            "x_edgeguard_published_estimated": True if estimated else None,
+            "x_edgeguard_cited_ids": list(refs.cited_ids) or None,
+        }
+        for neo_key, stix_key in _REPORT_FIELDS_ALWAYS:
+            extension[stix_key] = _extension_value(view.get(neo_key))
+        if open_text:
+            for neo_key, stix_key in _REPORT_FIELDS_OPEN:
+                extension[stix_key] = _extension_value(view.get(neo_key))
+            extension["x_edgeguard_truncated_fields"] = (
+                sorted(k[: -len("_truncated")] for k, v in view.items() if k.endswith("_truncated") and v is True)
+                or None
+            )
+            if label == report_nodes.VULNERABILITY_ADVISORY:
+                extension["x_edgeguard_advises_on_cve"] = [dict(pair) for pair in refs.advises_on_cve] or None
+        sdo.update({k: v for k, v in extension.items() if v is not None})
+        _attach_zones(sdo, view)
+        _attach_misp_provenance(sdo, view)
+        self._apply_source_truthful_custom_props(sdo, view)
+        self._marking_by_id[sdo["id"]] = marking
+        return sdo
+
+    @staticmethod
+    def _report_external_references(record_ref: str, view: Mapping[str, Any], open_text: bool) -> List[Dict[str, str]]:
+        """A report SDO's ``external_references``, in order and at most ``_MAX_EXTERNAL_REFERENCES``: the record's page
+        (``_external_references``), the MISP Event Report page when ``EDGEGUARD_MISP_PUBLIC_URL`` is set (B33) and,
+        for an open report, the advisory's CSAF document and the pulse's reference URLs. References beyond the bound
+        are counted in a log line."""
+        refs: List[Dict[str, str]] = list(_external_references([record_ref]))
+        misp_url = view.get("misp_report_url")
+        if isinstance(misp_url, str) and misp_url:
+            refs.append({"source_name": "misp", "description": "MISP Event Report", "url": misp_url})
+        if open_text:
+            csaf_url = view.get("csaf_url")
+            if isinstance(csaf_url, str) and csaf_url:
+                refs.append({"source_name": "cisa_ics", "description": "CSAF document", "url": csaf_url})
+            for url in _listify(view.get("reference_urls")) or []:
+                if url.strip():
+                    refs.append({"source_name": "reference", "url": url})
+        if len(refs) > _MAX_EXTERNAL_REFERENCES:
+            logger.info(
+                "[stix-export] report %s: %d external reference(s) beyond %d left out",
+                record_ref,
+                len(refs) - _MAX_EXTERNAL_REFERENCES,
+                _MAX_EXTERNAL_REFERENCES,
+            )
+        return refs[:_MAX_EXTERNAL_REFERENCES]
 
     # ------------------------------------------------------------------
     # Node → SDO mapping
@@ -1702,11 +2341,13 @@ class StixExporter:
 
         ``Source`` is the source itself and ``Sector`` is a category; both
         are skipped. A missing natural-key value is logged (the SDO is
-        emitted without the ``x_edgeguard_*_at_source`` properties).
+        emitted without the ``x_edgeguard_*_at_source`` properties). The
+        report labels (2026-11-28) are skipped too: a report's ``SOURCED_FROM``
+        carries no source claims, and its SDO is built by ``_report_sdo`` only.
         """
         from node_identity import natural_key_props
 
-        if label in ("Source", "Sector", "Campaign"):
+        if label in ("Source", "Sector", "Campaign") or label in report_nodes.REPORT_NODE_LABELS:
             return None
         try:
             keys = natural_key_props(label)
@@ -1831,6 +2472,10 @@ class StixExporter:
         so ``valid_from`` and ``x_edgeguard_*`` extensions remain
         populated correctly.
         """
+        # 2026-11-28: a report SDO needs its ``object_refs`` (``_report_sdo``, ``export_report``); a report node
+        # never takes this generic path, which would build no report, and is refused before any query runs.
+        if label in report_nodes.REPORT_NODE_LABELS or label.lower() in ("threatreport", "vulnerabilityadvisory"):
+            raise ValueError("a report node is exported by export_report only")
         # Enrich with per-source aggregates BEFORE delegating to type
         # builders so they see the same `first_seen_at_source` /
         # `last_seen_at_source` keys they used to read from the node.
@@ -1872,6 +2517,7 @@ class StixExporter:
         _attach_zones(sdo, props)
         _attach_misp_provenance(sdo, props)
         _attach_description_source(sdo, props)
+        _attach_node_facts(sdo, label, props)
         # Remember the SDO's marking so SROs can inherit the most
         # restrictive marking of their endpoints (``_edge_to_sro``).
         refs = sdo.get("object_marking_refs") or []
@@ -1934,12 +2580,7 @@ class StixExporter:
         # E.g. Indicator(type="ipv4|x", value="y") and
         # Indicator(type="ipv4", value="x|y") used to both render as
         # ``"ipv4|x|y"`` → same uuid → collision. Escaping disambiguates.
-        from node_identity import canonicalize_field_value
-
-        stix_id = _deterministic_id(
-            "indicator",
-            f"{canonicalize_field_value(ind_type)}|{canonicalize_field_value(value)}",
-        )
+        stix_id = _stix_ref_for("Indicator", props)
         # valid_from is the canonical STIX 2.1 timestamp for "when did the world first observe this
         # indicator". Resolution order (docs/TIMESTAMPS.md "valid_from fallback chain"):
         #   1. first_seen_at_source — source-truthful, the MIN of ``r.source_reported_first_at`` over
@@ -2008,7 +2649,7 @@ class StixExporter:
 
     def _malware_sdo(self, props: Dict[str, Any]) -> Dict[str, Any]:
         name = props.get("name", "")
-        stix_id = _deterministic_id("malware", name)
+        stix_id = _stix_ref_for("Malware", props)
         # A graph Malware node is a named family (MITRE software, a feed's family label), so
         # ``is_family`` is always true. ``malware_types`` is an open vocabulary: only the
         # placeholder ``malware`` (no type) is dropped, ``unknown`` when nothing else remains.
@@ -2031,7 +2672,7 @@ class StixExporter:
     def _actor_sdo(self, props: Dict[str, Any]) -> Dict[str, Any]:
         name = props.get("name", "")
         # Default to intrusion-set (group convention, matches MITRE ATT&CK).
-        stix_id = _deterministic_id("intrusion-set", name)
+        stix_id = _stix_ref_for("ThreatActor", props)
         obj = stix2.IntrusionSet(
             id=stix_id,
             name=name,
@@ -2053,7 +2694,7 @@ class StixExporter:
     def _technique_sdo(self, props: Dict[str, Any]) -> Dict[str, Any]:
         mitre_id = props.get("mitre_id") or props.get("external_id") or ""
         name = props.get("name", mitre_id)
-        stix_id = _deterministic_id("attack-pattern", mitre_id or name)
+        stix_id = _stix_ref_for("Technique", props)
 
         kcp: List[Dict[str, str]] = []
         # Tactic → kill_chain_phases. We accept either a list of phases
@@ -2111,11 +2752,11 @@ class StixExporter:
         }
         mitre_id = str(props.get("mitre_id") or "").strip().upper()
         if _ATTACK_SOFTWARE_ID_RE.match(mitre_id):
-            reference = {
-                "source_name": "mitre-attack",
-                "external_id": mitre_id,
-                "url": f"https://attack.mitre.org/software/{mitre_id}/",
-            }
+            reference = {"source_name": "mitre-attack", "external_id": mitre_id}
+            # 2026-11-28: ATT&CK's own form of the page, without a trailing slash (``attack_urls``).
+            url = attack_page_url(mitre_id)
+            if url:
+                reference["url"] = url
             kwargs["external_references"] = [reference]
         kwargs.update(_producer_created_modified(props))
         obj = stix2.Tool(**kwargs)
@@ -2192,7 +2833,7 @@ class StixExporter:
 
     def _vulnerability_sdo(self, props: Dict[str, Any]) -> Dict[str, Any]:
         cve_id = props.get("cve_id") or props.get("name") or ""
-        stix_id = _deterministic_id("vulnerability", cve_id)
+        stix_id = _stix_ref_for("Vulnerability", props)
         ext_refs = []
         if cve_id:
             ext_refs.append(
@@ -2264,7 +2905,7 @@ class StixExporter:
         # SDOs, so the disambiguation prefix was dead defense. Drop it to
         # restore parity. Pinned by test_sector_stix_parity_end_to_end.
         name = props.get("name") or props.get("sector") or ""
-        stix_id = _deterministic_id("identity", name)
+        stix_id = _stix_ref_for("Sector", props)
         # ``sectors`` values come from the STIX 2.1 ``industry-sector-ov``
         # vocabulary (``_INDUSTRY_SECTOR_OV``); the EdgeGuard zone name is
         # kept as the identity ``name``. Unmapped zones (``global`` is the
@@ -2470,6 +3111,19 @@ def _listify(value: Any) -> Optional[List[str]]:
     return [str(value)]
 
 
+def _labels_of(node: Any, labels: Any) -> List[str]:
+    """The labels of a node a statement returned: its row's ``labels(r)`` column, else the driver node's labels; empty
+    when neither names any (a report then counts as unknown)."""
+    if isinstance(labels, (list, tuple, set, frozenset)):
+        named = [label for label in labels if isinstance(label, str)]
+        if named:
+            return named
+    node_labels = getattr(node, "labels", None)
+    if isinstance(node_labels, (list, tuple, set, frozenset)):
+        return [label for label in node_labels if isinstance(label, str)]
+    return []
+
+
 def _typed_vocabulary(value: Any, placeholder: str) -> List[str]:
     """An open-vocabulary list (``malware_types``, ``tool_types``) without the placeholder value
     (the label name itself, which says no type), ``["unknown"]`` when nothing else remains. Other
@@ -2606,11 +3260,8 @@ def _record_url(source: str, record_id: str) -> Optional[str]:
     if source == "cisa_ics":
         return cisa_ics_advisory_url(record_id)
     if source == "mitre_attck":
-        for prefix, path in _ATTACK_URL_PATHS:
-            rest = record_id[len(prefix) :]
-            if record_id.startswith(prefix) and rest[:1].isdigit():
-                return f"https://attack.mitre.org/{path}/{record_id.replace('.', '/')}/"
-        return None
+        # 2026-11-28: ATT&CK's own form of the page, without a trailing slash, as the ``attack_url`` node property.
+        return attack_page_url(record_id)
     template = _RECORD_URL_TEMPLATES.get(source)
     return template.format(id=quote(record_id, safe="")) if template else None
 
@@ -2856,6 +3507,28 @@ def _attach_description_source(sdo: Dict[str, Any], props: Dict[str, Any]) -> No
     source = props.get("description_source")
     if isinstance(source, str) and source:
         sdo["x_edgeguard_description_source"] = source
+
+
+def _extension_value(value: Any) -> Any:
+    """A node value as an extension property's value: None (omitted) for None, an empty string or collection; a
+    driver or Python time as an ISO-8601 string; anything else as it is."""
+    if value is None or value == "" or value == [] or value == {}:
+        return None
+    if hasattr(value, "iso_format") or isinstance(value, (_dt.datetime, _dt.date)):
+        return _iso_str(value)
+    return value
+
+
+def _attach_node_facts(sdo: Dict[str, Any], label: str, props: Dict[str, Any]) -> None:
+    """Attach the node facts of ``_NODE_FACT_FIELDS[label]`` (2026-11-28, extension 1.8.0), each when the node holds
+    it: the ranked description's flags, ATT&CK's platforms, domains, page and revoked ids, an indicator's file
+    facts. In-place, after the SDK serialisation, like ``_attach_zones``."""
+    if not isinstance(sdo, dict):
+        return
+    for neo_key, stix_key in _NODE_FACT_FIELDS.get(label, ()):
+        value = _extension_value(props.get(neo_key))
+        if value is not None:
+            sdo[stix_key] = value
 
 
 def _attach_misp_provenance(sdo: Dict[str, Any], props: Dict[str, Any]) -> None:

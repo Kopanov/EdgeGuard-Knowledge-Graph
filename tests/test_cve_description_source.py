@@ -315,14 +315,6 @@ class TestProvenanceNotes:
         order = (reference, kev) if first == "pulse_reference" else (kev, reference)
         assert _merged_items(*order) == {"description": kev["description"], "description_source": "cisa_kev"}
 
-    def test_the_stix_vulnerability_carries_neither(self):
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        for description, legacy in itertools.product((None, ""), (False, True)):
-            attr = otx_pulse_reference(description, legacy=legacy)
-            attr["uuid"] = "6f1f2d0e-0000-4000-8000-000000000001"
-            obj = syncer._attribute_to_stix21(attr, "00000000-0000-4000-8000-000000000000", ["global"])
-            assert obj["type"] == "vulnerability" and "description" not in obj
-
 
 class TestSyncedDescription:
     @pytest.mark.parametrize("key", sorted(MISP))
@@ -369,20 +361,6 @@ class TestSyncedDescription:
         ics = synced_key("CVE-2025-14272__source:CISA-ICS")
         assert ics["nvd_record"] is False
         assert (ics["published"], ics["last_modified"]) == ("2026-06-16T06:00:00+00:00", "2026-06-16T06:00:00+00:00")
-
-    def test_the_stix_vulnerability_never_carries_a_block(self):
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-
-        def sdo(key: str) -> dict:
-            attr = {k: v for k, v in attribute(key).items() if k != "_event"}
-            obj = syncer._attribute_to_stix21(attr, "00000000-0000-4000-8000-000000000000", ["global"])
-            assert obj["type"] == "vulnerability"
-            return obj
-
-        assert "description" not in sdo("CVE-2015-5477__source:AlienVault-OTX")
-        assert (
-            sdo("CVE-2025-21042__source:NVD")["description"] == synced_key("CVE-2025-21042__source:NVD")["description"]
-        )
 
 
 # ---------------------------------------------------------------- merge_cve: dates by NVD, description by rank

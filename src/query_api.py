@@ -11,9 +11,9 @@ import re
 import sys
 import threading
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, NoReturn, Optional, Tuple
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from neo4j import exceptions as _neo4j_exceptions
@@ -23,7 +23,7 @@ from neo4j import time as _neo4j_time
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -31,6 +31,10 @@ from slowapi.util import get_remote_address
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import access_log
+import report_links
+import report_queries
+import text_search
 from description_ranking import CVE_DESCRIPTIONS
 from ioc_normalize import (
     canonicalize_lookup,
@@ -40,8 +44,12 @@ from ioc_normalize import (
 )
 from neo4j_client import Neo4jClient
 from package_meta import deployed_git_sha, package_version
-from report_nodes import api_projection, is_report_node
+from report_nodes import API_FIELDS, API_ONLY_KEYS, api_projection, is_report_node
+from report_records import tlp_level
 from source_registry import canonical_source_id
+
+# 2026-11-28: uvicorn's access line keeps the path, never the query string (a search text, a filter value).
+access_log.install()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -327,6 +335,7 @@ async def add_trace_id(request, call_next):
 
 # CORS middleware
 allowed_origins = os.getenv("EDGEGUARD_CORS_ORIGINS", "http://localhost,http://localhost:3000").split(",")
+CORS_EXPOSE_HEADERS: Tuple[str, ...] = ("X-EdgeGuard-Report-Unlinked", "X-EdgeGuard-Git-Sha")
 
 app.add_middleware(
     CORSMiddleware,
@@ -334,6 +343,9 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["X-API-Key", "X-Admin-Token", "Content-Type"],
+    # 2026-11-28: the response headers a browser client on an allowed origin may read (CORS hides every other one):
+    # an unlinked report's empty STIX bundle and the build that served a bundle.
+    expose_headers=list(CORS_EXPOSE_HEADERS),
 )
 
 
@@ -506,6 +518,15 @@ class ActorTechniqueSummary(BaseModel):
     name: Optional[str] = None
 
 
+class ActorReport(BaseModel):
+    """One threat report in an actor summary: its reference, title, publication time and source page."""
+
+    record_ref: Optional[str] = None
+    title: Optional[str] = None
+    published: Optional[str] = None
+    url: Optional[str] = None
+
+
 class ActorSummaryResponse(BaseModel):
     """Threat-actor profile + top-N related entities with total counts."""
 
@@ -519,8 +540,18 @@ class ActorSummaryResponse(BaseModel):
             "null when the actor has no description or it was written before 2026-10-16."
         ),
     )
-    sophistication: Optional[str] = None
-    motivation: Optional[str] = None
+    # 2026-11-28 (build spec B58): no source gives an actor's sophistication or motivation, so both are always null
+    # for one release and then removed.
+    sophistication: Optional[str] = Field(
+        default=None,
+        deprecated=True,
+        description="Deprecated: no source gives it; always null, removed in the next release.",
+    )
+    motivation: Optional[str] = Field(
+        default=None,
+        deprecated=True,
+        description="Deprecated: no source gives it; always null, removed in the next release.",
+    )
     confidence_score: Optional[float] = None
     zone: List[str] = []
     source: List[str] = []
@@ -540,6 +571,245 @@ class ActorSummaryResponse(BaseModel):
     technique_total: int = 0
     campaigns: List[str] = Field(default=[], description="Campaign names run by the actor (up to 5).")
     campaign_total: int = 0
+    # 2026-11-28 (report nodes): the newest open threat reports that name the actor.
+    reports: List[ActorReport] = Field(
+        default=[],
+        description=(
+            "The newest threat reports (ThreatReport, an OTX pulse) that name the actor (REPORTS_ACTOR), up to 5, "
+            "newest `published` first; only a report whose TLP is white, clear or green is listed."
+        ),
+    )
+    reports_total: int = Field(
+        default=0,
+        description=(
+            "Threat reports whose TLP is white, clear or green that name the actor (a restricted one is neither "
+            "listed nor counted: a count per actor would tell whom it names)."
+        ),
+    )
+
+
+# 2026-11-28 (report nodes): the report routes. A report node leaves only through ``report_nodes.api_projection``
+# (``_node_props``); the models below are a second allowlist: a key they do not declare never leaves, and a field
+# the node does not hold is left out of the answer (the routes set ``response_model_exclude_unset``).
+_REPORT_VIEW_FIELDS: Tuple[str, ...] = tuple(
+    dict.fromkeys(list(API_FIELDS["ThreatReport"]) + list(API_FIELDS["VulnerabilityAdvisory"]) + sorted(API_ONLY_KEYS))
+)
+_REPORT_VIEW_DOC = (
+    "A report node as an API shows it (``report_nodes.api_projection``): a ThreatReport (OTX pulse) or "
+    "VulnerabilityAdvisory (CISA ICS advisory). A white, clear or green report shows its API fields; any other "
+    "(amber, red, a missing or unknown TLP) only ids, dates and counts, with `text_withheld` true. `node_label` "
+    "names the label; `misp_report_url` is the report's MISP page when EDGEGUARD_MISP_PUBLIC_URL is set. A field "
+    "the node does not hold is absent."
+)
+
+# The JSON type of each report view field, so the OpenAPI document (and a client generated from it) types them: a
+# count is an integer, a ``*_truncated`` flag and ``text_withheld`` a boolean, a stored list a list of strings, the
+# rest (ids, text, URLs, ISO 8601 times, the TLP) a string. The GraphQL report types declare the same types
+# (tests/test_report_api.py checks it). A stored value of another type is left out of the answer (``_report_view``).
+_REPORT_VIEW_INTS: FrozenSet[str] = frozenset(
+    {"description_length", "revision", "indicator_count", "indicators_listed", "product_count", "cve_count"}
+)
+_REPORT_VIEW_LISTS: FrozenSet[str] = frozenset(
+    {
+        "source",
+        "industries",
+        "stated_zones",
+        "inferred_zones",
+        "zone",
+        "targeted_countries",
+        "targeted_country_codes",
+        "report_tags",
+        "reference_urls",
+        "misp_event_ids",
+        "vendors",
+        "products",
+        "deployment_sectors",
+        "deployment_zones",
+        "deployment_countries",
+        "deployment_country_codes",
+        "vendor_headquarters_codes",
+    }
+)
+
+
+def _report_view_type(name: str) -> Any:
+    """The Python type of the report view field *name* (``_REPORT_VIEW_INTS``, ``_REPORT_VIEW_LISTS``, booleans by
+    name, else ``str``)."""
+    if name in _REPORT_VIEW_INTS:
+        return int
+    if name in _REPORT_VIEW_LISTS:
+        return List[str]
+    if name.endswith("_truncated") or name == "text_withheld":
+        return bool
+    return str
+
+
+_REPORT_VIEW_TYPES: Dict[str, Any] = {name: _report_view_type(name) for name in _REPORT_VIEW_FIELDS}
+if not (_REPORT_VIEW_INTS | _REPORT_VIEW_LISTS) <= set(_REPORT_VIEW_FIELDS):
+    raise RuntimeError("query_api: a typed report view field is no report API field")
+
+
+def _fits_report_type(value: Any, kind: Any) -> bool:
+    """Whether *value* (not None) is a JSON value of the report view type *kind*."""
+    if kind is bool:
+        return isinstance(value, bool)
+    if kind is int:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind is str:
+        return isinstance(value, str)
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+if TYPE_CHECKING:
+
+    class ReportView(BaseModel):
+        """A report node as an API shows it (the fields of ``_REPORT_VIEW_FIELDS``, each optional)."""
+
+else:
+    ReportView = create_model(
+        "ReportView",
+        __doc__=_REPORT_VIEW_DOC,
+        **{name: (Optional[_REPORT_VIEW_TYPES[name]], Field(default=None)) for name in _REPORT_VIEW_FIELDS},
+    )
+
+
+class ReportItem(ReportView):
+    """A listed report: its API view plus, per link kind of its label, the number of linked EdgeGuard nodes (each
+    counted once) and, for an open report, their first names in natural-key order. A ThreatReport has every list and total below; a
+    VulnerabilityAdvisory `cves` (ADVISES_ON_CVE), `cves_total` and `sectors_total` (STATES_DEPLOYMENT_SECTOR). The
+    lists of a restricted report are null; its totals stay."""
+
+    malware: Optional[List[str]] = Field(default=None, description="REPORTS_MALWARE: Malware names (up to 10).")
+    actors: Optional[List[str]] = Field(default=None, description="REPORTS_ACTOR: ThreatActor names (up to 10).")
+    cves: Optional[List[str]] = Field(
+        default=None, description="REPORTS_CVE or ADVISES_ON_CVE: CVE ids (up to 10, sorted)."
+    )
+    techniques: Optional[List[str]] = Field(
+        default=None, description="REPORTS_TECHNIQUE: ATT&CK technique ids (up to 10, sorted)."
+    )
+    sectors: Optional[List[str]] = Field(
+        default=None, description="STATES_TARGETED_SECTOR: the Sector names the pulse states (up to 10)."
+    )
+    indicators_total: Optional[int] = None
+    cves_total: Optional[int] = None
+    malware_total: Optional[int] = None
+    actors_total: Optional[int] = None
+    techniques_total: Optional[int] = None
+    sectors_total: Optional[int] = None
+
+
+class ReportListResponse(BaseModel):
+    """``GET /reports``: a page of reports, newest `published` first (a report without one last)."""
+
+    reports: List[ReportItem]
+    total: int = Field(description="Reports that match the filters (all pages).")
+    limit: int
+    offset: int
+
+
+class ReportLinkItem(BaseModel):
+    """One linked node of a report: the fields of its link type (see `ReportLinkEntry`)."""
+
+    indicator_type: Optional[str] = None
+    value: Optional[str] = None
+    active: Optional[bool] = None
+    match_type: Optional[str] = Field(
+        default=None,
+        description="REPORTS_INDICATOR: `source_report` (the record lists it) or `otx_pulse_attribute` (beyond a "
+        "capped list, joined through the pulse's MISP attributes).",
+    )
+    cve_id: Optional[str] = None
+    cvss_score: Optional[float] = None
+    severity: Optional[str] = None
+    name: Optional[str] = None
+    mitre_id: Optional[str] = None
+    cited_ids: Optional[List[str]] = None
+    cited_industries: Optional[List[str]] = None
+    cited_sectors: Optional[List[str]] = None
+    summary: Optional[str] = None
+    summary_truncated: Optional[bool] = None
+    remediation_categories: Optional[List[str]] = None
+    affected_product_names: Optional[List[str]] = None
+    affected_product_count: Optional[int] = None
+    affected_products_truncated: Optional[bool] = None
+
+
+class ReportLinkEntry(BaseModel):
+    """The links of one type: how many EdgeGuard nodes it reaches (each counted once) and, for an open report, the
+    first items in natural-key order, one per node; an edge fact (``match_type``, ``cited_*``, the pair facts) comes
+    from EdgeGuard's own link and is null for a node only another writer's edge joins. Items by type: REPORTS_INDICATOR `indicator_type`, `value`, `active`, `match_type`;
+    REPORTS_MALWARE and REPORTS_ACTOR `name`; REPORTS_CVE `cve_id`, `cvss_score`, `severity`; REPORTS_TECHNIQUE
+    `mitre_id`, `name`, `cited_ids`; STATES_TARGETED_SECTOR `name`, `cited_industries`; ADVISES_ON_CVE `cve_id`,
+    `cvss_score`, `severity` and the advisory's facts of that CVE (`summary`, `summary_truncated`,
+    `remediation_categories`, `affected_product_names`, `affected_product_count`, `affected_products_truncated`);
+    STATES_DEPLOYMENT_SECTOR `name`, `cited_sectors`."""
+
+    relationship_type: str
+    target_label: str
+    total: int
+    items: Optional[List[ReportLinkItem]] = Field(
+        default=None, description="Up to 50, in natural-key order; null for a restricted report."
+    )
+
+
+class ReportDetailResponse(BaseModel):
+    """``GET /reports/{identifier}``: one report and one entry per link type of its label."""
+
+    report: ReportView
+    links: List[ReportLinkEntry]
+
+
+class CveAdvisoryItem(BaseModel):
+    """An advisory that advises on the CVE, with what it states about that CVE (EdgeGuard's ADVISES_ON_CVE link; the
+    facts are null when only another writer's edge joins them)."""
+
+    advisory: ReportView
+    summary: Optional[str] = None
+    summary_truncated: Optional[bool] = None
+    remediation_categories: Optional[List[str]] = None
+    affected_product_names: Optional[List[str]] = None
+    affected_product_count: Optional[int] = None
+    affected_products_truncated: Optional[bool] = None
+
+
+class CveAdvisoriesResponse(BaseModel):
+    """``GET /vulnerabilities/{cve_id}/advisories``."""
+
+    cve_id: str
+    advisories: List[CveAdvisoryItem] = Field(description="Open advisories, newest first, up to 50.")
+    total: int = Field(
+        description=(
+            "Open (white, clear, green) advisories on the CVE. A restricted advisory is neither listed nor counted: "
+            "a count per CVE would tell what it advises on."
+        )
+    )
+
+
+class SearchReportHit(ReportView):
+    """A report whose title or summary matches every term (open reports only)."""
+
+    score: float
+
+
+class SearchEntityHit(BaseModel):
+    """A ThreatActor, Malware, Tool, Technique or Tactic whose name or description matches every term."""
+
+    node_label: Optional[str] = None
+    name: Optional[str] = None
+    mitre_id: Optional[str] = None
+    tlp: Optional[str] = None
+    score: float
+
+
+class SearchResponse(BaseModel):
+    """``GET /search``. The scores of the two indexes cannot be compared, hence two lists."""
+
+    terms: List[str] = Field(description="The terms searched for (every one must occur).")
+    reports: List[SearchReportHit]
+    entities: List[SearchEntityHit]
+    unavailable: List[str] = Field(
+        default=[], description="Indexes that do not exist in the database (their list is empty)."
+    )
 
 
 # ============================================================================
@@ -1110,6 +1380,429 @@ async def list_vulnerabilities(
         _raise_api_error(exc, "List vulnerabilities failed")
 
 
+# ============================================================================
+# Report routes (2026-11-28)
+# ============================================================================
+# The report nodes the MISP -> Neo4j sync writes (``report_nodes``: ThreatReport for an OTX pulse,
+# VulnerabilityAdvisory for a CISA ICS advisory) and their links (``report_links``). The statements and filters
+# are ``report_queries`` (shared with GraphQL) and ``text_search`` (the full-text indexes); every value is bound.
+# A report node leaves only through ``_node_props`` (``report_nodes.api_projection``), and the name lists and link
+# items of a restricted (amber, red, unknown TLP) report never leave: its metadata and counts do (build spec B61).
+
+_REPORT_NOT_FOUND = "Report not found"
+
+
+def _whole(value: Any) -> int:
+    """A count read from a row: a whole number >= 0, else 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _names(value: Any) -> List[str]:
+    """A name list read from a row: its string items, in order."""
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _row_value(row: Any, key: str) -> Any:
+    """``row[key]``, None when the row lacks the column."""
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _report_view(node: Any, labels: Any) -> Dict[str, Any]:
+    """The API view of a report node (``_node_props`` applies ``report_nodes.api_projection``; *labels* are the row's
+    ``labels(r)``, else the node's own). A node that is no report node (it cannot be, the statements match the report
+    labels) fails closed: the restricted keys both labels share, ``text_withheld`` true."""
+    view = _node_props(node, labels if labels else None)
+    if "text_withheld" not in view:
+        # A ``record_ref`` key makes ``api_projection`` treat it as a report of no known label (fail closed).
+        view = api_projection({**view, "record_ref": None}, ())
+        view.pop("record_ref", None)
+    # A stored value of another type than its field's (no writer stores one) is left out, never a failed answer.
+    mistyped = sorted(
+        k
+        for k, v in view.items()
+        if v is not None and k in _REPORT_VIEW_TYPES and not _fits_report_type(v, _REPORT_VIEW_TYPES[k])
+    )
+    if mistyped:
+        logger.warning("Report view: %d field(s) of another type left out: %s", len(mistyped), ",".join(mistyped))
+        view = {k: v for k, v in view.items() if k not in mistyped}
+    return view
+
+
+def _report_item(row: Any) -> ReportItem:
+    """One row of ``report_queries.list_statement`` as a ``ReportItem``: the view, the label's totals and, for an
+    open report, its name lists (null for a restricted one, B61)."""
+    view = _report_view(_row_value(row, "report"), _row_value(row, "labels"))
+    label = view.get("node_label")
+    item: Dict[str, Any] = dict(view)
+    open_text = view.get("text_withheld") is False
+    for column in report_queries.NAME_COLUMNS.get(label, ()):
+        names = _row_value(row, column)
+        item[column] = _names(names)[: report_queries.LIST_NAMES_MAX] if open_text and names is not None else None
+    for column in report_queries.TOTAL_COLUMNS.get(label, ()):
+        item[column] = _whole(_row_value(row, column))
+    return ReportItem(**item)
+
+
+@app.get(
+    "/reports",
+    response_model=ReportListResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(_verify_api_key)],
+)
+@limiter.limit(_RATE_LIMIT_READ)
+async def list_reports(
+    request: Request,
+    source: Optional[str] = Query(
+        None,
+        max_length=100,
+        description="alienvault_otx (ThreatReport) or cisa_ics (VulnerabilityAdvisory), or a variant (otx), any case",
+    ),
+    zone: Optional[ZoneEnum] = Query(None, description="A zone the pulse targets (ThreatReport only)"),
+    deployment_zone: Optional[ZoneEnum] = Query(
+        None, description="A zone the advised products are deployed in (VulnerabilityAdvisory only)"
+    ),
+    country: Optional[str] = Query(
+        None,
+        pattern=r"^[A-Za-z]{2}$",
+        description="Two-letter country code: a targeted country (pulse) or a deployment country (advisory)",
+    ),
+    include_worldwide: bool = Query(
+        False, description="With `country`: also advisories whose deployment countries say Worldwide"
+    ),
+    vendor: Optional[str] = Query(None, max_length=200, description="An advisory vendor, any case"),
+    cve: Optional[str] = Query(None, max_length=64, description="A CVE the report links (open reports only)"),
+    actor: Optional[str] = Query(
+        None, max_length=200, description="A threat actor name or alias the report links (open reports only)"
+    ),
+    malware: Optional[str] = Query(
+        None, max_length=200, description="A malware name the report links (open reports only)"
+    ),
+    since: Optional[str] = Query(
+        None, max_length=64, description="`published` at or after (ISO 8601; without a zone: UTC)"
+    ),
+    until: Optional[str] = Query(None, max_length=64, description="`published` before (ISO 8601; without a zone: UTC)"),
+    linked: Optional[bool] = Query(
+        None, description="true: at least one link to an EdgeGuard node; false: none; omitted: either"
+    ),
+    limit: int = Query(report_queries.DEFAULT_LIMIT, ge=1, le=report_queries.MAX_LIMIT),
+    offset: int = Query(0, ge=0, le=report_queries.MAX_OFFSET),
+):
+    """List report records: ThreatReport (an OTX pulse) and VulnerabilityAdvisory (a CISA ICS advisory) nodes,
+    newest ``published`` first (a report without one last, then ``record_ref``).
+
+    Each report shows its API fields (``report_nodes.api_projection``: no title, summary or other stated text unless
+    its TLP is white, clear or green) plus, per link kind of its label, the total of linked EdgeGuard nodes and,
+    for an open report, their first 10 names in natural-key order (null lists for a restricted report). ``zone``
+    implies ThreatReport and ``deployment_zone`` VulnerabilityAdvisory (422 with the other ``source``). ``cve``,
+    ``actor`` and ``malware`` match only open reports. A bad ``since`` / ``until``, or ``since`` not before
+    ``until``, is a 422.
+    """
+    try:
+        query = report_queries.report_filter(
+            source=source,
+            zone=zone.value if zone else None,
+            deployment_zone=deployment_zone.value if deployment_zone else None,
+            country=country,
+            include_worldwide=include_worldwide,
+            vendor=vendor,
+            cve=cve,
+            actor=actor,
+            malware=malware,
+            since=since,
+            until=until,
+            linked=linked,
+        )
+    except report_queries.ReportQueryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    _require_neo4j()
+
+    try:
+        params = {**query.params, **report_queries.page_params(limit, offset)}
+        with neo4j_client.driver.session(default_access_mode="READ") as session:
+            rows = list(session.run(report_queries.list_statement(query.where), **params, timeout=_NEO4J_QUERY_TIMEOUT))
+            count = session.run(
+                report_queries.count_statement(query.where), **query.params, timeout=_NEO4J_QUERY_TIMEOUT
+            ).single()
+        reports = [_report_item(row) for row in rows]
+        total = _whole(_row_value(count, "total")) if count is not None else 0
+        logger.info(
+            "Report listing: %d of %d (label=%s filters=%s limit=%d offset=%d)",
+            len(reports),
+            total,
+            query.label or "both",
+            ",".join(sorted(k for k in query.params if k != "open")) or "-",
+            limit,
+            offset,
+        )
+        return ReportListResponse(reports=reports, total=total, limit=limit, offset=offset)
+    except Exception as exc:
+        _raise_api_error(exc, "Report listing failed")
+
+
+def _link_items(rel_type: str, value: Any) -> Optional[List[ReportLinkItem]]:
+    """The items of one link type read from a row (``<TYPE>_items``), at most ``LINK_ITEMS_MAX``; None when the
+    statement read none (a restricted report)."""
+    if value is None:
+        return None
+    fields = [prop for _var, prop in report_queries.LINK_ITEM_FIELDS[rel_type]]
+    items = [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
+    return [ReportLinkItem(**{f: item.get(f) for f in fields}) for item in items[: report_queries.LINK_ITEMS_MAX]]
+
+
+@app.get(
+    "/reports/{identifier}",
+    response_model=ReportDetailResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(_verify_api_key)],
+)
+@limiter.limit(_RATE_LIMIT_READ)
+async def get_report(
+    request: Request,
+    # No ``max_length`` here: ``report_queries.report_identifier`` bounds it (``IDENTIFIER_MAX_CHARS``, 300) before any
+    # statement, so a longer one is the fixed 404 of an unknown report, not a 422 that echoes the input.
+    identifier: str = Path(
+        ...,
+        description=(
+            "record_ref, exact and case-sensitive (alienvault_otx:<pulse id>, cisa_ics:<advisory id>), a uuid or "
+            "report--<uuid> (any case); at most 300 characters"
+        ),
+    ),
+):
+    """One report record and its links: one entry per link type of its label, each with the number of linked
+    EdgeGuard nodes (each counted once) and, for an open (white, clear, green) report, the first 50 in natural-key
+    order (``items``; null for a restricted report, whose metadata and totals still show). ADVISES_ON_CVE items carry
+    what the advisory states about each CVE (from EdgeGuard's own link). 404 with a fixed text when no report has the
+    identifier (an empty one, or one over 300 characters, included)."""
+    try:
+        record_ref, uuid = report_queries.report_identifier(identifier)
+    except report_queries.ReportQueryError:
+        raise HTTPException(status_code=404, detail=_REPORT_NOT_FOUND) from None
+    _require_neo4j()
+
+    try:
+        with neo4j_client.driver.session(default_access_mode="READ") as session:
+            row = session.run(
+                report_queries.detail_statement(),
+                record_ref=record_ref,
+                uuid=uuid,
+                open=list(report_queries.OPEN_TLP_LEVELS),
+                items_max=report_queries.LINK_ITEMS_MAX,
+                timeout=_NEO4J_QUERY_TIMEOUT,
+            ).single()
+        if row is None:
+            raise HTTPException(status_code=404, detail=_REPORT_NOT_FOUND)
+        view = _report_view(_row_value(row, "report"), _row_value(row, "labels"))
+        open_text = view.get("text_withheld") is False
+        links = []
+        for rel_type in report_links.LINK_TYPES.get(view.get("node_label") or "", ()):
+            total = _whole(_row_value(row, f"{rel_type}_total"))
+            items = _link_items(rel_type, _row_value(row, f"{rel_type}_items")) if open_text else None
+            if items is not None and total > len(items):
+                logger.debug("Report links: %s %d of %d items listed", rel_type, len(items), total)
+            links.append(
+                ReportLinkEntry(
+                    relationship_type=rel_type,
+                    target_label=report_links.LINK_TARGETS[rel_type].label,
+                    total=total,
+                    items=items,
+                )
+            )
+        return ReportDetailResponse(report=ReportView(**view), links=links)
+    except Exception as exc:
+        _raise_api_error(exc, "Report lookup failed")
+
+
+@app.get(
+    "/vulnerabilities/{cve_id}/advisories",
+    response_model=CveAdvisoriesResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(_verify_api_key)],
+)
+@limiter.limit(_RATE_LIMIT_READ)
+async def cve_advisories(
+    request: Request,
+    cve_id: str = Path(..., max_length=64, description="CVE identifier (any form the CVE normaliser reads)"),
+):
+    """The CISA ICS advisories (VulnerabilityAdvisory) that advise on a CVE (ADVISES_ON_CVE), newest ``published``
+    first, at most 50, each once with what it states about the CVE (summary, remediation categories, affected
+    products). Only a white, clear or green advisory is listed or counted (B61)."""
+    cve = normalize_cve_id(cve_id)
+    if not cve:
+        raise HTTPException(status_code=422, detail="cve_id must be a CVE id (CVE-YYYY-NNNN)")
+    _require_neo4j()
+
+    try:
+        with neo4j_client.driver.session(default_access_mode="READ") as session:
+            row = session.run(
+                report_queries.cve_advisories_statement(),
+                cve=cve,
+                open=list(report_queries.OPEN_TLP_LEVELS),
+                limit=report_queries.CVE_ADVISORIES_MAX,
+                timeout=_NEO4J_QUERY_TIMEOUT,
+            ).single()
+        total = _whole(_row_value(row, "total"))
+        entries = _row_value(row, "advisories")
+        advisories: List[CveAdvisoryItem] = []
+        withheld = 0
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, Mapping):
+                continue
+            view = _report_view(entry.get("report"), entry.get("labels"))
+            if view.get("text_withheld") is not False:
+                # The statement reads open advisories only; one the projection withholds is neither listed nor counted.
+                withheld += 1
+                total = max(total - 1, 0)
+                continue
+            pair = entry.get("pair") if isinstance(entry.get("pair"), Mapping) else {}
+            advisories.append(
+                CveAdvisoryItem(
+                    advisory=ReportView(**view),
+                    **{prop: pair.get(prop) for prop in report_queries.ADVISORY_PAIR_FIELDS},
+                )
+            )
+        if withheld:
+            logger.warning("CVE advisories: %d listed advisory(ies) withheld by the projection, left out", withheld)
+        advisories = advisories[: report_queries.CVE_ADVISORIES_MAX]
+        if total > len(advisories):
+            logger.info("CVE advisories: %d of %d open advisories listed", len(advisories), total)
+        return CveAdvisoriesResponse(cve_id=cve, advisories=advisories, total=total)
+    except Exception as exc:
+        _raise_api_error(exc, "CVE advisories lookup failed")
+
+
+class SearchKind(str, Enum):
+    reports = "reports"
+    entities = "entities"
+    all = "all"
+
+
+_SEARCH_INDEXES = {
+    SearchKind.reports: (text_search.REPORT_TEXT_INDEX,),
+    SearchKind.entities: (text_search.ENTITY_TEXT_INDEX,),
+    SearchKind.all: (text_search.REPORT_TEXT_INDEX, text_search.ENTITY_TEXT_INDEX),
+}
+_MISSING_INDEX_CODE = "Neo.ClientError.Procedure.ProcedureCallFailed"
+
+
+def _missing_fulltext_index(exc: BaseException, index: str) -> bool:
+    """Whether *exc* is the procedure failure Neo4j answers for a full-text index that does not exist: the code of a
+    failed procedure call and the index's name in the message. Any other error is not."""
+    return (
+        isinstance(exc, _neo4j_exceptions.ClientError)
+        and getattr(exc, "code", None) == _MISSING_INDEX_CODE
+        and index in str(getattr(exc, "message", None) or "")
+    )
+
+
+def _default_tlp() -> str:
+    """The level an entity without one counts at: ``EDGEGUARD_DEFAULT_TLP`` (the writer stamps it on an item that
+    arrives without a level); a value that is no TLP level is passed as given and matches no open level."""
+    import config
+
+    raw = str(getattr(config, "EDGEGUARD_DEFAULT_TLP", "white") or "white")
+    return tlp_level(raw) or raw.strip().lower()
+
+
+def _score(value: Any) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _entity_hit(row: Any) -> SearchEntityHit:
+    labels = _row_value(row, "labels")
+    present = set(labels) if isinstance(labels, (list, tuple, set, frozenset)) else set()
+    node_label = next((label for label in text_search.ENTITY_LABELS if label in present), None)
+
+    def _str(column: str) -> Optional[str]:
+        value = _row_value(row, column)
+        return value if isinstance(value, str) else None
+
+    return SearchEntityHit(
+        node_label=node_label,
+        name=_str("name"),
+        mitre_id=_str("mitre_id"),
+        tlp=_str("tlp"),
+        score=_score(_row_value(row, "score")),
+    )
+
+
+@app.get(
+    "/search",
+    response_model=SearchResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(_verify_api_key)],
+)
+@limiter.limit(_RATE_LIMIT_READ)
+async def search_text(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=200, description="Words to find; every one must occur"),
+    kind: SearchKind = Query(SearchKind.all, description="reports, entities or all"),
+    limit: int = Query(20, ge=1, le=50, description="Hits per list"),
+):
+    """Full-text search over the report records' title and summary (``report_text``) and the name and description of
+    threat actors, malware, tools, techniques and tactics (``entity_text``).
+
+    The text is taken as plain words, all required: every Lucene operator character is escaped and the words AND,
+    OR, NOT and TO are searched as words (``text_search.lucene_query``; at most 200 characters and 16 words, 422
+    otherwise). Report hits are white, clear or green reports only, through the API projection, with their score;
+    entity hits name their label, name, ATT&CK id, TLP and score (an entity without a TLP counts at the deployment
+    default). The two lists' scores cannot be compared. An index that does not exist leaves its list empty and is
+    named in ``unavailable``; 503 when every index searched is missing.
+    """
+    try:
+        terms = text_search.search_terms(q)
+        lucene = text_search.lucene_query(q)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    _require_neo4j()
+
+    indexes = _SEARCH_INDEXES[kind]
+    logger.info("Full-text search: length=%d terms=%d kind=%s limit=%d", len(q), len(terms), kind.value, limit)
+    reports: List[SearchReportHit] = []
+    entities: List[SearchEntityHit] = []
+    unavailable: List[str] = []
+    withheld = 0
+    try:
+        for index in indexes:
+            try:
+                with neo4j_client.driver.session(default_access_mode="READ") as session:
+                    rows = list(
+                        session.run(
+                            text_search.SEARCH_STATEMENTS[index],
+                            index=index,
+                            lucene=lucene,
+                            open=list(report_queries.OPEN_TLP_LEVELS),
+                            default_tlp=_default_tlp(),
+                            limit=limit,
+                            timeout=_NEO4J_QUERY_TIMEOUT,
+                        )
+                    )
+            except Exception as exc:
+                if not _missing_fulltext_index(exc, index):
+                    raise
+                logger.warning("Full-text search: index %s does not exist; its list is empty", index)
+                unavailable.append(index)
+                continue
+            if index == text_search.REPORT_TEXT_INDEX:
+                for row in rows:
+                    view = _report_view(_row_value(row, "node"), _row_value(row, "labels"))
+                    if view.get("text_withheld") is not False:
+                        withheld += 1  # the statement reads open reports only; never list a restricted hit
+                        continue
+                    reports.append(SearchReportHit(**view, score=_score(_row_value(row, "score"))))
+            else:
+                entities.extend(_entity_hit(row) for row in rows)
+        if withheld:
+            logger.warning("Full-text search: %d report hits not open, left out", withheld)
+        if len(unavailable) == len(indexes):
+            raise HTTPException(status_code=503, detail="Full-text search unavailable — retry later")
+        return SearchResponse(terms=terms, reports=reports, entities=entities, unavailable=unavailable)
+    except Exception as exc:
+        _raise_api_error(exc, "Full-text search failed")
+
+
 class CdbListEnum(str, Enum):
     indicators = "indicators"
     cves = "cves"
@@ -1455,8 +2148,7 @@ async def graph_explore(
                            n.source AS sources,
                            n.indicator_role AS indicator_role,
                            n.url_status AS url_status,
-                           n.threat_label AS threat_label,
-                           n.abuse_categories AS abuse_categories
+                           n.threat_label AS threat_label
                     ORDER BY coalesce(n.confidence_score, -1) DESC
                     LIMIT $limit
                 """
@@ -1476,7 +2168,6 @@ async def graph_explore(
                             "indicator_role": r.get("indicator_role", ""),
                             "url_status": r.get("url_status", ""),
                             "threat_label": r.get("threat_label", ""),
-                            "abuse_categories": r.get("abuse_categories", []),
                         },
                     )
                     for z in r.get("zones", []):
@@ -1506,20 +2197,19 @@ async def graph_explore(
                          head(collect(n.cisa_action_due)) AS cisa_action_due,
                          head(collect(n.cisa_notes)) AS cisa_notes,
                          head(collect(n.cisa_cwes)) AS cisa_cwes,
-                         head(collect(n.version_constraints)) AS version_constraints,
                          // 2026-10-16: the description with the source it came from, both of one node:
                          // of the twins, the one the source ranking keeps (``_TWIN_DESCRIPTION``).
                          {_TWIN_DESCRIPTION} AS described
                     WITH cve_id, cvss_score, severity, attack_vector,
                          apoc.coll.toSet(zones_raw) AS zones,
                          cisa_exploit_add, cisa_action_due, cisa_notes,
-                         cisa_cwes, version_constraints, described[2] AS description,
+                         cisa_cwes, described[2] AS description,
                          described[1] AS description_source
                     ORDER BY coalesce(cvss_score, 0) DESC
                     LIMIT $limit
                     RETURN cve_id, cvss_score, severity, attack_vector, zones,
                            cisa_exploit_add, cisa_action_due, cisa_notes,
-                           cisa_cwes, version_constraints, description, description_source
+                           cisa_cwes, description, description_source
                 """
                 result = session.run(cypher, limit=limit, **zone_param, timeout=_NEO4J_QUERY_TIMEOUT)
                 vuln_ids = []
@@ -1538,7 +2228,6 @@ async def graph_explore(
                             "cisa_action_due": r.get("cisa_action_due", ""),
                             "cisa_notes": r.get("cisa_notes", ""),
                             "cisa_cwes": r.get("cisa_cwes", []),
-                            "version_constraints": r.get("version_constraints"),
                             "description": (r.get("description") or "")[:200],
                             "description_source": r.get("description_source"),
                             "sector": r.get("zones", ["global"])[0] if r.get("zones") else "global",
@@ -1585,8 +2274,13 @@ async def stix_types(request: Request):
     ``relationship_mappings`` lists the STIX relationship each graph
     relationship becomes — derived from the exporter's own table
     (``stix_exporter.stix_relationship_mappings``).
+
+    2026-11-28: the ``report`` type (an OTX pulse, a CISA ICS advisory) and
+    ``report_object_refs``, the report links a report SDO's ``object_refs``
+    name (``stix_exporter.report_object_ref_mappings``): references, never
+    relationship objects.
     """
-    from stix_exporter import stix_relationship_mappings
+    from stix_exporter import report_object_ref_mappings, stix_relationship_mappings
 
     return {
         "media_type": "application/stix+json;version=2.1",
@@ -1636,14 +2330,34 @@ async def stix_types(request: Request):
                 "returns": (
                     "CVE + its indicators (EXPLOITS, only an indicator whose own MISP record tags the CVE, "
                     "which EdgeGuard's collectors do not write; INDICATES, an indicator named in the same OTX "
-                    "report), threat actors and malware (EXPLOITS) + affected sectors (AFFECTS)"
+                    "report), threat actors and malware (EXPLOITS) + affected sectors (AFFECTS) + the CISA ICS "
+                    "advisories on it (ADVISES_ON_CVE, report SDOs, depth 2)"
                 ),
                 "primary_relation": "indicators related-to CVE",
+            },
+            {
+                "name": "report",
+                "identifier": (
+                    "report record reference, exact and case-sensitive (alienvault_otx:<pulse id>, "
+                    "cisa_ics:<advisory id>), report uuid or report--<uuid>"
+                ),
+                "example": "cisa_ics:ICSA-26-281-02",
+                "returns": (
+                    "report SDO whose object_refs name, for an OTX pulse (ThreatReport), REPORTS_MALWARE malware, "
+                    "REPORTS_ACTOR intrusion-sets, REPORTS_INDICATOR indicators, REPORTS_CVE vulnerabilities, "
+                    "REPORTS_TECHNIQUE attack-patterns and STATES_TARGETED_SECTOR identities, and for a CISA ICS "
+                    "advisory (VulnerabilityAdvisory) ADVISES_ON_CVE vulnerabilities and STATES_DEPLOYMENT_SECTOR "
+                    "identities; the referenced objects up to limit per type (malware, intrusion-sets and an "
+                    "advisory's vulnerabilities at depth 1), no relationship objects"
+                ),
+                "primary_relation": "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)",
             },
         ],
         # Graph relationship → STIX relationship, in graph direction; pairs not listed are
         # exported as ``related-to``.
         "relationship_mappings": stix_relationship_mappings(),
+        # Report link → the STIX type a report's ``object_refs`` name (2026-11-28); never an SRO.
+        "report_object_refs": report_object_ref_mappings(),
     }
 
 
@@ -1693,7 +2407,25 @@ async def stix_export(
       own MISP record tags the CVE, which EdgeGuard's collectors do not
       write; INDICATES, an indicator named in the same OTX report,
       2026-10-18), threat actors and malware (EXPLOITS) + affected sectors
-      (AFFECTS).
+      (AFFECTS) + at ``depth=2`` the CISA ICS advisories on it
+      (ADVISES_ON_CVE, report SDOs, the first ``limit`` by record reference).
+    - ``report`` — ``identifier`` is a report record reference
+      (``alienvault_otx:<pulse id>``, ``cisa_ics:<advisory id>``), a report
+      uuid or ``report--<uuid>`` (2026-11-28). Returns the ``report`` SDO,
+      whose ``object_refs`` name what the record links to (from the graph
+      only, with fixed caps; they may name objects outside the bundle):
+      for an OTX pulse REPORTS_MALWARE malware, REPORTS_ACTOR
+      intrusion-sets, REPORTS_INDICATOR indicators (the record's own list
+      first), REPORTS_CVE vulnerabilities, REPORTS_TECHNIQUE
+      attack-patterns, STATES_TARGETED_SECTOR identities; for a CISA ICS
+      advisory ADVISES_ON_CVE vulnerabilities and STATES_DEPLOYMENT_SECTOR
+      identities. The referenced objects are included up to ``limit`` per
+      type (``depth=1``: malware, intrusion-sets and an advisory's
+      vulnerabilities only); no relationship object is emitted. A report
+      that refers to no exported object answers the empty bundle with the
+      header ``X-EdgeGuard-Report-Unlinked: true``. A restricted report
+      (amber, red or no TLP) carries no title, summary or tags and is
+      marked TLP:AMBER (TLP:RED for amber+strict and red).
 
     The same neighbourhoods are listed by ``GET /stix/types`` (``returns``),
     with the STIX relationship each graph relationship becomes
@@ -1735,6 +2467,7 @@ async def stix_export(
     _require_neo4j()
 
     exporter = StixExporter(neo4j_client)
+    report_unlinked = False
     try:
         ot = object_type.lower()
         if ot == "indicator":
@@ -1767,6 +2500,10 @@ async def stix_export(
             # READ-side canonicalization: 'cve 2021 44228' / en-dash paste
             # variants → 'CVE-2021-44228' (graph stores uppercase CVE ids).
             bundle = exporter.export_cve(normalize_cve_id(identifier) or identifier, depth=depth, limit=limit)
+        elif ot == "report":
+            # 2026-11-28: a record_ref (exact), a uuid or report--<uuid> (report_queries.report_identifier).
+            report = exporter.report_export(identifier, depth=depth, limit=limit)
+            bundle, report_unlinked = report.bundle, report.unlinked
         else:
             # Static error string (no f-string interpolation of the URL
             # path parameter). Every other HTTPException in this file uses
@@ -1775,7 +2512,7 @@ async def stix_export(
             # project convention.
             raise HTTPException(
                 status_code=400,
-                detail="Unsupported object_type. Use one of: indicator, actor, technique, cve.",
+                detail="Unsupported object_type. Use one of: indicator, actor, technique, cve, report.",
             )
     except HTTPException:
         raise
@@ -1783,12 +2520,18 @@ async def stix_export(
         _raise_api_error(exc, "STIX export failed")
 
     # The build that served the bundle travels as a header, not in the bundle: an object in it
-    # changes only when the graph changes.
+    # changes only when the graph changes. A report that refers to no exported object answers the
+    # empty bundle with ``X-EdgeGuard-Report-Unlinked: true`` (2026-11-28); an unknown one without it.
+    headers: Dict[str, str] = {}
     git_sha = deployed_git_sha()
+    if git_sha:
+        headers["X-EdgeGuard-Git-Sha"] = git_sha
+    if report_unlinked:
+        headers["X-EdgeGuard-Report-Unlinked"] = "true"
     return _JSON(
         content=bundle,
         media_type=StixExporter.MEDIA_TYPE,
-        headers={"X-EdgeGuard-Git-Sha": git_sha} if git_sha else None,
+        headers=headers or None,
     )
 
 
@@ -1800,7 +2543,8 @@ async def stix_export(
 # (node_identity.canonicalize_merge_key); aliases keep display case — hence
 # toLower(trim(…)) on both the input and each alias. $name is ALWAYS a
 # bound parameter (Cypher-injection rule), never interpolated.
-_ACTOR_SUMMARY_CYPHER = """
+_ACTOR_SUMMARY_CYPHER = (
+    """
     MATCH (a:ThreatActor)
     WHERE (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
       AND (a.name = toLower(trim($name))
@@ -1829,8 +2573,7 @@ _ACTOR_SUMMARY_CYPHER = """
     OPTIONAL MATCH (a)-[:RUNS]->(c:Campaign)
       WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true)
     WITH a, malware_names, used_names, technique_rows, collect(DISTINCT c.name) AS campaign_names
-    RETURN a {.name, .aliases, .description, .description_source, .sophistication, .motivation,
-              .primary_motivation, .confidence_score, .zone, .source} AS actor,
+    RETURN a {.name, .aliases, .description, .description_source, .confidence_score, .zone, .source} AS actor,
            a.name = toLower(trim($name)) AS resolved_by_name,
            malware_names[0..10] AS malware,
            size(malware_names) AS malware_total,
@@ -1839,8 +2582,13 @@ _ACTOR_SUMMARY_CYPHER = """
            technique_rows[0..15] AS techniques,
            size(technique_rows) AS technique_total,
            campaign_names[0..5] AS campaigns,
-           size(campaign_names) AS campaign_total
+           size(campaign_names) AS campaign_total,
+           // 2026-11-28: the newest open threat reports that name the actor, and every one that does.
+           """
+    + report_queries.ACTOR_REPORTS_RETURN
+    + """
 """
+)
 
 
 def _as_str_list(val: Any) -> List[str]:
@@ -1860,8 +2608,9 @@ def _as_str_list(val: Any) -> List[str]:
 @limiter.limit(_RATE_LIMIT_READ)
 async def actor_summary(request: Request, name: str):
     """Summarize a threat actor: profile + attributed malware, the malware it
-    uses (2026-10-16), employed techniques, and campaigns (top-N lists with
-    total counts).
+    uses (2026-10-16), employed techniques, campaigns and (2026-11-28) the
+    newest open threat reports that name it (top-N lists with total counts;
+    a restricted report is neither listed nor counted in ``reports_total``).
 
     Resolution is alias-aware and case-insensitive — ``name`` may be the
     canonical (lowercase-stored) actor name or any alias in its observed
@@ -1871,7 +2620,13 @@ async def actor_summary(request: Request, name: str):
 
     try:
         with neo4j_client.driver.session(default_access_mode="READ") as session:
-            record = session.run(_ACTOR_SUMMARY_CYPHER, name=name, timeout=_NEO4J_QUERY_TIMEOUT).single()
+            record = session.run(
+                _ACTOR_SUMMARY_CYPHER,
+                name=name,
+                open=list(report_queries.OPEN_TLP_LEVELS),
+                reports_max=report_queries.ACTOR_REPORTS_MAX,
+                timeout=_NEO4J_QUERY_TIMEOUT,
+            ).single()
 
         if not record:
             raise HTTPException(status_code=404, detail="Threat actor not found")
@@ -1882,13 +2637,32 @@ async def actor_summary(request: Request, name: str):
             for t in (record["techniques"] or [])
             if t
         ]
+        # 2026-11-28: the statement reads and counts open reports only; one the projection withholds is neither
+        # listed nor counted (a WARNING with the count).
+        reports: List[ActorReport] = []
+        reports_total = _whole(record.get("reports_total"))
+        withheld = 0
+        for node in record.get("reports") or []:
+            view = _report_view(node, None)
+            if view.get("text_withheld") is not False:
+                withheld += 1
+                continue
+            if len(reports) >= report_queries.ACTOR_REPORTS_MAX:
+                continue
+            reports.append(
+                ActorReport(**{k: view[k] if isinstance(view.get(k), str) else None for k in ActorReport.model_fields})
+            )
+        if withheld:
+            logger.warning("Actor summary: %d listed report(s) withheld by the projection, left out", withheld)
+            reports_total = max(reports_total - withheld, 0)
         return ActorSummaryResponse(
             name=actor.get("name", ""),
             aliases=_as_str_list(actor.get("aliases")),
             description=actor.get("description"),
             description_source=actor.get("description_source"),
-            sophistication=actor.get("sophistication"),
-            motivation=actor.get("motivation") or actor.get("primary_motivation"),
+            # 2026-11-28 (B58): sophistication and motivation are deprecated and always null.
+            sophistication=None,
+            motivation=None,
             confidence_score=actor.get("confidence_score"),
             zone=_as_str_list(actor.get("zone")),
             source=_as_str_list(actor.get("source")),
@@ -1901,6 +2675,8 @@ async def actor_summary(request: Request, name: str):
             technique_total=record["technique_total"] or 0,
             campaigns=[c for c in (record["campaigns"] or []) if c],
             campaign_total=record["campaign_total"] or 0,
+            reports=reports,
+            reports_total=reports_total,
         )
 
     except HTTPException:

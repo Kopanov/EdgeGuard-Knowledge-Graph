@@ -76,12 +76,18 @@ class _Api:
         indicator: Optional[str] = "203.0.113.7",
         types: Optional[Union[dict, bytes]] = None,
         indicators_answer: Optional[Union[int, bytes]] = None,
+        linked_report: Optional[str] = "alienvault_otx:69772b44fe2e1c30ec984e32",
+        reports_answer: Optional[Union[int, bytes]] = None,
     ):
         self.bundles = bundles
         self.indicator = indicator
         self.types = types
         # An HTTP status (int) or a raw body (bytes) that replaces the /indicators answer.
         self.indicators_answer = indicators_answer
+        # 2026-11-28: ``GET /reports?linked=true`` answers this report; without ``linked=true`` the newest report is
+        # an unlinked one, which a lookup must never pick. ``reports_answer`` replaces the answer as above.
+        self.linked_report = linked_report
+        self.reports_answer = reports_answer
         self.paths: List[str] = []
         api = self
 
@@ -106,6 +112,16 @@ class _Api:
                         return self._send(200, api.indicators_answer)
                     rows = [{"value": api.indicator}] if api.indicator else []
                     return self._send(200, {"indicators": rows, "total": len(rows)})
+                if route == "/reports":
+                    if isinstance(api.reports_answer, int):
+                        return self._send(api.reports_answer, {"detail": "error"})
+                    if isinstance(api.reports_answer, bytes):
+                        return self._send(200, api.reports_answer)
+                    if "linked=true" in self.path:
+                        rows = [{"record_ref": api.linked_report}] if api.linked_report else []
+                    else:
+                        rows = [{"record_ref": _UNLINKED_REPORT}]
+                    return self._send(200, {"reports": rows, "total": len(rows), "limit": 1, "offset": 0})
                 m = re.fullmatch(r"/stix/export/([a-z]+)/(.+)", route)
                 if m and m.group(1) in api.bundles:
                     return self._send(200, api.bundles[m.group(1)], "application/stix+json;version=2.1")
@@ -137,7 +153,24 @@ def _good_bundles() -> Dict[str, dict]:
         "actor": _bundle(_sdo("intrusion-set")),
         "technique": _bundle(_sdo("attack-pattern")),
         "cve": _bundle(_sdo("vulnerability")),
+        "report": _bundle(_sdo("report"), _sdo("malware")),
     }
+
+
+_UNLINKED_REPORT = "alienvault_otx:000000000000000000000000"
+# /stix/types as the server answers it since 2026-11-28: the report type, whose example is not to be exported.
+_TYPES_WITH_REPORT = {
+    "object_types": [
+        {"name": n, "example": e}
+        for n, e in (
+            ("indicator", "1.2.3.4"),
+            ("actor", "APT28"),
+            ("technique", "T1059"),
+            ("cve", "CVE-2021-44228"),
+            ("report", "cisa_ics:ICSA-26-281-02"),
+        )
+    ]
+}
 
 
 def _run(
@@ -176,6 +209,16 @@ class TestScriptText:
         for line in ('ACTOR="APT28"', 'TECHNIQUE="T1059"', 'CVE="CVE-2021-44228"'):
             assert line in text
         assert '"$API_BASE/indicators?limit=1"' in text
+
+    def test_the_report_is_a_linked_one_and_never_the_discovery_example(self):
+        """T9-23 (text): the report lookup asks for a linked report, reads its record reference, and the ``report``
+        case comes before the case that falls back to the discovery example; the usage names ``--report``."""
+        text = SCRIPT.read_text()
+        assert '"$API_BASE/reports?linked=true&limit=1"' in text
+        assert "jq -r '.reports[0].record_ref // empty'" in text
+        loop = text.split('for ot in "${OBJECT_TYPES[@]}"; do', 1)[1]
+        assert loop.index("        report)") < loop.index("        *)")
+        assert "--report REF" in text.split("set -euo pipefail", 1)[0]
 
 
 @pytest.mark.skipif(not (shutil.which("curl") and shutil.which("jq")), reason="needs curl and jq")
@@ -318,3 +361,63 @@ class TestScriptRuns:
         assert done.returncode == 1, done.stdout + done.stderr
         assert "✗ response is not a valid STIX bundle" in done.stdout
         assert "▶ 1 check(s) failed" in done.stdout
+
+    # ----------------------------------------------------------------------- T9-23: the report type
+
+    def test_a_linked_report_is_looked_up_and_exported(self, bash):
+        api = _Api(_good_bundles(), types=_TYPES_WITH_REPORT)
+        try:
+            done = _run(bash, api)
+        finally:
+            api.close()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "/reports?linked=true&limit=1" in api.paths
+        exported = [p.split("?", 1)[0] for p in api.paths if p.startswith("/stix/export/report/")]
+        assert exported == ["/stix/export/report/alienvault_otx%3A69772b44fe2e1c30ec984e32"]
+        assert not any("ICSA-26-281-02" in p for p in api.paths), "never the discovery example"
+        assert not any("000000000000000000000000" in p for p in api.paths), "never an unlinked report"
+
+    @pytest.mark.parametrize("answer", [500, b"<html>maintenance</html>"])
+    def test_a_failed_report_lookup_is_reported_as_failed(self, bash, answer):
+        api = _Api(_good_bundles(), types=_TYPES_WITH_REPORT, reports_answer=answer)
+        try:
+            done = _run(bash, api)
+        finally:
+            api.close()
+        assert done.returncode == 1
+        assert "no linked report to export: GET /reports?linked=true&limit=1 failed" in done.stdout
+        assert "returned none" not in done.stdout
+        assert "▶ 1 check(s) failed" in done.stdout
+        assert not any(p.startswith("/stix/export/report/") for p in api.paths), "never the discovery example"
+
+    def test_no_linked_report_fails_the_check(self, bash):
+        api = _Api(_good_bundles(), types=_TYPES_WITH_REPORT, linked_report=None)
+        try:
+            done = _run(bash, api)
+        finally:
+            api.close()
+        assert done.returncode == 1
+        assert "no linked report to export: GET /reports?linked=true&limit=1 returned none" in done.stdout
+        assert not any(p.startswith("/stix/export/report/") for p in api.paths)
+
+    def test_the_report_flag_overrides_the_lookup(self, bash):
+        api = _Api(_good_bundles(), types=_TYPES_WITH_REPORT)
+        try:
+            done = _run(bash, api, "--report", "cisa_ics:ICSA-26-295-11")
+        finally:
+            api.close()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert not any(p.startswith("/reports") for p in api.paths), "--report skips the lookup"
+        exported = [p.split("?", 1)[0] for p in api.paths if p.startswith("/stix/export/report/")]
+        assert exported == ["/stix/export/report/cisa_ics%3AICSA-26-295-11"]
+
+    def test_a_report_bundle_without_a_graph_object_fails(self, bash):
+        bundles = _good_bundles()
+        bundles["report"] = _bundle()  # what an unlinked report exports
+        api = _Api(bundles, types=_TYPES_WITH_REPORT)
+        try:
+            done = _run(bash, api)
+        finally:
+            api.close()
+        assert done.returncode == 1
+        assert "report alienvault_otx:69772b44fe2e1c30ec984e32 is not in the graph" in done.stdout

@@ -716,6 +716,58 @@ def test_the_misp_link_needs_a_lower_case_canonical_uuid(uuid):
     assert "misp_report_url" not in rn.api_projection(props, [TR], misp_public_url="https://misp.example.org")
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "misp.example.org",  # no scheme: a relative link
+        "https://user:pw@misp.example.org",  # credentials in every link
+        "https://token@misp.example.org",
+        "javascript:alert(1)//",
+        "ftp://misp.example.org",
+        "https://misp.example.org/?x=1",
+        "https://misp.example.org/#top",
+        "https://misp.example.org:notaport",
+        "https://",
+    ],
+)
+def test_an_unusable_public_misp_base_counts_as_unset_and_warns_without_its_value(monkeypatch, caplog, value):
+    """2026-11-28 (review): EDGEGUARD_MISP_PUBLIC_URL is copied into every report's link (REST, GraphQL, STIX), so a
+    value that is no http(s) base with a host and without credentials, query string or fragment gives no link at all;
+    one WARNING names the variable, never the value."""
+    import logging
+
+    import config
+
+    monkeypatch.setattr(config, "_MISP_PUBLIC_URL_WARNED", set())
+    monkeypatch.setenv("EDGEGUARD_MISP_PUBLIC_URL", value)
+    with caplog.at_level(logging.WARNING, logger="config"):
+        assert config.misp_public_url() is None
+        assert config.misp_public_url() is None
+    warnings = [r for r in caplog.records if "EDGEGUARD_MISP_PUBLIC_URL is not an http(s) address" in r.getMessage()]
+    assert len(warnings) == 1, "one warning per value and process"
+    assert value not in caplog.text and "pw" not in caplog.text
+    record, row = _record_fixture("alienvault_otx_otx_tlp_green")
+    assert "misp_report_url" not in rn.api_projection(_full_props(TR, record, row), [TR])
+
+
+@pytest.mark.parametrize(
+    "value, base",
+    [
+        ("https://misp.example.org/", "https://misp.example.org"),
+        (" http://10.0.0.5:8443/misp/ ", "http://10.0.0.5:8443/misp"),
+        ("HTTPS://Misp.Example.org", "HTTPS://Misp.Example.org"),
+    ],
+)
+def test_a_usable_public_misp_base_is_kept(monkeypatch, value, base):
+    import config
+
+    monkeypatch.setenv("EDGEGUARD_MISP_PUBLIC_URL", value)
+    assert config.misp_public_url() == base
+    record, row = _record_fixture("alienvault_otx_otx_tlp_green")
+    out = rn.api_projection(_full_props(TR, record, row), [TR])
+    assert out["misp_report_url"] == f"{base}/eventReports/view/{row['uuid']}"
+
+
 def test_the_api_fields_are_the_specified_ones():
     assert rn.API_FIELDS[TR] == (
         "record_ref", "record_id", "uuid", "source", "url", "title", "title_truncated", "summary",
