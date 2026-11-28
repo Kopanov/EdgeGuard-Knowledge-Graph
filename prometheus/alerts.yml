@@ -484,11 +484,12 @@ groups:
         # again and no incremental sync runs until one succeeds. run_neo4j_sync's failure callback
         # (_on_neo4j_sync_failure) logs it at ERROR, sends it to Slack when enabled and counts it here,
         # once per failed run. 2026-11-28: the 3-day window is no longer the schedule interval (the sync runs
-        # daily). It covers the gap between two failures of a request that keeps failing: with the daily schedule
-        # such runs follow back to back, each with three failed attempts, 24 h 42 min apart at the default 8 h limit
-        # and 66 h 42 min at the 22 h cap, so the alert stays on while the request keeps failing. It follows the counter, not the
-        # Variable: it clears 3 days after the last failure, also when the request was cleared or a
-        # later run succeeded before then (silence it once the request is resolved).
+        # daily). It covers the gap between two failures of a request that keeps failing: with the daily
+        # schedule such runs follow back to back, each with three failed attempts, 24 h 42 min apart at the
+        # default 8 h limit and 66 h 42 min at the 22 h cap, so the alert stays on while the request keeps
+        # failing. It follows the counter, not the Variable: it clears 3 days after the last failure, also
+        # when the request was cleared or a later run succeeded before then (silence it once the request is
+        # resolved).
         #
         # Second clause, as for EdgeGuardSourceAccessDenied: increase() is 0 for a series that has
         # just been created, and the first failed request creates the series. "Present now, absent 3
@@ -755,8 +756,8 @@ groups:
         # items that are no report rows count invalid/item on each run that reads it ([REPORT-RELINK]). The 4-day
         # window covers the longest gap between two syncs that count the row (2026-11-28, daily at 03:00 UTC: about
         # 64 h at the default 8 h limit of run_neo4j_sync: a sync attempt, the rest of its run and the next run's time
-        # to success), so the alert stays on from one sync that counts the row to the next. Warning: the run stays green for
-        # single rows (a systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause:
+        # to success), so the alert stays on from one sync that counts the row to the next. Warning: the run stays
+        # green for single rows (a systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause:
         # increase() is 0 for a series that has just been created; the series start at 0
         # (metrics_server.start_series_at_zero).
         expr: |
