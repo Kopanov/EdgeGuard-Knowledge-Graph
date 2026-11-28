@@ -3,7 +3,7 @@
 The MISP -> Neo4j sync writes one node per report record (``report_nodes``, ``Neo4jClient.merge_reports_batch``):
 an OTX pulse is a ``ThreatReport``, a CISA ICS advisory a ``VulnerabilityAdvisory``, each with one ``SOURCED_FROM``
 edge to its Source. This module holds the statements and verdicts that judge them, read by the acceptance script
-(``scripts/verify_fresh_baseline.py``, checks 17a-17h and 17u) and by the baseline postcheck (invariant INV-7):
+(``scripts/verify_fresh_baseline.py``, checks 17a-17p and 17u) and by the baseline postcheck (invariant INV-7):
 
 * 17a: the constraints and indexes of the two labels exist and are ONLINE (``REPORT_SCHEMA``);
 * 17b: an inventory (nodes per label and TLP, report links per type and evidence label, link counter sums);
@@ -19,6 +19,20 @@ edge to its Source. This module holds the statements and verdicts that judge the
 * 17h: every ``alienvault_otx:`` / ``cisa_ics:`` record reference an item's ``SOURCED_FROM`` cites resolves to a
   report node, those on the collectors' ``report_pending`` and ``report_not_in_misp`` lists excluded and listed;
 * 17u: an EdgeGuard report node holds no key outside ``ALLOWED_NODE_KEYS`` (the closed schema).
+
+The report links (2026-11-28; ``report_links``, ``Neo4jClient.write_report_links``):
+
+* 17i: no EdgeGuard report node's links are pending, and a ThreatReport's links follow the counters its node keeps
+  (``LINKS_FOLLOW_COUNTERS_QUERIES``);
+* 17j: every EdgeGuard report link joins its labels, names its record alone, carries its report's TLP, a link version
+  and its type's evidence label and confidence (``LINK_EVIDENCE_QUERIES``);
+* 17k (ThreatReport): a public report's stated sectors and its STATES_TARGETED_SECTOR links match both ways, and the
+  sectors its OTX items record it as stating are among them (``STATED_SECTORS_QUERY``, ``OTX_STATED_REFS_QUERY``);
+* 17m, 17n: the members resolve (``MEMBERS_RESOLVE_QUERY``, ``NAMES_UNRESOLVED_QUERY``);
+* 10a3: no report link states the ``global`` marker (``STATED_GLOBAL_SECTOR_QUERY``);
+* the graph side of 17o and 17p, which compare with the records MISP holds (``MISP_MATCH_NODES_QUERY``,
+  ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, the citation oracle ``ORACLE_*``;
+  the comparison is ``report_link_audit``), and the case-duplicate diagnostic of ``verify_report_links.py``.
 
 Every check over a set is informational ("not exercised") on an empty set, fails on any defect, and a missing
 count fails. The key lists here are literals, written apart from ``report_nodes`` on purpose: a test pins them

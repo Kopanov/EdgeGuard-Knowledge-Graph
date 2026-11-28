@@ -339,6 +339,10 @@ def test_an_advisory_whose_links_are_pending_fails_17i(client, raw_driver):
             "counter_mismatch",
         ),
         ("uncapped", "WITH r MATCH (r)-[e:REPORTS_ACTOR]->() DELETE e", "counter_mismatch"),
+        # one link of a type lost, the counters as written: only that type's comparison sees it
+        ("uncapped", "WITH r MATCH (r)-[e:REPORTS_INDICATOR]->() WITH e LIMIT 1 DELETE e", "counter_mismatch"),
+        ("uncapped", "WITH r MATCH (r)-[e:REPORTS_CVE]->() DELETE e", "counter_mismatch"),
+        ("uncapped", "WITH r MATCH (r)-[e:REPORTS_TECHNIQUE]->() DELETE e", "counter_mismatch"),
         ("uncapped", "WITH r MATCH (r)-[e:STATES_TARGETED_SECTOR]->() DELETE e", "counter_mismatch"),
     ],
 )
