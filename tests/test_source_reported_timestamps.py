@@ -695,6 +695,8 @@ def test_graphql_node_types_do_not_expose_source_truthful_fields_anymore():
         "class Tactic:",
         "class Tool:",
         "class Campaign:",
+        "class ThreatReport:",  # 2026-11-28
+        "class VulnerabilityAdvisory:",
     )
     for cls in classes_with_timestamps:
         start = src.find(cls)

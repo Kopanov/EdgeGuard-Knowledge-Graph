@@ -482,6 +482,17 @@ query {
   threatActors { name description descriptionSource }
   campaigns     { name zone confidenceScore firstSeen }
 }
+
+# OTX pulses on the energy sector, newest first, with the malware they name, and the
+# CISA ICS advisories deployed in energy with what each states about its CVEs
+query {
+  threatReports(filter: { zone: "energy", limit: 10 }) {
+    recordRef title published tlp textWithheld malware malwareTotal
+  }
+  vulnerabilityAdvisories(filter: { deploymentZone: "energy", limit: 10 }) {
+    recordRef title published cves { cveId remediationCategories affectedProductCount } cvesTotal
+  }
+}
 ```
 
 ### Types exposed
@@ -496,8 +507,9 @@ query {
 | `Malware` | ❌ EdgeGuard extension | Planned ISIM schema extension |
 | `Technique`, `Tactic` | ❌ EdgeGuard extension | Planned ISIM schema extension |
 | `Campaign` | ❌ EdgeGuard extension | Planned ISIM schema extension |
+| `ThreatReport`, `VulnerabilityAdvisory` (with `AdvisoryCveLink`) | ❌ EdgeGuard extension | EdgeGuard's own types |
 
-Every type that maps an EdgeGuard node carries `tlp`, the node's TLP level (null when it has none). `vulnerabilities` returns the `Vulnerability` type built from the `CVE` nodes the sync writes; `cvssScore` is null for a CVE without CVSS, named by `cvssVersion` otherwise. An `indicators` filter on `md5` / `sha1` / `sha256` / `sha512` selects the stored `hash` indicators of that digest length.
+Every type that maps an EdgeGuard node carries `tlp`, the node's TLP level (null when it has none); a report's `tlp` is its current gating level, and below green a report's text fields and link lists are null with `textWithheld` true ([RESILMESH_INTEROPERABILITY.md § 8.3](RESILMESH_INTEROPERABILITY.md#83-isim-graphql-schema-coverage-for-edgeguard-data)). `vulnerabilities` returns the `Vulnerability` type built from the `CVE` nodes the sync writes; `cvssScore` is null for a CVE without CVSS, named by `cvssVersion` otherwise. An `indicators` filter on `md5` / `sha1` / `sha256` / `sha512` selects the stored `hash` indicators of that digest length.
 
 See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for the proposed ISIM schema extension that would make Indicator/ThreatActor/Malware/Technique/Campaign queryable from ResilMesh directly.
 
@@ -521,6 +533,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — GraphQL types: `ThreatReport`, `VulnerabilityAdvisory` and `AdvisoryCveLink`, with an example query of both report lists.
 - 2026-11-28 — STIX: the sync's MISP → STIX conversion helpers, which no pipeline step called, are removed; STIX leaves EdgeGuard only through the graph exporter.
 - 2026-11-28 — GraphQL example: the actor query selects fields the graph holds; no source gives `sophistication` or `primaryMotivation`.
 - 2026-11-28 — Report nodes: the MISP → Neo4j sync reads the Event Reports of every event with its attributes and, after all events, writes one `ThreatReport` or `VulnerabilityAdvisory` node per report record; it read no report before.

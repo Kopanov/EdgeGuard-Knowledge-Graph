@@ -532,8 +532,14 @@ class ActorSummaryResponse(BaseModel):
             "null when the actor has no description or it was written before 2026-10-16."
         ),
     )
-    sophistication: Optional[str] = None
-    motivation: Optional[str] = None
+    # 2026-11-28 (build spec B58): no source gives an actor's sophistication or motivation, so both are always null
+    # for one release and then removed.
+    sophistication: Optional[str] = Field(
+        default=None, description="Deprecated: no source gives it; always null, removed in the next release."
+    )
+    motivation: Optional[str] = Field(
+        default=None, description="Deprecated: no source gives it; always null, removed in the next release."
+    )
     confidence_score: Optional[float] = None
     zone: List[str] = []
     source: List[str] = []
@@ -2417,8 +2423,7 @@ _ACTOR_SUMMARY_CYPHER = (
     OPTIONAL MATCH (a)-[:RUNS]->(c:Campaign)
       WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true)
     WITH a, malware_names, used_names, technique_rows, collect(DISTINCT c.name) AS campaign_names
-    RETURN a {.name, .aliases, .description, .description_source, .sophistication, .motivation,
-              .primary_motivation, .confidence_score, .zone, .source} AS actor,
+    RETURN a {.name, .aliases, .description, .description_source, .confidence_score, .zone, .source} AS actor,
            a.name = toLower(trim($name)) AS resolved_by_name,
            malware_names[0..10] AS malware,
            size(malware_names) AS malware_total,
@@ -2496,8 +2501,9 @@ async def actor_summary(request: Request, name: str):
             aliases=_as_str_list(actor.get("aliases")),
             description=actor.get("description"),
             description_source=actor.get("description_source"),
-            sophistication=actor.get("sophistication"),
-            motivation=actor.get("motivation") or actor.get("primary_motivation"),
+            # 2026-11-28 (B58): sophistication and motivation are deprecated and always null.
+            sophistication=None,
+            motivation=None,
             confidence_score=actor.get("confidence_score"),
             zone=_as_str_list(actor.get("zone")),
             source=_as_str_list(actor.get("source")),

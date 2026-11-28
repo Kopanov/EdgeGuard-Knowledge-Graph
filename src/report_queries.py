@@ -11,9 +11,11 @@ read routes list and show those nodes with the statements and filters here:
   clear, green) report, so a listing never says what a restricted report links to (build spec B61);
 * ``list_statement`` / ``count_statement``: a page of the listing, newest ``published`` first (a report without one
   last, then ``record_ref``), with each row's link totals (``COUNT {}``) and, for an open row, its first link names
-  in natural-key order (``COLLECT {}``); the second statement counts the listing;
+  in natural-key order (``COLLECT {}``) and, when asked (GraphQL), an advisory's CVE links with the pair facts of
+  each; the second statement counts the listing;
 * ``detail_statement`` and ``report_identifier``: one report by ``record_ref``, uuid or ``report--<uuid>``, with one
   entry per link type of its label (the total and, for an open report, the first items in natural-key order);
+  ``report_lookup`` gives the same identifier as a listing of at most one report (GraphQL);
 * ``cve_advisories_statement``: the advisories that ``ADVISES_ON_CVE`` a CVE, newest first, with the pair facts of
   each link; restricted advisories are counted, never listed.
 
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import report_links
 import report_nodes
@@ -50,6 +52,22 @@ LIST_NAMES_MAX = 10  # names per link list of a listed report (REST)
 LINK_ITEMS_MAX = 50  # items per link type of one report
 CVE_ADVISORIES_MAX = 50  # advisories listed per CVE (live maximum: 6)
 ACTOR_REPORTS_MAX = 5  # newest open ThreatReports in an actor summary
+GRAPHQL_NAMES_MAX = 50  # names per link list of a GraphQL report (build spec PR9-3)
+GRAPHQL_CVES_MAX = 100  # CVE ids, or an advisory's CVE links, of a GraphQL report
+IDENTIFIER_MAX_CHARS = 300  # a report identifier (record_ref, uuid, report--<uuid>)
+# The longest value a text filter takes (REST declares the same bounds on its parameters); a longer one is refused.
+FILTER_MAX_CHARS: Dict[str, int] = {
+    "source": 100,
+    "zone": 64,
+    "deployment_zone": 64,
+    "country": 64,
+    "vendor": 200,
+    "cve": 64,
+    "actor": 200,
+    "malware": 200,
+    "since": 64,
+    "until": 64,
+}
 
 # The listing's link columns. A total per member kind (``report_links.MEMBER_KINDS``) and a name list per kind that
 # has names; a kind gathers both labels' types of that kind (a report holds the types of its own label only).
@@ -91,6 +109,9 @@ LINK_ITEM_FIELDS: Dict[str, Tuple[Tuple[str, str], ...]] = {
 assert set(LINK_ITEM_FIELDS) == set(report_links.REPORT_LINK_TYPES)
 
 ADVISORY_PAIR_FIELDS: Tuple[str, ...] = report_links.ADVISORY_PAIR_PROPS
+# What one CVE link of an advisory shows in GraphQL (``AdvisoryCveLink``): the CVE id and the pair facts of the link.
+ADVISORY_CVE_LINK_FIELDS: Tuple[str, ...] = ("cve_id",) + ADVISORY_PAIR_FIELDS
+CVE_LINKS_COLUMN = "cve_links"
 
 
 class ReportQueryError(ValueError):
@@ -149,10 +170,20 @@ def _text(value: Any) -> Optional[str]:
     return text or None
 
 
+def _filter_text(value: Any, name: str) -> Optional[str]:
+    """``_text`` of a filter value, refused when longer than ``FILTER_MAX_CHARS[name]``."""
+    text = _text(value)
+    if text is not None and len(text) > FILTER_MAX_CHARS[name]:
+        raise ReportQueryError(f"{name} must be at most {FILTER_MAX_CHARS[name]} characters")
+    return text
+
+
 def _datetime(value: Any, name: str) -> Optional[datetime]:
     """An ISO 8601 date-time (a value without a zone is UTC) as an aware UTC datetime; None when not given."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
+    if isinstance(value, str) and len(value.strip()) > FILTER_MAX_CHARS[name]:
+        raise ReportQueryError(f"{name} must be at most {FILTER_MAX_CHARS[name]} characters")
     parsed = report_records.iso_datetime(value)
     if parsed is None:
         raise ReportQueryError(f"{name} must be an ISO 8601 date or date-time")
@@ -191,7 +222,8 @@ def report_filter(
     (any form ``ioc_normalize.normalize_cve_id`` reads), *actor* (a ThreatActor name or alias, any case) and
     *malware* (a Malware name, any case) match a report linked to that node, and only an open report (B61). *since*
     and *until* bound ``published`` (``>=`` and ``<``; ISO 8601, a value without a zone is UTC). *linked* true keeps
-    reports with at least one link to an EdgeGuard node, false those without, None both.
+    reports with at least one link to an EdgeGuard node, false those without, None both. A text value longer than
+    ``FILTER_MAX_CHARS`` allows is refused.
 
     Raises ``ReportQueryError`` (fixed text) for a value it refuses."""
     from ioc_normalize import normalize_cve_id
@@ -201,35 +233,35 @@ def report_filter(
     params: Dict[str, Any] = {"open": list(OPEN_TLP_LEVELS)}
     if label is not None and label not in REPORT_NODE_LABELS:
         raise ReportQueryError("label must be ThreatReport or VulnerabilityAdvisory")
-    source_text = _text(source)
+    source_text = _filter_text(source, "source")
     if source_text is not None:
         canonical = canonical_source_id(source_text)
         source_label = report_records.REPORT_LABELS.get(canonical or "")
         if source_label is None:
             raise ReportQueryError("source must be alienvault_otx or cisa_ics (or a variant of one)")
         label = _implied_label(label, source_label, "source")
-    zone_text = _text(zone)
+    zone_text = _filter_text(zone, "zone")
     if zone_text is not None:
         label = _implied_label(label, THREAT_REPORT, "zone")
         conditions.append(_FILTER_CYPHER["zone"])
         params["zone"] = zone_text.lower()
-    deployment_zone_text = _text(deployment_zone)
+    deployment_zone_text = _filter_text(deployment_zone, "deployment_zone")
     if deployment_zone_text is not None:
         label = _implied_label(label, VULNERABILITY_ADVISORY, "deployment_zone")
         conditions.append(_FILTER_CYPHER["deployment_zone"])
         params["deployment_zone"] = deployment_zone_text.lower()
-    country_text = _text(country)
+    country_text = _filter_text(country, "country")
     if country_text is not None:
         if not _COUNTRY_RE.match(country_text):
             raise ReportQueryError("country must be a two-letter country code")
         conditions.append(_FILTER_CYPHER["country_worldwide" if include_worldwide else "country"])
         params["country"] = country_text.upper()
-    vendor_text = _text(vendor)
+    vendor_text = _filter_text(vendor, "vendor")
     if vendor_text is not None:
         conditions.append(_FILTER_CYPHER["vendor"])
         params["vendor"] = vendor_text.lower()
     over_links = False
-    cve_text = _text(cve)
+    cve_text = _filter_text(cve, "cve")
     if cve_text is not None:
         cve_id = normalize_cve_id(cve_text)
         if not cve_id:
@@ -237,12 +269,12 @@ def report_filter(
         conditions.append(_FILTER_CYPHER["cve"])
         params["cve"] = cve_id
         over_links = True
-    actor_text = _text(actor)
+    actor_text = _filter_text(actor, "actor")
     if actor_text is not None:
         conditions.append(_FILTER_CYPHER["actor"])
         params["actor"] = actor_text.lower()
         over_links = True
-    malware_text = _text(malware)
+    malware_text = _filter_text(malware, "malware")
     if malware_text is not None:
         conditions.append(_FILTER_CYPHER["malware"])
         params["malware"] = malware_text.lower()
@@ -314,19 +346,35 @@ def _names_expr(kind: str) -> str:
 
 
 _TOTALS = ",\n       ".join(_total_expr(kind) for kind in _KIND_TYPES)
-_NAMES = ",\n       ".join(_names_expr(kind) for kind in _NAME_KEYS)
 
 
-def list_statement(where: str) -> str:
+# An advisory's CVE links with the pair facts of each (GraphQL ``AdvisoryCveLink``), for an open report only, in
+# ``cve_id`` order, at most ``$cves_max``.
+_CVE_LINKS = (
+    f"CASE WHEN r.tlp IN $open THEN COLLECT {{ MATCH {_pattern((report_links.ADVISES_ON_CVE,), 'CVE', 'e')} "
+    f"WHERE {_TARGET_SCOPE} AND t.cve_id IS NOT NULL WITH t, e ORDER BY t.cve_id, t.uuid LIMIT $cves_max "
+    "RETURN {cve_id: t.cve_id, "
+    + ", ".join(f"{prop}: e.{prop}" for prop in ADVISORY_PAIR_FIELDS)
+    + f"}} AS item }} END AS {CVE_LINKS_COLUMN}"
+)
+
+
+def list_statement(where: str, *, names: Optional[Sequence[str]] = None, cve_links: bool = False) -> str:
     """A page of the listing *where* (``ReportQuery.where``): per row ``report`` (the node), ``labels``, the totals
     of ``TOTAL_COLUMNS`` and, for an open row, the name lists of ``NAME_COLUMNS`` (null for a restricted row).
-    Binds ``$open``, ``$offset``, ``$limit``, ``$names_max``, ``$cves_max`` and the filter values."""
+    *names* limits the name lists read (default: every kind of ``NAME_COLUMNS``); *cve_links* adds the column
+    ``CVE_LINKS_COLUMN``: an open advisory's ``ADVISES_ON_CVE`` links, each ``ADVISORY_CVE_LINK_FIELDS`` (null for a
+    restricted row). Binds ``$open``, ``$offset``, ``$limit``, ``$names_max``, ``$cves_max`` and the filter values."""
+    kinds = tuple(_NAME_KEYS) if names is None else tuple(names)
+    unknown = [kind for kind in kinds if kind not in _NAME_KEYS]
+    if unknown:
+        raise ValueError(f"no name list {unknown[0]!r}")
+    columns = [_names_expr(kind) for kind in kinds] + ([_CVE_LINKS] if cve_links else []) + [_TOTALS]
     return (
         f"MATCH (r) WHERE {where}\n"
         f"WITH r ORDER BY {_ORDER_NEWEST} SKIP $offset LIMIT $limit\n"
         f"RETURN r AS report, labels(r) AS labels,\n"
-        f"       {_NAMES},\n"
-        f"       {_TOTALS}\n"
+        "       " + ",\n       ".join(columns) + "\n"
         f"ORDER BY {_ORDER_NEWEST}"
     )
 
@@ -355,9 +403,12 @@ def _detail_columns(rel_type: str) -> str:
     )
 
 
+# One report by its identifier (``report_identifier``): its ``record_ref`` or its uuid.
+IDENTIFIER_CONDITION = "(r.record_ref = $record_ref OR r.uuid = $uuid)"
+
 DETAIL_STATEMENT = (
     f"MATCH (r) WHERE {_REPORT_SCOPE}\n"
-    "  AND (r.record_ref = $record_ref OR r.uuid = $uuid)\n"
+    f"  AND {IDENTIFIER_CONDITION}\n"
     "WITH r ORDER BY r.record_ref LIMIT 1\n"
     "RETURN r AS report, labels(r) AS labels,\n"
     "       " + ",\n       ".join(_detail_columns(t) for t in report_links.REPORT_LINK_TYPES)
@@ -377,14 +428,28 @@ _STIX_PREFIX = "report--"
 
 def report_identifier(identifier: Any) -> Tuple[Optional[str], Optional[str]]:
     """``(record_ref, uuid)`` of a report identifier: a uuid or ``report--<uuid>`` (any case) gives the lower-case
-    uuid; anything else is a ``record_ref``, matched exactly. Raises ``ReportQueryError`` for an empty one."""
+    uuid; anything else is a ``record_ref``, matched exactly. Raises ``ReportQueryError`` for an empty one or one
+    longer than ``IDENTIFIER_MAX_CHARS``."""
     text = _text(identifier)
-    if text is None:
+    if text is None or len(text) > IDENTIFIER_MAX_CHARS:
         raise ReportQueryError("identifier must be a record reference, a uuid or report--<uuid>")
     candidate = text[len(_STIX_PREFIX) :] if text.lower().startswith(_STIX_PREFIX) else text
     if _UUID_RE.match(candidate):
         return None, candidate.lower()
     return text, None
+
+
+def report_lookup(identifier: Any, *, label: Optional[str] = None) -> ReportQuery:
+    """The listing of the one report *identifier* names (``report_identifier``), limited to *label* when given: the
+    ``WHERE`` clause for ``list_statement`` (GraphQL reads one report as a listing of at most one row). Raises
+    ``ReportQueryError`` (fixed text) for an identifier or label it refuses."""
+    record_ref, uuid = report_identifier(identifier)
+    query = report_filter(label=label)
+    return ReportQuery(
+        f"{query.where} AND {IDENTIFIER_CONDITION}",
+        {**query.params, "record_ref": record_ref, "uuid": uuid},
+        query.label,
+    )
 
 
 CVE_ADVISORIES_STATEMENT = (

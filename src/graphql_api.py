@@ -16,13 +16,16 @@ GraphQL Playground: GET  /graphql  (disabled in production via EDGEGUARD_GRAPHQL
 
 from __future__ import annotations
 
+import dataclasses
 import hmac
 import logging
 import os
 import re
 import sys
+import typing
 from contextlib import asynccontextmanager
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import strawberry
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -36,8 +39,11 @@ from strawberry.fastapi import GraphQLRouter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import report_nodes
+import report_queries
 from graphql_schema import (
     CVE,
+    AdvisoryCveLink,
     Campaign,
     CVSSv2,
     CVSSv30,
@@ -50,9 +56,13 @@ from graphql_schema import (
     Tactic,
     Technique,
     ThreatActor,
+    ThreatReport,
+    ThreatReportFilter,
     Tool,
     ToolFilter,
     Vulnerability,
+    VulnerabilityAdvisory,
+    VulnerabilityAdvisoryFilter,
     VulnerabilityFilter,
 )
 from ioc_normalize import indicator_type_filter, normalize_cve_id
@@ -207,6 +217,35 @@ def _neo4j_list(val) -> Optional[List[str]]:
     return [str(val)]
 
 
+# 2026-11-28: scalars of the properties added since (the report fields, the CVE and ATT&CK facts), read so a stored
+# value of another type gives null rather than a failed answer.
+def _opt_text(value: Any) -> Optional[str]:
+    """A stored scalar as a string (a driver or Python date-time in ISO 8601); None for None, a boolean or a
+    collection."""
+    if value is None or isinstance(value, (bool, list, tuple, dict)):
+        return None
+    if isinstance(value, str):
+        return value
+    iso_format = getattr(value, "iso_format", None)
+    if callable(iso_format):
+        return str(iso_format())
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+def _opt_bool(value: Any) -> Optional[bool]:
+    return value if isinstance(value, bool) else None
+
+
+def _opt_int(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _opt_float(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _misp_link_base() -> str:
     """The base of every MISP link: ``EDGEGUARD_MISP_PUBLIC_URL`` when set, else ``MISP_URL``, else ``""`` (no link).
 
@@ -264,6 +303,74 @@ def _cve_effective_score_severity(c, cv40_node, cv31_node, cv30_node, cv2_node):
     return None, severity, None
 
 
+# 2026-11-28: the CVE facts the GraphQL CVE type serves beside the ones mapped one by one (build spec PR9-9, B67): the
+# NVD and KEV source facts, ``cwe_names``, the scorer of ``cvss_score``, CISA KEV, FIRST EPSS and SSVC.
+_CVE_LIST_FACTS = (
+    "reference_urls",
+    "exploit_urls",
+    "patch_urls",
+    "advisory_urls",
+    "cna_vendors",
+    "cna_products",
+    "cwe_names",
+)
+_CVE_FLAG_FACTS = (
+    "reference_urls_truncated",
+    "exploit_urls_truncated",
+    "patch_urls_truncated",
+    "advisory_urls_truncated",
+    "cisa_short_description_truncated",
+    "cisa_notes_truncated",
+)
+_CVE_TEXT_FACTS = (
+    "nvd_vuln_status",
+    "cisa_exploit_add",
+    "cisa_action_due",
+    "cisa_required_action",
+    "cisa_vulnerability_name",
+    "known_ransomware_use",
+    "cisa_short_description",
+    "cisa_forensic_triage",
+    "cisa_vendor_project",
+    "cisa_product",
+    "cvss_scored_by",
+    "epss_score_date",
+    "epss_model_version",
+    "ssvc_exploitation",
+    "ssvc_automatable",
+    "ssvc_technical_impact",
+    "ssvc_version",
+    "ssvc_timestamp",
+)
+_CVE_NUMBER_FACTS = ("epss_score", "epss_percentile")
+
+
+def _cvss_scorer(node: Any) -> Dict[str, Optional[str]]:
+    """``scored_by`` and ``score_type`` of a CVSS sub-node (2026-11-28)."""
+    return {"scored_by": _opt_text(node.get("scored_by")), "score_type": _opt_text(node.get("score_type"))}
+
+
+def _description_flags(n: Any) -> Dict[str, Any]:
+    """``description_truncated`` and ``description_length`` of a node with a ranked description (2026-11-28)."""
+    return {
+        "description_truncated": _opt_bool(n.get("description_truncated")),
+        "description_length": _opt_int(n.get("description_length")),
+    }
+
+
+def _attack_facts(n: Any, *, platforms: bool, domains: bool, revoked: bool = True) -> Dict[str, Any]:
+    """ATT&CK's facts of a MITRE node (2026-11-28): ``platforms``, ``attack_domains``, ``url`` (the node's
+    ``attack_url``) and ``revoked_ids``, as far as the label has them."""
+    out: Dict[str, Any] = {"url": _opt_text(n.get("attack_url"))}
+    if platforms:
+        out["platforms"] = _neo4j_list(n.get("platforms"))
+    if domains:
+        out["attack_domains"] = _neo4j_list(n.get("attack_domains"))
+    if revoked:
+        out["revoked_ids"] = _neo4j_list(n.get("revoked_ids"))
+    return out
+
+
 def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
     query = """
     MATCH (c:CVE {cve_id: $cve_id})
@@ -310,10 +417,18 @@ def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
         last_imported_from=c.get("last_imported_from"),
         cisa_cwes=c.get("cisa_cwes"),
         cisa_notes=c.get("cisa_notes"),
+        # 2026-11-28: the description flags, the NVD and KEV facts, the scorer, EPSS and SSVC.
+        description_truncated=_opt_bool(c.get("description_truncated")),
+        description_length=_opt_int(c.get("description_length")),
+        **{prop: _neo4j_list(c.get(prop)) for prop in _CVE_LIST_FACTS},
+        **{prop: _opt_bool(c.get(prop)) for prop in _CVE_FLAG_FACTS},
+        **{prop: _opt_text(c.get(prop)) for prop in _CVE_TEXT_FACTS},
+        **{prop: _opt_float(c.get(prop)) for prop in _CVE_NUMBER_FACTS},
         cvss_v40=CVSSv40(
             vector_string=cv40_node.get("vector_string", ""),
             base_score=cv40_node.get("base_score"),
             base_severity=cv40_node.get("base_severity"),
+            **_cvss_scorer(cv40_node),
         )
         if cv40_node
         else None,
@@ -331,6 +446,7 @@ def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
             base_severity=cv31_node.get("base_severity"),
             impact_score=cv31_node.get("impact_score"),
             exploitability_score=cv31_node.get("exploitability_score"),
+            **_cvss_scorer(cv31_node),
         )
         if cv31_node
         else None,
@@ -348,6 +464,7 @@ def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
             base_severity=cv30_node.get("base_severity"),
             impact_score=cv30_node.get("impact_score"),
             exploitability_score=cv30_node.get("exploitability_score"),
+            **_cvss_scorer(cv30_node),
         )
         if cv30_node
         else None,
@@ -368,6 +485,7 @@ def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
             obtain_other_privilege=cv2_node.get("obtain_other_privilege"),
             user_interaction_required=cv2_node.get("user_interaction_required"),
             ac_insuf_info=cv2_node.get("ac_insuf_info"),
+            **_cvss_scorer(cv2_node),
         )
         if cv2_node
         else None,
@@ -427,6 +545,7 @@ def _resolve_vulnerabilities(client: Neo4jClient, f: VulnerabilityFilter) -> Lis
                     cve_id=n.get("cve_id", ""),
                     description=n.get("description"),
                     description_source=n.get("description_source"),
+                    **_description_flags(n),
                     status=_neo4j_list(n.get("status")),
                     severity=n.get("severity"),
                     # Null for a CVE without CVSS (2026-10): never a placeholder score.
@@ -518,6 +637,10 @@ def _resolve_indicators(client: Neo4jClient, f: IndicatorFilter) -> List[Indicat
                     last_online=n.get("last_online"),
                     threat_label=n.get("threat_label"),
                     threat_category=n.get("threat_category"),
+                    # 2026-11-28: the file facts of a hash indicator.
+                    file_md5=_opt_text(n.get("file_md5")),
+                    file_sha1=_opt_text(n.get("file_sha1")),
+                    file_size=_opt_int(n.get("file_size")),
                     # 2026-10-16: the aging properties (``indicator_aging``).
                     last_reported_at=_str_or_none(n.get("last_reported_at")),
                     last_reported_source=n.get("last_reported_source"),
@@ -571,6 +694,205 @@ def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper):
         for record in session.run(query, **params, timeout=NEO4J_READ_TIMEOUT):
             results.append(mapper(record["n"]))
     return results
+
+
+# ---------------------------------------------------------------------------
+# Report records (2026-11-28; build spec PR9-3, B61)
+# ---------------------------------------------------------------------------
+# The report nodes (``ThreatReport``: an OTX pulse; ``VulnerabilityAdvisory``: a CISA ICS advisory) are read with the
+# statements REST uses (``report_queries``), newest ``published`` first with an undated report last. A report node
+# leaves only through ``report_nodes.api_projection``: an open (white, clear, green) report shows its ``API_FIELDS``,
+# any other only ids, dates and counts, so its text fields are null and ``text_withheld`` true; its link lists are
+# null too (read neither in Cypher nor here), its totals stay. Every value a caller gives is bound as a parameter.
+
+THREAT_REPORT = report_nodes.THREAT_REPORT
+VULNERABILITY_ADVISORY = report_nodes.VULNERABILITY_ADVISORY
+_REPORT_TYPES: Dict[str, Any] = {THREAT_REPORT: ThreatReport, VULNERABILITY_ADVISORY: VulnerabilityAdvisory}
+# The projected fields each type shows: the label's ``API_FIELDS`` and the two API-only keys a type declares.
+_REPORT_VIEW_FIELDS: Dict[str, tuple] = {
+    label: report_nodes.API_FIELDS[label] + ("text_withheld", "misp_report_url") for label in _REPORT_TYPES
+}
+# The link lists of a ThreatReport, by field (a ``report_queries.NAME_COLUMNS`` column): names sorted, at most
+# ``GRAPHQL_NAMES_MAX`` (CVE ids ``GRAPHQL_CVES_MAX``). An advisory lists its CVE links (``AdvisoryCveLink``).
+_REPORT_NAME_LISTS: Dict[str, tuple] = {
+    THREAT_REPORT: ("malware", "actors", "cves", "techniques"),
+    VULNERABILITY_ADVISORY: (),
+}
+_REPORT_TOTALS: Dict[str, tuple] = {
+    THREAT_REPORT: ("malware_total", "actors_total", "cves_total", "techniques_total"),
+    VULNERABILITY_ADVISORY: ("cves_total",),
+}
+_REPORT_QUERY_FAILED = "Report query failed"
+
+
+class ReportQueryFailed(RuntimeError):
+    """A report read that failed in the database; the message is fixed text (the error itself is never shown)."""
+
+
+def _coercer(hint: Any) -> Callable[[Any], Any]:
+    """The reader of a stored value for a field of type *hint*."""
+    args = [arg for arg in typing.get_args(hint) if arg is not type(None)]
+    inner = args[0] if typing.get_origin(hint) is Union and len(args) == 1 else hint
+    if typing.get_origin(inner) is list:
+        return _neo4j_list
+    if inner is bool:
+        return _opt_bool
+    if inner is int:
+        return _opt_int
+    if inner is float:
+        return _opt_float
+    return _opt_text
+
+
+_REPORT_COERCERS: Dict[str, Dict[str, Callable[[Any], Any]]] = {
+    label: {f.name: _coercer(typing.get_type_hints(cls)[f.name]) for f in dataclasses.fields(cls)}
+    for label, cls in _REPORT_TYPES.items()
+}
+for _label, _cls in _REPORT_TYPES.items():
+    # Every projected field is a field of the type, and the type declares nothing else but its link lists and totals.
+    _declared = set(_REPORT_COERCERS[_label])
+    _links = (
+        set(_REPORT_NAME_LISTS[_label])
+        | set(_REPORT_TOTALS[_label])
+        | ({"cves"} if _label == VULNERABILITY_ADVISORY else set())
+    )
+    assert _declared == set(_REPORT_VIEW_FIELDS[_label]) | _links, f"{_label}: GraphQL fields and API fields differ"
+
+
+def _row_value(row: Any, key: str) -> Any:
+    """``row[key]``, None when the row lacks the column."""
+    try:
+        return row[key]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _whole(value: Any) -> int:
+    """A count read from a row: a whole number >= 0, else 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _report_view(node: Any, labels: Any) -> Dict[str, Any]:
+    """The projected view of a report node (``report_nodes.api_projection``; *labels* are the row's ``labels(r)``,
+    else the node's own). ``misp_report_url`` takes ``EDGEGUARD_MISP_PUBLIC_URL`` only (``MISP_PUBLIC_URL``), never
+    ``MISP_URL``. A node that is no report node fails closed (the restricted keys both labels share, no label)."""
+    try:
+        props = dict(node) if node is not None else {}
+    except (TypeError, ValueError):
+        props = {}
+    labels = (
+        list(labels) if isinstance(labels, (list, tuple, set, frozenset)) else list(getattr(node, "labels", ()) or ())
+    )
+    if not report_nodes.is_report_node(props, labels):
+        props, labels = {**props, "record_ref": None}, []
+    return report_nodes.api_projection(props, labels, misp_public_url=MISP_PUBLIC_URL)
+
+
+def _advisory_cve_links(value: Any) -> tuple:
+    """The ``AdvisoryCveLink`` items of a row's ``cve_links`` column (at most ``GRAPHQL_CVES_MAX``) and the number of
+    items left out because they name no CVE id."""
+    items = value if isinstance(value, list) else []
+    links: List[AdvisoryCveLink] = []
+    dropped = 0
+    for item in items:
+        cve_id = item.get("cve_id") if isinstance(item, dict) else None
+        if not isinstance(cve_id, str) or not cve_id:
+            dropped += 1
+            continue
+        links.append(
+            AdvisoryCveLink(
+                cve_id=cve_id,
+                summary=_opt_text(item.get("summary")),
+                summary_truncated=_opt_bool(item.get("summary_truncated")),
+                remediation_categories=_neo4j_list(item.get("remediation_categories")),
+                affected_product_names=_neo4j_list(item.get("affected_product_names")),
+                affected_product_count=_opt_int(item.get("affected_product_count")),
+                affected_products_truncated=_opt_bool(item.get("affected_products_truncated")),
+            )
+        )
+    return links[: report_queries.GRAPHQL_CVES_MAX], dropped
+
+
+def _report_object(label: str, row: Any, counts: Dict[str, int]) -> Optional[Any]:
+    """A row of ``report_queries.list_statement`` as the GraphQL type of *label*: the projected fields, the totals
+    and, for an open report, the link lists; None for a row of another label (counted in *counts*)."""
+    view = _report_view(_row_value(row, "report"), _row_value(row, "labels"))
+    if view.get("node_label") != label:
+        counts["other_label"] += 1
+        return None
+    coercers = _REPORT_COERCERS[label]
+    fields: Dict[str, Any] = {name: coercers[name](view.get(name)) for name in _REPORT_VIEW_FIELDS[label]}
+    fields["record_ref"] = fields.get("record_ref") or ""
+    fields["text_withheld"] = view.get("text_withheld") is not False
+    open_text = not fields["text_withheld"]
+    for column in _REPORT_TOTALS[label]:
+        fields[column] = _whole(_row_value(row, column))
+    for column in _REPORT_NAME_LISTS[label]:
+        names = _row_value(row, column)
+        cap = report_queries.GRAPHQL_CVES_MAX if column == "cves" else report_queries.GRAPHQL_NAMES_MAX
+        if open_text and isinstance(names, list):
+            fields[column] = [name for name in names if isinstance(name, str)][:cap]
+            if fields.get(f"{column}_total", 0) > len(fields[column]):
+                counts["capped"] += 1
+        else:
+            fields[column] = None
+    if label == VULNERABILITY_ADVISORY:
+        if open_text and isinstance(_row_value(row, report_queries.CVE_LINKS_COLUMN), list):
+            fields["cves"], dropped = _advisory_cve_links(_row_value(row, report_queries.CVE_LINKS_COLUMN))
+            counts["dropped_links"] += dropped
+            if fields["cves_total"] > len(fields["cves"]):
+                counts["capped"] += 1
+        else:
+            fields["cves"] = None
+    return _REPORT_TYPES[label](**fields)
+
+
+def _resolve_reports(client: Neo4jClient, label: str, query: Any, limit: int, offset: int, what: str) -> List[Any]:
+    """The reports of the listing *query* (``report_queries.ReportQuery``), newest ``published`` first (an undated one
+    last, then ``record_ref``): *limit* clamped to 1..100 (``report_queries.MAX_LIMIT``, not the 500 of the other
+    lists: an advisory can carry 100 CVE links), *offset* to 0..``_MAX_GRAPHQL_OFFSET``. Logs counts and filter
+    names, never a value; a database error becomes ``ReportQueryFailed`` (fixed text)."""
+    params = {
+        **query.params,
+        **report_queries.page_params(
+            limit,
+            _clamp_offset(offset),
+            names_max=report_queries.GRAPHQL_NAMES_MAX,
+            cves_max=report_queries.GRAPHQL_CVES_MAX,
+        ),
+    }
+    statement = report_queries.list_statement(
+        query.where, names=_REPORT_NAME_LISTS[label], cve_links=label == VULNERABILITY_ADVISORY
+    )
+    try:
+        with client.driver.session(default_access_mode="READ") as session:
+            rows = list(session.run(statement, **params, timeout=NEO4J_READ_TIMEOUT))
+    except Exception as exc:
+        logger.error("GraphQL %s failed (%s)", what, type(exc).__name__)
+        raise ReportQueryFailed(_REPORT_QUERY_FAILED) from None
+    counts = {"other_label": 0, "capped": 0, "dropped_links": 0}
+    results = [obj for obj in (_report_object(label, row, counts) for row in rows) if obj is not None]
+    if counts["other_label"]:
+        logger.warning("GraphQL %s: %d row(s) not of label %s left out", what, counts["other_label"], label)
+    if counts["dropped_links"]:
+        logger.warning("GraphQL %s: %d CVE link(s) without a CVE id left out", what, counts["dropped_links"])
+    if counts["capped"]:
+        logger.debug("GraphQL %s: %d report(s) list more links than their cap", what, counts["capped"])
+    logger.info(
+        "GraphQL %s: %d %s (filters=%s limit=%d offset=%d)",
+        what,
+        len(results),
+        label,
+        ",".join(sorted(k for k in query.params if k != "open")) or "-",
+        params["limit"],
+        params["offset"],
+    )
+    return results
+
+
+def _given(value: Any) -> Any:
+    """A filter field's value, None when the caller left it out."""
+    return None if value is strawberry.UNSET else value
 
 
 # ---------------------------------------------------------------------------
@@ -632,9 +954,9 @@ class Query:
                 name=n.get("name", ""),
                 description=n.get("description"),
                 description_source=n.get("description_source"),
-                sophistication=n.get("sophistication"),
-                primary_motivation=n.get("primary_motivation"),
-                resource_level=n.get("resource_level"),
+                # 2026-11-28: sophistication, primary_motivation and resource_level are deprecated and always null.
+                **_description_flags(n),
+                **_attack_facts(n, platforms=False, domains=True),
                 zone=_neo4j_list(n.get("zone")),
                 tlp=n.get("tlp"),
                 confidence_score=n.get("confidence_score"),
@@ -665,6 +987,8 @@ class Query:
                 malware_types=_neo4j_list(n.get("malware_types")),
                 description=n.get("description"),
                 description_source=n.get("description_source"),
+                **_description_flags(n),
+                **_attack_facts(n, platforms=True, domains=True),
                 zone=_neo4j_list(n.get("zone")),
                 tlp=n.get("tlp"),
                 confidence_score=n.get("confidence_score"),
@@ -692,7 +1016,9 @@ class Query:
                 name=n.get("name", ""),
                 description=n.get("description"),
                 description_source=n.get("description_source"),
-                detection=n.get("detection"),
+                # 2026-11-28: detection is deprecated and always null.
+                **_description_flags(n),
+                **_attack_facts(n, platforms=True, domains=False),
                 is_subtechnique=n.get("is_subtechnique"),
                 tactic_refs=_neo4j_list(n.get("tactic_phases")),
                 zone=_neo4j_list(n.get("zone")),
@@ -721,6 +1047,8 @@ class Query:
                 name=n.get("name", ""),
                 description=n.get("description"),
                 description_source=n.get("description_source"),
+                **_description_flags(n),
+                **_attack_facts(n, platforms=False, domains=False, revoked=False),
                 tlp=n.get("tlp"),
                 edgeguard_managed=n.get("edgeguard_managed"),
                 first_imported_at=str(n["first_imported_at"]) if n.get("first_imported_at") else None,
@@ -742,7 +1070,7 @@ class Query:
             Campaign,
             lambda n: Campaign(
                 name=n.get("name", ""),
-                description=n.get("description"),
+                # 2026-11-28: description is deprecated and always null.
                 zone=_neo4j_list(n.get("zone")),
                 tlp=n.get("tlp"),
                 confidence_score=n.get("confidence_score"),
@@ -752,6 +1080,76 @@ class Query:
                 uuid=n.get("uuid"),
             ),
         )
+
+    @strawberry.field(
+        description=(
+            "List threat reports (ThreatReport: AlienVault OTX pulses EdgeGuard holds), newest published first (an "
+            "undated one last). A report below green shows ids, dates and counts only (textWithheld true; text fields "
+            "and link lists null). The limit runs at most 100."
+        )
+    )
+    def threat_reports(self, filter: Optional[ThreatReportFilter] = strawberry.UNSET) -> List[ThreatReport]:
+        f = filter if (filter is not strawberry.UNSET and filter is not None) else ThreatReportFilter()
+        query = report_queries.report_filter(
+            label=THREAT_REPORT,
+            zone=_given(f.zone),
+            country=_given(f.country_code),
+            since=_given(f.published_since),
+            until=_given(f.published_until),
+            malware=_given(f.malware),
+            actor=_given(f.actor),
+            cve=_given(f.cve_id),
+            linked=_given(f.linked),
+        )
+        return _resolve_reports(_get_client(), THREAT_REPORT, query, f.limit, f.offset, "threat report listing")
+
+    @strawberry.field(
+        description=(
+            "List vulnerability advisories (VulnerabilityAdvisory: CISA ICS advisories EdgeGuard holds), newest "
+            "published first (an undated one last), each with the CVEs it advises on. An advisory below green shows "
+            "ids, dates and counts only (textWithheld true; text fields and cves null). The limit runs at most 100."
+        )
+    )
+    def vulnerability_advisories(
+        self, filter: Optional[VulnerabilityAdvisoryFilter] = strawberry.UNSET
+    ) -> List[VulnerabilityAdvisory]:
+        f = filter if (filter is not strawberry.UNSET and filter is not None) else VulnerabilityAdvisoryFilter()
+        query = report_queries.report_filter(
+            label=VULNERABILITY_ADVISORY,
+            deployment_zone=_given(f.deployment_zone),
+            country=_given(f.country_code),
+            include_worldwide=bool(f.include_worldwide),
+            vendor=_given(f.vendor),
+            cve=_given(f.cve_id),
+            since=_given(f.published_since),
+            until=_given(f.published_until),
+            linked=_given(f.linked),
+        )
+        return _resolve_reports(
+            _get_client(), VULNERABILITY_ADVISORY, query, f.limit, f.offset, "vulnerability advisory listing"
+        )
+
+    @strawberry.field(
+        description=(
+            "One threat report by its record reference (alienvault_otx:<pulse id>), its uuid or report--<uuid>; "
+            "null when EdgeGuard holds none."
+        )
+    )
+    def threat_report(self, record_ref: str) -> Optional[ThreatReport]:
+        query = report_queries.report_lookup(record_ref, label=THREAT_REPORT)
+        found = _resolve_reports(_get_client(), THREAT_REPORT, query, 1, 0, "threat report lookup")
+        return found[0] if found else None
+
+    @strawberry.field(
+        description=(
+            "One vulnerability advisory by its record reference (cisa_ics:<advisory id>), its uuid or "
+            "report--<uuid>; null when EdgeGuard holds none."
+        )
+    )
+    def vulnerability_advisory(self, record_ref: str) -> Optional[VulnerabilityAdvisory]:
+        query = report_queries.report_lookup(record_ref, label=VULNERABILITY_ADVISORY)
+        found = _resolve_reports(_get_client(), VULNERABILITY_ADVISORY, query, 1, 0, "vulnerability advisory lookup")
+        return found[0] if found else None
 
     @strawberry.field(description="List MITRE ATT&CK tools (Cobalt Strike, Mimikatz, etc.).")
     def tools(
@@ -796,6 +1194,9 @@ class Query:
                         name=n.get("name", ""),
                         description=n.get("description"),
                         description_source=n.get("description_source"),
+                        **_description_flags(n),
+                        aliases=_neo4j_list(n.get("aliases")),
+                        **_attack_facts(n, platforms=True, domains=True),
                         tag=n.get("tag"),
                         tool_types=_neo4j_list(n.get("tool_types")),
                         uses_techniques=_neo4j_list(n.get("uses_techniques")),
@@ -1095,7 +1496,8 @@ app = FastAPI(
     description=(
         "Graph-Augmented Threat Intelligence — GraphQL interface. "
         "Exposes CVE, Vulnerability, Indicator, ThreatActor, Malware, "
-        "Technique, Tactic, Tool, Campaign node types from the shared Neo4j graph. "
+        "Technique, Tactic, Tool, Campaign, ThreatReport and VulnerabilityAdvisory node types from the shared Neo4j "
+        "graph. "
         "Designed for ISIM-compatible access on port 4001."
     ),
     version=package_version(),

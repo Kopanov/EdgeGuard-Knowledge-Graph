@@ -263,6 +263,12 @@ def test_schema_introspection_has_expected_types(graphql_client):
         "CVSSv30",
         "CVSSv31",
         "CVSSv40",
+        # 2026-11-28: the report records and their filters.
+        "ThreatReport",
+        "VulnerabilityAdvisory",
+        "AdvisoryCveLink",
+        "ThreatReportFilter",
+        "VulnerabilityAdvisoryFilter",
     }
     assert expected.issubset(type_names), f"Missing types: {expected - type_names}"
 
@@ -417,12 +423,18 @@ def test_threat_actors_list(graphql_client):
     record.__getitem__ = MagicMock(side_effect=lambda k: node)
     session_ctx.run.return_value.__iter__ = MagicMock(return_value=iter([record]))
 
-    query = "{ threatActors { name sophistication primaryMotivation } }"
+    query = "{ threatActors { name sophistication primaryMotivation resourceLevel } }"
     resp = client.post("/graphql", json={"query": query})
     assert resp.status_code == 200
     data = resp.json()
     assert "errors" not in data, data.get("errors")
-    assert data["data"]["threatActors"][0]["name"] == "APT29"
+    # 2026-11-28 (B58): no source gives these three, so the fields are deprecated and null, whatever a node holds.
+    assert data["data"]["threatActors"][0] == {
+        "name": "APT29",
+        "sophistication": None,
+        "primaryMotivation": None,
+        "resourceLevel": None,
+    }
 
 
 def test_indicator_provenance_fields(gapi, graphql_client, monkeypatch):

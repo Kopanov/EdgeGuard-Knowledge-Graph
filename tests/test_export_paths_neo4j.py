@@ -15,7 +15,8 @@ runs the export paths against it:
   the indicator as their own kind, newest first, through the report projection;
 * the Wazuh CDB export: newest entries first under the cap, nulls last, ties by key;
 * md5 / sha1 / sha256 / sha512 filters on the stored ``hash`` indicators;
-* GraphQL ``vulnerabilities`` on ``:CVE`` (the README example) and ``tlp``;
+* GraphQL ``vulnerabilities`` on ``:CVE`` (the README example) and ``tlp``; (2026-11-28) the GraphQL report lists
+  and lookups on the stored report nodes;
 * (2026-10-16) the explorer's choice of a CVE twin's description by the source ranking (at an equal
   rank the twin that names a source), the order of ``/zone/{zone}`` (one clock for every label: an
   indicator's latest report, otherwise when the node entered the graph) and the actor summary's
@@ -923,6 +924,85 @@ def test_the_advisories_of_a_cve_newest_first_restricted_counted(client, raw_dri
     assert body["advisories"][0]["advisory"]["title"] == recs["v"]["title"]
     none = rest.get("/vulnerabilities/CVE-2020-0001/advisories").json()
     assert (none["advisories"], none["total"], none["restricted_total"]) == ([], 0, 0)
+
+
+def test_graphql_reports_on_stored_nodes(client, raw_driver, monkeypatch):
+    """PR9-3 (T9-9) on a real Neo4j: the GraphQL lists order like ``GET /reports`` (newest ``published`` first, the
+    undated pulse last, ties by ``record_ref``) whatever the limit (500 runs as 100), compare the date filters with
+    the stored DATETIME, count EdgeGuard targets only, show a restricted report's totals and no text or link lists
+    (B61) and an open advisory's CVE links with the pair facts; one report by its STIX id, none of the other label."""
+    import report_records as rr
+
+    _query_api, graphql_api = _api_modules()
+    recs = _write_report_graph(client, raw_driver)
+    monkeypatch.setattr(graphql_api, "_client", client)
+    monkeypatch.setattr(graphql_api, "MISP_PUBLIC_URL", "")
+    by_ref = {r["record_ref"]: k for k, r in recs.items()}
+
+    def run(query):
+        result = graphql_api.schema.execute_sync(query)
+        assert result.errors is None, (query, result.errors)
+        return result.data
+
+    def refs(query):
+        (items,) = run(query).values()
+        return [by_ref[item["recordRef"]] for item in items]
+
+    reports = run(
+        "{ threatReports(filter: {limit: 500}) { recordRef title textWithheld published malware actors cves "
+        "techniques malwareTotal actorsTotal techniquesTotal } }"
+    )["threatReports"]
+    assert [by_ref[r["recordRef"]] for r in reports] == ["c", "a", "b", "d"]
+    c, a, _b, d = reports
+    assert a["title"] == recs["a"]["title"] and a["textWithheld"] is False
+    assert a["published"].startswith("2024-12-11T19:19:59.738")
+    assert (a["malware"], a["actors"], a["cves"]) == (["emotet"], ["apt28"], ["CVE-2021-44228"])
+    assert a["techniques"] == sorted([f"T10{k:02d}" for k in range(1, 13)] + ["T1059"]) and a["techniquesTotal"] == 13
+    assert a["malwareTotal"] == 1  # the partner malware is neither counted nor named
+    assert c["textWithheld"] is True and c["title"] is None and (c["malware"], c["actors"]) == (None, None)
+    assert (c["malwareTotal"], c["actorsTotal"]) == (1, 1)
+    assert d["published"] is None
+
+    advisories = run(
+        "{ vulnerabilityAdvisories { recordRef textWithheld title cvesTotal cves { cveId summary summaryTruncated "
+        "remediationCategories affectedProductNames affectedProductCount affectedProductsTruncated } } }"
+    )["vulnerabilityAdvisories"]
+    assert [by_ref[x["recordRef"]] for x in advisories] == ["v", "x", "w"]
+    v, x, w = advisories
+    assert v["title"] == recs["v"]["title"] and v["cvesTotal"] == 1
+    assert v["cves"] == [
+        {
+            "cveId": "CVE-2021-44228",
+            "summary": "pair summary v",
+            "summaryTruncated": False,
+            "remediationCategories": ["vendor_fix"],
+            "affectedProductNames": ["openPDC"],
+            "affectedProductCount": 1,
+            "affectedProductsTruncated": False,
+        }
+    ]
+    assert x["textWithheld"] is True and x["cves"] is None and x["cvesTotal"] == 1 and x["title"] is None
+    assert w["cves"][0]["summary"] == "pair summary w" and w["cves"][0]["affectedProductCount"] == 2
+
+    assert refs('{ threatReports(filter: {publishedSince: "2024-12-11T19:19:59.738Z"}) { recordRef } }') == ["c", "a"]
+    assert refs('{ threatReports(filter: {publishedUntil: "2024-12-11T19:19:59.738Z"}) { recordRef } }') == ["b"]
+    assert refs('{ threatReports(filter: {actor: "APT28"}) { recordRef } }') == ["a", "b"]
+    assert refs('{ threatReports(filter: {malware: "EMOTET", zone: "energy"}) { recordRef } }') == ["a"]
+    assert refs("{ threatReports(filter: {linked: false}) { recordRef } }") == ["d"]
+    assert refs("{ threatReports(filter: {limit: 2, offset: 1}) { recordRef } }") == ["a", "b"]
+    assert refs('{ vulnerabilityAdvisories(filter: {countryCode: "us", includeWorldwide: true}) { recordRef } }') == [
+        "v",
+        "w",
+    ]
+    assert refs('{ vulnerabilityAdvisories(filter: {cveId: "cve-2021-44228"}) { recordRef } }') == ["v", "w"]
+    assert refs('{ vulnerabilityAdvisories(filter: {deploymentZone: "energy"}) { recordRef } }') == ["v"]
+
+    v_uuid = rr.record_uuid(recs["v"])
+    found = run(f'{{ vulnerabilityAdvisory(recordRef: "report--{v_uuid.upper()}") {{ recordRef cves {{ cveId }} }} }}')
+    assert found == {
+        "vulnerabilityAdvisory": {"recordRef": recs["v"]["record_ref"], "cves": [{"cveId": "CVE-2021-44228"}]}
+    }
+    assert run(f'{{ threatReport(recordRef: "{recs["v"]["record_ref"]}") {{ recordRef }} }}') == {"threatReport": None}
 
 
 def test_the_actor_summary_lists_its_newest_open_reports(client, raw_driver, rest):

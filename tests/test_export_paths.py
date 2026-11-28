@@ -661,10 +661,13 @@ class TestGraphqlTlp:
             "Tactic",
             "Tool",
             "Campaign",
+            "ThreatReport",  # 2026-11-28: a report's current gating level
+            "VulnerabilityAdvisory",
         ):
             fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
             assert "tlp" in fields, name
-        for name in ("CVSSv2", "CVSSv30", "CVSSv31", "CVSSv40"):  # parts of a CVE: its tlp applies
+        # Parts of a CVE (its tlp applies) and (2026-11-28) of an advisory (its tlp applies).
+        for name in ("CVSSv2", "CVSSv30", "CVSSv31", "CVSSv40", "AdvisoryCveLink"):
             fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
             assert "tlp" not in fields, name
 

@@ -1168,6 +1168,10 @@ def test_strawberry_optional_fields_have_explicit_default(monkeypatch):
         "Tactic",
         "Tool",
         "Campaign",
+        # 2026-11-28: the report types and the advisory's CVE link.
+        "ThreatReport",
+        "VulnerabilityAdvisory",
+        "AdvisoryCveLink",
     )
 
     import dataclasses
