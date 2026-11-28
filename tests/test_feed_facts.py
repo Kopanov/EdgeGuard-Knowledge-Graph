@@ -738,15 +738,15 @@ class TestEmptyRuleLists:
 
     def test_the_apis_return_null_for_a_node_without_them(self):
         """On a rebuilt graph a node without rule lists has no property: GraphQL and the REST graph view give
-        ``null``, not ``[]`` (the fields are Optional)."""
-        import inspect
-
-        import graphql_api
-        import query_api
-
-        source = inspect.getsource(graphql_api)
-        assert 'yara_rules=n.get("yara_rules")' in source and 'abuse_categories=n.get("abuse_categories")' in source
-        view = inspect.getsource(query_api)
+        ``null``, not ``[]`` (the fields are Optional). Read from the sources, so no API module is imported."""
+        graphql = (SRC / "graphql_api.py").read_text()
+        schema = (SRC / "graphql_schema.py").read_text()
+        view = (SRC / "query_api.py").read_text()
+        assert 'yara_rules=n.get("yara_rules")' in graphql and 'abuse_categories=n.get("abuse_categories")' in graphql
+        assert (
+            "yara_rules: Optional[List[str]] = None" in schema
+            and "abuse_categories: Optional[List[int]] = None" in schema
+        )
         assert '"abuse_categories": r.get("abuse_categories", [])' in view
 
         class Record(dict):
