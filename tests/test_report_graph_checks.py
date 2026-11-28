@@ -80,12 +80,15 @@ def test_the_node_schema_is_the_writers(label):
     assert rgc.LINK_PHASE_KEYS[label] == rn.LINK_PHASE_NODE_PROPS[label]
     assert rgc.ALLOWED_NODE_KEYS[label] == rn.ALLOWED[label]
     assert rgc.RESTRICTED_NODE_KEYS[label] == rn.RESTRICTED_KEEP[label]
+    assert rgc.LINK_PHASE_STATED_KEYS[label] == rn.LINK_PHASE_STATED_LISTS[label]
 
 
 def test_the_restricted_keys_hold_no_text():
     for label in rgc.REPORT_NODE_LABELS:
         assert not {"title", "summary", "summary_truncated", "description_length"} & rgc.RESTRICTED_NODE_KEYS[label]
         assert not set(rgc.EDGE_TEXT_KEYS) & rgc.RESTRICTED_NODE_KEYS[label]
+        assert not rgc.LINK_PHASE_STATED_KEYS[label] & rgc.RESTRICTED_NODE_KEYS[label], "no stated name list"
+    assert {"malware_names", "actor_names", "invalid_attack_ids"} <= rgc.LINK_PHASE_STATED_KEYS[TR]
 
 
 @pytest.mark.parametrize("label", rgc.REPORT_NODE_LABELS)
@@ -161,8 +164,17 @@ def test_the_eight_report_link_types_are_declared():
 
 
 def test_the_schema_is_what_create_indexes_creates():
-    """17a judges the constraints and indexes the sync creates (``Neo4jClient.create_indexes``)."""
-    source = (SRC / "neo4j_client.py").read_text(encoding="utf-8")
+    """17a judges the constraints and indexes the sync creates (``Neo4jClient.create_indexes``; the full-text
+    definitions come from ``text_search``, which ``create_indexes`` names)."""
+    import text_search
+
+    client_source = (SRC / "neo4j_client.py").read_text(encoding="utf-8")
+    create_indexes = client_source[client_source.index("def create_indexes(") :]
+    create_indexes = create_indexes[: create_indexes.index("\n    def ", 1)]
+    assert "text_search.REPORT_TEXT_INDEX_DEFINITION" in create_indexes
+    assert "text_search.ENTITY_TEXT_INDEX_DEFINITION" in create_indexes
+    assert "CREATE FULLTEXT INDEX" not in create_indexes, "no definition of its own"
+    source = client_source + "\n".join(f'"{d}"' for d in text_search.FULLTEXT_INDEX_DEFINITIONS.values())
     for name, (_kind, labels, props) in rgc.REPORT_SCHEMA_CONSTRAINTS.items():
         assert f"CREATE CONSTRAINT {name} IF NOT EXISTS FOR (r:{labels[0]}) REQUIRE (r.{props[0]}) IS UNIQUE" in source
     for name, (kind, labels, props) in rgc.REPORT_SCHEMA_INDEXES.items():
@@ -172,8 +184,8 @@ def test_the_schema_is_what_create_indexes_creates():
             assert f"CREATE INDEX {name} IF NOT EXISTS FOR (r:{labels[0]}) ON (r.{props[0]})" in source, name
         else:
             match = re.search(
-                rf"CREATE FULLTEXT INDEX {name} IF NOT EXISTS FOR \(n:([A-Za-z|]+)\) \"\s*\"ON EACH \[([^\]]+)\]",
-                source,
+                rf"CREATE FULLTEXT INDEX {name} IF NOT EXISTS FOR \(n:([A-Za-z|]+)\) ON EACH \[([^\]]+)\]",
+                text_search.FULLTEXT_INDEX_DEFINITIONS[name],
             )
             assert match, name
             assert sorted(match.group(1).split("|")) == sorted(labels)
@@ -195,7 +207,8 @@ def test_no_statement_returns_a_text_property():
     # the stated texts of the edges; their two truncation flags are booleans (read in a comparison by 17e)
     text_props |= set(rgc.EDGE_TEXT_KEYS) - {"summary_truncated", "affected_products_truncated"}
     for statement in statements:
-        returned = statement.split(" RETURN ", 1)[1] if " RETURN " in statement else statement
+        # the statement's own RETURN (a CALL subquery returns its rows to it, not to the caller)
+        returned = statement.rsplit(" RETURN ", 1)[1] if " RETURN " in statement else statement
         for prop in text_props:
             assert not re.search(rf"\b[nr]\.{prop}\b(?!_)", returned), (prop, statement[:80])
 

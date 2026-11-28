@@ -46,6 +46,7 @@ from report_sync_doubles import (  # noqa: E402
     view_event,
 )
 
+import neo4j_client as nc  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
@@ -427,6 +428,10 @@ def _change(case: str, events, graph, monkeypatch) -> int:
     if case == "event tag tightened":
         events[ICS_EVENT]["Tag"].append({"name": "tlp:amber"})
         return 5
+    if case == "report tag removed":
+        # the gating TLP stays white (the block's), only report_tag_tlp moves (white -> None)
+        rows[0]["Tag"] = [t for t in rows[0]["Tag"] if not t["name"].startswith("tlp:")]
+        return 1
     if case == "node absent":
         del graph.nodes[_ref_of(rows[0])]
         return 1
@@ -447,6 +452,7 @@ class TestIncrementalSelection:
             "timestamp moved",
             "digest changed",
             "report tag tightened",
+            "report tag removed",
             "event tag tightened",
             "node absent",
             "event moved",
@@ -468,6 +474,9 @@ class TestIncrementalSelection:
         if case == "event moved":
             moved = _ref_of(events["250"]["EventReport"][0])
             assert graph.nodes[moved]["misp_event_ids"] == ["250"] and graph.deletes == []
+        if case == "report tag removed":
+            node = graph.nodes[_ref_of(events[ICS_EVENT]["EventReport"][0])]
+            assert (node["tlp"], node["report_tag_tlp"]) == ("white", None), "only report_tag_tlp changed"
 
     def test_t4_16_the_view_and_the_index_give_the_same_state(self):
         """A record read through the index (no report tags) keeps the report-tag level the view stored."""
@@ -874,7 +883,7 @@ class TestOrder:
         assert sync.stats["report_records"]["cisa_ics"]["failed"] == 1
         assert sync.stats["report_records"]["cisa_ics"]["written"] == 4
 
-    def test_an_exception_in_the_phase_is_one_report_error_with_its_type_only(self, caplog):
+    def test_a_raising_node_write_fails_every_row_of_the_label(self, caplog):
         graph = ReportGraph()
 
         def broken(*_a, **_k):
@@ -884,7 +893,45 @@ class TestOrder:
         with caplog.at_level(logging.ERROR):
             sync = _phase(_events(201), graph, "full")
         assert sync.stats["report_errors"] == 5, "every record of the label counts as failed"
+        assert "[REPORT-SYNC-FAILED] stage=node_write VulnerabilityAdvisory: KeyError" in caplog.text
         assert "SECRET-TEXT" not in caplog.text
+
+    @pytest.mark.parametrize("step", ["_reconcile_reports", "_bind_report_rows", "delete_report_nodes"])
+    def test_an_exception_in_the_phase_is_one_report_error_with_its_type_only(self, monkeypatch, caplog, step):
+        """The phase-level handler: an exception from a step that has no handler of its own stops the phase as one
+        report error (``stage=phase``, its type only) and fails the run."""
+        graph = ReportGraph()
+
+        def broken(*_a, **_k):
+            raise KeyError("SECRET-TEXT")
+
+        if step == "delete_report_nodes":
+            graph.seed(
+                "cisa_ics:ICSA-99-999-01",
+                uuid="55555555-5555-5555-8555-555555555555",
+                label="VulnerabilityAdvisory",
+                misp_event_ids=[ICS_EVENT],
+            )
+            graph.delete_report_nodes = broken
+        sync = _runner(monkeypatch, ReportMisp(_events(201, 302)), graph, [index_row(201), index_row(302)])
+        if step != "delete_report_nodes":
+            monkeypatch.setattr(sync, step, broken)
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=False) is False
+        assert sync.stats["report_errors"] == 1
+        assert "[REPORT-SYNC-FAILED] stage=phase KeyError: the report phase stopped" in caplog.text
+        assert "SECRET-TEXT" not in caplog.text
+        assert "report record step(s) failed" in sync._last_sync_failure_reason
+
+    def test_every_incomplete_listing_is_one_report_error(self):
+        """Two events whose reports could not be listed: two report errors (one per event), nothing deleted."""
+        graph = _seeded_graph(201)
+        sync = _syncer(ReportMisp(_events(201)), graph)
+        _collect(sync, _events(201))
+        entry = sync._report_inbox[ICS_EVENT]._replace(listing_complete=False, rows=(), reads=())
+        sync._report_inbox = {ICS_EVENT: entry, "260": entry._replace(event_id="260")}
+        sync._run_report_phase("incremental")
+        assert sync.stats["report_errors"] == 2 and graph.deletes == []
 
     def test_the_link_pass_gets_every_accepted_record(self, monkeypatch):
         seen: List[Any] = []
@@ -1053,3 +1100,422 @@ def test_unmapped_countries_and_unknown_sectors_are_logged_once_per_run(caplog):
     assert countries == ["[REPORT-COUNTRY-UNMAPPED] 1 distinct: Atlantis"]
     assert sectors == [f"[ICS-SECTOR-UNKNOWN] {advisory['record_ref']} Space Systems"]
     assert sync.stats["report_countries_unmapped"] == 1 and sync.stats["ics_sector_values_unknown"] == 1
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: the rule tables
+
+
+class TestRuleTables:
+    def test_a_country_table_that_cannot_be_read_fails_the_run_before_any_read_or_write(
+        self, monkeypatch, caplog, tmp_path
+    ):
+        """PR6b-2: the table loads at the run's start; a broken one gives one clear line and no MISP read, no item or
+        report write, instead of one ``stage=node_row`` line per record after the whole attribute pass."""
+        import country_codes as cc
+
+        monkeypatch.setattr(cc, "TABLE_PATH", tmp_path / "missing.json")
+        monkeypatch.setattr(cc, "_table", None)
+        graph = ReportGraph()
+        misp = ReportMisp(_events(201, 302))
+        sync = _runner(monkeypatch, misp, graph, [index_row(201), index_row(302)])
+        listed: List[int] = []
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: listed.append(1) or [])
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=False) is False
+        assert listed == [] and misp.calls == [], "no MISP read"
+        assert sync.written == [] and graph.calls == [], "no item or report write"
+        lines = [r.getMessage() for r in caplog.records if "stage=country_table" in r.getMessage()]
+        assert len(lines) == 1 and lines[0].startswith("[REPORT-SYNC-FAILED] stage=country_table")
+        assert "CountryTableError" in lines[0]
+        assert "stage=node_row" not in caplog.text
+        assert "country_codes.json" in sync._last_sync_failure_reason
+        assert sync.stats["report_errors"] == 1
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: reconcile guards
+
+
+class TestReconcileGuards:
+    def test_an_item_that_is_no_row_keeps_every_node_of_its_event(self, caplog):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        ref = _ref_of(events[ICS_EVENT]["EventReport"][2])
+        events[ICS_EVENT]["EventReport"][2] = None
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(events, graph, "incremental")
+        assert ref in graph.nodes and graph.deletes == []
+        counts = sync.stats["report_records"]["cisa_ics"]
+        assert (counts["listed"], counts["invalid"]) == (5, 1)
+        assert counts["listed"] == sum(v for k, v in counts.items() if k != "listed")
+        assert sync.stats["report_records_rejected"]["cisa_ics"] == {"invalid/item": 1}
+        assert (
+            "[REPORT-SYNC-INVALID] event=201: 1 unreadable item(s); no report node of this event deleted as absent "
+            "(1 kept)"
+        ) in caplog.text
+        assert sync.stats["report_errors"] == 0
+
+    def test_a_garbled_index_item_keeps_every_node_of_its_event(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        misp = ReportMisp(events)
+        body = misp.index_body(ICS_EVENT)
+        ref = _ref_of(events[ICS_EVENT]["EventReport"][1])
+        body[1] = {"EventReport": "garbled"}
+        misp.index_answer[ICS_EVENT] = lambda _attempt: Response(200, body)
+        sync = _phase(events, graph, "incremental", via_index={ICS_EVENT}, misp=misp)
+        assert sync._report_inbox[ICS_EVENT].skipped == 1
+        assert ref in graph.nodes and graph.deletes == []
+        assert sync.stats["report_records"]["cisa_ics"]["invalid"] == 1
+
+    def test_a_row_without_a_uuid_keeps_every_node_of_its_event(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        ref = _ref_of(events[ICS_EVENT]["EventReport"][0])
+        del events[ICS_EVENT]["EventReport"][0]["uuid"]
+        sync = _phase(events, graph, "incremental")
+        assert ref in graph.nodes and graph.deletes == []
+        assert sync.stats["report_records_rejected"]["cisa_ics"] == {"invalid/uuid": 1}
+
+    def test_control_a_row_gone_from_a_readable_listing_still_deletes_its_node(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        dropped = events[ICS_EVENT]["EventReport"].pop(0)
+        _phase(events, graph, "incremental")
+        assert _ref_of(dropped) not in graph.nodes
+        assert graph.deletes[-1][2:4] == ("absent_in_event", ICS_EVENT)
+
+    def test_a_soft_deleted_row_with_a_readable_uuid_still_goes_beside_an_unreadable_item(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        ref = _ref_of(events[ICS_EVENT]["EventReport"][0])
+        events[ICS_EVENT]["EventReport"][0]["deleted"] = True
+        events[ICS_EVENT]["EventReport"][3] = None
+        _phase(events, graph, "incremental")
+        assert ref not in graph.nodes and graph.deletes[-1][2] == "row_deleted"
+        assert len(graph.nodes) == 4
+
+    def test_a_soft_deleted_row_naming_another_event_keeps_the_node(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        ref = _ref_of(events[ICS_EVENT]["EventReport"][0])
+        events[ICS_EVENT]["EventReport"][0].update(deleted=True, event_id="999")
+        sync = _phase(events, graph, "incremental")
+        assert ref in graph.nodes and graph.deletes == []
+        assert sync.stats["report_records"]["cisa_ics"]["rejected"] == 1
+        assert sync.stats["report_nodes_deleted"]["cisa_ics"]["row_deleted"] == 0
+        assert sync.stats["report_rows_seen_deleted"] == 0
+
+    def test_a_soft_deleted_row_naming_another_event_is_not_seen_deleted(self):
+        events = _events(201)
+        events[ICS_EVENT]["EventReport"][0].update(deleted=True, event_id="999")
+        sync = _phase(events, ReportGraph(), "incremental")
+        assert sync.stats["report_rows_seen_deleted"] == 0
+
+    def test_a_failed_delete_counts_no_row_as_seen_deleted(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        for row in events[ICS_EVENT]["EventReport"][:3]:
+            row["deleted"] = True
+        graph.delete_report_nodes = lambda label, refs, reason, *, event_id=None: nc.ReportDeleteResult((), False)
+        sync = _phase(events, graph, "incremental")
+        assert sync.stats["report_rows_seen_deleted"] == 0
+        assert sync.stats["report_errors"] == 1 and len(graph.nodes) == 5
+
+    def test_a_partly_failed_delete_counts_only_what_it_deleted(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        for row in events[ICS_EVENT]["EventReport"][:3]:
+            row["deleted"] = True
+        graph.fail_delete = True
+        sync = _phase(events, graph, "incremental")
+        assert sync.stats["report_nodes_deleted"]["cisa_ics"]["row_deleted"] == 1
+        assert sync.stats["report_rows_seen_deleted"] == 0
+        assert sync.stats["report_errors"] == 1 and len(graph.nodes) == 4
+
+    def test_t4_24_a_failed_delete_statement_fails_the_run(self, monkeypatch, caplog):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        dropped = [events[ICS_EVENT]["EventReport"].pop(3), events[ICS_EVENT]["EventReport"].pop(3)]
+        graph.fail_delete = True
+        sync = _runner(monkeypatch, ReportMisp(events), graph, [index_row(201)])
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=True, since=datetime(2026, 1, 1, tzinfo=timezone.utc)) is False
+        assert "report record step(s) failed" in sync._last_sync_failure_reason
+        assert sync.stats["report_errors"] == 1
+        assert (
+            "[REPORT-SYNC-FAILED] stage=reconcile VulnerabilityAdvisory absent_in_event event 201: a delete "
+            "statement failed"
+        ) in caplog.text
+        assert sync.stats["report_nodes_deleted"]["cisa_ics"]["absent_in_event"] == 1
+        assert sum(_ref_of(row) in graph.nodes for row in dropped) == 1
+        assert sync.stats["report_rows_seen_deleted"] == 0
+
+
+def _many_gone(graph: ReportGraph, n: int, *, event: str = "555") -> None:
+    for i in range(n):
+        graph.seed(
+            f"cisa_ics:ICSA-97-{i:03d}-01",
+            uuid=f"66666666-6666-5666-8666-{i:012d}",
+            label="VulnerabilityAdvisory",
+            misp_event_ids=[event],
+        )
+
+
+class TestDeletionCapWithTheSweep:
+    """B8: after ``edgeguard clear misp`` without a Neo4j wipe the candidates come from the global sweep alone."""
+
+    def test_a_misp_emptied_without_a_neo4j_wipe_deletes_nothing(self, monkeypatch, caplog):
+        graph = _seeded_graph(201)
+        _many_gone(graph, 101)
+        misp = ReportMisp(_events(201))
+        misp.gone.add("555")
+        sync = _runner(monkeypatch, misp, graph, [index_row(201)])
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=False) is False
+        assert graph.deletes == []
+        refused = [r.getMessage() for r in caplog.records if "[REPORT-SYNC-RECONCILE-REFUSED]" in r.getMessage()]
+        assert len(refused) == 1
+        assert refused[0].startswith("[REPORT-SYNC-RECONCILE-REFUSED] 0 + 101 nodes would be deleted, limit 100")
+        assert sync.stats["report_deletions_refused"] == 101 and sync.stats["report_errors"] == 1
+
+    def test_per_event_and_sweep_candidates_add_up(self):
+        graph = _seeded_graph(201)
+        _many_absent(graph, 60)
+        _many_gone(graph, 41)
+        misp = ReportMisp(_events(201))
+        misp.gone.add("555")
+        sync = _phase(_events(201), graph, "full", misp=misp)
+        assert graph.deletes == [] and sync.stats["report_deletions_refused"] == 101
+
+    def test_over_the_cap_already_the_sweep_asks_no_confirmation_and_counts_every_candidate(self):
+        graph = _seeded_graph(201)
+        _many_absent(graph, 101)
+        _many_gone(graph, 5)
+        misp = ReportMisp(_events(201))
+        misp.gone.add("555")
+        sync = _phase(_events(201), graph, "full", misp=misp)
+        assert graph.deletes == []
+        assert not any(c[1] == "/events/restSearch" for c in misp.calls), "no confirmation once over the cap"
+        assert sync.stats["report_deletions_refused"] == 106
+
+
+class TestSweepGuards:
+    def test_t4_20_a_record_moved_out_of_a_gone_event_survives_the_sweep(self):
+        graph = _seeded_graph(201)
+        ref = _ref_of(ICS_ROWS[0])
+        graph.nodes[ref]["misp_event_ids"] = ["555"]  # an earlier run left it in event 555, now gone
+        misp = ReportMisp(_events(201))
+        misp.gone.add("555")
+        sync = _phase(_events(201), graph, "full", misp=misp)
+        assert ref in graph.nodes and graph.nodes[ref]["misp_event_ids"] == ["201"]
+        assert graph.deletes == [] and sync.stats["report_errors"] == 0
+        assert not any(c[1] == "/events/restSearch" for c in misp.calls), "a live uuid is never a sweep candidate"
+
+    @pytest.mark.parametrize("case", ["node write failed", "a source all rejected for its organisation"])
+    def test_t4_20_a_report_error_so_far_stops_the_sweep(self, case):
+        graph = _graph_with_gone_event()
+        if case == "node write failed":
+            events = _events(201)
+            graph.fail_write.add(ICS_REFS[0])
+        else:
+            events = _events(201, 302)
+            events[OTX_EVENT]["Orgc"] = {"id": "9", "name": "Elsewhere", "uuid": "99999999-9999-4999-8999-999999999999"}
+        misp = ReportMisp(events)
+        misp.gone.add("555")
+        sync = _phase(events, graph, "full", misp=misp)
+        assert sync.stats["report_errors"] == 1
+        assert GONE_REF in graph.nodes and graph.deletes == []
+        assert not any(c[1] == "/events/restSearch" for c in misp.calls)
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: organisation rule
+
+
+FOREIGN_ORGC = {"id": "9", "name": "Elsewhere", "uuid": "99999999-9999-4999-8999-999999999999"}
+
+
+class TestOrganisationRuleByMode:
+    def test_an_incremental_window_holding_only_a_foreign_copy_does_not_fail_the_run(self, monkeypatch, caplog):
+        graph = _seeded_graph(201, 302)
+        events = _events(201)
+        foreign = view_event(302)
+        foreign.update(id="303", Attribute=[], Orgc=FOREIGN_ORGC)
+        foreign["EventReport"] = [
+            record_row(rebuilt(GREEN_OTX, record_id="5f0000000000000000000303"), "303", report_id="9201")
+        ]
+        events["303"] = foreign
+        rows = [index_row(201), dict(index_row(302), id="303", Orgc=FOREIGN_ORGC)]
+        sync = _runner(monkeypatch, ReportMisp(events), graph, rows)
+        with caplog.at_level(logging.WARNING):
+            assert sync.run(incremental=True, since=datetime(2026, 1, 1, tzinfo=timezone.utc)) is True
+        assert sync.stats["report_errors"] == 0
+        assert sync.stats["report_records"]["alienvault_otx"]["rejected"] == 1
+        lines = [r for r in caplog.records if r.getMessage().startswith("[REPORT-BINDING-ORG] alienvault_otx")]
+        assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+
+    def test_an_incremental_run_fails_when_a_record_edgeguard_wrote_is_under_another_organisation(
+        self, monkeypatch, caplog
+    ):
+        graph = _seeded_graph(201, 302)
+        events = _events(201, 302)
+        events[OTX_EVENT]["Orgc"] = FOREIGN_ORGC
+        rows = [index_row(201), dict(index_row(302), Orgc=FOREIGN_ORGC)]
+        sync = _runner(monkeypatch, ReportMisp(events), graph, rows)
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=True, since=datetime(2026, 1, 1, tzinfo=timezone.utc)) is False
+        assert sync.stats["report_errors"] == 1
+        assert "[REPORT-BINDING-ORG] alienvault_otx: 2 report row(s) rejected" in caplog.text
+        assert "2 of them records EdgeGuard wrote before" in caplog.text
+        assert len(graph.nodes) == 7 and graph.deletes == [], "the nodes are kept"
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: report tags unread
+
+
+class TestReportTagsUnread:
+    def test_a_record_read_through_the_index_without_a_carried_level_is_counted(self, caplog):
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(_events(201), ReportGraph(), "full", via_index={ICS_EVENT})
+        assert sync.stats["report_tags_unread"] == {"alienvault_otx": 0, "cisa_ics": 5}
+        assert "[REPORT-TAGS-UNREAD] event=201: 5 record(s) gated without their report tags" in caplog.text
+        assert any(line.startswith("[REPORT-TAGS-UNREAD] 5 record(s)") for line in sync._report_summary_extra_lines())
+
+    def test_a_paged_event_counts_its_records(self, caplog):
+        misp = ReportMisp(_events(302))
+        sync = _syncer(misp, ReportGraph())
+        sync._process_single_event(OTX_EVENT, "EdgeGuard-alienvault_otx-2026-11-24", 25000)
+        with caplog.at_level(logging.WARNING):
+            sync._run_report_phase("full")
+        assert sync._report_inbox[OTX_EVENT].path == "index"
+        assert sync.stats["report_tags_unread"]["alienvault_otx"] == 2
+        assert f"[REPORT-TAGS-UNREAD] event={OTX_EVENT}: 2 record(s)" in caplog.text
+
+    def test_a_carried_level_gates_and_is_not_counted(self):
+        graph = _seeded_graph(201)
+        ref = _ref_of(ICS_ROWS[0])
+        graph.nodes[ref]["report_tag_tlp"] = "amber"
+        sync = _phase(_events(201), graph, "incremental", via_index={ICS_EVENT})
+        assert graph.nodes[ref]["tlp"] == "amber" and graph.nodes[ref]["title"] is None
+        assert sync.stats["report_tags_unread"]["cisa_ics"] == 0
+        assert sync._report_summary_extra_lines() == []
+
+    def test_a_view_read_is_never_counted(self):
+        sync = _phase(_events(201, 302), ReportGraph(), "full")
+        assert sync.stats["report_tags_unread"] == {"alienvault_otx": 0, "cisa_ics": 0}
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: node rule versions
+
+
+def test_nodes_left_on_another_rule_version_are_counted(caplog):
+    graph = _seeded_graph(201, 302)
+    for node in graph.nodes.values():
+        node["node_rules_version"] = "nodes-v1|000000000000"
+    with caplog.at_level(logging.WARNING):
+        sync = _phase(_events(201), graph, "incremental")
+    assert _records(sync.stats, "written") == 5, "the listed event's records are written again"
+    assert sync.stats["report_nodes_other_rules"] == 2, "the OTX event was not listed"
+    assert (
+        "[REPORT-SYNC-RULES] 2 report node(s) were written under another node rule version (ThreatReport 2)"
+        in caplog.text
+    )
+    assert any(line.startswith("[REPORT-SYNC-RULES] 2 report node(s)") for line in sync._report_summary_extra_lines())
+    sync = _phase(_events(201, 302), graph, "full")
+    assert sync.stats["report_nodes_other_rules"] == 0
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review: rows that do not bind
+
+
+def _amber_tags() -> List[Dict[str, str]]:
+    return [{"name": "EdgeGuard"}, {"name": "tlp:amber"}]
+
+
+class TestUnboundRowsWithANode:
+    @pytest.mark.parametrize("mode", ["incremental", "full"])
+    def test_a_report_tagged_amber_whose_block_broke_is_restricted(self, mode, caplog):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        row = events[ICS_EVENT]["EventReport"][0]
+        ref = _ref_of(row)
+        row["Tag"] = _amber_tags()
+        events[ICS_EVENT]["EventReport"][0] = _broken_block(row)
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(events, graph, mode)
+        node = graph.nodes[ref]
+        assert node["tlp"] == "amber" and node.get("title") is None and node.get("summary") is None
+        assert set(node) - {"label"} <= rn.RESTRICTED_KEEP["VulnerabilityAdvisory"]
+        assert graph.deletes == [] and sync.stats["report_errors"] == 0
+        assert sync.stats["report_nodes_restricted_unbound"] == 1
+        assert "[REPORT-SYNC-TLP-TIGHTENED] event=201: 1 report node(s)" in caplog.text
+        assert f"{row['uuid']}={ref} (amber)" in caplog.text
+        assert graph.nodes[_ref_of(ICS_ROWS[1])]["tlp"] == "white", "the other records are untouched"
+
+    def test_a_report_tagged_amber_whose_content_holds_no_record_is_restricted(self, caplog):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        row = events[ICS_EVENT]["EventReport"][0]
+        ref = _ref_of(row)
+        row.update(Tag=_amber_tags(), content="A report edited by hand, without its record.")
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(events, graph, "incremental")
+        assert sync.stats["report_records"]["cisa_ics"]["not_record"] == 1
+        node = graph.nodes[ref]
+        assert node["tlp"] == "amber" and node.get("title") is None
+        assert sync.stats["report_unbound_rows_with_node"] == 1
+        assert "[REPORT-SYNC-UNBOUND] event=201: 1 row(s) that do not bind still have a report node" in caplog.text
+        assert "edited by hand" not in caplog.text
+
+    def test_an_event_tagged_amber_and_renamed_restricts_every_node(self):
+        graph = _seeded_graph(201)
+        events = _events(201)
+        events[ICS_EVENT]["Tag"].append({"name": "tlp:amber"})
+        events[ICS_EVENT]["info"] = "Renamed by a MISP user"
+        sync = _phase(events, graph, "incremental")
+        assert sync.stats["report_records"]["cisa_ics"]["rejected"] == 5
+        assert {n["tlp"] for n in graph.nodes.values()} == {"amber"}
+        assert all(n.get("title") is None and n.get("summary") is None for n in graph.nodes.values())
+        assert graph.deletes == [] and sync.stats["report_nodes_restricted_unbound"] == 5
+
+    def test_an_unbound_row_never_loosens_or_rewrites_a_node_already_as_strict(self):
+        graph = _seeded_graph(201)
+        ref = _ref_of(ICS_ROWS[0])
+        graph.nodes[ref]["tlp"] = "red"
+        events = _events(201)
+        events[ICS_EVENT]["EventReport"][0]["Tag"] = _amber_tags()
+        events[ICS_EVENT]["EventReport"][0] = _broken_block(events[ICS_EVENT]["EventReport"][0])
+        sync = _phase(events, graph, "incremental")
+        assert graph.nodes[ref]["tlp"] == "red" and graph.restricts == []
+        assert sync.stats["report_nodes_restricted_unbound"] == 0 and sync.stats["report_unbound_rows_with_node"] == 1
+
+    def test_an_unbound_row_of_a_public_record_is_counted_and_left_as_it_is(self):
+        graph = _seeded_graph(201)
+        ref = _ref_of(ICS_ROWS[0])
+        before = copy.deepcopy(graph.nodes[ref])
+        events = _events(201)
+        events[ICS_EVENT]["EventReport"][0] = _broken_block(events[ICS_EVENT]["EventReport"][0])
+        sync = _phase(events, graph, "incremental")
+        assert graph.nodes[ref] == before and graph.restricts == []
+        assert sync.stats["report_unbound_rows_with_node"] == 1
+
+    def test_a_carried_report_level_counts_for_a_row_read_through_the_index(self):
+        graph = _seeded_graph(201)
+        ref = _ref_of(ICS_ROWS[0])
+        graph.nodes[ref]["report_tag_tlp"] = "red"
+        events = _events(201)
+        events[ICS_EVENT]["EventReport"][0] = _broken_block(events[ICS_EVENT]["EventReport"][0])
+        _phase(events, graph, "incremental", via_index={ICS_EVENT})
+        assert graph.nodes[ref]["tlp"] == "red" and graph.nodes[ref]["report_tag_tlp"] == "red"
+
+    def test_a_failed_restrict_is_a_report_error(self, caplog):
+        graph = _seeded_graph(201)
+        graph.fail_restrict = True
+        events = _events(201)
+        events[ICS_EVENT]["Tag"].append({"name": "tlp:amber"})
+        events[ICS_EVENT]["info"] = "Renamed by a MISP user"
+        with caplog.at_level(logging.ERROR):
+            sync = _phase(events, graph, "incremental")
+        assert sync.stats["report_errors"] == 1
+        assert "[REPORT-SYNC-FAILED] stage=restrict VulnerabilityAdvisory: 5 report node(s) not restricted" in (
+            caplog.text
+        )

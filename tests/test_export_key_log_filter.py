@@ -58,6 +58,9 @@ def export_server() -> Iterator[str]:
         thread.join(timeout=5)
 
 
+# The download goes to the local server above through the real requests stack (tests/conftest.py blocks every requests
+# call without this marker); nothing leaves the machine.
+@pytest.mark.network
 def test_debug_logging_of_the_http_library_never_shows_the_key(export_server, caplog) -> None:
     url = f"{export_server}/v2/files/exports/{KEY}/recent.csv"
     with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger="urllib3.connectionpool"):

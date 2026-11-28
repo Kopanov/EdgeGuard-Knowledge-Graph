@@ -1592,9 +1592,10 @@ class TestReportRecordAlerts:
         rule = _rule("EdgeGuardSyncReportRecordsRejected")
         metric = "edgeguard_sync_report_records_rejected_total"
         assert _norm(rule["expr"]) == (
-            f"sum by (source) (increase({metric}[25h])) > 0 or "
-            f"( sum by (source) ({metric}) > 0 unless sum by (source) ({metric} offset 25h) )"
-        ), "a counter: an incremental run that does not list the event again would clear a gauge"
+            f"sum by (source) (increase({metric}[4d])) > 0 or "
+            f"( sum by (source) ({metric}) > 0 unless sum by (source) ({metric} offset 4d) )"
+        ), "the window covers the longest gap between two sync runs (72 h scheduled, up to 96 h after a baseline)"
+        assert "4 days" in rule["annotations"]["summary"]
         assert rule["for"] == "0m" and rule["labels"] == {"severity": "warning", "component": "sync"}
         assert self._group_of("EdgeGuardSyncReportRecordsRejected") == "edgeguard_sync_integrity"
 

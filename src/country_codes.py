@@ -19,11 +19,16 @@ Territory stays ``IO`` as the source gives it.
   whitespace runs as one space, one leading ``the `` removed.
 * ``codes_in_text(text)``: the codes of the country names a free text names (the headquarters note), word-bounded,
   the longest name first, in the order the text names them, each once. A name of three characters or fewer
-  (``US``, ``UK``, ``USA``) counts only as written, in capitals.
+  (``US``, ``UK``, ``USA``) counts only as written, in capitals. A place name that holds a country name gives no
+  code (``CODELESS_PLACE_NAMES``: ``"Princeton, New Jersey, USA"`` is ``US`` only); ``Georgia`` gives no code when
+  the same ``;`` part of the text names the United States (the US state, ``"Atlanta, Georgia, United States"``);
+  and a country name followed by a capitalised word is part of a longer name (``"Jordan Controls Inc."``,
+  ``"Mexico City"``) and gives no code.
 
 The table is read once per process (``load_table``). A table that cannot be read raises ``CountryTableError``;
-the sync loads it at its start, so a broken table fails the run before any write. ``table_version()`` changes
-whenever the table does; it is part of ``report_nodes.NODE_RULES_VERSION``. Standard library only.
+the sync loads it at its start (``MISPToNeo4jSync.run``, through ``report_nodes.node_rules_version``), so a broken
+table fails the run before any MISP read or write. ``table_version()`` changes whenever the table or the text rules
+here do; it is part of ``report_nodes.NODE_RULES_VERSION``. Standard library only.
 """
 
 from __future__ import annotations
@@ -46,6 +51,18 @@ KIND_UNKNOWN = "unknown"
 _SHORT_NAME_MAX = 3
 _CODE_RE = re.compile(r"^[A-Z]{2}$")
 UNMAPPED_LOG_MAX = 50
+# Place names that hold a country name and are no country (2026-11-28): in ``codes_in_text`` such a name takes up
+# its text and gives no code, so the country name inside it is never matched (``New Jersey`` is longer than
+# ``Jersey``). Each must be longer than the country name it holds.
+CODELESS_PLACE_NAMES: Tuple[str, ...] = ("New Jersey", "New Mexico")
+# Country names that are also the name of a US state: no code when the same ``;`` part of the text names the
+# United States (lookup key -> the country's code).
+US_STATE_HOMONYMS: Dict[str, str] = {"georgia": "GE"}
+# The version of the text rules of ``codes_in_text``; part of ``table_version``.
+CODES_IN_TEXT_RULES = "codes-in-text-v2"
+# The word after a name (a country name followed by a capitalised word is part of a longer name: ``Jordan
+# Controls``, ``Mexico City``).
+_NEXT_WORD = re.compile(r"\s+(\w)")
 
 
 class CountryTableError(RuntimeError):
@@ -60,6 +77,7 @@ class CountryTable(NamedTuple):
     long_pattern: Optional[Pattern[str]]  # names longer than _SHORT_NAME_MAX, case-insensitive
     short_pattern: Optional[Pattern[str]]  # the short names, as written
     short_codes: Dict[str, str]  # short name as written -> code
+    codeless: FrozenSet[str]  # lookup keys of ``CODELESS_PLACE_NAMES``
 
 
 _lock = threading.Lock()
@@ -123,9 +141,24 @@ def _parse(document: object) -> CountryTable:
         if key in by_key:
             raise CountryTableError(f"{area!r} is both a country name and a non-country area")
         area_keys.add(key)
-    blob = json.dumps({"codes": codes, "areas": areas}, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    codeless = frozenset(lookup_key(name) for name in CODELESS_PLACE_NAMES)
+    if codeless & set(by_key):
+        raise CountryTableError("a code-less place name is a country name of the table")
+    blob = json.dumps(
+        {
+            "codes": codes,
+            "areas": areas,
+            "codeless": list(CODELESS_PLACE_NAMES),
+            "us_state_homonyms": US_STATE_HOMONYMS,
+            "rules": CODES_IN_TEXT_RULES,
+        },
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    )
     full_version = f"{version}:{hashlib.sha256(blob.encode('utf-8')).hexdigest()[:12]}"
     boundary_start, boundary_end = r"(?<![\w])", r"(?![\w])"
+    long_names += [_text_form(name) for name in CODELESS_PLACE_NAMES]
     long_pattern = (
         re.compile(boundary_start + "(?:" + _alternation(long_names) + ")" + boundary_end, re.IGNORECASE)
         if long_names
@@ -134,7 +167,9 @@ def _parse(document: object) -> CountryTable:
     short_pattern = (
         re.compile(boundary_start + "(?:" + _alternation(short_codes) + ")" + boundary_end) if short_codes else None
     )
-    return CountryTable(full_version, by_key, display, frozenset(area_keys), long_pattern, short_pattern, short_codes)
+    return CountryTable(
+        full_version, by_key, display, frozenset(area_keys), long_pattern, short_pattern, short_codes, codeless
+    )
 
 
 def load_table(path: Optional[Path] = None) -> CountryTable:
@@ -189,20 +224,34 @@ def codes_in_text(text: object) -> List[str]:
         return []
     table = load_table()
     form = _text_form(text)
-    spans: List[Tuple[int, int, str]] = []
+    spans: List[Tuple[int, int, Optional[str]]] = []  # a None code: text taken up by a name that gives none
+    homonyms: List[Tuple[int, int, str]] = []
     if table.long_pattern is not None:
         for match in table.long_pattern.finditer(form):
-            code = table.by_key.get(lookup_key(match.group(0)))
-            if code:
+            key = lookup_key(match.group(0))
+            after = _NEXT_WORD.match(form, match.end())
+            if key in table.codeless or (after is not None and after.group(1).isupper()):
+                spans.append((match.start(), match.end(), None))
+                continue
+            code = table.by_key.get(key)
+            if code and key in US_STATE_HOMONYMS:
+                homonyms.append((match.start(), match.end(), code))
+            elif code:
                 spans.append((match.start(), match.end(), code))
     if table.short_pattern is not None:
         for match in table.short_pattern.finditer(form):
             if not any(start <= match.start() < end for start, end, _code in spans):
                 spans.append((match.start(), match.end(), table.short_codes[match.group(0)]))
+    for start, end, code in homonyms:
+        part_start = form.rfind(";", 0, start) + 1
+        part_end = form.find(";", end)
+        part_end = len(form) if part_end < 0 else part_end
+        if not any(c == "US" and part_start <= s < part_end for s, _e, c in spans):
+            spans.append((start, end, code))
     codes: List[str] = []
-    for _start, _end, code in sorted(spans):
-        if code not in codes:
-            codes.append(code)
+    for _start, _end, found in sorted(spans, key=lambda span: (span[0], span[1])):
+        if found is not None and found not in codes:
+            codes.append(found)
     return codes
 
 

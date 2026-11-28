@@ -918,7 +918,9 @@ KIND_NOT_RECORD = "not_record"
 KIND_INVALID = "invalid"
 KIND_REJECTED = "rejected"
 READ_KINDS: Tuple[str, ...] = (KIND_RECORD, KIND_DELETED, KIND_NOT_RECORD, KIND_INVALID, KIND_REJECTED)
-INVALID_REASONS: Tuple[str, ...] = ("uuid", "shape", "schema", "block")
+# ``item``: an item of a report answer that is no report row (``report_rows`` skips and counts it); the sync counts it
+# as invalid, ``classify_report`` never returns it.
+INVALID_REASONS: Tuple[str, ...] = ("uuid", "shape", "schema", "block", "item")
 REJECTED_REASONS: Tuple[str, ...] = ("event_id", "event_name", "org", "org_untrusted", "uuid")
 
 

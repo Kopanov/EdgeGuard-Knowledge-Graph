@@ -137,6 +137,39 @@ class TestGate:
     def test_the_most_restrictive_tag_decides_not_the_first(self, writer):
         _sync, item = _parse(_with_tags(_attribute(writer, "white"), "white", "red"))
         assert _copies(item) == {}, "a later tlp:red tag withholds the copies"
+        assert item["tlp"] == "red", "and gives the item its TLP"
+
+    def test_a_stricter_later_tag_raises_the_tlp(self, writer):
+        _sync, item = _parse(_with_tags(_attribute(writer, "white"), "white", "amber"))
+        assert item["tlp"] == "amber" and _copies(item) == {}
+        _sync, item = _parse(_with_tags(_attribute(writer, "white"), "amber", "white"))
+        assert item["tlp"] == "amber", "the first tag already is the strictest"
+
+    def test_an_unknown_pulse_level_never_raises_even_beside_a_public_tag(self, writer):
+        _sync, item = _parse(_with_tags(_attribute(writer, ""), "green"))
+        assert item["tlp"] == "green" and _copies(item) == {}
+
+    def test_an_event_tlp_tag_withholds_the_copies(self, writer):
+        """The event's ``tlp:`` tags restrict the pulse text as they restrict the event's report records; they never
+        raise the item's TLP (node TLPs come from attribute tags for every source)."""
+        event = dict(EVENT, Tag=[{"name": "EdgeGuard"}, {"name": "tlp:amber"}])
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        item, _rels = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), event)
+        assert _copies(item) == {}
+        assert sync.stats["pulse_copies_dropped_at_sync"] == 1
+        assert item["tlp"] == "white"
+        assert item["attack_ids"] == ["T1190"] and item["otx_industries"] == ["Energy"], "they drive links"
+
+    @pytest.mark.parametrize("tags", [[], [{"name": "tlp:white"}], [{"name": "EdgeGuard"}]])
+    def test_a_public_or_absent_event_tlp_tag_keeps_the_copies(self, writer, tags):
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        item, _rels = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), dict(EVENT, Tag=tags))
+        assert _copies(item) == COPIES and sync.stats["pulse_copies_dropped_at_sync"] == 0
+
+    def test_nothing_to_drop_is_not_counted(self, writer):
+        sync, item = _parse(_attribute(writer, "amber", description="", pulse_author=""))
+        assert _copies(item) == {}
+        assert sync.stats["pulse_copies_dropped_at_sync"] == 0, "the writer emptied the pulse copies already"
 
     def test_a_stricter_known_pulse_level_raises_the_tlp(self, writer):
         _sync, item = _parse(_with_tags(_attribute(writer, "amber"), "white"))
@@ -192,3 +225,56 @@ class TestNode:
         assert [row.get("targeted_countries") for row in rows] == [["Germany"], None]
         assert "targeted_countries" not in rows[1]
         assert "n.targeted_countries = coalesce(item.targeted_countries, n.targeted_countries)" in captured[0]["query"]
+
+
+# --------------------------------------------------------------------------- OTX indicators of type CVE
+
+
+def _cve_attribute(writer, level: str, **extra: Any) -> Dict[str, Any]:
+    """An OTX indicator of type CVE as the collector hands it to the writer (``indicator_type`` ``cve``, the IOC's
+    own text as ``description``) and the real ``create_attribute`` writes it (MISP type ``vulnerability``)."""
+    item = _otx_item(level, indicator_type="cve", value="CVE-2026-12345", description="ind desc", **extra)
+    attr = writer.create_attribute(item)
+    assert attr["type"] == "vulnerability" and attr["comment"].startswith("OTX_META:")
+    attr.setdefault("uuid", "5e0c5b6a-0000-4000-8000-000000000002")
+    attr.setdefault("timestamp", "1795000000")
+    return attr
+
+
+class TestCveIndicators:
+    @pytest.mark.parametrize("level", ["amber", "red", ""])
+    def test_the_description_of_a_pulse_that_is_not_public_never_reaches_the_cve(self, writer, level, caplog):
+        attr = _cve_attribute(writer, level)
+        assert json.loads(attr["comment"][len("OTX_META:") :])["description"] == "ind desc"
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        item, _rels = sync.parse_attribute(copy.deepcopy(attr), EVENT)
+        assert item["type"] == "vulnerability" and item["description"] is None
+        assert sync.stats["pulse_copies_dropped_at_sync"] == 1
+        if level:
+            assert item["tlp"] == level, "raised to the known pulse level"
+        else:
+            assert item["tlp"] == "white" and sync.stats["otx_pulse_tlp_unknown"] == 1
+        prepared = neo4j_client._prepare_cve_write(item, "alienvault_otx")
+        assert prepared is not None
+        rows = json.dumps(prepared, default=str)
+        assert "ind desc" not in rows, "neither the node row nor the edge's raw_data holds it"
+        with caplog.at_level(logging.WARNING):
+            sync._flush_otx_gate_notes(EVENT["id"])
+        assert "[TLP-COPIES-DROPPED] event 122: 1 OTX indicator(s)" in caplog.text
+        assert "ind desc" not in caplog.text
+
+    @pytest.mark.parametrize("level", ["white", "green"])
+    def test_a_public_pulse_keeps_the_cve_description(self, writer, level):
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        item, _rels = sync.parse_attribute(copy.deepcopy(_cve_attribute(writer, level)), EVENT)
+        assert item["description"] == "ind desc" and sync.stats["pulse_copies_dropped_at_sync"] == 0
+
+    def test_a_pulse_reference_block_is_not_gated(self, writer):
+        """A pulse's ``cve_references`` CVE carries an ``OTX_META`` block without a description or TLP: nothing to
+        drop and no unknown TLP counted."""
+        attr = _cve_attribute(writer, "white")
+        attr["comment"] = "OTX_META:" + json.dumps({"pulse_id": "6abf0b86fb14812f2dc84fb2", "report_ids": []})
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        item, _rels = sync.parse_attribute(copy.deepcopy(attr), EVENT)
+        assert item["pulse_id"] == "6abf0b86fb14812f2dc84fb2"
+        assert sync.stats["otx_pulse_tlp_unknown"] == 0 and sync.stats["pulse_copies_dropped_at_sync"] == 0

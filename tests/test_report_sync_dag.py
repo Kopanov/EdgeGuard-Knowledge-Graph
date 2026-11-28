@@ -82,7 +82,7 @@ def env(tmp_path, monkeypatch, dag_module):
     state_dir.mkdir(mode=0o700)
     state_file = state_dir / "edgeguard_last_neo4j_sync.json"
     previous = datetime.now(timezone.utc) - timedelta(days=3)
-    state_file.write_text(json.dumps({"last_sync": previous.isoformat()}))
+    state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 1}))
     monkeypatch.setenv("EDGEGUARD_STATE_DIR", str(state_dir))
     monkeypatch.setenv("EDGEGUARD_BASELINE_LOCK_PATH", str(tmp_path / "no_such.lock"))
     fake = ModuleType("run_misp_to_neo4j")
@@ -151,3 +151,96 @@ def test_check_neo4j_quality_logs_the_report_records(dag_module, monkeypatch, ca
     with caplog.at_level(logging.INFO):
         dag_module.check_neo4j_quality(ti=SimpleNamespace(xcom_pull=lambda task_ids=None: None))
     assert "Report records" not in caplog.text, "a skipped sync has no XCom"
+
+
+# --------------------------------------------------------------------------- the report node marker of the state file
+
+
+class _ModeSync(_Sync):
+    """Records the mode ``run()`` was called with."""
+
+    calls: list = []
+
+    def run(self, incremental=True, since=None, sector=None):
+        _ModeSync.calls.append({"incremental": incremental, "since": since})
+        return True
+
+
+@pytest.fixture()
+def mode_env(env, monkeypatch, dag_module):
+    fake = ModuleType("run_misp_to_neo4j")
+    fake.MISPToNeo4jSync = _ModeSync
+    monkeypatch.setitem(sys.modules, "run_misp_to_neo4j", fake)
+    _ModeSync.calls = []
+
+    class _NoVariables:
+        @staticmethod
+        def get(name, default=None):
+            return default
+
+        @staticmethod
+        def set(name, value):
+            return None
+
+    monkeypatch.setattr(dag_module, "Variable", _NoVariables)
+    return env
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"last_sync": "PREVIOUS"},
+        {"last_sync": "PREVIOUS", "report_nodes": 0},
+        {"last_sync": "PREVIOUS", "report_nodes": True},
+        {"last_sync": "PREVIOUS", "report_nodes": "1"},
+    ],
+    ids=["no-marker", "older-marker", "bool", "text"],
+)
+def test_a_state_file_from_before_report_nodes_makes_the_run_full(dag_module, mode_env, state, caplog):
+    """A graph kept across the upgrade holds no node of the records in events an incremental run would not list:
+    the first run after it is full, and its stamp carries the marker, so the next run is incremental."""
+    mode_env.state_file.write_text(json.dumps({**state, "last_sync": mode_env.previous.isoformat()}))
+    with caplog.at_level(logging.INFO):
+        dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
+    assert _ModeSync.calls == [{"incremental": False, "since": None}]
+    assert "Sync mode: FULL — the state file predates report nodes" in caplog.text
+    written = json.loads(mode_env.state_file.read_text())
+    assert written["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES == 1
+    assert set(written) == {"last_sync", "report_nodes"}
+
+    dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
+    assert _ModeSync.calls[-1]["incremental"] is True, "the marker the full run stamped makes the next one incremental"
+
+
+def test_a_state_file_with_the_marker_gives_an_incremental_run(dag_module, mode_env):
+    mode_env.state_file.write_text(json.dumps({"last_sync": mode_env.previous.isoformat(), "report_nodes": 1}))
+    dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
+    (call,) = _ModeSync.calls
+    assert call["incremental"] is True and call["since"] is not None
+
+
+def test_a_failed_full_run_keeps_the_old_state_so_the_retry_is_full_again(dag_module, mode_env, monkeypatch):
+    mode_env.state_file.write_text(json.dumps({"last_sync": mode_env.previous.isoformat()}))
+    monkeypatch.setattr(_ModeSync, "run", lambda self, **kw: _ModeSync.calls.append(kw) or False)
+    with pytest.raises(dag_module.AirflowException):
+        dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
+    assert "report_nodes" not in json.loads(mode_env.state_file.read_text())
+    assert dag_module.state_predates_report_nodes(str(mode_env.state_file)) is True
+
+
+def test_an_unreadable_state_file_is_not_taken_for_an_old_one(dag_module, tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text("{not json")
+    assert dag_module.state_predates_report_nodes(str(path)) is False
+    path.write_text("[]")
+    assert dag_module.state_predates_report_nodes(str(path)) is False
+    assert dag_module.state_predates_report_nodes(str(tmp_path / "missing.json")) is False
+
+
+def test_the_baseline_full_sync_stamps_the_marker(dag_module, env, monkeypatch):
+    monkeypatch.setattr(dag_module, "_require_baseline_start", lambda *a, **k: None)
+    monkeypatch.setattr(dag_module, "_require_baseline_lock", lambda *a, **k: None)
+    env.state_file.write_text(json.dumps({"last_sync": env.previous.isoformat()}))
+    dag_module.run_baseline_full_sync()
+    written = json.loads(env.state_file.read_text())
+    assert written["report_nodes"] == 1 and _stamp(env.state_file) > env.previous

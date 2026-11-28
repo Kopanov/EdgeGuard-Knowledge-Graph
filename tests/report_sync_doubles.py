@@ -9,7 +9,8 @@ report (``/eventReports/view/<uuid>``), the event metadata (``POST /events/restS
 event and path.
 
 ``ReportGraph`` stands in for the Neo4j client's report methods (``report_node_states``, ``merge_reports_batch``,
-``delete_report_nodes``) over an in-memory node store, with the results the real client returns.
+``restrict_report_nodes``, ``delete_report_nodes``) over an in-memory node store, with the results the real client
+returns.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import requests
 from misp_fakes import Response as _RecordedResponse
 
 import neo4j_client
+import report_nodes as rn
 import report_records as rr
 
 
@@ -191,6 +193,11 @@ class ReportGraph:
         self.calls: List[str] = []
         self.fail_states = False
         self.fail_write: set = set()
+        # A delete that deletes the first ref only and reports a failed statement (``ok`` False), as the client does
+        # when its first statement ran and a later one raised.
+        self.fail_delete = False
+        self.restricts: List[tuple] = []
+        self.fail_restrict = False
         self.on_call: Optional[Callable[[str], None]] = None
 
     def _note(self, name: str) -> None:
@@ -222,6 +229,26 @@ class ReportGraph:
         self.writes.append((label, sorted(r.record_ref for r in rows)))
         return neo4j_client.ReportWriteResult(frozenset(written), failed)
 
+    def restrict_report_nodes(self, label, rows):
+        """The node keeps ``RESTRICTED_KEEP`` only, gets the row's levels and ``links_pending`` (no sector labels in
+        this store)."""
+        self._note("restrict_report_nodes")
+        rows = list(rows)
+        self.restricts.append((label, [dict(r) for r in rows]))
+        if self.fail_restrict:
+            return neo4j_client.ReportWriteResult(frozenset(), {r["record_ref"]: "not written" for r in rows})
+        written = set()
+        for row in rows:
+            node = self.nodes.get(row["record_ref"])
+            if node is None or node.get("label") != label or not node.get("edgeguard_managed"):
+                continue
+            kept = {k: v for k, v in node.items() if k in rn.RESTRICTED_KEEP[label] or k == "label"}
+            kept.update(tlp=row["tlp"], report_tag_tlp=row.get("report_tag_tlp"), links_pending=True)
+            self.nodes[row["record_ref"]] = kept
+            written.add(row["record_ref"])
+        failed = {r["record_ref"]: "not written" for r in rows if r["record_ref"] not in written}
+        return neo4j_client.ReportWriteResult(frozenset(written), failed)
+
     def delete_report_nodes(self, label, record_refs, reason, *, event_id=None):
         self._note("delete_report_nodes")
         refs = list(dict.fromkeys(record_refs))
@@ -230,10 +257,12 @@ class ReportGraph:
             for ref in refs
             if ref in self.nodes and self.nodes[ref].get("label") == label and self.nodes[ref].get("edgeguard_managed")
         ]
+        if self.fail_delete:
+            deleted = deleted[:1]
         for ref in deleted:
             del self.nodes[ref]
         self.deletes.append((label, tuple(refs), reason, event_id, tuple(deleted)))
-        return neo4j_client.ReportDeleteResult(tuple(deleted), True)
+        return neo4j_client.ReportDeleteResult(tuple(deleted), not self.fail_delete)
 
     def seed(self, ref: str, **props: Any) -> None:
         """A node as an earlier run left it."""

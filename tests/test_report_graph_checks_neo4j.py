@@ -233,6 +233,12 @@ def test_an_amber_report_passes_the_restricted_check_and_text_on_it_fails(report
     assert ok is True and detail[TR]["restricted_nodes"] == 1
     assert _complete(raw_driver)[0] is True and _closed(raw_driver)[0] is True
     ref = amber["record_ref"]
+    # 2026-11-28: a stated name list of the link phase is text a restricted node does not hold
+    _set(raw_driver, ref, "SET n.actor_names = ['Stated Actor']")
+    assert _restricted(raw_driver)[0] is False
+    assert _by_label(raw_driver, rgc.RESTRICTED_QUERIES)[TR]["with_other_keys"] == 1
+    _set(raw_driver, ref, "REMOVE n.actor_names SET n.actor_names_dropped = 2, n.technique_ids = ['T1190']")
+    assert _restricted(raw_driver)[0] is True, "a count and ids stay"
     _set(raw_driver, ref, "SET n.title = 'kept text'")
     assert _restricted(raw_driver)[0] is False
     assert _by_label(raw_driver, rgc.RESTRICTED_QUERIES)[TR]["with_other_keys"] == 1
@@ -282,6 +288,18 @@ def test_a_report_without_a_tlp_counts_as_restricted(reports, raw_driver):
             "wrong_sourced_from",
         ),
         ("advisory", "WITH n MATCH (n)-[r:SOURCED_FROM]->() DELETE r", "wrong_sourced_from"),
+        # a second edge to the node's own Source naming the record alone: only "exactly one" catches it
+        (
+            "energy",
+            "WITH n MATCH (s:Source {source_id: 'alienvault_otx'}) "
+            "CREATE (n)-[:SOURCED_FROM {source_refs: [n.record_ref]}]->(s)",
+            "wrong_sourced_from",
+        ),
+        (
+            "advisory",
+            "WITH n MATCH (s:Source {source_id: 'cisa_ics'}) CREATE (n)-[:SOURCED_FROM {source_refs: [n.record_ref]}]->(s)",
+            "wrong_sourced_from",
+        ),
     ],
 )
 def test_each_completeness_defect_is_counted_and_fails(reports, raw_driver, who, cypher, column):
@@ -385,7 +403,39 @@ def test_an_otx_copy_of_a_pulse_that_is_not_public_must_carry_no_pulse_text(repo
     )
     row = _row(raw_driver, rgc.PULSE_COPIES_QUERY, rgc.pulse_copies_params())
     assert (row["judged_edges"], row["with_copies"]) == (3, 1) and rgc.pulse_copies_verdict(row)[0] is False
-    assert row["examples"] == [{"pulse_tlp": "red", "source_refs": [], "keys": ["pulse_tags", "description"]}]
+    assert row["examples"] == [
+        {"kind": "indicator", "tlp": "red", "source_refs": [], "keys": ["pulse_tags", "description"]}
+    ]
+
+
+def _otx_cve(driver, cve_id: str, raw: Dict[str, Any]) -> None:
+    _run(
+        driver,
+        f"MATCH (s:Source {{source_id: 'alienvault_otx'}}) CREATE (c:CVE:{LABEL} {{cve_id: $cve_id}}) "
+        "CREATE (c)-[:SOURCED_FROM {source: 'alienvault_otx', source_refs: [], raw_data: $raw}]->(s)",
+        cve_id=cve_id,
+        raw=json.dumps(raw, default=str),
+    )
+
+
+def test_an_otx_cve_copy_that_is_not_public_must_carry_no_description(reports, raw_driver):
+    """2026-11-28: an OTX indicator of type CVE carries the IOC's description; its copy is judged by the item's TLP
+    (raised by the sync's gate to a stricter known pulse level)."""
+    _otx_cve(raw_driver, "CVE-2026-0001", {"type": "vulnerability", "tlp": "white", "description": "public text"})
+    row = _row(raw_driver, rgc.PULSE_COPIES_QUERY, rgc.pulse_copies_params())
+    assert rgc.pulse_copies_verdict(row)[0] is None, "a white item's copy is not judged"
+    _otx_cve(raw_driver, "CVE-2026-0002", {"type": "vulnerability", "tlp": "amber", "description": None})
+    _otx_cve(raw_driver, "CVE-2026-0003", {"type": "vulnerability", "tlp": "amber", "description": ""})
+    row = _row(raw_driver, rgc.PULSE_COPIES_QUERY, rgc.pulse_copies_params())
+    # a null description is not even parsed; an empty one is judged and holds no text
+    assert (row["judged_edges"], row["judged_cve_edges"], row["with_copies"]) == (1, 1, 0)
+    assert rgc.pulse_copies_verdict(row)[0] is True
+    _otx_cve(raw_driver, "CVE-2026-0004", {"type": "vulnerability", "tlp": "TLP:AMBER", "description": "amber text"})
+    row = _row(raw_driver, rgc.PULSE_COPIES_QUERY, rgc.pulse_copies_params())
+    assert (row["judged_edges"], row["judged_cve_edges"], row["with_copies"]) == (2, 2, 1)
+    assert rgc.pulse_copies_verdict(row)[0] is False
+    assert row["examples"] == [{"kind": "cve", "tlp": "amber", "source_refs": [], "keys": ["description"]}]
+    assert "amber text" not in json.dumps(row, default=str)
 
 
 def test_the_schema_check_on_the_indexes_the_sync_creates(client, raw_driver):

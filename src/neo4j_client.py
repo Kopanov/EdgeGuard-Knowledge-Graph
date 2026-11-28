@@ -38,6 +38,7 @@ import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the In
 import report_nodes  # noqa: E402  — 2026-11-28: the closed schema of the report nodes (stdlib at import)
 import report_records  # noqa: E402  — 2026-11-28: report sources and labels (stdlib at import)
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
+import text_search  # noqa: E402  — 2026-11-28: the full-text index names and definitions (stdlib)
 from attack_urls import ATTACK_URL_MAX_CHARS, attack_page_url  # noqa: E402  — 2026-11-28: ``attack_url``
 from cve_source_facts import CVE_SOURCE_FACT_KEYS  # noqa: E402  — 2026-11-28: kept out of ``raw_data`` (B59)
 from cvss_selection import (  # noqa: E402
@@ -410,6 +411,23 @@ class BatchRowsOutcome(NamedTuple):
     values: List[Any]
     # On failure: ``non_retryable`` or ``retries_exhausted``, then the exception type (never its message).
     reason: str = ""
+    # On failure after the retries: the last error says the database cannot be reached (``_neo4j_unreachable``), as
+    # opposed to an error of the statement or its rows (a lock timeout, a deadlock) that the next statement may not
+    # meet (2026-11-28).
+    unavailable: bool = False
+
+
+def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
+    """Whether *exc* says the database cannot be reached at all (2026-11-28): the driver's ``ServiceUnavailable``
+    (``IncompleteCommit`` and the routing and write-service variants included), a connection or socket error, or a
+    Neo4j code naming an unavailable database or a member that is not the leader. A ``TransientError`` such as a lock
+    timeout or a deadlock is retryable but not this: it belongs to one statement and its rows."""
+    if exc is None:
+        return False
+    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, ConnectionError, OSError)):
+        return True
+    code = getattr(exc, "code", None) or ""
+    return isinstance(code, str) and ("General.DatabaseUnavailable" in code or "Cluster.NotALeader" in code)
 
 
 def _execute_batch_with_retry_rows(
@@ -482,7 +500,7 @@ def _execute_batch_with_retry_rows(
         name,
     )
     _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
-    return BatchRowsOutcome(False, [], f"retries_exhausted {name}")
+    return BatchRowsOutcome(False, [], f"retries_exhausted {name}", _neo4j_unreachable(last_exc))
 
 
 def _emit_batch_permanent_failure(*, label: str, source_id: str, reason: str) -> None:
@@ -2662,10 +2680,17 @@ def report_delete_query(label: str) -> str:
 
 def _report_keep_projection(label: str) -> str:
     """``n {.uuid, ...} AS keep``: what a node write keeps of an EdgeGuard node before it sets the row (its
-    identity and ownership markers, and the link-phase properties only the link writer sets)."""
+    identity and ownership markers, and the link-phase properties only the link writer sets). The link-phase keys
+    that hold a record's stated names (``report_nodes.LINK_PHASE_STATED_LISTS``) are kept only for a row that is not
+    restricted (``row.restricted`` false): a record now amber or red loses them (a null in the map sets nothing)."""
     keys = ("uuid", "first_imported_at", "edgeguard_managed", "edgeguard_enriched")
-    keys += tuple(sorted(report_nodes.LINK_PHASE_NODE_PROPS[label]))
-    return "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in keys) + "} AS keep"
+    stated = report_nodes.LINK_PHASE_STATED_LISTS[label]
+    keys += tuple(sorted(report_nodes.LINK_PHASE_NODE_PROPS[label] - stated))
+    parts = [f".{_validate_prop_name(key)}" for key in keys]
+    for key in sorted(stated):
+        name = _validate_prop_name(key)
+        parts.append(f"{name}: CASE WHEN row.restricted THEN null ELSE n.{name} END")
+    return "n {" + ", ".join(parts) + "} AS keep"
 
 
 def _report_sector_label_clauses() -> str:
@@ -2686,7 +2711,7 @@ def _report_sector_label_clauses() -> str:
 
 
 # The node writes, one literal statement per label (build spec PR4-7). Each row is ``{record_ref, uuid, source_id,
-# content_changed, props}``; ``props`` holds exactly ``report_nodes.ROW_KEYS[label]``, and ``SET n += row.props``
+# content_changed, restricted, props}``; ``props`` holds exactly ``report_nodes.ROW_KEYS[label]``, and ``SET n += row.props``
 # removes a property whose value is null. On a node EdgeGuard created (``edgeguard_managed``) the write first
 # replaces every property with ``keep`` (closed schema: a key the row no longer sets, or one nothing writes, goes);
 # a partner's node only gets the row added. ``links_pending`` becomes true when the record's content changed and
@@ -2735,6 +2760,34 @@ REPORT_MERGE_QUERIES: Dict[str, str] = {
     "VulnerabilityAdvisory": _VULNERABILITY_ADVISORY_MERGE,
 }
 assert set(REPORT_MERGE_QUERIES) == set(REPORT_NODE_LABELS)
+
+
+def _report_restrict_query(label: str) -> str:
+    """The statement that rewrites EdgeGuard report nodes of *label* in place as restricted nodes (2026-11-28): each
+    row ``{record_ref, tlp, report_tag_tlp}`` names a node whose record no longer binds while MISP now gives it a
+    stricter TLP. The node keeps ``report_nodes.RESTRICTED_KEEP[label]`` only (closed schema: the title, summary and
+    every stated text go), gets the row's ``tlp`` and ``report_tag_tlp`` and ``links_pending`` (the link writer
+    stamps its edges' ``tlp`` again), and a ``ThreatReport`` loses its sector labels. A partner's node is never
+    matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
+    if label not in REPORT_NODE_LABELS:
+        raise ValueError(f"{label!r} is not a report label")
+    keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
+    keep += "} AS keep"
+    remove = ""
+    if label == "ThreatReport":
+        remove = "REMOVE " + ", ".join(f"n:{_validate_prop_name(sector)}" for sector in SECTOR_LABELS) + "\n"
+    return (
+        "UNWIND $rows AS row\n"
+        f"MATCH (n:{label} {{record_ref: row.record_ref}}) WHERE n.edgeguard_managed = true\n"
+        f"WITH n, row, {keep}\n"
+        "SET n = keep\n"
+        "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true, n.last_updated = datetime()\n"
+        f"{remove}"
+        "RETURN collect(n.record_ref) AS refs"
+    )
+
+
+REPORT_RESTRICT_QUERIES: Dict[str, str] = {label: _report_restrict_query(label) for label in REPORT_NODE_LABELS}
 
 
 def _report_param_bytes(cypher_row: Mapping[str, Any]) -> int:
@@ -3576,10 +3629,9 @@ class Neo4jClient:
             "CREATE INDEX vulnerabilityadvisory_uuid IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.uuid)",
             "CREATE INDEX threatreport_published IF NOT EXISTS FOR (r:ThreatReport) ON (r.published)",
             "CREATE INDEX vulnerabilityadvisory_published IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.published)",
-            "CREATE FULLTEXT INDEX report_text IF NOT EXISTS FOR (n:ThreatReport|VulnerabilityAdvisory) "
-            "ON EACH [n.title, n.summary]",
-            "CREATE FULLTEXT INDEX entity_text IF NOT EXISTS FOR (n:ThreatActor|Malware|Tool|Technique|Tactic) "
-            "ON EACH [n.name, n.description]",
+            # The definitions live in ``text_search`` (one source for the writer and the search routes).
+            text_search.REPORT_TEXT_INDEX_DEFINITION,
+            text_search.ENTITY_TEXT_INDEX_DEFINITION,
         ]
 
         success_count = 0
@@ -5832,8 +5884,10 @@ class Neo4jClient:
         and ``REPORT_BATCH_BYTES`` of parameters (``REPORT_MERGE_QUERIES[label]``), each retried on a transient
         error; a statement returns the ``record_ref`` of every node it wrote, so a row it did not write (its
         ``Source`` node missing) counts as failed (``not written``). A batch that fails is written again one row at
-        a time, so one bad row costs only itself; once a row fails with Neo4j unavailable, the rows left are not
-        attempted.
+        a time, so one bad row costs only itself; once a row fails because Neo4j cannot be reached
+        (``BatchRowsOutcome.unavailable``: the driver's ``ServiceUnavailable``, a connection error, an unavailable
+        database), the rows left are not attempted. A row whose own statement keeps failing (a lock timeout, a
+        deadlock) fails alone, and the rows after it are still written.
 
         *states*: the stored state of the nodes by ``record_ref`` (``report_node_states``). A node absent from it,
         or whose ``record_digest``, ``tlp`` or ``node_rules_version`` differs from its row, gets
@@ -5873,6 +5927,7 @@ class Neo4jClient:
                         "uuid": row.uuid.lower(),
                         "source_id": row.source_id,
                         "content_changed": changed,
+                        "restricted": bool(row.restricted),
                         "props": dict(row.props),
                     },
                 )
@@ -5916,7 +5971,7 @@ class Neo4jClient:
                 continue
             if len(batch) == 1:
                 failed[batch[0][0].record_ref] = outcome.reason
-                unavailable = outcome.reason.startswith("retries_exhausted")
+                unavailable = outcome.unavailable
                 continue
             logger.warning(
                 "[REPORT-NODES] %s: a batch of %d rows failed (%s); writing its rows one at a time",
@@ -5933,7 +5988,7 @@ class Neo4jClient:
                     _settle([single], one)
                 else:
                     failed[single[0].record_ref] = one.reason
-                    unavailable = one.reason.startswith("retries_exhausted")
+                    unavailable = one.unavailable
 
         restricted = sum(1 for row, _ in sendable if row.record_ref in written and row.restricted)
         logger.info(
@@ -5955,6 +6010,55 @@ class Neo4jClient:
                 ", ".join(f"{why}: {n}" for why, n in sorted(reasons.items())),
                 ", ".join(sorted(failed)[:10]),
             )
+        return ReportWriteResult(frozenset(written), failed)
+
+    def restrict_report_nodes(self, label: str, rows: Sequence[Mapping[str, Any]]) -> ReportWriteResult:
+        """Rewrite EdgeGuard report nodes of *label* as restricted nodes at a stricter TLP (2026-11-28): the nodes of
+        records whose rows no longer bind while MISP now gives them a stricter TLP (the sync's
+        ``_restrict_unbound_report_nodes``; tighten only). *rows*: ``{record_ref, tlp, report_tag_tlp}``; a row whose
+        ``tlp`` is not a restricted level (amber, amber+strict, red) is refused and never sent. One statement
+        (``REPORT_RESTRICT_QUERIES[label]``) per ``REPORT_BATCH_ROWS`` rows, retried on a transient error; a ref the
+        statement did not return (no such EdgeGuard node) counts as ``not written``. Logs counts and refs only.
+        Raises ValueError for any other *label*."""
+        if label not in REPORT_RESTRICT_QUERIES:
+            raise ValueError(f"{label!r} is not a report label")
+        query = REPORT_RESTRICT_QUERIES[label]
+        source_id = next(src for src, lbl in report_records.REPORT_LABELS.items() if lbl == label)
+        failed: Dict[str, str] = {}
+        sendable: List[Dict[str, Any]] = []
+        for row in rows:
+            ref = row.get("record_ref") if isinstance(row, Mapping) else None
+            level = report_records.tlp_level(row.get("tlp")) if isinstance(row, Mapping) else None
+            if not isinstance(ref, str) or not ref:
+                continue
+            if level is None or level in report_records.PUBLIC_TLP:
+                failed[ref] = "not a restricted level"
+                continue
+            report_tag = report_records.tlp_level(row.get("report_tag_tlp"))
+            sendable.append({"record_ref": ref, "tlp": level, "report_tag_tlp": report_tag})
+        written: set = set()
+        if sendable and not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=restrict %s: no connection to Neo4j", label)
+            failed.update({row["record_ref"]: "no connection to Neo4j" for row in sendable})
+            sendable = []
+        for start in range(0, len(sendable), REPORT_BATCH_ROWS):
+            batch = sendable[start : start + REPORT_BATCH_ROWS]
+            outcome = _execute_batch_with_retry_rows(
+                self.driver,
+                query,
+                label=label,
+                source_id=source_id,
+                batch_len=len(batch),
+                query_kwargs={"rows": batch},
+            )
+            returned = {value for value in outcome.values if isinstance(value, str)} if outcome.ok else set()
+            for row in batch:
+                if row["record_ref"] in returned:
+                    written.add(row["record_ref"])
+                else:
+                    failed[row["record_ref"]] = "not written" if outcome.ok else outcome.reason
+        if written or failed:
+            logger.info("[REPORT-NODES] %s: %d restricted in place, %d failed", label, len(written), len(failed))
         return ReportWriteResult(frozenset(written), failed)
 
     def report_node_states(self) -> Optional[List[Dict[str, Any]]]:

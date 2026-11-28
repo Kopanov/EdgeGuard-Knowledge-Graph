@@ -112,8 +112,14 @@ SPEC_RESTRICTED_ROW = {
     "report_tag_tlp", "misp_event_ids", "misp_report_timestamp", "record_digest", "node_rules_version",
     "description_edited",
 }  # fmt: skip
+# 2026-11-28 (review): the link-phase lists of a record's stated names are not kept on a restricted node (the spec's
+# §3.4 kept every link-phase key; a restricted node holds no stated text).
+SPEC_STATED_LISTS = {TR: {"malware_names", "actor_names", "invalid_attack_ids"}, VA: set()}
 SPEC_RESTRICTED_KEEP = {
-    TR: SPEC_RESTRICTED_ROW | {"indicator_count", "indicators_listed"} | SPEC_MARKERS | SPEC_LINK_PHASE[TR],
+    TR: SPEC_RESTRICTED_ROW
+    | {"indicator_count", "indicators_listed"}
+    | SPEC_MARKERS
+    | (SPEC_LINK_PHASE[TR] - SPEC_STATED_LISTS[TR]),
     VA: SPEC_RESTRICTED_ROW | {"kind", "cve_count", "product_count"} | SPEC_MARKERS | SPEC_LINK_PHASE[VA],
 }
 
@@ -124,6 +130,8 @@ def test_the_schema_is_the_specified_one(label):
     assert rn.MARKERS == SPEC_MARKERS
     assert rn.LINK_PHASE_NODE_PROPS[label] == SPEC_LINK_PHASE[label]
     assert rn.RESTRICTED_KEEP[label] == SPEC_RESTRICTED_KEEP[label]
+    assert rn.LINK_PHASE_STATED_LISTS[label] == SPEC_STATED_LISTS[label]
+    assert "actor_names_dropped" in rn.RESTRICTED_KEEP[label] or label == VA, "a count, not a name list"
     assert rn.ALLOWED[label] == SPEC_ROW_KEYS[label] | SPEC_MARKERS | SPEC_LINK_PHASE[label]
     for never in ("title", "summary", "summary_truncated", "description_length"):
         assert never not in rn.RESTRICTED_KEEP[label]
@@ -527,7 +535,7 @@ def test_no_string_of_a_real_row_exceeds_the_caps():
 
 # The rule version of the rules in this commit, with the default zone detection threshold (1.5). It changes with
 # any table or cap the rows depend on: update the pin together with that change.
-PINNED_NODE_RULES_VERSION = "nodes-v1|25cad8992d28"
+PINNED_NODE_RULES_VERSION = "nodes-v1|6872711442a2"
 
 
 def test_node_rules_version_is_pinned():

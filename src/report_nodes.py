@@ -7,14 +7,15 @@ a CISA ICS advisory a ``VulnerabilityAdvisory``. This module is the pure part of
   property), ``MARKERS`` (identity and bookkeeping the writer sets itself), ``LINK_PHASE_NODE_PROPS`` (the link
   counters and link state only the link writer sets; a node write keeps them), ``ALLOWED`` (the three together:
   no other key may stay on an EdgeGuard node) and ``RESTRICTED_KEEP`` (what an amber or red node keeps: ids, dates,
-  counts and markers, never a title, summary or other stated text);
+  counts, markers and the link state, never a title, summary or other stated text: the stated name lists of the link
+  phase, ``LINK_PHASE_STATED_LISTS``, are not kept either);
 * ``node_row(record, ...)``: the row of one record, every key of ``ROW_KEYS[label]`` set, the texts and lists cut
   to the graph's caps (``TEXT_CAPS``, ``LIST_CAPS``) with a ``<field>_truncated`` flag for every capped list, and
   every key outside ``RESTRICTED_KEEP`` None for a restricted TLP. The description itself never enters the row:
   ``summary`` is ``text_caps.cap_text`` of it (500 characters);
 * ``NODE_RULES_VERSION``: a digest of every rule a row depends on beyond the record (zone tables and keyword
-  detection, the ICS sector and country tables, the text caps, the schema and caps here). A node whose stored
-  version differs is written again;
+  detection, the ICS sector and country tables, the text caps, the schema and caps here). An incremental sync writes
+  a record of the events it lists again when its node's stored version differs; a full sync writes every record;
 * ``API_FIELDS``, ``API_FIELDS_RESTRICTED`` and ``api_projection``: the properties an API answer may show of a
   report node.
 
@@ -177,6 +178,14 @@ LINK_PHASE_NODE_PROPS: Dict[str, FrozenSet[str]] = {
 ALLOWED: Dict[str, FrozenSet[str]] = {
     label: ROW_KEYS[label] | MARKERS | LINK_PHASE_NODE_PROPS[label] for label in REPORT_NODE_LABELS
 }
+# The link-phase keys that hold what a record states in its own words (2026-11-28): the malware and actor names as
+# the pulse spells them, and the ATT&CK values that are no valid id. A restricted node keeps the other link-phase
+# keys (counters, ids, link state) and never these: a node write removes them when its row is restricted, and the
+# link writer writes them as null for a restricted record (``actor_names_dropped`` is a count and stays).
+LINK_PHASE_STATED_LISTS: Dict[str, FrozenSet[str]] = {
+    THREAT_REPORT: frozenset(("malware_names", "actor_names", "invalid_attack_ids")),
+    VULNERABILITY_ADVISORY: frozenset(),
+}
 
 # What a restricted (amber, amber+strict, red, unknown) node keeps of its row: ids, dates, counts and bookkeeping.
 # Never the title, summary, summary_truncated or description_length (build spec B14).
@@ -201,13 +210,15 @@ RESTRICTED_ROW_KEYS: Dict[str, FrozenSet[str]] = {
     VULNERABILITY_ADVISORY: frozenset(_RESTRICTED_COMMON + ("kind", "cve_count", "product_count")),
 }
 RESTRICTED_KEEP: Dict[str, FrozenSet[str]] = {
-    label: RESTRICTED_ROW_KEYS[label] | MARKERS | LINK_PHASE_NODE_PROPS[label] for label in REPORT_NODE_LABELS
+    label: RESTRICTED_ROW_KEYS[label] | MARKERS | (LINK_PHASE_NODE_PROPS[label] - LINK_PHASE_STATED_LISTS[label])
+    for label in REPORT_NODE_LABELS
 }
 
 for _label in REPORT_NODE_LABELS:
     assert not ROW_KEYS[_label] & MARKERS, f"{_label}: a row key is a marker"
     assert not ROW_KEYS[_label] & LINK_PHASE_NODE_PROPS[_label], f"{_label}: a row key is a link-phase key"
     assert RESTRICTED_ROW_KEYS[_label] <= ROW_KEYS[_label], f"{_label}: a restricted key is no row key"
+    assert LINK_PHASE_STATED_LISTS[_label] <= LINK_PHASE_NODE_PROPS[_label], f"{_label}: a stated list is no link key"
 
 # --------------------------------------------------------------------------- #
 # Caps (build spec §3.6)

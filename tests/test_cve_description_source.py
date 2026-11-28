@@ -191,7 +191,9 @@ def _record_text(item: dict) -> dict:
 def _without_nvd(*sources: str) -> dict:
     """The records of CVE-2025-21042 without NVD's: the real KEV and OTX attributes (the OTX block given a
     ``description`` field), and the real CISA ICS attribute of CVE-2025-14272 named for it."""
-    otx = _with_comment_meta(attribute("CVE-2025-21042__source:AlienVault-OTX"), description="Samsung RCE")
+    otx = _with_comment_meta(
+        attribute("CVE-2025-21042__source:AlienVault-OTX"), description="Samsung RCE", pulse_tlp="white"
+    )
     ics = attribute("CVE-2025-14272__source:CISA-ICS")
     ics["value"] = "CVE-2025-21042"
     records = {"kev": synced_key("CVE-2025-21042__source:CISA-KEV"), "otx": synced(otx), "ics": synced(ics)}
@@ -336,8 +338,19 @@ class TestSyncedDescription:
         assert not item["nvd_record"]
 
     def test_an_otx_block_with_a_description_gives_it(self):
-        otx = _with_comment_meta(attribute("CVE-2025-21042__source:AlienVault-OTX"), description="Samsung RCE")
+        otx = _with_comment_meta(
+            attribute("CVE-2025-21042__source:AlienVault-OTX"), description="Samsung RCE", pulse_tlp="white"
+        )
         assert synced(otx)["description"] == "Samsung RCE"
+
+    @pytest.mark.parametrize("pulse_tlp", ["", "amber", "red"])
+    def test_an_otx_block_of_a_pulse_that_is_not_public_gives_no_description(self, pulse_tlp):
+        """2026-11-28: the OTX copy gate binds an OTX indicator of type CVE too: its description stays only for a
+        public pulse (the real attribute's ``pulse_tlp`` is empty: written before the writer recorded it)."""
+        otx = _with_comment_meta(
+            attribute("CVE-2025-21042__source:AlienVault-OTX"), description="Samsung RCE", pulse_tlp=pulse_tlp
+        )
+        assert synced(otx)["description"] is None
 
     def test_nvd_meta_without_a_description_or_unreadable_gives_none(self):
         no_description = _with_comment_meta(attribute("CVE-2025-21042__source:NVD"), description=None)

@@ -14,7 +14,8 @@ edge to its Source. This module holds the statements and verdicts that judge the
 * 17e: no string on a node or an edge incident to one exceeds ``STRING_CAP`` and no list item its cap; no raw text;
 * 17f: a restricted node (anything but white, clear, green; a missing or unknown ``tlp`` included) holds only
   ``RESTRICTED_NODE_KEYS``, no sector label and no edge with stated text (``EDGE_TEXT_KEYS``);
-* 17g: an OTX indicator's ``SOURCED_FROM`` copy of a pulse that is not public carries none of the pulse's text;
+* 17g: an OTX indicator's ``SOURCED_FROM`` copy of a pulse that is not public carries none of the pulse's text, and
+  an OTX CVE or Vulnerability item's copy whose TLP is not public carries no description;
 * 17h: every ``alienvault_otx:`` / ``cisa_ics:`` record reference an item's ``SOURCED_FROM`` cites resolves to a
   report node, those on the collectors' ``report_pending`` and ``report_not_in_misp`` lists excluded and listed;
 * 17u: an EdgeGuard report node holds no key outside ``ALLOWED_NODE_KEYS`` (the closed schema).
@@ -222,15 +223,21 @@ _RESTRICTED_COMMON = (
     "node_rules_version",
     "description_edited",
 )
+# The link-phase keys that hold a record's stated names (``report_nodes.LINK_PHASE_STATED_LISTS``): a restricted node
+# holds none of them.
+LINK_PHASE_STATED_KEYS: Dict[str, FrozenSet[str]] = {
+    THREAT_REPORT: frozenset(("malware_names", "actor_names", "invalid_attack_ids")),
+    VULNERABILITY_ADVISORY: frozenset(),
+}
 # Every key a restricted report node may hold (17f, build spec B14): ids, dates, counts, markers and link state;
-# never a title, summary, summary_truncated or description_length.
+# never a title, summary, summary_truncated, description_length or a stated name list.
 RESTRICTED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(_RESTRICTED_COMMON + ("indicator_count", "indicators_listed"))
     | MARKER_KEYS
-    | LINK_PHASE_KEYS[THREAT_REPORT],
+    | (LINK_PHASE_KEYS[THREAT_REPORT] - LINK_PHASE_STATED_KEYS[THREAT_REPORT]),
     VULNERABILITY_ADVISORY: frozenset(_RESTRICTED_COMMON + ("kind", "cve_count", "product_count"))
     | MARKER_KEYS
-    | LINK_PHASE_KEYS[VULNERABILITY_ADVISORY],
+    | (LINK_PHASE_KEYS[VULNERABILITY_ADVISORY] - LINK_PHASE_STATED_KEYS[VULNERABILITY_ADVISORY]),
 }
 # The keys a node write always sets to a value (17c), by label and by open (white, clear, green) or restricted TLP.
 _REQUIRED_COMMON = (
@@ -789,18 +796,38 @@ def restricted_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[
 # whose copy holds one is skipped before APOC parses the JSON; a quote inside a JSON string value is escaped, so the
 # spelling can only be a key of the item. Every other edge with a JSON copy is parsed and judged by its pulse level.
 PUBLIC_PULSE_TLP_MARKERS: Tuple[str, ...] = tuple(f'"pulse_tlp": "{level}"' for level in PUBLIC_TLP)
+# An OTX indicator of type CVE carries the IOC's OTX description (``OTX_META.description``; a pulse's
+# ``cve_references`` CVE carries none) and its item no ``pulse_tlp``; the sync's copy gate keeps it only for a public pulse
+# whose tags are public and raises the item's TLP to a stricter known pulse level, so a CVE or Vulnerability copy
+# (``raw_data``, replaced on every CVE write) is judged by its item's ``tlp``: one that is not public (unknown or empty
+# included) must hold no description.
 PULSE_COPIES_QUERY = (
+    "CALL { "
     "MATCH (:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
     "WHERE r.raw_data STARTS WITH '{' AND NOT any(m IN $public_markers WHERE r.raw_data CONTAINS m) "
     "WITH r, apoc.convert.fromJsonMap(r.raw_data) AS item "
     "WITH r, item, toLower(trim(coalesce(toString(item.pulse_tlp), ''))) AS level "
     "WITH r, item, CASE WHEN level STARTS WITH 'tlp:' THEN trim(substring(level, 4)) ELSE level END AS level "
     "WHERE NOT level IN $public "
-    "WITH r, level, [k IN $copy_keys WHERE item[k] IS NOT NULL AND NOT item[k] IN ['', []]] AS copies "
-    "RETURN count(r) AS judged_edges, sum(CASE WHEN size(copies) > 0 THEN 1 ELSE 0 END) AS with_copies, "
-    "collect(CASE WHEN size(copies) > 0 THEN {pulse_tlp: level, source_refs: r.source_refs[..3], keys: copies} END)"
+    "RETURN r, 'indicator' AS kind, level, "
+    "[k IN $copy_keys WHERE item[k] IS NOT NULL AND NOT item[k] IN ['', []]] AS copies "
+    "UNION ALL "
+    "MATCH (v)-[r:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+    "WHERE (v:CVE OR v:Vulnerability) AND r.raw_data STARTS WITH '{' AND r.raw_data CONTAINS $description_marker "
+    "WITH r, apoc.convert.fromJsonMap(r.raw_data) AS item "
+    "WITH r, item, toLower(trim(coalesce(toString(item.tlp), ''))) AS level "
+    "WITH r, item, CASE WHEN level STARTS WITH 'tlp:' THEN trim(substring(level, 4)) ELSE level END AS level "
+    "WHERE NOT level IN $public "
+    "RETURN r, 'cve' AS kind, level, "
+    "[k IN ['description'] WHERE item[k] IS NOT NULL AND NOT item[k] IN ['', []]] AS copies "
+    "} "
+    "RETURN count(r) AS judged_edges, sum(CASE WHEN kind = 'cve' THEN 1 ELSE 0 END) AS judged_cve_edges, "
+    "sum(CASE WHEN size(copies) > 0 THEN 1 ELSE 0 END) AS with_copies, "
+    "collect(CASE WHEN size(copies) > 0 THEN {kind: kind, tlp: level, source_refs: r.source_refs[..3], keys: copies} END)"
     "[..10] AS examples"
 )
+# The JSON spelling of a description with a string value in a ``raw_data`` (``json.dumps`` separators).
+DESCRIPTION_MARKER = '"description": "'
 
 
 def pulse_copies_params() -> Dict[str, Any]:
@@ -808,17 +835,19 @@ def pulse_copies_params() -> Dict[str, Any]:
         "public": list(PUBLIC_TLP),
         "public_markers": list(PUBLIC_PULSE_TLP_MARKERS),
         "copy_keys": list(OTX_COPY_TEXT_KEYS),
+        "description_marker": DESCRIPTION_MARKER,
     }
 
 
 def pulse_copies_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
     """17g: fails when an OTX indicator's ``SOURCED_FROM`` copy (``raw_data``, written when the edge was created: the
-    first pulse of each edge) of a pulse that is not public (unknown or empty included) holds pulse text; informational
-    when no copy is of such a pulse (live data has none)."""
+    first pulse of each edge) of a pulse that is not public (unknown or empty included) holds pulse text, or when an
+    OTX CVE or Vulnerability copy whose item TLP is not public holds a description; informational when no copy is
+    judged (live data has none)."""
     detail = dict(row)
     judged = _count(row, "judged_edges")
     if not judged:
-        detail["note"] = "not exercised: no OTX indicator copy of a pulse that is not public"
+        detail["note"] = "not exercised: no OTX copy of a pulse or item that is not public"
     return set_verdict(_count(row, "with_copies"), judged), detail
 
 

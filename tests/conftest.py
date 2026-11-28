@@ -211,8 +211,9 @@ _REAL_REQUESTS_SESSION = requests.sessions.Session
 
 
 class NetworkAccessBlocked(requests.exceptions.ConnectionError):
-    """A test reached ``requests.Session.get`` / ``post`` without opting in (``@pytest.mark.network``). A
-    ConnectionError, so code under test sees what an unreachable host gives, without a request leaving the machine."""
+    """A test reached ``requests.Session.request`` (every requests call: ``requests.get`` / ``post`` / ``request``,
+    ``Session.get`` / ``post`` / ``head`` / ...) without opting in (``@pytest.mark.network``). A ConnectionError, so
+    code under test sees what an unreachable host gives, without a request leaving the machine."""
 
 
 def _sync_classes(request) -> list:
@@ -244,15 +245,16 @@ def _report_sync_seam(request, monkeypatch):
     MagicMock Neo4j client, and fail the run. Here they answer: no report rows, the test MISP's writer organisation,
     no report node. Tests of the real methods opt out with ``@pytest.mark.report_fetch``.
 
-    And ``requests.Session.get`` / ``post`` raise ``NetworkAccessBlocked`` (a ConnectionError) unless the test opts
-    in with ``@pytest.mark.network``: no test request leaves the machine, whatever a stand-in forgot to replace."""
+    And ``requests.Session.request`` raises ``NetworkAccessBlocked`` (a ConnectionError) unless the test opts in with
+    ``@pytest.mark.network``. Every requests call goes through it (``requests.get`` / ``post`` / ``request`` build a
+    Session and call ``Session.request``; ``Session.get`` / ``post`` / ``head`` / ``put`` / ``patch`` / ``delete`` /
+    ``options`` call ``self.request``), so no test request leaves the machine, whatever a stand-in forgot to replace."""
     if request.node.get_closest_marker("network") is None:
 
-        def _blocked(self, url, *args, **kwargs):
-            raise NetworkAccessBlocked(f"network access in a test without @pytest.mark.network: {url}")
+        def _blocked(self, method, url, *args, **kwargs):
+            raise NetworkAccessBlocked(f"network access in a test without @pytest.mark.network: {method} {url}")
 
-        monkeypatch.setattr(_REAL_REQUESTS_SESSION, "get", _blocked)
-        monkeypatch.setattr(_REAL_REQUESTS_SESSION, "post", _blocked)
+        monkeypatch.setattr(_REAL_REQUESTS_SESSION, "request", _blocked)
     if request.node.get_closest_marker("report_fetch") is not None:
         return
     for cls in _sync_classes(request):

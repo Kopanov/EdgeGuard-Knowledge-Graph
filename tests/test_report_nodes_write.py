@@ -138,10 +138,28 @@ def _no_waiting(monkeypatch):
 # --------------------------------------------------------------------------- T4-25 the statement contract
 
 
-def _keep_keys(query):
+def _keep_entries(query):
     match = re.search(r"WITH n, row, s, n \{([^}]*)\} AS keep", query)
     assert match, "the keep projection"
-    return {key.strip().lstrip(".") for key in match.group(1).split(",")}
+    return [entry.strip() for entry in match.group(1).split(",")]
+
+
+def _keep_keys(query):
+    """The keys the keep projection copies whatever the row (``.key``)."""
+    return {entry[1:] for entry in _keep_entries(query) if entry.startswith(".")}
+
+
+def _keep_unless_restricted(query):
+    """The keys it copies only for a row that is not restricted (``key: CASE WHEN row.restricted THEN null ELSE
+    n.key END``)."""
+    out = set()
+    for entry in _keep_entries(query):
+        if entry.startswith("."):
+            continue
+        key, _, value = entry.partition(":")
+        assert value.strip() == f"CASE WHEN row.restricted THEN null ELSE n.{key.strip()} END", entry
+        out.add(key.strip())
+    return out
 
 
 @pytest.mark.parametrize("label", [TR, VA])
@@ -151,10 +169,12 @@ def test_the_node_write_statement_contract(label):
     assert "ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()" in query
     assert nc._enriched_on_match_clause("n") in query, "the shared-database ON MATCH clause, verbatim"
     assert query.index("MATCH (s:Source {source_id: row.source_id})") < query.index(f"MERGE (n:{label}")
-    # closed schema: an EdgeGuard node keeps its markers and the link-phase properties, then gets the row
+    # closed schema: an EdgeGuard node keeps its markers and the link-phase properties, then gets the row; the
+    # link-phase lists of stated names only while the row is not restricted (an amber or red record loses them)
     assert _keep_keys(query) == {"uuid", "first_imported_at", "edgeguard_managed", "edgeguard_enriched"} | set(
-        rn.LINK_PHASE_NODE_PROPS[label]
+        rn.LINK_PHASE_NODE_PROPS[label] - rn.LINK_PHASE_STATED_LISTS[label]
     )
+    assert _keep_unless_restricted(query) == set(rn.LINK_PHASE_STATED_LISTS[label])
     assert "FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)" in query
     assert "SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime()" in query
     assert (
@@ -206,7 +226,8 @@ def test_the_write_passes_a_timeout_reads_its_result_and_sends_the_row_keys(labe
     sent = params["rows"]
     assert [r["record_ref"] for r in sent] == [row.record_ref for row in rows]
     for cypher_row, row in zip(sent, rows, strict=True):
-        assert set(cypher_row) == {"record_ref", "uuid", "source_id", "content_changed", "props"}
+        assert set(cypher_row) == {"record_ref", "uuid", "source_id", "content_changed", "restricted", "props"}
+        assert cypher_row["restricted"] is row.restricted is False
         assert set(cypher_row["props"]) == rn.ROW_KEYS[label]
         assert cypher_row["uuid"] == rr.report_uuid(row.record_ref, label)
         assert cypher_row["source_id"] == rr.REPORT_SOURCES[0 if label == TR else 1]
@@ -540,3 +561,201 @@ def test_nothing_to_delete_runs_nothing(monkeypatch):
     client = _client()
     assert client.delete_report_nodes(TR, [], "row_deleted") == nc.ReportDeleteResult((), True)
     assert client.driver.calls == [] and seen == []
+
+
+# --------------------------------------------------------------------------- 2026-11-28 review
+
+
+def test_a_lasting_lock_timeout_fails_its_row_alone(monkeypatch):
+    """A row whose statement keeps failing with a TransientError (a lock held on its node) fails alone: Neo4j is
+    reachable, so the rows after it and the later batches are still written."""
+    monkeypatch.setattr(nc, "REPORT_BATCH_ROWS", 2)
+    rows = _rows(TR)
+    poisoned = rows[0].record_ref
+
+    def answer(query, params):
+        sent = [r["record_ref"] for r in params["rows"]]
+        if poisoned in sent:
+            error = nc.neo4j_exceptions.TransientError("lock")
+            error.code = "Neo.TransientError.Transaction.LockAcquisitionTimeout"
+            raise error
+        return {"refs": sent}
+
+    client = _client(answer)
+    result = client.merge_reports_batch(TR, rows)
+    assert result.failed == {poisoned: "retries_exhausted TransientError"}
+    assert result.written == {row.record_ref for row in rows[1:]}
+    assert "not attempted (Neo4j unavailable)" not in result.failed.values()
+
+
+@pytest.mark.parametrize(
+    "error, unreachable",
+    [
+        (nc.neo4j_exceptions.ServiceUnavailable("down"), True),
+        (ConnectionResetError("reset"), True),
+        (nc.neo4j_exceptions.TransientError("deadlock"), False),
+        (nc.neo4j_exceptions.ClientError("bad"), False),
+        (None, False),
+    ],
+)
+def test_unreachable_is_judged_by_the_error(error, unreachable):
+    assert nc._neo4j_unreachable(error) is unreachable
+
+
+def test_an_unavailable_database_code_is_unreachable():
+    error = nc.neo4j_exceptions.TransientError("x")
+    error.code = "Neo.TransientError.General.DatabaseUnavailable"
+    assert nc._neo4j_unreachable(error) is True
+
+
+def _stated_list_row(label, *, tlp):
+    return _node_row(OTX_RECORDS[0] if label == TR else ICS_RECORDS[0], tlp=tlp)
+
+
+@pytest.mark.parametrize("tlp, restricted", [("white", False), ("amber", True), ("red", True)])
+def test_the_row_says_whether_it_is_restricted(tlp, restricted):
+    client = _client()
+    row = _stated_list_row(TR, tlp=tlp)
+    client.merge_reports_batch(TR, [row])
+    (cypher_row,) = client.driver.calls[0][1]["rows"]
+    assert cypher_row["restricted"] is restricted is row.restricted
+
+
+# --------------------------------------------------------------------------- restrict in place
+
+
+@pytest.mark.parametrize("label", [TR, VA])
+def test_the_restrict_statement_contract(label):
+    query = nc.REPORT_RESTRICT_QUERIES[label]
+    assert f"MATCH (n:{label} {{record_ref: row.record_ref}}) WHERE n.edgeguard_managed = true" in query
+    keep = re.search(r"WITH n, row, n \{([^}]*)\} AS keep", query)
+    assert keep and {k.strip().lstrip(".") for k in keep.group(1).split(",")} == set(rn.RESTRICTED_KEEP[label])
+    assert "SET n = keep" in query
+    assert "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true" in query
+    from sector_labels import SECTOR_LABELS
+
+    if label == TR:
+        assert "REMOVE " + ", ".join(f"n:{sector}" for sector in SECTOR_LABELS) in query
+    else:
+        assert "REMOVE" not in query
+    assert "apoc." not in query and "MERGE" not in query and "DELETE" not in query
+    assert query.rstrip().endswith("RETURN collect(n.record_ref) AS refs")
+
+
+def test_restrict_sends_only_restricted_levels_with_a_timeout():
+    client = _client()
+    rows = [
+        {"record_ref": "cisa_ics:ICSA-26-001-01", "tlp": "amber", "report_tag_tlp": "amber"},
+        {"record_ref": "cisa_ics:ICSA-26-001-02", "tlp": "TLP:RED", "report_tag_tlp": None},
+        {"record_ref": "cisa_ics:ICSA-26-001-03", "tlp": "white", "report_tag_tlp": None},
+    ]
+    result = client.restrict_report_nodes(VA, rows)
+    (call,) = client.driver.calls
+    query, params, timeout = call
+    assert query == nc.REPORT_RESTRICT_QUERIES[VA] and timeout and timeout > 0
+    assert params["rows"] == [
+        {"record_ref": "cisa_ics:ICSA-26-001-01", "tlp": "amber", "report_tag_tlp": "amber"},
+        {"record_ref": "cisa_ics:ICSA-26-001-02", "tlp": "red", "report_tag_tlp": None},
+    ]
+    assert result.written == {"cisa_ics:ICSA-26-001-01", "cisa_ics:ICSA-26-001-02"}
+    assert result.failed == {"cisa_ics:ICSA-26-001-03": "not a restricted level"}
+    (read,) = client.driver.results
+    assert read.single_calls == 1 and read.consumed == 1
+
+
+def test_restrict_counts_a_ref_not_returned_and_a_failed_statement():
+    client = _client(lambda query, params: {"refs": []})
+    result = client.restrict_report_nodes(VA, [{"record_ref": "cisa_ics:ICSA-26-001-01", "tlp": "amber"}])
+    assert result.written == frozenset() and result.failed == {"cisa_ics:ICSA-26-001-01": "not written"}
+
+    def raising(query, params):
+        raise nc.neo4j_exceptions.ClientError("cannot store a value")
+
+    client = _client(raising)
+    result = client.restrict_report_nodes(VA, [{"record_ref": "cisa_ics:ICSA-26-001-01", "tlp": "amber"}])
+    assert result.failed == {"cisa_ics:ICSA-26-001-01": "non_retryable ClientError"}
+    with pytest.raises(ValueError):
+        client.restrict_report_nodes("Indicator", [])
+
+
+# --------------------------------------------------------------------------- the writer pin (PR4-6 item 1)
+
+_REPORT_LABEL_RE = r"(?:ThreatReport|VulnerabilityAdvisory)"
+_CLAUSE_RE = re.compile(
+    r"\b(ON CREATE SET|ON MATCH SET|SET|REMOVE|MATCH|MERGE|WITH|UNWIND|WHERE|RETURN|FOREACH|DETACH DELETE|DELETE|"
+    r"CALL|ORDER BY|LIMIT|CREATE)\b"
+)
+
+
+def _report_statements():
+    """Every statement that may write a report node: the runtime statements of the report writers, and every string
+    literal (f-strings with their placeholders) of the writer modules that names a report label."""
+    import ast
+
+    statements = {f"merge {label}": nc.REPORT_MERGE_QUERIES[label] for label in rn.REPORT_NODE_LABELS}
+    statements.update({f"restrict {label}": nc.REPORT_RESTRICT_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
+    statements.update({f"delete {label}": nc.report_delete_query(label) for label in rn.REPORT_NODE_LABELS})
+    for module in ("neo4j_client.py", "enrichment_jobs.py"):
+        tree = ast.parse((TESTS.parent / "src" / module).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            elif isinstance(node, ast.JoinedStr):
+                text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+            else:
+                continue
+            if re.search(_REPORT_LABEL_RE, text):
+                statements[f"{module}:{node.lineno}"] = text
+    return statements
+
+
+def _report_vars(statement):
+    bound = {"rep"}
+    bound |= set(re.findall(rf"\((\w+)(?::\w+)*:{_REPORT_LABEL_RE}\b", statement))
+    bound |= set(re.findall(rf"\b(\w+):{_REPORT_LABEL_RE}\b", statement))
+    return bound - {"n_", ""}
+
+
+def _written_props(statement):
+    """``(var, prop)`` of every property a SET (``ON CREATE`` / ``ON MATCH``, in a FOREACH too) or REMOVE clause
+    writes."""
+    parts = _CLAUSE_RE.split(statement)
+    out = set()
+    for keyword, body in zip(parts[1::2], parts[2::2], strict=True):
+        if keyword.endswith("SET"):
+            out |= set(re.findall(r"\b(\w+)\.(\w+)\s*=(?!=)", body))
+        elif keyword == "REMOVE":
+            out |= set(re.findall(r"\b(\w+)\.(\w+)\b", body))
+    return out
+
+
+def test_every_report_writer_sets_only_allowed_keys():
+    """PR4-6 item 1: no statement sets or removes a property of a report node outside ``ALLOWED[label]`` (row keys,
+    markers, link-phase keys). The SOURCED_FROM edge of the node write is ``r`` and is not a report node."""
+    statements = _report_statements()
+    judged = {}
+    for name, statement in statements.items():
+        vars_ = _report_vars(statement)
+        labels = set(re.findall(r"\b(ThreatReport|VulnerabilityAdvisory)\b", statement))
+        allowed = set().union(*(rn.ALLOWED[label] for label in labels)) if labels else set()
+        if name.startswith(("merge ", "restrict ")):
+            allowed = set(rn.ALLOWED[name.split()[1]])
+        for var, prop in _written_props(statement):
+            if var not in vars_:
+                continue
+            judged.setdefault(name, set()).add(prop)
+            assert prop in allowed, (name, var, prop)
+    assert {"merge ThreatReport", "merge VulnerabilityAdvisory"} <= set(judged), "the node writes are judged"
+    assert {"tlp", "report_tag_tlp", "links_pending"} <= judged["restrict ThreatReport"]
+    assert {"uuid", "edgeguard_managed", "first_imported_at", "last_updated"} <= judged["merge ThreatReport"]
+
+
+def test_the_writer_pin_finds_a_stray_property(monkeypatch):
+    """Not vacuous: a property no list allows, set by a node write, fails the pin."""
+    stray = nc.REPORT_MERGE_QUERIES[TR].replace(
+        "n.last_updated = datetime(),", "n.last_updated = datetime(), n.stray_prop = row.record_ref,"
+    )
+    assert stray != nc.REPORT_MERGE_QUERIES[TR]
+    monkeypatch.setitem(nc.REPORT_MERGE_QUERIES, TR, stray)
+    with pytest.raises(AssertionError, match="stray_prop"):
+        test_every_report_writer_sets_only_allowed_keys()

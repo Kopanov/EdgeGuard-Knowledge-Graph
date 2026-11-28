@@ -108,7 +108,8 @@ def isolated_state(tmp_path, monkeypatch, dag_module):
 def _write_state(state_dir, last_sync: datetime) -> str:
     state_dir.mkdir(mode=0o700, exist_ok=True)
     state_file = state_dir / "edgeguard_last_neo4j_sync.json"
-    state_file.write_text(json.dumps({"last_sync": last_sync.isoformat()}))
+    # 2026-11-28: with the report node marker a sync writes (a file without it makes the next run full).
+    state_file.write_text(json.dumps({"last_sync": last_sync.isoformat(), "report_nodes": 1}))
     return str(state_file)
 
 

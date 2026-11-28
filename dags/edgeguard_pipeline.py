@@ -1437,6 +1437,36 @@ def run_malwarebazaar_collection(**context):
 # ================================================================================
 
 
+# 2026-11-28: the sync state file also names the report node generation of the graph it stamped
+# (``{"last_sync": ..., "report_nodes": 1}``). A state file without it was stamped by a sync that wrote no report
+# nodes: an incremental run lists only the events changed since then, so the records of every other event would get
+# no node. The first run after the upgrade is therefore a full sync (every record written once); it then stamps the
+# marker. Both writers (``run_neo4j_sync``, the baseline's ``full_neo4j_sync``) write it.
+SYNC_STATE_REPORT_NODES_KEY = "report_nodes"
+SYNC_STATE_REPORT_NODES = 1
+
+
+def sync_state_payload(sync_started_at: datetime) -> dict:
+    """What a successful sync writes to the state file: its start time and the report node marker."""
+    return {"last_sync": sync_started_at.isoformat(), SYNC_STATE_REPORT_NODES_KEY: SYNC_STATE_REPORT_NODES}
+
+
+def state_predates_report_nodes(state_file: str) -> bool:
+    """Whether the state file was stamped by a sync before report nodes (no ``report_nodes`` marker, or an older
+    one). False for a file that cannot be read: the window code falls back to the fixed window then, as before."""
+    import json
+
+    try:
+        with open(state_file, "r") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict):
+        return False
+    marker = state.get(SYNC_STATE_REPORT_NODES_KEY)
+    return not (isinstance(marker, int) and not isinstance(marker, bool) and marker >= SYNC_STATE_REPORT_NODES)
+
+
 def get_state_file() -> str:
     """Get the state file path with secure permissions.
 
@@ -1711,8 +1741,10 @@ def run_neo4j_sync(**context):
             force_full = Variable.get("NEO4J_FULL_SYNC", "false").lower() == "true"
         except Exception as e:
             logger.debug("Could not read NEO4J_FULL_SYNC Airflow Variable (non-Airflow context): %s", e)
+        # 2026-11-28: a state file stamped before report nodes makes this run full (``state_predates_report_nodes``).
+        predates_reports = not is_first_run and state_predates_report_nodes(state_file)
 
-        incremental = not (is_first_run or force_full)
+        incremental = not (is_first_run or force_full or predates_reports)
 
         # Operator-set skip flag: the next incremental run skips once. A full sync no
         # longer sets it (incremental runs write only changed attributes), and a manual
@@ -1737,10 +1769,18 @@ def run_neo4j_sync(**context):
                 _attempt,
                 _limit_note,
             )
-        elif not incremental:
+        elif force_full:
             logger.info(
                 "Sync mode: FULL — requested by the Airflow Variable NEO4J_FULL_SYNC=true; the flag is "
                 "cleared only after this full sync succeeds, so a retry runs in full again (attempt %s)%s",
+                _attempt,
+                _limit_note,
+            )
+        elif not incremental:
+            logger.info(
+                "Sync mode: FULL — the state file predates report nodes (no %r marker): every report record is "
+                "written once; the run stamps the marker on success, so a retry runs in full again (attempt %s)%s",
+                SYNC_STATE_REPORT_NODES_KEY,
                 _attempt,
                 _limit_note,
             )
@@ -1800,7 +1840,8 @@ def run_neo4j_sync(**context):
                     # (deterministic every-other-run skip fix). Also keeps the
                     # derived incremental window anchored at the moment the data
                     # fetch began, so nothing modified mid-run is ever skipped.
-                    json.dump({"last_sync": sync_started_at.isoformat()}, f)
+                    # 2026-11-28: with the report node marker (``sync_state_payload``).
+                    json.dump(sync_state_payload(sync_started_at), f)
                 logger.info("Neo4j sync state persisted to %s", state_file)
             except OSError as e:
                 logger.error(
@@ -3225,7 +3266,7 @@ def run_baseline_full_sync(**context):
     state_file = get_state_file()
     try:
         with open(state_file, "w") as f:
-            json.dump({"last_sync": sync_started_at.isoformat()}, f)
+            json.dump(sync_state_payload(sync_started_at), f)
         logger.info("[BASELINE] Neo4j sync state persisted to %s", state_file)
     except OSError as e:
         logger.error(

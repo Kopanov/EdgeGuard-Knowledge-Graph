@@ -3,8 +3,9 @@
 Every test that runs the sync gets stand-ins for its report reads: ``fetch_event_reports`` answers no row, the
 writer organisation is the test MISP's, the stored report node states are none. Without them about twenty test files
 whose stand-in MISP answers only the event paths (or a real session that retries for minutes) would fail their runs
-on the report listing. ``@pytest.mark.report_fetch`` opts out of the stand-ins. ``requests.Session.get`` and ``post``
-raise ``NetworkAccessBlocked`` (a ConnectionError) unless a test opts in with ``@pytest.mark.network``.
+on the report listing. ``@pytest.mark.report_fetch`` opts out of the stand-ins. ``requests.Session.request``, which every
+requests call goes through (``requests.get`` / ``post`` / ``request``, ``Session.get`` / ``post`` / ``head`` ...), raises
+``NetworkAccessBlocked`` (a ConnectionError) unless a test opts in with ``@pytest.mark.network``.
 """
 
 from __future__ import annotations
@@ -55,16 +56,39 @@ def test_the_marker_gives_the_real_reads():
         assert rm.MISPToNeo4jSync.__dict__[name] is function, name
 
 
-@pytest.mark.parametrize("method", ["get", "post"])
-def test_requests_sessions_raise_without_the_network_marker(method):
+_URL = "https://misp.example.invalid/events/index"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: requests.Session().get(_URL),
+        lambda: requests.Session().post(_URL),
+        lambda: requests.Session().head(_URL),
+        lambda: requests.Session().request("GET", _URL),
+        lambda: requests.get(_URL),
+        lambda: requests.post(_URL),
+        lambda: requests.request("GET", _URL),
+    ],
+    ids=["session-get", "session-post", "session-head", "session-request", "get", "post", "request"],
+)
+def test_every_requests_call_raises_without_the_network_marker(call, monkeypatch):
+    """Every requests call ends in ``Session.request``, so none leaves the machine; no socket is even opened."""
+    import socket
+
+    def connect(*_a, **_k):
+        raise AssertionError("a socket connect in a test without @pytest.mark.network")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
     with pytest.raises(requests.exceptions.ConnectionError) as raised:
-        getattr(requests.Session(), method)("https://misp.example.invalid/events/index")
+        call()
     assert type(raised.value).__name__ == "NetworkAccessBlocked"
     assert "misp.example.invalid" in str(raised.value)
 
 
 @pytest.mark.network
 def test_the_network_marker_gives_the_real_methods():
+    assert requests.Session.request.__qualname__ == "Session.request"
     assert requests.Session.get.__qualname__ == "Session.get"
     assert requests.Session.post.__qualname__ == "Session.post"
 

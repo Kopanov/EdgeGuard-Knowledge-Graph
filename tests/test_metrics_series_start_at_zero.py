@@ -37,7 +37,8 @@ from report_records import REPORT_SOURCES  # noqa: E402
 COLLECTED = "edgeguard_indicators_collected_total"
 GIVEN_UP = "edgeguard_report_pending_given_up_total"
 REJECTED = "edgeguard_sync_report_records_rejected_total"
-# 2026-11-28: the reasons of the report rows the sync rejects (``report_records.classify_report``).
+# 2026-11-28: the reasons of the report rows the sync rejects (``report_records.classify_report``; ``invalid/item``:
+# an item of a report answer that is no report row).
 REJECTION_REASONS = (
     "rejected/event_id",
     "rejected/event_name",
@@ -48,6 +49,7 @@ REJECTION_REASONS = (
     "invalid/shape",
     "invalid/schema",
     "invalid/block",
+    "invalid/item",
 )
 
 # A task process: metrics_server imported as the DAG module imports it, then one step.

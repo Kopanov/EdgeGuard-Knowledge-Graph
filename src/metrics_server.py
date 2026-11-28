@@ -476,9 +476,11 @@ SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
     multiprocess_mode="mostrecent",
 )
 
-# A counter, not a per-run gauge: an incremental run that does not list the event again would clear a gauge while the
-# record is still missing from the graph. ``reason`` is ``rejected/<step>`` or ``invalid/<step>``
-# (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``). Read by EdgeGuardSyncReportRecordsRejected.
+# A counter, read with a window of the sync cadence (4 days, EdgeGuardSyncReportRecordsRejected): it grows once per
+# sync that lists the row, so the alert stays on from one such sync to the next. A row in an event the next
+# incremental run does not list is not counted again until a full sync or a change to the event; the
+# [REPORT-SYNC-REJECTED] / [REPORT-SYNC-INVALID] log lines name the rows. ``reason`` is ``rejected/<step>`` or
+# ``invalid/<step>`` (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``).
 SYNC_REPORT_RECORDS_REJECTED = Counter(
     "edgeguard_sync_report_records_rejected_total",
     "Report rows the MISP->Neo4j sync did not take into the graph because they failed binding (rejected) or could "

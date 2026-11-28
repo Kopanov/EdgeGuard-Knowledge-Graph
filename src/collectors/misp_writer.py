@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 import requests
 import urllib3
 
+import log_guards  # noqa: E402  — 2026-11-28: the pymisp logger (standard library only)
 import report_records  # noqa: E402  — report records (Event Reports), 2026-11-07
 import source_registry  # noqa: E402  — single source of truth for source→MISP-tag mapping (chip 5a)
 from attack_values import attack_object_id, attack_value_key, format_attack_value
@@ -96,6 +97,8 @@ if not SSL_VERIFY:
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logger = logging.getLogger(__name__)
+# 2026-11-28: PyMISP's DEBUG lines hold whole MISP answers and the API key (``log_guards``).
+log_guards.pin_third_party_loggers()
 
 
 def _validate_honest_null(item: Dict[str, Any], source_hint: Optional[str] = None) -> None:

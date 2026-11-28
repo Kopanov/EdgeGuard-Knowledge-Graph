@@ -334,3 +334,59 @@ def test_create_indexes_creates_the_report_indexes_and_amber_text_is_not_indexed
             for name in sorted(_index_names(raw_driver) - before):
                 session.run(f"DROP INDEX `{name}` IF EXISTS").consume()
     assert _index_names(raw_driver) == before
+
+
+def test_a_record_now_restricted_loses_the_stated_name_lists_and_keeps_the_rest_of_the_link_state(client, raw_driver):
+    """2026-11-28: the link-phase lists of stated names (``LINK_PHASE_STATED_LISTS``) go when the row is restricted;
+    the counters, ids and link state stay. A public row keeps them."""
+    record, row = _fixture(ENERGY)
+    ref = record["record_ref"]
+    assert _write(client, raw_driver, TR, [_node_row(record, row)]).written == {ref}
+    _set(
+        raw_driver,
+        ref,
+        "SET n.actor_names = ['Stated Actor'], n.malware_names = ['StatedRAT'], n.invalid_attack_ids = ['T9x'], "
+        "n.actor_names_dropped = 1, n.technique_ids = ['T1190'], n.indicators_linked = 3",
+    )
+    assert _write(client, raw_driver, TR, [_node_row(record, row)]).written == {ref}
+    props = _node(raw_driver, ref)[0]
+    assert props["actor_names"] == ["Stated Actor"] and props["malware_names"] == ["StatedRAT"], "public: kept"
+
+    assert _write(client, raw_driver, TR, [_node_row(record, row, tlp="amber")]).written == {ref}
+    props = _node(raw_driver, ref)[0]
+    assert not {"actor_names", "malware_names", "invalid_attack_ids"} & set(props)
+    assert props["actor_names_dropped"] == 1 and props["technique_ids"] == ["T1190"] and props["indicators_linked"] == 3
+    assert set(props) <= rn.RESTRICTED_KEEP[TR]
+
+
+def test_restrict_rewrites_a_node_in_place_as_a_restricted_node(client, raw_driver):
+    record, row = _fixture(ENERGY)
+    ref = record["record_ref"]
+    assert _write(client, raw_driver, TR, [_node_row(record, row)]).written == {ref}
+    _set(raw_driver, ref, "SET n.actor_names = ['Stated Actor'], n.indicators_linked = 3, n.links_pending = false")
+    before, labels, _edges, _sources = _node(raw_driver, ref)
+    assert "Energy" in labels and before["title"]
+
+    try:
+        result = client.restrict_report_nodes(TR, [{"record_ref": ref, "tlp": "amber", "report_tag_tlp": "amber"}])
+    finally:
+        _label_report_nodes(raw_driver)
+    assert result.written == {ref} and result.failed == {}
+    props, labels, edges, _sources = _node(raw_driver, ref)
+    assert set(props) <= rn.RESTRICTED_KEEP[TR], set(props) - rn.RESTRICTED_KEEP[TR]
+    assert props["tlp"] == "amber" and props["report_tag_tlp"] == "amber" and props["links_pending"] is True
+    assert "title" not in props and "summary" not in props and "actor_names" not in props
+    assert props["indicators_linked"] == 3 and props["uuid"] == before["uuid"]
+    assert props["first_imported_at"] == before["first_imported_at"]
+    assert labels & SECTOR_LABELS == set()
+    assert len(edges) == 1 and edges[0]["source_refs"] == [ref], "the SOURCED_FROM edge stays"
+
+    # a partner's node of the same key is never matched
+    _set(raw_driver, ref, "REMOVE n.edgeguard_managed SET n.partner_prop = 'kept'")
+    try:
+        result = client.restrict_report_nodes(TR, [{"record_ref": ref, "tlp": "red", "report_tag_tlp": None}])
+    finally:
+        _label_report_nodes(raw_driver)
+    assert result.written == frozenset() and result.failed == {ref: "not written"}
+    props = _node(raw_driver, ref)[0]
+    assert props["tlp"] == "amber" and props["partner_prop"] == "kept"

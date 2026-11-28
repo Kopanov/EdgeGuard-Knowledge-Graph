@@ -342,7 +342,8 @@ Auth:    Configured via environment variables
   indicator_count: INTEGER, indicators_listed: INTEGER,
   edgeguard_managed: BOOLEAN, edgeguard_enriched: BOOLEAN, first_imported_at: DATETIME, last_updated: DATETIME
   // plus the link writer's counters and state (report_nodes.LINK_PHASE_NODE_PROPS), kept by node writes.
-  // Restricted (tlp not white/clear/green): only report_nodes.RESTRICTED_KEEP, no title, summary, lists or zone.
+  // Restricted (tlp not white/clear/green): only report_nodes.RESTRICTED_KEEP: no title, summary, stated text or
+  // names (nor malware_names, actor_names, invalid_attack_ids), no zone; id lists (misp_event_ids, technique_ids) stay.
 })
 ```
 
@@ -1161,6 +1162,7 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
 - 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.
+- 2026-11-28 — Report node schema, review: a restricted report node holds no stated name list of the link phase; `src/text_search.py` holds the full-text index names and definitions.
 - 2026-11-28 — Node schema: `ThreatReport` and `VulnerabilityAdvisory`, the report nodes the sync writes from MISP's report records, with their `SOURCED_FROM` shape; indexes: their `published` and the full-text indexes `report_text` and `entity_text` (52 EdgeGuard index statements); `/search/indicator` lists report neighbours through the report projection, `/admin/query` returns them raw.
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).

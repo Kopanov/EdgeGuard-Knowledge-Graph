@@ -237,15 +237,33 @@ class TestReportRecordsReachedTheGraph:
         assert "[INV-7] alienvault_otx: the sync's report_records give no written / unchanged count" in out.violations
 
     # (c)
-    def test_rejected_rows_fail_a_fresh_baseline_only(self, ep, monkeypatch):
-        records = _outcomes(alienvault_otx={"rejected": 2, "written": 3149})
+    @pytest.mark.parametrize(("rejected", "invalid"), [(2, 0), (0, 2)], ids=["rejected", "invalid"])
+    def test_rejected_or_invalid_rows_fail_a_fresh_baseline_only(self, ep, monkeypatch, rejected, invalid):
+        records = _outcomes(alienvault_otx={"rejected": rejected, "invalid": invalid, "written": 3149})
         rows = _report_rows(**{rgc.REPORT_NODE_COUNTS_QUERY: [{TR: 3149, VA: 1030}]})
         out = _postcheck(ep, monkeypatch, _xcoms(records), rows, conf=FRESH)
-        assert "[INV-7] alienvault_otx: 2 rejected and 0 invalid report rows in the sync of a fresh baseline" in (
+        assert (
+            f"[INV-7] alienvault_otx: {rejected} rejected and {invalid} invalid report rows in the sync of a fresh "
+            "baseline"
+        ) in out.violations
+        tag = "[REPORT-SYNC-REJECTED]" if rejected else "[REPORT-SYNC-INVALID]"
+        assert f"grep -F '{tag}'" in out.violations
+        additive = _postcheck(ep, monkeypatch, _xcoms(records), rows)
+        assert "in the sync of a fresh baseline" not in (additive.violations or ""), "(c) judges a fresh baseline only"
+        if rejected:
+            assert additive.error is None, "rejected rows count against (d), so an additive run passes"
+
+    def test_invalid_rows_after_a_resumed_collector_pass_fail_through_c_alone(self, ep, monkeypatch):
+        """After a resumed pass the collector settled 100 records and the sync wrote 3,149 nodes: (d) cannot see two
+        invalid rows, only (c) does."""
+        otx = _report_counts(100, 40, reports_unchanged=60)
+        records = _outcomes(alienvault_otx={"invalid": 2, "written": 3149})
+        rows = _report_rows(**{rgc.REPORT_NODE_COUNTS_QUERY: [{TR: 3149, VA: 1030}]})
+        out = _postcheck(ep, monkeypatch, _xcoms(records, otx=otx), rows, conf=FRESH)
+        assert out.error is not None
+        assert "[INV-7] alienvault_otx: 0 rejected and 2 invalid report rows in the sync of a fresh baseline" in (
             out.violations
         )
-        assert "grep -F '[REPORT-SYNC-REJECTED]'" in out.violations
-        assert _postcheck(ep, monkeypatch, _xcoms(records), rows).error is None
 
     # (d)
     def test_fewer_nodes_than_the_records_misp_settled_fail(self, ep, monkeypatch):

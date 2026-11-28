@@ -703,35 +703,40 @@ groups:
       - alert: EdgeGuardSyncReportRecordsRejected
         # 2026-11-28: report rows the MISP->Neo4j sync did not take into the graph because they failed binding
         # (rejected: event id, event name, creator organisation, allowlist, record uuid) or could not be read
-        # (invalid: uuid, deleted flag, schema, block): the record is in MISP and has no report node. A counter, not
-        # a per-run gauge: an incremental run that does not list the event again would clear a gauge while the
-        # record is still missing. Warning: the run stays green for single rows (a source with no accepted record and
-        # all rows rejected for their organisation fails it, EdgeGuardSyncReportErrors). Second clause: increase()
-        # is 0 for a series that has just been created; the series start at 0 (metrics_server.start_series_at_zero).
+        # (invalid: uuid, deleted flag, schema, block, an item that is no report row). The record is in MISP and is
+        # not written; a row that no longer binds keeps the node an earlier run wrote ([REPORT-SYNC-UNBOUND]). The
+        # counter grows once per sync that lists the row; a row in an event the next incremental run does not list
+        # is not counted again until a full sync or a change to the event. The 4-day window covers the longest gap
+        # between two sync runs (72 h scheduled, up to 96 h after a baseline or a forced sync), so the alert stays
+        # on from one sync that counts the row to the next. Warning: the run stays green for single rows (a
+        # systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause: increase() is 0 for
+        # a series that has just been created; the series start at 0 (metrics_server.start_series_at_zero).
         expr: |
-          sum by (source) (increase(edgeguard_sync_report_records_rejected_total[25h])) > 0
+          sum by (source) (increase(edgeguard_sync_report_records_rejected_total[4d])) > 0
           or
           (
             sum by (source) (edgeguard_sync_report_records_rejected_total) > 0
               unless
-            sum by (source) (edgeguard_sync_report_records_rejected_total offset 25h)
+            sum by (source) (edgeguard_sync_report_records_rejected_total offset 4d)
           )
         for: 0m
         labels:
           severity: warning
           component: sync
         annotations:
-          summary: "MISP->Neo4j sync rejected {{ $labels.source }} report rows in the last 25 hours"
+          summary: "MISP->Neo4j sync rejected {{ $labels.source }} report rows in the last 4 days"
           description: |
             The MISP->Neo4j sync did not take {{ $labels.source }} report rows into the graph: they failed
-            binding or could not be read, so their records have no report node. The [REPORT-SYNC-REJECTED] and
+            binding or could not be read, so their records are not written (a record without a node gets none;
+            a node an earlier run wrote is kept as it is, [REPORT-SYNC-UNBOUND]). The [REPORT-SYNC-REJECTED] and
             [REPORT-SYNC-INVALID] lines of the sync log name the event, the reason and the first row uuids;
             the counter's reason label gives the step. See docs/RUNBOOK.md § "Report records in the MISP →
             Neo4j sync".
 
       - alert: EdgeGuardSyncReportErrors
         # 2026-11-28: report steps of the last MISP->Neo4j sync that failed (listing, writer organisation, node
-        # states, node write, links, reconcile refused or failed, systematic organisation mismatch). They fail the
+        # states, node row, node write, restrict, links, reconcile refused or failed, the phase stopped, systematic
+        # organisation mismatch). They fail the
         # run, so the DAG keeps last_sync and the next run reads the window again; the baseline's full_neo4j_sync
         # fails. The gauge is set by every sync run that connects, so the next good run clears the alert.
         expr: edgeguard_sync_report_errors > 0

@@ -38,6 +38,58 @@ def _builder():
 BUILDER = _builder()
 ICS = json.loads((LIVE / "ics_country_strings.json").read_text(encoding="utf-8"))
 OTX = json.loads((LIVE / "otx_targeted_countries_distinct.json").read_text(encoding="utf-8"))["values"]
+# The codes of the 49 live headquarters notes (the same before and after the 2026-11-28 text rules).
+HEADQUARTERS_CODES = {
+    "Germany": ["DE"],
+    "United States": ["US"],
+    "Switzerland": ["CH"],
+    "France": ["FR"],
+    "Japan": ["JP"],
+    "China": ["CN"],
+    "Taiwan": ["TW"],
+    "Ireland": ["IE"],
+    "United Kingdom": ["GB"],
+    "Sweden": ["SE"],
+    "Canada": ["CA"],
+    "Netherlands": ["NL"],
+    "South Korea": ["KR"],
+    "India": ["IN"],
+    "Bulgaria": ["BG"],
+    "Finland": ["FI"],
+    "Brazil": ["BR"],
+    "Austria": ["AT"],
+    "Italy": ["IT"],
+    "Denmark": ["DK"],
+    "Japan, United States": ["JP", "US"],
+    "Belgium": ["BE"],
+    "Czech Republic": ["CZ"],
+    "Australia": ["AU"],
+    "Latvia": ["LV"],
+    "Cyprus": ["CY"],
+    "Joinville-SC, Brazil": ["BR"],
+    "United States, Japan": ["US", "JP"],
+    "Lithuania": ["LT"],
+    "Spain": ["ES"],
+    "Czechia": ["CZ"],
+    "Romania": ["RO"],
+    "Global": [],
+    "Poland": ["PL"],
+    "United States of America": ["US"],
+    "Turkey": ["TR"],
+    "PTZOptics - United States; multiCAM Systems - United States; ValueHD - China; SMTAV - China": ["US", "CN"],
+    "Voltronic Power - Taiwan, Powershield - Australia": ["TW", "AU"],
+    "Slovakia": ["SK"],
+    "Slovenia": ["SI"],
+    "Taiwan (D-Link), India (Sparsh Securitech and Securus CCTV)": ["TW", "IN"],
+    "Russia": ["RU"],
+    "Hungary": ["HU"],
+    "Israel": ["IL"],
+    "Norway": ["NO"],
+    "South Africa": ["ZA"],
+    "Singapore": ["SG"],
+    "Iceland": ["IS"],
+    "Windhagen, Germany": ["DE"],
+}
 
 
 # --------------------------------------------------------------------------- T6-3 the live strings
@@ -84,6 +136,18 @@ def test_every_otx_country_resolves(value):
         ("United States, Japan", ["US", "JP"]),
         ("United States of America", ["US"]),
         ("Czech Republic", ["CZ"]),
+        # 2026-11-28: a US state or a company named like a country gives no code of that country
+        ("Princeton, New Jersey, USA", ["US"]),
+        ("Atlanta, Georgia, United States", ["US"]),
+        ("Albuquerque, New Mexico, USA", ["US"]),
+        ("Jordan Controls Inc., Milwaukee, USA", ["US"]),
+        ("Chad Industries, USA", ["US"]),
+        ("Mexico City, Mexico", ["MX"]),
+        ("Tbilisi, Georgia", ["GE"]),
+        ("Georgia; USA", ["GE", "US"]),
+        ("Nouméa, New Caledonia", ["NC"]),
+        ("Papua New Guinea and Guinea", ["PG", "GN"]),
+        ("South Georgia and the South Sandwich Islands", ["GS"]),
         ("Worldwide", []),
         ("Global", []),
         ("Europe", []),
@@ -273,3 +337,30 @@ def test_the_table_version_follows_the_content(tmp_path):
     document["codes"]["US"].append("Amerika")
     path.write_text(json.dumps(document), encoding="utf-8")
     assert cc.load_table(path).version != cc.table_version()
+
+
+def test_the_headquarters_codes_of_the_live_strings_are_pinned():
+    """The 49 live headquarters notes give these codes; a change to the text rules must leave them as they are."""
+    pinned = json.loads((LIVE / "ics_country_strings.json").read_text(encoding="utf-8"))["vendor_headquarters"]
+    got = {value: cc.codes_in_text(value) for value, _n in pinned}
+    assert got == HEADQUARTERS_CODES
+
+
+def test_the_text_rules_are_part_of_the_table_version(monkeypatch, tmp_path):
+    document = json.loads(cc.TABLE_PATH.read_text(encoding="utf-8"))
+    path = tmp_path / "country_codes.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    before = cc.load_table(path).version
+    monkeypatch.setattr(cc, "CODELESS_PLACE_NAMES", cc.CODELESS_PLACE_NAMES + ("New South Wales",))
+    assert cc.load_table(path).version != before
+    monkeypatch.setattr(cc, "CODES_IN_TEXT_RULES", "codes-in-text-v3")
+    assert cc.load_table(path).version != before
+
+
+def test_a_codeless_place_name_that_is_a_country_name_is_refused(monkeypatch, tmp_path):
+    document = json.loads(cc.TABLE_PATH.read_text(encoding="utf-8"))
+    path = tmp_path / "country_codes.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(cc, "CODELESS_PLACE_NAMES", ("Jersey",))
+    with pytest.raises(cc.CountryTableError, match="code-less place name"):
+        cc.load_table(path)

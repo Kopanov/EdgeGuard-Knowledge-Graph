@@ -304,6 +304,9 @@ def test_the_step_order_is_the_specified_one():
     fixture, row = _otx()
     bad_uuid = row._replace(uuid="x", event_id="1", deleted=None)
     assert _classify(bad_uuid, fixture).reason == "uuid"
+    unreadable_deleted_and_wrong_event = row._replace(event_id="1", deleted=None)
+    read = _classify(unreadable_deleted_and_wrong_event, fixture)
+    assert (read.kind, read.reason) == ("invalid", "shape"), "the deleted value is read before the event id"
     wrong_event_and_deleted = row._replace(event_id="1", deleted=True)
     assert _classify(wrong_event_and_deleted, fixture).reason == "event_id"
     deleted_and_broken = row._replace(deleted=True, content=_change_one_block_character(row.content))
