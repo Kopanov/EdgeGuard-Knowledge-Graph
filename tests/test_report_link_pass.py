@@ -381,6 +381,7 @@ class TestRelink:
         counts = sync.stats["report_records"]["alienvault_otx"]
         assert (counts["listed"], counts["unchanged"], counts["written"]) == (1, 1, 0), "a row of the run"
         assert sync.stats["report_errors"] == 0
+        assert misp.paths("GET").count("/users/view/me") == 1, "the writer's organisation is read once per run"
         (warn, line), *_ = [x for x in sync._report_link_summary_lines() if x[1].startswith("[REPORT-RELINK]")]
         assert not warn and line.startswith("[REPORT-RELINK] 1 record(s) due for re-linking")
 
