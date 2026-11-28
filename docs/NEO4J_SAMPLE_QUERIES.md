@@ -89,6 +89,18 @@ ORDER BY c.cisa_exploit_add DESC
 LIMIT 20
 ```
 
+### Exploit URLs of KEV CVEs
+NVD's references tagged `Exploit` (at most 5; `exploit_urls_truncated` says whether NVD lists more), beside
+CISA's notes and its forensic-triage flag. Both are set by their own source's record and removed when it drops them.
+
+```cypher
+MATCH (c:CVE)
+WHERE c.cisa_exploit_add IS NOT NULL AND c.exploit_urls IS NOT NULL
+RETURN c.cve_id, c.exploit_urls, c.exploit_urls_truncated, c.cisa_forensic_triage, c.cisa_notes
+ORDER BY c.cisa_exploit_add DESC
+LIMIT 20
+```
+
 ---
 
 ## Indicators
@@ -140,14 +152,36 @@ LIMIT 5
 ```cypher
 // `merge_technique` in src/neo4j_client.py writes `tactic_phases`,
 // `is_subtechnique` (from the dotted id), `attack_domain`, `deprecated`, `name`,
-// `description` and `description_source`; `detection` is always an empty string,
-// as MISP holds no detection text. It sets no `t.platforms` (the platforms are in
-// `raw_data` on the `SOURCED_FROM` edge, from the record that created the edge),
-// so a filter on platforms returns zero rows. Filter on `tactic_phases`, which is populated:
+// `description` and `description_source`, and from MITRE's record `platforms` and `attack_url`.
+// There is no `detection` property: MISP holds no detection text.
 MATCH (t:Technique)
 WHERE 'lateral-movement' IN t.tactic_phases
-RETURN t.mitre_id, t.name
+RETURN t.mitre_id, t.name, t.attack_url
 LIMIT 20
+```
+
+### Techniques and software by ATT&CK platform
+`platforms` is ATT&CK's list in ATT&CK's spelling (`Windows`, `macOS`, `SaaS`, `Network Devices`, ...), on MITRE's
+`Technique`, `Malware` and `Tool` nodes; an object ATT&CK gives no platform (its `None`) has no `platforms`.
+
+```cypher
+MATCH (n)
+WHERE (n:Technique OR n:Malware OR n:Tool) AND 'Network Devices' IN n.platforms
+RETURN labels(n)[0] AS label, n.mitre_id, n.name, n.platforms
+ORDER BY label, n.mitre_id
+LIMIT 25
+```
+
+### Revoked ATT&CK ids a technique replaces
+`revoked_ids` names the ids ATT&CK revoked in favour of a node's id (from the pinned map); a pulse that still cites
+`T1086` links to `T1059.001`.
+
+```cypher
+MATCH (t:Technique)
+WHERE t.revoked_ids IS NOT NULL
+RETURN t.mitre_id, t.name, t.revoked_ids
+ORDER BY size(t.revoked_ids) DESC
+LIMIT 10
 ```
 
 ---
@@ -369,10 +403,11 @@ LIMIT 25
 
 *Save queries to test the prototype*
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Samples: exploit URLs of KEV CVEs, techniques and software by ATT&CK platform, revoked ids a technique replaces; a platform filter now works, and `detection` is absent.
 - 2026-11-08 — Technique sample: `detection` is always an empty string; the platforms are in `raw_data` on the `SOURCED_FROM` edge, not on the node.
 - 2026-11-02 — Label note: `:Vulnerability` is empty on a graph the pipeline builds, as no step creates such a node (the note gave the production snapshot of 2026-05-25: 99,757 `:CVE`, 0 `:Vulnerability`).
 - 2026-11-02 — Sector labels: campaigns get theirs from `build_campaign_nodes`, after the sync.

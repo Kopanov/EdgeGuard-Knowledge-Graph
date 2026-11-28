@@ -307,7 +307,7 @@ All `x_edgeguard_*` properties (source-truthful and import timestamps,
 `vulnerability` (including NVD's record status `x_edgeguard_status`:
 `["rejected"]` or `["active"]`, FIRST EPSS as `x_edgeguard_epss_score`,
 `x_edgeguard_epss_percentile`, `x_edgeguard_epss_score_date` and
-`x_edgeguard_epss_model_version`, and CISA's SSVC decision as
+`x_edgeguard_epss_model_version`, and CISA's SSVC decision points as
 `x_edgeguard_ssvc_exploitation`, `x_edgeguard_ssvc_automatable`,
 `x_edgeguard_ssvc_technical_impact`, `x_edgeguard_ssvc_version` and
 `x_edgeguard_ssvc_timestamp`),
@@ -567,10 +567,11 @@ for the full node/relationship mapping across both sides.
 
 ---
 
-_Last updated: 2026-11-02_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Wording: the SSVC extension properties are CISA's SSVC decision points.
 - 2026-11-02 — ATT&CK ids on groups and malware: the graph's ThreatActor and Malware nodes from ATT&CK hold their id (`mitre_id`), and the missing `mitre-attack` reference is a gap of the exporter (the text said the nodes hold no id). `valid_until`: an indicator the aging rule has not evaluated carries none (the text named indicators written before the rule existed).
 - 2026-10-25 — `x_edgeguard_sources` named as canonical source ids, with a pointer to the list of sources and their variants.
 - 2026-10-21 — A campaign and its `RUNS` / `PART_OF_CAMPAIGN` links carry the most restrictive TLP of the links they rest on (`build_campaign_nodes`): a campaign built on a curated-package claim was exported at the deployment default (TLP:WHITE) while its links named the package's source, claim ids and MISP event.

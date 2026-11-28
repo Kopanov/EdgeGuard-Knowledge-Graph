@@ -42,6 +42,8 @@ Auth:    Configured via environment variables
   // end (src/text_caps.py); MISP keeps the source's whole text (NVD_META.description).
   description: STRING,      // Vulnerability description (at most 1,000 characters)
   description_source: STRING, // The source of description ("nvd", "cisa_kev", ...)
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
   zone: LIST,               // Zone(s): ['finance'], ['energy', 'global'] — always a list
   tag: STRING,              // Source tag (provenance — NOT part of UNIQUE constraint)
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
@@ -156,6 +158,12 @@ Auth:    Configured via environment variables
   malware_types: LIST,      // Types (trojan, ransomware, etc.)
   description: STRING,      // Ranked text: MITRE ATT&CK > a curated source > any other source; at most 500 characters, markup stripped (src/text_caps.py)
   description_source: STRING, // The source of description ("mitre_attck", ...)
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
+  platforms: LIST,          // ATT&CK's platforms in ATT&CK's spelling (MITRE records only; replaced by each)
+  attack_domains: LIST,     // enterprise / ics / mobile, every domain of the software (MITRE records only)
+  attack_url: STRING,       // The object's attack.mitre.org page (https://attack.mitre.org/software/S0154; MITRE records only)
+  revoked_ids: LIST,        // ATT&CK ids revoked in favour of this one (build_relationships, from the pinned map)
   tag: STRING,              // Source tag (provenance — NOT part of UNIQUE constraint)
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
   uses_techniques: LIST,    // Optional MITRE IDs from STIX malware→technique **uses** (MISP **MITRE_USES_TECHNIQUES:**)
@@ -175,6 +183,12 @@ Auth:    Configured via environment variables
   aliases: LIST,            // Known aliases
   description: STRING,      // Ranked text: MITRE ATT&CK > a curated source > any other source; at most 500 characters, markup stripped (src/text_caps.py)
   description_source: STRING, // The source of description ("mitre_attck", ...)
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
+  attack_domains: LIST,     // enterprise / ics / mobile, every domain of the group (MITRE records only)
+  attack_url: STRING,       // The group's attack.mitre.org page (https://attack.mitre.org/groups/G0016; MITRE records only)
+  revoked_ids: LIST,        // ATT&CK group ids revoked in favour of this one (build_relationships)
+  // No sophistication, primary_motivation or resource_level: no source gives them.
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
   uses_techniques: LIST,    // MITRE IDs from STIX actor **uses** technique; drives (Actor)-[:EMPLOYS_TECHNIQUE]->(Technique) edges in build_relationships.py. Property name retained as-is (STIX-side contract).
   confidence_score: FLOAT,  // 0.0-1.0
@@ -191,12 +205,16 @@ Auth:    Configured via environment variables
   name: STRING,             // Technique name
   description: STRING,      // Ranked text: MITRE ATT&CK > a curated source > any other source; at most 500 characters, markup stripped (src/text_caps.py)
   description_source: STRING, // The source of description
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
   is_subtechnique: BOOLEAN, // true when mitre_id is dotted (T####.###), whatever the record says
   tactic_phases: LIST,      // Kill-chain phase shortnames (IN_TACTIC)
   attack_domain: STRING,    // enterprise / ics / mobile (default enterprise)
-  // No platforms property: ATT&CK's platforms (every platform: tag, read in ATT&CK's spelling by src/attack_platforms.py)
-  // are kept only in the record's raw_data on SOURCED_FROM.
-  detection: STRING,        // Always an empty string: MISP holds no ATT&CK detection text, so the sync has none to write
+  platforms: LIST,          // ATT&CK's platforms, every platform: tag in ATT&CK's spelling (src/attack_platforms.py);
+                            // ATT&CK's "None" is no platform; MITRE records only, replaced by each
+  attack_url: STRING,       // The technique's attack.mitre.org page (https://attack.mitre.org/techniques/T1059/001)
+  revoked_ids: LIST,        // Technique ids revoked in favour of this one (build_relationships, from the pinned map)
+  // No detection property: ATT&CK 20.1 gives no detection text and MISP holds none.
   deprecated: BOOLEAN,      // ATT&CK's status: set and cleared by an ATT&CK record; another source only sets it
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
   confidence_score: FLOAT,  // 0.0-1.0
@@ -214,6 +232,9 @@ Auth:    Configured via environment variables
   attack_domain: STRING,    // enterprise / ics / mobile (default enterprise)
   description: STRING,      // Ranked text, as on Technique (at most 500 characters)
   description_source: STRING,
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
+  attack_url: STRING,       // The tactic's attack.mitre.org page (https://attack.mitre.org/tactics/TA0001)
   deprecated: BOOLEAN       // ATT&CK's status: set and cleared by an ATT&CK record; another source only sets it
 })
 ```
@@ -248,6 +269,13 @@ Auth:    Configured via environment variables
   name: STRING,             // Tool name
   description: STRING,      // Ranked text: MITRE ATT&CK > a curated source > any other source; at most 500 characters, markup stripped (src/text_caps.py)
   description_source: STRING, // The source of description ("mitre_attck", ...)
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
+  aliases: LIST,            // The tool's alias: tags (ATT&CK's x_mitre_aliases), accumulated
+  platforms: LIST,          // ATT&CK's platforms (MITRE records only; replaced by each)
+  attack_domains: LIST,     // enterprise / ics / mobile (MITRE records only)
+  attack_url: STRING,       // The tool's attack.mitre.org page (https://attack.mitre.org/software/S0039)
+  revoked_ids: LIST,        // Software ids revoked in favour of this one (build_relationships)
   tag: STRING,              // Source tag
   tool_types: LIST,         // Classification labels
   uses_techniques: LIST,    // MITRE IDs from STIX uses relationships
@@ -445,6 +473,8 @@ Auth:    Configured via environment variables
   cve_id: STRING,           // CVE identifier
   description: STRING,      // Description; the ranked text, NVD > CISA KEV > CISA ICS > any other source; at most 1,000 characters (src/text_caps.py)
   description_source: STRING, // EdgeGuard extension: the source of description
+  description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
+  description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
   published: STRING,        // Publication date; NVD's record sets it, any other record only fills it
   last_modified: STRING,    // Last modified date; same rule
   // NVD's record also sets cwe, ref_tags, cpe_type, result_impacts, reference_urls and
@@ -456,26 +486,38 @@ Auth:    Configured via environment variables
   result_impacts: LIST,     // Impact results
   ref_tags: LIST,           // Reference tags
   cwe: LIST,                // CWE identifiers
+  cwe_names: LIST,          // "CWE-89: <name>" for each id of cwe the pinned MITRE CWE list names; written where
+                            // the node's cwe is the record's, so it always names cwe (none for NVD-CWE-noinfo)
   // EdgeGuard additions, set by merge_cve from the CVSS sub-nodes: cvss_score,
   // cvss_version, severity, and attack_vector (NVD's word for the attack vector of the CVSS that
   // gives the score; null without CVSS). See :Vulnerability above for their rules.
   attack_vector: STRING,    // NETWORK / ADJACENT_NETWORK / LOCAL / PHYSICAL, null without CVSS
   cvss_score: FLOAT,        // null without CVSS
+  cvss_scored_by: STRING,   // scored_by of the CVSS sub-node that gives cvss_score (an e-mail or UUID)
   cvss_version: STRING,     // "3.1", "3.0", "2.0" or "4.0"; null without CVSS
   severity: STRING,         // rating of that score; UNKNOWN without CVSS
   // Further EdgeGuard properties written by merge_cve (the MISP → Neo4j sync writes CVEs in batches,
   // merge_cves_batch, each as merge_cve writes it):
   status: LIST,             // NVD record status, ["active"] or ["rejected"]
-  reference_urls: LIST,     // NVD reference URLs
+  reference_urls: LIST,     // NVD's reference URLs ranked by tag (Exploit, Patch, Vendor Advisory, Mitigation, Third
+                            // Party Advisory, other, untagged, Broken Link last), each once, at most 10, none over 500
   affected_products: LIST,  // CPE URIs (up to 10)
   known_ransomware_use: STRING, // CISA KEV knownRansomwareCampaignUse, "Known" / "Unknown"
   epss_score: FLOAT,        // and epss_percentile, epss_score_date, epss_model_version, epss_updated_at (FIRST EPSS; see Vulnerability above)
-  ssvc_exploitation: STRING, // and ssvc_automatable, ssvc_technical_impact, ssvc_version, ssvc_timestamp (CISA's SSVC from NVD's record)
+  ssvc_exploitation: STRING, // and ssvc_automatable, ssvc_technical_impact, ssvc_version, ssvc_timestamp (CISA's SSVC decision points from NVD's record)
   cisa_exploit_add: STRING, // and the other CISA KEV fields (see Vulnerability above); zone, source and tlp as on every EdgeGuard node
-  // Not on the node yet: the NVD_META of an NVD or KEV record in MISP also holds nvd_vuln_status, references (with
-  // their tags), affected (the CNA's vendor / product pairs), cvss_scorers (scored_by, score_type per CVSS payload),
-  // cwe_names and cwe_names_version (the pinned MITRE CWE list), cisa_notes, cisa_cwes and cisa_forensic_triage,
-  // within a byte budget of 32,768 (docs/MISP_SOURCES.md, "NVD_META (CVE records)").
+  // NVD's own facts, set from NVD's record on any node, a null removing them (docs/KNOWLEDGE_GRAPH.md, "CVE source facts"):
+  nvd_vuln_status: STRING,  // NVD's analysis state (Analyzed, Deferred, ...)
+  exploit_urls: LIST,       // and patch_urls, advisory_urls: NVD's references so tagged, at most 5 each
+  exploit_urls_truncated: BOOLEAN, // and patch_urls_truncated, advisory_urls_truncated, reference_urls_truncated
+  cna_vendors: LIST,        // and cna_products: the CNA's names, at most 20
+  // KEV's own facts, set from KEV's record on any node, a null removing them:
+  cisa_short_description: STRING, // KEV's shortDescription, at most 500; with cisa_short_description_truncated
+  cisa_notes: STRING,       // KEV's notes, at most 1,200, cut after a ';'; with cisa_notes_truncated
+  cisa_cwes: LIST,          // KEV's CWE ids
+  cisa_forensic_triage: STRING, // "Yes" / "No"
+  cisa_vendor_project: STRING, // and cisa_product: KEV's vendorProject and product, whole
+  // The version ranges (NVD_META.version_constraints) stay in MISP.
   tag: STRING,              // Data provenance tag
   first_seen: DATETIME,     // First observed (merge_resilmesh_cve); the MISP sync path writes first_imported_at
   last_updated: DATETIME    // Last update
@@ -545,6 +587,9 @@ Auth:    Configured via environment variables
   availability_impact: STRING,     // A component
   impact_score: FLOAT,             // Impact subscore
   exploitability_score: FLOAT,     // Exploitability subscore
+  scored_by: STRING,               // Who scored the metric (NVD's source: an e-mail or UUID), beside the payload;
+                                   // NVD's while NVD asserts the sub-node; on every CVSS sub-node version
+  score_type: STRING,              // NVD's type of the metric: Primary / Secondary
   tag: STRING,                     // Data provenance tag
   first_seen: DATETIME,            // First observed
   last_updated: DATETIME           // Last update
@@ -1038,10 +1083,12 @@ other type is compared as given.
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
+- 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).
 - 2026-11-07 — Descriptions: at most 1,000 characters on `CVE` and `Vulnerability` and 500 on `Malware`, `ThreatActor`, `Tool`, `Technique` and `Tactic`, markup stripped and cut at a sentence or word end by the sync (`src/text_caps.py`).
