@@ -379,6 +379,11 @@ def test_t6_7_white_then_amber_removes_the_text_from_the_node_and_its_links(clie
     _write_node(client, raw_driver, amber, tlp="amber")
     node = _node(raw_driver, ref)
     assert node["links_pending"] is True and set(node) <= rn.RESTRICTED_KEEP[VA], set(node) - rn.RESTRICTED_KEEP[VA]
+    # 2026-11-28: the node write re-stamps the advisory's links in its own statement, before the link write rebuilds
+    # them: amber, no stated text, the product count kept
+    stamped = _edges(raw_driver, ref)
+    assert len(stamped) == 3 and _stated(stamped) == [] and all(e["props"]["tlp"] == "amber" for e in stamped)
+    assert [e["props"]["affected_product_count"] for e in stamped if e["type"] == AOC] == [4]
     result = _link(client, amber, tlp="amber")
     assert result is not None and result.written == {ref} and result.deleted == 0
     after = _edges(raw_driver, ref)

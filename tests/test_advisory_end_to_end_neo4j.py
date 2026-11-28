@@ -292,6 +292,16 @@ def test_t6_12_event_201_through_the_whole_sync(synced, raw_driver, monkeypatch)
     for name in ADVISORY_CHECKS:
         expected_ok = None if name in ("advisory_cves_resolved", "cve_affected_products_are_cpe") else True
         assert checks[name]["ok"] is expected_ok, (name, checks[name]["detail"])
+    # 12b, the provenance contract of the two advisory types: every link of each type is judged, carries every
+    # contract property and is flagged by neither provenance count
+    scan = {row["type"]: row for row in _read(raw_driver, vfb._REL_PROVENANCE_SCAN)}
+    for rel_type in rl.LINK_TYPES[rgc.VULNERABILITY_ADVISORY]:
+        assert scan[rel_type]["managed"] > 0 and rel_type in vfb.REL_PROVENANCE_CONTRACT, rel_type
+        for prop in ("confidence_score", "tlp", "link_version"):
+            assert prop in vfb.REL_PROVENANCE_CONTRACT[rel_type], (rel_type, prop)
+    provenance = checks["relationship_provenance_complete"]["detail"]
+    flagged = {row["type"] for row in provenance["missing_by_type"] + provenance["empty_misp_event_ids_by_type"]}
+    assert not flagged & set(rl.LINK_TYPES[rgc.VULNERABILITY_ADVISORY]), provenance
 
 
 def test_t6_12_a_second_full_run_leaves_the_same_graph(synced, raw_driver, monkeypatch):

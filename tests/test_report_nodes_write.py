@@ -192,7 +192,10 @@ def test_the_node_write_statement_contract(label):
         assert restamp and restamp in query
         assert query.index("SET n += row.props") < query.index(restamp) < query.index("MERGE (n)-[r:SOURCED_FROM]")
         assert "x.edgeguard_managed = true" in restamp and "SET e.tlp = row.props.tlp" in restamp
-        for prop in rl.STATED_TEXT_LISTS:
+        # every stated text of the label's link types (``RESTRICTED_EDGE_TEXT``), only while the row is restricted
+        stated = set().union(*(rl.RESTRICTED_EDGE_TEXT[t] for t in rl.LINK_TYPES[label]))
+        assert stated and set(re.findall(r"e\.(\w+) = CASE WHEN row\.restricted", restamp)) == stated
+        for prop in stated:
             assert f"e.{prop} = CASE WHEN row.restricted THEN null ELSE e.{prop} END" in restamp, prop
     else:
         assert restamp == "" and "FOREACH (e IN" not in query

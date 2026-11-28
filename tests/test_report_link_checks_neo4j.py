@@ -280,11 +280,12 @@ def test_the_written_links_pass_every_link_check(linked, raw_driver, monkeypatch
     for name in ("report_closed_schema", "provenance_lists_are_lists", "no_legacy_relationship_properties"):
         assert checks[name]["ok"] is True, (name, checks[name]["detail"])
     assert checks["report_text_within_cap"]["ok"] is not False, checks["report_text_within_cap"]["detail"]
-    # 12b, the provenance contract of the six types: every link of each type is judged and carries every contract
-    # property (the fixture's hand-made item SOURCED_FROM edges are not the writer's and are not judged here)
+    # 12b, the provenance contract of the six ThreatReport types (the fixture writes no advisory; the advisory types:
+    # tests/test_advisory_end_to_end_neo4j.py): every link of each type is judged and carries every contract property
+    # (the fixture's hand-made item SOURCED_FROM edges are not the writer's and are not judged here)
     vfb = _script()
     scan = {row["type"]: row for row in _rows(raw_driver, vfb._REL_PROVENANCE_SCAN)}
-    for rel_type in rl.REPORT_LINK_TYPES:
+    for rel_type in rl.LINK_TYPES[TR]:
         assert scan[rel_type]["managed"] > 0 and rel_type in vfb.REL_PROVENANCE_CONTRACT, rel_type
         for prop in ("confidence_score", "tlp", "link_version"):
             assert prop in vfb.REL_PROVENANCE_CONTRACT[rel_type], (rel_type, prop)
