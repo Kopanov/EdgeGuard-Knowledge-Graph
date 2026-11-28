@@ -874,6 +874,25 @@ class TestTheRunSummaryReportsFallbacks:
         assert ok is True and sync.stats["cve_unbatched_records"] == 0
         assert not [r for r in caplog.records if r.getMessage().startswith("[CVE-UNBATCHED]")]
 
+    def test_values_a_bound_left_out_are_one_info_line(self, run_sync, caplog):
+        """2026-11-28 (PR13-3.8): the source facts a bound left out (counted at parse, ``_count_cve_source_skips``)
+        are one INFO line per run with the count and the first CVE per field, ids and counts only; event 138's records
+        are within every bound, so a run without such values counts nothing and prints no such line."""
+        skipped = {
+            "cve_source_values_skipped": {"reference_urls": 7, "exploit_urls": 1},
+            "cve_source_values_skipped_first": {"reference_urls": "CVE-2026-6785", "exploit_urls": "CVE-2026-1001"},
+        }
+        with caplog.at_level(logging.INFO):
+            run_sync(stats=skipped)
+        (line,) = [r for r in caplog.records if r.getMessage().startswith("[CVE-SOURCE-FACTS]")]
+        assert line.levelno == logging.INFO
+        assert line.getMessage().endswith("exploit_urls: 1 (CVE-2026-1001), reference_urls: 7 (CVE-2026-6785)")
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            sync, ok, _outcomes = run_sync()
+        assert ok is True and sync.stats["cve_source_values_skipped"] == {}
+        assert not [r for r in caplog.records if r.getMessage().startswith("[CVE-SOURCE-FACTS]")]
+
     def test_a_run_without_fallbacks_reports_zero(self, run_sync, caplog):
         with caplog.at_level(logging.INFO):
             sync, ok, _outcomes = run_sync()

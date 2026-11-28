@@ -370,12 +370,14 @@ class TestCapAtSeparator:
         assert cap_at_separator(notes, CISA_NOTES_CAP, ";") == (notes, False, len(notes))
 
     def test_a_long_note_is_cut_after_the_last_separator(self):
-        # constructed: parts of 100 characters separated by "; "
-        parts = [f"https://example.org/{i:02d}/" + "p" * 77 for i in range(15)]
+        # constructed, in KEV's form ("BOD 26-04: https://... ; https://..."): labelled parts of 103 characters
+        # separated by " ; ", so the window ends inside a part whose label holds a word end; a cut at a word end
+        # would keep half a part ("... ; Advisory 11")
+        parts = [f"Advisory {i:02d}: https://example.org/{i:02d}/" + "p" * 67 for i in range(15)]
         notes = " ; ".join(parts)
         text, truncated, full = cap_at_separator(notes, CISA_NOTES_CAP, ";")
         assert truncated is True and full == len(notes) and len(text) <= CISA_NOTES_CAP
-        assert text == " ; ".join(parts[: text.count(";") + 1])
+        assert text == " ; ".join(parts[:11]), "cut after the last separator within the cap"
         assert not text.endswith((";", " ")) and notes.startswith(text)
 
     def test_without_a_separator_the_cut_is_at_a_word_end(self):
@@ -484,3 +486,77 @@ class TestSyncParse:
         assert drift["nvd_vuln_status"] and drift["cvss_scorers"]
         kev = self._live("cisa_kev", "CVE-2026-46300")
         assert kev["kev_record"] is True and kev["cisa_notes_truncated"] is False and len(kev["cisa_notes"]) == 1099
+
+
+# ------------------------------------------------------------------------------------------ the sync's skip counts
+class TestTheSyncCountsWhatABoundLeavesOut:
+    """PR13-3.8: a value a bound leaves out is counted per field in ``stats["cve_source_values_skipped"]``, with the
+    first CVE per field (``stats["cve_source_values_skipped_first"]``) for the run's one summary line; the log carries
+    ids and counts, never the value (C10). Records: the two real NVD attributes of the test MISP whose reference URLs
+    exceed 500 characters (1,585 tagged Broken Link, 575 untagged), and a real KEV entry with a constructed
+    302-character vendor name, through ``CISACollector`` and ``MISPWriter`` (which keep a name whole)."""
+
+    LONG_VENDOR = "Constructed " + "v" * 290
+
+    @staticmethod
+    def _sync():
+        from unittest.mock import MagicMock
+
+        from run_misp_to_neo4j import MISPToNeo4jSync
+
+        return MISPToNeo4jSync(neo4j_client=MagicMock())
+
+    @staticmethod
+    def _parse_live(sync, source: str, value: str) -> Dict[str, Any]:
+        row = next(r for r in LIVE["attributes"] if r["source"] == source and r["attribute"]["value"] == value)
+        attribute = dict(row["attribute"])
+        event = attribute.pop("Event")
+        item, _ = sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})
+        assert item is not None
+        return item
+
+    def _parse_kev_with_long_vendor(self, sync) -> Dict[str, Any]:
+        collector = CISACollector.__new__(CISACollector)
+        collector.tag = "cisa_kev"
+        entry = dict(KEV["CVE-2025-39682"], vendorProject=self.LONG_VENDOR)
+        attribute = WRITER.create_vulnerability_attribute(dict(collector._kev_item(entry)))
+        assert nvd_meta_of_comment(attribute["comment"])["vendor"] == self.LONG_VENDOR, "MISP holds the name whole"
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, "CVE-2025-39682v")), event_id="602", timestamp="1")
+        item, _ = sync.parse_attribute(attribute, {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "Tag": []})
+        assert item is not None
+        return item
+
+    def test_each_field_is_counted_with_its_first_cve(self, caplog):
+        import logging
+
+        sync = self._sync()
+        long_urls = []
+        with caplog.at_level(logging.DEBUG):
+            for cve_id in ("CVE-2026-6785", "CVE-2026-6784"):
+                meta = _live_meta("nvd", cve_id)
+                long_urls += [u for u, _ in facts.references(meta)[0] if len(u) > facts.URL_MAX_CHARS]
+                item = self._parse_live(sync, "nvd", cve_id)
+                assert all(len(url) <= facts.URL_MAX_CHARS for url in item["reference_urls"])
+            kev = self._parse_kev_with_long_vendor(sync)
+        assert kev["cisa_vendor_project"] is None and kev["cisa_product"]
+        assert sync.stats["cve_source_values_skipped"] == {"reference_urls": 2, "cisa_vendor_project": 1}
+        assert sync.stats["cve_source_values_skipped_first"] == {
+            "reference_urls": "CVE-2026-6785",
+            "cisa_vendor_project": "CVE-2025-39682",
+        }
+        assert len(long_urls) == 2
+        messages = [r.getMessage() for r in caplog.records]
+        for value in long_urls + [self.LONG_VENDOR]:
+            assert not [m for m in messages if value[:80] in m], "a left-out value is never logged (C10)"
+
+    def test_records_within_every_bound_count_nothing(self):
+        sync = self._sync()
+        for source, value in (
+            ("nvd", "CVE-2026-64370"),
+            ("cisa_kev", "CVE-2026-46300"),
+            ("cisa_ics", "CVE-1999-0524"),
+            ("alienvault_otx", "CVE-2026-105133"),
+        ):
+            self._parse_live(sync, source, value)
+        assert sync.stats["cve_source_values_skipped"] == {}
+        assert not sync.stats.get("cve_source_values_skipped_first")
