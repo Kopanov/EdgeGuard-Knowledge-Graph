@@ -182,8 +182,16 @@ def check_disk_space():
         return True, f"Could not check disk: {str(e)[:40]}"
 
 
+# 2026-11-28: the MISP → Neo4j sync runs daily (03:00 UTC). The state file holds the start of the last successful
+# sync until the next one succeeds: at the default 8 h limit of run_neo4j_sync at most about 64 h (the successful
+# attempt, the rest of its run, the next run's two failed attempts and its third), so a start more than 3 days ago means
+# syncs have stopped. It was 7 days with the 72 h schedule. A warning only: doctor does not fail on it.
+LAST_SYNC_WARN_AFTER = timedelta(days=3)
+
+
 def check_last_sync():
-    """Check last sync timestamp from state file."""
+    """Check last sync timestamp from state file: not OK (doctor warns) when the last sync started more than
+    ``LAST_SYNC_WARN_AFTER`` (3 days) ago."""
     repo_root = os.path.dirname(SCRIPT_DIR)
 
     # Try alternative locations (DAG writer uses state/, legacy used dags/)
@@ -203,7 +211,7 @@ def check_last_sync():
                     last_sync = datetime.fromisoformat(raw if "+" in raw or "Z" in raw else raw + "+00:00")
                     age = datetime.now(timezone.utc) - last_sync
 
-                    if age > timedelta(days=7):
+                    if age > LAST_SYNC_WARN_AFTER:
                         return False, f"Last sync: {last_sync.strftime('%Y-%m-%d')} ({age.days}d ago)"
                     return (
                         True,

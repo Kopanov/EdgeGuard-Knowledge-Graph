@@ -518,11 +518,15 @@ See RUNBOOK § "Baseline launch path" for the full procedure:
    `docker compose exec -T airflow airflow dags list-runs <dag> --state running -o json` for each
    of the 5, mark each run it lists failed in the Airflow UI (`edgeguard dag kill --dag-id <dag>`
    does the same), wait until the task log shows that its task has stopped, and repeat until each
-   prints `[]` (check `[5]` fails while one has a running run).
+   prints `[]` (check `[5]` fails while one has a running run). `edgeguard_neo4j_sync` starts a run
+   every day at 03:00 UTC: do not start a baseline before that run has ended.
 2. `edgeguard fresh-baseline --days 730 --wipe-all` (destructive, see
    § [6] step 4) or `edgeguard baseline --days 730` (additive)
 3. Watch `baseline_complete` and `baseline_release_lock`; unpause the 5
-   scheduled DAGs after the lock is released. After a failed run the lock
+   scheduled DAGs after the lock is released, `edgeguard_neo4j_sync` last,
+   after the checks on the baseline's graph (acceptance, benchmarks): it runs
+   daily at 03:00 UTC, so its first run can come an hour after the baseline
+   ends. After a failed run the lock
    stays until the run is resumed and succeeds or 48 h have passed, and
    until then the scheduled DAGs skip. `baseline_postcheck`, before them,
    fails the run when the graph lacks the ATT&CK links of the claims on the
@@ -790,6 +794,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Launch steps: the daily sync runs at 03:00 UTC; no baseline before that day's run has ended, and `edgeguard_neo4j_sync` is unpaused after the checks on the baseline's graph.
 - 2026-11-28 — 17p, partner's edges: a planned target a partner's edge joins to the report is counted as `partner_edge`, not as missing (the plan half failed on it, the citation half explained it).
 - 2026-11-28 — 17p, unresolved: counted per stated member, as the sync counts the node's `unresolved_<kind>` (it counted the planned names without a node).
 - 2026-11-28 — Campaign evidence checks: the shared malware computed now count the actors over open links only (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim), with every spelling of a shared name; what the checks report on a graph built while every link counted.

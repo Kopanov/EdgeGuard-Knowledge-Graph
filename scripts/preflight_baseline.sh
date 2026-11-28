@@ -289,7 +289,7 @@ else
   # — the earlier worker-suffixed service name never existed in the shipped
   # compose and made this check permanently inert (PR-N35 fixed the docs;
   # this fixes the executable).
-  # All 5 scheduled DAGs — including edgeguard_neo4j_sync (every 3 days):
+  # All 5 scheduled DAGs — including edgeguard_neo4j_sync (daily at 03:00 UTC):
   # a full MISP→Neo4j sync firing mid-baseline is the same concurrent-writer
   # hazard as the collector DAGs (the baseline lock is held by the DAG as well since 2026-10).
   for dag in edgeguard_daily edgeguard_medium_freq edgeguard_pipeline edgeguard_low_freq edgeguard_neo4j_sync; do

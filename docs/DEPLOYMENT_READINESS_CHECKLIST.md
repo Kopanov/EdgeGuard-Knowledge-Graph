@@ -78,7 +78,7 @@ Execute from the **same network context** as Airflow tasks (e.g. `docker exec` i
 | [ ] | Baseline DAG unpaused | Airflow UI → `edgeguard_baseline` | `is_paused_upon_creation=False`; verify DAG is active |
 | [ ] | MISP preflight | Run a tier DAG once; open `misp_health_check` logs | **`healthy`** / **`healthy_for_collection`** (API + DB); workers only if **`EDGEGUARD_MISP_HEALTH_REQUIRE_WORKERS=true`** ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md)) |
 | [ ] | Collector tasks | Logs for `collect_*` | Status dict; skips show `skipped` + reason class; real failures → task failed as designed |
-| [ ] | Neo4j sync gate | Observe `check_sync_needed` in `edgeguard_neo4j_sync` (skipped within 24 h of the last sync start or while a baseline holds the lock) | Matches [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) |
+| [ ] | Neo4j sync gate | Observe `check_sync_needed` in `edgeguard_neo4j_sync` (skipped when the last sync started at or after the latest 02:00 UTC, or while a baseline holds the lock; the DAG runs daily at 03:00 UTC) | Matches [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) |
 | [ ] | Baseline smoke (recommended) | [BASELINE_SMOKE_TEST.md](BASELINE_SMOKE_TEST.md) | Short window + cap; logs show effective limits |
 | [ ] | Graph built by the current code | [MIGRATIONS.md](MIGRATIONS.md) | The graph is built by the code being deployed: after larger changes MISP and Neo4j are wiped and a fresh baseline is run |
 
@@ -122,10 +122,11 @@ Execute from the **same network context** as Airflow tasks (e.g. `docker exec` i
 
 ---
 
-_Last updated: 2026-11-02_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Neo4j sync gate: the guard of the daily sync (the last sync started at or after the latest 02:00 UTC), not 24 h.
 - 2026-11-02 — Layer 5 Alerts row: the Airflow health rules (`EdgeGuardAirflowSchedulerDown`, `EdgeGuardAirflowComponentUnhealthy`, `EdgeGuardAirflowHealthUnreachable`) and the `edgeguard_airflow_health_up` gauge they need, read on the metrics endpoint (the row named the two DAG-run rules only).
 - 2026-11-01 — Layer 3 Airflow row: the pass criterion is a healthy scheduler (`edgeguard dag status` exit 0, the `airflow` service healthy), not a reachable UI or health endpoint.
 - 2026-10-23 — The settings and health references point to CONFIGURATION.md and TECHNICAL_SPEC.md, which hold what the README's settings and health sections held; `preflight_ci.sh`, `deployment_wiring_check.sh` and `make deploy-check` are stated to stop at the DagBag step on Airflow 3.3, and the DAG parse is checked with `airflow dags list-import-errors` (the gate asked for exit 0, which the script cannot reach).

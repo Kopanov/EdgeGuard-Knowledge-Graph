@@ -41,19 +41,19 @@ EdgeGuard runs **6 specialized DAGs** — each source group has its own schedule
 │  └─────────────────────────────────────────────────────────────────────┘    │
 │                                                                              │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │  edgeguard_daily  (daily at 2 AM)                                    │    │
+│  │  edgeguard_daily  (daily at 02:00 UTC)                               │    │
 │  │  misp_health → [mitre, cisa_ics, abuseipdb, threatfox, urlhaus,      │    │
 │  │                 feodo, sslblacklist, malwarebazaar*] → log_summary   │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 │                                                                              │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │  edgeguard_neo4j_sync  (every 72 hours)                              │    │
+│  │  edgeguard_neo4j_sync  (daily at 03:00 UTC)                          │    │
 │  │  check_sync_needed → neo4j_health_check → run_neo4j_sync             │    │
 │  │    → build_relationships → run_enrichment_jobs                       │    │
 │  │    → check_neo4j_quality                                             │    │
-│  │  (ShortCircuitOperator skips the chain within 24 h of the last sync  │    │
-│  │   start or while a baseline holds the baseline lock; the writing     │    │
-│  │   tasks check the lock again when they start)                        │    │
+│  │  (ShortCircuitOperator skips the chain when the last sync started    │    │
+│  │   after that day's 02:00 UTC or while a baseline holds the baseline  │    │
+│  │   lock; the writing tasks check the lock again when they start)      │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 │                                                                              │
 │  All collectors → MISP (single source of truth) → Neo4j Knowledge Graph     │
@@ -76,8 +76,8 @@ EdgeGuard runs **6 specialized DAGs** — each source group has its own schedule
 | `edgeguard_pipeline` | Every 30 min | `check_containers` → `misp_health_check` → `high_frequency_collectors.collect_otx` → `log_summary` |
 | `edgeguard_medium_freq` | Every 4 hours | `misp_health_check` → `collect_cisa`, `collect_virustotal` → `log_summary` |
 | `edgeguard_low_freq` | Every 8 hours | `misp_health_check` → `collect_nvd` → `log_summary` |
-| `edgeguard_daily` | Daily 2 AM | `misp_health_check` → 8 collectors on the shared collector pool (no order among them; at most `EDGEGUARD_COLLECTOR_POOL_SLOTS`, default 4, run at once; `collect_cisa_ics` skips while `EDGEGUARD_ENABLE_CISA_ICS=false`, `collect_malwarebazaar` while `EDGEGUARD_ENABLE_MALWAREBAZAAR` is off, the default) → `log_summary` |
-| `edgeguard_neo4j_sync` | Every 72 hours (`timedelta(days=3)`) | `check_sync_needed` → `neo4j_health_check` → `run_neo4j_sync` → `build_relationships` → `run_enrichment_jobs` → `check_neo4j_quality` |
+| `edgeguard_daily` | Daily 02:00 UTC | `misp_health_check` → 8 collectors on the shared collector pool (no order among them; at most `EDGEGUARD_COLLECTOR_POOL_SLOTS`, default 4, run at once; `collect_cisa_ics` skips while `EDGEGUARD_ENABLE_CISA_ICS=false`, `collect_malwarebazaar` while `EDGEGUARD_ENABLE_MALWAREBAZAAR` is off, the default) → `log_summary` |
+| `edgeguard_neo4j_sync` | Daily 03:00 UTC (`0 3 * * *`) | `check_sync_needed` → `neo4j_health_check` → `run_neo4j_sync` → `build_relationships` → `run_enrichment_jobs` → `check_neo4j_quality` |
 
 ### Execution Timeouts
 
@@ -499,11 +499,12 @@ EdgeGuard-Knowledge-Graph/
 
 ### Key DAG Design Points
 - Each source group runs at its own cadence to respect API rate limits, rather than one DAG for all sources.
-- **`edgeguard_neo4j_sync`** runs every 72 hours (a timedelta schedule) and uses a `ShortCircuitOperator`
-  (`check_sync_needed` / `should_run_neo4j_sync`) that skips the chain when the last sync started less than 24 hours ago
-  (after a baseline's or a forced sync) and while a baseline holds the baseline lock; a regular run is never skipped by the
-  24 h guard. `run_neo4j_sync`, `build_relationships` and `run_enrichment_jobs` check the lock again at
-  their start and skip while a baseline holds it ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md#neo4j-sync)).
+- **`edgeguard_neo4j_sync`** runs daily at 03:00 UTC, one hour after `edgeguard_daily`, and uses a `ShortCircuitOperator`
+  (`check_sync_needed` / `should_run_neo4j_sync`) that skips the chain when the last sync started at or after the latest
+  02:00 UTC (a baseline's or a forced sync after that day's collection) and while a baseline holds the baseline lock; at
+  the default limit a regular run is never skipped by the guard. `run_neo4j_sync`, `build_relationships` and
+  `run_enrichment_jobs` check the lock again at their start and skip while a baseline holds it
+  ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md#neo4j-sync)).
 - All `python_callable` values are direct function references (no lambdas) — lambda functions
   cannot be serialized by Airflow's DAG serialization (on 2.x and 3.x alike) and cause `PicklingError` on workers.
 - Every task has an `execution_timeout` — see table above.
@@ -516,6 +517,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 hours) and skips the chain when the last sync started at or after the latest 02:00 UTC (was within 24 hours of the last sync start).
 - 2026-11-28 — Campaign Node Builder: the shared-malware count reads open links only (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim); a campaign whose `tlp` falls from a restricted level takes the dates of the indicators it counts now.
 - 2026-11-08 — `cisa_ics` is no longer marked flag-guarded in the DAG diagram: it runs by default, and `EDGEGUARD_ENABLE_CISA_ICS=false` skips it.
 - 2026-11-06 — The pip line pins `apache-airflow[postgres]~=3.3.2` (`~=3.3` admitted 3.4).

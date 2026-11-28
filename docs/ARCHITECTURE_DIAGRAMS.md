@@ -208,7 +208,7 @@ gantt
     edgeguard_daily (MITRE+7 more)  :02:00, 02:45
 
     section Neo4j Sync
-    edgeguard_neo4j_sync (every 72 h) :03:00, 04:00
+    edgeguard_neo4j_sync (daily) :03:00, 04:00
 ```
 
 ---
@@ -223,7 +223,7 @@ flowchart LR
     D --> E[run_enrichment_jobs<br/>6 post-sync jobs]
     E --> F[check_neo4j_quality<br/>Node counts]
 
-    A -->|"skip: a baseline holds the lock, or the last sync started < 24 h ago (force_sync bypasses the 24 h guard)"| SKIP[All downstream<br/>SKIPPED]
+    A -->|"skip: a baseline holds the lock, or the last sync started at or after the latest 02:00 UTC (force_sync bypasses the guard)"| SKIP[All downstream<br/>SKIPPED]
 
     style SKIP fill:#fbbf24,stroke:#d97706,color:#000
     style A fill:#3b82f6,stroke:#2563eb,color:#fff
@@ -343,10 +343,11 @@ campaign builder and 6/6 FIRST EPSS. Jobs 2/6, 3/6 and 6/6 are not drawn above.
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — The sync DAG runs daily at 03:00 UTC (was every 72 hours) and skips its chain when the last sync started at or after the latest 02:00 UTC (was less than 24 hours ago).
 - 2026-11-08 — CISA ICS advisories run by default: the diagrams count 11 sources and 1 flag-guarded (MalwareBazaar).
 - 2026-11-03 — Retry diagram: a MISP batch has three retries (it had four), the event lookups keep four, and the retries end sooner when the next wait would reach the push's cap on failure time (`EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`).
 - 2026-11-02 — § 6: the reconnect loop of `run_pipeline.py` is gone with its Neo4j load (it now runs the collectors into MISP only).

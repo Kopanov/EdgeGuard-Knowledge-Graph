@@ -265,10 +265,11 @@ def test_the_dag_file_sets_the_sync_task_limit_from_the_env_knob(dag_module, mon
         assert module._NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS == 8
 
 
-def test_the_cap_keeps_three_sync_attempts_and_the_skip_guard_inside_the_limits(dag_module):
+def test_the_cap_keeps_three_sync_attempts_inside_the_limit(dag_module):
     """22 h: the largest whole number of hours with which every attempt of run_neo4j_sync, after the
-    worst case of the two tasks before it, ends inside the DAG run's limit, and the previous sync's
-    latest start leaves the next 72 h run more than the 24 h skip guard."""
+    worst case of the two tasks before it, ends inside the DAG run's limit. 2026-11-28: the second reason (the 24 h
+    skip guard below the gap to the next 72 h run) went with the daily schedule; at the default limit a sync that
+    started on its third attempt still starts before the next 02:00 UTC collection, so the next run syncs."""
     dag = dag_module.neo4j_sync_dag
     sync = dag.get_task("run_neo4j_sync")
 
@@ -283,8 +284,12 @@ def test_the_cap_keeps_three_sync_attempts_and_the_skip_guard_inside_the_limits(
     cap = timedelta(hours=dag_module._NEO4J_SYNC_TIMEOUT_MAX_HOURS)
     assert all_attempts_end_inside_the_run(cap)
     assert not all_attempts_end_inside_the_run(cap + timedelta(hours=1)), "the largest such whole hour"
-    latest_start = before + (cap + sync.retry_delay) * sync.retries
-    assert dag_module.NEO4J_SYNC_EVERY - latest_start > dag_module.NEO4J_SYNC_MIN_GAP
+    default = timedelta(hours=dag_module._NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS)
+    latest_start = before + (default + sync.retry_delay) * sync.retries
+    # The run is due at 03:00 UTC, the next collection at 02:00 UTC the next day (23 h later).
+    due = timedelta(hours=dag_module.NEO4J_SYNC_HOUR_UTC)
+    collection = timedelta(days=1, hours=dag_module.DAILY_COLLECTION_HOUR_UTC)
+    assert due + latest_start < collection, "the next daily run is not skipped at the default limit"
 
 
 def test_the_dag_run_limit_covers_every_task_failing_on_all_attempts(dag_module):

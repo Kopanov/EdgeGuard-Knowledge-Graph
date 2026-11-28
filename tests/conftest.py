@@ -137,10 +137,10 @@ def _state_dir_outside_the_repo(monkeypatch, tmp_path_factory):
     """Keep the shared state files out of ``<repo>/state`` (2026-10-25).
 
     ``EDGEGUARD_STATE_DIR`` (default ``<repo>/state``) holds the start time of the last Neo4j sync,
-    which ``should_run_neo4j_sync`` reads to skip a sync less than 24 hours after it, and other files
-    shared across task runs. A test that runs the baseline sync task with a mocked sync wrote the
-    time of the test run there, so an Airflow run from the checkout would skip its next scheduled
-    sync. Each test gets its own directory under the session's temporary directory (the writer of a
+    which ``should_run_neo4j_sync`` reads to skip a sync when the last one started after that day's
+    02:00 UTC collection was due (2026-11-28; a 24 h guard before), and other files shared across task
+    runs. A test that runs the baseline sync task with a mocked sync wrote the time of the test run
+    there, so an Airflow run from the checkout could skip its next scheduled sync. Each test gets its own directory under the session's temporary directory (the writer of a
     file creates it); tests of these files set their own directory, which overrides this one, and
     tests of the default unset the variable.
     """

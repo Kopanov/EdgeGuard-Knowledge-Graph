@@ -603,6 +603,10 @@ At task start, if **`is_collector_enabled_by_allowlist(collector_name)`** is fal
 
 **`edgeguard_neo4j_sync`**: when **`check_sync_needed`** (ShortCircuitOperator) returns false, downstream **`run_neo4j_sync`**, **`build_relationships`**, and enrichment are **skipped** — a green run may mean no sync. Each writing task also skips on its own while a baseline holds the baseline lock (§18 "Baseline lock"). Document/operator expectations must stay aligned with **`docs/AIRFLOW_DAGS.md`**.
 
+### Neo4j sync schedule and guard
+
+`edgeguard_neo4j_sync` runs on `NEO4J_SYNC_SCHEDULE` (the cron `0 3 * * *`, from `NEO4J_SYNC_HOUR_UTC`), one hour after `edgeguard_daily` on `DAILY_COLLECTION_SCHEDULE` (`DAILY_COLLECTION_HOUR_UTC`, 02:00 UTC). `check_sync_needed` skips a run only when the last sync started at or after the latest daily collection due time (`sync_needed_since`, `last_daily_collection_due`), read from the wall clock through `_utcnow()`, never from the run's logical date; `run_neo4j_sync` stamps its start from the same `_utcnow()`. A `last_sync` later than now is an unreadable state file for both readers (`_parse_last_sync`): the guard syncs with a warning and the window falls back to the fixed `EDGEGUARD_SYNC_INTERVAL_DAYS` window. Flag a time guard measured from the last sync start (it skips the run after a forced sync), a window that can start after the run's own start, a second clock read in the guard or the window, a setting on the `airflow` service for the schedule (a changed value recreates the container and kills a running baseline), and a change of the schedule, the guard or a sync task's limits without `prometheus/alerts.yml` (`EdgeGuardNeo4jSyncStale`, the `misp_to_neo4j` entry of `edgeguard:collector_max_stale_seconds`, `EdgeGuardNeo4jSyncRunFailed`) and the derivations in `tests/test_monitoring_signals.py`.
+
 ### Dynamic start_date
 `start_date = pendulum.now()` or any expression that changes on re-parse breaks Airflow scheduling.
 `start_date` must be a fixed literal date like `pendulum.datetime(2025, 1, 1, tz="UTC")`.
@@ -1074,6 +1078,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Neo4j sync schedule and guard: the daily 03:00 UTC cron after the 02:00 UTC collection, the collection-anchored guard on one clock, a future `last_sync` unreadable for the guard and the window, and the alert rules that derive from them.
 - 2026-11-28 — Restricted links do not shape unmarked derived data: a rule (anything that decides the shape of derived data without a TLP counts open links only: open TLP, or asserted by ATT&CK or a feed beside a curated claim; a group's names come from the nodes; a value restricted evidence gave goes when the level falls); the shared-malware count reads open links only.
 - 2026-11-28 — Report links, STIX: Query A and Query B read `cited_ids`, `match_type` and the pair facts from EdgeGuard's own edges only, as REST and GraphQL do.
 - 2026-11-28 — Report APIs, review: stated-value filters on open reports only, no restricted count per link target, one entry per target with EdgeGuard's own edge facts, the access log without query strings.

@@ -203,7 +203,7 @@ Target: complete before the next 730-day baseline.
 
 > 📋 **To be written.** Tier 2.
 
-**Scope:** The four incremental collector DAGs (`edgeguard_pipeline` OTX every 30 min, `edgeguard_medium_freq` CISA + VirusTotal every 4 h, `edgeguard_low_freq` NVD every 8 h, `edgeguard_daily` 02:00 UTC) and `edgeguard_neo4j_sync` (every 72 h; its incremental window starts 1 h before the last sync's start, `EDGEGUARD_SYNC_WINDOW_OVERLAP_HOURS`) — how each one picks collectors, skips already-known events, and interacts (or should not interact) with an in-progress baseline.
+**Scope:** The four incremental collector DAGs (`edgeguard_pipeline` OTX every 30 min, `edgeguard_medium_freq` CISA + VirusTotal every 4 h, `edgeguard_low_freq` NVD every 8 h, `edgeguard_daily` 02:00 UTC) and `edgeguard_neo4j_sync` (daily at 03:00 UTC; its incremental window starts 1 h before the last sync's start, `EDGEGUARD_SYNC_WINDOW_OVERLAP_HOURS`) — how each one picks collectors, skips already-known events, and interacts (or should not interact) with an in-progress baseline.
 
 **Files covered:**
 - `dags/edgeguard_pipeline.py`
@@ -310,6 +310,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 h).
 - 2026-11-28 — Files covered: the sync's attribute read is `parse_attribute` (the MISP → STIX converter named before is removed).
 - 2026-11-08 — The data path counts 11 collectors on by default (CISA ICS among them) and MalwareBazaar flag-guarded.
 - 2026-11-01 — The sync writes the CVEs of a chunk with `merge_cves_batch` (in batches) instead of one `merge_cve` call per CVE.

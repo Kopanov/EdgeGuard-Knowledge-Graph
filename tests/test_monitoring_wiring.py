@@ -40,8 +40,9 @@ _SCHEDULED_SOURCES = {
     "malwarebazaar": 93600,  # 2026-10, flag-guarded daily task
 }
 
-# Sources stamped outside run_collector_with_metrics (2026-10): the MISP to Neo4j sync, every 72 h.
-_SYNC_SOURCES = {"misp_to_neo4j": 352800}
+# Sources stamped outside run_collector_with_metrics (2026-10): the MISP to Neo4j sync, daily at 03:00 UTC since
+# 2026-11-28 (33 h, derived in tests/test_monitoring_signals.py; 98 h with the former 72 h schedule).
+_SYNC_SOURCES = {"misp_to_neo4j": 118800}
 
 
 def _rules():
@@ -72,8 +73,8 @@ def test_recording_rule_maps_every_scheduled_source_to_twice_its_cadence():
 
 
 def test_misp_to_neo4j_is_the_series_the_sync_stamps():
-    """2026-10: unmapped, the series fell to the 26 h catch-all and fired about 46 h of every 72 h. The
-    mapped limit is checked against the simulated sync schedule in tests/test_monitoring_signals.py."""
+    """2026-10: unmapped, the series fell to the 26 h catch-all, which fired about 46 h of every 72 h of the former
+    schedule. The mapped limit is checked against the simulated sync schedule in tests/test_monitoring_signals.py."""
     sync_src = (_ROOT / "src" / "run_misp_to_neo4j.py").read_text()
     assert sync_src.count('record_collection_success("misp_to_neo4j")') >= 2, "the series the map covers"
 

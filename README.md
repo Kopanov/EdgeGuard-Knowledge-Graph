@@ -48,7 +48,7 @@ EdgeGuard Knowledge Graph collects public threat intelligence (eleven sources by
 ### Two operating modes
 
 - **Baseline** (manual): a full historical load, 730 days by default (`edgeguard baseline --days N`, `EDGEGUARD_BASELINE_DAYS` or the Airflow Variable `BASELINE_DAYS`), with no item cap per source. CISA KEV is taken whole, and NVD also fetches the record of every KEV CVE whatever its age.
-- **Incremental** (Airflow schedules): each collector reads what changed since its cursor or its feed's current window, with its own per-run rule, and the MISP → Neo4j sync runs every 72 hours. Which limit applies where: [docs/COLLECTION_AND_SYNC_LIMITS.md](docs/COLLECTION_AND_SYNC_LIMITS.md).
+- **Incremental** (Airflow schedules): each collector reads what changed since its cursor or its feed's current window, with its own per-run rule, and the MISP → Neo4j sync runs daily at 03:00 UTC, one hour after the daily collectors. Which limit applies where: [docs/COLLECTION_AND_SYNC_LIMITS.md](docs/COLLECTION_AND_SYNC_LIMITS.md).
 
 ### Who uses it
 
@@ -435,7 +435,9 @@ done
 
 For a fresh baseline triggered this way, set `EDGEGUARD_LAST_BACKUP_AT` in `.env` and run `docker compose up -d airflow` first, unless Neo4j and MISP are empty. The run configuration also takes `baseline_days` and `wipe_scope` ([docs/AIRFLOW_DAGS.md](docs/AIRFLOW_DAGS.md)).
 
-**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (50 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
+The sync DAG runs daily at 03:00 UTC, so its first run can come an hour after the baseline ends. To check the baseline's own graph (acceptance, benchmarks), keep `edgeguard_neo4j_sync` paused and unpause it after the checks. Do not start a baseline while a sync run is running ([docs/RUNBOOK.md](docs/RUNBOOK.md), Baseline-day protocol).
+
+**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (51 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
 
 ```bash
 docker logs edgeguard_airflow 2>&1 --follow | grep -vE 'DEBUG|INFO'
@@ -464,7 +466,7 @@ Exit 0 means every mandatory check passed. Run it while no sync, `build_relation
 | `edgeguard_medium_freq` | Every 4 hours | CISA KEV, VirusTotal lookups |
 | `edgeguard_low_freq` | Every 8 hours | NVD |
 | `edgeguard_daily` | 02:00 daily | ATT&CK, CISA ICS, AbuseIPDB and the abuse.ch feeds |
-| `edgeguard_neo4j_sync` | Every 72 hours | MISP → Neo4j sync, relationships, enrichment |
+| `edgeguard_neo4j_sync` | 03:00 daily | MISP → Neo4j sync, relationships, enrichment |
 | `edgeguard_baseline` | Manual | Full historical load |
 
 - Airflow registers the five scheduled DAGs paused. Unpause them after the first baseline's `baseline_complete` task has succeeded; while a baseline holds the lock they skip.

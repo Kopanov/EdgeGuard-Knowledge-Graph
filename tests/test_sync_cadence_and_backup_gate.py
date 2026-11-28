@@ -15,10 +15,14 @@ audit (multi-agent, adversarially challenged):
    state file (minus ``EDGEGUARD_SYNC_WINDOW_OVERLAP_HOURS``, default 1 h,
    at least 60 s, at most 720 h; 2026-10, was 1 day) so coverage survives
    skips/pauses/outages.
-   2026-10: the DAG runs every 72 h (``NEO4J_SYNC_EVERY``, a timedelta
-   schedule) and the guard skips a run only when the last sync started less
-   than 24 h ago (``NEO4J_SYNC_MIN_GAP``): the tolerance and the
-   ``NEO4J_SYNC_INTERVAL`` Variable are no longer read.
+   2026-10: the DAG ran every 72 h (a timedelta schedule) and the guard
+   skipped a run only when the last sync started less than 24 h ago: the
+   tolerance and the ``NEO4J_SYNC_INTERVAL`` Variable are no longer read.
+   2026-11-28: the DAG runs daily at 03:00 UTC (``NEO4J_SYNC_SCHEDULE``) and
+   the guard skips a run only when the last sync started at or after the
+   latest 02:00 UTC daily collection (``sync_needed_since``); a stamp later
+   than now is treated as an unreadable state file by the guard and the
+   window. The tests pin the clock (``_utcnow``).
 
 2. **Backup gate on the DAG wipe path.** The PR-F2 backup-timestamp gate ran
    only inside ``edgeguard fresh-baseline`` (CLI). A UI/API trigger with
@@ -114,36 +118,138 @@ def _write_state(state_dir, last_sync: datetime) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Fix 1a — should_run_neo4j_sync guard (the deterministic-skip regression; 24 h since 2026-10)
+# Fix 1a — should_run_neo4j_sync guard (the deterministic-skip regression; 2026-11-28: anchored to the daily
+# collection, the sync runs daily at 03:00 UTC)
 # ---------------------------------------------------------------------------
+
+# A fixed day: no assertion depends on the hour the suite runs at (the guard reads the clock through ``_utcnow``).
+_DAY = datetime(2026, 11, 20, tzinfo=timezone.utc)
+
+
+def _at(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
+    return _DAY + timedelta(days=day, hours=hour, minutes=minute, seconds=second)
+
+
+@pytest.fixture()
+def clock(dag_module, monkeypatch):
+    """The DAG's wall clock pinned (``_utcnow``); set ``clock.now``. Starts at 03:00 UTC of the fixed day."""
+    state = SimpleNamespace(now=_at(0, 3))
+    monkeypatch.setattr(dag_module, "_utcnow", lambda: state.now)
+    return state
+
+
+class TestLastDailyCollectionDue:
+    def test_the_latest_02_00_utc_at_or_before_now(self, dag_module):
+        due = dag_module.last_daily_collection_due
+        assert due(_at(0, 2)) == _at(0, 2), "at 02:00:00 the collection of that day is due"
+        assert due(_at(0, 1, 59, 59)) == _at(-1, 2), "before 02:00 it is the day before's"
+        assert due(_at(0, 23, 59, 59)) == _at(0, 2)
+        assert due(_at(0, 3)) == _at(0, 2)
+
+    def test_a_time_in_another_zone_is_read_in_utc(self, dag_module):
+        sofia = timezone(timedelta(hours=2))
+        # 03:30 in UTC+2 is 01:30 UTC: the collection due is the day before's.
+        assert dag_module.last_daily_collection_due(datetime(2026, 11, 20, 3, 30, tzinfo=sofia)) == _at(-1, 2)
+
+    def test_the_rule(self, dag_module):
+        needed = dag_module.sync_needed_since
+        assert needed(_at(0, 1, 59, 59), _at(0, 3)) is True
+        assert needed(_at(0, 2), _at(0, 3)) is False
 
 
 class TestShouldRunNeo4jSyncCadence:
-    def test_runs_when_elapsed_is_interval_minus_drift(self, dag_module, isolated_state):
-        """THE 2026-06 regression: a run is due 72h after the previous one, but the
-        stamp lags it by preflight+startup drift. Pre-fix this skipped
-        (71.5h < 72h) — every other scheduled sync died deterministically."""
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=71, minutes=30))
+    def test_the_regular_run_after_yesterdays_sync_syncs(self, dag_module, isolated_state, clock):
+        """THE 2026-06 regression, daily: the previous sync started a minute after its run was due; the next run
+        is due 24 h after that run and sees 23 h 59 min. It syncs."""
+        _write_state(isolated_state, _at(-1, 3, 1))
         assert dag_module.should_run_neo4j_sync() is True
 
-    def test_runs_after_a_sync_that_started_on_its_third_attempt(self, dag_module, isolated_state):
-        """2026-10: the previous sync may start 16 h 42 min after its run was due (two failed 8 h attempts,
-        two retry delays, the attempts of the two tasks before it), so the next run sees 55 h 18 min. The
-        former 71 h guard skipped it, and the sync after it came 144 h after the previous run."""
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=55, minutes=18))
+    def test_a_regular_run_after_a_sync_that_started_on_its_third_attempt_syncs(
+        self, dag_module, isolated_state, clock
+    ):
+        """The previous sync may start 16 h 42 min after its run was due (32 min of check_sync_needed /
+        neo4j_health_check attempts, two failed 8 h attempts and two retry delays): 19:42 UTC. A 24 h time guard
+        measured from that start would skip the next 03:00 UTC run; the collection of 02:00 came after it."""
+        _write_state(isolated_state, _at(-1, 19, 42))
         assert dag_module.should_run_neo4j_sync() is True
 
-    def test_skips_a_run_within_24_hours_of_the_last_sync_start(self, dag_module, isolated_state):
-        """A run right after a baseline's full sync or a forced sync (both stamp the state file) is
-        skipped; from 24 h on it syncs (the next scheduled sync is then at most 96 h after it)."""
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=23, minutes=59))
+    def test_the_boundary_is_the_daily_collection_due_time(self, dag_module, isolated_state, clock):
+        _write_state(isolated_state, _at(0, 2))
+        assert dag_module.should_run_neo4j_sync() is False, "a sync that started at 02:00:00 skips the 03:00 run"
+        _write_state(isolated_state, _at(0, 1, 59, 59))
+        assert dag_module.should_run_neo4j_sync() is True
+
+    def test_before_02_00_the_due_time_is_the_day_before(self, dag_module, isolated_state, clock):
+        clock.now = _at(0, 1, 30)
+        _write_state(isolated_state, _at(-1, 2, 30))
         assert dag_module.should_run_neo4j_sync() is False
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=24, minutes=1))
+        _write_state(isolated_state, _at(-1, 1, 59))
         assert dag_module.should_run_neo4j_sync() is True
 
-    def test_the_former_settings_are_not_read(self, dag_module, isolated_state, monkeypatch):
+    def test_a_forced_sync_in_the_afternoon_does_not_skip_the_next_run(self, dag_module, isolated_state, clock):
+        """The test instance on 11 Nov 2026: a forced sync started at 23:57 UTC the evening before, and the 24 h guard
+        skipped the next scheduled run. The 02:00 UTC collection came after it, so the 03:00 UTC run syncs."""
+        _write_state(isolated_state, _at(-1, 23, 57))
+        assert dag_module.should_run_neo4j_sync() is True
+
+    def test_a_sync_started_after_the_collection_was_due_skips_that_days_run(
+        self, dag_module, isolated_state, clock, caplog
+    ):
+        """A forced sync at 02:30 UTC: the 03:00 UTC run skips with a line that names the next run, and the next day's
+        run syncs."""
+        _write_state(isolated_state, _at(0, 2, 30))
+        with caplog.at_level(logging.INFO):
+            assert dag_module.should_run_neo4j_sync() is False
+        line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Skipping Neo4j sync"))
+        assert _at(0, 2, 30).isoformat() in line and _at(0, 2).isoformat() in line, line
+        assert "records written after it started are read by the next 03:00 UTC run" in line, line
+        clock.now = _at(1, 3)
+        assert dag_module.should_run_neo4j_sync() is True
+
+    def test_the_run_after_a_baseline(self, dag_module, isolated_state, clock):
+        """The baseline's full sync started at 20:00 UTC; the DAGs are unpaused at 21:30 and the run due at 03:00 that
+        day starts at once: skipped. The next 03:00 UTC run syncs. A full sync that started at 01:30 UTC, unpaused at
+        05:00: the catch-up run syncs (the guard cannot see that the collectors were paused; accepted)."""
+        _write_state(isolated_state, _at(0, 20))
+        clock.now = _at(0, 21, 30)
+        assert dag_module.should_run_neo4j_sync() is False
+        clock.now = _at(1, 3)
+        assert dag_module.should_run_neo4j_sync() is True
+        _write_state(isolated_state, _at(0, 1, 30))
+        clock.now = _at(0, 5)
+        assert dag_module.should_run_neo4j_sync() is True
+
+    def test_the_guard_reads_the_wall_clock_not_the_runs_date(self, dag_module, isolated_state, clock):
+        """The run due at 03:00 UTC waited behind a long run and starts at 02:30 UTC the next day: the sync of the run
+        before started at 03:05 UTC, before that day's collection, so it syncs whatever date the run carries."""
+        _write_state(isolated_state, _at(0, 3, 5))
+        clock.now = _at(1, 2, 30)
+        due = _at(0, 3)
+        context = {"logical_date": due, "data_interval_start": due, "data_interval_end": due}
+        assert dag_module.should_run_neo4j_sync(**context) is True
+        clock.now = _at(1, 1, 30)
+        assert dag_module.should_run_neo4j_sync(**context) is False, "before the next collection was due it skips"
+
+    def test_a_stamp_later_than_now_syncs_with_a_warning(self, dag_module, isolated_state, clock, caplog):
+        """A clock that moved back: the 24 h guard skipped every run until the clock caught up. The stamp is treated
+        as an unreadable state file: a warning, and the run syncs (its window falls back to the fixed window, see
+        TestRunNeo4jSyncWindowAndStamp)."""
+        _write_state(isolated_state, clock.now + timedelta(hours=2))
+        with caplog.at_level(logging.WARNING):
+            assert dag_module.should_run_neo4j_sync() is True
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert any(
+            "is later than now" in r.getMessage() and "treated as unreadable" in r.getMessage() for r in warnings
+        ), [r.getMessage() for r in warnings]
+        caplog.clear()
+        _write_state(isolated_state, clock.now)
+        with caplog.at_level(logging.WARNING):
+            assert dag_module.should_run_neo4j_sync() is False, "a stamp at now is no future stamp"
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    def test_the_former_settings_are_not_read(self, dag_module, isolated_state, monkeypatch, clock):
         """``NEO4J_SYNC_INTERVAL`` (Airflow Variable) and ``EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN`` set the
-        former guard; the bound is now fixed (the alert thresholds are derived from it)."""
+        former guard; the rule is now fixed (the alert thresholds are derived from it), and the 24 h guard is gone."""
 
         class _Interval(_StubVariable):
             @staticmethod
@@ -152,12 +258,16 @@ class TestShouldRunNeo4jSyncCadence:
 
         monkeypatch.setattr(dag_module, "Variable", _Interval)
         monkeypatch.setenv("EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN", "0")
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=30))
+        _write_state(isolated_state, _at(-1, 3, 1))
         assert dag_module.should_run_neo4j_sync() is True
-        assert dag_module.NEO4J_SYNC_MIN_GAP == timedelta(hours=24)
-        assert dag_module.NEO4J_SYNC_EVERY == timedelta(days=3)
+        assert not hasattr(dag_module, "NEO4J_SYNC_MIN_GAP")
 
-    def test_runs_when_no_state_file(self, dag_module, isolated_state):
+    def test_runs_when_no_state_file(self, dag_module, isolated_state, clock):
+        assert dag_module.should_run_neo4j_sync() is True
+
+    def test_runs_when_the_state_file_is_unreadable(self, dag_module, isolated_state, clock):
+        isolated_state.mkdir(mode=0o700, exist_ok=True)
+        (isolated_state / "edgeguard_last_neo4j_sync.json").write_text("{not json")
         assert dag_module.should_run_neo4j_sync() is True
 
 
@@ -337,6 +447,42 @@ class TestRunNeo4jSyncWindowAndStamp:
         assert _FakeSync.captured["incremental"] is True
         assert _FakeSync.captured["since"] is None
 
+    def test_a_stamp_later_than_now_falls_back_to_the_fixed_window(
+        self, dag_module, isolated_state, fake_sync_module, monkeypatch, caplog
+    ):
+        """2026-11-28: ``since`` would be ``last_sync − 1 h``, in the future; MISP then lists no event and
+        EDGEGUARD_SYNC_MIN_EVENTS fails every attempt of every daily run until the clock catches up. The stamp is
+        treated as unreadable: the fixed window, a warning, and the run stamps its own start."""
+        future = datetime.now(timezone.utc) + timedelta(hours=3)
+        _write_state(isolated_state, future)
+        t_before = datetime.now(timezone.utc)
+
+        with caplog.at_level(logging.WARNING):
+            self._run(dag_module, monkeypatch)
+
+        assert _FakeSync.captured["incremental"] is True
+        assert _FakeSync.captured["since"] is None, "the fixed EDGEGUARD_SYNC_INTERVAL_DAYS window"
+        assert any(
+            "falling back to the fixed EDGEGUARD_SYNC_INTERVAL_DAYS window" in r.getMessage()
+            and "is later than now" in r.getMessage()
+            for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
+        state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
+        stamped = datetime.fromisoformat(json.loads(state_file.read_text())["last_sync"])
+        assert t_before - timedelta(seconds=1) <= stamped < future, "the next run reads a window from this start"
+
+    def test_a_stamp_at_the_start_of_the_run_is_used(self, dag_module, isolated_state, fake_sync_module, monkeypatch):
+        """The bound is the run's own start (``_utcnow``): a stamp at that instant gives the normal window."""
+        start = datetime(2026, 11, 20, 3, 0, 5, tzinfo=timezone.utc)
+        monkeypatch.setattr(dag_module, "_utcnow", lambda: start)
+        _write_state(isolated_state, start)
+
+        self._run(dag_module, monkeypatch)
+
+        assert _FakeSync.captured["since"] == start - timedelta(hours=1)
+        state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
+        assert json.loads(state_file.read_text())["last_sync"] == start.isoformat(), "stamped from the same clock"
+
     def test_state_file_stamped_with_start_time_not_completion(
         self, dag_module, isolated_state, fake_sync_module, monkeypatch
     ):
@@ -466,8 +612,9 @@ class TestForceSyncAndSkipNext:
         monkeypatch.setattr(dag_module, "METRICS_SERVER_AVAILABLE", False)
         dag_module.run_neo4j_sync(**context)
 
-    def test_force_sync_bypasses_the_interval(self, dag_module, isolated_state, variables):
-        _write_state(isolated_state, datetime.now(timezone.utc) - timedelta(hours=1))
+    def test_force_sync_bypasses_the_interval(self, dag_module, isolated_state, variables, clock):
+        clock.now = _at(0, 5)
+        _write_state(isolated_state, _at(0, 4))
         assert dag_module.should_run_neo4j_sync() is False
         assert dag_module.should_run_neo4j_sync(**_forced()) is True
         assert dag_module.should_run_neo4j_sync(**_forced("false")) is False
@@ -836,7 +983,7 @@ class TestSourcePins:
         )
 
     def test_env_example_says_the_tolerance_knob_is_no_longer_read(self):
-        # 2026-10: the sync guard is a fixed 24 h; the knob is gone from compose and documented as unread.
+        # 2026-10: the sync guard is fixed in the DAG; the knob is gone from compose and documented as unread.
         src = _read(".env.example")
         assert "EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN and the Airflow Variable" in src
         assert "# EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN=" not in src
