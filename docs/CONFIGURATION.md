@@ -268,7 +268,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_MISP_PAGE_SIZE` | `500` | Rows per page of the MISP event index |
 | `EDGEGUARD_MISP_MAX_PAGES` | `100` | Index pages per sync run |
 | `EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC` | `2.0` | Pause between event fetches |
-| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Larger events are deferred to the end (`0` = off) |
+| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Larger events are deferred until the smaller ones are done; after them come the one retry of the events that failed, then the curated package events (`0` = off) |
 | `EDGEGUARD_MISP_PAGED_FETCH_ABOVE` | `20000` | Larger events are fetched as `/events/restSearch` metadata plus `/attributes/restSearch` pages of 5000 instead of one `/events/view` (`0` = off; a whole-event fetch that keeps answering 5xx falls back to pages either way) |
 | `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` | `4096` | Largest attribute value the sync accepts |
 | `EDGEGUARD_MISP_RETRY_COOLDOWN_SEC` | `15.0` | Pause before retrying events that failed |
@@ -485,6 +485,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events and the retry of the events that failed.
 - 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL` (optional, `api` and `graphql` only): MISP's public address, from which the REST API links each report node to its MISP page (`misp_report_url`).
 - 2026-11-28 — The baseline postcheck's delivery check (INV-6) counts the `SOURCED_FROM` edges of a source's items; the edges of its report nodes (one per OTX pulse or CISA ICS advisory record) are left out.
 - 2026-11-28 — `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` (100; 0 disables deletion): the most report nodes one MISP → Neo4j sync may delete; `docker-compose.yml` forwards it.

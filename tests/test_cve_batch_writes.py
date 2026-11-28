@@ -955,6 +955,7 @@ class TestTheRunSummaryReportsFallbacks:
         stats = {
             "reports_with_several_actors": 27,
             "curated_claims_unattached": 1,
+            "curated_claims_not_held_back": 2,
             "items_unroutable": 1,
             "attack_values_skipped": 1,
             "events_paged_incomplete": 1,
@@ -974,6 +975,7 @@ class TestTheRunSummaryReportsFallbacks:
         assert markers == {
             "[ATTRIBUTION]",
             "[CURATED]",
+            "[CURATED-ORDER]",
             "[ITEM-UNROUTABLE]",
             "[ATTACK-VALUE]",
             "[PAGED-FETCH-INCOMPLETE]",
@@ -996,6 +998,14 @@ class TestTheRunSummaryReportsFallbacks:
         lines["CURATED"] = [
             log_line(
                 "[CURATED] 117 of 118 curated claim(s) attached; 1 did not: subject or object not in the graph by exact name or id, nothing written for them. Missing (sample): example"
+            )
+        ]
+        lines["CURATED-ORDER"] = [
+            log_line(
+                "[CURATED-ORDER] event 178 sent 2 curated claim(s), 0 not attached, without being held back to the end "
+                "of the run: its listing row names no registered curated source tag; a claim whose subject or object "
+                "an event after it creates attaches at the next full sync",
+                "warning",
             )
         ]
         lines["ITEM-UNROUTABLE"] = [
