@@ -727,15 +727,17 @@ def _feed_fact_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, A
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
+    # 2026-11-28: the report statements first: ``_report_rows`` answers only a statement equal to one of
+    # ``report_graph_checks`` and so shadows nothing, while the 17w fragment ``AS over_`` also occurs in 17e's.
+    report_rows = _report_rows(s, params)
+    if report_rows is not None:
+        return report_rows
     source_fact_rows = _source_fact_rows_of(s, params)
     if source_fact_rows is not None:
         return source_fact_rows
     feed_fact_rows = _feed_fact_rows(s, params)
     if feed_fact_rows is not None:
         return feed_fact_rows
-    report_rows = _report_rows(s, params)
-    if report_rows is not None:
-        return report_rows
     shape_rows = _shape_rows(s, params)
     if shape_rows is not None:
         return shape_rows
