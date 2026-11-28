@@ -90,7 +90,7 @@ def env(tmp_path, monkeypatch, dag_module):
     state_dir.mkdir(mode=0o700)
     state_file = state_dir / "edgeguard_last_neo4j_sync.json"
     previous = datetime.now(timezone.utc) - timedelta(days=3)
-    state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 1}))
+    state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 2}))
     monkeypatch.setenv("EDGEGUARD_STATE_DIR", str(state_dir))
     monkeypatch.setenv("EDGEGUARD_BASELINE_LOCK_PATH", str(tmp_path / "no_such.lock"))
     fake = ModuleType("run_misp_to_neo4j")
@@ -216,8 +216,10 @@ def mode_env(env, monkeypatch, dag_module):
         {"last_sync": "PREVIOUS", "report_nodes": 0},
         {"last_sync": "PREVIOUS", "report_nodes": True},
         {"last_sync": "PREVIOUS", "report_nodes": "1"},
+        # 2026-11-28: a graph synced with report nodes but before report links (generation 1)
+        {"last_sync": "PREVIOUS", "report_nodes": 1},
     ],
-    ids=["no-marker", "older-marker", "bool", "text"],
+    ids=["no-marker", "older-marker", "bool", "text", "nodes-without-links"],
 )
 def test_a_state_file_from_before_report_nodes_makes_the_run_full(dag_module, mode_env, state, caplog):
     """A graph kept across the upgrade holds no node of the records in events an incremental run would not list:
@@ -228,7 +230,7 @@ def test_a_state_file_from_before_report_nodes_makes_the_run_full(dag_module, mo
     assert _ModeSync.calls == [{"incremental": False, "since": None}]
     assert "Sync mode: FULL — the state file predates report nodes" in caplog.text
     written = json.loads(mode_env.state_file.read_text())
-    assert written["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES == 1
+    assert written["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES == 2
     assert set(written) == {"last_sync", "report_nodes"}
 
     dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
@@ -236,7 +238,7 @@ def test_a_state_file_from_before_report_nodes_makes_the_run_full(dag_module, mo
 
 
 def test_a_state_file_with_the_marker_gives_an_incremental_run(dag_module, mode_env):
-    mode_env.state_file.write_text(json.dumps({"last_sync": mode_env.previous.isoformat(), "report_nodes": 1}))
+    mode_env.state_file.write_text(json.dumps({"last_sync": mode_env.previous.isoformat(), "report_nodes": 2}))
     dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
     (call,) = _ModeSync.calls
     assert call["incremental"] is True and call["since"] is not None
@@ -266,4 +268,4 @@ def test_the_baseline_full_sync_stamps_the_marker(dag_module, env, monkeypatch):
     env.state_file.write_text(json.dumps({"last_sync": env.previous.isoformat()}))
     dag_module.run_baseline_full_sync()
     written = json.loads(env.state_file.read_text())
-    assert written["report_nodes"] == 1 and _stamp(env.state_file) > env.previous
+    assert written["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES == 2 and _stamp(env.state_file) > env.previous

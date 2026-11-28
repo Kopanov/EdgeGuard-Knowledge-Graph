@@ -641,6 +641,19 @@ def test_the_restrict_statement_contract(label):
         assert "REMOVE" not in query
     assert "apoc." not in query and "MERGE" not in query and "DELETE" not in query
     assert query.rstrip().endswith("RETURN collect(n.record_ref) AS refs")
+    # 2026-11-28: the node's EdgeGuard links get its TLP and lose their stated text in the same statement
+    edges = re.search(
+        r"FOREACH \(e IN \[\(n\)-\[x\]->\(\) WHERE type\(x\) IN \[([^\]]*)\] AND x\.edgeguard_managed = true \| x\] \|",
+        query,
+    )
+    if rl.LINK_TYPES[label]:
+        assert edges and [t.strip(" '") for t in edges.group(1).split(",")] == list(rl.LINK_TYPES[label])
+        clause = query[edges.end() :]
+        assert "SET e.tlp = row.tlp" in clause
+        for prop in rl.STATED_TEXT_LISTS:
+            assert f"e.{prop} = null" in clause, prop
+    else:
+        assert edges is None and "FOREACH (e IN" not in query
 
 
 def test_restrict_sends_only_restricted_levels_with_a_timeout():
@@ -770,6 +783,24 @@ def test_the_writer_pin_finds_a_stray_property(monkeypatch):
     monkeypatch.setitem(nc.REPORT_MERGE_QUERIES, TR, stray)
     with pytest.raises(AssertionError, match="stray_prop"):
         test_every_report_writer_sets_only_allowed_keys()
+
+
+def test_the_writer_pin_judges_the_merge_stamp_of_reports():
+    """2026-11-28 (PR9-7 item 4): the alias and twin merges stamp ``rep.links_updated_at`` on the reports linking a
+    duplicate; the pin finds that literal of ``enrichment_jobs.py``, takes ``rep`` for a report node and allows the key,
+    and a stray key through the same variable fails it."""
+    import enrichment_jobs
+
+    stamp = enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP
+    found = [
+        name for name, text in _report_statements().items() if name.startswith("enrichment_jobs.py:") and text == stamp
+    ]
+    assert found, "the pin reads the literal"
+    assert "rep" in _report_vars(stamp)
+    assert _written_props(stamp) == {("rep", "links_updated_at")}
+    assert "links_updated_at" in rn.ALLOWED[TR]
+    stray = _written_props(stamp.replace("rep.links_updated_at", "rep.stray_prop"))
+    assert stray == {("rep", "stray_prop")} and "stray_prop" not in rn.ALLOWED[TR]
 
 
 def test_the_writer_pin_finds_a_stray_property_of_the_link_writer(monkeypatch):

@@ -2653,7 +2653,11 @@ RETURN r.uuid AS uuid,
        r.report_tag_tlp AS report_tag_tlp, r.node_rules_version AS node_rules_version,
        r.edgeguard_managed AS edgeguard_managed, r.links_pending AS links_pending,
        r.link_versions AS link_versions, r.link_rules AS link_rules, r.unresolved_total AS unresolved_total,
-       r.links_retry_after AS links_retry_after
+       r.links_retry_after AS links_retry_after, r.unresolved_indicators AS unresolved_indicators,
+       r.unresolved_cves AS unresolved_cves, r.unresolved_malware AS unresolved_malware,
+       r.unresolved_actors AS unresolved_actors, r.unresolved_techniques AS unresolved_techniques,
+       r.unresolved_sectors AS unresolved_sectors, r.indicator_count AS indicator_count,
+       r.indicators_listed AS indicators_listed, r.links_write_id_indicators AS links_write_id_indicators
 """
 REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
     "uuid",
@@ -2671,6 +2675,17 @@ REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
     "link_rules",
     "unresolved_total",
     "links_retry_after",
+    # 2026-11-28 (the link pass, build spec PR5-7): what decides which link types of a record are due, and which
+    # reports the capped join outside a rebuild looks at.
+    "unresolved_indicators",
+    "unresolved_cves",
+    "unresolved_malware",
+    "unresolved_actors",
+    "unresolved_techniques",
+    "unresolved_sectors",
+    "indicator_count",
+    "indicators_listed",
+    "links_write_id_indicators",
 )
 
 
@@ -2775,8 +2790,12 @@ def _report_restrict_query(label: str) -> str:
     row ``{record_ref, tlp, report_tag_tlp}`` names a node whose record no longer binds while MISP now gives it a
     stricter TLP. The node keeps ``report_nodes.RESTRICTED_KEEP[label]`` only (closed schema: the title, summary and
     every stated text go), gets the row's ``tlp`` and ``report_tag_tlp`` and ``links_pending`` (the link writer
-    stamps its edges' ``tlp`` again), and a ``ThreatReport`` loses its sector labels. A partner's node is never
-    matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
+    rebuilds its links once its record binds again), and a ``ThreatReport`` loses its sector labels. In the same
+    statement (2026-11-28, build spec §3.2) every EdgeGuard link of the node (``report_links.LINK_TYPES[label]``,
+    ``edgeguard_managed``) gets the row's ``tlp`` and loses its stated text (``report_links.STATED_TEXT_LISTS``:
+    ``cited_names``, ``cited_industries``), so a restricted report never keeps a link that is marked looser or
+    states a name; a partner's edge is never matched. A partner's node is never matched. Plain Cypher; it returns
+    the ``record_ref`` of every node it rewrote."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
@@ -2784,6 +2803,15 @@ def _report_restrict_query(label: str) -> str:
     remove = ""
     if label == "ThreatReport":
         remove = "REMOVE " + ", ".join(f"n:{_validate_prop_name(sector)}" for sector in SECTOR_LABELS) + "\n"
+    edges = ""
+    link_types = report_links.LINK_TYPES[label]
+    if link_types:
+        types = ", ".join(f"'{_validate_prop_name(t)}'" for t in link_types)
+        text = ", ".join(f"e.{_validate_prop_name(p)} = null" for p in sorted(report_links.STATED_TEXT_LISTS))
+        edges = (
+            f"FOREACH (e IN [(n)-[x]->() WHERE type(x) IN [{types}] AND x.edgeguard_managed = true | x] |\n"
+            f"    SET e.tlp = row.tlp, {text}, e.updated_at = datetime())\n"
+        )
     return (
         "UNWIND $rows AS row\n"
         f"MATCH (n:{label} {{record_ref: row.record_ref}}) WHERE n.edgeguard_managed = true\n"
@@ -2791,6 +2819,7 @@ def _report_restrict_query(label: str) -> str:
         "SET n = keep\n"
         "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true, n.last_updated = datetime()\n"
         f"{remove}"
+        f"{edges}"
         "RETURN collect(n.record_ref) AS refs"
     )
 
@@ -2862,27 +2891,11 @@ REPORT_LINK_MAX_RETRIES = 3
 
 def report_link_batch_rows() -> int:
     """``EDGEGUARD_REPORT_LINK_BATCH_ROWS`` (default 20,000): the template rows one report link transaction holds at
-    most. A value that is not a whole number, or is below 1, uses the default (logged once per value)."""
-    raw = (os.getenv("EDGEGUARD_REPORT_LINK_BATCH_ROWS") or "").strip()
-    if not raw:
-        return REPORT_LINK_BATCH_ROWS_DEFAULT
-    try:
-        value = int(raw)
-    except ValueError:
-        value = 0
-    if value < 1:
-        if raw not in _REPORT_LINK_SETTING_WARNED:
-            _REPORT_LINK_SETTING_WARNED.add(raw)
-            logger.warning(
-                "EDGEGUARD_REPORT_LINK_BATCH_ROWS=%r is not a whole number of at least 1; using %d",
-                raw[:20],
-                REPORT_LINK_BATCH_ROWS_DEFAULT,
-            )
-        return REPORT_LINK_BATCH_ROWS_DEFAULT
-    return value
+    most, read at call time (``config.report_link_batch_rows``: a value that is not a whole number, or is below 1,
+    uses the default, logged once per value)."""
+    from config import report_link_batch_rows as _configured  # local import: config needs the runtime environment
 
-
-_REPORT_LINK_SETTING_WARNED: set = set()
+    return _configured()
 
 
 class ReportLinkResult(NamedTuple):

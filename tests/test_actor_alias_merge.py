@@ -544,6 +544,39 @@ class TestPropertyStrategy:
         assert self.STRATEGY[".*"] == "discard"
         assert all(v in ("discard", "combine") for v in self.STRATEGY.values())
 
+    def test_report_link_lists_are_combined_and_their_scalars_stay_scalars(self):
+        """2026-11-28 (PR5-8): two report links of one report that collapse keep the union of the names and
+        industries they cite (and of the ids, already), wrapped back into lists on the canonical's edges;
+        ``link_version`` and ``links_write_id`` fall to the wildcard and stay one value."""
+        for key in ("cited_names", "cited_industries", "cited_ids"):
+            assert self.STRATEGY[key] == "combine", key
+            assert key in enrichment_jobs._ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS, key
+            assert key in enrichment_jobs._ALIAS_MERGE_EDGE_ONLY_PROPS, key
+            assert key not in enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS, "an edge list, not a node list"
+            assert (
+                f"r.{key} = CASE WHEN r.{key} IS NULL THEN NULL" in enrichment_jobs._ACTOR_ALIAS_MERGE_NORMALISE_CYPHER
+            )
+        for key in ("link_version", "links_write_id"):
+            assert key not in self.STRATEGY, key
+        assert enrichment_jobs._MALWARE_TWIN_MERGE_PROPERTY_STRATEGY["cited_names"] == "combine"
+
+    @pytest.mark.parametrize("label", ["actor", "malware"])
+    def test_reports_linking_a_duplicate_are_stamped_before_the_merge(self, label):
+        """2026-11-28 (PR9-7 item 3): before ``mergeNodes`` moves (and may collapse) a duplicate's edges, every
+        report linking it as its actor or malware family gets ``links_updated_at``, in a unit subquery that leaves
+        the merge's rows as they are."""
+        query = (
+            enrichment_jobs._ACTOR_ALIAS_MERGE_APPLY_CYPHER
+            if label == "actor"
+            else enrichment_jobs._MALWARE_TWIN_MERGE_STATEMENTS.apply
+        )
+        stamp = enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP
+        assert stamp in query and query.index(stamp) < query.index("CALL apoc.refactor.mergeNodes(")
+        assert query.index("RETURN count(*) AS parallel_groups_in") < query.index(stamp)
+        assert stamp.startswith("CALL (dups) {") and "RETURN" not in stamp, "a unit subquery"
+        assert "MATCH (rep:ThreatReport)-[:REPORTS_ACTOR|REPORTS_MALWARE]->(dup)" in stamp
+        assert "SET rep.links_updated_at = datetime()" in stamp
+
     @pytest.mark.parametrize("label", ["actor", "malware"])
     def test_the_merged_node_keeps_the_ranked_description_with_its_source(self, label):
         """2026-10-16: ``discard`` kept the canonical's description and, where the canonical had no

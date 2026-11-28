@@ -61,6 +61,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 import report_nodes
@@ -286,6 +287,79 @@ def parse_link_versions(value: Any) -> Dict[str, str]:
             if rel_type and version:
                 out[rel_type] = version
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Which links are due (build spec PR5-7)
+# --------------------------------------------------------------------------- #
+
+
+def unresolved_key(rel_type: str) -> str:
+    """The node counter of *rel_type*'s members without a target (``unresolved_<kind>``)."""
+    return f"unresolved_{MEMBER_KINDS[rel_type]}"
+
+
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def retry_due(state: Mapping[str, Any], now: datetime) -> bool:
+    """Whether a report node's unresolved members are due for another try: ``unresolved_total`` above 0 and
+    ``links_retry_after`` reached (*now*, timezone-aware). A node with unresolved members and no readable retry time
+    is due (it was linked before the retry state existed, or the time is not a datetime)."""
+    if _whole(state.get("unresolved_total")) <= 0:
+        return False
+    after = state.get("links_retry_after")
+    if not isinstance(after, datetime):
+        return True
+    if after.tzinfo is None:
+        after = after.replace(tzinfo=timezone.utc)
+    return after <= now
+
+
+def link_rebuild(
+    plan: "ReportLinkPlan",
+    state: Optional[Mapping[str, Any]],
+    *,
+    full: bool,
+    pending: bool,
+    now: datetime,
+) -> Optional[Tuple[str, ...]]:
+    """The link types of *plan* to rebuild this run (build spec PR5-7 item 1), in ``LINK_TYPES`` order, or None when
+    nothing of the record is due.
+
+    Every type of the record when the run is a full sync (*full*: repair semantics, B10), its node is new (*state*
+    None: no stored node before this run) or its links are pending (*pending*: the node write found its content
+    changed, or an earlier link write did not finish). Otherwise the types whose stored ``link_versions`` entry differs
+    from the plan's, and the types with unresolved members (``unresolved_<kind>``) once the node's retry time is reached
+    (``retry_due``). A record due with no type of its own (a label without link types: ``()``) still gets its link
+    state written: it is due when its stored ``link_rules`` differ from the plan's."""
+    types = tuple(plan.types)
+    if full or state is None or pending:
+        return types
+    stored = parse_link_versions(state.get("link_versions"))
+    retry = retry_due(state, now)
+    due = tuple(
+        t for t in types if stored.get(t) != plan.version_of(t) or (retry and _whole(state.get(unresolved_key(t))) > 0)
+    )
+    if due:
+        return due
+    if state.get("link_rules") != plan.link_rules:
+        return ()
+    return None
+
+
+def relink_due(state: Mapping[str, Any], link_rules: Mapping[str, str], now: datetime) -> bool:
+    """Whether a report node whose record the run did not read is due for re-linking (build spec PR5-7 item 2): its
+    links are pending, its stored ``link_rules`` are not the current ones of its label (*link_rules*: label -> the
+    string ``link_rules_string`` gives; a node never linked has none), or its unresolved members are due for another
+    try (``retry_due``)."""
+    if state.get("links_pending") is True:
+        return True
+    label = state.get("label")
+    if isinstance(label, str) and label in link_rules and state.get("link_rules") != link_rules[label]:
+        return True
+    return retry_due(state, now)
 
 
 @dataclass(frozen=True)
@@ -1084,6 +1158,7 @@ __all__ = [
     "build_link_context",
     "family_variants",
     "indicators_beyond_cap_unlinked",
+    "link_rebuild",
     "link_rules_string",
     "link_version",
     "linked_counters",
@@ -1091,9 +1166,12 @@ __all__ = [
     "parse_link_versions",
     "plan_links",
     "reference_version",
+    "relink_due",
     "report_link_counters_query",
     "report_link_delete_query",
     "report_link_query",
     "report_link_state_query",
+    "retry_due",
     "rule_versions",
+    "unresolved_key",
 ]

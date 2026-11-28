@@ -38,6 +38,7 @@ import urllib3
 import country_codes
 import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
 import log_guards
+import report_links
 import report_nodes
 import report_records
 from actor_name_hygiene import clean_actor_names
@@ -1986,6 +1987,9 @@ REPORT_MEMBER_KINDS: Dict[str, Tuple[str, ...]] = {
 REPORT_PHASE_MODES: Tuple[str, ...] = ("full", "listed", "incremental")
 # At most this many uuids or refs name the rows of one aggregated log line.
 _REPORT_LOG_REFS = 10
+# The counts of the re-link pass (``_relink_report_records``): nodes due, records read again, records that could not
+# be read, nodes beyond EDGEGUARD_REPORT_RELINK_MAX, and whether the per-event index was read (1) instead of views.
+REPORT_RELINK_COUNTS: Tuple[str, ...] = ("due", "read", "failed", "deferred", "by_index")
 
 
 class EventReports(NamedTuple):
@@ -2015,6 +2019,11 @@ class AcceptedReport(NamedTuple):
     state: Optional[Dict[str, Any]]  # the node's stored state before this run (None: no node)
     selected: bool  # its node was (re)written this run
     written: bool  # the write succeeded
+
+
+def _int_or_zero(value: Any) -> int:
+    """A stored count as an int: a whole number as it is, anything else (None, a bool, text) 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _numeric_key(value: str) -> Tuple[int, str]:
@@ -2052,10 +2061,20 @@ def _report_phase_stats() -> Dict[str, Any]:
         # TLP MISP now gives them (``_restrict_unbound_report_nodes``).
         "report_unbound_rows_with_node": 0,
         "report_nodes_restricted_unbound": 0,
+        # The link pass (build spec PR5-7 item 4): template rows sent, links created (the capped join's included),
+        # deleted (token deletes), linked beyond a capped record's list; members without a target by link type; stated
+        # adversary names the chain set aside and ATT&CK values that are no id; records whose node the link write did
+        # not find; the re-link pass (records no event of the run held: due, read again, not readable, deferred).
         "report_relink_deferred": 0,
         "report_link_rows_written": 0,
         "report_links_created": 0,
         "report_links_deleted": 0,
+        "report_links_beyond_list": 0,
+        **{f"report_links_unresolved_{rel_type}": 0 for rel_type in report_links.REPORT_LINK_TYPES},
+        "report_actor_names_dropped": 0,
+        "report_attack_ids_invalid": 0,
+        "report_links_missing_nodes": 0,
+        "report_relink": dict.fromkeys(REPORT_RELINK_COUNTS, 0),
         "report_members_unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
         "report_countries_unmapped": 0,
         "ics_sector_values_unknown": 0,
@@ -6905,29 +6924,303 @@ class MISPToNeo4jSync:
         self.stats["report_errors"] = int(self.stats.get("report_errors", 0) or 0) + 1
         logger.error("[REPORT-SYNC-FAILED] stage=%s %s", stage, detail)
 
-    def _report_relink_due(self) -> bool:
-        """Whether a report node whose record this run did not list is due for re-linking (build spec PR5-7: its
-        links pending, its link rules changed, or unresolved members past their retry time). The re-link query
-        comes with the link writer; until then no record is due."""
-        return False
+    def _report_link_rules(self) -> Dict[str, str]:
+        """The current ``link_rules`` of each report label (``report_links.link_rules_string`` of the rule versions of
+        this run's actor reference, revoked ATT&CK id map and industry table)."""
+        versions = report_links.rule_versions(self._report_actor_reference(), load_revoked_ids())
+        return {label: report_links.link_rules_string(versions, label) for label in report_links.LINK_TYPES}
+
+    def _report_relink_candidates(
+        self,
+        states: List[Dict[str, Any]],
+        inbox: Dict[str, EventReports],
+        accepted: List[AcceptedReport],
+    ) -> List[Dict[str, Any]]:
+        """The stored states of the EdgeGuard report nodes due for re-linking whose record this run did not read
+        (build spec PR5-7 item 2, ``report_links.relink_due``: links pending, link rules not the current ones of the
+        node's label, or unresolved members past their retry time), pending ones first, then by ``record_ref``.
+
+        Left out: a node whose uuid a row of the run names (bound or not), a record accepted this run, and a node
+        naming an event the run listed completely (its record was read, or the reconcile decides about it). The
+        stored states are the ones the phase read at its start (``report_node_states``: every report node with the
+        fields the predicate needs), so no second read is made."""
+        now = datetime.now(timezone.utc)
+        rules = self._report_link_rules()
+        listed_uuids = {str(row.uuid).lower() for entry in inbox.values() for row in entry.rows if row.uuid}
+        listed_events = {str(key) for key, entry in inbox.items() if entry.listing_complete}
+        taken = {a.record_ref for a in accepted}
+        due: List[Dict[str, Any]] = []
+        for state in self._managed_report_states(states):
+            uuid = str(state.get("uuid") or "").lower()
+            if not report_records.is_canonical_uuid(uuid) or uuid in listed_uuids or state["record_ref"] in taken:
+                continue
+            if any(str(e) in listed_events for e in (state.get("misp_event_ids") or [])):
+                continue
+            if report_links.relink_due(state, rules, now):
+                due.append(state)
+        due.sort(key=lambda s: (s.get("links_pending") is not True, str(s["record_ref"])))
+        return due
+
+    def _report_relink_due(self, states: List[Dict[str, Any]]) -> bool:
+        """Whether a report node is due for re-linking although the run listed no event (build spec PR4-4 step 2 with
+        PR5-7): any node ``_report_relink_candidates`` gives."""
+        return bool(self._report_relink_candidates(states, {}, []))
+
+    def _reread_report_records(self, due: List[Dict[str, Any]]) -> Tuple[List[EventReports], Dict[str, int]]:
+        """Read the records of the nodes *due* for re-linking again from MISP (build spec PR5-7 item 2), as inbox
+        entries of their events for the binding and the node write.
+
+        Up to ``EDGEGUARD_REPORT_RELINK_VIEW_MAX`` (200) records are read one by one (``fetch_event_report``,
+        ``/eventReports/view/<uuid>``); more are read per event (``fetch_event_reports``, the named index of each
+        event the nodes name, one request for all of its records). The event's name, creator organisation and tags
+        come from ``fetch_event_meta``. A record that cannot be read (a failed request, no such report, its event gone
+        or not confirmed) is counted in ``failed`` and logged by uuid; it stays due and is tried again next run (not a
+        report error: a record deleted from MISP is removed by the reconcile of its event, not here). Returns the
+        entries and the counts ``read`` (rows read), ``failed`` and ``by_index`` (1 when the per-event path was
+        used)."""
+        import config
+
+        counts = {"read": 0, "failed": 0, "by_index": 0}
+        rows_by_event: Dict[str, Dict[str, report_records.ReportRow]] = {}
+        failed: List[str] = []
+        uuids = [str(s.get("uuid") or "").lower() for s in due]
+        if len(due) <= config.report_relink_view_max():
+            for uuid in uuids:
+                row = self.fetch_event_report(uuid)
+                if row is None:
+                    failed.append(uuid)
+                    continue
+                rows_by_event.setdefault(str(row.event_id), {})[row.uuid] = row
+        else:
+            counts["by_index"] = 1
+            wanted = set(uuids)
+            found: set = set()
+            events = sorted({str(e) for s in due for e in (s.get("misp_event_ids") or [])}, key=_numeric_key)
+            for event_id in events:
+                rows = self.fetch_event_reports(event_id)
+                for row in rows or ():
+                    if row.uuid in wanted:
+                        rows_by_event.setdefault(event_id, {})[row.uuid] = row
+                        found.add(row.uuid)
+            failed.extend(sorted(wanted - found))
+        entries: List[EventReports] = []
+        for event_id in sorted(rows_by_event, key=_numeric_key):
+            rows = list(rows_by_event[event_id].values())
+            meta = self.fetch_event_meta(event_id)
+            if not meta:
+                # None: the request failed; {}: MISP lists no such event (gone). Both are tried again next run.
+                failed.extend(row.uuid for row in rows if row.uuid)
+                continue
+            info = meta.get("info") if isinstance(meta.get("info"), str) else None
+            event_tags: Optional[List[str]] = None
+            if "Tag" in meta:
+                names = (t.get("name") for t in normalize_misp_tag_list(meta.get("Tag")))
+                event_tags = [n for n in names if isinstance(n, str)]
+            reads = tuple(report_records.read_content(r.content, parse=r.deleted is False) for r in rows)
+            kept = tuple(r._replace(content=None) for r in rows)
+            orgc = self._event_orgc({}, meta)
+            entries.append(EventReports(event_id, info, orgc, event_tags, "relink", False, False, kept, reads, 0))
+            counts["read"] += len(rows)
+        counts["failed"] = len(failed)
+        if failed:
+            logger.warning(
+                "[REPORT-RELINK] %d record(s) due for re-linking could not be read from MISP (tried again next run): "
+                "%s",
+                len(failed),
+                ", ".join(failed[:_REPORT_LOG_REFS]) + (" ..." if len(failed) > _REPORT_LOG_REFS else ""),
+            )
+        return entries, counts
+
+    def _relink_report_records(
+        self,
+        states: List[Dict[str, Any]],
+        inbox: Dict[str, EventReports],
+        accepted: List[AcceptedReport],
+    ) -> Tuple[List[AcceptedReport], Dict[str, int]]:
+        """The re-link pass (build spec PR5-7 item 2): the records due for re-linking that no event of the run held
+        (``_report_relink_candidates``), at most ``EDGEGUARD_REPORT_RELINK_MAX`` (500) per run, read again from MISP
+        (``_reread_report_records``), bound and written as the listed ones are (``_bind_report_rows``,
+        ``_write_report_nodes`` with the state comparison of an incremental run, ``_restrict_unbound_report_nodes``),
+        and returned for the link pass. The rows count in ``report_records`` like listed rows. Nodes beyond the bound
+        are counted (``report_relink_deferred``) and wait for the next run (WARNING ``[REPORT-RELINK]``)."""
+        import config
+
+        counts = {"due": 0, "read": 0, "failed": 0, "deferred": 0, "by_index": 0}
+        due = self._report_relink_candidates(states, inbox, accepted)
+        counts["due"] = len(due)
+        if not due:
+            return [], counts
+        limit = config.report_relink_max()
+        counts["deferred"] = max(0, len(due) - limit)
+        if counts["deferred"]:
+            logger.warning(
+                "[REPORT-RELINK] %d report record(s) are due for re-linking and no event of this run holds them; %d "
+                "are read again now, %d wait for the next run (EDGEGUARD_REPORT_RELINK_MAX=%d)",
+                len(due),
+                min(len(due), limit),
+                counts["deferred"],
+                limit,
+            )
+        due = due[:limit]
+        if not due:
+            return [], counts
+        entries, reread = self._reread_report_records(due)
+        counts.update(read=reread["read"], failed=reread["failed"], by_index=reread["by_index"])
+        if not entries:
+            return [], counts
+        by_ref = {s["record_ref"]: s for s in states if isinstance(s, dict) and isinstance(s.get("record_ref"), str)}
+        stored_uuids = {str(s.get("uuid") or "").lower() for s in self._managed_report_states(states)}
+        bound = self._bind_report_rows(
+            {entry.event_id: entry for entry in entries}, mode="incremental", stored_uuids=stored_uuids
+        )
+        if bound is None:
+            return [], counts
+        relinked = self._write_report_nodes(bound, by_ref, "incremental")
+        self._restrict_unbound_report_nodes(states, relinked)
+        logger.info(
+            "[REPORT-RELINK] %d record(s) read again for their links (%s): %d bound, %d written",
+            counts["read"],
+            "by event index" if counts["by_index"] else "one by one",
+            len(relinked),
+            sum(1 for a in relinked if a.written),
+        )
+        return relinked, counts
 
     def _run_report_link_pass(self, accepted: List[AcceptedReport], mode: str) -> Dict[str, Any]:
-        """The link pass over every record accepted this run, written or not (build spec PR5): one pass after all
-        event loops, so that every target a record names is in the graph. It decides per link type what to rebuild
-        and returns its counts: ``rows_written``, ``created``, ``deleted``, ``deferred`` (re-links beyond the run's
-        bound), ``errors`` (link writes that failed; they join ``report_errors``) and ``unresolved`` (members the graph
-        does not hold, by source and kind).
+        """The link pass (build spec PR5-5 to PR5-7): one pass after all event loops, so that every target a record
+        names is in the graph, over every record accepted this run (written or not) and the records the re-link pass
+        reads again (``_relink_report_records``).
 
-        Filled by the link writer (``Neo4jClient.write_report_links``, PR5). Until then it writes no link and returns
-        zero counts; the node write marks a record whose content changed ``links_pending``, so the first run with the
-        link writer links it."""
-        return {
+        A record whose node write failed this run is not linked (it keeps its links and ``links_pending``). For every
+        other record the plan (``report_links.plan_links``, at the node's gating TLP and with its MISP events, under one
+        link context: ``report_links.load_link_context``) decides per link type what to rebuild
+        (``report_links.link_rebuild``): every type on a full sync (B10), of a new node or of a node whose links are
+        pending; else the types whose ``link_versions`` entry changed, and those with unresolved members once the
+        node's retry time is reached. ``Neo4jClient.write_report_links`` writes them; then the capped join outside a
+        rebuild (``join_capped_report_indicators``, PR5-6 mode ii) for the capped reports linked before and not rebuilt
+        now. A context that cannot be read, a plan that cannot be made, a link write or a capped join that fails each
+        count as report errors (``errors``); a member without a target is no error.
+
+        Returns ``rows_written``, ``created``, ``deleted``, ``beyond_list``, ``deferred`` (re-links beyond the run's
+        bound), ``errors``, ``unresolved`` (by source and kind), ``unresolved_by_type``, ``actor_names_dropped``,
+        ``attack_ids_invalid``, ``missing`` (records whose node the link write did not find) and ``relink`` (the
+        re-link pass's counts)."""
+        out: Dict[str, Any] = {
             "rows_written": 0,
             "created": 0,
             "deleted": 0,
+            "beyond_list": 0,
             "deferred": 0,
             "errors": 0,
             "unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
+            "unresolved_by_type": dict.fromkeys(report_links.REPORT_LINK_TYPES, 0),
+            "actor_names_dropped": 0,
+            "attack_ids_invalid": 0,
+            "missing": 0,
+            "relink": {"due": 0, "read": 0, "failed": 0, "deferred": 0, "by_index": 0},
+        }
+        states: List[Dict[str, Any]] = list(getattr(self, "_report_phase_states", None) or [])
+        inbox: Dict[str, EventReports] = dict(getattr(self, "_report_inbox", None) or {})
+        relinked, relink = self._relink_report_records(states, inbox, accepted)
+        out["relink"] = relink
+        out["deferred"] = relink["deferred"]
+        candidates = [a for a in list(accepted) + relinked if a.written or not a.selected]
+        neo4j = getattr(self, "neo4j", None)
+        rebuilt_indicators: set = set()
+        if candidates:
+            ctx = report_links.load_link_context(
+                neo4j, reference=self._report_actor_reference(), max_value_bytes=_MAX_ATTR_VALUE_BYTES
+            )
+            if ctx is None:
+                out["errors"] += 1
+                logger.error(
+                    "[REPORT-SYNC-FAILED] stage=links the link context could not be read: %d record(s) not linked",
+                    len(candidates),
+                )
+            else:
+                rebuilt_indicators = self._write_planned_report_links(candidates, ctx, mode, out)
+        capped_due = any(
+            s.get("label") == report_nodes.THREAT_REPORT
+            and _int_or_zero(s.get("indicator_count")) > _int_or_zero(s.get("indicators_listed"))
+            and s.get("links_write_id_indicators")
+            and s["record_ref"] not in rebuilt_indicators
+            for s in self._managed_report_states(states)
+        )
+        if capped_due:
+            # A capped report linked before (its node holds the token of its last REPORTS_INDICATOR rebuild) that this
+            # run did not rebuild: the indicators synced since then that cite it are joined now.
+            joined = neo4j.join_capped_report_indicators(sorted(rebuilt_indicators))  # type: ignore[union-attr]
+            if not joined.ok:
+                out["errors"] += 1
+            else:
+                out["created"] += int(joined.created)
+                out["beyond_list"] += int(joined.created)
+        return out
+
+    def _write_planned_report_links(
+        self,
+        candidates: List[AcceptedReport],
+        ctx: "report_links.LinkContext",
+        mode: str,
+        out: Dict[str, Any],
+    ) -> set:
+        """Plan the links of *candidates*, select the types due (``report_links.link_rebuild``) and write them
+        (``Neo4jClient.write_report_links``); the counts go to *out*. Returns the refs whose REPORTS_INDICATOR was
+        rebuilt (their transaction committed)."""
+        now = datetime.now(timezone.utc)
+        plans: List[report_links.ReportLinkPlan] = []
+        rebuild: Dict[str, Tuple[str, ...]] = {}
+        for a in candidates:
+            try:
+                plan = report_links.plan_links(
+                    a.record, ctx, tlp=a.node.props.get("tlp"), misp_event_ids=a.node.props.get("misp_event_ids")
+                )
+            except Exception as exc:  # noqa: BLE001 — a defect of one record's plan; counted, never its text
+                out["errors"] += 1
+                logger.error("[REPORT-SYNC-FAILED] stage=links %s: %s", a.record_ref, type(exc).__name__)
+                continue
+            state = a.state
+            pending = (state or {}).get("links_pending") is True or (
+                a.written and report_nodes.content_changed(a.node.props, state)
+            )
+            types = report_links.link_rebuild(plan, state, full=mode == "full", pending=pending, now=now)
+            if types is None:
+                continue
+            plans.append(plan)
+            if types != tuple(plan.types):
+                rebuild[plan.record_ref] = types
+        if not plans:
+            return set()
+        neo4j = getattr(self, "neo4j", None)
+        try:
+            result = neo4j.write_report_links(plans, rebuild=rebuild)  # type: ignore[union-attr]
+        except Exception as exc:  # noqa: BLE001 — every plan counts as failed; never logs the message
+            out["errors"] += len(plans)
+            logger.error(
+                "[REPORT-SYNC-FAILED] stage=links the link write of %d record(s) failed: %s",
+                len(plans),
+                type(exc).__name__,
+            )
+            return set()
+        out["errors"] += int(result.errors)
+        out["rows_written"] += int(result.rows_written)
+        out["created"] += int(result.created)
+        out["deleted"] += int(result.deleted)
+        out["beyond_list"] += int(result.beyond_list)
+        out["missing"] += len(result.missing)
+        out["actor_names_dropped"] += int(result.actor_names_dropped)
+        out["attack_ids_invalid"] += int(result.attack_ids_invalid)
+        for rel_type, n in (result.unresolved or {}).items():
+            out["unresolved_by_type"][rel_type] = out["unresolved_by_type"].get(rel_type, 0) + int(n or 0)
+        for source, kinds in (result.unresolved_by_source or {}).items():
+            bucket = out["unresolved"].setdefault(source, {})
+            for kind, n in kinds.items():
+                bucket[kind] = bucket.get(kind, 0) + int(n or 0)
+        written = set(result.written)
+        return {
+            p.record_ref
+            for p in plans
+            if p.record_ref in written and report_links.REPORTS_INDICATOR in rebuild.get(p.record_ref, tuple(p.types))
         }
 
     def _run_report_phase(self, mode: str) -> None:
@@ -6959,6 +7252,8 @@ class MISPToNeo4jSync:
         if mode not in REPORT_PHASE_MODES:
             raise ValueError(f"unknown report phase mode {mode!r}")
         self.stats["report_phase_mode"] = mode
+        self._writer_org_cache = {}
+        self._report_phase_states = []
         try:
             self._report_phase(mode)
         except Exception as exc:  # noqa: BLE001 — counted; never logs the message
@@ -6971,8 +7266,15 @@ class MISPToNeo4jSync:
         if int(getattr(self, "_consecutive_conn_failures", 0) or 0) >= 3:
             self._report_error("phase", "Neo4j unavailable: no report node written or deleted")
             return
-        if not inbox and mode != "full" and not self._report_relink_due():
-            return
+        prefetched: Optional[List[Dict[str, Any]]] = None
+        if not inbox and mode != "full":
+            # Nothing listed: only records due for re-linking (PR5-7) can need the phase.
+            prefetched = self._read_report_node_states()
+            if prefetched is None:
+                self._report_error("node_states", "the stored report node states could not be read: no report linked")
+                return
+            if not self._report_relink_due(prefetched):
+                return
         incomplete = sorted((key for key, entry in inbox.items() if not entry.listing_complete), key=_numeric_key)
         if incomplete:
             stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + len(incomplete)
@@ -6982,10 +7284,11 @@ class MISPToNeo4jSync:
                 len(incomplete),
                 ", ".join(incomplete[:20]) + (" ..." if len(incomplete) > 20 else ""),
             )
-        states = self._read_report_node_states()
+        states = prefetched if prefetched is not None else self._read_report_node_states()
         if states is None:
             self._report_error("node_states", "the stored report node states could not be read: no report node written")
             return
+        self._report_phase_states = states
         by_ref = {s["record_ref"]: s for s in states if isinstance(s, dict) and isinstance(s.get("record_ref"), str)}
         stored_uuids = {
             str(s.get("uuid") or "").lower()
@@ -6999,14 +7302,27 @@ class MISPToNeo4jSync:
         self._count_report_nodes_of_other_rules(states, accepted)
         self._restrict_unbound_report_nodes(states, accepted)
         links = self._run_report_link_pass(accepted, mode)
+        self._store_report_link_stats(links)
+        self._reconcile_reports(inbox, states, mode)
+
+    def _store_report_link_stats(self, links: Dict[str, Any]) -> None:
+        """The link pass's counts in ``stats`` (build spec PR5-7 item 4); its errors join ``report_errors``."""
+        stats = self.stats
         stats["report_link_rows_written"] = int(links.get("rows_written", 0) or 0)
         stats["report_links_created"] = int(links.get("created", 0) or 0)
         stats["report_links_deleted"] = int(links.get("deleted", 0) or 0)
+        stats["report_links_beyond_list"] = int(links.get("beyond_list", 0) or 0)
         stats["report_relink_deferred"] = int(links.get("deferred", 0) or 0)
+        stats["report_actor_names_dropped"] = int(links.get("actor_names_dropped", 0) or 0)
+        stats["report_attack_ids_invalid"] = int(links.get("attack_ids_invalid", 0) or 0)
+        stats["report_links_missing_nodes"] = int(links.get("missing", 0) or 0)
+        for rel_type in report_links.REPORT_LINK_TYPES:
+            stats[f"report_links_unresolved_{rel_type}"] = int((links.get("unresolved_by_type") or {}).get(rel_type, 0))
+        relink = links.get("relink") or {}
+        stats["report_relink"] = {key: int(relink.get(key, 0) or 0) for key in REPORT_RELINK_COUNTS}
         stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + int(links.get("errors", 0) or 0)
         for source, kinds in (links.get("unresolved") or {}).items():
             stats["report_members_unresolved"].setdefault(source, {}).update(kinds)
-        self._reconcile_reports(inbox, states, mode)
 
     @staticmethod
     def _report_row_source(read: report_records.ContentRead, entry: EventReports) -> str:
@@ -7042,7 +7358,8 @@ class MISPToNeo4jSync:
         records = stats["report_records"]
         rejected_counter = stats["report_records_rejected"]
         unreadable_items = stats.setdefault("report_items_unreadable", {})
-        org_cache: Dict[str, Any] = {}
+        # One read of the writer's organisation per phase (§3.3), shared by the re-link pass's binding.
+        org_cache: Dict[str, Any] = self.__dict__.setdefault("_writer_org_cache", {})
         unbound: List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]] = []
         self._report_unbound = unbound
         stored = stored_uuids or set()
@@ -7273,7 +7590,8 @@ class MISPToNeo4jSync:
                 event_id,
                 n,
             )
-        stats["report_tlp_tag_mismatch"] = len(mismatched)
+        # Added to: the re-link pass writes the nodes of the records it reads again through here too.
+        stats["report_tlp_tag_mismatch"] = int(stats.get("report_tlp_tag_mismatch", 0) or 0) + len(mismatched)
         if mismatched:
             logger.warning(
                 "[REPORT-TLP-TAG-MISMATCH] %d record(s) whose report tags state another TLP than their block (the "
@@ -7282,11 +7600,13 @@ class MISPToNeo4jSync:
                 ", ".join(mismatched[:_REPORT_LOG_REFS]),
             )
         line = country_codes.unmapped_line(unmapped_countries)
-        stats["report_countries_unmapped"] = len({" ".join(n.split()) for n in unmapped_countries if n.strip()})
+        stats["report_countries_unmapped"] = int(stats.get("report_countries_unmapped", 0) or 0) + len(
+            {" ".join(n.split()) for n in unmapped_countries if n.strip()}
+        )
         if line:
             logger.warning(line)
         distinct_sectors = sorted(set(unknown_sectors))
-        stats["ics_sector_values_unknown"] = len(distinct_sectors)
+        stats["ics_sector_values_unknown"] = int(stats.get("ics_sector_values_unknown", 0) or 0) + len(distinct_sectors)
         for ref, value in distinct_sectors[:50]:
             logger.warning("[ICS-SECTOR-UNKNOWN] %s %s", ref, value)
         if len(distinct_sectors) > 50:
@@ -7668,6 +7988,43 @@ class MISPToNeo4jSync:
                 f"[REPORT-SYNC-UNBOUND] {unbound} row(s) that do not bind still have a report node; "
                 f"{int(stats.get('report_nodes_restricted_unbound', 0) or 0)} of those nodes restricted to a stricter "
                 "TLP MISP gives them"
+            )
+        return lines
+
+    def _report_link_summary_lines(self) -> List[Tuple[bool, str]]:
+        """``(warn, line)`` pairs of the run summary's link lines (counts only, build spec PR5-7 item 4):
+        ``[REPORT-LINK]`` (link rows written, links beyond a capped list, unresolved members by link type, adversary
+        names set aside, ATT&CK values that are no id), when the pass wrote a row or joined a link; ``[REPORT-RELINK]``
+        (records due for re-linking that no event of the run held), when any was due, a WARNING when some could not be
+        read or wait for the next run."""
+        stats = self.stats
+        lines: List[Tuple[bool, str]] = []
+        rows = int(stats.get("report_link_rows_written", 0) or 0)
+        beyond = int(stats.get("report_links_beyond_list", 0) or 0)
+        if rows or beyond:
+            unresolved = ", ".join(
+                f"{rel_type} {int(stats.get(f'report_links_unresolved_{rel_type}', 0) or 0)}"
+                for rel_type in report_links.REPORT_LINK_TYPES
+            )
+            lines.append(
+                (
+                    False,
+                    f"[REPORT-LINK] {rows} link rows written, {beyond} links beyond a capped list; unresolved members: "
+                    f"{unresolved}; {int(stats.get('report_actor_names_dropped', 0) or 0)} stated adversary names "
+                    f"set aside, {int(stats.get('report_attack_ids_invalid', 0) or 0)} ATT&CK values that are no id",
+                )
+            )
+        relink = stats.get("report_relink") or {}
+        if int(relink.get("due", 0) or 0):
+            failed, deferred = int(relink.get("failed", 0) or 0), int(relink.get("deferred", 0) or 0)
+            lines.append(
+                (
+                    bool(failed or deferred),
+                    f"[REPORT-RELINK] {int(relink.get('due', 0) or 0)} record(s) due for re-linking that no event of "
+                    f"the run held: {int(relink.get('read', 0) or 0)} read again"
+                    f"{' by event index' if relink.get('by_index') else ''}, {failed} not readable, {deferred} "
+                    "deferred to the next run",
+                )
             )
         return lines
 
@@ -8264,6 +8621,8 @@ class MISPToNeo4jSync:
             (logger.warning if report_warn else logger.info)(report_line)
             for extra_line in self._report_summary_extra_lines():
                 logger.warning(extra_line)
+            for link_warn, link_line in self._report_link_summary_lines():
+                (logger.warning if link_warn else logger.info)(link_line)
             # 2026-11-02: rows written and relationships created, two numbers (one line had shown the rows,
             # AFFECTS rows twice, as "Relationships created").
             logger.info(

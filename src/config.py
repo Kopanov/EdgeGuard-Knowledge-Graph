@@ -840,6 +840,53 @@ def report_sync_max_deletions() -> int:
     return value if value >= 0 else REPORT_SYNC_MAX_DELETIONS_DEFAULT
 
 
+# Report links (2026-11-28): the MISP -> Neo4j sync links each report node to the graph's nodes of the members its
+# record states (``Neo4jClient.write_report_links``).
+REPORT_LINK_BATCH_ROWS_DEFAULT = 20000
+REPORT_RELINK_MAX_DEFAULT = 500
+REPORT_RELINK_VIEW_MAX_DEFAULT = 200
+_REPORT_LINK_SETTINGS_WARNED: set = set()
+
+
+def _report_link_setting(name: str, default: int, minimum: int) -> int:
+    """A report link setting: a whole number of at least *minimum*; anything else uses *default* with one WARNING
+    per value (the value cut to 20 characters)."""
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = minimum - 1
+    if value < minimum:
+        if (name, raw) not in _REPORT_LINK_SETTINGS_WARNED:
+            _REPORT_LINK_SETTINGS_WARNED.add((name, raw))
+            logger.warning("%s=%r is not a whole number of at least %d; using %d", name, raw[:20], minimum, default)
+        return default
+    return value
+
+
+def report_link_batch_rows() -> int:
+    """``EDGEGUARD_REPORT_LINK_BATCH_ROWS`` (default 20,000, at least 1): the link rows one transaction of the report
+    link writer holds at most; a record is never split, so one with more rows has a transaction of its own."""
+    return _report_link_setting("EDGEGUARD_REPORT_LINK_BATCH_ROWS", REPORT_LINK_BATCH_ROWS_DEFAULT, 1)
+
+
+def report_relink_max() -> int:
+    """``EDGEGUARD_REPORT_RELINK_MAX`` (default 500, at least 0): the most report records one MISP -> Neo4j sync reads
+    again from MISP to link them although no event the run listed holds them (links pending, link rules changed, or
+    unresolved members past their retry time); the others wait for the next run (``report_relink_deferred``). 0 reads
+    none."""
+    return _report_link_setting("EDGEGUARD_REPORT_RELINK_MAX", REPORT_RELINK_MAX_DEFAULT, 0)
+
+
+def report_relink_view_max() -> int:
+    """``EDGEGUARD_REPORT_RELINK_VIEW_MAX`` (default 200, at least 0): up to this many records due for re-linking are
+    read one by one (``/eventReports/view/<uuid>``); more are read per event, through the event's reports index
+    (``/eventReports/index/event_id:<id>/context:all``, one request for every record of the event)."""
+    return _report_link_setting("EDGEGUARD_REPORT_RELINK_VIEW_MAX", REPORT_RELINK_VIEW_MAX_DEFAULT, 0)
+
+
 def misp_public_url() -> Optional[str]:
     """``EDGEGUARD_MISP_PUBLIC_URL`` (optional, 2026-11-28): the address MISP's users open it at, without a trailing
     slash. When set, the API gives each report node its MISP page (``misp_report_url``,

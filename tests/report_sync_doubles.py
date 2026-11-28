@@ -9,21 +9,26 @@ report (``/eventReports/view/<uuid>``), the event metadata (``POST /events/restS
 event and path.
 
 ``ReportGraph`` stands in for the Neo4j client's report methods (``report_node_states``, ``merge_reports_batch``,
-``restrict_report_nodes``, ``delete_report_nodes``) over an in-memory node store, with the results the real client
-returns.
+``restrict_report_nodes``, ``delete_report_nodes``; 2026-11-28 also the link pass's ``report_link_context_rows``,
+``write_report_links`` and ``join_capped_report_indicators``) over an in-memory node store, with the results the real
+client returns. Its link write validates the plans as the client does (``neo4j_client._report_link_work``), links a
+row when its target is in ``targets`` (or ``target_exists`` says so), and writes the node counters and the link state
+(``links_pending`` cleared, the retry backoff) the real statements write.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import requests
 from misp_fakes import Response as _RecordedResponse
 
 import neo4j_client
+import report_links as rl
 import report_nodes as rn
 import report_records as rr
 
@@ -199,6 +204,17 @@ class ReportGraph:
         self.restricts: List[tuple] = []
         self.fail_restrict = False
         self.on_call: Optional[Callable[[str], None]] = None
+        # The link pass (2026-11-28): target keys that exist, by link type (the key fields of
+        # ``report_links.LINK_TARGETS`` in order), or a callable (rel_type, key) -> bool; the links written (record_ref,
+        # rel_type) -> the target keys; every write_report_links call (plans, rebuild); the capped joins (rebuilt refs).
+        self.targets: Dict[str, Set[Tuple[Any, ...]]] = {}
+        self.target_exists: Optional[Callable[[str, Tuple[Any, ...]], bool]] = None
+        self.links: Dict[Tuple[str, str], List[Tuple[Any, ...]]] = {}
+        self.link_writes: List[tuple] = []
+        self.joins: List[Tuple[str, ...]] = []
+        self.fail_links: set = set()
+        self.fail_context = False
+        self.join_result = neo4j_client.CappedJoinResult(True, 0, ())
 
     def _note(self, name: str) -> None:
         self.calls.append(name)
@@ -222,8 +238,11 @@ class ReportGraph:
                 failed[row.record_ref] = "not written"
                 continue
             node = self.nodes.get(row.record_ref) or {"uuid": row.uuid, "edgeguard_managed": True}
+            # As the real statement: links pending when the content changed (without states every row did).
+            changed = states is None or rn.content_changed(row.props, states.get(row.record_ref))
             node.update(copy.deepcopy(row.props))
             node.update(label=label, record_ref=row.record_ref)
+            node["links_pending"] = True if changed else bool(node.get("links_pending", False))
             self.nodes[row.record_ref] = node
             written.add(row.record_ref)
         self.writes.append((label, sorted(r.record_ref for r in rows)))
@@ -263,6 +282,106 @@ class ReportGraph:
             del self.nodes[ref]
         self.deletes.append((label, tuple(refs), reason, event_id, tuple(deleted)))
         return neo4j_client.ReportDeleteResult(tuple(deleted), not self.fail_delete)
+
+    def report_link_context_rows(self):
+        self._note("report_link_context_rows")
+        return None if self.fail_context else ([], [])
+
+    def _exists(self, rel_type: str, key: Tuple[Any, ...]) -> bool:
+        if self.target_exists is not None:
+            return bool(self.target_exists(rel_type, key))
+        return key in self.targets.get(rel_type, set())
+
+    def write_report_links(self, plans, *, rebuild=None, write_id=None):
+        """The real client's validation, then per report the rebuilt types' links (rows whose target exists), counters
+        and link state, as ``Neo4jClient.write_report_links`` writes them."""
+        self._note("write_report_links")
+        work, _duplicates = neo4j_client._report_link_work(plans, rebuild)
+        self.link_writes.append(([w.plan for w in work], {w.ref: w.rebuild for w in work}))
+        token = write_id or "fake-write"
+        written, failed, missing, refs = set(), {}, set(), []
+        rows = dict.fromkeys(rl.REPORT_LINK_TYPES, 0)
+        linked, unresolved = dict(rows), dict(rows)
+        by_source: Dict[str, Dict[str, int]] = {}
+        totals = {"rows": 0, "created": 0, "dropped": 0, "invalid": 0}
+        now = datetime.now(timezone.utc)
+        for w in work:
+            if w.ref in self.fail_links:
+                failed[w.ref] = "non_retryable ClientError"
+                continue
+            node = self.nodes.get(w.ref)
+            if node is None or node.get("label") != w.plan.label:
+                missing.add(w.ref)
+                continue
+            for rel_type in w.rebuild:
+                links = w.plan.types[rel_type]
+                fields = [fld for _prop, fld in rl.LINK_TARGETS[rel_type].keys]
+                hits = [row for row in links.rows if self._exists(rel_type, tuple(row[f] for f in fields))]
+                before = set(self.links.get((w.ref, rel_type), []))
+                keys = [tuple(row[f] for f in fields) for row in hits]
+                self.links[(w.ref, rel_type)] = keys
+                totals["created"] += len(set(keys) - before)
+                counters = dict(links.counters)
+                counters.update(rl.linked_counters(links, [row["members"] for row in hits], len(hits)))
+                if rel_type == rl.REPORTS_INDICATOR:
+                    counters.update(indicators_beyond_list=0, links_write_id_indicators=token)
+                    counters["indicators_beyond_cap_unlinked"] = rl.indicators_beyond_cap_unlinked(
+                        w.plan.indicator_count, w.plan.indicators_listed, 0
+                    )
+                node.update({k: counters.get(k) for k in rl.TYPE_NODE_COUNTERS[rel_type]})
+                kind = rl.MEMBER_KINDS[rel_type]
+                rows[rel_type] += len(links.rows)
+                totals["rows"] += len(links.rows)
+                linked[rel_type] += counters[f"{kind}_linked"]
+                unresolved[rel_type] += counters[f"unresolved_{kind}"]
+                bucket = by_source.setdefault(w.plan.source, {})
+                bucket[kind] = bucket.get(kind, 0) + counters[f"unresolved_{kind}"]
+                if rel_type == rl.REPORTS_ACTOR:
+                    totals["dropped"] += int(links.counters.get("actor_names_dropped") or 0)
+                if rel_type == rl.REPORTS_TECHNIQUE:
+                    totals["invalid"] += int(links.notes.get("invalid_ids") or 0)
+            versions = w.plan.link_versions or None
+            reset = node.get("links_pending") is True or (node.get("link_versions") or []) != (versions or [])
+            total = sum(
+                int(node.get(key) or 0)
+                for key in rn.LINK_PHASE_NODE_PROPS[w.plan.label]
+                if key.startswith("unresolved_") and key != "unresolved_total"
+            )
+            count = (1 if reset else int(node.get("links_retry_count") or 0) + 1) if total > 0 else 0
+            node.update(
+                unresolved_total=total,
+                link_versions=versions,
+                link_rules=w.plan.link_rules,
+                links_pending=False,
+                links_updated_at=now,
+                links_retry_count=count,
+                links_retry_after=now + timedelta(days=min(2**count, rl.LINKS_RETRY_MAX_DAYS)) if total else None,
+            )
+            written.add(w.ref)
+            if total > 0:
+                refs.append(w.ref)
+        return neo4j_client.ReportLinkResult(
+            written=frozenset(written),
+            failed=failed,
+            missing=frozenset(missing),
+            rows=rows,
+            linked=linked,
+            unresolved=unresolved,
+            rows_written=totals["rows"],
+            created=totals["created"],
+            deleted=0,
+            beyond_list=0,
+            unresolved_by_source=by_source,
+            unresolved_refs=tuple(sorted(refs)),
+            actor_names_dropped=totals["dropped"],
+            attack_ids_invalid=totals["invalid"],
+            write_id=token,
+        )
+
+    def join_capped_report_indicators(self, rebuilt=()):
+        self._note("join_capped_report_indicators")
+        self.joins.append(tuple(rebuilt))
+        return self.join_result
 
     def seed(self, ref: str, **props: Any) -> None:
         """A node as an earlier run left it."""

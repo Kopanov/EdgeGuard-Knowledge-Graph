@@ -83,8 +83,12 @@ FORWARDED = [
     ("EDGEGUARD_REPORT_PENDING_MAX_DAYS", "7"),
     # 2026-11-28 report nodes: deletions per MISP -> Neo4j sync (src/config.py report_sync_max_deletions)
     ("EDGEGUARD_REPORT_SYNC_MAX_DELETIONS", "100"),
-    # 2026-11-28 report links: link rows per transaction (src/neo4j_client.py report_link_batch_rows)
+    # 2026-11-28 report links: link rows per transaction, records re-read for their links per sync, and up to how
+    # many of those are read one by one (src/config.py report_link_batch_rows, report_relink_max,
+    # report_relink_view_max)
     ("EDGEGUARD_REPORT_LINK_BATCH_ROWS", "20000"),
+    ("EDGEGUARD_REPORT_RELINK_MAX", "500"),
+    ("EDGEGUARD_REPORT_RELINK_VIEW_MAX", "200"),
 ]
 
 

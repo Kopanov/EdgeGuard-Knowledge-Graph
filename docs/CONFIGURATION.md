@@ -206,6 +206,8 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_REPORT_PENDING_MAX_DAYS` | `7` | Days after its first failed push a report record is given up from its source's `report_pending` list, once a push has tried it past that deadline, or once its source record has failed to be fetched for longer than that (at least 1) |
 | `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` | `100` | Report nodes (`ThreatReport`, `VulnerabilityAdvisory`) one MISP → Neo4j sync may delete for records deleted in MISP or gone from their event; a run that would delete more deletes none, logs `[REPORT-SYNC-RECONCILE-REFUSED]` and fails (`0` disables deletion; a value that is not a whole number, or is negative, uses `100`) |
 | `EDGEGUARD_REPORT_LINK_BATCH_ROWS` | `20000` | Link rows one transaction of the MISP → Neo4j sync's report link writer holds at most (the links of a report node to the indicators, CVEs, malware, actors, techniques and sectors its record states); a record is never split, so one with more rows has a transaction of its own (a value that is not a whole number of at least 1 uses `20000`) |
+| `EDGEGUARD_REPORT_RELINK_MAX` | `500` | Report records one MISP → Neo4j sync reads again from MISP to link them when no event of the run holds them: links pending, link rules changed, or unresolved members due for another try (2, 4, 8, 16, then every 30 days); the rest wait for the next run (`report_relink_deferred`, WARNING `[REPORT-RELINK]`; `0` reads none; a value that is not a whole number of at least 0 uses `500`) |
+| `EDGEGUARD_REPORT_RELINK_VIEW_MAX` | `200` | Up to this many of those records are read one by one (`/eventReports/view/<uuid>`); more are read per event, one reports index request for each event they name (`0` always reads per event; a value that is not a whole number of at least 0 uses `200`) |
 | `EDGEGUARD_ZONE_DETECT_THRESHOLD` | `1.5` | Minimum keyword score for a sector in one text |
 | `EDGEGUARD_ZONE_ITEM_THRESHOLD` | `1.5` | Minimum combined keyword score of an item |
 | `EDGEGUARD_EARLIEST_IOC_DATE` | `1995-01-01` | Earliest source date accepted as first-seen |
@@ -481,6 +483,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_REPORT_RELINK_MAX` (500) and `EDGEGUARD_REPORT_RELINK_VIEW_MAX` (200): the report records one MISP → Neo4j sync reads again to link them when no event of the run holds them, and up to how many of those it reads one by one; `docker-compose.yml` forwards both. The three report link settings are read in `src/config.py`.
 - 2026-11-28 — `EDGEGUARD_REPORT_LINK_BATCH_ROWS` (20000): the link rows one transaction of the report link writer holds at most; `docker-compose.yml` forwards it.
 - 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL` (optional, `api` and `graphql` only): MISP's public address, from which the REST API links each report node to its MISP page (`misp_report_url`).
 - 2026-11-28 — The baseline postcheck's delivery check (INV-6) counts the `SOURCED_FROM` edges of a source's items; the edges of its report nodes (one per OTX pulse or CISA ICS advisory record) are left out.

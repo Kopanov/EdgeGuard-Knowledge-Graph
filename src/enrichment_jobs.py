@@ -1416,6 +1416,11 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "source_refs": "combine",
     # 2026-10 (explainability): the revoked ATT&CK ids a technique link was cited by
     "cited_ids": "combine",
+    # 2026-11-28 (report links): the names a report stated for a malware family or an actor, and the industries it
+    # stated for a sector; two report links that collapse keep the union (``link_version`` and ``links_write_id``
+    # stay scalars through the wildcard)
+    "cited_names": "combine",
+    "cited_industries": "combine",
     # 2026-10-16 (sector evidence): on a SOURCED_FROM edge, the zones the source's records gave the
     # node, those it stated itself and which record stated which; two edges of a folded node to one
     # Source keep the union, so a sector link still names that source and cites its records
@@ -1477,6 +1482,8 @@ RETURN a.name AS name, a.source AS source
 # ``singleElementAsArray`` option is not used for that reason: it applies to edges too.
 _ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS: Tuple[str, ...] = (
     "cited_ids",
+    "cited_industries",
+    "cited_names",
     "misp_event_ids",
     "source_refs",
     "sources",
@@ -1489,6 +1496,8 @@ _ALIAS_MERGE_EDGE_ONLY_PROPS: Tuple[str, ...] = (
     "sources",
     "source_refs",
     "cited_ids",
+    "cited_names",
+    "cited_industries",
     "zones",
     "stated_zones",
     "stated_refs",
@@ -1541,6 +1550,19 @@ def _strongest_on_parallel_edges(direction: str) -> str:
         f"    RETURN count(*) AS parallel_groups_{direction}\n"
         "}\n"
     )
+
+
+# 2026-11-28 (PR9-7 item 3): before ``mergeNodes`` moves the duplicates' edges to the canonical (and may collapse
+# them, ``mergeRels``), every report that links a duplicate as its actor or malware family gets ``links_updated_at``:
+# its links change (the edge now ends at another node, or two of them became one), so the report's STIX ``modified``
+# must move. A unit subquery: it writes and returns nothing, and the merge's row stays one per canonical. Every writer
+# of edges incident to a report label stamps ``links_updated_at`` (``.cursor/BUGBOT.md``).
+_REPORT_LINKS_OF_DUPLICATES_STAMP = """CALL (dups) {
+    UNWIND dups AS dup
+    MATCH (rep:ThreatReport)-[:REPORTS_ACTOR|REPORTS_MALWARE]->(dup)
+    SET rep.links_updated_at = datetime()
+}
+"""
 
 
 # One ``mergeNodes`` call per canonical with ALL of its duplicates in the
@@ -1617,6 +1639,7 @@ WITH c, size(dups) AS n_dups, dups"""
         + "\n"
         + _strongest_on_parallel_edges("out")
         + _strongest_on_parallel_edges("in")
+        + _REPORT_LINKS_OF_DUPLICATES_STAMP
         + """CALL apoc.refactor.mergeNodes([c] + dups, {
     properties: $strategy,
     mergeRels: true,

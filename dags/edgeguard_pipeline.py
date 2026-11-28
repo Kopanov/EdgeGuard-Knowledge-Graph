@@ -1437,13 +1437,17 @@ def run_malwarebazaar_collection(**context):
 # ================================================================================
 
 
-# 2026-11-28: the sync state file also names the report node generation of the graph it stamped
-# (``{"last_sync": ..., "report_nodes": 1}``). A state file without it was stamped by a sync that wrote no report
+# 2026-11-28: the sync state file also names the report generation of the graph it stamped
+# (``{"last_sync": ..., "report_nodes": 2}``). A state file without it was stamped by a sync that wrote no report
 # nodes: an incremental run lists only the events changed since then, so the records of every other event would get
-# no node. The first run after the upgrade is therefore a full sync (every record written once); it then stamps the
-# marker. Both writers (``run_neo4j_sync``, the baseline's ``full_neo4j_sync``) write it.
+# no node. Generation 1 (report nodes) wrote the nodes but no link: an incremental run links the records of the events
+# it lists, and the re-link pass reads at most EDGEGUARD_REPORT_RELINK_MAX (500) of the others per run, so the 3,151 OTX
+# records of a kept graph would take seven runs. The first run after either upgrade is therefore a full sync (every
+# record written and every link type of every record built once); it then stamps the marker. Both writers
+# (``run_neo4j_sync``, the baseline's ``full_neo4j_sync``) write it.
 SYNC_STATE_REPORT_NODES_KEY = "report_nodes"
-SYNC_STATE_REPORT_NODES = 1
+# 1: report nodes; 2: report links (``ThreatReport`` links, build spec PR5).
+SYNC_STATE_REPORT_NODES = 2
 
 
 def sync_state_payload(sync_started_at: datetime) -> dict:
@@ -1452,8 +1456,9 @@ def sync_state_payload(sync_started_at: datetime) -> dict:
 
 
 def state_predates_report_nodes(state_file: str) -> bool:
-    """Whether the state file was stamped by a sync before report nodes (no ``report_nodes`` marker, or an older
-    one). False for a file that cannot be read: the window code falls back to the fixed window then, as before."""
+    """Whether the state file was stamped by a sync before the current report generation (no ``report_nodes``
+    marker, or an older one: a sync before report nodes, or before report links). False for a file that cannot be
+    read: the window code falls back to the fixed window then, as before."""
     import json
 
     try:
@@ -1783,9 +1788,11 @@ def run_neo4j_sync(**context):
             )
         elif not incremental:
             logger.info(
-                "Sync mode: FULL — the state file predates report nodes (no %r marker): every report record is "
-                "written once; the run stamps the marker on success, so a retry runs in full again (attempt %s)%s",
+                "Sync mode: FULL — the state file predates report nodes or report links (no %r marker %d): every "
+                "report record is written and linked once; the run stamps the marker on success, so a retry runs in "
+                "full again (attempt %s)%s",
                 SYNC_STATE_REPORT_NODES_KEY,
+                SYNC_STATE_REPORT_NODES,
                 _attempt,
                 _limit_note,
             )

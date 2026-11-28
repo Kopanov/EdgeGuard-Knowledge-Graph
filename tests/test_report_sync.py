@@ -874,11 +874,15 @@ class TestOrder:
         assert sync.run(incremental=False) is True, sync._last_sync_failure_reason
         # smallest first (201 and 150 hold 3 attributes), 302 deferred, then the retry of 150
         assert order[:4] == [f"event {ICS_EVENT}", "event 150", f"event {OTX_EVENT}", "event 150"]
+        # 2026-11-28: the link pass after the node writes (one context read, one link write over every record),
+        # before the sector labels (build spec §3.1)
         assert order[4:] == [
             "report phase",
             "report_node_states",
             "merge_reports_batch",
             "merge_reports_batch",
+            "report_link_context_rows",
+            "write_report_links",
             "apply_sector_labels",
         ]
 
@@ -896,11 +900,20 @@ class TestOrder:
         sync = _phase(_events(201), graph, "full")
         assert sync.stats["report_errors"] == 1 and graph.writes == []
 
-    def test_nothing_listed_on_an_incremental_run_reads_nothing(self):
+    def test_nothing_listed_on_an_incremental_run_reads_only_the_node_states(self):
+        """2026-11-28 (PR5-7): with nothing listed, the phase reads the node states once to see whether a record is
+        due for re-linking; none is, so nothing else is read or written."""
         graph = ReportGraph()
         sync = _syncer(ReportMisp({}), graph)
         sync._run_report_phase("incremental")
-        assert graph.calls == [] and sync.stats["report_errors"] == 0
+        assert graph.calls == ["report_node_states"] and sync.stats["report_errors"] == 0
+
+    def test_nothing_listed_and_a_failed_state_read_is_a_report_error(self):
+        graph = ReportGraph()
+        graph.fail_states = True
+        sync = _syncer(ReportMisp({}), graph)
+        sync._run_report_phase("incremental")
+        assert graph.calls == ["report_node_states"] and sync.stats["report_errors"] == 1
 
     def test_a_failed_node_write_is_a_report_error(self):
         graph = ReportGraph()
@@ -998,8 +1011,8 @@ def test_the_summary_line_counts_every_outcome(monkeypatch, caplog):
     assert lines[0].getMessage() == (
         "[REPORT-SYNC] mode=full: 8 report rows in 2 events (alienvault_otx 3, cisa_ics 5); 7 written, 0 unchanged, "
         "0 duplicates, 0 deleted in MISP, 0 rejected, 1 invalid, 0 not records, 0 failed; 0 unreadable items; "
-        "0 deletions refused; links: 0 created, 0 deleted, 0 unresolved; 0 re-links deferred"
-    )
+        "0 deletions refused; links: 0 created, 0 deleted, 87 unresolved; 0 re-links deferred"
+    ), "2026-11-28: the stand-in graph holds no target, so every member of the 7 records is unresolved"
 
 
 def test_the_summary_line_counts_a_duplicate_row_and_an_unreadable_item_apart(monkeypatch, caplog):
