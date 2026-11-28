@@ -40,6 +40,7 @@ from ioc_normalize import (
 )
 from neo4j_client import Neo4jClient
 from package_meta import deployed_git_sha, package_version
+from report_nodes import api_projection, is_report_node
 from source_registry import canonical_source_id
 
 # Configure logging
@@ -234,7 +235,7 @@ def _raise_api_error(exc: BaseException, what: str) -> NoReturn:
     raise HTTPException(status_code=500, detail="Internal error — see server logs") from exc
 
 
-def _node_props(node: Any) -> Dict[str, Any]:
+def _node_props(node: Any, labels: Any = None) -> Dict[str, Any]:
     """Properties of a Neo4j node (or ``None``) as a plain dict with ISO-8601 timestamps.
 
     2026-10: FastAPI's encoder falls back to ``vars()`` for ``neo4j.time`` objects, so every
@@ -244,9 +245,18 @@ def _node_props(node: Any) -> Dict[str, Any]:
     2026-10-16 (indicator aging): an Indicator written before its writes kept
     ``source_confidence`` shows ``coalesce(source_confidence, confidence_score)`` as
     ``source_confidence``, like the GraphQL and STIX readers.
+
+    2026-11-28 (report nodes): a ``ThreatReport`` or ``VulnerabilityAdvisory`` (by its *labels*, which default to
+    the node's own, or by a ``record_ref`` property) leaves only through ``report_nodes.api_projection``: an
+    allowlist that withholds the text of a node that is not white, clear or green and every internal property
+    (record digest, rule versions, link state). Being the one helper of every route, it covers each caller.
     """
+    if labels is None:
+        labels = getattr(node, "labels", None) or ()
     props = {k: _jsonable(v) for k, v in dict(node or {}).items()}
-    if "Indicator" in (getattr(node, "labels", None) or ()) and props.get("source_confidence") is None:
+    if is_report_node(props, labels):
+        return api_projection(props, labels)
+    if "Indicator" in labels and props.get("source_confidence") is None:
         if props.get("confidence_score") is not None:
             props["source_confidence"] = props["confidence_score"]
     return props
@@ -445,8 +455,10 @@ class IndicatorResponse(BaseModel):
     related: List[Dict[str, Any]] = Field(
         default=[],
         description=(
-            "Properties of the related nodes: Malware, ThreatActor and CVE / Vulnerability first, then "
-            "Technique, Campaign, Sector and any other label, at most 10 per kind, in a stable order."
+            "Properties of the related nodes: Malware, ThreatActor and CVE / Vulnerability first, then the "
+            "reports (ThreatReport, VulnerabilityAdvisory; newest first, their API fields only, no text unless "
+            "the report's TLP is white, clear or green), then Technique, Campaign, Sector and any other label, "
+            "at most 10 per kind, in a stable order."
         ),
     )
     # 2026-10: optional, so a client that reads only ``related`` is unaffected.
@@ -705,9 +717,13 @@ async def query_threats(request: Request, q: ThreatQuery):
 # ``ORDER BY`` returned an arbitrary ten neighbours (Technique and Campaign nodes could crowd out the
 # malware the indicator ``INDICATES``) and no relationship type. Each (relationship type, direction,
 # node) appears once; the nodes are grouped by kind in a fixed priority — what the indicator points
-# at (Malware, ThreatActor, CVE / Vulnerability) before its context (Technique, Campaign, Sector)
-# and any other label (the alphabetically first label names the kind) — and ordered inside a kind
-# by relationship type, direction and natural key, at most ``$per_kind`` per kind. The final
+# at (Malware, ThreatActor, CVE / Vulnerability), then the reports that list it (ThreatReport,
+# VulnerabilityAdvisory), before its context (Technique, Campaign, Sector) and any other label (the
+# alphabetically first label names the kind) — and ordered inside a kind by relationship type,
+# direction, then a report's ``published`` (newest first, a report without one last) and natural key,
+# at most ``$per_kind`` per kind. 2026-11-28: a report kind has its own branch because a
+# ``ThreatReport`` carries sector labels (``ThreatReport:Energy``), so the alphabetically first label
+# would name it ``Energy``. The final
 # ``ORDER BY`` carries each row's position in its kind, so the order does not depend on how the
 # runtime streams the unwound lists. The lookup is bound to the node the route returns
 # (``$element_id``): one value may be stored under several types, and matching on the value alone
@@ -727,6 +743,8 @@ _SEARCH_RELATED_CYPHER = """
            WHEN related:Malware THEN 'Malware'
            WHEN related:ThreatActor THEN 'ThreatActor'
            WHEN related:CVE OR related:Vulnerability THEN 'CVE'
+           WHEN related:ThreatReport THEN 'ThreatReport'
+           WHEN related:VulnerabilityAdvisory THEN 'VulnerabilityAdvisory'
            WHEN related:Technique THEN 'Technique'
            WHEN related:Campaign THEN 'Campaign'
            WHEN related:Sector THEN 'Sector'
@@ -735,9 +753,12 @@ _SEARCH_RELATED_CYPHER = """
     WITH related, relationship_type, direction, kind,
          CASE kind
            WHEN 'Malware' THEN 0 WHEN 'ThreatActor' THEN 1 WHEN 'CVE' THEN 2
-           WHEN 'Technique' THEN 3 WHEN 'Campaign' THEN 4 WHEN 'Sector' THEN 5 ELSE 6
-         END AS priority
+           WHEN 'ThreatReport' THEN 3 WHEN 'VulnerabilityAdvisory' THEN 3
+           WHEN 'Technique' THEN 4 WHEN 'Campaign' THEN 5 WHEN 'Sector' THEN 6 ELSE 7
+         END AS priority,
+         CASE WHEN related:ThreatReport OR related:VulnerabilityAdvisory THEN related.published END AS published
     ORDER BY priority, kind, relationship_type, direction,
+             CASE WHEN published IS NULL THEN 1 ELSE 0 END, published DESC,
              coalesce(related.cve_id,
                       CASE WHEN related:Malware OR related:ThreatActor THEN null ELSE related.mitre_id END,
                       related.name, related.value, related.source_id),
@@ -760,8 +781,11 @@ async def search_indicator(request: Request, s: IndicatorSearch):
 
     Returns the indicator and related threats/entities: ``related`` holds the related nodes'
     properties and ``relationships`` (2026-10) the relationship type and direction of each, in
-    the same order — Malware, ThreatActor and CVE / Vulnerability before Technique, Campaign,
-    Sector and other labels, at most ``_SEARCH_RELATED_PER_KIND`` per kind. When the value is
+    the same order — Malware, ThreatActor and CVE / Vulnerability, then the reports that list the
+    indicator (ThreatReport, VulnerabilityAdvisory; newest ``published`` first), before Technique,
+    Campaign, Sector and other labels, at most ``_SEARCH_RELATED_PER_KIND`` per kind. A report
+    shows only its API fields, and no text unless its TLP is white, clear or green
+    (``report_nodes.api_projection``). When the value is
     stored under several types, the indicator of the resolved type answers (``indicator_type``
     mapped to the graph type, or the type inferred from the value), otherwise the lowest type;
     ``related`` and ``relationships`` are that indicator's.
@@ -836,7 +860,9 @@ async def search_indicator(request: Request, s: IndicatorSearch):
                     timeout=_NEO4J_QUERY_TIMEOUT,
                 )
             )
-            related = [_node_props(r["related"]) for r in related_rows]
+            # The row's labels name the node's kind, so a report neighbour goes through the report projection
+            # also when the driver hands a plain mapping.
+            related = [_node_props(r["related"], r["labels"] or ()) for r in related_rows]
             relationships = [
                 RelatedRelationship(
                     relationship_type=r["relationship_type"],

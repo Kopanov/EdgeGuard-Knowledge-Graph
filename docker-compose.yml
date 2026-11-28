@@ -661,6 +661,9 @@ services:
       # STIX exports (empty = not reported). Forwarded to api and graphql only: airflow does not read it,
       # so a changed value never recreates airflow (a recreate kills a running baseline).
       EDGEGUARD_GIT_SHA: ${EDGEGUARD_GIT_SHA:-}
+      # The address MISP's users open it at (empty = no MISP link on report nodes). api and graphql only, for
+      # the same reason as EDGEGUARD_GIT_SHA.
+      EDGEGUARD_MISP_PUBLIC_URL: ${EDGEGUARD_MISP_PUBLIC_URL:-}
       EDGEGUARD_API_HOST: ${EDGEGUARD_API_HOST:-0.0.0.0}
       EDGEGUARD_API_PORT: "8000"
       # Two workers, matching EDGEGUARD_GRAPHQL_WORKERS on the graphql service
@@ -725,6 +728,8 @@ services:
       <<: *common-env
       # Deployed commit, as on the api service (not forwarded to airflow).
       EDGEGUARD_GIT_SHA: ${EDGEGUARD_GIT_SHA:-}
+      # MISP's public address for report links, as on the api service (not forwarded to airflow).
+      EDGEGUARD_MISP_PUBLIC_URL: ${EDGEGUARD_MISP_PUBLIC_URL:-}
       EDGEGUARD_GRAPHQL_PORT: "4001"
       EDGEGUARD_GRAPHQL_HOST: ${EDGEGUARD_GRAPHQL_HOST:-0.0.0.0}
       EDGEGUARD_GRAPHQL_WORKERS: "2"

@@ -71,8 +71,9 @@ def _rebuilt(record, **fields):
 
 # --------------------------------------------------------------------------- the schema (§3.4)
 
+# No ``source_id`` (build spec B60): ``source``, the label and the record_ref prefix name the source.
 COMMON = {
-    "record_ref", "record_id", "source_id", "source", "url", "title", "title_truncated", "summary",
+    "record_ref", "record_id", "source", "url", "title", "title_truncated", "summary",
     "summary_truncated", "description_length", "description_edited", "published", "last_modified", "revision", "tlp",
     "report_tag_tlp", "misp_event_ids", "misp_report_timestamp", "record_digest", "node_rules_version",
 }  # fmt: skip
@@ -107,7 +108,7 @@ SPEC_LINK_PHASE = {
     },
 }  # fmt: skip
 SPEC_RESTRICTED_ROW = {
-    "record_ref", "record_id", "source_id", "source", "url", "published", "last_modified", "revision", "tlp",
+    "record_ref", "record_id", "source", "url", "published", "last_modified", "revision", "tlp",
     "report_tag_tlp", "misp_event_ids", "misp_report_timestamp", "record_digest", "node_rules_version",
     "description_edited",
 }  # fmt: skip
@@ -129,6 +130,7 @@ def test_the_schema_is_the_specified_one(label):
     for never in ("description", "raw_data", "tags", "publisher"):
         assert never not in rn.ALLOWED[label]
     assert ("zone" in rn.ALLOWED[label]) is (label == TR)
+    assert "source_id" not in rn.ALLOWED[label]
 
 
 def test_the_report_labels_are_the_record_labels():
@@ -161,7 +163,7 @@ def test_otx_record_with_a_long_description():
     assert len(props["summary"]) <= 500 and record["description"].startswith(props["summary"][:100])
     assert props["title"] == record["title"] and props["title_truncated"] is False
     assert props["record_ref"] == "alienvault_otx:6759e5dfca3e1d4cf399f586"
-    assert props["record_ref"] == f"{props['source_id']}:{props['record_id']}"
+    assert props["record_ref"] == f"{props['source'][0]}:{props['record_id']}" and "source_id" not in props
     assert props["source"] == ["alienvault_otx"]
     assert props["misp_event_ids"] == ["137"]
     assert props["misp_report_timestamp"] == int(row["timestamp"])
@@ -525,7 +527,7 @@ def test_no_string_of_a_real_row_exceeds_the_caps():
 
 # The rule version of the rules in this commit, with the default zone detection threshold (1.5). It changes with
 # any table or cap the rows depend on: update the pin together with that change.
-PINNED_NODE_RULES_VERSION = "nodes-v1|68ec317e0277"
+PINNED_NODE_RULES_VERSION = "nodes-v1|25cad8992d28"
 
 
 def test_node_rules_version_is_pinned():
@@ -601,63 +603,125 @@ def test_the_ics_sector_table_version_follows_the_table(monkeypatch):
 
 # --------------------------------------------------------------------------- API projection (PR9-1)
 
+_API_ONLY = {"node_label", "text_withheld", "misp_report_url"}
 
-def _white_props():
-    record, row = _record_fixture("alienvault_otx_otx_actor_malware_energy")
+
+def _full_props(label, record, row):
+    """A stored node holding every key of ``ALLOWED[label]`` (row keys from ``node_row``, markers, link-phase
+    keys) plus a key the schema does not know."""
     props = dict(_row(record, row).props)
-    props.update(uuid=row["uuid"], edgeguard_managed=True, first_imported_at="2026-11-28T00:00:00Z",
-                 link_versions=["REPORTS_CVE:abc"], link_rules="x", links_pending=False, misp_report_timestamp=1)  # fmt: skip
+    props.update({key: f"x-{key}" for key in rn.ALLOWED[label] if key not in props or props[key] is None})
+    props.update(uuid=row["uuid"], edgeguard_managed=True, first_imported_at="2026-11-28T00:00:00Z")
+    props["future_property"] = "withheld"
     return props
 
 
-def test_api_projection_of_a_public_report(monkeypatch):
-    monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
-    props = _white_props()
-    out = rn.api_projection(props, ["ThreatReport", "Energy"])
-    assert set(out) == set(rn.API_FIELDS[TR]) - {"misp_report_url"}
-    assert out["title"] == props["title"] and out["zone"] == ["energy"]
+def _projection_cases():
+    otx_record, otx_row = _record_fixture("alienvault_otx_otx_actor_malware_energy")  # white, description > 500
+    green_record, green_row = _record_fixture("alienvault_otx_otx_tlp_green")
+    ics_record, ics_row = _ics_record("ICSA-25-205-02")
+    return [(TR, otx_record, otx_row), (TR, green_record, green_row), (VA, ics_record, ics_row)]
+
+
+@pytest.mark.parametrize("label", [TR, VA])
+def test_every_stored_key_is_either_an_api_field_or_internal(label):
+    fields = set(rn.API_FIELDS[label])
+    assert len(fields) == len(rn.API_FIELDS[label])
+    assert not fields & rn.REPORT_INTERNAL_KEYS[label]
+    assert fields | rn.REPORT_INTERNAL_KEYS[label] == rn.ALLOWED[label]
+    assert set(rn.API_FIELDS_RESTRICTED[label]) <= rn.RESTRICTED_KEEP[label]
+    assert set(rn.API_FIELDS_RESTRICTED[label]) <= fields
+    assert not rn.API_ONLY_KEYS & rn.ALLOWED[label]
     for internal in ("record_digest", "node_rules_version", "link_versions", "link_rules", "links_pending",
-                     "misp_report_timestamp", "edgeguard_managed"):  # fmt: skip
-        assert internal not in out
+                     "misp_report_timestamp", "report_tag_tlp", "edgeguard_managed", "description_edited"):  # fmt: skip
+        assert internal in rn.REPORT_INTERNAL_KEYS[label] and internal not in fields
+    for text in ("title", "summary", "summary_truncated", "description_length"):
+        assert text in fields and text not in rn.API_FIELDS_RESTRICTED[label]
+
+
+@pytest.mark.parametrize("case", range(3))
+def test_an_open_node_shows_exactly_its_api_fields(monkeypatch, case):
+    monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
+    label, record, row = _projection_cases()[case]
+    props = _full_props(label, record, row)
+    for labels in ([label], [label, "Energy"], ["Energy", label], []):  # without labels: the record_ref prefix
+        out = rn.api_projection(props, labels)
+        assert set(out) == set(rn.API_FIELDS[label]) | {"node_label", "text_withheld"}, labels
+        assert out["node_label"] == label and out["text_withheld"] is False
+        assert out["title"] == props["title"] and "future_property" not in out
     monkeypatch.setenv("EDGEGUARD_MISP_PUBLIC_URL", "https://misp.example.org/")
-    out = rn.api_projection(props, ["Energy", "ThreatReport"])
-    assert set(out) == set(rn.API_FIELDS[TR])
-    assert out["misp_report_url"] == f"https://misp.example.org/eventReports/view/{props['uuid']}"
+    out = rn.api_projection(props, [label])
+    assert set(out) == set(rn.API_FIELDS[label]) | _API_ONLY
+    assert out["misp_report_url"] == f"https://misp.example.org/eventReports/view/{row['uuid']}"
 
 
-@pytest.mark.parametrize("tlp", ["amber", "red", "amber+strict", None, "bogus"])
-def test_api_projection_of_a_restricted_report(tlp):
-    props = {**_white_props(), "tlp": tlp}
-    out = rn.api_projection(props, ["ThreatReport"], misp_public_url=None)
-    assert set(out) == set(rn.API_FIELDS_RESTRICTED) - {"misp_report_url"}
-    assert "title" not in out and "summary" not in out
-    out = rn.api_projection(props, ["ThreatReport"], misp_public_url="https://misp.example.org")
-    assert set(out) == set(rn.API_FIELDS_RESTRICTED)
+@pytest.mark.parametrize("tlp", ["amber", "red", "amber+strict", None, "purple"])
+@pytest.mark.parametrize("case", range(3))
+def test_a_restricted_node_shows_ids_dates_and_counts_only(case, tlp):
+    label, record, row = _projection_cases()[case]
+    props = {**_full_props(label, record, row), "tlp": tlp}  # a node that still holds its text (a missed REMOVE)
+    for labels in ([label], []):
+        out = rn.api_projection(props, labels, misp_public_url=None)
+        assert set(out) == set(rn.API_FIELDS_RESTRICTED[label]) | {"node_label", "text_withheld"}
+        assert out["text_withheld"] is True
+        assert not {"title", "summary", "report_tags", "industries", "products", "vendors"} & set(out)
+    out = rn.api_projection(props, [label], misp_public_url="https://misp.example.org")
+    assert set(out) == set(rn.API_FIELDS_RESTRICTED[label]) | _API_ONLY
 
 
-def test_api_projection_of_an_advisory_and_of_other_nodes():
+def test_a_field_the_node_lacks_is_absent_and_other_nodes_pass_unchanged():
     record, row = _ics_record("ICSA-25-205-02")
-    props = {**_row(record, row).props, "uuid": row["uuid"]}
-    out = rn.api_projection(props, ["VulnerabilityAdvisory"], misp_public_url=None)
-    assert set(out) == set(rn.API_FIELDS[VA]) - {"misp_report_url"}
+    props = {**_row(record, row).props, "uuid": row["uuid"]}  # None values: properties the node does not hold
+    stored = {key: value for key, value in props.items() if value is not None}
+    out = rn.api_projection(stored, ["VulnerabilityAdvisory"], misp_public_url=None)
+    assert set(out) == (set(rn.API_FIELDS[VA]) & set(stored)) | {"node_label", "text_withheld"}
     assert out["deployment_country_codes"] == ["CA", "US"]
-    other = {"name": "conti", "description": "x"}
+    other = {"name": "conti", "description": "x", "record_digest": "kept: no report"}
     assert rn.api_projection(other, ["Malware"]) == other
+    assert rn.api_projection(other, []) == other
+
+
+def test_an_unknown_record_ref_prefix_fails_closed():
+    record, row = _record_fixture("alienvault_otx_otx_tlp_green")
+    props = {**_full_props(TR, record, row), "record_ref": "otherfeed:123"}
+    out = rn.api_projection(props, [], misp_public_url=None)
+    assert out["text_withheld"] is True and "node_label" not in out
+    assert set(out) <= set(rn.API_FIELDS_RESTRICTED[TR]) & set(rn.API_FIELDS_RESTRICTED[VA]) | {"text_withheld"}
+    assert "title" not in out and "indicator_count" not in out
+    # With its label the node is projected as that label.
+    assert rn.api_projection(props, [TR], misp_public_url=None)["text_withheld"] is False
+
+
+@pytest.mark.parametrize("uuid", ["NOT-A-UUID", "6759E5DF-CA3E-41D4-8F39-9F5860000000", "", None])
+def test_the_misp_link_needs_a_lower_case_canonical_uuid(uuid):
+    record, row = _record_fixture("alienvault_otx_otx_tlp_green")
+    props = {**_full_props(TR, record, row), "uuid": uuid}
+    assert "misp_report_url" not in rn.api_projection(props, [TR], misp_public_url="https://misp.example.org")
 
 
 def test_the_api_fields_are_the_specified_ones():
     assert rn.API_FIELDS[TR] == (
-        "record_ref", "uuid", "source_id", "title", "summary", "summary_truncated", "published", "last_modified",
-        "url", "tlp", "zone", "targeted_country_codes", "indicator_count", "misp_report_url",
+        "record_ref", "record_id", "uuid", "source", "url", "title", "title_truncated", "summary",
+        "summary_truncated", "description_length", "published", "last_modified", "revision", "tlp", "industries",
+        "industries_truncated", "stated_zones", "inferred_zones", "zone", "targeted_countries",
+        "targeted_countries_truncated", "targeted_country_codes", "report_tags", "report_tags_truncated",
+        "reference_urls", "reference_urls_truncated", "adversary", "adversary_truncated", "indicator_count",
+        "indicators_listed", "misp_event_ids", "first_imported_at", "last_updated",
     )  # fmt: skip
     assert rn.API_FIELDS[VA] == (
-        "record_ref", "uuid", "source_id", "kind", "title", "summary", "summary_truncated", "published",
-        "last_modified", "url", "csaf_url", "tlp", "deployment_zones", "deployment_country_codes", "cve_count",
-        "misp_report_url",
+        "record_ref", "record_id", "uuid", "source", "url", "title", "title_truncated", "summary",
+        "summary_truncated", "description_length", "published", "last_modified", "revision", "tlp", "kind",
+        "csaf_url", "csaf_version", "vendors", "vendors_truncated", "products", "product_count", "products_truncated",
+        "deployment_sectors", "deployment_zones", "deployment_countries", "deployment_country_codes",
+        "vendor_headquarters", "vendor_headquarters_codes", "cve_count", "misp_event_ids", "first_imported_at",
+        "last_updated",
     )  # fmt: skip
-    assert rn.API_FIELDS_RESTRICTED == (
-        "record_ref", "uuid", "source_id", "url", "published", "last_modified", "tlp", "misp_report_url",
+    common = (
+        "record_ref", "record_id", "uuid", "source", "url", "published", "last_modified", "revision", "tlp",
+        "misp_event_ids", "first_imported_at", "last_updated",
     )  # fmt: skip
+    assert rn.API_FIELDS_RESTRICTED[TR] == common + ("indicator_count", "indicators_listed")
+    assert rn.API_FIELDS_RESTRICTED[VA] == common + ("kind", "cve_count", "product_count")
 
 
 def test_every_fixture_row_is_a_copy_safe_mapping():

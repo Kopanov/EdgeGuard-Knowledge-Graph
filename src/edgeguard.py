@@ -34,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -2228,6 +2228,30 @@ def cmd_clear_all(args) -> int:
 # ================================================================================
 
 
+# The order of ``edgeguard stats``' node counts: every label ``Neo4jClient.get_stats`` counts, plus ``Sources``
+# (pinned against ``neo4j_client._STATS_NODE_LABELS`` by a test).
+STATS_LABEL_ORDER: Tuple[str, ...] = (
+    "Vulnerability",
+    "Indicator",
+    "CVE",
+    "Malware",
+    "ThreatActor",
+    "Technique",
+    "Tactic",
+    "Campaign",
+    "Tool",
+    "ThreatReport",
+    "VulnerabilityAdvisory",
+    "CVSSv31",
+    "CVSSv40",
+    "CVSSv30",
+    "CVSSv2",
+    "Alert",
+    "Sector",
+    "Sources",
+)
+
+
 def cmd_stats(args) -> int:
     """Dashboard: node counts, by-zone, by-source, MISP events, sync, runs."""
     use_json = getattr(args, "json", False)
@@ -2254,24 +2278,7 @@ def cmd_stats(args) -> int:
 
     # 1. Node counts by label
     if neo4j_stats and "error" not in neo4j_stats:
-        label_order = [
-            "Vulnerability",
-            "Indicator",
-            "CVE",
-            "Malware",
-            "ThreatActor",
-            "Technique",
-            "Tactic",
-            "Campaign",
-            "Tool",
-            "CVSSv31",
-            "CVSSv40",
-            "CVSSv30",
-            "CVSSv2",
-            "Alert",
-            "Sector",
-            "Sources",
-        ]
+        label_order = STATS_LABEL_ORDER
         result["nodes"] = {k: neo4j_stats.get(k, 0) for k in label_order if neo4j_stats.get(k, 0) > 0}
         result["nodes"]["relationships"] = neo4j_stats.get("sourced_relationships", 0)
 

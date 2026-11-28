@@ -19,17 +19,28 @@ forgetting another. Two safeguards cover it:
 To add a label `Foo` with natural key `(field_a, field_b)`:
 
 ```
-[ ] 1. _NATURAL_KEYS                  src/node_identity.py
-[ ] 2. NEO4J_TO_STIX_TYPE             src/node_identity.py  (only if STIX-exported)
-[ ] 3. _ALLOWED_NODE_LABELS           src/neo4j_client.py
-[ ] 4. UNIQUE constraint              src/neo4j_client.py — Neo4jClient.create_constraints
-[ ] 5. n.uuid index                   src/neo4j_client.py — Neo4jClient.create_indexes
-[ ] 6. Merge function                 src/neo4j_client.py — merge_foo / create_foo_node
-[ ] 7. SECTOR_LABELLED_NODE_LABELS    src/sector_labels.py  (only if the label carries a `zone` list)
+Identity and write
+[ ]  1. _NATURAL_KEYS                  src/node_identity.py
+[ ]  2. NEO4J_TO_STIX_TYPE             src/node_identity.py  (only if STIX-exported)
+[ ]  3. _ALLOWED_NODE_LABELS           src/neo4j_client.py   (before 8 and 7: they are validated against it)
+[ ]  4. UNIQUE constraint              src/neo4j_client.py — Neo4jClient.create_constraints
+[ ]  5. n.uuid index                   src/neo4j_client.py — Neo4jClient.create_indexes
+[ ]  6. Merge function                 src/neo4j_client.py — merge_foo / create_foo_node
+[ ]  7. SECTOR_LABELLED_NODE_LABELS    src/sector_labels.py  (only if the label carries a `zone` list)
+Counts and reports
+[ ]  8. _STATS_NODE_LABELS             src/neo4j_client.py   (get_stats; with Source: NODE_COUNT_LABELS, the node gauge)
+[ ]  9. get_stats per source / zone    src/neo4j_client.py   (count the label there, or leave it out on purpose)
+[ ] 10. STATS_LABEL_ORDER              src/edgeguard.py      (`edgeguard stats`)
+[ ] 11. get_neo4j_node_counts          src/health_check.py
+[ ] 12. _QUALITY_CHECK_LABELS          dags/edgeguard_pipeline.py — check_neo4j_quality
+[ ] 13. never-aging list               src/indicator_aging.py module docstring (only Indicator ages)
+Tests and acceptance
+[ ] 14. _REQUIRED_NODE_LABELS          tests/test_neo4j_client_guards.py
+[ ] 15. EDGEGUARD_LABELS               scripts/verify_fresh_baseline.py (acceptance: the label is EdgeGuard's)
+[ ] 16. _TLP_LABELS                    scripts/verify_fresh_baseline.py (only if the label carries `tlp`)
 ```
 
-The invariant tests in `tests/test_round26_invariants.py` catch most omissions of 1–6 ([What's pinned by tests](#whats-pinned-by-tests-vs-whats-manual)); no test
-catches a missing 7 ([Labels that carry a `zone` list](#labels-that-carry-a-zone-list)).
+The invariant tests in `tests/test_round26_invariants.py` catch most omissions of 1–6 and a 7 or 8 that names a label missing from 3 ([What's pinned by tests](#whats-pinned-by-tests-vs-whats-manual)); no test catches a missing 7 ([Labels that carry a `zone` list](#labels-that-carry-a-zone-list)). Two cases need more than a list entry: a label whose own write sets sector labels must also remove the stale ones ([Labels that set their own sector labels](#labels-that-set-their-own-sector-labels)), and a label whose `SOURCED_FROM` edges are not a source's items must stay out of the delivery counts ([Labels whose SOURCED_FROM edges are not items](#labels-whose-sourced_from-edges-are-not-items)).
 
 > **No backfill step:** EdgeGuard is pre-release; no production graph carries
 > Foo nodes without a uuid. The `merge_foo` write-time MERGE stamps `n.uuid` and
@@ -191,6 +202,34 @@ test):
   silently fall through). The invariant: every node in the graph has a
   valid uuid.
 
+### Counts, CLI, health check and the DAG's quality check (8–13)
+
+`_STATS_NODE_LABELS` in `src/neo4j_client.py` lists the labels `get_stats` counts one by one; with `Source` it
+is `NODE_COUNT_LABELS`, which `count_nodes_by_label` counts for the `edgeguard_neo4j_nodes` gauge. Both go
+through `_validate_label`, so the label must already be in `_ALLOWED_NODE_LABELS` (step 3): otherwise
+`count_nodes_by_label` raises (no node gauge for any label) and `apply_sector_labels` aborts its loop. A
+module-level assert and `tests/test_round26_invariants.py` pin `NODE_COUNT_LABELS` and
+`SECTOR_LABELLED_NODE_LABELS` inside `_ALLOWED_NODE_LABELS`.
+
+`get_stats` also counts nodes per source and per zone over every label (`by_source`, `by_zone`,
+`multi_zone_count`). Decide whether the label belongs there: the report labels are left out, because those
+counts count items and a report node per pulse would double them.
+
+`edgeguard stats` prints the labels of `STATS_LABEL_ORDER` (`src/edgeguard.py`), which
+`tests/test_report_label_touchpoints.py` keeps equal to `_STATS_NODE_LABELS` plus `Sources`. The health check
+(`health_check.get_neo4j_node_counts`) and the DAG's `check_neo4j_quality` (`_QUALITY_CHECK_LABELS`, pinned by
+`tests/test_neo4j_quality_check_task.py`) name their labels explicitly. If the label never ages, add it to the
+never-aging list of `src/indicator_aging.py` and write no lifecycle property (`active`, `retired_at`, `aging_*`)
+on it.
+
+### Tests and acceptance (14–16)
+
+`tests/test_neo4j_client_guards.py` pins `_ALLOWED_NODE_LABELS` against `_REQUIRED_NODE_LABELS`; add the label
+there. The acceptance script (`scripts/verify_fresh_baseline.py`) judges EdgeGuard's labels by
+`EDGEGUARD_LABELS` and the TLP of every label in `_TLP_LABELS`; `tests/test_verify_fresh_baseline.py` pins both
+lists. A label with its own invariants gets its own checks (the report labels: checks 17a–17h and 17u,
+`src/report_graph_checks.py`).
+
 ---
 
 ## Validation: run the invariant tests
@@ -281,6 +320,24 @@ those kinds after every sync, and the acceptance check
 `sector_labels_follow_zones` checks only those kinds. No test fails when the
 entry is missing.
 
+### Labels that set their own sector labels
+
+`apply_sector_labels` only adds sector labels. A label whose zones can shrink and whose write sets the labels
+itself must also remove a label its zones no longer give, on its own nodes only (`edgeguard_managed`):
+`build_campaign_nodes` does it for `Campaign` (`CAMPAIGN_SECTOR_LABELS_CYPHER`), and
+`Neo4jClient.merge_reports_batch` for `ThreatReport`, one `FOREACH` pair per sector label. Otherwise
+`sector_labels_follow_zones` fails on the stale label. A cloud copy needs the same removal
+([CLOUD_SYNC.md](CLOUD_SYNC.md)).
+
+### Labels whose SOURCED_FROM edges are not items
+
+The baseline postcheck's delivery check (INV-6) and the acceptance checks `cisa_ics_source_present` and
+`default_sources_delivered` judge a source by the `SOURCED_FROM` edges of its items
+(`graph_shape_checks.SOURCE_SOURCED_FROM_QUERY`, column `item_sourced_from`). A label with one edge per source
+record rather than per item (the report labels: one edge per OTX pulse or CISA ICS advisory) must be left out
+of that count, or its edges would hide lost items (one advisory edge per record hides the loss of several CVE
+edges of that advisory). Add it to the `NOT n:...` filter there (and to `report_sourced_from` or its own column).
+
 ---
 
 ## What's pinned by tests vs. what's manual
@@ -293,7 +350,15 @@ entry is missing.
 | 4. UNIQUE constraint | `test_every_natural_key_label_has_a_unique_constraint` | No |
 | 5. uuid index | None — but cloud-side O(n) MATCH at scale flags it | Yes |
 | 6. Merge function | `test_merge_key_dict_matches_natural_keys_for_every_helper` (key match) + `test_every_session_run_has_explicit_timeout` (timeout) + `test_every_node_merge_stamps_managed_on_create_and_enriched_on_match` (ownership marker) + `TestNoWriteResultIsDiscarded` (result read) | Partial |
-| 7. `SECTOR_LABELLED_NODE_LABELS` (labels with a `zone` list) | None | Yes |
+| 7. `SECTOR_LABELLED_NODE_LABELS` (labels with a `zone` list) | None (only its subset of `_ALLOWED_NODE_LABELS`: `tests/test_round26_invariants.py`) | Yes |
+| 8. `_STATS_NODE_LABELS` | its subset of `_ALLOWED_NODE_LABELS` (`tests/test_round26_invariants.py`, module assert) | Yes |
+| 9. `get_stats` per source / zone | None | Yes |
+| 10. `STATS_LABEL_ORDER` | `tests/test_report_label_touchpoints.py` (equal to `_STATS_NODE_LABELS` + `Sources`) | No |
+| 11. `get_neo4j_node_counts` | None | Yes |
+| 12. `_QUALITY_CHECK_LABELS` | `tests/test_neo4j_quality_check_task.py` (the list the test expects) | Yes |
+| 13. never-aging list | None | Yes |
+| 14. `_REQUIRED_NODE_LABELS` | `tests/test_neo4j_client_guards.py` | Yes |
+| 15–16. `EDGEGUARD_LABELS`, `_TLP_LABELS` | `tests/test_verify_fresh_baseline.py` (the lists the test expects) | Yes |
 
 The "manual check needed" items are candidates for further invariant
 tests.
@@ -318,10 +383,11 @@ the input shape already constrains the value space.
 
 ---
 
-_Last updated: 2026-11-02_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — The checklist names 16 touchpoints (the report labels `ThreatReport` and `VulnerabilityAdvisory` showed nine more than the seven listed): the stats labels after `_ALLOWED_NODE_LABELS`, the per-source and per-zone counts, the CLI, health check and DAG quality-check lists, the never-aging list, the guard test and the acceptance lists; plus the removal of stale sector labels by a label that sets its own, and the delivery counts a label with one `SOURCED_FROM` edge per source record must stay out of.
 - 2026-11-02 — A label with a `zone` list is added to `SECTOR_LABELLED_NODE_LABELS` (touchpoint 7, no test catches its omission), so that `apply_sector_labels` gives its nodes their sector labels and `sector_labels_follow_zones` checks them; the checklist named six touchpoints.
 - 2026-10-17 — Main text restated as a guide to current behaviour; change history moved to this section.
 - 2026-10-17 — The merge template and checklist follow the shared-database contract (`ON CREATE SET n.edgeguard_managed = true` and the `_enriched_on_match_clause` ON MATCH clause) and read the write result (`.consume()`), each with its test; step 4 names the partner-owned labels without a constraint; the validation step runs the ownership, write-result and timeout tests; the label-guard message, the 37-character filter and the `Sector` MERGE sites match the code.

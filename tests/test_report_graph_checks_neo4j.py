@@ -267,7 +267,7 @@ def test_a_report_without_a_tlp_counts_as_restricted(reports, raw_driver):
         ("advisory", "REMOVE n.cve_count", "missing_required"),
         ("energy", "SET n.published = '2026-11-01T00:00:00Z'", "dates_not_datetime"),
         ("advisory", "SET n.record_id = 'ICSA-00-000-00'", "record_ref_mismatch"),
-        ("energy", "SET n.source_id = 'cisa_ics'", "wrong_source"),
+        ("energy", "SET n.source = ['cisa_ics']", "wrong_source"),
         ("energy", "SET n:VulnerabilityAdvisory", "wrong_source"),
         ("advisory", "SET n.active = true", "aging_keys"),
         ("energy", "WITH n MATCH (n)-[r:SOURCED_FROM]->() SET r.raw_data = '{}'", "wrong_sourced_from"),

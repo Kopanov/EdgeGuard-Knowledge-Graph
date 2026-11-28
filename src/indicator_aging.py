@@ -7,7 +7,10 @@ node ages the same way, whichever source reported it and whether EdgeGuard creat
 aging statement reads either marker. Catalogue and reference facts (CVE, CVSS, Vulnerability,
 Malware, ThreatActor, Technique, Tactic, Tool, Sector, Source, Alert) never age by time, and
 EdgeGuard writes no lifecycle property onto them when it matches a node (``active = true`` is set
-on create only), so a node another system created keeps its own lifecycle.
+on create only), so a node another system created keeps its own lifecycle. The report nodes
+(``ThreatReport``, ``VulnerabilityAdvisory``, 2026-11-28) never age either and carry no lifecycle
+property at all: a report states what it stated on its date, and the sync deletes its node when the
+record leaves MISP (acceptance check 17c fails on an aging property on one).
 
 The basis
 ---------

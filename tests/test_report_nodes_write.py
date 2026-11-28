@@ -266,10 +266,12 @@ def _bad_rows():
         "upper-case uuid of another record": (good._replace(uuid=ics.uuid.upper()), "uuid is not the uuid"),
         "other label's row": (ics, "row of label"),
         "wrong source": (
-            good._replace(source_id="cisa_ics", props=dict(good.props, source_id="cisa_ics")),
+            good._replace(source_id="cisa_ics", props=dict(good.props, source=["cisa_ics"])),
             "is not the ThreatReport source",
         ),
         "props of another record": (_with_props(good, record_ref="alienvault_otx:other"), "another record_ref"),
+        "props of another source": (_with_props(good, source=["cisa_ics"]), "another record_ref or source"),
+        "a stored source_id": (_with_props(good, source_id="alienvault_otx"), "unknown ['source_id']"),
         "not a node row": ({"record_ref": good.record_ref}, "not a node row"),
     }
 

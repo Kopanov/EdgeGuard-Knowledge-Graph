@@ -84,7 +84,7 @@ hash, a node ``ip_country_code``, a URLhaus Indicator whose ``url_status`` diffe
 Since 2026-11-28 it also judges the report nodes (``ThreatReport`` for an OTX pulse, ``VulnerabilityAdvisory`` for a
 CISA ICS advisory; ``src/report_graph_checks.py``, whose statements the baseline postcheck runs for INV-7): it fails
 when their constraints and indexes are missing or not ONLINE (17a), when a node lacks what its writer always sets,
-stores a date as a string, has a ``record_ref`` other than ``source_id:record_id``, a label not of its source or not
+stores a date as a string, has a ``record_ref`` other than ``<source>:record_id``, a label not of its source or not
 exactly one ``SOURCED_FROM`` naming its record alone, or when a source's items are in the graph and its report
 records are not (17c), when a node's uuid is not the one its ``record_ref`` gives (17d), when a text on a node or an
 edge incident to one exceeds its cap or raw text is stored (17e), when a restricted (amber, red, unknown) report
@@ -1632,7 +1632,7 @@ def _report_node_checks(
     )
 
     # 17c. Every report node holds what its writer always sets (per label, open or restricted TLP), its dates as
-    #      DATE_TIME, record_ref = source_id:record_id, the label of its source and exactly one SOURCED_FROM to it
+    #      DATE_TIME, record_ref = <source>:record_id, the label of its source and exactly one SOURCED_FROM to it
     #      naming the record alone without raw_data, and no aging property. Fails when a report source's items
     #      reached the graph and its label has no node (with --require-otx-reports / --require-cisa-ics: whenever
     #      the label has none).

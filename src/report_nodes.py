@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import country_codes
@@ -48,10 +49,12 @@ assert set(REPORT_NODE_LABELS) == set(report_records.REPORT_LABELS.values())
 # Property schema (build spec §3.4)
 # --------------------------------------------------------------------------- #
 
+# No ``source_id``: the label, ``source`` and the ``record_ref`` prefix name the source, and ``source_id`` stays the
+# key of ``Source`` nodes alone, so a query reads it on a ``Source`` only (build spec B60). The node writer reads
+# ``NodeRow.source_id`` for its ``Source`` MATCH.
 COMMON_ROW_KEYS: Tuple[str, ...] = (
     "record_ref",
     "record_id",
-    "source_id",
     "source",
     "url",
     "title",
@@ -180,7 +183,6 @@ ALLOWED: Dict[str, FrozenSet[str]] = {
 _RESTRICTED_COMMON: Tuple[str, ...] = (
     "record_ref",
     "record_id",
-    "source_id",
     "source",
     "url",
     "published",
@@ -375,7 +377,6 @@ def _common(
     return {
         "record_ref": record["record_ref"],
         "record_id": record["record_id"],
-        "source_id": record["source"],
         "source": [record["source"]],
         "url": _url(record.get("url"), TEXT_CAPS["url"]),
         "title": title or None,
@@ -545,59 +546,121 @@ def node_row(
 # API projection (build spec §2.6 PR9-1)
 # --------------------------------------------------------------------------- #
 
-API_FIELDS: Dict[str, Tuple[str, ...]] = {
-    THREAT_REPORT: (
-        "record_ref",
-        "uuid",
-        "source_id",
-        "title",
-        "summary",
-        "summary_truncated",
-        "published",
-        "last_modified",
-        "url",
-        "tlp",
-        "zone",
-        "targeted_country_codes",
-        "indicator_count",
-        "misp_report_url",
-    ),
-    VULNERABILITY_ADVISORY: (
-        "record_ref",
-        "uuid",
-        "source_id",
-        "kind",
-        "title",
-        "summary",
-        "summary_truncated",
-        "published",
-        "last_modified",
-        "url",
-        "csaf_url",
-        "tlp",
-        "deployment_zones",
-        "deployment_country_codes",
-        "cve_count",
-        "misp_report_url",
-    ),
-}
-API_FIELDS_RESTRICTED: Tuple[str, ...] = (
+# What an API answer may show of an open (white, clear, green) report node: an allowlist, so a property added to
+# the schema later is withheld until it is named here. Every key of ``ALLOWED[label]`` is in exactly one of
+# ``API_FIELDS[label]`` and ``REPORT_INTERNAL_KEYS[label]`` (asserted below).
+_API_COMMON: Tuple[str, ...] = (
     "record_ref",
+    "record_id",
     "uuid",
-    "source_id",
+    "source",
+    "url",
+    "title",
+    "title_truncated",
+    "summary",
+    "summary_truncated",
+    "description_length",
+    "published",
+    "last_modified",
+    "revision",
+    "tlp",
+)
+_API_TAIL: Tuple[str, ...] = ("misp_event_ids", "first_imported_at", "last_updated")
+API_FIELDS: Dict[str, Tuple[str, ...]] = {
+    THREAT_REPORT: _API_COMMON
+    + (
+        "industries",
+        "industries_truncated",
+        "stated_zones",
+        "inferred_zones",
+        "zone",
+        "targeted_countries",
+        "targeted_countries_truncated",
+        "targeted_country_codes",
+        "report_tags",
+        "report_tags_truncated",
+        "reference_urls",
+        "reference_urls_truncated",
+        "adversary",
+        "adversary_truncated",
+        "indicator_count",
+        "indicators_listed",
+    )
+    + _API_TAIL,
+    VULNERABILITY_ADVISORY: _API_COMMON
+    + (
+        "kind",
+        "csaf_url",
+        "csaf_version",
+        "vendors",
+        "vendors_truncated",
+        "products",
+        "product_count",
+        "products_truncated",
+        "deployment_sectors",
+        "deployment_zones",
+        "deployment_countries",
+        "deployment_country_codes",
+        "vendor_headquarters",
+        "vendor_headquarters_codes",
+        "cve_count",
+    )
+    + _API_TAIL,
+}
+# What an API answer may show of a restricted node (any TLP but white, clear and green, a missing or unknown one
+# included): ids, dates and counts, never a title, summary or other stated text.
+_API_RESTRICTED_COMMON: Tuple[str, ...] = (
+    "record_ref",
+    "record_id",
+    "uuid",
+    "source",
     "url",
     "published",
     "last_modified",
+    "revision",
     "tlp",
-    "misp_report_url",
+    "misp_event_ids",
+    "first_imported_at",
+    "last_updated",
 )
-# Computed by ``api_projection``, never stored.
-API_COMPUTED_FIELDS: FrozenSet[str] = frozenset({"misp_report_url"})
+API_FIELDS_RESTRICTED: Dict[str, Tuple[str, ...]] = {
+    THREAT_REPORT: _API_RESTRICTED_COMMON + ("indicator_count", "indicators_listed"),
+    VULNERABILITY_ADVISORY: _API_RESTRICTED_COMMON + ("kind", "cve_count", "product_count"),
+}
+# Stored keys that never leave through an API: TLP bookkeeping, record state, rule versions, ownership markers and
+# the link state.
+REPORT_INTERNAL_KEYS: Dict[str, FrozenSet[str]] = {
+    label: frozenset(
+        {
+            "report_tag_tlp",
+            "misp_report_timestamp",
+            "record_digest",
+            "node_rules_version",
+            "description_edited",
+            "edgeguard_managed",
+            "edgeguard_enriched",
+        }
+    )
+    | LINK_PHASE_NODE_PROPS[label]
+    for label in REPORT_NODE_LABELS
+}
+# Keys an API answer adds, never stored: the report label, whether the text is withheld (restricted TLP) and, when
+# ``EDGEGUARD_MISP_PUBLIC_URL`` is set, the report's MISP page.
+API_ONLY_KEYS: FrozenSet[str] = frozenset({"node_label", "text_withheld", "misp_report_url"})
+# The keys a report node of no known label shows (a ``record_ref`` of neither source prefix): the restricted keys
+# both labels share.
+_API_FAIL_CLOSED: Tuple[str, ...] = _API_RESTRICTED_COMMON
+
 for _label in REPORT_NODE_LABELS:
-    assert set(API_FIELDS[_label]) - API_COMPUTED_FIELDS <= ROW_KEYS[_label] | MARKERS, f"{_label}: API field unknown"
-    assert set(API_FIELDS_RESTRICTED) - API_COMPUTED_FIELDS <= RESTRICTED_KEEP[_label], f"{_label}: restricted field"
+    _fields = set(API_FIELDS[_label])
+    assert len(_fields) == len(API_FIELDS[_label]), f"{_label}: an API field is named twice"
+    assert not _fields & REPORT_INTERNAL_KEYS[_label], f"{_label}: an API field is internal"
+    assert _fields | REPORT_INTERNAL_KEYS[_label] == ALLOWED[_label], f"{_label}: API fields and internal keys"
+    assert set(API_FIELDS_RESTRICTED[_label]) <= RESTRICTED_KEEP[_label] & _fields, f"{_label}: restricted field"
+    assert not (_fields | REPORT_INTERNAL_KEYS[_label]) & API_ONLY_KEYS, f"{_label}: an API-only key is stored"
 
 _FROM_CONFIG = object()
+_CANONICAL_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 
 def report_label_of(labels: Iterable[Any]) -> Optional[str]:
@@ -609,30 +672,60 @@ def report_label_of(labels: Iterable[Any]) -> Optional[str]:
     return None
 
 
-def api_projection(
-    props: Mapping[str, Any], labels: Iterable[Any], *, misp_public_url: Any = _FROM_CONFIG
-) -> Dict[str, Any]:
-    """The properties of a report node an API answer may show: exactly ``API_FIELDS[label]`` for a white, clear or
-    green node and ``API_FIELDS_RESTRICTED`` for any other (a missing or unknown ``tlp`` included), a property the
-    node lacks as None. ``misp_report_url`` (``<EDGEGUARD_MISP_PUBLIC_URL>/eventReports/view/<uuid>``) is given only
-    when that setting is set (*misp_public_url* overrides it) and left out otherwise. Internal properties (record
-    digest, rule versions, link state) never leave. A node without a report label is returned as it is."""
-    label = report_label_of(labels)
-    if label is None:
-        return dict(props)
-    fields = API_FIELDS_RESTRICTED if is_restricted(props.get("tlp")) else API_FIELDS[label]
+def is_report_node(props: Mapping[str, Any], labels: Iterable[Any] = ()) -> bool:
+    """Whether a node is a report node: one of its *labels* is a report label, or its properties hold a
+    ``record_ref`` (no other label has one), so a dict row or a map projection without labels is recognised too."""
+    return report_label_of(labels) is not None or (isinstance(props, Mapping) and "record_ref" in props)
+
+
+def _label_from_record_ref(record_ref: Any) -> Optional[str]:
+    if not isinstance(record_ref, str):
+        return None
+    source, sep, _ = record_ref.partition(":")
+    return report_records.REPORT_LABELS.get(source) if sep else None
+
+
+def _misp_report_url(uuid: Any, misp_public_url: Any) -> Optional[str]:
     if misp_public_url is _FROM_CONFIG:
         import config
 
         base = config.misp_public_url()
     else:
         base = (str(misp_public_url).strip().rstrip("/") or None) if misp_public_url else None
-    out: Dict[str, Any] = {}
-    for field in fields:
-        if field == "misp_report_url":
-            uuid = props.get("uuid")
-            if base and isinstance(uuid, str) and uuid:
-                out[field] = f"{base}/eventReports/view/{uuid}"
-            continue
-        out[field] = props.get(field)
+    if base and isinstance(uuid, str) and _CANONICAL_UUID.match(uuid):
+        return f"{base}/eventReports/view/{uuid}"
+    return None
+
+
+def api_projection(
+    props: Mapping[str, Any], labels: Iterable[Any] = (), *, misp_public_url: Any = _FROM_CONFIG
+) -> Dict[str, Any]:
+    """The properties of a report node an API answer may show.
+
+    The label comes from *labels*, else from the ``record_ref`` prefix (``alienvault_otx:`` / ``cisa_ics:``). A
+    white, clear or green node shows ``API_FIELDS[label]``; any other (a missing or unknown ``tlp`` included) shows
+    ``API_FIELDS_RESTRICTED[label]``; a ``record_ref`` of neither prefix without a report label shows only the
+    restricted keys both labels share. A field the node does not hold is left out. Every answer adds
+    ``node_label`` (when known), ``text_withheld`` (true unless the node is open) and, only when
+    ``EDGEGUARD_MISP_PUBLIC_URL`` is set (*misp_public_url* overrides it) and the uuid is a lower-case canonical
+    uuid, ``misp_report_url`` (``<url>/eventReports/view/<uuid>``). Internal properties (``REPORT_INTERNAL_KEYS``:
+    record digest, rule versions, ownership markers, link state) and unknown keys never leave. A node that is no
+    report node is returned as it is."""
+    if not is_report_node(props, labels):
+        return dict(props)
+    label = report_label_of(labels) or _label_from_record_ref(props.get("record_ref"))
+    open_text = label is not None and not is_restricted(props.get("tlp"))
+    if label is None:
+        fields: Tuple[str, ...] = _API_FAIL_CLOSED
+    elif open_text:
+        fields = API_FIELDS[label]
+    else:
+        fields = API_FIELDS_RESTRICTED[label]
+    out: Dict[str, Any] = {field: props[field] for field in fields if field in props}
+    if label is not None:
+        out["node_label"] = label
+    out["text_withheld"] = not open_text
+    url = _misp_report_url(props.get("uuid"), misp_public_url)
+    if url:
+        out["misp_report_url"] = url
     return out

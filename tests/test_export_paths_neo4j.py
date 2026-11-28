@@ -11,7 +11,8 @@ runs the export paths against it:
   (``modified`` never before ``created``, ``valid_until`` after ``valid_from``);
 * the Graph Explorer's default view on ``(Indicator)-[:INDICATES]->(Malware)``;
 * ``/search/indicator``: related nodes by kind, typed, directed, bounded per kind, and those of
-  the indicator returned when one value is stored under two types;
+  the indicator returned when one value is stored under two types; (2026-11-28) the reports that list
+  the indicator as their own kind, newest first, through the report projection;
 * the Wazuh CDB export: newest entries first under the cap, nulls last, ties by key;
 * md5 / sha1 / sha256 / sha512 filters on the stored ``hash`` indicators;
 * GraphQL ``vulnerabilities`` on ``:CVE`` (the README example) and ``tlp``;
@@ -331,6 +332,68 @@ def test_search_returns_related_nodes_by_kind_typed_and_bounded(rest):
     ]
     assert "Malware" in body["relationships"][0]["labels"]
     assert body == rest.post("/search/indicator", json={"value": "203.0.113.5"}).json(), "stable across calls"
+
+
+# 2026-11-28: the reports that list the indicator, in the shape the report writers give them: a ``ThreatReport``
+# carries sector labels (``:Energy``) and its record's ``published`` as DATE_TIME; ``REPORTS_INDICATOR`` runs from
+# the report to the indicator. One white report with a sector label, one amber report (its text withheld by the
+# projection although this node still holds a title) and one white report without ``published``.
+REPORTS_FIXTURE = f"""
+MATCH (i:Indicator:{LABEL} {{value: '203.0.113.5'}})
+CREATE (old:ThreatReport:Energy:{LABEL} {{record_ref: 'alienvault_otx:aaaaaaaaaaaaaaaaaaaaaaaa',
+        record_id: 'aaaaaaaaaaaaaaaaaaaaaaaa', uuid: '11111111-1111-4111-8111-111111111111', edgeguard_managed: true,
+        source: ['alienvault_otx'], tlp: 'white', zone: ['energy'], title: 'older white pulse',
+        summary: 'older summary', record_digest: 'digest-a', link_versions: ['REPORTS_INDICATOR:a'],
+        published: datetime('2026-11-01T00:00:00Z'), first_imported_at: datetime(), last_updated: datetime()}})
+CREATE (new:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:bbbbbbbbbbbbbbbbbbbbbbbb',
+        record_id: 'bbbbbbbbbbbbbbbbbbbbbbbb', uuid: '22222222-2222-4222-8222-222222222222', edgeguard_managed: true,
+        source: ['alienvault_otx'], tlp: 'amber', title: 'newer amber pulse', record_digest: 'digest-b',
+        indicator_count: 1, indicators_listed: 1,
+        published: datetime('2026-11-20T00:00:00Z'), first_imported_at: datetime(), last_updated: datetime()}})
+CREATE (undated:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:cccccccccccccccccccccccc',
+        record_id: 'cccccccccccccccccccccccc', uuid: '33333333-3333-4333-8333-333333333333', edgeguard_managed: true,
+        source: ['alienvault_otx'], tlp: 'white', title: 'undated white pulse', record_digest: 'digest-c',
+        first_imported_at: datetime(), last_updated: datetime()}})
+CREATE (old)-[:REPORTS_INDICATOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(i)
+CREATE (new)-[:REPORTS_INDICATOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(i)
+CREATE (undated)-[:REPORTS_INDICATOR {{edgeguard_managed: true, match_type: 'source_report'}}]->(i)
+"""
+
+
+def test_search_lists_reports_after_the_cve_newest_first_and_projected(raw_driver, rest, monkeypatch):
+    """PR4-12 on a real Neo4j: the reports form the ``ThreatReport`` kind (not ``Energy`` or another label of
+    the node), ranked after the CVE and before the techniques, newest ``published`` first and a report without
+    one last; each leaves through ``report_nodes.api_projection`` (the amber one without its title)."""
+    import report_nodes
+
+    monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
+    with raw_driver.session() as session:
+        session.run(REPORTS_FIXTURE).consume()
+    body = rest.post("/search/indicator", json={"value": "203.0.113.5"}).json()
+    keys = [
+        n.get("record_id") or n.get("mitre_id") or n.get("cve_id") or n.get("name") or n.get("alert_id")
+        for n in body["related"]
+    ]
+    techniques = [f"T10{k:02d}" for k in range(1, 11)]
+    assert keys[:5] == ["emotet", "CVE-2021-44228", "b" * 24, "a" * 24, "c" * 24]
+    assert keys[5:15] == techniques
+    reports = body["related"][2:5]
+    assert [r["relationship_type"] for r in body["relationships"][2:5]] == ["REPORTS_INDICATOR"] * 3
+    assert [r["direction"] for r in body["relationships"][2:5]] == ["incoming"] * 3
+    assert sorted(body["relationships"][3]["labels"]) == sorted(["ThreatReport", "Energy", LABEL])
+    newer, older, undated = reports
+    assert (newer["text_withheld"], older["text_withheld"], undated["text_withheld"]) == (True, False, False)
+    assert "title" not in newer and newer["tlp"] == "amber" and newer["indicator_count"] == 1
+    assert older["title"] == "older white pulse" and older["zone"] == ["energy"]
+    for report in reports:
+        assert report["node_label"] == "ThreatReport"
+        assert not {"record_digest", "link_versions", "edgeguard_managed"} & set(report)
+        allowed = (
+            report_nodes.API_FIELDS["ThreatReport"]
+            if not report["text_withheld"]
+            else (report_nodes.API_FIELDS_RESTRICTED["ThreatReport"])
+        )
+        assert set(report) - {"node_label", "text_withheld"} <= set(allowed)
 
 
 # One value under two types: a ``hash`` node from before 2026-10 (SSL Blacklist fingerprints were

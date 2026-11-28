@@ -8,7 +8,7 @@ edge to its Source. This module holds the statements and verdicts that judge the
 * 17a: the constraints and indexes of the two labels exist and are ONLINE (``REPORT_SCHEMA``);
 * 17b: an inventory (nodes per label and TLP, report links per type and evidence label, link counter sums);
 * 17c: every node holds the keys its writer always sets (``REQUIRED_NODE_KEYS``, per label and per open or
-  restricted TLP), dates as DATE_TIME, ``record_ref = source_id:record_id``, the label of its source and exactly
+  restricted TLP), dates as DATE_TIME, ``record_ref = source[0]:record_id``, the label of its source and exactly
   one ``SOURCED_FROM`` to that source naming the record alone, and no aging property;
 * 17d: the uuid of each node is the one its ``record_ref`` gives (the caller recomputes it);
 * 17e: no string on a node or an edge incident to one exceeds ``STRING_CAP`` and no list item its cap; no raw text;
@@ -89,7 +89,6 @@ MARKER_KEYS: FrozenSet[str] = frozenset(
 _COMMON_ROW_KEYS = (
     "record_ref",
     "record_id",
-    "source_id",
     "source",
     "url",
     "title",
@@ -210,7 +209,6 @@ ALLOWED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
 _RESTRICTED_COMMON = (
     "record_ref",
     "record_id",
-    "source_id",
     "source",
     "url",
     "published",
@@ -240,7 +238,6 @@ _REQUIRED_COMMON = (
     "last_updated",
     "record_ref",
     "record_id",
-    "source_id",
     "source",
     "tlp",
     "misp_event_ids",
@@ -532,9 +529,9 @@ def _nodes_complete_query(label: str) -> str:
         "AS edges, "
         f"{_as_list('n.source')} AS sources "
         "WITH n, open, missing, not_datetime, aging, "
-        "n.record_ref IS NULL OR n.record_ref <> coalesce(n.source_id, '') + ':' + coalesce(toString(n.record_id), '') "
+        "n.record_ref IS NULL OR n.record_ref <> coalesce(sources[0], '') + ':' + coalesce(toString(n.record_id), '') "
         "AS ref_mismatch, "
-        "coalesce(n.source_id <> $source, true) OR sources <> [$source] AS wrong_source, "
+        "sources <> [$source] AS wrong_source, "
         "size(edges) <> 1 OR coalesce(edges[0].source <> $source, true) OR coalesce(edges[0].refs <> [n.record_ref], true) "
         "OR edges[0].raw AS edge_wrong "
         "RETURN count(n) AS nodes, sum(CASE WHEN open THEN 1 ELSE 0 END) AS open_nodes, "

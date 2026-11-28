@@ -2806,8 +2806,8 @@ def report_row_refusal(label: str, row: Any) -> Optional[str]:
         )
     if not isinstance(row.record_ref, str) or not row.record_ref:
         return "no record_ref"
-    if row.props.get("record_ref") != row.record_ref or row.props.get("source_id") != row.source_id:
-        return "props name another record_ref or source_id"
+    if row.props.get("record_ref") != row.record_ref or row.props.get("source") != [row.source_id]:
+        return "props name another record_ref or source"
     if not isinstance(row.source_id, str) or report_records.REPORT_LABELS.get(row.source_id) != label:
         return f"source_id is not the {label} source"
     if row.source_id not in SOURCES:

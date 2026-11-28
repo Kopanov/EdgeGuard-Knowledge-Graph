@@ -2294,6 +2294,21 @@ run_neo4j_sync_task = PythonOperator(
 # longer go through curl at all (the PR-F9 argv / curl-config escaping is gone with it). The counts
 # come from ``count_nodes_by_label``, which raises on any failure: ``Neo4jClient.run`` returns [] on a
 # terminal error (a Cypher syntax error, a non-retryable DatabaseError), which would pass with no count.
+# The labels ``check_neo4j_quality`` counts: the core threat-intelligence labels and (2026-11-28) the report nodes.
+_QUALITY_CHECK_LABELS = (
+    "Indicator",
+    "Vulnerability",
+    "CVE",
+    "Malware",
+    "ThreatActor",
+    "Technique",
+    "Tactic",
+    "Campaign",
+    "ThreatReport",
+    "VulnerabilityAdvisory",
+)
+
+
 def check_neo4j_quality(**kwargs):
     """Log the node count per core label. Fails when Neo4j is unreachable (the sync just used it) or
     when the count query fails."""
@@ -2308,9 +2323,7 @@ def check_neo4j_quality(**kwargs):
         if not connected:
             raise AirflowException("Neo4j quality check FAILED — cannot connect")
         try:
-            counts = client.count_nodes_by_label(
-                ("Indicator", "Vulnerability", "CVE", "Malware", "ThreatActor", "Technique", "Tactic", "Campaign")
-            )
+            counts = client.count_nodes_by_label(_QUALITY_CHECK_LABELS)
         except Exception as e:
             raise AirflowException(f"Neo4j quality check FAILED — node count query raised: {e}") from e
         logger.info("Neo4j sync complete - %s", datetime.now(timezone.utc).isoformat())
