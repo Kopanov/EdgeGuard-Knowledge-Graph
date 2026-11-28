@@ -1,7 +1,8 @@
 """The caps on the texts the MISP -> Neo4j sync writes to the graph (2026-11-07).
 
 MISP holds the text a source gives as the collector sent it; the graph holds a short form of it. Every cut of a
-text bound for Neo4j is made here, on the sync's write path (``Neo4jClient``), never in a collector:
+description bound for Neo4j (and of KEV's notes) is made by this module's functions, on the sync's write path,
+never in a collector; the report nodes' other caps are in ``report_nodes``:
 
 - ``CVE.description`` and ``Vulnerability.description``: ``CVE_DESCRIPTION_CAP`` (1,000 characters);
 - the description of a ``Technique`` (sub-techniques included), ``Tactic``, ``ThreatActor``, ``Malware`` and
@@ -10,6 +11,11 @@ text bound for Neo4j is made here, on the sync's write path (``Neo4jClient``), n
   record's statement, ``Neo4jClient._replace_kev_only_cve_data``): ``CISA_SHORT_DESCRIPTION_CAP`` (500);
 - CISA KEV's ``notes`` (``CVE.cisa_notes``, the same statement): ``CISA_NOTES_CAP`` (1,200), cut by
   ``cap_at_separator`` after the last ``;`` within the cap (CISA separates the notes' parts with ``;``).
+- the ``summary`` of a report node (``ThreatReport``, ``VulnerabilityAdvisory``): ``cap_text`` of the record's
+  description at ``SUMMARY_CAP`` (500), with ``emphasis`` (``report_nodes``). The title (255, cut at a word end
+  by ``report_records.cut_at_word_end``), URLs, names and list items follow ``report_nodes.TEXT_CAPS`` and
+  ``report_nodes.LIST_CAPS``; a report node records ``TEXT_CAPS_VERSION`` through
+  ``report_nodes.NODE_RULES_VERSION``.
 
 ``cap_text(text, cap, older_cut=False, emphasis=False)`` returns ``(text, truncated, full_length)``:
 
@@ -86,6 +92,12 @@ CISA_SHORT_DESCRIPTION_CAP = SUMMARY_CAP
 # 2026-11-28: KEV's notes on the CVE node. The longest notes of the catalogue held 1,099 characters on 2026-11-27
 # (1,808 entries; 45 over 500, 782 without a ``;``), so the cut does not bind today.
 CISA_NOTES_CAP = 1200
+
+# The version of the rules above (2026-11-28). A text the sync stores is cut by these rules, and the report nodes
+# and links record the version they were cut by (``report_nodes.NODE_RULES_VERSION``, the ADVISES_ON_CVE rule
+# version), so a node or edge cut by older rules is written again. Change it with every change of what
+# ``cap_text`` returns for some text.
+TEXT_CAPS_VERSION = "caps-2026-11-08"
 
 # ------------------------------------------------------------------------------------------------ markup
 # ``(Citation: X)``; the name may hold one level of balanced parentheses ("(Citation: Microsoft (2021))").

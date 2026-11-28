@@ -33,13 +33,13 @@
 
 ## Overview
 
-EdgeGuard Knowledge Graph collects public threat intelligence (eleven sources by default and two opt-in, plus FIRST EPSS scores), stores every collected record in MISP as the single source of truth, and builds from it a Neo4j knowledge graph that links CVEs, indicators, threat actors, malware, tools, ATT&CK techniques and campaigns, labelled by sector (healthcare, energy, finance, global). Every node and relationship built from a source names the sources and MISP events behind it, and every linking relationship carries its match type and confidence. The graph is served through a REST API with STIX 2.1 and Wazuh CDB exports and a GraphQL API on port 4001, and its CVE and CVSS nodes follow the ResilMesh/CRUSOE data model. It is the first module of the EdgeGuard framework for graph-augmented explainable AI on edge infrastructure.
+EdgeGuard Knowledge Graph collects public threat intelligence (eleven sources by default and two opt-in, plus FIRST EPSS scores), stores every collected record in MISP as the single source of truth, and builds from it a Neo4j knowledge graph that links CVEs, indicators, threat actors, malware, tools, ATT&CK techniques, campaigns and the source reports (OTX pulses, CISA ICS advisories), labelled by sector (healthcare, energy, finance, global). Every node and relationship built from a source names the sources and MISP events behind it, and every linking relationship carries its match type and confidence. The graph is served through a REST API with STIX 2.1 and Wazuh CDB exports and a GraphQL API on port 4001, and its CVE and CVSS nodes follow the ResilMesh/CRUSOE data model. It is the first module of the EdgeGuard framework for graph-augmented explainable AI on edge infrastructure.
 
 ### What it does
 
 - **Collects** vulnerabilities, ATT&CK data and indicators from external sources ([Sources](#sources)).
 - **Stages** every collected record in MISP, tagged with its source, sector, TLP level and confidence.
-- **Keeps** each AlienVault OTX pulse and CISA ICS advisory as the source states it in one MISP Event Report, a report record, in the source's day event or, once that event is full, in its `EdgeGuard-<source>-<date>-reports` companion event. The text of an amber or red pulse is kept only there. The sync does not read the report records yet ([docs/MISP_SOURCES.md § Report records](docs/MISP_SOURCES.md#report-records-event-reports)).
+- **Keeps** each AlienVault OTX pulse and CISA ICS advisory as the source states it in one MISP Event Report, a report record, in the source's day event or, once that event is full, in its `EdgeGuard-<source>-<date>-reports` companion event. The text of an amber or red pulse is kept only there. The sync makes each record one graph node, a `ThreatReport` (pulse) or `VulnerabilityAdvisory` (advisory), whose text an amber or red record leaves out ([docs/MISP_SOURCES.md § Report records](docs/MISP_SOURCES.md#report-records-event-reports), [docs/KNOWLEDGE_GRAPH.md § Report nodes](docs/KNOWLEDGE_GRAPH.md#report-nodes)).
 - **Builds** the Neo4j graph from MISP and links it on exact keys: actors, malware and tools to techniques, indicators to malware and CVEs, everything to its sectors.
 - **Enriches** the graph after every sync: indicator aging, actor merges (ATT&CK aliases and a shipped canonical threat-actor reference), ATT&CK malware twin merges, campaigns, the Vulnerability–CVE bridge and FIRST EPSS scores.
 - **Serves** it through REST and GraphQL, and **exports** STIX 2.1 bundles and Wazuh CDB lists.
@@ -433,7 +433,7 @@ done
 
 For a fresh baseline triggered this way, set `EDGEGUARD_LAST_BACKUP_AT` in `.env` and run `docker compose up -d airflow` first, unless Neo4j and MISP are empty. The run configuration also takes `baseline_days` and `wipe_scope` ([docs/AIRFLOW_DAGS.md](docs/AIRFLOW_DAGS.md)).
 
-**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (46 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
+**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (50 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
 
 ```bash
 docker logs edgeguard_airflow 2>&1 --follow | grep -vE 'DEBUG|INFO'
@@ -623,4 +623,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_

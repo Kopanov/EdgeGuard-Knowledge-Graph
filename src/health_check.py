@@ -197,6 +197,9 @@ def get_neo4j_node_counts(neo4j_uri: str = None, neo4j_user: str = None, neo4j_p
             "malware": stats.get("Malware", 0),
             "threat_actors": stats.get("ThreatActor", 0),
             "techniques": stats.get("Technique", 0),
+            # 2026-11-28: the report nodes (one per OTX pulse / CISA ICS advisory record)
+            "threat_reports": stats.get("ThreatReport", 0),
+            "vulnerability_advisories": stats.get("VulnerabilityAdvisory", 0),
             "sources": stats.get("Sources", 0),
             "relationships": stats.get("sourced_relationships", 0),
         }
@@ -346,6 +349,8 @@ def format_health_status(status: Dict[str, Any]) -> str:
         lines.append(f"  Malware: {counts.get('malware', 0)}")
         lines.append(f"  Threat Actors: {counts.get('threat_actors', 0)}")
         lines.append(f"  Techniques: {counts.get('techniques', 0)}")
+        lines.append(f"  Threat Reports: {counts.get('threat_reports', 0)}")
+        lines.append(f"  Vulnerability Advisories: {counts.get('vulnerability_advisories', 0)}")
         lines.append(f"  Sources: {counts.get('sources', 0)}")
         lines.append(f"  Relationships: {counts.get('relationships', 0)}")
 

@@ -19,7 +19,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 # Add src to path if needed
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -35,7 +35,10 @@ except ImportError:
 # per-label natural-key map.
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
+import report_nodes  # noqa: E402  — 2026-11-28: the closed schema of the report nodes (stdlib at import)
+import report_records  # noqa: E402  — 2026-11-28: report sources and labels (stdlib at import)
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
+import text_search  # noqa: E402  — 2026-11-28: the full-text index names and definitions (stdlib)
 from attack_urls import ATTACK_URL_MAX_CHARS, attack_page_url  # noqa: E402  — 2026-11-28: ``attack_url``
 from cve_source_facts import CVE_SOURCE_FACT_KEYS  # noqa: E402  — 2026-11-28: kept out of ``raw_data`` (B59)
 from cvss_selection import (  # noqa: E402
@@ -69,7 +72,7 @@ from node_identity import (  # noqa: E402
     is_placeholder_name,
 )
 from sector_evidence import link_evidence as sector_link_evidence  # noqa: E402  — 2026-10-18
-from sector_labels import SECTOR_LABELLED_NODE_LABELS  # noqa: E402  — 2026-11-02
+from sector_labels import SECTOR_LABELLED_NODE_LABELS, SECTOR_LABELS  # noqa: E402  — 2026-11-02
 
 try:
     from destructive_ops_audit import record_destructive_op
@@ -400,6 +403,106 @@ def _execute_batch_with_retry(
     return False, batch_len
 
 
+class BatchRowsOutcome(NamedTuple):
+    """What ``_execute_batch_with_retry_rows`` reports of one batch statement."""
+
+    ok: bool
+    # The values of the statement's one result column (``refs``), as the server returned them; empty on failure.
+    values: List[Any]
+    # On failure: ``non_retryable`` or ``retries_exhausted``, then the exception type (never its message).
+    reason: str = ""
+    # On failure after the retries: the last error says the database cannot be reached (``_neo4j_unreachable``), as
+    # opposed to an error of the statement or its rows (a lock timeout, a deadlock) that the next statement may not
+    # meet (2026-11-28).
+    unavailable: bool = False
+
+
+def _neo4j_unreachable(exc: Optional[BaseException]) -> bool:
+    """Whether *exc* says the database cannot be reached at all (2026-11-28): the driver's ``ServiceUnavailable``
+    (``IncompleteCommit`` and the routing and write-service variants included), a connection or socket error, or a
+    Neo4j code naming an unavailable database or a member that is not the leader. A ``TransientError`` such as a lock
+    timeout or a deadlock is retryable but not this: it belongs to one statement and its rows."""
+    if exc is None:
+        return False
+    if isinstance(exc, (neo4j_exceptions.ServiceUnavailable, ConnectionError, OSError)):
+        return True
+    code = getattr(exc, "code", None) or ""
+    return isinstance(code, str) and ("General.DatabaseUnavailable" in code or "Cluster.NotALeader" in code)
+
+
+def _execute_batch_with_retry_rows(
+    driver,
+    query: str,
+    *,
+    label: str,
+    source_id: str,
+    batch_len: int,
+    query_kwargs: dict,
+    column: str = "refs",
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+) -> BatchRowsOutcome:
+    """``_execute_batch_with_retry`` for a statement that returns one row naming what it wrote (2026-11-28, the
+    report nodes): the same retry on transient errors, counter inspection and permanent-failure counter, and it
+    returns the list in the result column *column* (``RETURN collect(...) AS refs``), so the caller can tell a row
+    that was sent but not written.
+
+    Unlike ``_execute_batch_with_retry`` it never logs an exception's message, only its type and Neo4j code: a
+    report statement's error can quote a property value, and report text must not reach the logs (build spec
+    PR4-14)."""
+    last_exc: Optional[BaseException] = None
+    for attempt in range(max_retries + 1):
+        try:
+            with driver.session() as session:
+                result = session.run(query, timeout=NEO4J_READ_TIMEOUT, **query_kwargs)
+                # Read inside the try: the server reports an execution or commit error with the result.
+                record = result.single()
+                summary = result.consume()
+            _record_batch_counters(label=label, source_id=source_id, batch_len=batch_len, summary=summary)
+            values = record[column] if record is not None else None
+            return BatchRowsOutcome(True, list(values) if isinstance(values, (list, tuple)) else [])
+        except Exception as e:  # noqa: BLE001 — retry classifier below
+            last_exc = e
+            code = getattr(e, "code", "") or ""
+            if not _is_retryable_neo4j_error(e):
+                logger.error(
+                    "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — non-retryable error %s%s",
+                    label,
+                    source_id,
+                    batch_len,
+                    type(e).__name__,
+                    f" [{code}]" if code else "",
+                )
+                _emit_batch_permanent_failure(label=label, source_id=source_id, reason="non_retryable")
+                return BatchRowsOutcome(False, [], f"non_retryable {type(e).__name__}")
+            if attempt >= max_retries:
+                break
+            delay = base_delay * (2**attempt)
+            logger.warning(
+                "[BATCH-RETRY] label=%s source=%s batch_len=%d attempt=%d/%d: %s%s — retrying in %.1fs",
+                label,
+                source_id,
+                batch_len,
+                attempt + 1,
+                max_retries + 1,
+                type(e).__name__,
+                f" [{code}]" if code else "",
+                delay,
+            )
+            time.sleep(delay)
+    name = type(last_exc).__name__ if last_exc else "UNKNOWN"
+    logger.error(
+        "[BATCH-PERMANENT-FAILURE] label=%s source=%s batch_len=%d — transient error persisted after %d retries: %s",
+        label,
+        source_id,
+        batch_len,
+        max_retries,
+        name,
+    )
+    _emit_batch_permanent_failure(label=label, source_id=source_id, reason="retries_exhausted")
+    return BatchRowsOutcome(False, [], f"retries_exhausted {name}", _neo4j_unreachable(last_exc))
+
+
 def _emit_batch_permanent_failure(*, label: str, source_id: str, reason: str) -> None:
     """PR-N15: emit the permanent-failure counter. None-guarded
     (mirrors PR-N5 R1 pattern). Reason is a bounded enum
@@ -606,6 +709,12 @@ _ALLOWED_NODE_LABELS: frozenset = frozenset(
         "ThreatActor",
         "Tool",
         "Vulnerability",
+        # Report records (2026-11-28): one node per OTX pulse and per CISA ICS advisory (``report_nodes``).
+        # Listed here before ``_STATS_NODE_LABELS`` and ``SECTOR_LABELLED_NODE_LABELS`` name them: a label
+        # those lists name and this one does not makes ``count_nodes_by_label`` raise (no node gauge at all)
+        # and ``apply_sector_labels`` stop at it (pinned in ``tests/test_round26_invariants.py``).
+        "ThreatReport",
+        "VulnerabilityAdvisory",
         # CVSS sub-nodes on CVE (ResilMesh / ISIM)
         "CVSSv2",
         "CVSSv30",
@@ -686,8 +795,14 @@ _STATS_NODE_LABELS: Tuple[str, ...] = (
     "CVSSv31",
     "CVSSv40",
     "Alert",
+    # 2026-11-28: the report nodes (``report_nodes.REPORT_NODE_LABELS``).
+    "ThreatReport",
+    "VulnerabilityAdvisory",
 )
 NODE_COUNT_LABELS: Tuple[str, ...] = _STATS_NODE_LABELS + ("Source",)
+# The report labels (2026-11-28); ``get_stats``' per-source and per-zone counts leave them out.
+REPORT_NODE_LABELS: Tuple[str, ...] = report_nodes.REPORT_NODE_LABELS
+assert set(REPORT_NODE_LABELS) <= _ALLOWED_NODE_LABELS and set(REPORT_NODE_LABELS) <= set(_STATS_NODE_LABELS)
 # Server-side limit of the node count query (one count per label, no property access).
 _NODE_COUNT_TIMEOUT_SEC = 60
 
@@ -2506,6 +2621,258 @@ class _TimeoutDriver:
         return getattr(self._raw, name)
 
 
+# --------------------------------------------------------------------------- #
+# Report nodes (2026-11-28): one node per report record (``report_records``), ``ThreatReport`` for an OTX pulse,
+# ``VulnerabilityAdvisory`` for a CISA ICS advisory. ``report_nodes.node_row`` builds the rows; the client writes,
+# reads and deletes them (``merge_reports_batch``, ``report_node_states``, ``delete_report_nodes``).
+# --------------------------------------------------------------------------- #
+
+# A node write sends at most this many rows, and at most this many bytes of parameters, per statement.
+REPORT_BATCH_ROWS = 100
+REPORT_BATCH_BYTES = 5 * 1024 * 1024
+# A delete statement removes at most this many nodes (each with all of its relationships).
+REPORT_DELETE_BATCH = 100
+# At most this many per-row lines (refused rows, failed refs) are logged per call; the rest are counted.
+_REPORT_LOG_ROWS = 20
+
+# The stored state of every report node, in one read (the report phase compares records against it).
+REPORT_NODE_STATES_QUERY = """
+MATCH (r) WHERE r:ThreatReport OR r:VulnerabilityAdvisory
+RETURN r.uuid AS uuid,
+       CASE WHEN r:ThreatReport THEN 'ThreatReport' ELSE 'VulnerabilityAdvisory' END AS label,
+       r.record_ref AS record_ref, r.misp_event_ids AS misp_event_ids,
+       r.misp_report_timestamp AS misp_report_timestamp, r.record_digest AS record_digest, r.tlp AS tlp,
+       r.report_tag_tlp AS report_tag_tlp, r.node_rules_version AS node_rules_version,
+       r.edgeguard_managed AS edgeguard_managed, r.links_pending AS links_pending,
+       r.link_versions AS link_versions, r.link_rules AS link_rules, r.unresolved_total AS unresolved_total,
+       r.links_retry_after AS links_retry_after
+"""
+REPORT_NODE_STATE_KEYS: Tuple[str, ...] = (
+    "uuid",
+    "label",
+    "record_ref",
+    "misp_event_ids",
+    "misp_report_timestamp",
+    "record_digest",
+    "tlp",
+    "report_tag_tlp",
+    "node_rules_version",
+    "edgeguard_managed",
+    "links_pending",
+    "link_versions",
+    "link_rules",
+    "unresolved_total",
+    "links_retry_after",
+)
+
+
+def report_delete_query(label: str) -> str:
+    """The statement that deletes the report nodes of *label* named by ``$refs`` that EdgeGuard created
+    (``edgeguard_managed``), with every relationship they have; it returns the ``record_ref`` of each node it
+    deleted. A partner's node of the same key is never matched. Raises ValueError for any other label."""
+    if label not in REPORT_NODE_LABELS:
+        raise ValueError(f"{label!r} is not a report label")
+    return (
+        f"UNWIND $refs AS ref MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true "
+        "DETACH DELETE n RETURN collect(ref) AS deleted"
+    )
+
+
+def _report_keep_projection(label: str) -> str:
+    """``n {.uuid, ...} AS keep``: what a node write keeps of an EdgeGuard node before it sets the row (its
+    identity and ownership markers, and the link-phase properties only the link writer sets). The link-phase keys
+    that hold a record's stated names (``report_nodes.LINK_PHASE_STATED_LISTS``) are kept only for a row that is not
+    restricted (``row.restricted`` false): a record now amber or red loses them (a null in the map sets nothing)."""
+    keys = ("uuid", "first_imported_at", "edgeguard_managed", "edgeguard_enriched")
+    stated = report_nodes.LINK_PHASE_STATED_LISTS[label]
+    keys += tuple(sorted(report_nodes.LINK_PHASE_NODE_PROPS[label] - stated))
+    parts = [f".{_validate_prop_name(key)}" for key in keys]
+    for key in sorted(stated):
+        name = _validate_prop_name(key)
+        parts.append(f"{name}: CASE WHEN row.restricted THEN null ELSE n.{name} END")
+    return "n {" + ", ".join(parts) + "} AS keep"
+
+
+def _report_sector_label_clauses() -> str:
+    """ThreatReport: one FOREACH pair per sector label (``sector_labels.SECTOR_LABELS``, literal labels): an EdgeGuard
+    node carries the label of each sector zone its row's ``zone`` names and loses the others (a restricted row has
+    no ``zone``, so it loses them all). A partner's node keeps the labels it has."""
+    pairs = []
+    for sector_label in SECTOR_LABELS:
+        _validate_prop_name(sector_label)
+        zone = sector_label.lower()
+        pairs.append(
+            f"FOREACH (_ IN CASE WHEN n.edgeguard_managed = true AND '{zone}' IN coalesce(row.props.zone, []) "
+            f"THEN [1] ELSE [] END | SET n:{sector_label})\n"
+            f"FOREACH (_ IN CASE WHEN n.edgeguard_managed = true AND NOT '{zone}' IN coalesce(row.props.zone, []) "
+            f"THEN [1] ELSE [] END | REMOVE n:{sector_label})"
+        )
+    return "\n".join(pairs)
+
+
+# The node writes, one literal statement per label (build spec PR4-7). Each row is ``{record_ref, uuid, source_id,
+# content_changed, restricted, props}``; ``props`` holds exactly ``report_nodes.ROW_KEYS[label]``, and ``SET n += row.props``
+# removes a property whose value is null. On a node EdgeGuard created (``edgeguard_managed``) the write first
+# replaces every property with ``keep`` (closed schema: a key the row no longer sets, or one nothing writes, goes);
+# a partner's node only gets the row added. ``links_pending`` becomes true when the record's content changed and
+# is cleared by the link writer. ``tlp`` is the record's current gating level, never the most restrictive one seen.
+# The SOURCED_FROM edge names the record alone: ``source`` (a string), ``source_refs = [record_ref]``, the node's
+# ``misp_event_ids``; never a ``raw_data`` copy of the record (a report's text stays off the edge).
+_THREAT_REPORT_MERGE = f"""
+UNWIND $rows AS row
+MATCH (s:Source {{source_id: row.source_id}})
+MERGE (n:ThreatReport {{record_ref: row.record_ref}})
+ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+WITH n, row, s, {_report_keep_projection("ThreatReport")}
+FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
+SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
+    n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
+{_report_sector_label_clauses()}
+MERGE (n)-[r:SOURCED_FROM]->(s)
+ON CREATE SET r.imported_at = datetime()
+SET r.source = row.source_id, r.source_refs = [row.record_ref], r.misp_event_ids = row.props.misp_event_ids,
+    r.updated_at = datetime(), r.edgeguard_managed = true,
+    r.src_uuid = coalesce(r.src_uuid, n.uuid), r.trg_uuid = coalesce(r.trg_uuid, s.uuid)
+REMOVE r.raw_data, r.zones, r.stated_zones, r.stated_refs, r.source_id
+RETURN collect(n.record_ref) AS refs
+"""
+_VULNERABILITY_ADVISORY_MERGE = f"""
+UNWIND $rows AS row
+MATCH (s:Source {{source_id: row.source_id}})
+MERGE (n:VulnerabilityAdvisory {{record_ref: row.record_ref}})
+ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
+ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
+WITH n, row, s, {_report_keep_projection("VulnerabilityAdvisory")}
+FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
+SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
+    n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
+MERGE (n)-[r:SOURCED_FROM]->(s)
+ON CREATE SET r.imported_at = datetime()
+SET r.source = row.source_id, r.source_refs = [row.record_ref], r.misp_event_ids = row.props.misp_event_ids,
+    r.updated_at = datetime(), r.edgeguard_managed = true,
+    r.src_uuid = coalesce(r.src_uuid, n.uuid), r.trg_uuid = coalesce(r.trg_uuid, s.uuid)
+REMOVE r.raw_data, r.zones, r.stated_zones, r.stated_refs, r.source_id
+RETURN collect(n.record_ref) AS refs
+"""
+REPORT_MERGE_QUERIES: Dict[str, str] = {
+    "ThreatReport": _THREAT_REPORT_MERGE,
+    "VulnerabilityAdvisory": _VULNERABILITY_ADVISORY_MERGE,
+}
+assert set(REPORT_MERGE_QUERIES) == set(REPORT_NODE_LABELS)
+
+
+def _report_restrict_query(label: str) -> str:
+    """The statement that rewrites EdgeGuard report nodes of *label* in place as restricted nodes (2026-11-28): each
+    row ``{record_ref, tlp, report_tag_tlp}`` names a node whose record no longer binds while MISP now gives it a
+    stricter TLP. The node keeps ``report_nodes.RESTRICTED_KEEP[label]`` only (closed schema: the title, summary and
+    every stated text go), gets the row's ``tlp`` and ``report_tag_tlp`` and ``links_pending`` (the link writer
+    stamps its edges' ``tlp`` again), and a ``ThreatReport`` loses its sector labels. A partner's node is never
+    matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
+    if label not in REPORT_NODE_LABELS:
+        raise ValueError(f"{label!r} is not a report label")
+    keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
+    keep += "} AS keep"
+    remove = ""
+    if label == "ThreatReport":
+        remove = "REMOVE " + ", ".join(f"n:{_validate_prop_name(sector)}" for sector in SECTOR_LABELS) + "\n"
+    return (
+        "UNWIND $rows AS row\n"
+        f"MATCH (n:{label} {{record_ref: row.record_ref}}) WHERE n.edgeguard_managed = true\n"
+        f"WITH n, row, {keep}\n"
+        "SET n = keep\n"
+        "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true, n.last_updated = datetime()\n"
+        f"{remove}"
+        "RETURN collect(n.record_ref) AS refs"
+    )
+
+
+REPORT_RESTRICT_QUERIES: Dict[str, str] = {label: _report_restrict_query(label) for label in REPORT_NODE_LABELS}
+
+
+def _report_param_bytes(cypher_row: Mapping[str, Any]) -> int:
+    """The size of one row's parameters, as UTF-8 JSON (dates as text): the measure of ``REPORT_BATCH_BYTES``."""
+    return len(json.dumps(cypher_row, default=str, ensure_ascii=False).encode("utf-8"))
+
+
+def _report_batches(items: Sequence[Tuple[Any, Dict[str, Any]]]) -> List[List[Tuple[Any, Dict[str, Any]]]]:
+    """*items* (``(row, cypher row)`` pairs) in order, in batches of at most ``REPORT_BATCH_ROWS`` rows and
+    ``REPORT_BATCH_BYTES`` of parameters; a row larger than the byte bound alone goes in a batch of its own."""
+    batches: List[List[Tuple[Any, Dict[str, Any]]]] = []
+    current: List[Tuple[Any, Dict[str, Any]]] = []
+    size = 0
+    for item in items:
+        n = _report_param_bytes(item[1])
+        if current and (len(current) >= REPORT_BATCH_ROWS or size + n > REPORT_BATCH_BYTES):
+            batches.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += n
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _native_value(value: Any) -> Any:
+    """A value read from Neo4j with its temporal types as Python ones (``neo4j.time.DateTime.to_native``)."""
+    if isinstance(value, list):
+        return [_native_value(v) for v in value]
+    to_native = getattr(value, "to_native", None)
+    return to_native() if callable(to_native) else value
+
+
+class ReportWriteResult(NamedTuple):
+    """What ``merge_reports_batch`` wrote: the ``record_ref`` of every node written, and of every row not
+    written with why (refused before any write, ``not written``, or the error type of its statement)."""
+
+    written: FrozenSet[str]
+    failed: Dict[str, str]
+
+
+class ReportDeleteResult(NamedTuple):
+    """What ``delete_report_nodes`` deleted: the ``record_ref`` of each node deleted, and whether every
+    statement ran (False: a statement failed; the nodes listed were deleted all the same)."""
+
+    deleted: Tuple[str, ...]
+    ok: bool
+
+
+def report_row_refusal(label: str, row: Any) -> Optional[str]:
+    """Why a node row (``report_nodes.NodeRow``) must not be written as a *label* node, or None when it may: the
+    row's label, its key set (exactly ``report_nodes.ROW_KEYS[label]``), its uuid (the deterministic uuid of its
+    ``record_ref``), its source (the label's report source, registered in ``SOURCES``) and the identity keys of
+    its properties. The reason names keys, never values."""
+    if not isinstance(row, report_nodes.NodeRow):
+        return "not a node row"
+    if row.label != label:
+        return f"row of label {row.label!r}"
+    if not isinstance(row.props, Mapping):
+        return "props is not a map"
+    keys = set(row.props)
+    expected = report_nodes.ROW_KEYS[label]
+    if keys != expected:
+        unknown, missing = sorted(keys - expected), sorted(expected - keys)
+        return (
+            "keys differ from ROW_KEYS:"
+            + (f" unknown {unknown}" if unknown else "")
+            + (f" missing {missing}" if missing else "")
+        )
+    if not isinstance(row.record_ref, str) or not row.record_ref:
+        return "no record_ref"
+    if row.props.get("record_ref") != row.record_ref or row.props.get("source") != [row.source_id]:
+        return "props name another record_ref or source"
+    if not isinstance(row.source_id, str) or report_records.REPORT_LABELS.get(row.source_id) != label:
+        return f"source_id is not the {label} source"
+    if row.source_id not in SOURCES:
+        return "source_id is not in SOURCES"
+    if not row.record_ref.startswith(f"{row.source_id}:"):
+        return "record_ref does not start with its source_id"
+    expected_uuid = compute_node_uuid(label, {"record_ref": row.record_ref}).lower()
+    if not isinstance(row.uuid, str) or row.uuid.lower() != expected_uuid:
+        return "uuid is not the uuid of its record_ref"
+    return None
+
+
 class Neo4jClient:
     """Production-ready Neo4j client with retry logic and batch processing."""
 
@@ -3254,6 +3621,17 @@ class Neo4jClient:
             # respective MERGE sites (merge_resilmesh_user, create_alert_node).
             "CREATE INDEX user_uuid IF NOT EXISTS FOR (u:User) ON (u.uuid)",
             "CREATE INDEX alert_uuid IF NOT EXISTS FOR (a:Alert) ON (a.uuid)",
+            # 2026-11-28, report records: the node uuid (= the MISP Event Report uuid) and the publication time
+            # (newest reports first), then the full-text indexes over the reports' public text and the entities'
+            # names and descriptions. A restricted (amber, red) report node holds no title or summary, so
+            # report_text indexes no restricted text.
+            "CREATE INDEX threatreport_uuid IF NOT EXISTS FOR (r:ThreatReport) ON (r.uuid)",
+            "CREATE INDEX vulnerabilityadvisory_uuid IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.uuid)",
+            "CREATE INDEX threatreport_published IF NOT EXISTS FOR (r:ThreatReport) ON (r.published)",
+            "CREATE INDEX vulnerabilityadvisory_published IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.published)",
+            # The definitions live in ``text_search`` (one source for the writer and the search routes).
+            text_search.REPORT_TEXT_INDEX_DEFINITION,
+            text_search.ENTITY_TEXT_INDEX_DEFINITION,
         ]
 
         success_count = 0
@@ -5490,6 +5868,289 @@ class Neo4jClient:
 
         return success_count, error_count
 
+    def merge_reports_batch(
+        self,
+        label: str,
+        rows: Sequence[report_nodes.NodeRow],
+        *,
+        states: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> ReportWriteResult:
+        """Write report nodes of *label* (``ThreatReport`` or ``VulnerabilityAdvisory``) from their node rows
+        (``report_nodes.node_row``), each with its ``SOURCED_FROM`` edge (2026-11-28, build spec PR4-7).
+
+        Every row is checked before anything is sent (``report_row_refusal``: its label, exactly the label's
+        ``ROW_KEYS``, the uuid of its ``record_ref``, its source); a refused row is logged
+        ``[REPORT-NODE-REFUSED]`` and never sent. The rest go in statements of at most ``REPORT_BATCH_ROWS`` rows
+        and ``REPORT_BATCH_BYTES`` of parameters (``REPORT_MERGE_QUERIES[label]``), each retried on a transient
+        error; a statement returns the ``record_ref`` of every node it wrote, so a row it did not write (its
+        ``Source`` node missing) counts as failed (``not written``). A batch that fails is written again one row at
+        a time, so one bad row costs only itself; once a row fails because Neo4j cannot be reached
+        (``BatchRowsOutcome.unavailable``: the driver's ``ServiceUnavailable``, a connection error, an unavailable
+        database), the rows left are not attempted. A row whose own statement keeps failing (a lock timeout, a
+        deadlock) fails alone, and the rows after it are still written.
+
+        *states*: the stored state of the nodes by ``record_ref`` (``report_node_states``). A node absent from it,
+        or whose ``record_digest``, ``tlp`` or ``node_rules_version`` differs from its row, gets
+        ``links_pending = true`` (``report_nodes.content_changed``); without *states* every row counts as changed.
+
+        Logs counts and ``record_ref`` values only, never a property value or an error message. Raises ValueError
+        for any other *label*."""
+        if label not in REPORT_MERGE_QUERIES:
+            raise ValueError(f"{label!r} is not a report label")
+        query = REPORT_MERGE_QUERIES[label]
+        source_id = next(src for src, lbl in report_records.REPORT_LABELS.items() if lbl == label)
+        failed: Dict[str, str] = {}
+        sendable: List[Tuple[report_nodes.NodeRow, Dict[str, Any]]] = []
+        seen: set = set()
+        refused = 0
+        for index, row in enumerate(rows):
+            reason = report_row_refusal(label, row)
+            ref = row.record_ref if isinstance(row, report_nodes.NodeRow) and isinstance(row.record_ref, str) else ""
+            if reason is None and ref in seen:
+                reason = "duplicate record_ref (the first row is written)"
+            if reason is not None:
+                refused += 1
+                if refused <= _REPORT_LOG_ROWS:
+                    logger.error("[REPORT-NODE-REFUSED] %s %s: %s", label, ref or f"row {index}", reason)
+                if not ref:
+                    failed[f"<row {index}>"] = reason
+                elif ref not in seen:
+                    failed[ref] = reason
+                continue
+            seen.add(ref)
+            changed = True if states is None else report_nodes.content_changed(row.props, states.get(ref))
+            sendable.append(
+                (
+                    row,
+                    {
+                        "record_ref": ref,
+                        "uuid": row.uuid.lower(),
+                        "source_id": row.source_id,
+                        "content_changed": changed,
+                        "restricted": bool(row.restricted),
+                        "props": dict(row.props),
+                    },
+                )
+            )
+        if refused > _REPORT_LOG_ROWS:
+            logger.error("[REPORT-NODE-REFUSED] %s: %d more rows refused", label, refused - _REPORT_LOG_ROWS)
+
+        written: set = set()
+        if sendable and not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=node_write %s: no connection to Neo4j", label)
+            failed.update({row.record_ref: "no connection to Neo4j" for row, _ in sendable})
+            sendable = []
+
+        unavailable = False
+
+        def _write(batch: List[Tuple[report_nodes.NodeRow, Dict[str, Any]]]) -> BatchRowsOutcome:
+            return _execute_batch_with_retry_rows(
+                self.driver,
+                query,
+                label=label,
+                source_id=source_id,
+                batch_len=len(batch),
+                query_kwargs={"rows": [cypher_row for _, cypher_row in batch]},
+            )
+
+        def _settle(batch: List[Tuple[report_nodes.NodeRow, Dict[str, Any]]], outcome: BatchRowsOutcome) -> None:
+            returned = {value for value in outcome.values if isinstance(value, str)}
+            for row, _ in batch:
+                if row.record_ref in returned:
+                    written.add(row.record_ref)
+                else:
+                    failed[row.record_ref] = "not written"
+
+        for batch in _report_batches(sendable):
+            if unavailable:
+                failed.update({row.record_ref: "not attempted (Neo4j unavailable)" for row, _ in batch})
+                continue
+            outcome = _write(batch)
+            if outcome.ok:
+                _settle(batch, outcome)
+                continue
+            if len(batch) == 1:
+                failed[batch[0][0].record_ref] = outcome.reason
+                unavailable = outcome.unavailable
+                continue
+            logger.warning(
+                "[REPORT-NODES] %s: a batch of %d rows failed (%s); writing its rows one at a time",
+                label,
+                len(batch),
+                outcome.reason,
+            )
+            for single in batch:
+                if unavailable:
+                    failed[single[0].record_ref] = "not attempted (Neo4j unavailable)"
+                    continue
+                one = _write([single])
+                if one.ok:
+                    _settle([single], one)
+                else:
+                    failed[single[0].record_ref] = one.reason
+                    unavailable = one.unavailable
+
+        restricted = sum(1 for row, _ in sendable if row.record_ref in written and row.restricted)
+        logger.info(
+            "[REPORT-NODES] %s: %d written (%d public, %d restricted), %d failed",
+            label,
+            len(written),
+            len(written) - restricted,
+            restricted,
+            len(failed),
+        )
+        if failed:
+            reasons: Dict[str, int] = {}
+            for why in failed.values():
+                reasons[why] = reasons.get(why, 0) + 1
+            logger.error(
+                "[REPORT-SYNC-FAILED] stage=node_write %s: %d rows not written (%s); first refs: %s",
+                label,
+                len(failed),
+                ", ".join(f"{why}: {n}" for why, n in sorted(reasons.items())),
+                ", ".join(sorted(failed)[:10]),
+            )
+        return ReportWriteResult(frozenset(written), failed)
+
+    def restrict_report_nodes(self, label: str, rows: Sequence[Mapping[str, Any]]) -> ReportWriteResult:
+        """Rewrite EdgeGuard report nodes of *label* as restricted nodes at a stricter TLP (2026-11-28): the nodes of
+        records whose rows no longer bind while MISP now gives them a stricter TLP (the sync's
+        ``_restrict_unbound_report_nodes``; tighten only). *rows*: ``{record_ref, tlp, report_tag_tlp}``; a row whose
+        ``tlp`` is not a restricted level (amber, amber+strict, red) is refused and never sent. One statement
+        (``REPORT_RESTRICT_QUERIES[label]``) per ``REPORT_BATCH_ROWS`` rows, retried on a transient error; a ref the
+        statement did not return (no such EdgeGuard node) counts as ``not written``. Logs counts and refs only.
+        Raises ValueError for any other *label*."""
+        if label not in REPORT_RESTRICT_QUERIES:
+            raise ValueError(f"{label!r} is not a report label")
+        query = REPORT_RESTRICT_QUERIES[label]
+        source_id = next(src for src, lbl in report_records.REPORT_LABELS.items() if lbl == label)
+        failed: Dict[str, str] = {}
+        sendable: List[Dict[str, Any]] = []
+        for row in rows:
+            ref = row.get("record_ref") if isinstance(row, Mapping) else None
+            level = report_records.tlp_level(row.get("tlp")) if isinstance(row, Mapping) else None
+            if not isinstance(ref, str) or not ref:
+                continue
+            if level is None or level in report_records.PUBLIC_TLP:
+                failed[ref] = "not a restricted level"
+                continue
+            report_tag = report_records.tlp_level(row.get("report_tag_tlp"))
+            sendable.append({"record_ref": ref, "tlp": level, "report_tag_tlp": report_tag})
+        written: set = set()
+        if sendable and not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=restrict %s: no connection to Neo4j", label)
+            failed.update({row["record_ref"]: "no connection to Neo4j" for row in sendable})
+            sendable = []
+        for start in range(0, len(sendable), REPORT_BATCH_ROWS):
+            batch = sendable[start : start + REPORT_BATCH_ROWS]
+            outcome = _execute_batch_with_retry_rows(
+                self.driver,
+                query,
+                label=label,
+                source_id=source_id,
+                batch_len=len(batch),
+                query_kwargs={"rows": batch},
+            )
+            returned = {value for value in outcome.values if isinstance(value, str)} if outcome.ok else set()
+            for row in batch:
+                if row["record_ref"] in returned:
+                    written.add(row["record_ref"])
+                else:
+                    failed[row["record_ref"]] = "not written" if outcome.ok else outcome.reason
+        if written or failed:
+            logger.info("[REPORT-NODES] %s: %d restricted in place, %d failed", label, len(written), len(failed))
+        return ReportWriteResult(frozenset(written), failed)
+
+    def report_node_states(self) -> Optional[List[Dict[str, Any]]]:
+        """The stored state of every report node, in one read (2026-11-28, build spec PR4-8): one dict per node
+        with the keys of ``REPORT_NODE_STATE_KEYS`` (``label`` is ``ThreatReport`` or ``VulnerabilityAdvisory``;
+        temporal values as Python datetimes). A transient error is retried twice; None when the read fails (logged
+        ``[REPORT-SYNC-FAILED] stage=node_states`` with the error type only)."""
+        if not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=node_states: no connection to Neo4j")
+            return None
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                with self.driver.session(default_access_mode=READ_ACCESS) as session:
+                    result = session.run(REPORT_NODE_STATES_QUERY, timeout=NEO4J_READ_TIMEOUT)
+                    return [{key: _native_value(record[key]) for key in REPORT_NODE_STATE_KEYS} for record in result]
+            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+                code = getattr(e, "code", "") or ""
+                if _is_retryable_neo4j_error(e) and attempt + 1 < attempts:
+                    logger.warning(
+                        "[REPORT-SYNC] node state read attempt %d/%d: %s%s — retrying",
+                        attempt + 1,
+                        attempts,
+                        type(e).__name__,
+                        f" [{code}]" if code else "",
+                    )
+                    time.sleep(RETRY_DELAY_BASE * (2**attempt))
+                    continue
+                logger.error(
+                    "[REPORT-SYNC-FAILED] stage=node_states: %s%s", type(e).__name__, f" [{code}]" if code else ""
+                )
+                return None
+        return None  # pragma: no cover - the loop returns
+
+    def delete_report_nodes(
+        self,
+        label: str,
+        record_refs: Iterable[str],
+        reason: str,
+        *,
+        event_id: Optional[str] = None,
+    ) -> ReportDeleteResult:
+        """Delete the report nodes of *label* named by *record_refs* that EdgeGuard created, with all their
+        relationships (2026-11-28, build spec PR4-8): a record deleted in MISP or gone from its event. *reason*
+        (``row_deleted``, ``absent_in_event``, ``event_gone``) and *event_id* go into the audit line
+        (operation ``report_node_delete`` of ``destructive_ops_audit``, written whenever a statement ran, with the
+        number of nodes deleted) and the deleted refs into ``[REPORT-SYNC-DELETED]`` lines (at most 50 refs per line). A node
+        a partner created (no ``edgeguard_managed``) is never deleted; a ref without a node is not counted.
+
+        Raises ValueError for any other *label*. A failed statement is logged ``[REPORT-SYNC-FAILED]
+        stage=delete`` with the error type only; the result then has ``ok`` False and still lists the nodes the
+        statements before it deleted."""
+        query = report_delete_query(label)
+        refs = list(dict.fromkeys(ref for ref in record_refs if isinstance(ref, str) and ref))
+        if not refs:
+            return ReportDeleteResult((), True)
+        if not self.driver:
+            logger.error("[REPORT-SYNC-FAILED] stage=delete %s: no connection to Neo4j", label)
+            return ReportDeleteResult((), False)
+        deleted: List[str] = []
+        ok = True
+        try:
+            with self.driver.session() as session:
+                for start in range(0, len(refs), REPORT_DELETE_BATCH):
+                    result = session.run(
+                        query, refs=refs[start : start + REPORT_DELETE_BATCH], timeout=NEO4J_READ_TIMEOUT
+                    )
+                    record = result.single()
+                    deleted.extend(str(ref) for ref in ((record["deleted"] if record is not None else None) or []))
+        except Exception as e:  # noqa: BLE001 — counted by the caller; never logs the message
+            ok = False
+            code = getattr(e, "code", "") or ""
+            logger.error(
+                "[REPORT-SYNC-FAILED] stage=delete %s: %s%s (%d of %d nodes deleted before it)",
+                label,
+                type(e).__name__,
+                f" [{code}]" if code else "",
+                len(deleted),
+                len(refs),
+            )
+        details: Dict[str, Any] = {"reason": reason, "requested": len(refs)}
+        if event_id is not None:
+            details["event_id"] = str(event_id)
+        if not ok:
+            details["outcome"] = "failed"
+        record_destructive_op("report_node_delete", target="neo4j", affected=len(deleted), scope=label, details=details)
+        for start in range(0, len(deleted), 50):
+            logger.warning(
+                "[REPORT-SYNC-DELETED] %s %d: %s", label, len(deleted), ", ".join(deleted[start : start + 50])
+            )
+        return ReportDeleteResult(tuple(deleted), ok)
+
     def merge_vulnerabilities_batch(self, items: List[Dict], source_id: str = "misp") -> Tuple[int, int]:
         """
         Batch merge vulnerabilities using UNWIND for better performance.
@@ -7012,12 +7673,14 @@ class Neo4jClient:
                 except Exception:
                     stats["Sources"] = 0
 
-                # Count by source (now an array - use UNWIND)
+                # Count by source (now an array - use UNWIND). 2026-11-28: the report nodes (``ThreatReport``,
+                # ``VulnerabilityAdvisory``) are left out of the per-source and per-zone counts, which count
+                # items; their own counts are in the per-label counts above.
                 try:
                     result = session.run(
                         """
-                        MATCH (n) 
-                        WHERE n.source IS NOT NULL
+                        MATCH (n)
+                        WHERE n.source IS NOT NULL AND NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory
                         UNWIND n.source AS s
                         RETURN s as source, count(DISTINCT n) as count
                         ORDER BY count DESC
@@ -7042,8 +7705,8 @@ class Neo4jClient:
                 try:
                     result = session.run(
                         """
-                        MATCH (n) 
-                        WHERE n.zone IS NOT NULL
+                        MATCH (n)
+                        WHERE n.zone IS NOT NULL AND NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory
                         UNWIND n.zone AS z
                         RETURN z as zone, count(DISTINCT n) as count
                         ORDER BY count DESC
@@ -7060,6 +7723,7 @@ class Neo4jClient:
                         """
                         MATCH (n)
                         WHERE n.zone IS NOT NULL AND size(n.zone) > 1
+                          AND NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory
                         RETURN count(n) AS multi_zone_count
                     """,
                         timeout=NEO4J_READ_TIMEOUT,

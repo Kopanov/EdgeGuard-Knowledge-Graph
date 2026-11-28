@@ -593,6 +593,9 @@ def _wipe_checkpoints() -> None:
     2026-11-07: so do the ``report_pending`` lists of the report sources (``report_records``), on purpose:
     the wipe deletes MISP's events and with them every Event Report, and the baseline that follows pushes
     the records it collects again. Their gauges are set to empty lists here too.
+
+    2026-11-28: and the ``report_not_in_misp`` lists beside them (records MISP will not hold: given up, foreign,
+    deleted in MISP): with MISP emptied, every such record can be written again.
     """
     from baseline_checkpoint import clear_checkpoint
 

@@ -124,6 +124,10 @@ build-backend = "setuptools.build_meta"
 testpaths = ["tests"]
 python_files = "test_*.py"
 pythonpath = ["src"]
+markers = [
+    "report_fetch: the test runs the sync's real report reads (fetch_event_reports, the writer organisation, the report node states) instead of the stand-ins of tests/conftest.py",
+    "network: the test may make requests calls (tests/conftest.py blocks requests.Session.request, which every requests call goes through, otherwise)",
+]
 
 [tool.coverage.run]
 source = ["src"]

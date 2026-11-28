@@ -32,6 +32,8 @@ from typing import Optional
 
 import requests
 
+import log_guards  # 2026-11-28: standard library only (the pymisp logger, below)
+
 # ``config`` and the collectors are imported where the pipeline is built and run (``EdgeGuardPipeline``,
 # ``_report_failure_with_metrics``), not here: importing ``config`` requires the Neo4j and MISP settings,
 # and ``main`` refuses the retired options and answers ``--help`` without them.
@@ -68,6 +70,8 @@ def _report_failure_with_metrics(source_name: str, exc: BaseException) -> None:
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
+# 2026-11-28: PyMISP's DEBUG lines hold whole MISP answers and the API key (``log_guards``).
+log_guards.pin_third_party_loggers()
 
 # The options of the retired in-process baseline and its Neo4j load. The parser still knows them, so a
 # call with one of them is refused with directions (exit 2, before anything runs) instead of argparse's

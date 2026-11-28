@@ -842,7 +842,8 @@ class TestSearchRelated:
         assert "CASE WHEN startNode(r) = n THEN 'outgoing' ELSE 'incoming' END AS direction" in q
         priority = q[q.index("CASE kind") : q.index("END AS priority")]
         order = [
-            priority.index(f"'{kind}'") for kind in ("Malware", "ThreatActor", "CVE", "Technique", "Campaign", "Sector")
+            priority.index(f"'{kind}'")
+            for kind in ("Malware", "ThreatActor", "CVE", "ThreatReport", "Technique", "Campaign", "Sector")
         ]
         assert order == sorted(order)
         assert "WHEN related:CVE OR related:Vulnerability THEN 'CVE'" in q
@@ -850,6 +851,98 @@ class TestSearchRelated:
         assert "[..$per_kind]" in q and "LIMIT 10" not in q
         assert q.rstrip().endswith("ORDER BY priority, kind, position")
         assert "(related.edgeguard_managed = true OR related.edgeguard_enriched = true)" in q
+
+    # ------------------------------------------------------------------ T4-31: report neighbours (2026-11-28)
+
+    def test_a_report_is_its_own_kind_ranked_after_the_cve_and_newest_first(self):
+        """A ``ThreatReport`` carries sector labels (``ThreatReport:Energy``): without its own branch the
+        alphabetically first label (``Energy``) named its kind. Priorities: Malware 0, ThreatActor 1, CVE 2,
+        ThreatReport and VulnerabilityAdvisory 3, Technique 4, Campaign 5, Sector 6, any other 7; inside a kind a
+        report's ``published`` orders newest first (a report without one last), ahead of the natural key."""
+        q = query_api._SEARCH_RELATED_CYPHER
+        kind = q[q.index("CASE\n") : q.index("END AS kind")]
+        for label in ("ThreatReport", "VulnerabilityAdvisory"):
+            assert f"WHEN related:{label} THEN '{label}'" in kind
+            assert kind.index(f"related:{label}") < kind.index("ELSE reduce(")
+        priority = q[q.index("CASE kind") : q.index("END AS priority")]
+        ranks = dict(re.findall(r"WHEN '(\w+)' THEN (\d+)", priority))
+        assert ranks == {
+            "Malware": "0", "ThreatActor": "1", "CVE": "2", "ThreatReport": "3", "VulnerabilityAdvisory": "3",
+            "Technique": "4", "Campaign": "5", "Sector": "6",
+        }  # fmt: skip
+        assert re.search(r"ELSE 7\s*$", priority)
+        assert (
+            "CASE WHEN related:ThreatReport OR related:VulnerabilityAdvisory THEN related.published END AS published"
+            in q
+        )
+        order = q[q.index("ORDER BY priority, kind") : q.index("related.uuid")]
+        assert order.index("CASE WHEN published IS NULL THEN 1 ELSE 0 END, published DESC") < order.index("coalesce(")
+
+    def test_report_neighbours_leave_through_the_report_projection(self, monkeypatch):
+        """T4-31: a white ``ThreatReport:Energy`` and an amber report among an indicator's neighbours. Each shows
+        exactly its API fields (amber: ids, dates and counts, no title or summary) plus the API-only keys, never an
+        internal property, also when the driver hands a plain mapping (the row's labels name the kind)."""
+        import report_nodes
+
+        monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
+        internal = {
+            "record_digest": "d" * 64, "node_rules_version": "nodes-v1|x", "misp_report_timestamp": 1794145922,
+            "report_tag_tlp": "white", "description_edited": False, "edgeguard_managed": True,
+            "link_versions": ["REPORTS_INDICATOR:x"], "link_rules": "r", "links_pending": False,
+            "indicator_keys": ["ipv4|203.0.113.5"], "unresolved_total": 0, "future_property": "withheld",
+        }  # fmt: skip
+        common = {"source": ["alienvault_otx"], "url": "https://otx.alienvault.com/pulse/x", "revision": 2,
+                  "misp_event_ids": ["137"], "first_imported_at": WHOLE, "last_updated": NS,
+                  "indicator_count": 3, "indicators_listed": 3, "title": "Pulse title", "summary": "Pulse summary",
+                  "summary_truncated": False, "description_length": 13, "report_tags": ["tag"]}  # fmt: skip
+        white = {**common, **internal, "record_ref": "alienvault_otx:aaaaaaaaaaaaaaaaaaaaaaaa", "record_id": "a" * 24,
+                 "uuid": "11111111-1111-4111-8111-111111111111", "tlp": "white", "zone": ["energy"],
+                 "published": Neo4jDateTime(2026, 11, 20, 0, 0, 0, 0, tzinfo=timezone.utc)}  # fmt: skip
+        amber = {**common, **internal, "record_ref": "alienvault_otx:bbbbbbbbbbbbbbbbbbbbbbbb", "record_id": "b" * 24,
+                 "uuid": "22222222-2222-4222-8222-222222222222", "tlp": "amber",
+                 "published": Neo4jDateTime(2026, 11, 1, 0, 0, 0, 0, tzinfo=timezone.utc)}  # fmt: skip
+        rows = [
+            _RELATED_ROWS[0],
+            {
+                "related": white,
+                "relationship_type": "REPORTS_INDICATOR",
+                "direction": "incoming",
+                "labels": ["ThreatReport", "Energy"],
+            },  # fmt: skip
+            {
+                "related": amber,
+                "relationship_type": "REPORTS_INDICATOR",
+                "direction": "incoming",
+                "labels": ["ThreatReport"],
+            },  # fmt: skip
+        ]
+        session = _Session(
+            [
+                (_SEED_MARKER, _Result(single={"n": _INDICATOR, "element_id": _SEED_ID})),
+                ("UNWIND range(0, size(rows) - 1) AS position", _Result(rows)),
+            ]
+        )
+        resp = _rest(monkeypatch, session).post("/search/indicator", json={"value": "203.0.113.5"})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        malware, white_out, amber_out = body["related"]
+        assert malware == {"name": "emotet"}
+        api_only = {"node_label", "text_withheld"}
+        assert set(white_out) == (set(report_nodes.API_FIELDS["ThreatReport"]) & set(white)) | api_only
+        assert set(amber_out) == (set(report_nodes.API_FIELDS_RESTRICTED["ThreatReport"]) & set(amber)) | api_only
+        assert (white_out["node_label"], white_out["text_withheld"]) == ("ThreatReport", False)
+        assert (amber_out["node_label"], amber_out["text_withheld"]) == ("ThreatReport", True)
+        assert white_out["title"] == "Pulse title" and white_out["zone"] == ["energy"]
+        assert white_out["published"].startswith("2026-11-20T00:00:00")  # ISO text, as every temporal
+        assert not {"title", "summary", "report_tags", "zone"} & set(amber_out)
+        assert amber_out["indicator_count"] == 3 and amber_out["published"].startswith("2026-11-01T00:00:00")
+        for out in (white_out, amber_out):
+            assert not set(internal) & set(out)
+        assert [r["labels"] for r in body["relationships"]] == [
+            ["Malware"],
+            ["Energy", "ThreatReport"],
+            ["ThreatReport"],
+        ]
 
     def test_old_clients_still_validate(self):
         """Backward compatible: ``relationships`` is optional and defaults to empty."""

@@ -43,6 +43,8 @@ EdgeGuard partitions the knowledge graph by **three sectors** plus a **central O
 | `Tactic` | MITRE ATT&CK tactics (Initial Access, Execution, etc.). `description`: ATT&CK's text |
 | `Campaign` | EdgeGuard's grouping of one threat actor's malware and those malware's active indicators, built by the enrichment job `build_campaign_nodes`, one per actor (`"<actor> Campaign"`). It rests on the links between the actor and a malware: the malware is attributed to the actor (`ATTRIBUTED_TO`) or the actor uses it (`USES_MALWARE`: MITRE's explicit `uses`, curated-package claims); `src/campaign_evidence.py` holds the definition. An actor with a link that is campaign evidence and an active indicator that counts gets a campaign. A malware that at least `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (default 7) distinct actors are linked to, by either link and from any source, is shared (Cobalt Strike, PlugX, a leaked ransomware builder); names that differ only by spaces, hyphens, underscores or dots (`cobalt strike`, `cobaltstrike`) are one malware for that count, and every such name is shared. An indicator that `INDICATES` a shared malware counts for the actor only through a link that a record reporting it cites (one of the link's `source_refs` on one of the indicator's `SOURCED_FROM` edges, as when an OTX pulse attributes the malware to the actor and lists the indicator), whichever member malware it reaches, so the family stays out also when it comes through a malware a pulse lists beside it or through an alias name the same indicator carries; a version or suffix name a source gives on its own (`lockbit 3.0`, `havoc demon`) is a malware of its own and counts by its own actors. A link to a shared malware is campaign evidence only while it counts for one of the malware's indicators, so an ATT&CK `uses` or a curated claim of a shared malware is none; the campaign's counts, dates, zones, sample and `tlp` read only the links and indicators that count. A campaign EdgeGuard created whose actor has no campaign evidence left, or whose actor the actor alias merge folded into another (no actor of its name remains), is deleted with its links in the same run; on a `Campaign` node a partner created, only EdgeGuard's links are removed; one with evidence and no active indicator that counts (all expired, or all of a shared malware no record of its links reported) stays, `active = false`, with `indicator_count` 0 and no zone. Its `uuid` is computed from the actor's name, so a campaign built again keeps it. Its `tlp` is the most restrictive level of the links it rests on (a curated claim carries the package's level; none when no link has one), recomputed on every run, so it follows a claim that is withdrawn. Its `first_seen` / `last_seen` are the earliest first seen and the latest last seen of the active indicators it counts (per source the first-seen claim, else the source's latest report; the last date is the source's own date first, the MISP record time only when the source gave none; [TIMESTAMPS.md](TIMESTAMPS.md#seen-dates-of-an-indicator-campaigns-alert-enrichment)); `first_seen` only moves earlier, `last_seen` only later, so a graph built before the shared-malware rule keeps the dates of the indicators it no longer counts until a wipe and a fresh baseline ([RUNBOOK.md](RUNBOOK.md#post-run-summary-grep)). `shared_malware_actors` and `shared_malware` record the rule the last build judged with (the setting, 0 = off, and the names of the shared malware); the acceptance checks judge the campaign with them |
 | `Indicator` | IOCs: IP addresses, domains, URLs, file hashes, TLS certificate fingerprints, … — keyed by `(indicator_type, value)` (see [Indicator identity](#indicator-identity)); `indicator_type` is `ipv4` / `ipv6` (MISP `ip-src` / `ip-dst` are resolved by the address), `domain`, `url`, `email`, `hash` (every file digest), `x509-fingerprint-sha1` (SSL Blacklist), `filename`, … as mapped by the sync's `TYPE_MAPPING`. The one label that ages, whoever supplied it (see [Indicator aging](#indicator-aging)): `last_reported_at`, `last_reported_source`, `last_reported_ref`, `last_reported_basis`, `last_recorded_at`, `source_confidence`, `aging_basis`, `aging_tier`, `aging_factor`, `aging_since`, `aging_evaluated_at`, `active`, `retired_at`, `retired_by` |
+| `ThreatReport` | One AlienVault OTX pulse, as its report record in MISP states it, keyed by `record_ref` (`alienvault_otx:<pulse id>`): title, a 500-character summary of the description, dates, the pulse's industries and the zones they state, targeted countries with their ISO codes, tags, references, adversary and indicator counts; carries the sector labels of its `zone`. An amber or red pulse keeps its ids, dates and counts only (see [Report nodes](#report-nodes)) |
+| `VulnerabilityAdvisory` | One CISA ICS advisory (ICSA / ICSMA), as its report record in MISP states it, keyed by `record_ref` (`cisa_ics:<tracking id>`): title, summary, dates, CSAF link and version, vendors, products, the CISA sectors and countries it is deployed in with their zones and codes, the vendor's headquarters, the CVE count. Never a `zone` or a sector label: a deployment sector says where a product is used, not who is targeted (see [Report nodes](#report-nodes)) |
 
 ---
 
@@ -102,7 +104,7 @@ EdgeGuard partitions the knowledge graph by **three sectors** plus a **central O
 
 **A new source** is one `Source(...)` entry in the registry, with its canonical id and its variants ([COLLECTORS.md](COLLECTORS.md), step 1): its node, the writers and the acceptance check follow from that entry without any other change. **A name the registry does not know** has no `Source` node: the batch writers refuse its records with an error, and so does a single-item Indicator write (`merge_indicator` writes through the Indicator batch); a single-item write of another label stores the node without a `SOURCED_FROM` edge. The acceptance check `source_nodes_canonical` fails on a `Source` node keyed by a variant, lists one whose id the registry does not know without failing on it, and reports the variant map it judged by (`variants`).
 
-Every threat-intel node (Indicator, CVE, Vulnerability, Malware, ThreatActor, Technique, Tactic, Tool) carries one `(:Node)-[r:SOURCED_FROM]->(:Source)` edge per reporting source. The edge holds both DB-local facts (when EdgeGuard saw this source report this entity) AND the source's own claim (when the source itself says it first/last recorded the entity). Per-source attribution preserves full provenance for multi-source IOCs.
+Every threat-intel node (Indicator, CVE, Vulnerability, Malware, ThreatActor, Technique, Tactic, Tool) carries one `(:Node)-[r:SOURCED_FROM]->(:Source)` edge per reporting source. A report node's edge has its own, smaller shape ([Report nodes](#report-nodes)): the table below is that of the items' edges. The edge holds both DB-local facts (when EdgeGuard saw this source report this entity) AND the source's own claim (when the source itself says it first/last recorded the entity). Per-source attribution preserves full provenance for multi-source IOCs.
 
 | Property | Semantic | Type | Write rule | Source |
 |---|---|---|---|---|
@@ -332,6 +334,52 @@ When emitting STIX 2.1, `EMPLOYS_TECHNIQUE` and `IMPLEMENTS_TECHNIQUE` become `r
 
 ---
 
+## Report nodes
+
+The MISP → Neo4j sync writes one node per report record in MISP ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)): a `ThreatReport` per AlienVault OTX pulse and a `VulnerabilityAdvisory` per CISA ICS advisory. It reads every event's reports with the event, binds each to its event (record block, event name, the sync key's own organisation, uuid; [§ Read by the sync](MISP_SOURCES.md#read-by-the-sync)) and writes the nodes in one phase after all events, before the sector labels. The pure part of the write is `src/report_nodes.py` (`node_row`), the write `Neo4jClient.merge_reports_batch`.
+
+**Identity.** `record_ref` is the key (UNIQUE constraints `threatreport_key`, `vulnerabilityadvisory_key`), the record's exact `source_refs` string. `uuid` is `compute_node_uuid(<label>, {"record_ref": ...})`, the uuid of the record's MISP Event Report and of the STIX `report--<uuid>`. `source` is the list of the record's one source; the node holds no `source_id`, which stays the key of `Source` nodes (a query names a report's source by its label, `source` or the `record_ref` prefix).
+
+**Properties.** Every write sets every key of its label's row (`report_nodes.ROW_KEYS`); a null value removes the key, and on a node EdgeGuard created (`edgeguard_managed`) the write first replaces all properties with the markers and the link state, so a key the record no longer gives goes (closed schema: `report_nodes.ALLOWED`, checked by acceptance check 17u). A node another system created only gets the row added. Common keys:
+
+| Key | Value |
+|---|---|
+| `record_ref`, `record_id`, `source`, `url` | ids; `url` the source's page (left out over 500 characters) |
+| `title`, `title_truncated` | the record's title, cut at a word end to 255 characters |
+| `summary`, `summary_truncated`, `description_length` | the description without markup (`text_caps.cap_text`), cut to 500 characters, and the length of the whole; the description itself stays in MISP |
+| `description_edited` | the description was edited in MISP after the record was rendered (its digest no longer covers it) |
+| `published`, `last_modified` | DATE_TIME (the driver's `datetime`), unlike `CVE.published`, which holds NVD's ISO string |
+| `revision` | the record's revision (an OTX pulse's revision number; for an advisory the number of CSAF revision-history entries) |
+| `tlp`, `report_tag_tlp` | the gating level and the level the report's MISP tags state (below) |
+| `misp_event_ids` | the MISP event that holds the report (set, never accumulated) |
+| `misp_report_timestamp`, `record_digest`, `node_rules_version` | the state an incremental sync compares for the records of the events it lists (`NODE_RULES_VERSION`: a digest of the zone tables and keywords, the ICS sector and country tables, the text caps and the schema); after a rule change the nodes of events it does not list keep the old version until a full sync (`[REPORT-SYNC-RULES]`) |
+
+`ThreatReport` adds `industries`, `stated_zones` (the zones the industries state, `config.otx_industry_zones`), `inferred_zones` (keyword detection over title, description and tags, `global` left out), `zone` (`stated_zones`, else `["global"]`), `targeted_countries`, `targeted_country_codes` (ISO 3166-1 alpha-2, `src/country_codes.py`), `report_tags`, `reference_urls`, `adversary` (whole up to 200 characters, else none and `adversary_truncated`), `indicator_count` (the pulse's total) and `indicators_listed` (the pairs the record lists). `VulnerabilityAdvisory` adds `kind` (ICSA, ICSMA), `csaf_url`, `csaf_version` (CSAF `tracking.version`), `vendors`, `products` (the first 30, `product_count` the exact number), `deployment_sectors` (CISA's 16 sector names, `src/ics_sectors.py`; an unknown value kept as given), `deployment_zones` (the zones those sectors map to, never `global`), `deployment_countries` (display names; an area such as `Worldwide`, which most advisories name, gets no code, so a country question should also ask for it), `deployment_country_codes`, `vendor_headquarters` (up to 200 characters), `vendor_headquarters_codes` and `cve_count`. A capped list keeps its first items in record order, leaves out an item over its length cap (never cuts it) and sets `<list>_truncated`; no string on a report node exceeds 600 characters (check 17e). The link writer's counters and state (`report_nodes.LINK_PHASE_NODE_PROPS`: `links_pending`, `link_versions`, `*_linked`, `unresolved_*`, ...) are kept by every node write; a write whose record content changed sets `links_pending`.
+
+**TLP.** `tlp` is the most restrictive of the record block's level (a missing or unknown one counts as amber), the event's `tlp:` tags and the report's `tlp:` tags, the current level, not the most restrictive one ever seen: a record lowered from amber to white gets its text back. A node that is not white, clear or green keeps only its ids and source URL, dates, revision, counts, state and link state (`report_nodes.RESTRICTED_KEEP`; `misp_event_ids`, `link_versions` and the cited ATT&CK ids are lists of ids and stay): no `title`, `summary`, `summary_truncated`, `description_length`, stated text or names (not the link phase's stated name lists `malware_names`, `actor_names` and `invalid_attack_ids` either, `report_nodes.LINK_PHASE_STATED_LISTS`), no `zone` and so no sector label (check 17f). The full-text index `report_text` therefore holds no restricted text. A report whose row no longer binds (its block broke, its event was renamed) keeps its node; when MISP now gives it a stricter TLP (an event or report `tlp:` tag), the sync rewrites the node in place as a restricted node and never loosens it.
+
+**Sector labels.** A `ThreatReport` gets `:Energy`, `:Finance` or `:Healthcare` from its `zone` in its own write, which also removes a sector label its `zone` no longer gives; `apply_sector_labels` lists the label too (`SECTOR_LABELLED_NODE_LABELS`), so `sector_labels_follow_zones` judges it. A `VulnerabilityAdvisory` never has `zone` or a sector label.
+
+**`SOURCED_FROM`.** One edge to the record's `Source`, naming the record alone: `source` (string), `source_refs = [record_ref]`, `misp_event_ids` (the node's), `imported_at`, `updated_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`. Unlike an item's edge it holds no `raw_data` (a report's text stays off the edge), no `zones`, `stated_zones` or `stated_refs`, and its lists are set, not accumulated. The delivery checks (INV-6, `cisa_ics_source_present`, `default_sources_delivered`) count the edges of a source's items and leave these out.
+
+**Indexes.** `threatreport_uuid`, `vulnerabilityadvisory_uuid`, `threatreport_published`, `vulnerabilityadvisory_published`, and the full-text indexes `report_text` (title and summary of both labels) and `entity_text` (name and description of `ThreatActor`, `Malware`, `Tool`, `Technique`, `Tactic`), whose names and definitions are in `src/text_search.py` (`IF NOT EXISTS` keeps an existing index, so a changed definition needs a new name).
+
+**Deletion.** A node is deleted with its relationships, EdgeGuard's nodes only, when its report is soft-deleted in MISP or gone from a complete listing of its event (unless the record is live in another event; a listing with an item the sync cannot read deletes no node as absent), and, on a clean full sync, when MISP confirms its event gone. At most `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` (100) per run: more candidates delete none and fail the run. Each deletion writes a `report_node_delete` line to `logs/destructive_ops.jsonl` ([RUNBOOK.md § Report records in the MISP → Neo4j sync](RUNBOOK.md#report-records-in-the-misp--neo4j-sync)).
+
+**Aging.** Report nodes do not age and carry no lifecycle property (`active`, `retired_at`, `aging_*`): a report states what it stated on its date.
+
+**In the APIs.** A report node leaves every REST route only through `report_nodes.api_projection`: the fields of `API_FIELDS[label]` when white, clear or green, `API_FIELDS_RESTRICTED[label]` (ids, dates, counts) otherwise, plus `node_label`, `text_withheld` and, when `EDGEGUARD_MISP_PUBLIC_URL` is set, `misp_report_url`; the record digest, rule version, TLP bookkeeping, ownership markers and link state never leave. `/search/indicator` lists the reports that list an indicator as their own kind after its malware, actors and CVEs, newest `published` first. `POST /admin/query` returns raw properties.
+
+```cypher
+// The newest white or green OTX reports on the energy sector
+MATCH (r:ThreatReport:Energy)
+WHERE r.tlp IN ['white', 'clear', 'green']
+RETURN r.record_ref, r.title, r.published, r.indicator_count
+ORDER BY r.published DESC LIMIT 20
+```
+
+---
+
 ## Sector Labeling
 
 After every sync, nodes are labeled by sector. The `zone` property is always a list:
@@ -343,7 +391,7 @@ After every sync, nodes are labeled by sector. The `zone` property is always a l
 (:Vulnerability {cve_id: 'CVE-2024-9999', zone: ['global']})   // no :Global label: global is never applied as a label
 ```
 
-`apply_sector_labels` (`Neo4jClient.apply_sector_labels`, run at the end of every sync) adds one secondary label per sector in `zone` (`healthcare` → `:Healthcare`), to the threat-intel labels only (Indicator, CVE, Vulnerability, Malware, ThreatActor, Technique, Tactic, Tool, Campaign, Source); `global` is never a label. Campaigns get theirs from the enrichment job `build_campaign_nodes`, which creates them after the sync and recomputes each campaign's `zone` from its active indicators on every run: it adds the labels of the campaign's zones and, on a campaign EdgeGuard created, removes the sector labels its zones no longer give (`src/sector_labels.py`). The acceptance check `sector_labels_follow_zones` fails when an EdgeGuard node lacks the label of one of its sector zones or carries one its zones do not give. Links to the sector itself go to `(:Sector {name})`.
+`apply_sector_labels` (`Neo4jClient.apply_sector_labels`, run at the end of every sync) adds one secondary label per sector in `zone` (`healthcare` → `:Healthcare`), to the threat-intel labels only (Indicator, CVE, Vulnerability, Malware, ThreatActor, Technique, Tactic, Tool, Campaign, Source, ThreatReport); `global` is never a label. A `ThreatReport` also gets and loses its labels in its own write ([Report nodes](#report-nodes)); a `VulnerabilityAdvisory` never has one. Campaigns get theirs from the enrichment job `build_campaign_nodes`, which creates them after the sync and recomputes each campaign's `zone` from its active indicators on every run: it adds the labels of the campaign's zones and, on a campaign EdgeGuard created, removes the sector labels its zones no longer give (`src/sector_labels.py`). The acceptance check `sector_labels_follow_zones` fails when an EdgeGuard node lacks the label of one of its sector zones or carries one its zones do not give. Links to the sector itself go to `(:Sector {name})`.
 
 ### Multi-Zone Support
 
@@ -406,8 +454,8 @@ FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE;
 // malware_key / actor_key (name), technique_key / tactic_key / tool_key (mitre_id),
 // sector_key, cvssv2/30/31/40_key (cve_id), campaign_key, ip_key (IP.address),
 // host_key (Host.hostname), subnet_key (Subnet.range), alert_key, and
-// threatreport_key / vulnerabilityadvisory_key (record_ref) for the report labels,
-// whose nodes no sync writes yet.
+// threatreport_key / vulnerabilityadvisory_key (record_ref) for the report labels
+// (one node per report record, see Report nodes).
 // Device, NetworkService, SoftwareVersion, Application, Role and User get no
 // constraint (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT).
 ```
@@ -470,6 +518,14 @@ CREATE INDEX cvssv40_cve_id IF NOT EXISTS FOR (n:CVSSv40) ON (n.cve_id);
 // Campaign enrichment
 CREATE INDEX campaign_actor_name IF NOT EXISTS FOR (c:Campaign) ON (c.actor_name);
 CREATE INDEX campaign_zone IF NOT EXISTS FOR (c:Campaign) ON (c.zone);
+
+// Report nodes: uuid, newest first, and full text (a restricted report holds no title or summary)
+CREATE INDEX threatreport_uuid IF NOT EXISTS FOR (r:ThreatReport) ON (r.uuid);
+CREATE INDEX vulnerabilityadvisory_uuid IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.uuid);
+CREATE INDEX threatreport_published IF NOT EXISTS FOR (r:ThreatReport) ON (r.published);
+CREATE INDEX vulnerabilityadvisory_published IF NOT EXISTS FOR (r:VulnerabilityAdvisory) ON (r.published);
+CREATE FULLTEXT INDEX report_text IF NOT EXISTS FOR (n:ThreatReport|VulnerabilityAdvisory) ON EACH [n.title, n.summary];
+CREATE FULLTEXT INDEX entity_text IF NOT EXISTS FOR (n:ThreatActor|Malware|Tool|Technique|Tactic) ON EACH [n.name, n.description];
 ```
 
 ---
@@ -672,6 +728,8 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — Descriptions: every ranked description carries `description_truncated` and `description_length`, which move with the text.
 - 2026-11-28 — Wording: the SSVC properties are CISA's SSVC decision points; no source gives a decision.
 - 2026-11-28 — `SOURCED_FROM`: the list-source facts of `TF_META` are edge properties of their source (`threat_type` to `values_as_of`, with the time-variant group), the file facts of a hash are node properties, ThreatFox's `source_refs` name every record of a merged value, and each feed's family labels are on its edge; a single-item Indicator write goes through the batch, so an unregistered source is refused there too. Two copies of one edge in one write are taken in date order; a full re-sync removes no empty list an earlier write left. `r.raw_data`: an Indicator edge's `pulse_name` is OTX's only.
+- 2026-11-28 — Report nodes, review: a restricted node also loses the link phase's stated name lists (`malware_names`, `actor_names`, `invalid_attack_ids`); a node whose row no longer binds is restricted in place when MISP now gives a stricter TLP; the full-text index definitions live in `src/text_search.py`.
+- 2026-11-28 — Report nodes: the sync writes one `ThreatReport` (OTX pulse) or `VulnerabilityAdvisory` (CISA ICS advisory) node per report record in MISP, keyed by `record_ref`, with a closed property schema, the current TLP (an amber or red record keeps ids, dates and counts only), its own sector labels (`ThreatReport` only), a `SOURCED_FROM` edge without `raw_data`, uuid / published / full-text indexes and deletion when the record leaves MISP (at most `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` per run); the REST API shows them through a projection.
 - 2026-11-08 — Feed family labels: of several nodes whose name is a label without separators, the label names the one ATT&CK node (with an ATT&CK software id) when every other is OTX-only (`RedLineStealer` → `redline stealer`); any other such label still names none.
 - 2026-11-08 — Length: an entity description also loses markdown bold and the inline HTML tags `<b>`, `<strong>`, `<i>` and `<em>` outside backtick code spans (a CVE description keeps them); a cut inside a bulleted list drops a last line that holds only a list marker.
 - 2026-11-08 — Revoked and deprecated ATT&CK objects: the deprecated ICS copies are named with their ATT&CK for ICS id, which the MITRE collector now reads when an object has no `mitre-attack` id (12 deprecated ICS techniques become nodes marked deprecated; `BlackEnergy 3` carries `mitre_id` S1002); ATT&CK for ICS 20.1 counts.

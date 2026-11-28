@@ -15,7 +15,7 @@ KEV tells us *which* CVEs are exploited; ICS advisories tell us *which
 critical-infrastructure sectors* a CVE touches. The sector is asserted by
 CISA in the advisory's ``"Critical infrastructure sectors"`` note — it is
 NOT guessed by the keyword detector. The sector → zone mapping is therefore
-a fixed table (``ICS_SECTOR_ZONE_MAP``) and ``detect_zones_from_text`` is
+a fixed table (``ICS_SECTOR_ZONE_MAP``, ``ics_sectors``) and ``detect_zones_from_text`` is
 deliberately NOT applied to these items. The note names the sectors where
 the affected product is *deployed*, not the sectors an adversary targets: in
 the graph a mapped sector is the CVE's ``AFFECTS`` link labelled
@@ -57,7 +57,7 @@ import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -84,6 +84,12 @@ from config import (
     resolve_collection_limit,
 )
 from cvss_selection import QUALITATIVE_SEVERITIES, UNKNOWN_SEVERITY, clamp_cvss_score, severity_from_score
+from ics_sectors import (  # noqa: F401  — re-exported (2026-11-28: moved to ics_sectors)
+    _ICS_SECTOR_ZONE_LOOKUP,
+    _SECTOR_SUFFIX_RE,
+    ICS_SECTOR_ZONE_MAP,
+    map_sectors_to_zones,
+)
 from resilience import get_circuit_breaker
 from source_registry import cisa_ics_advisory_url
 from source_truthful_timestamps import coerce_iso
@@ -123,13 +129,8 @@ INDEX_FILE = "index.txt"
 CHANGES_FILE = "changes.csv"
 
 # Sector → zone mapping. EXACT table (2026-10): any other CISA sector contributes
-# nothing; an advisory with no mapped sector lands in ``global``.
-ICS_SECTOR_ZONE_MAP: Dict[str, str] = {
-    "Energy": "energy",
-    "Healthcare and Public Health": "healthcare",
-    "Financial Services": "finance",
-}
-_ICS_SECTOR_ZONE_LOOKUP: Dict[str, str] = {k.strip().lower(): v for k, v in ICS_SECTOR_ZONE_MAP.items()}
+# nothing; an advisory with no mapped sector lands in ``global``. The table and ``map_sectors_to_zones`` live in
+# ``ics_sectors`` (2026-11-28), which the sync shares; re-exported here.
 assert set(ICS_SECTOR_ZONE_MAP.values()) <= VALID_ZONES, (
     f"ICS_SECTOR_ZONE_MAP targets must be a subset of VALID_ZONES; invalid: {set(ICS_SECTOR_ZONE_MAP.values()) - VALID_ZONES}"
 )
@@ -164,7 +165,6 @@ _AND_RE = re.compile(r"\s+and\s+", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"(?<=[a-z])\.\s*$")
 # The title of a vulnerability note of category ``details`` that holds a score, not the vulnerability's text.
 _SCORE_NOTE_TITLE_RE = re.compile(r"^\s*(?:cvss|ssvc)\b", re.IGNORECASE)
-_SECTOR_SUFFIX_RE = re.compile(r"\s+sector$", re.IGNORECASE)
 # The CSAF product_status lists that name affected products (CSAF 2.0, 3.2.3.9).
 AFFECTED_PRODUCT_STATUSES: Tuple[str, ...] = ("first_affected", "known_affected", "last_affected")
 _ADVISORY_KIND_RE = re.compile(r"^(ICSA|ICSMA)-")
@@ -229,21 +229,6 @@ class CISAICSBaselineFloorError(TransientServerError):
 # ---------------------------------------------------------------------------
 # Pure helpers (unit-testable without HTTP)
 # ---------------------------------------------------------------------------
-
-
-def map_sectors_to_zones(sectors: Iterable[str]) -> List[str]:
-    """Map CISA sector names to EdgeGuard zones with the fixed table.
-
-    Unknown sectors contribute nothing; no mapped sector → ``["global"]``.
-    Every returned zone is validated against ``config.VALID_ZONES``. Case and a trailing word ``Sector`` are
-    ignored (2026-11-07: ``"Healthcare and Public Health Sector"`` in ICSMA-24-254-01 mapped to nothing).
-    """
-    zones: List[str] = []
-    for raw in sectors or []:
-        zone = _ICS_SECTOR_ZONE_LOOKUP.get(_SECTOR_SUFFIX_RE.sub("", str(raw or "").strip()).lower())
-        if zone and zone in VALID_ZONES and zone not in zones:
-            zones.append(zone)
-    return zones or ["global"]
 
 
 def note_texts(document: Dict[str, Any], title: str) -> List[str]:
@@ -1532,6 +1517,8 @@ class CISAICSCollector:
                 pushed = writer.push_reports(report_records.SOURCE_CISA_ICS, batch)
                 for key in ("settled", "failed", "skipped"):
                     stats[key] = [*(pushed.get(key) or []), *stats[key]]
+                # 2026-11-28: the records deleted in MISP go on report_not_in_misp (``note_report_push``).
+                stats["deleted_in_misp_refs"] = list(pushed.get("deleted_in_misp_refs") or [])
                 for key in REPORT_COUNT_KEYS:
                     counts[key] += int(pushed.get(key) or 0)
                 if pushed.get("skipped"):

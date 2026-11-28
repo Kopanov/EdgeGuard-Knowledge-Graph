@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "green",
+  "derived": false,
+  "note": "the pulse states no description"
+ },
+ "fixture": "otx_tlp_green",
+ "why": "TLP green record (one of 4), 3 indicators; for green-is-not-gated tests",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:54bd4b0411d4087235fb7130",
+ "tlp": "green",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "2207",
+   "uuid": "f9afb3a6-2486-5140-9d9b-d38694a2227e",
+   "event_id": "137",
+   "name": "New ELF malware on Shellshock: the ChinaZ",
+   "content": "```\n\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": null, \"attack_ids\": [], \"author\": \"AlienVault\", \"cve_ids\": [], \"digest\": \"8cf15a22334d431d613120dc1c0710f3c0ba440ea8dc6237989feaa86d928640\", \"indicator_count\": 3, \"indicators\": [[\"domain\", \"aa.gm352.com\"], [\"sha256\", \"b337162fbaab9bb910fd9d03cafafafba91525b22a3658baed6bf15e58271b7e\"], [\"url\", \"http://121.12.173.173:9521\"]], \"industries\": [], \"last_modified\": \"2025-06-18T12:04:49.166000+00:00\", \"malware_families\": [], \"published\": \"2015-01-19T18:20:52.140000+00:00\", \"record_id\": \"54bd4b0411d4087235fb7130\", \"record_ref\": \"alienvault_otx:54bd4b0411d4087235fb7130\", \"references\": [\"http://blog.malwaremustdie.org/2015/01/mmd-0030-2015-new-elf-malware-on.html\"], \"revision\": 3, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"cba1dc34f9f1ea1870437fff8bca95216f8bf488bf9c4d256ddba602a2f4afd9\", \"source\": \"alienvault_otx\", \"tags\": [], \"targeted_countries\": [], \"title\": \"New ELF malware on Shellshock: the ChinaZ\", \"tlp\": \"green\", \"url\": \"https://otx.alienvault.com/pulse/54bd4b0411d4087235fb7130\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794145922",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

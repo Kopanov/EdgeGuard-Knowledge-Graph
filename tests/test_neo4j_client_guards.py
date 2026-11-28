@@ -51,9 +51,11 @@ _REQUIRED_NODE_LABELS = frozenset(
         "Tactic",
         "Technique",
         "ThreatActor",
+        "ThreatReport",
         "Tool",
         "User",
         "Vulnerability",
+        "VulnerabilityAdvisory",
     }
 )
 

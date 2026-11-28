@@ -27,7 +27,19 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
 from neo4j.exceptions import DatabaseError  # noqa: E402
 
 _DAGS = os.path.join(os.path.dirname(__file__), "..", "dags")
-_LABELS = ("Indicator", "Vulnerability", "CVE", "Malware", "ThreatActor", "Technique", "Tactic", "Campaign")
+# 2026-11-28: with the report nodes (one per OTX pulse / CISA ICS advisory record).
+_LABELS = (
+    "Indicator",
+    "Vulnerability",
+    "CVE",
+    "Malware",
+    "ThreatActor",
+    "Technique",
+    "Tactic",
+    "Campaign",
+    "ThreatReport",
+    "VulnerabilityAdvisory",
+)
 
 
 def _import_dag_module():

@@ -1,0 +1,703 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50 GET /events/view/201/excludeGalaxy:1, 2026-11-27 ~23:10 UTC; event_creator_email redacted; all attribute tags tlp:white",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "note": "CISA ICS advisories and their CVE attributes (public domain): kept whole"
+ },
+ "answer": {
+  "Event": {
+   "id": "201",
+   "orgc_id": "1",
+   "org_id": "1",
+   "date": "2026-11-13",
+   "threat_level_id": "3",
+   "info": "EdgeGuard-cisa_ics-2026-11-13",
+   "published": false,
+   "uuid": "76f3a855-9824-4253-b419-e472a374d4cb",
+   "attribute_count": "3",
+   "analysis": "0",
+   "timestamp": "1794535224",
+   "distribution": "1",
+   "proposal_email_lock": false,
+   "locked": false,
+   "publish_timestamp": "0",
+   "first_publication": "0",
+   "sharing_group_id": "0",
+   "disable_correlation": false,
+   "extends_uuid": "",
+   "protected": null,
+   "event_creator_email": "<redacted>",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Attribute": [
+    {
+     "id": "2034912",
+     "type": "vulnerability",
+     "category": "External analysis",
+     "to_ids": false,
+     "uuid": "c8b2b767-477f-4bc8-bb83-c4a7ba7af1a8",
+     "event_id": "201",
+     "distribution": "5",
+     "timestamp": "1794535218",
+     "comment": "NVD_META:{\"published\": \"2026-10-23T00:00:00+00:00\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"cwe\": [\"CWE-416\"], \"ref_tags\": [], \"reference_urls\": [\"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-01\", \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-05\"], \"cpe_type\": [], \"result_impacts\": [\"HIGH\", \"HIGH\", \"HIGH\"], \"affected_products\": [\"Siemens RUGGEDCOM APE1808\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"LOW\", \"privileges_required\": \"NONE\", \"user_interaction\": \"NONE\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"HIGH\", \"integrity_impact\": \"HIGH\", \"availability_impact\": \"HIGH\", \"base_score\": 9.8, \"base_severity\": \"CRITICAL\", \"impact_score\": null, \"exploitability_score\": null}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"ICSA-26-316-05: Siemens RUGGEDCOM APE1808 \\u2014 PHP uses longjmp() for out-of-memory (OOM) errors to exit the current context and abort handling of the request. Some contexts may not properly account for this scenario and leave request memory in an uninitialized state before performing an allocation. The subsequent request cleanup procedure may read or branch on this memory. Multiple OOM strategies can consistently trigger this condition and lead to remote code execution (RCE).\", \"vendor\": \"Siemens\", \"product\": \"RUGGEDCOM APE1808\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"advisory_ids\": [\"ICSA-26-316-01\", \"ICSA-26-316-05\"], \"advisory_zones\": {\"ICSA-26-316-01\": [\"energy\"], \"ICSA-26-316-05\": []}, \"ics_sectors\": [\"Critical Manufacturing\", \"Energy\"]}",
+     "sharing_group_id": "0",
+     "deleted": false,
+     "disable_correlation": false,
+     "object_id": "0",
+     "object_relation": null,
+     "first_seen": "2026-10-23T00:00:00.000000+00:00",
+     "last_seen": "2026-11-12T07:00:00.000000+00:00",
+     "value": "CVE-2026-109618",
+     "Galaxy": [],
+     "ShadowAttribute": [],
+     "Tag": [
+      {
+       "id": "83",
+       "name": "zone:Energy",
+       "colour": "#32cbfb",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "230",
+       "name": "severity:critical",
+       "colour": "#4e647b",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "231",
+       "name": "cvss:critical",
+       "colour": "#8a2c27",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "2034913",
+     "type": "vulnerability",
+     "category": "External analysis",
+     "to_ids": false,
+     "uuid": "f6960cb3-7e54-4449-9c98-65a9c7ffb11e",
+     "event_id": "201",
+     "distribution": "5",
+     "timestamp": "1794535218",
+     "comment": "NVD_META:{\"published\": \"2026-10-23T00:00:00+00:00\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"cwe\": [\"CWE-416\"], \"ref_tags\": [], \"reference_urls\": [\"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-01\", \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-05\"], \"cpe_type\": [], \"result_impacts\": [\"HIGH\", \"HIGH\", \"HIGH\"], \"affected_products\": [\"Siemens RUGGEDCOM APE1808\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"HIGH\", \"privileges_required\": \"NONE\", \"user_interaction\": \"NONE\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"HIGH\", \"integrity_impact\": \"HIGH\", \"availability_impact\": \"HIGH\", \"base_score\": 8.1, \"base_severity\": \"HIGH\", \"impact_score\": null, \"exploitability_score\": null}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"ICSA-26-316-05: Siemens RUGGEDCOM APE1808 \\u2014 PHP has various global state that temporarily points into request memory. In some scenarios, global state may not be correctly reset, or may be repopulated after being reset. The global state may then refer to request memory even after it has been freed. Subsequent requests may read or branch on this stale state before it is fully initialized. Multiple strategies can trigger this condition and produce remote code execution (RCE).\", \"vendor\": \"Siemens\", \"product\": \"RUGGEDCOM APE1808\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"advisory_ids\": [\"ICSA-26-316-01\", \"ICSA-26-316-05\"], \"advisory_zones\": {\"ICSA-26-316-01\": [\"energy\"], \"ICSA-26-316-05\": []}, \"ics_sectors\": [\"Critical Manufacturing\", \"Energy\"]}",
+     "sharing_group_id": "0",
+     "deleted": false,
+     "disable_correlation": false,
+     "object_id": "0",
+     "object_relation": null,
+     "first_seen": "2026-10-23T00:00:00.000000+00:00",
+     "last_seen": "2026-11-12T07:00:00.000000+00:00",
+     "value": "CVE-2026-109619",
+     "Galaxy": [],
+     "ShadowAttribute": [],
+     "Tag": [
+      {
+       "id": "83",
+       "name": "zone:Energy",
+       "colour": "#32cbfb",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "226",
+       "name": "severity:high",
+       "colour": "#6f11ed",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "227",
+       "name": "cvss:high",
+       "colour": "#c48cd3",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "2034914",
+     "type": "vulnerability",
+     "category": "External analysis",
+     "to_ids": false,
+     "uuid": "c8fcfb21-67ad-4630-afa7-4379cd506e26",
+     "event_id": "201",
+     "distribution": "5",
+     "timestamp": "1794535218",
+     "comment": "NVD_META:{\"published\": \"2026-10-30T00:00:00+00:00\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"cwe\": [\"CWE-787\"], \"ref_tags\": [], \"reference_urls\": [\"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-02\", \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-03\", \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-04\"], \"cpe_type\": [], \"result_impacts\": [\"HIGH\", \"HIGH\", \"HIGH\"], \"affected_products\": [\"Siemens RUGGEDCOM APE1808\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"LOW\", \"privileges_required\": \"NONE\", \"user_interaction\": \"NONE\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"HIGH\", \"integrity_impact\": \"HIGH\", \"availability_impact\": \"HIGH\", \"base_score\": 9.8, \"base_severity\": \"CRITICAL\", \"impact_score\": null, \"exploitability_score\": null}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"ICSA-26-316-04: Siemens RUGGEDCOM APE1808 \\u2014 A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.\\r\\n\\r\\n\\r\\n\\r\\n\\r\\n\\r\\nUsers need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1.\", \"vendor\": \"Siemens\", \"product\": \"RUGGEDCOM APE1808\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"advisory_ids\": [\"ICSA-26-316-02\", \"ICSA-26-316-03\", \"ICSA-26-316-04\"], \"advisory_zones\": {\"ICSA-26-316-02\": [\"energy\"], \"ICSA-26-316-03\": [], \"ICSA-26-316-04\": []}, \"ics_sectors\": [\"Critical Manufacturing\", \"Energy\", \"Information Technology\"]}",
+     "sharing_group_id": "0",
+     "deleted": false,
+     "disable_correlation": false,
+     "object_id": "0",
+     "object_relation": null,
+     "first_seen": "2026-10-30T00:00:00.000000+00:00",
+     "last_seen": "2026-11-12T07:00:00.000000+00:00",
+     "value": "CVE-2026-111497",
+     "Galaxy": [],
+     "ShadowAttribute": [],
+     "Tag": [
+      {
+       "id": "83",
+       "name": "zone:Energy",
+       "colour": "#32cbfb",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "230",
+       "name": "severity:critical",
+       "colour": "#4e647b",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "231",
+       "name": "cvss:critical",
+       "colour": "#8a2c27",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    }
+   ],
+   "ShadowAttribute": [],
+   "RelatedEvent": [
+    {
+     "Event": {
+      "id": "134",
+      "date": "2026-11-08",
+      "threat_level_id": "3",
+      "info": "EdgeGuard-cisa_kev-2026-11-08",
+      "published": false,
+      "uuid": "3c7e691a-bb73-49de-8a2b-e3ee6dcca17b",
+      "analysis": "0",
+      "timestamp": "1794614445",
+      "distribution": "1",
+      "org_id": "1",
+      "orgc_id": "1",
+      "Org": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      },
+      "Orgc": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      }
+     },
+     "RelationshipInbound": []
+    },
+    {
+     "Event": {
+      "id": "136",
+      "date": "2026-11-08",
+      "threat_level_id": "3",
+      "info": "EdgeGuard-alienvault_otx-2026-11-08",
+      "published": false,
+      "uuid": "8f9f55ff-1229-4de6-9074-b0c6552c39bf",
+      "analysis": "0",
+      "timestamp": "1794145064",
+      "distribution": "1",
+      "org_id": "1",
+      "orgc_id": "1",
+      "Org": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      },
+      "Orgc": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      }
+     },
+     "RelationshipInbound": []
+    },
+    {
+     "Event": {
+      "id": "140",
+      "date": "2026-11-08",
+      "threat_level_id": "3",
+      "info": "EdgeGuard-nvd-2026-11-08-part3",
+      "published": false,
+      "uuid": "a77985aa-dffa-48fd-bc13-144dc4cf813f",
+      "analysis": "0",
+      "timestamp": "1795795359",
+      "distribution": "1",
+      "org_id": "1",
+      "orgc_id": "1",
+      "Org": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      },
+      "Orgc": {
+       "id": "1",
+       "name": "ADMIN",
+       "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+      }
+     },
+     "RelationshipInbound": []
+    }
+   ],
+   "Galaxy": [],
+   "Object": [],
+   "EventReport": [
+    {
+     "id": "4054",
+     "uuid": "3a9f7926-7dae-5102-9f81-44d1f38fb5b7",
+     "event_id": "201",
+     "name": "Siemens Building Automation and Energy Products",
+     "content": "```\nOn October 21, 2026, the PHP project and security researchers disclosed two critical, unauthenticated remote code execution vulnerabilities in the core PHP language runtime known as \"php2shell\" (tracked as CVE-2026-109618 and CVE-2026-109619). This advisory covers the status of impact of various Siemens software products.\n\nAs a general security measure, Siemens strongly recommends to protect network access to devices with appropriate mechanisms. In order to operate the devices in a protected IT environment, Siemens recommends to configure the environment according to Siemens' operational guidelines, and to follow the recommendations in the product manuals.\n\nSiemens is actively monitoring the situation and assessing the implications of these vulnerabilities on our portfolio. Because this evaluation is ongoing, our findings are subject to change as new technical details and vendor updates emerge. We will publish updated findings, guidance, and remediation recommendations as soon as they become available.\n\nSiemens has released new versions for several affected products and recommends to update to the latest versions. Siemens is preparing further fixes and recommends mitigations for products where fixes are not or not yet available.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-316-01.json\", \"cve_ids\": [\"CVE-2026-109618\", \"CVE-2026-109619\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Energy\"], \"digest\": \"749c777e92297f4eb37035e962dde8f31b10fd8749a15cf2afb3dce99ff901f1\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"products\": [\"Siemens AMIS TS\", \"Siemens Building X\", \"Siemens Call stations\", \"Siemens Chargesight\", \"Siemens Climatix Cloud IC\", \"Siemens Climatix Devices\", \"Siemens Connect Insights\", \"Siemens Connect X200\", \"Siemens Connect X300\", \"Siemens Connect X500\", \"Siemens Depotfinity\", \"Siemens Desigo CC\", \"Siemens Desigo DXR2\", \"Siemens Desigo DXR3\", \"Siemens Desigo Optic\", \"Siemens Desigo PXC3\", \"Siemens Desigo PXC4\", \"Siemens Desigo PXC5\", \"Siemens Desigo PXC7\", \"Siemens Energy Engage V2.0SP9\", \"Siemens Energy Engage V3.1SP1\", \"Siemens Energy Management System\", \"Siemens Enlighted RTLS\", \"Siemens Enlighted Space\", \"Siemens Heliox Flex Pro\", \"Siemens Heliox H60\", \"Siemens Heliox Rapid\", \"Siemens Local Monitoring bt-monitoring-vm\", \"Siemens Navigator E&S\", \"Siemens Novigo VANSYS\", \"Siemens Novigo VANSYS core\", \"Siemens PACE-Design\", \"Siemens SICHARGE FLEX\", \"Siemens SICHARGE UC\", \"Siemens SIPORT\", \"Siemens SiPass integrated\", \"Siemens Sicharge D\", \"Siemens Sicharge D Configuration Backend\", \"Siemens Sifinity Control\", \"Siemens Sifinity Go\", \"Siemens Sifinity Setup\", \"Siemens Sinteso FS20 EN\", \"Siemens Siveillance Control\", \"Siemens Siveillance Control Pro\", \"Siemens Siveillance Intrusion\", \"Siemens Siveillance Video\", \"Siemens Spectrum Power 3\", \"Siemens Spectrum Power 4\", \"Siemens Spectrum Power 7\", \"Siemens Spectrum Power TG\", \"Siemens Verischarge\", \"Siemens VersiCloudHeliox Dual Port 60kW\", \"Siemens Voice alarm panels\", \"Siemens Voice alarm systems and audio matrices\", \"Siemens Workplace Experience\", \"Siemens blueplanet 360 NX3 M6 WM OD IISX\", \"Siemens blueplanet 360 NX3 M6 WM OD IISX - S\", \"Siemens cRSP\"], \"published\": \"2026-10-26T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-316-01\", \"record_ref\": \"cisa_ics:ICSA-26-316-01\", \"revision\": 5, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"fc82284e67677e76befa1299cfc4eb154173cd94b6ce548a63c1e0779c0018a0\", \"source\": \"cisa_ics\", \"title\": \"Siemens Building Automation and Energy Products\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-01\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"5\", \"vulnerabilities\": [{\"affected_products\": [\"AMIS TS\", \"Energy Engage V2.0SP9\", \"Energy Engage V3.1SP1\", \"Local Monitoring bt-monitoring-vm < V20261103\", \"Spectrum Power 4 using Nagios or Zabbix\", \"Spectrum Power 4 with HISViews V1.0\", \"Spectrum Power 4 with Web Office Portal V3.0, V3.1 and V3.2\", \"Spectrum Power 7 using IHM (NagiosXI)\", \"Spectrum Power TG which are based on Microsoft Windows using the WebConsole and WebQuery components\", \"blueplanet 360 NX3 M6 WM OD IISX\", \"blueplanet 360 NX3 M6 WM OD IISX - S\"], \"cve_id\": \"CVE-2026-109618\", \"cwes\": [{\"id\": \"CWE-416\", \"name\": \"Use After Free\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Currently no fix is planned\"}, {\"category\": \"none_available\", \"details\": \"Currently no fix is available\"}, {\"category\": \"vendor_fix\", \"details\": \"Red Hat released a PHP security patch for RHEL 8 and 9\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V20261103 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Upgrade PHP version to V8.1.34 release 6\"}, {\"category\": \"vendor_fix\", \"details\": \"Upgrade PHP version to V8.5.12\"}], \"summary\": \"PHP uses longjmp() for out-of-memory (OOM) errors to exit the current context and abort handling of the request. Some contexts may not properly account for this scenario and leave request memory in an uninitialized state before performing an allocation. The subsequent request cleanup procedure may read or branch on this memory. Multiple OOM strategies can consistently trigger this condition and lead to remote code execution (RCE).\"}, {\"affected_products\": [\"AMIS TS\", \"Energy Engage V2.0SP9\", \"Energy Engage V3.1SP1\", \"Local Monitoring bt-monitoring-vm < V20261103\", \"Spectrum Power 3 using IHM (NagiosXI) running on Red Hat Enterprise Linux version (RHEL) 7\", \"Spectrum Power 4 using Nagios or Zabbix\", \"Spectrum Power 4 with HISViews V1.0\", \"Spectrum Power 4 with Web Office Portal V3.0, V3.1 and V3.2\", \"Spectrum Power 7 using IHM (NagiosXI)\", \"Spectrum Power TG which are based on Microsoft Windows using the WebConsole and WebQuery components\", \"blueplanet 360 NX3 M6 WM OD IISX\", \"blueplanet 360 NX3 M6 WM OD IISX - S\"], \"cve_id\": \"CVE-2026-109619\", \"cwes\": [{\"id\": \"CWE-416\", \"name\": \"Use After Free\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Currently no fix is planned\"}, {\"category\": \"none_available\", \"details\": \"Currently no fix is available\"}, {\"category\": \"vendor_fix\", \"details\": \"Red Hat released a PHP security patch for RHEL 7\"}, {\"category\": \"vendor_fix\", \"details\": \"Red Hat released a PHP security patch for RHEL 8 and 9\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V20261103 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Upgrade PHP version to V8.1.34 release 6\"}, {\"category\": \"vendor_fix\", \"details\": \"Upgrade PHP version to V8.5.12\"}], \"summary\": \"PHP has various global state that temporarily points into request memory. In some scenarios, global state may not be correctly reset, or may be repopulated after being reset. The global state may then refer to request memory even after it has been freed. Subsequent requests may read or branch on this stale state before it is fully initialized. Multiple strategies can trigger this condition and produce remote code execution (RCE).\"}]}\n```\n",
+     "distribution": "5",
+     "sharing_group_id": "0",
+     "timestamp": "1794535222",
+     "deleted": false,
+     "Tag": [
+      {
+       "id": "75",
+       "name": "EdgeGuard",
+       "colour": "#c31642",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "4055",
+     "uuid": "f6b6a58e-0802-5111-9856-132b8227650d",
+     "event_id": "201",
+     "name": "Siemens Desigo, Gridscale",
+     "content": "```\nOn October 21, 2026, the Node.js project released security updates addressing a critical vulnerability in the Brotli decoder bundled with Node.js, commonly referred to as \"Node2Shell\" (tracked as CVE-2026-111497). The vulnerability is an out-of-bounds write that could allow a remote attacker to cause memory corruption and potentially execute arbitrary code. This advisory covers the status of impact of various Siemens software products.\n\nSiemens has released new versions for the affected products and recommends to update to the latest versions.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-316-02.json\", \"cve_ids\": [\"CVE-2026-111497\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\", \"Energy\", \"Information Technology\"], \"digest\": \"4aa51027ca1a459909f0305a58cadde7f008ccb6dcfcefe4b42bd9d79fd86f1f\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"products\": [\"Siemens Desigo CC family V8\", \"Siemens Desigo CC family V9\", \"Siemens Gridscale X DSA\", \"Siemens Gridscale X PSS\\u00aeE\", \"Siemens Heliox Dual Port 60kW\", \"Siemens Heliox Flex Pro\", \"Siemens SICHARGE FLEX\", \"Siemens SICHARGE UC\", \"Siemens Sifinity Go\", \"Siemens Sifinity Setup\", \"Siemens VersiCharge AC Series\", \"Siemens VersiCloud\"], \"published\": \"2026-10-30T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-316-02\", \"record_ref\": \"cisa_ics:ICSA-26-316-02\", \"revision\": 4, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"3e2566d5f23d1a2f3dbc36ad4548477a7a6e976351932b02189ef33c3d095ee1\", \"source\": \"cisa_ics\", \"title\": \"Siemens Desigo, Gridscale\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-02\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"4\", \"vulnerabilities\": [{\"affected_products\": [\"Desigo CC family V8\", \"Desigo CC family V9\", \"Gridscale X DSA >= V5.3 < V5.4\", \"Gridscale X PSS\\u00aeE < V36.8.0\"], \"cve_id\": \"CVE-2026-111497\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Install the latest .NET security updates via Windows Update.\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V36.8.0 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V5.4 or later version\"}], \"summary\": \"A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.\\n\\n\\n\\n\\n\\nUsers need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1.\"}]}\n```\n",
+     "distribution": "5",
+     "sharing_group_id": "0",
+     "timestamp": "1794535223",
+     "deleted": false,
+     "Tag": [
+      {
+       "id": "75",
+       "name": "EdgeGuard",
+       "colour": "#c31642",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "4056",
+     "uuid": "68f79977-d873-5b19-a06b-2b43a046e2f2",
+     "event_id": "201",
+     "name": "Siemens Industrial Edge Management",
+     "content": "```\nSiemens is currently assessing the impact of Node2Shell (CVE-2026-111497) on Industrial Edge. Please check your Industrial Edge Management (IEM) setup:   \n\n- No Management Applications installed: No action is required. Although the affected Brotli library is included in the IEM software stack, the affected functionality is not used or exposed. The same applies to IEDK.\n- Management Applications installed: Follow the specific mitigations until a fix is available.\n- Device Applications installed: Follow the specific mitigations until a fix is available.\n\nFor Siemens-managed services, Industrial Edge Hub and Industrial Edge Management Cloud, appropriate Firewall/WAF protection has already been implemented.\n\nSiemens has released new versions for several affected products and recommends to update to the latest versions. Siemens is preparing further fixes and recommends specific mitigations for products where fixes are not or not yet available.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-316-03.json\", \"cve_ids\": [\"CVE-2026-111497\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\"], \"digest\": \"af45c17d66ea4471779175fb3e962511cdd9950db66c01ecb4b27f2261471f03\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"products\": [\"Siemens Cloud Connector Configurator\", \"Siemens Common Configurator (CC on IEM)\", \"Siemens Common Configurator on Device (CC on Edge)\", \"Siemens Data Flow Monitoring\", \"Siemens DataXess Configurator\", \"Siemens Databus Configurator\", \"Siemens Edge OPC UA Server Configurator\", \"Siemens Flow Creator Configurator\", \"Siemens Industrial Edge Hub\", \"Siemens Industrial Edge Management Cloud\"], \"published\": \"2026-10-30T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-316-03\", \"record_ref\": \"cisa_ics:ICSA-26-316-03\", \"revision\": 3, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"bbd015f6c8e335f9753d973fd7ec12f9527451dc9ed5c26206637ad83d6493da\", \"source\": \"cisa_ics\", \"title\": \"Siemens Industrial Edge Management\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-03\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"3\", \"vulnerabilities\": [{\"affected_products\": [\"Cloud Connector Configurator < V1.24.3\", \"Common Configurator (CC on IEM)\", \"Common Configurator on Device (CC on Edge)\", \"Data Flow Monitoring < V3.0.18\", \"DataXess Configurator < V1.5.7\", \"Databus Configurator < V4.0.1\", \"Edge OPC UA Server Configurator < V2.3.10\", \"Flow Creator Configurator < V1.15.1\", \"Industrial Edge Hub\", \"Industrial Edge Management Cloud\"], \"cve_id\": \"CVE-2026-111497\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Stop Common Configurator on Device (CC on Edge) until a fix is available\"}, {\"category\": \"mitigation\", \"details\": \"Uninstall all Management Applications and protect your IEM instance with a Firewall/WAF until a fix is available\"}, {\"category\": \"none_available\", \"details\": \"Currently no fix is available\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V1.15.1 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V1.24.3 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V1.5.7 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V2.3.10 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V3.0.18 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V4.0.1 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Vulnerability fixed on central cloud service starting 2026-10-28; no user actions necessary\"}, {\"category\": \"vendor_fix\", \"details\": \"Vulnerability fixed on central cloud service starting 2026-10-29; no user actions necessary\"}], \"summary\": \"A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.\\n\\n\\n\\n\\n\\nUsers need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1.\"}]}\n```\n",
+     "distribution": "5",
+     "sharing_group_id": "0",
+     "timestamp": "1794535223",
+     "deleted": false,
+     "Tag": [
+      {
+       "id": "75",
+       "name": "EdgeGuard",
+       "colour": "#c31642",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "4057",
+     "uuid": "4b262ac5-d108-5619-ad40-1a13dc1ca9f2",
+     "event_id": "201",
+     "name": "Siemens RUGGEDCOM APE1808",
+     "content": "```\nPalo Alto Networks has published [1] information on a vulnerability in PAN-OS related to the Node2Shell vulnerability. This advisory lists the related Siemens Industrial products affected by this vulnerability.\n\nCustomers are advised to consult and implement the workarounds provided in Palo Alto Networks' upstream security notifications.\n\n[1] https://security.paloaltonetworks.com/CVE-2026-111497\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-316-04.json\", \"cve_ids\": [\"CVE-2026-111497\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\"], \"digest\": \"026920c5f611c90e4a3c9810c05c62893c24e6affe37b42beb6f00c0765a6323\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"products\": [\"Siemens RUGGEDCOM APE1808\"], \"published\": \"2026-10-30T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-316-04\", \"record_ref\": \"cisa_ics:ICSA-26-316-04\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"c6808bf826f0813118e558fb7e0fbee11df33ef3152d5104bfe0c5b48f2a80a4\", \"source\": \"cisa_ics\", \"title\": \"Siemens RUGGEDCOM APE1808\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-04\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [\"RUGGEDCOM APE1808 with Palo Alto Networks PAN-OS\"], \"cve_id\": \"CVE-2026-111497\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Upgrade to corresponding available PAN-OS version. Contact customer support to receive additional patch and update information.\"}], \"summary\": \"A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.\\n\\n\\n\\n\\n\\nUsers need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1.\"}]}\n```\n",
+     "distribution": "5",
+     "sharing_group_id": "0",
+     "timestamp": "1794535223",
+     "deleted": false,
+     "Tag": [
+      {
+       "id": "75",
+       "name": "EdgeGuard",
+       "colour": "#c31642",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    },
+    {
+     "id": "4058",
+     "uuid": "e77bf2fa-5135-52b9-8080-d0d4f6850d8d",
+     "event_id": "201",
+     "name": "Siemens RUGGEDCOM APE1808",
+     "content": "```\nPalo Alto Networks has published [1] information on vulnerabilities in PAN-OS related to PHP2Shell vulnerabilities. This advisory lists the related Siemens Industrial products affected by these vulnerabilities.\n\nCustomers are advised to consult and implement the workarounds provided in Palo Alto Networks' upstream security notifications.\n\n[1] https://security.paloaltonetworks.com/CVE-2026-109618\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-316-05.json\", \"cve_ids\": [\"CVE-2026-109618\", \"CVE-2026-109619\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\"], \"digest\": \"cf5a6c23d5c8bd3a3796425c245e9eb8c14ae25497bd2e4f5ec527722814a7fc\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-12T07:00:00+00:00\", \"products\": [\"Siemens RUGGEDCOM APE1808\"], \"published\": \"2026-10-23T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-316-05\", \"record_ref\": \"cisa_ics:ICSA-26-316-05\", \"revision\": 4, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"5e39498446891ac5930b7568700eaf998046b08d25bf06451af5d2d011a3616a\", \"source\": \"cisa_ics\", \"title\": \"Siemens RUGGEDCOM APE1808\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-316-05\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"4\", \"vulnerabilities\": [{\"affected_products\": [\"RUGGEDCOM APE1808 with Palo Alto Networks PAN-OS (10.2 All, 11.1 All, 11.2 All, 12.1 All, 12.2 All)\"], \"cve_id\": \"CVE-2026-109618\", \"cwes\": [{\"id\": \"CWE-416\", \"name\": \"Use After Free\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Upgrade to corresponding available PAN-OS version. Contact customer support to receive additional patch and update information.\"}], \"summary\": \"PHP uses longjmp() for out-of-memory (OOM) errors to exit the current context and abort handling of the request. Some contexts may not properly account for this scenario and leave request memory in an uninitialized state before performing an allocation. The subsequent request cleanup procedure may read or branch on this memory. Multiple OOM strategies can consistently trigger this condition and lead to remote code execution (RCE).\"}, {\"affected_products\": [\"RUGGEDCOM APE1808 with Palo Alto Networks PAN-OS (10.2 All, 11.1 All, 11.2 All, 12.1 All, 12.2 All)\"], \"cve_id\": \"CVE-2026-109619\", \"cwes\": [{\"id\": \"CWE-416\", \"name\": \"Use After Free\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Upgrade to corresponding available PAN-OS version. Contact customer support to receive additional patch and update information.\"}], \"summary\": \"PHP has various global state that temporarily points into request memory. In some scenarios, global state may not be correctly reset, or may be repopulated after being reset. The global state may then refer to request memory even after it has been freed. Subsequent requests may read or branch on this stale state before it is fully initialized. Multiple strategies can trigger this condition and produce remote code execution (RCE).\"}]}\n```\n",
+     "distribution": "5",
+     "sharing_group_id": "0",
+     "timestamp": "1794535224",
+     "deleted": false,
+     "Tag": [
+      {
+       "id": "75",
+       "name": "EdgeGuard",
+       "colour": "#c31642",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "2501",
+       "name": "source:CISA-ICS",
+       "colour": "#f30c1a",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      },
+      {
+       "id": "78",
+       "name": "tlp:white",
+       "colour": "#d78943",
+       "exportable": true,
+       "user_id": "0",
+       "hide_tag": false,
+       "numerical_value": null,
+       "is_galaxy": false,
+       "is_custom_galaxy": false,
+       "local_only": false,
+       "local": false,
+       "relationship_type": null
+      }
+     ]
+    }
+   ],
+   "CryptographicKey": [],
+   "Tag": [
+    {
+     "id": "75",
+     "name": "EdgeGuard",
+     "colour": "#c31642",
+     "exportable": true,
+     "user_id": "0",
+     "hide_tag": false,
+     "numerical_value": null,
+     "is_galaxy": false,
+     "is_custom_galaxy": false,
+     "local_only": false,
+     "local": false,
+     "relationship_type": null
+    }
+   ]
+  }
+ }
+}

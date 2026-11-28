@@ -315,6 +315,64 @@ Auth:    Configured via environment variables
 })
 ```
 
+#### ThreatReport (one per AlienVault OTX pulse record)
+```cypher
+(:ThreatReport {
+  record_ref: STRING,       // Key: "alienvault_otx:<pulse id>" (UNIQUE threatreport_key)
+  uuid: STRING,             // compute_node_uuid('ThreatReport', {record_ref}) = the MISP Event Report uuid
+  record_id: STRING,        // The pulse id
+  source: LIST,             // ["alienvault_otx"]; no source_id property (that is the Source key)
+  url: STRING,              // The pulse page (left out over 500 characters)
+  title: STRING, title_truncated: BOOLEAN,          // Cut at a word end to 255 characters
+  summary: STRING, summary_truncated: BOOLEAN,      // The description without markup, at most 500 characters
+  description_length: INTEGER, description_edited: BOOLEAN,
+  published: DATETIME, last_modified: DATETIME,     // DATE_TIME (CVE.published is an ISO string)
+  revision: INTEGER,
+  tlp: STRING,              // Gating level: most restrictive of the record's, the event's and the report's tlp tags
+  report_tag_tlp: STRING,   // The level the report's MISP tags state
+  misp_event_ids: LIST, misp_report_timestamp: INTEGER, record_digest: STRING, node_rules_version: STRING,
+  industries: LIST, industries_truncated: BOOLEAN,  // The pulse's own industries (30 x 64)
+  stated_zones: LIST,       // Zones the industries state
+  inferred_zones: LIST,     // Zones keyword detection finds in title, description, tags (no global)
+  zone: LIST,               // stated_zones, else ["global"]; gives the sector labels
+  targeted_countries: LIST, targeted_countries_truncated: BOOLEAN, targeted_country_codes: LIST,
+  report_tags: LIST, report_tags_truncated: BOOLEAN,
+  reference_urls: LIST, reference_urls_truncated: BOOLEAN,
+  adversary: STRING, adversary_truncated: BOOLEAN,  // Whole up to 200 characters, else none
+  indicator_count: INTEGER, indicators_listed: INTEGER,
+  edgeguard_managed: BOOLEAN, edgeguard_enriched: BOOLEAN, first_imported_at: DATETIME, last_updated: DATETIME
+  // plus the link writer's counters and state (report_nodes.LINK_PHASE_NODE_PROPS), kept by node writes.
+  // Restricted (tlp not white/clear/green): only report_nodes.RESTRICTED_KEEP: no title, summary, stated text or
+  // names (nor malware_names, actor_names, invalid_attack_ids), no zone; id lists (misp_event_ids, technique_ids) stay.
+})
+```
+
+#### VulnerabilityAdvisory (one per CISA ICS advisory record)
+```cypher
+(:VulnerabilityAdvisory {
+  record_ref: STRING,       // Key: "cisa_ics:<tracking id>" (UNIQUE vulnerabilityadvisory_key)
+  uuid: STRING, record_id: STRING, source: LIST, url: STRING,
+  title: STRING, title_truncated: BOOLEAN, summary: STRING, summary_truncated: BOOLEAN,
+  description_length: INTEGER, description_edited: BOOLEAN,
+  published: DATETIME, last_modified: DATETIME, revision: INTEGER,   // revision: CSAF revision-history entries
+  tlp: STRING, report_tag_tlp: STRING,
+  misp_event_ids: LIST, misp_report_timestamp: INTEGER, record_digest: STRING, node_rules_version: STRING,
+  kind: STRING,             // ICSA or ICSMA
+  csaf_url: STRING, csaf_version: STRING,           // csaf_version: CSAF tracking.version
+  vendors: LIST, vendors_truncated: BOOLEAN,        // 100 x 200
+  products: LIST, product_count: INTEGER, products_truncated: BOOLEAN,  // The first 30 (300 characters each)
+  deployment_sectors: LIST, // CISA's sector names (src/ics_sectors.py)
+  deployment_zones: LIST,   // Zones of those sectors, never global; no zone property, no sector label
+  deployment_countries: LIST, deployment_country_codes: LIST,
+  vendor_headquarters: STRING, vendor_headquarters_codes: LIST,
+  cve_count: INTEGER,
+  edgeguard_managed: BOOLEAN, edgeguard_enriched: BOOLEAN, first_imported_at: DATETIME, last_updated: DATETIME
+})
+// Written by Neo4jClient.merge_reports_batch (closed schema; KNOWLEDGE_GRAPH.md § Report nodes). The SOURCED_FROM
+// edge of a report node holds source, source_refs = [record_ref], misp_event_ids, imported_at, updated_at,
+// src_uuid, trg_uuid, edgeguard_managed, and never raw_data, zones, stated_zones or stated_refs.
+```
+
 ---
 
 ### ResilMesh Topology Nodes
@@ -742,8 +800,7 @@ CREATE CONSTRAINT host_key FOR (n:Host) REQUIRE (n.hostname) IS UNIQUE;
 CREATE CONSTRAINT subnet_key FOR (n:Subnet) REQUIRE (n.range) IS UNIQUE;
 // Alert: alert_id is the idempotency key of the alerts EdgeGuard's own processor writes
 CREATE CONSTRAINT alert_key FOR (n:Alert) REQUIRE (n.alert_id) IS UNIQUE;
-// Report records: one node per OTX pulse / CISA ICS advisory, keyed by the record's source_refs string
-// (created ahead of the sync that writes the nodes)
+// Report records: one node per OTX pulse / CISA ICS advisory record, keyed by the record's source_refs string
 CREATE CONSTRAINT threatreport_key FOR (r:ThreatReport) REQUIRE (r.record_ref) IS UNIQUE;
 CREATE CONSTRAINT vulnerabilityadvisory_key FOR (r:VulnerabilityAdvisory) REQUIRE (r.record_ref) IS UNIQUE;
 ```
@@ -755,9 +812,9 @@ CREATE CONSTRAINT vulnerabilityadvisory_key FOR (r:VulnerabilityAdvisory) REQUIR
 ### Performance Indexes (snapshot — see `Neo4jClient.create_indexes` in `src/neo4j_client.py` for the canonical list)
 
 ```cypher
-// EdgeGuard indexes (24 shown — query-performance subset; the per-node
+// EdgeGuard indexes (28 shown — query-performance subset; the per-node
 // uuid indexes and delta-sync timestamp indexes are omitted here. The
-// canonical list is Neo4jClient.create_indexes: 46 EdgeGuard statements.)
+// canonical list is Neo4jClient.create_indexes: 52 EdgeGuard statements.)
 CREATE INDEX source_id_idx FOR (s:Source) ON (s.source_id);
 CREATE INDEX vulnerability_cve FOR (v:Vulnerability) ON (v.cve_id);
 CREATE INDEX indicator_value FOR (i:Indicator) ON (i.value);
@@ -786,6 +843,12 @@ CREATE INDEX cve_cve_id FOR (c:CVE) ON (c.cve_id);
 // (cvss_score >= $min) + KEV filters (cisa_exploit_add IS NOT NULL / >= $since)
 CREATE INDEX cve_cvss_score FOR (c:CVE) ON (c.cvss_score);
 CREATE INDEX cve_cisa_exploit_add FOR (c:CVE) ON (c.cisa_exploit_add);
+// Report nodes: newest first, and full text over the public text (a restricted report holds no title or
+// summary); their uuid indexes (threatreport_uuid, vulnerabilityadvisory_uuid) are among those omitted
+CREATE INDEX threatreport_published FOR (r:ThreatReport) ON (r.published);
+CREATE INDEX vulnerabilityadvisory_published FOR (r:VulnerabilityAdvisory) ON (r.published);
+CREATE FULLTEXT INDEX report_text FOR (n:ThreatReport|VulnerabilityAdvisory) ON EACH [n.title, n.summary];
+CREATE FULLTEXT INDEX entity_text FOR (n:ThreatActor|Malware|Tool|Technique|Tactic) ON EACH [n.name, n.description];
 
 // ResilMesh topology indexes are ResilMesh's own DDL. On those labels EdgeGuard creates only the
 // uuid indexes (IP, Host, Device, Subnet, NetworkService, SoftwareVersion, Application, Role, User)
@@ -813,7 +876,7 @@ Topics* below).
 |--------|------|-------------|------------|
 | GET | `/health` | Health check — **HTTP 200** when Neo4j is healthy, **HTTP 503** while degraded (no client, a reconnect in progress, or a failed `Neo4jClient.health_check()`: ping + APOC); the JSON body in both cases holds `status` (`ok`/`degraded`), `neo4j_connected`, `version` and `git_sha` (the deployed commit from `EDGEGUARD_GIT_SHA`, `null` when unset). | - |
 | POST | `/query` | Natural-language threat query | `query`, `zone`, `limit`, `return_cypher` (body) |
-| POST | `/search/indicator` | Search a single indicator. Input is canonicalized via `ioc_normalize.canonicalize_lookup` (refang, NFC, case-fold, type resolution) before querying — see *Type Mapping* below. `related` lists the related nodes' properties in a stable order — Malware, ThreatActor and CVE / Vulnerability before Technique, Campaign, Sector and other labels, at most 10 per kind — and `relationships` (same order) the relationship type, direction (`outgoing` = indicator → node) and labels of each. When one value is stored under several types, the indicator of the resolved type answers (the `indicator_type` given, mapped to the graph type — `md5` → `hash` — or the type inferred from the value), otherwise the lowest type; `related` and `relationships` are that indicator's alone. | `value`, `indicator_type`, `zone` (body) |
+| POST | `/search/indicator` | Search a single indicator. Input is canonicalized via `ioc_normalize.canonicalize_lookup` (refang, NFC, case-fold, type resolution) before querying — see *Type Mapping* below. `related` lists the related nodes' properties in a stable order — Malware, ThreatActor and CVE / Vulnerability, then the reports that list the indicator (ThreatReport, VulnerabilityAdvisory; newest `published` first, a report without one last), before Technique, Campaign, Sector and other labels, at most 10 per kind; a report node shows only its API fields (`report_nodes.api_projection`: no title, summary or other stated text unless its TLP is white, clear or green; never its record digest, rule version or link state) plus `node_label` and `text_withheld` — and `relationships` (same order) the relationship type, direction (`outgoing` = indicator → node) and labels of each. When one value is stored under several types, the indicator of the resolved type answers (the `indicator_type` given, mapped to the graph type — `md5` → `hash` — or the type inferred from the value), otherwise the lowest type; `related` and `relationships` are that indicator's alone. | `value`, `indicator_type`, `zone` (body) |
 | GET | `/zone/{zone}` | Threats for a zone/sector, newest first by one clock for every label: `coalesce(last_reported_at, first_imported_at, created_at)`, an indicator's latest report, otherwise when the node entered the graph (a campaign's `created_at`); nodes without a time last, ties by `uuid`. `last_updated`, which every sync and campaign rebuild moves, is not read | `zone` (path), `limit`, `severity` |
 | GET | `/indicators` | List indicators with filters; `indicator_type` `md5` / `sha1` / `sha256` / `sha512` selects the stored `hash` indicators whose value is a hexadecimal string of that digest's length (32 / 40 / 64 / 128), `hash` every file digest; `source` takes a source's canonical id or one of its variants, in any case (`otx` = `alienvault_otx`; KNOWLEDGE_GRAPH.md, "Source nodes") | `indicator_type`, `zone`, `source`, `limit`, `offset` |
 | GET | `/vulnerabilities` | List CVEs | `severity`, `zone`, `limit` |
@@ -822,7 +885,7 @@ Topics* below).
 | GET | `/stix/export/{object_type}/{identifier}` | STIX 2.1 bundle centred on a threat-intel object; CVE / technique / indicator identifiers are normalized before lookup; actor lookup is case-insensitive and alias-aware. Every related-node collection is bounded by `limit` (default 100, maximum 500, `422` outside `[1, 500]`; deterministic `ORDER BY` before truncation). Bundles carry the EdgeGuard producer `identity` (`created_by_ref`), the `extension-definition` declaring the `x_edgeguard_*` top-level properties, and the STIX 2.1 TLP `marking-definition` objects referenced by `object_marking_refs` (from `n.tlp`); the bundle parses under strict `stix2.parse`. Every graph relationship with a STIX form is exported, curated-package claims included, and each SRO carries its provenance (`confidence`, `external_references` from `source_refs`, `x_edgeguard_match_type`, `x_edgeguard_sources`, `x_edgeguard_source_refs`, `x_edgeguard_misp_event_ids`). Bundles declare extension definition 1.7.0, which declares, besides the relationship provenance: NVD's record status `x_edgeguard_status` on `vulnerability`; the explainability properties `x_edgeguard_cited_ids` (SROs) and `x_edgeguard_merged_from` (`intrusion-set`); FIRST EPSS and CISA's SSVC on `vulnerability`; `x_edgeguard_evidence_types` on the SROs of campaign links; `x_edgeguard_description_source` on SDOs with a description; and the aging of an indicator (`x_edgeguard_last_reported_at`, `x_edgeguard_last_reported_source`, `x_edgeguard_last_reported_ref`, `x_edgeguard_source_confidence`, `x_edgeguard_aging_basis`, `x_edgeguard_aging_tier`, `x_edgeguard_active`, `x_edgeguard_retired_by`; an indicator's `modified` is the latest of `created`, `last_recorded_at` and `aging_since`). Every `created` / `modified` / `valid_from` comes from the graph (re-exports are byte-identical); indicators carry `confidence` and `valid_until`; the response names the build in `X-EdgeGuard-Git-Sha` — see [RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md) | `object_type`, `identifier` (path), `depth`, `limit` |
 | GET | `/actors/{name}/summary` | SOC-analyst actor summary: profile + attributed malware (`malware`, up to 10), the malware the actor uses (`malware_used`, `USES_MALWARE`, up to 10, sorted; listed because a campaign rests on either link), employed techniques (up to 15) and the campaigns the actor runs (up to 5), each with its total count. Alias-aware, case-insensitive; deterministic canonical-name-over-alias resolution. | `name` (path) |
 | GET | `/export/wazuh/cdb` | Sector IOC/CVE intelligence as a **Wazuh CDB list** (text/plain `key:value` lines; active entries only; url/ipv6 keys skipped — CDB keys cannot contain `:`). At most 50,000 entries, newest first (entries without the time last), ties by key, so the cap keeps the most recent entries: indicators by their latest report (`coalesce(last_reported_at, first_imported_at)`), CVEs by `last_updated`; `X-EdgeGuard-Truncated: true` (and a log warning) says the list was cut. `X-EdgeGuard-Entries` / `X-EdgeGuard-Skipped` count the lines written and skipped. The `indicator_type` filter follows `/indicators` (md5 / sha1 / sha256 / sha512 → `hash` of that length). | `list` (`indicators`\|`cves`), `zone`, `indicator_type`, `min_confidence` |
-| POST | `/admin/query` | Raw read-only Cypher (admin-gated: `X-Admin-Token` + admin rate limit; write keywords rejected, read-only session) | `cypher`, `parameters` (body; at most 20 parameters) |
+| POST | `/admin/query` | Raw read-only Cypher (admin-gated: `X-Admin-Token` + admin rate limit; write keywords rejected, read-only session). It returns the rows as stored: a report node's properties are not projected here, unlike on every other route | `cypher`, `parameters` (body; at most 20 parameters) |
 
 **GraphQL service (default port 4001):** `GET /health` returns **HTTP 200** only when Neo4j is healthy (the same `Neo4jClient.health_check()`: ping + APOC) and **503** when the driver is missing or the check fails, which suits strict load-balancer and Kubernetes probes. The body holds `status`, `neo4j_connected` and `git_sha`, as on the REST API. The other REST routes check only that the driver is connected (`Neo4jClient.is_connected()`, a fast check) before they query, and answer 503 while it is not.
 
@@ -1099,6 +1162,8 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
 - 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.
+- 2026-11-28 — Report node schema, review: a restricted report node holds no stated name list of the link phase; `src/text_search.py` holds the full-text index names and definitions.
+- 2026-11-28 — Node schema: `ThreatReport` and `VulnerabilityAdvisory`, the report nodes the sync writes from MISP's report records, with their `SOURCED_FROM` shape; indexes: their `published` and the full-text indexes `report_text` and `entity_text` (52 EdgeGuard index statements); `/search/indicator` lists report neighbours through the report projection, `/admin/query` returns them raw.
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).
 - 2026-11-07 — Descriptions: at most 1,000 characters on `CVE` and `Vulnerability` and 500 on `Malware`, `ThreatActor`, `Tool`, `Technique` and `Tactic`, markup stripped and cut at a sentence or word end by the sync (`src/text_caps.py`).

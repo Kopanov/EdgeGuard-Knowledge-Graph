@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": true,
+  "how": "description replaced with a neutral text through report_records.build_record (new digest, self-digest and content); every other block field, the row's id, uuid, name, timestamp and the event as MISP answered them"
+ },
+ "fixture": "otx_url_host_case_fold",
+ "why": "99 listed pairs incl. 5 URL pairs that differ only in host case; they collapse to 94 graph keys (canonicalize_merge_key folds scheme+host); written by 13ec0ee (before #318), indicator_count 99 = 5 higher than MISP",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:5d8dcf197ec3aea4d3e338df",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "1537",
+   "uuid": "34c816d6-60c4-506b-b393-ad5a478554d6",
+   "event_id": "137",
+   "name": "Magecarts fifth team began using KPOT for stealing activities",
+   "content": "```\nNeutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": \"Magecart\", \"attack_ids\": [], \"author\": \"AlienVault\", \"cve_ids\": [], \"digest\": \"894d13f92fe7bebde8b252d91b61aa0e9a4f1f0c6f718920a42b8304abd71488\", \"indicator_count\": 99, \"indicators\": [[\"domain\", \"1stpubs.com\"], [\"domain\", \"2ndpub.com\"], [\"domain\", \"3eueu.com\"], [\"domain\", \"3prokladkaeu.com\"], [\"domain\", \"3pubss.com\"], [\"domain\", \"commbank.detailsconfirm.in\"], [\"domain\", \"d3f4.com.hk\"], [\"domain\", \"detailsconfirm.in\"], [\"domain\", \"icherryls.com\"], [\"domain\", \"inewsmvo.com\"], [\"domain\", \"j5h4f9b6.com\"], [\"domain\", \"k0j8h7f6d5s4.com\"], [\"domain\", \"kaiwachis.ug\"], [\"domain\", \"qposhgames.com\"], [\"domain\", \"setseta.com\"], [\"domain\", \"www.icherryls.com\"], [\"md5\", \"0e65c933f2e53ecee4c677bad5f84899\"], [\"md5\", \"852b3467f3a79e805b91d0cac01bd328\"], [\"md5\", \"9d2c60cad96e3c1c6e6fae0faca55cb0\"], [\"md5\", \"e55adc77da695df375ab985469b5e5e4\"], [\"md5\", \"f7219a040364923c858070ebaaaf1ea0\"], [\"md5\", \"fceac5474b5f4db3508aa2b008e90930\"], [\"sha256\", \"0a5507644cea578173cf6dd089b3cf95d239156c872e89c27465cd33a72ba407\"], [\"sha256\", \"316c7341dda84ff946cc0c486b4c2471f48e727bce941c7f3654536e84850be3\"], [\"sha256\", \"5dc0e8d8c8760f3dfba0fa544809778e8b4ed3626de77169e86b8c545dc3a020\"], [\"sha256\", \"5ea45bdecbeb279a84b84cd152f4feaceafdf71df94a3d8e76c4d7f45183a099\"], [\"sha256\", \"c4999f638d0949f1809ed3fc9ee4f3c9db1b63facc3fc080fae4fd8726e9b803\"], [\"sha256\", \"c8529146a338fa2482b649992703f2f3f5f67b2ef2130b984b723d6e70dfba9b\"], [\"url\", \"http://1stpubs.com/\"], [\"url\", \"http://1stpubs.com/cgi-sys/suspendedpage.cgi\"], [\"url\", \"http://1stpubs.com/set.exe\"], [\"url\", \"http://1stpubs.com/taskhs.exe\"], [\"url\", \"http://1stpubs.com/tasks.exe\"], [\"url\", \"http://2ndpub.com/\"], [\"url\", \"http://2ndpub.com/set.exe\"], [\"url\", \"http://2ndpub.com/taskid.exe\"], [\"url\", \"http://2ndpub.com/taskidd.exe\"], [\"url\", \"http://2ndpub.com/taskis.exe\"], [\"url\", \"http://2ndpub.com/taskmg.exe\"], [\"url\", \"http://35.246.189.253/gate/log.php\"], [\"url\", \"http://3eueu.com/\"], [\"url\", \"http://3eueu.com/set.exe\"], [\"url\", \"http://3prokladkaeu.com/\"], [\"url\", \"http://3prokladkaeu.com/cgi-sys/suspendedpage.cgi\"], [\"url\", \"http://3prokladkaeu.com/set.exe\"], [\"url\", \"http://3prokladkaeu.com/taskis.exe\"], [\"url\", \"http://3pubss.com/\"], [\"url\", \"http://3pubss.com/builds.exe\"], [\"url\", \"http://3pubss.com/set.exe\"], [\"url\", \"http://3pubss.com/taskhs.exe\"], [\"url\", \"http://3pubss.com/tasks.exe\"], [\"url\", \"http://Commbank.detailsconfirm.in/204/js/main2.js\"], [\"url\", \"http://D3f4.com.hk/OfJ3qDlVoGBRGjYK/conf.php\"], [\"url\", \"http://Icherryls.com/exec.exe\"], [\"url\", \"http://Inewsmvo.com/set.exe\"], [\"url\", \"http://J5h4f9b6.com/set.exe\"], [\"url\", \"http://K0j8h7f6d5s4.com/set.exe\"], [\"url\", \"http://Kaiwachis.ug/NShnObEA4XwtlDCC/gate.php\"], [\"url\", \"http://Maper.info/XGu48\"], [\"url\", \"http://Qposhgames.com/set.exe\"], [\"url\", \"http://Setseta.com/set.exe\"], [\"url\", \"http://d3f4.com.hk/\"], [\"url\", \"http://d3f4.com.hk/OfJ3qDlVoGBRGjYK/conf.php\"], [\"url\", \"http://d3f4.com.hk/OfJ3qDlVoGBRGjYK/config.php\"], [\"url\", \"http://icherryls.com/\"], [\"url\", \"http://icherryls.com/exec.exe\"], [\"url\", \"http://icherryls.com/msa.exe\"], [\"url\", \"http://icherryls.com/taskid.exe\"], [\"url\", \"http://inewsmvo.com/\"], [\"url\", \"http://inewsmvo.com/X76kw.exe\"], [\"url\", \"http://inewsmvo.com/set.exe\"], [\"url\", \"http://inewsmvo.com/taskhs.exe\"], [\"url\", \"http://j5h4f9b6.com/\"], [\"url\", \"http://j5h4f9b6.com/taskid.exe\"], [\"url\", \"http://k0j8h7f6d5s4.com/\"], [\"url\", \"http://k0j8h7f6d5s4.com/set.exe\"], [\"url\", \"http://k0j8h7f6d5s4.com/taskid.exe\"], [\"url\", \"http://k0j8h7f6d5s4.com/taskis.exe\"], [\"url\", \"http://k0j8h7f6d5s4.com/tasks.exe\"], [\"url\", \"http://kaiwachis.ug/\"], [\"url\", \"http://kaiwachis.ug/NShnObEA4XwtlDCC/login.php\"], [\"url\", \"http://kaiwachis.ug/nshnobea4xwtldcc/gate.php\"], [\"url\", \"http://qposhgames.com/\"], [\"url\", \"http://qposhgames.com/set1.exe\"], [\"url\", \"http://qposhgames.com/taskis.exe\"], [\"url\", \"http://qposhgames.com/tasks.exe\"], [\"url\", \"http://setseta.com/\"], [\"url\", \"http://setseta.com//set.exe\"], [\"url\", \"http://setseta.com//taskis.exe\"], [\"url\", \"http://setseta.com/set.exe\"], [\"url\", \"http://setseta.com/taskis.exe\"], [\"url\", \"http://setseta.com/tasks1.exe\"], [\"url\", \"http://www.icherryls.com/\"], [\"url\", \"http://www.icherryls.com/1.exe\"], [\"url\", \"https://2ndpub.com/\"], [\"url\", \"https://commbank.detailsconfirm.in/\"], [\"url\", \"https://setseta.com/\"], [\"url\", \"https://setseta.com//set.exe\"], [\"url\", \"https://setseta.com//taskis.exe\"]], \"industries\": [], \"last_modified\": \"2025-12-05T12:02:08.116000+00:00\", \"malware_families\": [\"KPOT Stealer\"], \"published\": \"2019-09-27T08:58:01.895000+00:00\", \"record_id\": \"5d8dcf197ec3aea4d3e338df\", \"record_ref\": \"alienvault_otx:5d8dcf197ec3aea4d3e338df\", \"references\": [\"https://mp.weixin.qq.com/s/zgBxZUaY48mEPKTSqvfr8A\"], \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"9101db6f11977a13611668c5a622fad4496811bc8040c79e5fcee33bc487d5df\", \"source\": \"alienvault_otx\", \"tags\": [\"kpot\", \"magecart\"], \"targeted_countries\": [], \"title\": \"Magecarts fifth team began using KPOT for stealing activities\", \"tlp\": \"white\", \"url\": \"https://otx.alienvault.com/pulse/5d8dcf197ec3aea4d3e338df\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794145669",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

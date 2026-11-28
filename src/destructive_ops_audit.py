@@ -2,8 +2,9 @@
 
 EdgeGuard may share its Neo4j database with ResilMesh. Every code path that deletes nodes —
 the full wipe (``clear_all``), the edgeguard-only wipe (``clear_edgeguard_managed``), the
-CVSS de-duplication that runs with ``create_constraints`` and the removal of ``Source`` nodes keyed by a
-registry alias that have no relationship (``ensure_sources``) — records one JSON line here and
+CVSS de-duplication that runs with ``create_constraints``, the removal of ``Source`` nodes keyed by a
+registry alias that have no relationship (``ensure_sources``) and, since 2026-11-28, the removal of report
+nodes whose record MISP deleted or no longer lists (``delete_report_nodes``) — records one JSON line here and
 increments the Prometheus counter ``edgeguard_destructive_ops_total{operation,target}``. The
 fresh-baseline clean, ``edgeguard clear neo4j`` and ``scripts/clear_neo4j.py`` reach the first two.
 A wipe attempt that fails after deleting something also records a line, with what it deleted and
@@ -94,7 +95,7 @@ def record_destructive_op(
     """Append one audit line and bump the counter. Returns the record, or ``None`` if nothing was written.
 
     ``operation`` names the code path (``clear_all``, ``clear_edgeguard_managed``, ``cvss_dedup``,
-    ``source_alias_cleanup``), ``target`` the store (``neo4j``), ``affected`` the number of nodes
+    ``source_alias_cleanup``, ``report_node_delete``), ``target`` the store (``neo4j``), ``affected`` the number of nodes
     removed, ``scope`` the Cypher-level selection the operation used; ``actor`` (added here) the
     process that ran it.
     """

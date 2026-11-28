@@ -491,10 +491,10 @@ def _text_of(pulse: Dict[str, Any]) -> List[str]:
 def test_a_gated_pulse_keeps_its_text_off_its_items_from_the_collector_to_the_sync(caplog, level):
     """An amber or red pulse, and a pulse that states no TLP: every attribute keeps ``pulse_id``, ``pulse_tlp``
     and ``report_ids`` and carries no copy of the pulse's name, tags, references or countries; the record holds
-    the text at distribution 0 with ``tlp:amber`` (``tlp:red`` for red; no TLP is gated as amber); the sync's
-    ``pulse_name`` is empty (the comment is an ``OTX_META`` block, ``_METADATA_COMMENT_RE``), and so are the
-    copies on its item. The white pulse is the guard: its copies, its record at distribution 5 and its name in
-    the sync."""
+    the text at distribution 0 with ``tlp:amber`` (``tlp:red`` for red; no TLP is gated as amber); the sync's item
+    carries no pulse name and none of the copies, nor the IOC's own description and author (the sync's copy gate pops
+    them, 2026-11-28; never the comment, an ``OTX_META`` block). The white pulse is the guard: its copies, its record
+    at distribution 5 and its name in the sync."""
     misp = _Misp()
     pulse = _gated(level)
     run = _collect(_Otx([pulse]), {}, caplog, limit=None, baseline=True, writer=_real_writer(misp))
@@ -513,8 +513,7 @@ def test_a_gated_pulse_keeps_its_text_off_its_items_from_the_collector_to_the_sy
         if gated:
             assert _copies(meta) == NO_COPIES
             assert not [text for text in _text_of(pulse) if text in attribute["comment"]]
-            assert synced["pulse_name"] == ""
-            assert synced["pulse_tags"] == synced["pulse_references"] == synced["targeted_countries"] == []
+            assert not set(rr.OTX_COPY_TEXT_KEYS) & set(synced), "popped by the sync's copy gate"
         else:
             assert meta["pulse_name"] == pulse["name"] and meta["targeted_countries"] == ["Austria", "France", "Italy"]
             assert synced["pulse_name"] == pulse["name"]
@@ -552,7 +551,7 @@ def test_an_item_a_white_and_an_amber_pulse_list_carries_no_copy(caplog, amber_f
         assert meta["pulse_tlp"] == "amber" and _copies(meta) == NO_COPIES
         assert {"name": "tlp:amber"} in attribute["Tag"]
         assert not [text for text in _text_of(white) + _text_of(amber) if text in attribute["comment"]]
-        assert _synced(attribute, n)["pulse_name"] == ""
+        assert not set(rr.OTX_COPY_TEXT_KEYS) & set(_synced(attribute, n)), "the sync gives it no pulse text"
     records = _records_in(misp)
     assert records[white["id"]]["distribution"] == str(rr.DISTRIBUTION_INHERIT_EVENT)
     assert records[amber["id"]]["distribution"] == str(rr.DISTRIBUTION_OWN_ORGANISATION)

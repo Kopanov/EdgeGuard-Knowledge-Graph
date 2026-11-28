@@ -11,7 +11,7 @@
 | Source | Method | Frequency | Data Type |
 |--------|--------|-----------|-----------|
 | AlienVault OTX | REST API polling | Scheduled (Airflow) | IOCs, malware, CVEs |
-| MISP | REST API | Sync / ingest | Events, attributes; Event Reports (report records, not read by the sync yet) |
+| MISP | REST API | Sync / ingest | Events, attributes; Event Reports (report records, one graph node each) |
 | NVD | REST API | Scheduled | CVE details (see **120-day** published-date windows in `nvd_collector.py`) |
 | CISA KEV | JSON download | Scheduled | Known exploited vulns |
 | MITRE ATT&CK | STIX bundle download | Scheduled | TTPs, actors, malware |
@@ -40,7 +40,7 @@ Source API
 Collectors never write to Neo4j: the graph is loaded from MISP only. FIRST EPSS
 is the one feed written straight to Neo4j, by the enrichment job `enrich_cve_epss`.
 
-MISP also keeps one report record per AlienVault OTX pulse and per CISA ICS advisory, as a MISP Event Report in the source's day event (or in its `-reports` companion event once the day event is over the split limit), holding what the source record says, its full description included ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)). The sync does not read these records yet: it reads the attributes of the events that hold them and ignores their reports, so the graph does not carry the records' text.
+MISP also keeps one report record per AlienVault OTX pulse and per CISA ICS advisory, as a MISP Event Report in the source's day event (or in its `-reports` companion event once the day event is over the split limit), holding what the source record says, its full description included ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)). The MISP → Neo4j sync reads every event's reports with its attributes and, after all events, makes each record that is bound to EdgeGuard (its block parses and verifies, the event name is the source's day or `-reports` event, the event's organisation is the sync's own) one node: an OTX pulse a `ThreatReport`, a CISA ICS advisory a `VulnerabilityAdvisory`. The node holds the record's title, a summary of its description cut to 500 characters, its dates, counts and stated sectors and countries; a record that is not white, clear or green keeps only its ids, dates and counts. A record deleted in MISP, or gone from its event, loses its node at the next sync ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)).
 
 ---
 
@@ -496,10 +496,11 @@ Future enhancements include embedding-based classification for better context un
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report nodes: the sync makes each report record bound to EdgeGuard one `ThreatReport` (OTX pulse) or `VulnerabilityAdvisory` (CISA ICS advisory) node, with its text only when the record is white, clear or green, and deletes the node when the record leaves MISP; it read none of the records before.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off). Collection: MISP also keeps one report record per OTX pulse and CISA ICS advisory as a MISP Event Report; the sync does not read the records yet.
 - 2026-11-02 — `ATTRIBUTED_TO`: no collector, sync path or merge writes `Malware.attributed_to`, so `build_relationships.py` step 2 runs no query and no link carries this label.
 - 2026-10-19 — `USES_TECHNIQUE` (Indicator → Technique) is described as what it is: the OTX report the indicator came from lists the technique, not an observation that the indicator executed it.

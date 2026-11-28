@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Seq
 import requests
 import urllib3
 
+import log_guards  # noqa: E402  — 2026-11-28: the pymisp logger (standard library only)
 import report_records  # noqa: E402  — report records (Event Reports), 2026-11-07
 import source_registry  # noqa: E402  — single source of truth for source→MISP-tag mapping (chip 5a)
 from attack_values import attack_object_id, attack_value_key, format_attack_value
@@ -45,6 +46,11 @@ from config import (
 )
 from cvss_selection import cvss_rating_tag, normalize_attack_vector
 from lock_files import exclusive_flock, misp_event_lock_path
+from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
+    PULSE_COPY_KEYS,
+    org_of_user_answer,
+    pulse_copies_allowed,
+)
 from sector_evidence import report_zone_entry, report_zone_pairs
 
 # PR-N4: Prometheus metrics for permanent-failure counter + adaptive-
@@ -91,6 +97,8 @@ if not SSL_VERIFY:
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logger = logging.getLogger(__name__)
+# 2026-11-28: PyMISP's DEBUG lines hold whole MISP answers and the API key (``log_guards``).
+log_guards.pin_third_party_loggers()
 
 
 def _validate_honest_null(item: Dict[str, Any], source_hint: Optional[str] = None) -> None:
@@ -217,19 +225,9 @@ def _tlp_level(raw: Any) -> str:
     return level if level in _VALID_TLP else EDGEGUARD_DEFAULT_TLP
 
 
-# The per-pulse copies an OTX item carries into its attribute's ``OTX_META`` block: the pulse's name, tags,
-# references and targeted countries. They repeat the pulse's own text on every indicator of the pulse.
-PULSE_COPY_KEYS = ("pulse_name", "pulse_tags", "pulse_references", "targeted_countries")
-# The TLP levels whose pulse text may be copied onto indicators.
-_PULSE_COPY_LEVELS = frozenset({"white", "clear", "green"})
-
-
-def pulse_copies_allowed(pulse_tlp: Any) -> bool:
-    """Whether an OTX pulse's text may be copied onto its items (``PULSE_COPY_KEYS``): only when the pulse states
-    a known TLP level that is white, clear or green. Amber, amber+strict and red keep the text in the pulse's
-    report record (``report_records``, MISP distribution 0); a pulse that states no known level counts as amber,
-    as its report record does (``report_records.gating_tlp``)."""
-    return report_records.tlp_level(pulse_tlp) in _PULSE_COPY_LEVELS
+# The per-pulse copies an OTX item carries into its attribute's ``OTX_META`` block (``PULSE_COPY_KEYS``) and
+# whether a pulse's text may be copied onto its items (``pulse_copies_allowed``) live in ``report_records``
+# (2026-11-28), which the sync shares; imported above and re-exported here.
 
 
 def tlp_rank(raw: Any) -> int:
@@ -2196,18 +2194,6 @@ def _role_flag(role: Dict[str, Any], key: str) -> Optional[bool]:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true")
     return bool(value)
-
-
-def _writer_org_of(body: Any) -> Optional[str]:
-    """The organisation id in an answer of ``GET /users/view/me`` (``User.org_id``, else ``Organisation.id``)."""
-    if not isinstance(body, dict):
-        return None
-    for holder, key in (("User", "org_id"), ("Organisation", "id")):
-        part = body.get(holder)
-        value = part.get(key) if isinstance(part, dict) else None
-        if value is not None and str(value).strip():
-            return str(value).strip()
-    return None
 
 
 def _report_deleted(report: Dict[str, Any]) -> bool:
@@ -5922,9 +5908,11 @@ class MISPWriter:
         Returns the stats: ``reports_added``, ``reports_updated``, ``reports_unchanged``, ``reports_failed``
         (``reports_foreign`` among them), ``reports_deleted_in_misp``, ``report_tag_drift``,
         ``reports_skipped``; ``settled`` (the ``record_ref`` of every record MISP now holds as the record says,
-        or deleted and respected), ``failed`` (``{"record_ref", "reason", "permanent"}``), ``skipped``
-        (``{"record_ref", "reason"}``, not tried) and ``event_id``. ``report_records.note_report_push`` keeps
-        the failed and skipped records on the source's ``report_pending`` list.
+        or deleted and respected), ``deleted_in_misp_refs`` (2026-11-28: those of ``settled`` deleted in MISP),
+        ``failed`` (``{"record_ref", "reason", "permanent"}``, with ``"foreign": True`` for a report in a foreign
+        event), ``skipped`` (``{"record_ref", "reason"}``, not tried) and ``event_id``.
+        ``report_records.note_report_push`` keeps the failed and skipped records on the source's ``report_pending``
+        list, and those MISP will not hold (deleted there, foreign) on its ``report_not_in_misp`` list.
         """
         label = report_records.report_label(source)
         stats: Dict[str, Any] = {
@@ -5941,6 +5929,7 @@ class MISPWriter:
             "settled": [],
             "failed": [],
             "skipped": [],
+            "deleted_in_misp_refs": [],
         }
         chosen: Dict[str, Dict[str, Any]] = {}
         for given in records or []:
@@ -6045,9 +6034,11 @@ class MISPWriter:
             if kind in ("added", "updated", "unchanged", "deleted"):
                 stats["reports_deleted_in_misp" if kind == "deleted" else f"reports_{kind}"] += 1
                 stats["settled"].append(ref)
+                if kind == "deleted":
+                    stats["deleted_in_misp_refs"].append(ref)
             elif kind == "foreign":
                 stats["reports_foreign"] += 1
-                self._report_failed(stats, ref, reason, True)
+                self._report_failed(stats, ref, reason, True, foreign=True)
             else:
                 self._report_failed(stats, ref, reason, False)
             if kind == "failed" and transient:
@@ -6058,9 +6049,12 @@ class MISPWriter:
                 self._misp_push_failing_since = None
 
     @staticmethod
-    def _report_failed(stats: Dict[str, Any], ref: str, reason: str, permanent: bool) -> None:
+    def _report_failed(stats: Dict[str, Any], ref: str, reason: str, permanent: bool, *, foreign: bool = False) -> None:
         stats["reports_failed"] += 1
-        stats["failed"].append({"record_ref": ref, "reason": reason, "permanent": permanent})
+        failure: Dict[str, Any] = {"record_ref": ref, "reason": reason, "permanent": permanent}
+        if foreign:
+            failure["foreign"] = True
+        stats["failed"].append(failure)
 
     @staticmethod
     def _skip_reports(stats: Dict[str, Any], records: Sequence[Mapping[str, Any]], reason: str) -> None:
@@ -6164,7 +6158,7 @@ class MISPWriter:
         if cached:
             return cached, _ReportAnswer(200, None, "HTTP 200")
         answer = self._report_request("GET", "/users/view/me")
-        org = _writer_org_of(answer.body) if answer.status == 200 else None
+        org = org_of_user_answer(answer.body)[0] if answer.status == 200 else None
         if org:
             self.__dict__["_report_writer_org_id"] = org
         return org, answer
@@ -6338,7 +6332,7 @@ class MISPWriter:
         problems: List[str] = []
         me = self._report_request("GET", "/users/view/me")
         role = me.body.get("Role") if me.status == 200 and isinstance(me.body, dict) else None
-        org = _writer_org_of(me.body) if me.status == 200 else None
+        org = org_of_user_answer(me.body)[0] if me.status == 200 else None
         if isinstance(role, dict):
             tagger = _role_flag(role, "perm_tagger")
             editor = _role_flag(role, "perm_tag_editor")

@@ -68,7 +68,8 @@ Host `hostname`, Device `device_id`, Subnet `range`, NetworkService `port` +
 type `report`, so a report's uuid depends on `record_ref` only, and the same
 uuid is the uuid of the record's MISP Event Report
 ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)).
-No sync writes these nodes yet. A label without an entry in
+The MISP → Neo4j sync writes one such node per report record
+([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)). A label without an entry in
 `NEO4J_TO_STIX_TYPE` uses its lowercased label name as the type in the
 canonical string.
 
@@ -387,6 +388,29 @@ YIELD node AS labelled
 RETURN count(labelled)
 ```
 
+**Report nodes need replacement, not a merge.** A `ThreatReport` or `VulnerabilityAdvisory` node has a closed
+schema: each local write replaces the node's properties (a key the record no longer gives, or that an amber or red
+record withholds, is removed) and sets or removes its sector labels to follow its `zone` (`:Energy` ...). The
+recipe above adds properties with `+=` semantics and only adds labels, so on the cloud copy a withheld title or a
+stale sector label would stay. Apply report deltas with property replacement and label removal:
+
+```cypher
+UNWIND $report_deltas AS d
+CALL apoc.merge.node([d.label], {uuid: d.uuid}, d.props, {})
+YIELD node
+SET node = d.props
+WITH node, d
+CALL apoc.create.removeLabels(node, [l IN ['Energy', 'Finance', 'Healthcare'] WHERE NOT l IN d.labels])
+YIELD node AS stripped
+CALL apoc.create.addLabels(stripped, d.labels)
+YIELD node AS labelled
+RETURN count(labelled)
+```
+
+`d.props` must be the node's whole property map (`properties(n)` on the local side), so `SET node = d.props` leaves
+exactly the local keys. A report node deleted locally (its record deleted in MISP or gone from its event) is one of
+the deletions the reconcile below finds.
+
 For each edge delta — **MUST use label-scoped MATCH** (see warning below):
 
 ```cypher
@@ -442,8 +466,9 @@ The uuid index (`CREATE INDEX <label>_uuid` in
 
 **The delta carries no deletions.** Campaigns and campaign links without
 evidence (`enrichment_jobs.build_campaign_nodes`), CVSS sub-nodes that NVD
-stops supplying (`Neo4jClient._replace_nvd_owned_cve_data`) and merged
-duplicate actors and malware disappear locally but stay in the cloud.
+stops supplying (`Neo4jClient._replace_nvd_owned_cve_data`), merged
+duplicate actors and malware, and report nodes whose record left MISP
+(`Neo4jClient.delete_report_nodes`) disappear locally but stay in the cloud.
 Reconcile periodically: run the query below on both sides, compare the
 `(label, uuid)` pairs and delete the cloud-only ones, label-scoped:
 
@@ -799,10 +824,11 @@ vs EdgeGuard-derived state) and pinned by
 
 ---
 
-_Last updated: 2026-11-07_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report nodes: the sync writes `ThreatReport` and `VulnerabilityAdvisory` nodes; their deltas need property replacement and sector-label removal on the cloud side (the node recipe adds properties and labels only), and a report node deleted locally is one of the deletions the reconcile finds.
 - 2026-11-07 — The report labels `ThreatReport` and `VulnerabilityAdvisory`, keyed by `record_ref` and mapped to the STIX type `report`; the uuid of a report node is the uuid of its MISP Event Report; the cloud schema setup creates 21 UNIQUE constraints (`threatreport_key` and `vulnerabilityadvisory_key` added).
 - 2026-11-02 — Mechanism B lists the three remaining standalone relationship helpers, which no pipeline path calls (it counted six; three were removed with the retired in-process load); Mechanism A names the sync's batch writer, `create_misp_relationships_batch`, as the path that creates Sector nodes (it named the uncalled helpers).
 - 2026-11-02 — Sector labels: campaigns get theirs from `build_campaign_nodes`.

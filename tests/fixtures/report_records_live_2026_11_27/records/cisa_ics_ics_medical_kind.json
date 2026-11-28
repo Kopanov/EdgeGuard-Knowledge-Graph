@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_medical_kind",
+ "why": "kind ICSMA",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSMA-25-148-01",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "152",
+  "uuid": "2dc55c76-0b24-4fd2-89fb-8336d224b40f",
+  "info": "EdgeGuard-cisa_ics-2026-11-08",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "4574"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "3994",
+   "uuid": "6843a1fd-fa94-5539-aacf-2ec5d90cbace",
+   "event_id": "152",
+   "name": "Santesoft Sante DICOM Viewer Pro",
+   "content": "```\nSuccessful exploitation of this vulnerability could allow an attacker to disclose information or execute arbitrary code.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsma-25-148-01.json\", \"cve_ids\": [\"CVE-2025-5307\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Healthcare and Public Health\"], \"digest\": \"936816db6ab450a5f677ed755a0a619ca5777b78e27818d3d0985592fc91f83a\", \"kind\": \"ICSMA\", \"last_modified\": \"2025-05-29T06:00:00+00:00\", \"products\": [\"Santesoft Sante DICOM Viewer Pro\"], \"published\": \"2025-05-29T06:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSMA-25-148-01\", \"record_ref\": \"cisa_ics:ICSMA-25-148-01\", \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"b3228e48cbcd21d6f59b3e37bd051d94794b2e3db325dfa49271ac1d506d424e\", \"source\": \"cisa_ics\", \"title\": \"Santesoft Sante DICOM Viewer Pro\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-medical-advisories/icsma-25-148-01\", \"vendor_headquarters\": \"Cyprus\", \"vendors\": [\"Santesoft\"], \"version\": \"1\", \"vulnerabilities\": [{\"affected_products\": [\"Santesoft Sante DICOM Viewer Pro: <=14.2.1\"], \"cve_id\": \"CVE-2025-5307\", \"cwes\": [{\"id\": \"CWE-125\", \"name\": \"Out-of-bounds Read\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Santesoft recommends users upgrade Sante DICOM Viewer Pro to version v14.2.2.\"}], \"summary\": \"The affected product contains a memory corruption vulnerability. A local attacker could exploit this issue to potentially disclose information and to execute arbitrary code on affected installations of Sante DICOM Viewer Pro.\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794152044",
+   "deleted": false
+  },
+  "Event": {
+   "id": "152",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-08",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

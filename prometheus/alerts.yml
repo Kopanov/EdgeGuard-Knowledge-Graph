@@ -243,6 +243,57 @@ groups:
             then run an additive baseline whose baseline_days reach their modified.
             See docs/RUNBOOK.md § "OTX retry backlog and given-up pulses".
 
+      - alert: EdgeGuardReportPendingWaiting
+        # 2026-11-28: a source's report_pending list (src/report_records.py) holds records whose MISP Event Report
+        # push failed, and the record that has waited longest first failed more than a day ago: the cause persists
+        # and the record is missing from MISP (and so from the graph). Warning: the collector task stays green, the
+        # items are in MISP, and the record is pushed again by every run until it is given up after
+        # EDGEGUARD_REPORT_PENDING_MAX_DAYS (7), when EdgeGuardReportPendingGivenUp fires.
+        expr: |
+          edgeguard_report_pending_records > 0
+          and on (source)
+          (time() - edgeguard_report_pending_oldest_failure_timestamp_seconds) > 86400
+        for: 30m
+        labels:
+          severity: warning
+          component: collector
+        annotations:
+          summary: "{{ $value }} {{ $labels.source }} report record(s) waiting on report_pending, the oldest failing for more than a day"
+          description: |
+            Report records of {{ $labels.source }} whose MISP Event Report push failed have waited on the
+            source's report_pending list for more than 24 hours; later runs push them again and they still
+            fail. The items of the same pulses or advisories are in MISP; the records are not, so the graph
+            has no report node for them. Read the [REPORTS] and [REPORT-PENDING] lines of the collector's task
+            log (collect_otx, collect_cisa_ics) and fix the cause. See docs/RUNBOOK.md § "OTX report records
+            waiting on report_pending" and § "CISA ICS report records waiting on report_pending".
+
+      - alert: EdgeGuardReportPendingGivenUp
+        # 2026-11-28: records given up from a report_pending list ([REPORT-GAVE-UP] at ERROR): still failing
+        # EDGEGUARD_REPORT_PENDING_MAX_DAYS after their first failure and tried since. No run pushes them again
+        # until the source revises the record or a baseline reads it. Warning: the loss is bounded to the named
+        # records and EdgeGuardReportPendingWaiting has fired for days before. Second clause: increase() is 0 for a
+        # series that has just been created, as when the first record of a source is ever given up.
+        expr: |
+          sum by (source) (increase(edgeguard_report_pending_given_up_total[24h])) > 0
+          or
+          (
+            sum by (source) (edgeguard_report_pending_given_up_total) > 0
+              unless
+            sum by (source) (edgeguard_report_pending_given_up_total offset 24h)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: collector
+        annotations:
+          summary: "{{ $labels.source }} report records given up from report_pending in the last 24 hours"
+          description: |
+            Report records of {{ $labels.source }} left the report_pending list without reaching MISP: their
+            push kept failing for EDGEGUARD_REPORT_PENDING_MAX_DAYS. The [REPORT-GAVE-UP] ERROR lines of the
+            collector's task log name each record with its attempts, first failure and last reason. Fix the
+            cause; a run that reads the record again (the source revises it, or an additive baseline whose
+            window reaches it) pushes it. See docs/RUNBOOK.md § "OTX report records waiting on report_pending".
+
   # ================================================================================
   # Circuit Breaker Alerts
   # ================================================================================
@@ -648,6 +699,59 @@ groups:
             default search filter of the sync account, or a MISP that ignores
             page), request a full sync: an incremental sync does not write the
             rows it missed.
+
+      - alert: EdgeGuardSyncReportRecordsRejected
+        # 2026-11-28: report rows the MISP->Neo4j sync did not take into the graph because they failed binding
+        # (rejected: event id, event name, creator organisation, allowlist, record uuid) or could not be read
+        # (invalid: uuid, deleted flag, schema, block, an item that is no report row). The record is in MISP and is
+        # not written; a row that no longer binds keeps the node an earlier run wrote ([REPORT-SYNC-UNBOUND]). The
+        # counter grows once per sync that lists the row; a row in an event the next incremental run does not list
+        # is not counted again until a full sync or a change to the event. The 4-day window covers the longest gap
+        # between two sync runs (72 h scheduled, up to 96 h after a baseline or a forced sync), so the alert stays
+        # on from one sync that counts the row to the next. Warning: the run stays green for single rows (a
+        # systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause: increase() is 0 for
+        # a series that has just been created; the series start at 0 (metrics_server.start_series_at_zero).
+        expr: |
+          sum by (source) (increase(edgeguard_sync_report_records_rejected_total[4d])) > 0
+          or
+          (
+            sum by (source) (edgeguard_sync_report_records_rejected_total) > 0
+              unless
+            sum by (source) (edgeguard_sync_report_records_rejected_total offset 4d)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: sync
+        annotations:
+          summary: "MISP->Neo4j sync rejected {{ $labels.source }} report rows in the last 4 days"
+          description: |
+            The MISP->Neo4j sync did not take {{ $labels.source }} report rows into the graph: they failed
+            binding or could not be read, so their records are not written (a record without a node gets none;
+            a node an earlier run wrote is kept as it is, [REPORT-SYNC-UNBOUND]). The [REPORT-SYNC-REJECTED] and
+            [REPORT-SYNC-INVALID] lines of the sync log name the event, the reason and the first row uuids;
+            an item of a report answer that is no report row (reason invalid/item) is named per event by
+            [REPORT-SYNC-ITEM]; the counter's reason label gives the step. See docs/RUNBOOK.md § "Report
+            records in the MISP → Neo4j sync".
+
+      - alert: EdgeGuardSyncReportErrors
+        # 2026-11-28: report steps of the last MISP->Neo4j sync that failed (listing, writer organisation, node
+        # states, node row, node write, restrict, links, reconcile refused or failed, the phase stopped, systematic
+        # organisation mismatch). They fail the
+        # run, so the DAG keeps last_sync and the next run reads the window again; the baseline's full_neo4j_sync
+        # fails. The gauge is set by every sync run that connects, so the next good run clears the alert.
+        expr: edgeguard_sync_report_errors > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: sync
+        annotations:
+          summary: "MISP->Neo4j sync: {{ $value }} report record step(s) failed"
+          description: |
+            {{ $value }} report record step(s) failed in the most recent MISP->Neo4j sync and the run failed
+            (last_sync kept). grep -F -e [REPORT-SYNC-FAILED] -e [REPORT-SYNC-RECONCILE-REFUSED] -e
+            [REPORT-BINDING-ORG] in the sync log for the stage. See docs/RUNBOOK.md § "Report records in the
+            MISP → Neo4j sync".
 
       # PR-N31 (post-PR-N29 follow-up, 2026-04-25): MISP fetch fallback
       # alerts. The PyMISP / requests-restSearch fallback in

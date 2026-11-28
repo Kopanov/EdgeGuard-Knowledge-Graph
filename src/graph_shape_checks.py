@@ -27,7 +27,9 @@ the scores still passes on it.
 to the ``Malware`` node only, as no writer links an indicator to a ``Tool``.
 
 The per-source delivery (``SOURCE_SOURCED_FROM_QUERY``) is the number of ``SOURCED_FROM`` edges each
-``Source`` node holds: a collector's items that the MISP push or the sync lost leave their source short.
+``Source`` node holds, those of the source's items apart from those of its report nodes (``ThreatReport``,
+``VulnerabilityAdvisory``): a collector's items that the MISP push or the sync lost leave their source short, and
+the report nodes' edges must not make up for them.
 
 The acceptance script (``scripts/verify_fresh_baseline.py``) runs these statements and reports their
 verdicts; the postcheck of the baseline DAG (``assert_baseline_postconditions``, invariants INV-4 to INV-6)
@@ -189,9 +191,15 @@ CVE_CVSS_COVERAGE_QUERY = (
 )
 
 # The SOURCED_FROM edges of every Source node, by its key (``source_id``, the canonical id of
-# ``source_registry``; one row per node, an alias or unregistered node included).
+# ``source_registry``; one row per node, an alias or unregistered node included): all of them (``sourced_from``),
+# those of the source's items (``item_sourced_from``) and those of its report nodes (``report_sourced_from``,
+# 2026-11-28: one per OTX pulse or CISA ICS advisory record). Delivery is judged on the item edges: the 1,030
+# advisory edges of a CISA ICS baseline would otherwise hide the loss of about a third of its 4,574 CVE edges.
 SOURCE_SOURCED_FROM_QUERY = (
-    "MATCH (s:Source) RETURN s.source_id AS source_id, COUNT { (s)<-[:SOURCED_FROM]-() } AS sourced_from "
+    "MATCH (s:Source) RETURN s.source_id AS source_id, COUNT { (s)<-[:SOURCED_FROM]-() } AS sourced_from, "
+    "COUNT { (s)<-[:SOURCED_FROM]-(n) WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory } "
+    "AS item_sourced_from, "
+    "COUNT { (s)<-[:SOURCED_FROM]-(n) WHERE n:ThreatReport OR n:VulnerabilityAdvisory } AS report_sourced_from "
     "ORDER BY source_id"
 )
 # A collector that delivered N items in a baseline run leaves at least this share of N SOURCED_FROM edges at

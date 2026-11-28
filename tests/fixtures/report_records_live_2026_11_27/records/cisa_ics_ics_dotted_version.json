@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_dotted_version",
+ "why": "version '1.1.1' with revision 3: revision must not be derived from version",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSA-25-051-02",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "152",
+  "uuid": "2dc55c76-0b24-4fd2-89fb-8336d224b40f",
+  "info": "EdgeGuard-cisa_ics-2026-11-08",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "4574"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "3148",
+   "uuid": "d68c1665-1510-567d-a752-e4f4bde96404",
+   "event_id": "152",
+   "name": "ABB FLXEON Controllers",
+   "content": "```\nAn update is available that resolves a privately reported vulnerability in the product versions listed as affected in this advisory.\n\nFLXEON devices are not intended to be internet-facing. A product advisory issued in June 2023 informed customers of this parameter.\n\nAn attacker can successfully exploit these vulnerabilities and could take remote control of the product and potentially insert and run arbitrary code. \nABB requires, as noted in previous security advisories and user documentation, that FLXEON should not be exposed to the internet or any other insecure network.\nNote: In order to exploit an FLXEON, an attacker would need a misconfigured system.\n\nABB strongly advises customers and system integrators to follow the instructions documented in: FBXi, CBXi and ASPECT® SOLUTIONS, which can be downloaded from the ABB library (See in the reference section).\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-051-02.json\", \"cve_ids\": [\"CVE-2024-48841\", \"CVE-2024-48849\", \"CVE-2024-48852\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical manufacturing\"], \"digest\": \"1bece1541f05f91bd0a36e9c591e09197114fa8bf19cf0e7ebbbbc352a070b15\", \"kind\": \"ICSA\", \"last_modified\": \"2025-02-14T00:30:00+00:00\", \"products\": [\"ABB FBXi\"], \"published\": \"2025-01-23T06:30:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-051-02\", \"record_ref\": \"cisa_ics:ICSA-25-051-02\", \"revision\": 3, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"6f39051de2e6ae2968bf675978dce84d18e08f8049ad3affe36de6c36e973c9d\", \"source\": \"cisa_ics\", \"title\": \"ABB FLXEON Controllers\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-051-02\", \"vendor_headquarters\": \"Switzerland\", \"vendors\": [\"ABB\"], \"version\": \"1.1.1\", \"vulnerabilities\": [{\"affected_products\": [\"CBXi Firmware Version <= 9.3.4\", \"FBTi Firmware Version <= 9.3.4\", \"FBVi Firmware Version <= 9.3.4\", \"FBXi Firmware Version <= 9.3.4\"], \"cve_id\": \"CVE-2024-48841\", \"cwes\": [{\"id\": \"CWE-77\", \"name\": \"Improper Neutralization of Special Elements used in a Command ('Command Injection')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"-\\tStop and disconnect any FLXEON products that are exposed directly to the Internet, either via a direct ISP connection or via NAT port forwarding\\n-\\tEnsure that physical controls are in place, so no unauthorized personnel can access your devices, components, peripheral equipment, and networks\\n-\\tEnsure that all FLXEON products are upgraded to the latest firmware version (9.3.5 or above). Please find the latest version of FLXEON firmware on the respective product homepage\\n-\\tWhen remote access is required, only use secure methods.  If a Virtual Private Network (VPN) is used, ensure that the chosen VPN is secure i.e. updated to the most current version available and configured for se-cure access.\"}], \"summary\": \"Network access can be used to execute arbitrary code with elevated privileges. This issue affects FLXEON <=9.3.4\"}, {\"affected_products\": [\"CBXi Firmware Version <= 9.3.4\", \"FBTi Firmware Version <= 9.3.4\", \"FBVi Firmware Version <= 9.3.4\", \"FBXi Firmware Version <= 9.3.4\"], \"cve_id\": \"CVE-2024-48849\", \"cwes\": [{\"id\": \"CWE-1385\", \"name\": \"Missing Origin Validation in WebSockets\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"-\\tStop and disconnect any FLXEON products that are exposed directly to the Internet, either via a direct ISP connection or via NAT port forwarding\\n-\\tEnsure that physical controls are in place, so no unauthorized personnel can access your devices, components, peripheral equipment, and networks\\n-\\tEnsure that all FLXEON products are upgraded to the latest firmware version (9.3.5 or above). Please find the latest version of FLXEON firmware on the respective product homepage\\n-\\tWhen remote access is required, only use secure methods.  If a Virtual Private Network (VPN) is used, ensure that the chosen VPN is secure i.e. updated to the most current version available and configured for se-cure access.\"}], \"summary\": \"Session management was not sufficient to prevent unauthorized HTTPS requests. This issue affects FLXEON<= 9.3.4\"}, {\"affected_products\": [\"CBXi Firmware Version <= 9.3.4\", \"FBTi Firmware Version <= 9.3.4\", \"FBVi Firmware Version <= 9.3.4\", \"FBXi Firmware Version <= 9.3.4\"], \"cve_id\": \"CVE-2024-48852\", \"cwes\": [{\"id\": \"CWE-532\", \"name\": \"Insertion of Sensitive Information into Log File\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"-\\tStop and disconnect any FLXEON products that are exposed directly to the Internet, either via a direct ISP connection or via NAT port forwarding\\n-\\tEnsure that physical controls are in place, so no unauthorized personnel can access your devices, components, peripheral equipment, and networks\\n-\\tEnsure that all FLXEON products are upgraded to the latest firmware version (9.3.5 or above). Please find the latest version of FLXEON firmware on the respective product homepage\\n-\\tWhen remote access is required, only use secure methods.  If a Virtual Private Network (VPN) is used, ensure that the chosen VPN is secure i.e. updated to the most current version available and configured for se-cure access.\"}], \"summary\": \"Some information may be improperly disclosed through https access.  This issue affects FLXEON<= 9.3.4\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794151712",
+   "deleted": false
+  },
+  "Event": {
+   "id": "152",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-08",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

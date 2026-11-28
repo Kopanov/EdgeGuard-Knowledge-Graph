@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import requests
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -197,3 +198,66 @@ def _reset_source_trust_env(monkeypatch):
     monkeypatch.delenv("EDGEGUARD_TRUSTED_MISP_ORG_NAMES", raising=False)
     if hasattr(src_mod, "_reload_env"):
         src_mod._reload_env()
+
+
+# --------------------------------------------------------------------------- #
+# Report records in the sync (2026-11-28): one seam for every test that runs the sync
+# --------------------------------------------------------------------------- #
+
+# The writer's organisation of the test MISP whose answers the report fixtures hold (ADMIN).
+REPORT_SEAM_WRITER_ORG = ("1", "fcdb77ee-81ac-4884-864d-c97a6f1a07b7")
+# requests' own class, taken before any test can replace ``requests`` or ``requests.Session`` in ``sys.modules``.
+_REAL_REQUESTS_SESSION = requests.sessions.Session
+
+
+class NetworkAccessBlocked(requests.exceptions.ConnectionError):
+    """A test reached ``requests.Session.request`` (every requests call: ``requests.get`` / ``post`` / ``request``,
+    ``Session.get`` / ``post`` / ``head`` / ...) without opting in (``@pytest.mark.network``). A ConnectionError, so
+    code under test sees what an unreachable host gives, without a request leaving the machine."""
+
+
+def _sync_classes(request) -> list:
+    """Every loaded ``MISPToNeo4jSync`` class the test can reach: the one in ``sys.modules`` and the ones the test
+    module holds (a module copy imported before another test module re-imported the sync)."""
+    found: dict = {}
+    module = sys.modules.get("run_misp_to_neo4j")
+    candidates = [getattr(module, "MISPToNeo4jSync", None)] if isinstance(module, types.ModuleType) else []
+    test_module = getattr(request, "module", None)
+    for value in list(vars(test_module).values()) if test_module is not None else []:
+        if isinstance(value, types.ModuleType) and value.__name__ == "run_misp_to_neo4j":
+            candidates.append(getattr(value, "MISPToNeo4jSync", None))
+        elif isinstance(value, type) and value.__name__ == "MISPToNeo4jSync":
+            candidates.append(value)
+    for cls in candidates:
+        if isinstance(cls, type) and cls.__module__ == "run_misp_to_neo4j":
+            found[id(cls)] = cls
+    return list(found.values())
+
+
+@pytest.fixture(autouse=True)
+def _report_sync_seam(request, monkeypatch):
+    """Keep the sync's report reads off MISP and the report node states off Neo4j in every test (2026-11-28).
+
+    The sync reads an event's reports right after its fetch, from the event answer's ``EventReport`` list or, for an
+    answer without one (most test fixtures), from ``fetch_event_reports``; its report phase reads the writer's
+    organisation (``_read_writer_org``) and the stored report node states (``_read_report_node_states``). Each
+    would reach a stand-in MISP session that does not answer those paths (or retry a real one for minutes) or a
+    MagicMock Neo4j client, and fail the run. Here they answer: no report rows, the test MISP's writer organisation,
+    no report node. Tests of the real methods opt out with ``@pytest.mark.report_fetch``.
+
+    And ``requests.Session.request`` raises ``NetworkAccessBlocked`` (a ConnectionError) unless the test opts in with
+    ``@pytest.mark.network``. Every requests call goes through it (``requests.get`` / ``post`` / ``request`` build a
+    Session and call ``Session.request``; ``Session.get`` / ``post`` / ``head`` / ``put`` / ``patch`` / ``delete`` /
+    ``options`` call ``self.request``), so no test request leaves the machine, whatever a stand-in forgot to replace."""
+    if request.node.get_closest_marker("network") is None:
+
+        def _blocked(self, method, url, *args, **kwargs):
+            raise NetworkAccessBlocked(f"network access in a test without @pytest.mark.network: {method} {url}")
+
+        monkeypatch.setattr(_REAL_REQUESTS_SESSION, "request", _blocked)
+    if request.node.get_closest_marker("report_fetch") is not None:
+        return
+    for cls in _sync_classes(request):
+        monkeypatch.setattr(cls, "fetch_event_reports", lambda self, event_id: [])
+        monkeypatch.setattr(cls, "_read_writer_org", lambda self: REPORT_SEAM_WRITER_ORG)
+        monkeypatch.setattr(cls, "_read_report_node_states", lambda self: [])

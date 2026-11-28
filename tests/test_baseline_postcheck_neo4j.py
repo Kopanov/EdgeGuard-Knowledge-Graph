@@ -330,3 +330,134 @@ def test_a_required_source_without_data_fails(ep, monkeypatch, graph):
         "(tier1_core.collect_otx: skipped (otx_auth_denied))" in errors
     )
     assert "virustotal" not in errors
+
+
+# ---------------------------------------------------------------------------------------------------- 2026-11-28
+
+
+def test_report_node_edges_do_not_make_up_for_lost_cve_items(ep, monkeypatch, graph):
+    """§3.9: CISA ICS delivered 4,574 items, 3,974 CVE edges reached the graph and its 1,030 advisory nodes hold one
+    edge each. Every edge together (5,004) would pass the 0.9 share; INV-6 judges the 3,974 and fails."""
+    _write(
+        graph,
+        f"MATCH (s:Source {{source_id: 'cisa_ics'}}) "
+        f"UNWIND range(1, 3974) AS i CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-' + toString(30000 + i)}}) "
+        "CREATE (c)-[:SOURCED_FROM {source: 'cisa_ics', edgeguard_managed: true}]->(s)",
+    )
+    _write(
+        graph,
+        f"MATCH (s:Source {{source_id: 'cisa_ics'}}) "
+        f"UNWIND range(1, 1030) AS i CREATE (a:VulnerabilityAdvisory:{LABEL} {{record_ref: 'cisa_ics:A-' + toString(i)}}) "
+        "CREATE (a)-[:SOURCED_FROM {source: 'cisa_ics', edgeguard_managed: true}]->(s)",
+    )
+    xcoms = dict(XCOMS, **{"tier2_feeds.collect_cisa_ics": _status("cisa_ics", 4574)})
+    log = MagicMock()
+    errors = _postcheck(ep, monkeypatch, xcoms=xcoms, log=log)
+    assert errors is not None
+    assert "[INV-6] cisa_ics: 3,974 SOURCED_FROM edges for the 4,574 items" in errors
+    infos = "\n".join(_lines(log, "info"))
+    assert "cisa_ics 3,974/4,574 (+1,030 report)" in infos
+
+
+def _report_fixture(name: str):
+    import json
+
+    import report_records as rr
+
+    fixture = json.loads(
+        (TESTS / "fixtures" / "report_records_live_2026_11_27" / "records" / f"{name}.json").read_text(encoding="utf-8")
+    )
+    row = fixture["event_report_index_row"]["EventReport"]
+    return rr.record_from_content(row["content"]), row
+
+
+def _write_reports(driver) -> Dict[str, str]:
+    """One OTX and one CISA ICS record written as the sync writes them (``merge_reports_batch``), then labelled for
+    the suite; the OTX indicators of the fixture cite the OTX record. Returns the record refs by source."""
+    import report_nodes as rn
+
+    real_client = neo4j_client.Neo4jClient
+    user, password = os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
+    client = real_client(URI, user, password)
+    assert client.connect()
+    refs: Dict[str, str] = {}
+    try:
+        for name in ("alienvault_otx_otx_actor_malware_energy", "cisa_ics_ics_medical_kind"):
+            record, row = _report_fixture(name)
+            node = rn.node_row(
+                record,
+                misp_event_id=row["event_id"],
+                misp_report_timestamp=int(row["timestamp"]),
+                tlp=record["tlp"],
+                report_tag_tlp=record["tlp"],
+                description_edited=False,
+            )
+            assert client.merge_reports_batch(node.label, [node]).written == {node.record_ref}
+            refs[record["source"]] = node.record_ref
+    finally:
+        client.close()
+        _write(driver, f"MATCH (n) WHERE (n:ThreatReport OR n:VulnerabilityAdvisory) AND NOT n:{LABEL} SET n:{LABEL}")
+    _write(
+        driver,
+        "MATCH (:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) SET r.source_refs = [$ref]",
+        ref=refs["alienvault_otx"],
+    )
+    return refs
+
+
+def _report_counts(records: int) -> dict:
+    return {"records": records, "reports_added": records, "reports_updated": 0, "reports_unchanged": 0}
+
+
+def _report_xcoms(written: Dict[str, int]) -> Dict[str, Optional[dict]]:
+    zero = {
+        k: 0
+        for k in ("listed", "unchanged", "duplicate", "deleted_in_misp", "rejected", "invalid", "not_record", "failed")
+    }
+    return dict(
+        XCOMS,
+        **{
+            "tier1_core.collect_otx": _status("otx", OTX_ITEMS, report_counts=_report_counts(1)),
+            "tier2_feeds.collect_cisa_ics": _status("cisa_ics", 0, report_counts=_report_counts(1)),
+            "full_neo4j_sync": {
+                "synced": True,
+                "report_records": {s: dict(zero, written=n, listed=n) for s, n in written.items()},
+            },
+        },
+    )
+
+
+def test_inv7_passes_when_the_records_are_nodes_and_fails_when_one_is_lost(ep, monkeypatch, graph):
+    """INV-7 end to end: the report nodes the sync wrote, the item edges citing them and the statements of checks
+    17e, 17f and 17h on this database. Then the ThreatReport is deleted: (b), (d) and (g) fail on a fresh baseline."""
+    refs = _write_reports(graph)
+    log = MagicMock()
+    xcoms = _report_xcoms({"alienvault_otx": 1, "cisa_ics": 1})
+    assert _postcheck(ep, monkeypatch, xcoms=xcoms, conf={"fresh_baseline": True}, log=log) is None
+    infos = "\n".join(_lines(log, "info"))
+    assert (
+        "INV-7 report records: alienvault_otx nodes 1 / synced 1 / settled 1, pending 0, not in MISP 0; "
+        "cisa_ics nodes 1 / synced 1 / settled 1, pending 0, not in MISP 0"
+    ) in infos
+    warnings = "\n".join(_lines(log, "warning"))
+    assert "the restricted report rule is not exercised" in warnings
+    assert "cisa_ics: the record references are not exercised" in warnings, "no CVE item cites the advisory"
+
+    _write(graph, "MATCH (n:ThreatReport {record_ref: $ref}) DETACH DELETE n", ref=refs["alienvault_otx"])
+    errors = _postcheck(ep, monkeypatch, xcoms=xcoms, conf={"fresh_baseline": True})
+    assert errors is not None
+    assert "[INV-7] alienvault_otx: 0 ThreatReport nodes and 1 records the sync wrote or found unchanged" in errors
+    assert "[INV-7] alienvault_otx: 0 ThreatReport nodes for the 1 records tier1_core.collect_otx settled" in errors
+    assert (
+        f"[INV-7] alienvault_otx: 1 record refs cited by the source's items have no ThreatReport node and are on "
+        f"neither report_pending nor report_not_in_misp (e.g. {refs['alienvault_otx']})"
+    ) in errors
+
+
+def test_inv7_fails_on_report_text_over_its_cap(ep, monkeypatch, graph):
+    refs = _write_reports(graph)
+    _write(
+        graph, "MATCH (n:VulnerabilityAdvisory {record_ref: $ref}) SET n.title = $t", ref=refs["cisa_ics"], t="x" * 601
+    )
+    errors = _postcheck(ep, monkeypatch, xcoms=_report_xcoms({"alienvault_otx": 1, "cisa_ics": 1}))
+    assert errors is not None and "[INV-7] report text: 1 values over their cap" in errors

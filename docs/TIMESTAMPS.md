@@ -292,6 +292,17 @@ first-seen claim is `first_imported_at` (inferred), and its latest report is exp
 `first_seen` / `last_seen`, so for a campaign whose indicators only OTX reported, the campaign's
 first seen precedes its indicators' `valid_from`.
 
+#### Report nodes (`ThreatReport`, `VulnerabilityAdvisory`)
+
+A report node is one source record, so the record's own dates (concepts 1 and 2 of that record) sit on the node:
+`n.published` and `n.last_modified`, the record's ISO 8601 UTC values stored as DATE_TIME (Bolt `datetime`), not
+as strings (`CVE.published` holds NVD's string). A record without a date leaves the key absent (Invariant 1).
+`n.first_imported_at` and `n.last_updated` are concepts 3 and 4, as on every node. `n.misp_report_timestamp` is
+MISP's write time of the Event Report (an epoch integer, like `Attribute.timestamp`): no source claim; an
+incremental sync compares it to decide whether to write the node again. The report's `SOURCED_FROM` edge holds
+`imported_at` and `updated_at` only, no `source_reported_*` claim. `/search/indicator` orders report neighbours
+by `published`, newest first.
+
 ### Layer 4 — STIX 2.1 export
 
 The export layer (`src/stix_exporter.py`) is the contract that ResilMesh
@@ -530,10 +541,11 @@ its first import, and a campaign whose last seen is no feed's record time.
 
 ---
 
-_Last updated: 2026-11-06_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Layer 3: report nodes hold their record's `published` and `last_modified` on the node as DATE_TIME; `misp_report_timestamp` is MISP's write time of the report, no source claim.
 - 2026-11-06 — Campaign seen dates: the indicators a campaign counts exclude those of a shared malware that no record of the actor's links reported (a link to a shared malware, an ATT&CK `uses` or a curated claim, had given a campaign the family's first and last dates). Dates only widen, so a graph built before keeps the wider span until a fresh baseline.
 - 2026-11-02 — Report SDO: the STIX export emits none; the subsection describes the MISP → STIX converter of `run_misp_to_neo4j.py`, which no pipeline step or API calls (the subsection read as part of the export contract).
 - 2026-11-02 — Seen dates of an indicator: the command-line STIX import of `run_pipeline.py`, named as a writer without a MISP report, is removed.

@@ -417,7 +417,12 @@ def test_the_collectors_and_full_sync_refuse_while_no_baseline_holds_the_lock(
 
     # Clearing baseline_start takes the lock for this run; the same tasks then run under it.
     dag._baseline_start_summary(**_context(BASELINE_A, conf))
-    assert dag.run_baseline_full_sync(**context) == {"synced": True}
+    assert dag.run_baseline_full_sync(**context) == {
+        "synced": True,
+        "report_records": {},
+        "report_items_unreadable": {},
+        "report_members_unresolved": {},
+    }
     dag.run_baseline_collector("urlhaus", object, context=context)
     assert sync_tasks.ran == ["run_neo4j_sync"] and collector_spy == [("urlhaus", BASELINE_A)]
 
@@ -478,7 +483,12 @@ def test_the_writers_run_under_this_runs_own_lock(dag, lock, sync_tasks):
     dag._baseline_acquire_lock(**_context(BASELINE_A, {"fresh_baseline": True}))
     context = _marked_success(BASELINE_A)
 
-    assert _baseline_task(dag, "full_neo4j_sync")(**context) == {"synced": True}
+    assert _baseline_task(dag, "full_neo4j_sync")(**context) == {
+        "synced": True,
+        "report_records": {},
+        "report_items_unreadable": {},
+        "report_members_unresolved": {},
+    }
     assert _baseline_task(dag, "build_relationships")(**context) == {"built": True, "returncode": 0}
     assert _baseline_task(dag, "run_enrichment_jobs")(**context) == {"enriched": True}
     assert sync_tasks.ran == [WRITES[task_id] for task_id in WRITERS]

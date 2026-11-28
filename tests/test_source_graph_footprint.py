@@ -331,10 +331,21 @@ def test_otx_rows_keep_their_pulse_name(path) -> None:
     }
     parsed, _rels = sync.parse_attribute(plain, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28", "Tag": []})
     assert parsed["pulse_name"] == "Seen in an analyst's report"
+    # A white pulse on a tlp:white attribute, so the sync's OTX copy gate keeps the pulse copies read here.
     block, _rels = sync.parse_attribute(
-        {**plain, "comment": 'OTX_META:{"pulse_id": "p1"}'}, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28"}
+        {
+            **plain,
+            "comment": 'OTX_META:{"pulse_id": "p1", "pulse_tlp": "white"}',
+            "Tag": [*plain["Tag"], {"name": "tlp:white"}],
+        },
+        {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28"},
     )
     assert block["pulse_name"] == "", "a block is never the fallback"
+    # A block without a known pulse TLP loses the pulse copies at the gate: no name, and still not the comment.
+    gated, _rels = sync.parse_attribute(
+        {**plain, "comment": 'OTX_META:{"pulse_id": "p1"}'}, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28"}
+    )
+    assert "pulse_name" not in gated
     other, _rels = sync.parse_attribute({**plain, "Tag": [{"name": "source:MISP"}]}, {"id": 5, "info": "x"})
     assert "pulse_name" not in other, "a plain comment of another source stays in MISP"
 

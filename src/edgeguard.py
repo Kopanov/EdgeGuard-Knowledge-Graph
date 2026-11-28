@@ -34,7 +34,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -1910,8 +1910,38 @@ def cmd_checkpoint_status(args) -> int:
 
         print(f"  {source:<20} {str(pages):<8} {str(items):<10} {status:<24} {has_inc:<14} {updated:<20}")
 
+    _print_report_record_lists(checkpoints, source_filter)
     print()
     return 0
+
+
+def _print_report_record_lists(checkpoints: dict, source_filter: Optional[str] = None) -> None:
+    """The report record lists in the collectors' incremental state (2026-11-28): per report source, the records on
+    ``report_pending`` (their push failed; tried again) and on ``report_not_in_misp`` (MISP will not hold them), by
+    reason, with up to 10 record refs each."""
+    from report_graph_checks import STATE_SOURCES, report_state_refs
+
+    lists = report_state_refs(checkpoints)
+    shown = False
+    for source, state_source in sorted(STATE_SOURCES.items()):
+        if source_filter and source_filter not in (source, state_source):
+            continue
+        entry = lists.get(source) or {}
+        pending, outside = entry.get("pending") or [], entry.get("not_in_misp") or []
+        if not pending and not outside:
+            continue
+        if not shown:
+            print("\n  Report records not in the graph's reach:")
+            shown = True
+        reasons: dict = {}
+        for e in outside:
+            reasons.setdefault(e["reason"], []).append(e["record_ref"])
+        by_reason = ", ".join(f"{reason} {len(refs)}" for reason, refs in sorted(reasons.items())) or "none"
+        print(f"  {source:<20} report_pending {len(pending)}; report_not_in_misp {len(outside)} ({by_reason})")
+        if pending:
+            print(f"    pending: {', '.join(pending[:10])}{' ...' if len(pending) > 10 else ''}")
+        for reason, refs in sorted(reasons.items()):
+            print(f"    {reason}: {', '.join(refs[:10])}{' ...' if len(refs) > 10 else ''}")
 
 
 def cmd_checkpoint_clear(args) -> int:
@@ -2198,6 +2228,30 @@ def cmd_clear_all(args) -> int:
 # ================================================================================
 
 
+# The order of ``edgeguard stats``' node counts: every label ``Neo4jClient.get_stats`` counts, plus ``Sources``
+# (pinned against ``neo4j_client._STATS_NODE_LABELS`` by a test).
+STATS_LABEL_ORDER: Tuple[str, ...] = (
+    "Vulnerability",
+    "Indicator",
+    "CVE",
+    "Malware",
+    "ThreatActor",
+    "Technique",
+    "Tactic",
+    "Campaign",
+    "Tool",
+    "ThreatReport",
+    "VulnerabilityAdvisory",
+    "CVSSv31",
+    "CVSSv40",
+    "CVSSv30",
+    "CVSSv2",
+    "Alert",
+    "Sector",
+    "Sources",
+)
+
+
 def cmd_stats(args) -> int:
     """Dashboard: node counts, by-zone, by-source, MISP events, sync, runs."""
     use_json = getattr(args, "json", False)
@@ -2224,24 +2278,7 @@ def cmd_stats(args) -> int:
 
     # 1. Node counts by label
     if neo4j_stats and "error" not in neo4j_stats:
-        label_order = [
-            "Vulnerability",
-            "Indicator",
-            "CVE",
-            "Malware",
-            "ThreatActor",
-            "Technique",
-            "Tactic",
-            "Campaign",
-            "Tool",
-            "CVSSv31",
-            "CVSSv40",
-            "CVSSv30",
-            "CVSSv2",
-            "Alert",
-            "Sector",
-            "Sources",
-        ]
+        label_order = STATS_LABEL_ORDER
         result["nodes"] = {k: neo4j_stats.get(k, 0) for k in label_order if neo4j_stats.get(k, 0) > 0}
         result["nodes"]["relationships"] = neo4j_stats.get("sourced_relationships", 0)
 

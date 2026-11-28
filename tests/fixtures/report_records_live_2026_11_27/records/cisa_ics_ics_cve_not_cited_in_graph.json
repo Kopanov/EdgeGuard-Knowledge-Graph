@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_cve_not_cited_in_graph",
+ "why": "CVE-2026-111497 (6-digit sequence) is a CVE node, but the graph's cisa_ics SOURCED_FROM edge does not cite this advisory (MISP held the CVE attribute already) -> ADVISES_ON_CVE must come from the record",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSA-26-321-03",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "248",
+  "uuid": "a9bdd8bc-0d6c-4742-8843-e52e45112a38",
+  "info": "EdgeGuard-cisa_ics-2026-11-18",
+  "date": "2026-11-18",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "95"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "4089",
+   "uuid": "b523bc26-2a19-5279-a27d-75cb26913e0b",
+   "event_id": "248",
+   "name": "Siemens Industrial Automation Software Products",
+   "content": "```\nOn October 21, 2026, the Node.js project released security updates addressing a critical vulnerability in the Brotli decoder bundled with Node.js, commonly referred to as \"Node2Shell\" (tracked as CVE-2026-111497). The vulnerability is an out-of-bounds write that could allow a remote attacker to cause memory corruption and potentially execute arbitrary code. This advisory covers the status of impact of various Siemens products.\n\nSiemens has released new versions for several affected products and recommends to update to the latest versions. Siemens is preparing further fixes and recommends specific mitigations for products where fixes are not or not yet available.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-321-03.json\", \"cve_ids\": [\"CVE-2026-111497\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\", \"Energy\", \"Food and Agriculture\"], \"digest\": \"b625282f19b99e46100facf4036c748c6dc9a12100287f2155ce5f6e981ba296\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-17T07:00:00+00:00\", \"products\": [\"Siemens COMOS Walkinside\", \"Siemens Project Server Web Administration Tool\", \"Siemens SIMATIC BRAUMAT\", \"Siemens SIMATIC Profiling Tool\", \"Siemens SIMATIC SISTAR\", \"Siemens SIMATIC WinCC Companion\", \"Siemens SIMATIC WinCC OA V3.20\", \"Siemens SIMATIC WinCC OA V3.21\", \"Siemens SIMATIC WinCC Runtime Professional\", \"Siemens SIMATIC WinCC Unified PC Runtime\", \"Siemens SIMATIC WinCC Unified SIQENCE\", \"Siemens SIMATIC WinCC Unified for Industrial Edge\", \"Siemens SIMATIC WinCC V7/V8\", \"Siemens TIA Administrator\", \"Siemens User Management Component (UMC)\", \"Siemens gDAP (gPROMS Digital Application Platform)\"], \"published\": \"2026-11-10T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-321-03\", \"record_ref\": \"cisa_ics:ICSA-26-321-03\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"19682d15921f46ebbcbabb5a65d7537cabf4720fbcd9052d202a1fe3fcf39009\", \"source\": \"cisa_ics\", \"title\": \"Siemens Industrial Automation Software Products\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-321-03\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [\"COMOS Walkinside\", \"Project Server Web Administration Tool\", \"SIMATIC BRAUMAT >= V8.2 Update 1 < V8.2 Update 5\", \"SIMATIC Profiling Tool\", \"SIMATIC SISTAR >= V8.2 Update 1 < V8.2 Update 5\", \"SIMATIC WinCC Companion\", \"SIMATIC WinCC OA V3.20 < V3.20 P17.1\", \"SIMATIC WinCC OA V3.21\", \"SIMATIC WinCC Runtime Professional\", \"SIMATIC WinCC Unified PC Runtime\", \"SIMATIC WinCC Unified SIQENCE\", \"SIMATIC WinCC Unified for Industrial Edge\", \"SIMATIC WinCC V7/V8\", \"TIA Administrator\", \"User Management Component (UMC)\"], \"cve_id\": \"CVE-2026-111497\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Temporarily disable Brotli compression and decompression at the application or proxy layer if it is not strictly required\"}, {\"category\": \"mitigation\", \"details\": \"Temporarily disable Brotli compression and decompression at the application or proxy layer if it is not strictly required. If UMC authentication is enabled, block requests that use Brotli compression: in IIS Manager, select the Default Web Site, open \\\"Request Filtering\\\" > \\\"Rules\\\", click \\\"Add Filtering Rule\\\", enter Name \\\"CVE-2026-111497\\\", Scan Headers \\\"Content-Encoding\\\" and Deny Strings \\\"br\\\", then click OK.\"}, {\"category\": \"mitigation\", \"details\": \"Temporarily disable Brotli compression and decompression at the application or proxy layer if it is not strictly required. In IIS Manager, select the Default Web Site, open \\\"Request Filtering\\\" > \\\"Rules\\\", click \\\"Add Filtering Rule\\\", enter Name \\\"CVE-2026-111497\\\", Scan Headers \\\"Content-Encoding\\\" and Deny Strings \\\"br\\\", then click OK.\"}, {\"category\": \"no_fix_planned\", \"details\": \"Currently no fix is planned\"}, {\"category\": \"none_available\", \"details\": \"Currently no fix is available\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V3.20 P17.1 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V8.2 Update 5 or later version\"}], \"summary\": \"A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.\\n\\n\\n\\n\\n\\nUsers need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1.\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794967248",
+   "deleted": false
+  },
+  "Event": {
+   "id": "248",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-18",
+   "user_id": "1",
+   "date": "2026-11-18",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

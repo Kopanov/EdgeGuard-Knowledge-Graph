@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": true,
+  "how": "description replaced with a neutral text through report_records.build_record (new digest, self-digest and content); every other block field, the row's id, uuid, name, timestamp and the event as MISP answered them"
+ },
+ "fixture": "otx_mobile_technique_id",
+ "why": "attack_ids include mobile id T1464 (no Technique node; count, do not link)",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:68e93aa69b891f05e0cc0c7a",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "1635",
+   "uuid": "eadf3791-8bd8-53a8-a8ac-601c87c4e7c2",
+   "event_id": "137",
+   "name": "Blog Anatomy of a Hacktivist Attack: Russian-Aligned Group Targets OT/ICS",
+   "content": "```\nNeutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": \"TwoNet\", \"attack_ids\": [\"T1016.001\", \"T1021\", \"T1031\", \"T1078\", \"T1190\", \"T1210\", \"T1464\"], \"author\": \"AlienVault\", \"cve_ids\": [], \"digest\": \"fb40731ef5c99dbb21e437e33bfebbdf70dee25c3d2536f2882beddb5eabd02d\", \"indicator_count\": 0, \"indicators\": [], \"industries\": [\"Energy\"], \"last_modified\": \"2025-11-09T16:00:40.524000+00:00\", \"malware_families\": [\"megaMedusa\"], \"published\": \"2025-10-10T16:56:05.705000+00:00\", \"record_id\": \"68e93aa69b891f05e0cc0c7a\", \"record_ref\": \"alienvault_otx:68e93aa69b891f05e0cc0c7a\", \"references\": [\"https://www.forescout.com/blog/anatomy-of-a-hacktivist-attack-russian-aligned-group-targets-otics/\"], \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"ca4ca8a0fb1ba41d5ff3527d24718b3c878ca3107aca46ca89e63918b93eec95\", \"source\": \"alienvault_otx\", \"tags\": [\"TwoNet\", \"defacement\", \"exploit\", \"hacktivist\", \"human-machine interface\", \"megamedusa\", \"modbus\", \"overflame\", \"raas\", \"ransomware\", \"russian\"], \"targeted_countries\": [], \"title\": \"Blog Anatomy of a Hacktivist Attack: Russian-Aligned Group Targets OT/ICS\", \"tlp\": \"white\", \"url\": \"https://otx.alienvault.com/pulse/68e93aa69b891f05e0cc0c7a\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794145706",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

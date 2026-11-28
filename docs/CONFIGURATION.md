@@ -76,7 +76,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 
 - `THREATFOX_API_KEY` is also the key of the URLhaus and MalwareBazaar exports, part of the export URL path (redacted in every log line); without it both are skipped.
 - The key check runs in `edgeguard preflight`, `scripts/preflight_baseline.sh` and the baseline task `source_key_check`, one authenticated request per key; `false` reports configured keys as unverified. One ThreatFox query checks the abuse.ch key, and its line names each of ThreatFox, URLhaus and MalwareBazaar that is switched on.
-- `EDGEGUARD_BASELINE_REQUIRED_SOURCES` takes `otx`, `nvd`, `virustotal`, `threatfox`, `urlhaus`, `malwarebazaar` and `abuseipdb`; `urlhaus` and `malwarebazaar` are judged by `THREATFOX_API_KEY`. A listed source without a key, with a rejected key or switched off (for MalwareBazaar also `EDGEGUARD_ENABLE_MALWAREBAZAAR=false`) fails `source_key_check`, before the lock and the wipe, and is an error in `edgeguard preflight`. After the run, `baseline_postcheck` fails when a listed source that has a collector in the baseline DAG (all but `virustotal`) holds no `SOURCED_FROM` edge, for example after its collector was skipped or failed during the run (INV-6, [RUNBOOK.md § 7](RUNBOOK.md#7-baseline-chain-stopped-after-a-failed-step-postcheck)). A source not listed fails neither check when it delivers nothing.
+- `EDGEGUARD_BASELINE_REQUIRED_SOURCES` takes `otx`, `nvd`, `virustotal`, `threatfox`, `urlhaus`, `malwarebazaar` and `abuseipdb`; `urlhaus` and `malwarebazaar` are judged by `THREATFOX_API_KEY`. A listed source without a key, with a rejected key or switched off (for MalwareBazaar also `EDGEGUARD_ENABLE_MALWAREBAZAAR=false`) fails `source_key_check`, before the lock and the wipe, and is an error in `edgeguard preflight`. After the run, `baseline_postcheck` fails when a listed source that has a collector in the baseline DAG (all but `virustotal`) holds no `SOURCED_FROM` edge of its items (a report node's own edge does not count), for example after its collector was skipped or failed during the run (INV-6, [RUNBOOK.md § 7](RUNBOOK.md#7-baseline-chain-stopped-after-a-failed-step-postcheck)). A source not listed fails neither check when it delivers nothing.
 - How to obtain each key: [API_KEYS_SETUP.md](API_KEYS_SETUP.md).
 
 ---
@@ -204,6 +204,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_REPORT_MAX_INDICATORS` | `2000` | Indicators an OTX report record lists, the first in (MISP type, value) order; the record keeps the pulse's exact total (0 to 20,000) |
 | `EDGEGUARD_MISP_REPORT_THROTTLE_SEC` | `0.1` | Pause between two report records of one push (0 to 60) |
 | `EDGEGUARD_REPORT_PENDING_MAX_DAYS` | `7` | Days after its first failed push a report record is given up from its source's `report_pending` list, once a push has tried it past that deadline, or once its source record has failed to be fetched for longer than that (at least 1) |
+| `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` | `100` | Report nodes (`ThreatReport`, `VulnerabilityAdvisory`) one MISP → Neo4j sync may delete for records deleted in MISP or gone from their event; a run that would delete more deletes none, logs `[REPORT-SYNC-RECONCILE-REFUSED]` and fails (`0` disables deletion; a value that is not a whole number, or is negative, uses `100`) |
 | `EDGEGUARD_ZONE_DETECT_THRESHOLD` | `1.5` | Minimum keyword score for a sector in one text |
 | `EDGEGUARD_ZONE_ITEM_THRESHOLD` | `1.5` | Minimum combined keyword score of an item |
 | `EDGEGUARD_EARLIEST_IOC_DATE` | `1995-01-01` | Earliest source date accepted as first-seen |
@@ -331,6 +332,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_ENABLE_ADMIN_QUERY` | `false` | Enable `POST /admin/query` (read-only Cypher) |
 | `EDGEGUARD_ADMIN_TOKEN` | unset | Token `POST /admin/query` expects |
 | `EDGEGUARD_GIT_SHA` | unset | Deployed commit, reported by `/health` |
+| `EDGEGUARD_MISP_PUBLIC_URL` | unset | The address MISP's users open it at; when set, the REST API gives each report node its MISP page as `misp_report_url` (`<url>/eventReports/view/<uuid>`) |
 
 - **Production** is `EDGEGUARD_ENV` unset, empty or any value other than `dev`, `development`, `local`, `staging` and `test` (`stage` and `edge` included). In production both APIs refuse to start without `EDGEGUARD_API_KEY`, whatever `EDGEGUARD_ALLOW_UNAUTH` says, GraphQL introspection is blocked, `/docs` and `/redoc` are off and `/openapi.json` needs the key. In non-production an API without a key starts only on a loopback bind or with `EDGEGUARD_ALLOW_UNAUTH=1` ([ENVIRONMENTS.md](ENVIRONMENTS.md)).
 - `./install.sh` generates `EDGEGUARD_API_KEY` when it is blank. `GET /health` needs no key.
@@ -338,6 +340,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 - The rate limits count per client address; behind a reverse proxy every client shares the proxy's address, so raise `EDGEGUARD_RATE_LIMIT_GRAPHQL` (for example to `600/minute`) for integrations. An empty or invalid limit falls back to the default.
 - `POST /admin/query` refuses write clauses and needs the `X-Admin-Token` header and, when it is set, the API key; enabled without a token it answers 503.
 - `EDGEGUARD_GIT_SHA` is written into `.env` by `scripts/record_deployed_commit.sh`, which `./install.sh` runs; set it there, not as a shell export. Compose forwards it to `api` and `graphql` only. The REST and GraphQL `/health` responses report it as `git_sha` (null when unset) and STIX exports as the `X-EdgeGuard-Git-Sha` header ([DOCKER_SETUP_GUIDE.md](DOCKER_SETUP_GUIDE.md)).
+- `EDGEGUARD_MISP_PUBLIC_URL` is optional (a trailing slash is dropped); unset, the API gives no MISP link. `MISP_URL` is not used for it, because it is often an address only the pipeline reaches. Opening the link needs a MISP account, and an amber or red report opens only inside EdgeGuard's own MISP organisation. Compose forwards it to `api` and `graphql` only, as `EDGEGUARD_GIT_SHA`. A report node leaves every REST route only through its projection: its API fields, `node_label` and `text_withheld`, and no title, summary or other stated text unless its TLP is white, clear or green ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)).
 
 ---
 
@@ -473,10 +476,13 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL` (optional, `api` and `graphql` only): MISP's public address, from which the REST API links each report node to its MISP page (`misp_report_url`).
+- 2026-11-28 — The baseline postcheck's delivery check (INV-6) counts the `SOURCED_FROM` edges of a source's items; the edges of its report nodes (one per OTX pulse or CISA ICS advisory record) are left out.
+- 2026-11-28 — `EDGEGUARD_REPORT_SYNC_MAX_DELETIONS` (100; 0 disables deletion): the most report nodes one MISP → Neo4j sync may delete; `docker-compose.yml` forwards it.
 - 2026-11-08 — CISA ICS is on by default: `EDGEGUARD_ENABLE_CISA_ICS` defaults to `true`, and `false` turns the source off; the section is named "Source flags" and says which values turn a flag on. Report records: `MISPWriter.push_reports` writes new records to the `EdgeGuard-<source>-<date>-reports` companion event once the day event holds more attributes than `EDGEGUARD_MISP_EVENT_SPLIT_ABOVE`, which the split paragraph also states. `EDGEGUARD_DEFAULT_TLP` applies to attributes only: a report record without a known level is written as amber (distribution 0, `tlp:amber`), and an OTX pulse without a known level copies none of its text onto its items. The `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` row names the reads for `report_pending` records that a run that pushes makes beyond the cap (up to 100 advisories); `EDGEGUARD_THREATFOX_MAX_PER_RUN` counts ThreatFox IOC records, before the records of one value are merged into one indicator. `docker-compose.yml` does not forward `EDGEGUARD_CISA_ICS_BASE_URL`. The main text gives no measurement dates: the URLhaus export size (about 63,000 URLs, measured 2026-10-24) and the shared-malware counts of `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (from the 730-day baseline of 2026-11-03) are stated without them.
 - 2026-11-07 — Report records: a CISA ICS run reads the advisories of up to 100 records of its `report_pending` list for their records. The scheduled CISA ICS run's writer is given its task's end, so a failing streak of its item push also stops 10 minutes before that end.
 - 2026-11-07 — The OTX collector writes a report record per pulse: `EDGEGUARD_REPORT_MAX_INDICATORS`, `EDGEGUARD_MISP_REPORT_THROTTLE_SEC` and `EDGEGUARD_REPORT_PENDING_MAX_DAYS` take effect for it, and `EDGEGUARD_OTX_RETRY_PER_RUN` also bounds the fetches by id of the pulses whose record waits on `report_pending`. `EDGEGUARD_REPORT_PENDING_MAX_DAYS` also gives up a record whose source record keeps failing to be fetched. The scheduled OTX writer is given its task's end.

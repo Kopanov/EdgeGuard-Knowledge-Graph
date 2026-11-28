@@ -120,6 +120,15 @@ class TestKnobForwarding:
         assert "EDGEGUARD_GIT_SHA" not in services["airflow"]["environment"]
         assert "EDGEGUARD_GIT_SHA" not in _compose()["x-common-env"]
 
+    def test_misp_public_address_reaches_api_and_graphql_but_not_airflow(self):
+        # 2026-11-28: the REST API links each report node to its MISP page (``misp_report_url``) only when
+        # EDGEGUARD_MISP_PUBLIC_URL is set; airflow does not read it, and a changed value there would recreate it.
+        services = _compose()["services"]
+        for name in ("api", "graphql"):
+            assert services[name]["environment"].get("EDGEGUARD_MISP_PUBLIC_URL") == "${EDGEGUARD_MISP_PUBLIC_URL:-}"
+        assert "EDGEGUARD_MISP_PUBLIC_URL" not in services["airflow"]["environment"]
+        assert "EDGEGUARD_MISP_PUBLIC_URL" not in _compose()["x-common-env"]
+
     def test_graphql_depth_cap_is_forwarded(self):
         env = _compose()["services"]["graphql"]["environment"]
         assert _default_of(env["EDGEGUARD_GRAPHQL_MAX_DEPTH"], "EDGEGUARD_GRAPHQL_MAX_DEPTH") == ""

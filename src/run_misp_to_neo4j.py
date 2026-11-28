@@ -27,7 +27,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -35,7 +35,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 import urllib3
 
+import country_codes
 import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
+import log_guards
+import report_nodes
+import report_records
 from actor_name_hygiene import clean_actor_names
 from attack_platforms import canonical_attack_platforms
 from attack_revoked import load_revoked_ids
@@ -106,6 +110,7 @@ try:
         record_misp_fetch_fallback,
         record_pipeline_duration,
         record_sync_event_accounting,
+        record_sync_report_records,
     )
 
     _METRICS_AVAILABLE = True
@@ -194,6 +199,9 @@ def _pymisp_client_kwargs() -> Dict[str, Any]:
 # Configure logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+# 2026-11-28: PyMISP's DEBUG lines hold whole MISP answers (Event Report contents) and the API key; a DEBUG root
+# level must not open them up (``log_guards``).
+log_guards.pin_third_party_loggers()
 
 # Retry / circuit breaker (MISP timeouts live above for PyMISP + requests)
 MAX_RETRIES = 4
@@ -1963,6 +1971,126 @@ def apply_edgeguard_zone_metadata_to_stix_dict(obj_dict: Dict[str, Any], zone_la
         obj_dict["labels"] = zl.copy()
 
 
+# --------------------------------------------------------------------------- #
+# Report records (2026-11-28): the sync reads every event's Event Reports right after the event's fetch
+# (``_collect_event_reports``) and turns the records among them into report nodes in one phase after all event loops
+# (``_run_report_phase``): ``ThreatReport`` for an OTX pulse, ``VulnerabilityAdvisory`` for a CISA ICS advisory.
+# --------------------------------------------------------------------------- #
+
+# What became of each report row a run listed; ``listed`` is the sum of the others. ``written`` and ``unchanged``
+# count the accepted records, one per node; ``duplicate`` counts a row whose record another listed row of the run
+# also holds (MISP keeps one row per uuid, so only a change while the run reads gives one): one of the two is bound.
+# An item of a report answer that is no report row is no row: it is counted apart (``report_items_unreadable``).
+REPORT_ROW_OUTCOMES: Tuple[str, ...] = (
+    "listed",
+    "written",
+    "unchanged",
+    "duplicate",
+    "deleted_in_misp",
+    "rejected",
+    "invalid",
+    "not_record",
+    "failed",
+)
+# Why the run deleted a report node: its row is soft-deleted in MISP, its event no longer lists it, its event is gone.
+REPORT_DELETE_REASONS: Tuple[str, ...] = ("row_deleted", "absent_in_event", "event_gone")
+# Rows of neither report source (a report a MISP user added to another event) are counted under this source.
+REPORT_OTHER_SOURCE = "other"
+REPORT_STAT_SOURCES: Tuple[str, ...] = report_records.REPORT_SOURCES + (REPORT_OTHER_SOURCE,)
+# The members a record names, by kind, that the link pass resolves (``unresolved_<kind>`` on the node).
+REPORT_MEMBER_KINDS: Dict[str, Tuple[str, ...]] = {
+    report_records.SOURCE_OTX: ("indicators", "cves", "malware", "actors", "techniques", "sectors"),
+    report_records.SOURCE_CISA_ICS: ("cves", "sectors"),
+}
+# full: a full sync (no window, no sector); listed: a sector run; incremental: a windowed run.
+REPORT_PHASE_MODES: Tuple[str, ...] = ("full", "listed", "incremental")
+# At most this many uuids or refs name the rows of one aggregated log line.
+_REPORT_LOG_REFS = 10
+
+
+class EventReports(NamedTuple):
+    """The report rows of one event as the sync read them right after the event's fetch (``_collect_event_reports``).
+    The contents are read once (``report_records.read_content``) and not kept."""
+
+    event_id: str
+    info: Optional[str]  # ``Event.info``
+    orgc: Optional[Dict[str, Any]]  # the event's creator organisation (``id``, ``uuid``, ``name``)
+    event_tags: Optional[List[str]]  # the event's tag names; None when the answer carried no ``Tag``
+    path: str  # "view" (the event answer's ``EventReport``), "index" (``/eventReports/index``) or "" (not read)
+    tags_known: bool  # the rows carry their own tags (the view)
+    listing_complete: bool  # every report of the event was listed; False after a failed listing
+    rows: Tuple[report_records.ReportRow, ...]  # without their content
+    reads: Tuple[report_records.ContentRead, ...]  # one per row
+    skipped: int  # items of the answer that were no report rows
+
+
+class AcceptedReport(NamedTuple):
+    """A record that passed binding this run, as the report phase hands it to the link pass."""
+
+    record_ref: str
+    label: str
+    record: Dict[str, Any]
+    node: report_nodes.NodeRow
+    event_id: str
+    state: Optional[Dict[str, Any]]  # the node's stored state before this run (None: no node)
+    selected: bool  # its node was (re)written this run
+    written: bool  # the write succeeded
+
+
+def _numeric_key(value: str) -> Tuple[int, str]:
+    """Sort key of MISP ids: numbers in numeric order, then any other text."""
+    text = str(value)
+    return (int(text), "") if text.isdigit() else (1 << 62, text)
+
+
+def _report_phase_stats() -> Dict[str, Any]:
+    """The report counters of one run, every key present (``MISPToNeo4jSync.stats``)."""
+    return {
+        "report_records": {source: dict.fromkeys(REPORT_ROW_OUTCOMES, 0) for source in REPORT_STAT_SOURCES},
+        # Report steps that failed (the rule tables, listing, writer organisation, node states, node row, node write,
+        # restrict, links, reconcile, the phase itself); a value above 0 fails the run. Never part of
+        # ``total_errors`` or ``events_failed``.
+        "report_errors": 0,
+        "report_nodes_deleted": {
+            source: dict.fromkeys(REPORT_DELETE_REASONS, 0) for source in report_records.REPORT_SOURCES
+        },
+        # Report nodes a run did not delete because of EDGEGUARD_REPORT_SYNC_MAX_DELETIONS.
+        "report_deletions_refused": 0,
+        # Deleted rows whose node did not exist (nothing to delete).
+        "report_rows_seen_deleted": 0,
+        "report_records_description_edited": 0,
+        "report_records_rejected": {source: {} for source in REPORT_STAT_SOURCES},
+        # Items of a report answer that are no report rows (``EventReports.skipped``), by the source the event's name
+        # gives: not rows, so in no row outcome; ``report_records_rejected`` counts them as ``invalid/item``.
+        "report_items_unreadable": dict.fromkeys(REPORT_STAT_SOURCES, 0),
+        "report_tlp_tag_mismatch": 0,
+        # Records gated without their report tags (read through the reports index, no level carried), by source.
+        "report_tags_unread": {source: 0 for source in report_records.REPORT_SOURCES},
+        # EdgeGuard report nodes left on another node rule version after the writes (a full sync rewrites them).
+        "report_nodes_other_rules": 0,
+        # Rows that do not bind whose uuid is an EdgeGuard report node (kept), and those nodes restricted to a stricter
+        # TLP MISP now gives them (``_restrict_unbound_report_nodes``).
+        "report_unbound_rows_with_node": 0,
+        "report_nodes_restricted_unbound": 0,
+        "report_relink_deferred": 0,
+        "report_link_rows_written": 0,
+        "report_links_created": 0,
+        "report_links_deleted": 0,
+        "report_members_unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
+        "report_countries_unmapped": 0,
+        "ics_sector_values_unknown": 0,
+        "report_events": 0,
+        "report_phase_mode": None,
+        # OTX per-pulse copies on indicators (``_gate_otx_pulse_copies``).
+        "pulse_copies_dropped_at_sync": 0,
+        "otx_pulse_tlp_unknown": 0,
+    }
+
+
+class MispAnswerNotJson(ValueError):
+    """MISP answered a request with a body that is not JSON (the message names the path only, never the body)."""
+
+
 class MISPToNeo4jSync:
     """
     Synchronizes threat intelligence from MISP to Neo4j.
@@ -2106,7 +2234,16 @@ class MISPToNeo4jSync:
             "start_time": None,
             "end_time": None,
             "circuit_breaker_states": {},
+            # 2026-11-28: report records (``_run_report_phase``) and the OTX copy gate (``_gate_otx_pulse_copies``).
+            **_report_phase_stats(),
         }
+        # 2026-11-28: the report rows of every event of the run, by event id (``_collect_event_reports``; the last
+        # fetch of an event wins), and the event index rows by id (their ``Orgc``).
+        self._report_inbox: Dict[str, EventReports] = {}
+        self._event_index_rows: Dict[str, Dict[str, Any]] = {}
+        # Per event: indicators whose OTX copies the gate dropped, and OTX indicators without a known pulse TLP.
+        self._otx_gate_notes: Dict[str, Dict[str, int]] = {}
+        self._writer_org_failure: Optional[str] = None
         # Set when ``run()`` returns False so callers (e.g. baseline DAG) can surface a short reason.
         self._last_sync_failure_reason: Optional[str] = None
         self._consecutive_conn_failures: int = 0
@@ -2805,6 +2942,127 @@ class MISPToNeo4jSync:
             raise MispTransientServerError(f"MISP {response.status_code} on {path}", response=response)
         response.raise_for_status()
         return response.json()
+
+    @retry_with_backoff(max_retries=MAX_RETRIES)
+    def _misp_get_json(self, path: str) -> Any:
+        """GET a MISP path and return its JSON body (2026-11-28). A 5xx is raised as ``MispTransientServerError``
+        (retried), a 4xx as ``HTTPError`` (not retried), a body that is not JSON as ``MispAnswerNotJson``. Every
+        message names the path and the status only, never the body (``retry_with_backoff`` logs the message)."""
+        response = self.session.get(
+            f"{self.misp_url}{path}",
+            verify=SSL_VERIFY,
+            timeout=(MISP_CONNECT_TIMEOUT, MISP_REQUEST_TIMEOUT),
+        )
+        if response.status_code >= 500:
+            raise MispTransientServerError(f"MISP {response.status_code} on {path}", response=response)
+        if response.status_code >= 400:
+            raise requests.exceptions.HTTPError(f"MISP {response.status_code} on {path}", response=response)
+        try:
+            return response.json()
+        except ValueError:
+            raise MispAnswerNotJson(f"MISP answered {path} with a body that is not JSON") from None
+
+    @staticmethod
+    def _http_failure(exc: BaseException) -> str:
+        """``HTTP <status>`` of a failed MISP request, else the exception's type name (never its message)."""
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return f"HTTP {status}" if isinstance(status, int) else type(exc).__name__
+
+    def fetch_event_reports(self, event_id: str) -> Optional[report_records.ReportRowList]:
+        """The report rows of one event from ``GET /eventReports/index/event_id:<id>/context:all`` (2026-11-28).
+
+        Always this named form: ``/eventReports/index?event_id=<id>`` is answered with the reports of every event
+        (live check L4), and the default context leaves out the soft-deleted rows. The rows carry no tags
+        (``ReportRow.tags`` None). None, after ``[REPORT-SYNC-FAILED] event=<id> stage=listing <status or error
+        type>``, when MISP answers a 4xx, a body that is not a list, or keeps failing after the retries; the body is
+        never logged. The sync reads the index only for an event whose answer carried no ``EventReport`` list (the
+        paged fetch, a PyMISP or REST fallback)."""
+        key = str(event_id).strip()
+        if not key.isdigit():
+            logger.error("[REPORT-SYNC-FAILED] event=? stage=listing the event id is not a number")
+            return None
+        path = f"/eventReports/index/event_id:{key}/context:all"
+        try:
+            body = self._misp_get_json(path)
+        except Exception as exc:  # noqa: BLE001 — the failure is named by status or type, never by message
+            logger.error("[REPORT-SYNC-FAILED] event=%s stage=listing %s", key, self._http_failure(exc))
+            return None
+        rows = report_records.report_rows(body)
+        if rows is None:
+            logger.error(
+                "[REPORT-SYNC-FAILED] event=%s stage=listing a body that is not a list (%s)", key, type(body).__name__
+            )
+            return None
+        return rows
+
+    def fetch_event_report(self, report_uuid: str) -> Optional[report_records.ReportRow]:
+        """One report row from ``GET /eventReports/view/<uuid>`` (lower-case uuid, live check L2), or None after a
+        ``[REPORT-SYNC-FAILED] stage=report_view`` line (a uuid that is not canonical, a 4xx, a body that holds no
+        row, retries exhausted). Read by the link pass for a record its run did not list (2026-11-28)."""
+        uuid_text = str(report_uuid or "").strip().lower()
+        if not report_records.is_canonical_uuid(uuid_text):
+            logger.error("[REPORT-SYNC-FAILED] stage=report_view the report uuid is not canonical")
+            return None
+        try:
+            body = self._misp_get_json(f"/eventReports/view/{uuid_text}")
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[REPORT-SYNC-FAILED] uuid=%s stage=report_view %s", uuid_text, self._http_failure(exc))
+            return None
+        rows = report_records.report_rows([body]) if isinstance(body, dict) else None
+        if not rows or rows[0].uuid != uuid_text:
+            logger.error("[REPORT-SYNC-FAILED] uuid=%s stage=report_view the answer holds no such report", uuid_text)
+            return None
+        return rows[0]
+
+    def fetch_event_meta(self, event_id: str) -> Optional[Dict[str, Any]]:
+        """An event's metadata from ``POST /events/restSearch {eventid, metadata: true}`` (2026-11-28): ``info``,
+        ``orgc_id``, ``Orgc``, ``Tag``. ``{}`` when MISP lists no such event (it is gone, live check L12); None, after
+        a ``[REPORT-SYNC-FAILED] stage=event_meta`` line, when the request failed. Read by the reconcile to confirm
+        that an event is gone, and by the link pass for a record its run did not list."""
+        key = str(event_id).strip()
+        if not key.isdigit():
+            logger.error("[REPORT-SYNC-FAILED] event=? stage=event_meta the event id is not a number")
+            return None
+        try:
+            body = self._misp_post_json(
+                "/events/restSearch", {"eventid": key, "metadata": True, "returnFormat": "json"}
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[REPORT-SYNC-FAILED] event=%s stage=event_meta %s", key, self._http_failure(exc))
+            return None
+        rows = body.get("response") if isinstance(body, dict) else None
+        if not isinstance(rows, list):
+            logger.error("[REPORT-SYNC-FAILED] event=%s stage=event_meta an answer without a response list", key)
+            return None
+        for row in rows:
+            event = misp_event_object_to_event_dict(row)
+            if event is not None and str(event.get("id", "")).strip() == key:
+                return event
+        return {}
+
+    def _read_writer_org(self) -> Optional[Tuple[Optional[str], Optional[str]]]:
+        """The writer's organisation ``(org_id, org_uuid)`` from ``GET /users/view/me`` (``MISP_API_KEY`` is the
+        writer's and the sync's), or None when it cannot be read or names none; the reason (status or error type)
+        is kept in ``_writer_org_failure`` for the report phase's ``[REPORT-SYNC-FAILED] stage=org`` line."""
+        try:
+            body = self._misp_get_json("/users/view/me")
+        except Exception as exc:  # noqa: BLE001
+            self._writer_org_failure = self._http_failure(exc)
+            return None
+        org_id, org_uuid = report_records.org_of_user_answer(body)
+        if org_id is None and org_uuid is None:
+            self._writer_org_failure = "the answer names no organisation"
+            return None
+        return org_id, org_uuid
+
+    def _read_report_node_states(self) -> Optional[List[Dict[str, Any]]]:
+        """The stored state of every report node (``Neo4jClient.report_node_states``), or None when it cannot be
+        read."""
+        neo4j = getattr(self, "neo4j", None)
+        if neo4j is None:
+            return None
+        states = neo4j.report_node_states()
+        return states if isinstance(states, list) else None
 
     def fetch_event_details_paged(self, event_id: str, attribute_count: int = 0) -> Optional[Dict]:
         """Fetch an event as ``fetch_event_details`` does, without one ``/events/view`` (2026-10).
@@ -4293,6 +4551,80 @@ class MISPToNeo4jSync:
         except Exception:
             logger.debug("Metrics recording for a skipped ATT&CK value failed", exc_info=True)
 
+    def _gate_otx_pulse_copies(
+        self, item: Dict[str, Any], otx_meta: Dict[str, Any], tags: List[Dict[str, Any]], event_info: Any
+    ) -> None:
+        """The sync side of the OTX copy gate (2026-11-28, build spec PR4-11, B15).
+
+        An OTX indicator item carries copies of its pulse's text (``report_records.PULSE_COPY_KEYS``: name, tags,
+        references, targeted countries) and the IOC's own OTX text (``description``, ``pulse_author``); an OTX item of
+        type CVE carries the IOC's description. They are popped from the item (never set empty: the node keeps what a
+        public pulse wrote, ``coalesce`` in ``merge_indicators_batch``) unless the pulse's ``pulse_tlp``, the most
+        restrictive ``tlp:`` tag of the attribute and the most restrictive ``tlp:`` tag of its event are all white,
+        clear or green (an event tag restricts the copies as it restricts the event's report records); an item that
+        held one of them counts in ``pulse_copies_dropped_at_sync``. The item's ``tlp`` is raised to the strictest
+        known level of the pulse and the attribute's ``tlp:`` tags when that is stricter (the first tag gives the
+        item's ``tlp``; a ``tlp:`` tag of no known level counts as amber); an event tag never raises it (node TLPs
+        come from attribute tags for every source). A pulse without a known level (every attribute written before the
+        writer recorded ``pulse_tlp``) loses the copies but never raises the TLP, and counts in
+        ``otx_pulse_tlp_unknown``. One WARNING per event (``_flush_otx_gate_notes``). ``attack_ids``,
+        ``otx_industries`` and ``report_stated_zones`` stay: they drive links. Known residuals: a white pulse later
+        revised to amber keeps its white-era copies in MISP's ``OTX_META`` and in an indicator's
+        ``SOURCED_FROM.raw_data`` (set when the edge is created); an event ``tlp:`` tag added after the indicators were
+        synced does not remove the copies already on their nodes (the pop never writes an empty value)."""
+        pulse_level = report_records.tlp_level(otx_meta.get("pulse_tlp"))
+        attribute_tags = [t.get("name") for t in tags if isinstance(t, dict)]
+        event_tags: List[Any] = []
+        if isinstance(event_info, dict):
+            event_tags = [t.get("name") for t in normalize_misp_tag_list(event_info.get("Tag")) if isinstance(t, dict)]
+        attribute_level = report_records.most_restrictive_tlp_tag(attribute_tags)
+        tag_level = report_records.most_restrictive_tlp_tag(attribute_tags + event_tags)
+        event_key = str(event_info.get("id", "")) if isinstance(event_info, dict) else ""
+        stats = self.__dict__.setdefault("stats", {})
+        notes = self.__dict__.setdefault("_otx_gate_notes", {}).setdefault(event_key, {"dropped": 0, "unknown": 0})
+        if pulse_level is None:
+            stats["otx_pulse_tlp_unknown"] = int(stats.get("otx_pulse_tlp_unknown", 0) or 0) + 1
+            notes["unknown"] += 1
+        if pulse_level not in report_records.PUBLIC_TLP or tag_level not in report_records.PUBLIC_TLP:
+            held = False
+            for key in report_records.OTX_COPY_TEXT_KEYS:
+                if item.pop(key, None) not in (None, "", [], {}):
+                    held = True
+            if held:
+                stats["pulse_copies_dropped_at_sync"] = int(stats.get("pulse_copies_dropped_at_sync", 0) or 0) + 1
+                notes["dropped"] += 1
+        item_level = report_records.tlp_level(item.get("tlp"))
+        raise_to = [lvl for lvl in (pulse_level, attribute_level) if lvl in report_records.TLP_RANK]
+        if raise_to:
+            target = max(raise_to, key=report_records.TLP_RANK.__getitem__)
+            if item_level is None:
+                # No known level on the item: only a restricted level is set (a public one would claim one).
+                if target not in report_records.PUBLIC_TLP:
+                    item["tlp"] = target
+            elif report_records.TLP_RANK[target] > report_records.TLP_RANK[item_level]:
+                item["tlp"] = target
+
+    def _flush_otx_gate_notes(self, event_id: str) -> None:
+        """One WARNING per event for the OTX copy gate (``_gate_otx_pulse_copies``): ``[TLP-COPIES-DROPPED] event
+        <id>: <n>`` and ``[OTX-PULSE-TLP-UNKNOWN] event <id>: <n>`` (counts only)."""
+        notes = (getattr(self, "_otx_gate_notes", None) or {}).pop(str(event_id), None)
+        if not notes:
+            return
+        if notes.get("dropped"):
+            logger.warning(
+                "[TLP-COPIES-DROPPED] event %s: %d OTX indicator(s) lost their pulse copies, description and author "
+                "(the pulse or the attribute's tags are not white, clear or green)",
+                event_id,
+                notes["dropped"],
+            )
+        if notes.get("unknown"):
+            logger.warning(
+                "[OTX-PULSE-TLP-UNKNOWN] event %s: %d OTX indicator(s) state no known pulse TLP (written before "
+                "pulse_tlp was recorded): their pulse copies were dropped and their TLP kept",
+                event_id,
+                notes["unknown"],
+            )
+
     def parse_attribute(self, attr: Dict, event_info: Dict) -> Tuple[Optional[Dict], List[Dict]]:
         """
         Parse a MISP attribute into an EdgeGuard-compatible item.
@@ -4627,6 +4959,19 @@ class MISPToNeo4jSync:
             # record cites the pulse (``source_refs``). A CVE without the block (an older ``cve_references``
             # attribute, "Referenced in OTX pulse: <name>") names no pulse and is linked to no indicator.
             item.update(_vulnerability_report_ids(raw_comment, attr_misp_uuid))
+            # 2026-11-28: an OTX indicator of type CVE (``create_attribute``'s block, with the IOC's ``description``
+            # and the pulse's ``pulse_tlp``) passes the same copy gate as every OTX indicator: its description stays
+            # only for a public pulse whose tags are public, and its TLP is raised to a stricter known level. A
+            # pulse's ``cve_references`` block holds no description and no TLP and is not gated.
+            if not nvd_meta and raw_comment.startswith("OTX_META:"):
+                try:
+                    cve_otx_meta = _meta_object(json.loads(raw_comment[len("OTX_META:") :]), "OTX_META", attr_misp_uuid)
+                except ValueError:
+                    cve_otx_meta = {}
+                if "description" in cve_otx_meta or "pulse_tlp" in cve_otx_meta:
+                    self._gate_otx_pulse_copies(item, cve_otx_meta, tags, event_info)
+                    # The vulnerability item always names its description: None when the gate dropped it.
+                    item.setdefault("description", None)
             return self._with_provenance(item, relationships)
 
         # Handle threat actor
@@ -5333,6 +5678,9 @@ class MISPToNeo4jSync:
                 _stated_by_reports = _meta_report_stated_zones(otx_meta, "report_stated_zones", rids)
                 if _stated_by_reports:
                     item["report_stated_zones"] = _stated_by_reports
+                # 2026-11-28: the pulse's text and the IOC's own OTX text only from a white, clear or green pulse
+                # whose tags are public too; the item's TLP raised to a known stricter pulse level (build spec PR4-11).
+                self._gate_otx_pulse_copies(item, otx_meta, tags, event_info)
 
             # Enrich indicator with ThreatFox metadata
             if tf_meta:
@@ -6138,6 +6486,77 @@ class MISPToNeo4jSync:
     # Page size of the ``/attributes/restSearch`` fetch and chunk size of the Neo4j writes of a large event.
     _ATTR_PAGE_SIZE = 5000
 
+    def _collect_event_reports(
+        self,
+        event_id: str,
+        event_info: Any,
+        full_event: Dict[str, Any],
+        index_row: Optional[Dict[str, Any]],
+    ) -> None:
+        """Read the report rows of a fetched event into the report inbox (2026-11-28, build spec PR4-3).
+
+        ``EventReport`` is popped from *full_event*, so that its contents (20-40 MB for a companion event) never
+        reach ``parse_attribute``. A list there (the event view, PyMISP or REST answer) gives the rows with their tags
+        (``path`` "view"); without one (the paged fetch, or an answer without the key) the rows come from
+        ``fetch_event_reports`` (``path`` "index", no tags). Each row's content is read once
+        (``report_records.read_content``; a soft-deleted row's content is not parsed) and dropped.
+
+        The entry (``EventReports``) holds the event's name, its creator organisation (the ``/events/index`` row's
+        ``Orgc``, else the answer's) and tag names, and ``listing_complete``. A failed listing is not counted here:
+        the report phase counts the entries of the final inbox, so an event that recovers on the retry pass is no
+        error. A retry overwrites the entry (the last fetch wins). Never raises: an error leaves an entry with
+        ``listing_complete`` False, logged with its stage and type, and the attributes are processed as before."""
+        key = str(event_id)
+        inbox = self.__dict__.setdefault("_report_inbox", {})
+        stage = "view"
+        info: Optional[str] = None
+        orgc: Optional[Dict[str, Any]] = None
+        event_tags: Optional[List[str]] = None
+        try:
+            raw = full_event.pop("EventReport", None) if isinstance(full_event, dict) else None
+            event = full_event if isinstance(full_event, dict) else {}
+            index = index_row if isinstance(index_row, dict) else {}
+            for candidate in (event.get("info"), index.get("info"), event_info):
+                if isinstance(candidate, str):
+                    info = candidate
+                    break
+            orgc = self._event_orgc(index, event)
+            if "Tag" in event:
+                names = (t.get("name") for t in normalize_misp_tag_list(event.get("Tag")))
+                event_tags = [n for n in names if isinstance(n, str)]
+            if isinstance(raw, list):
+                rows = report_records.report_rows(raw)
+                path, tags_known = "view", True
+            else:
+                stage = "listing"
+                rows = self.fetch_event_reports(key)
+                path, tags_known = "index", False
+            if rows is None:
+                inbox[key] = EventReports(key, info, orgc, event_tags, path, tags_known, False, (), (), 0)
+                return
+            skipped = int(getattr(rows, "skipped", 0) or 0)
+            reads = tuple(report_records.read_content(r.content, parse=r.deleted is False) for r in rows)
+            kept = tuple(r._replace(content=None) for r in rows)
+            inbox[key] = EventReports(key, info, orgc, event_tags, path, tags_known, True, kept, reads, skipped)
+        except Exception as exc:  # noqa: BLE001 — the reports never stop the event's attributes
+            logger.error("[REPORT-SYNC-FAILED] event=%s stage=%s %s", key, stage, type(exc).__name__)
+            inbox[key] = EventReports(key, info, orgc, event_tags, "", False, False, (), (), 0)
+
+    @staticmethod
+    def _event_orgc(index_row: Dict[str, Any], event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The event's creator organisation (``id``, ``uuid``, ``name``): the ``/events/index`` row's ``Orgc``,
+        completed from the event answer's ``Orgc`` and ``orgc_id``; None when neither names one."""
+        out: Dict[str, Any] = {}
+        for holder in (index_row, event):
+            orgc = holder.get("Orgc")
+            if isinstance(orgc, dict):
+                for field in ("id", "uuid", "name"):
+                    if out.get(field) in (None, "") and orgc.get(field) not in (None, ""):
+                        out[field] = orgc.get(field)
+            if out.get("id") in (None, "") and holder.get("orgc_id") not in (None, ""):
+                out["id"] = holder.get("orgc_id")
+        return out or None
+
     def _process_single_event(self, event_id: str, event_info: str, attribute_count: int = 0) -> Tuple[int, int, int]:
         """Process one MISP event: fetch → parse → merge → relationships.
 
@@ -6180,6 +6599,19 @@ class MISPToNeo4jSync:
             self.stats["events_unfetchable"] = int(self.stats.get("events_unfetchable", 0) or 0) + 1
             return 0, 0, 1
 
+        # 2026-11-28: the event's reports, right after the fetch and before any return below (an incremental run in
+        # which no attribute changed, an event without items, the large-event path); the rows go into the report
+        # inbox, the report phase of ``run()`` writes them (build spec PR4-3). ``EventReport`` leaves the event here.
+        index_rows = getattr(self, "_event_index_rows", None) or {}
+        self._collect_event_reports(event_id, event_info, full_event, index_rows.get(str(event_id)))
+        try:
+            return self._process_fetched_event(event_id, full_event)
+        finally:
+            self._flush_otx_gate_notes(str(event_id))
+
+    def _process_fetched_event(self, event_id: str, full_event: Dict[str, Any]) -> Tuple[int, int, int]:
+        """The attributes of a fetched event (``_process_single_event``): parse, merge, relationships; on an
+        incremental run only the attributes changed since the window start."""
         attributes = coerce_misp_attribute_list(full_event.get("Attribute"))
         attr_count = len(attributes)
 
@@ -6509,6 +6941,799 @@ class MISPToNeo4jSync:
 
         return total_parsed, cross_rel_defs, total_errors
 
+    # ------------------------------------------------------------------ #
+    # The report phase (2026-11-28, build spec PR4-4, PR4-5, §3.1-§3.8)
+    # ------------------------------------------------------------------ #
+
+    def _report_error(self, stage: str, detail: str) -> None:
+        """Count one failed report step (``report_errors``, which fails the run) and log it: ``[REPORT-SYNC-FAILED]
+        stage=<stage> <detail>``. *detail* holds ids, counts and error type names only."""
+        self.stats["report_errors"] = int(self.stats.get("report_errors", 0) or 0) + 1
+        logger.error("[REPORT-SYNC-FAILED] stage=%s %s", stage, detail)
+
+    def _report_relink_due(self) -> bool:
+        """Whether a report node whose record this run did not list is due for re-linking (build spec PR5-7: its
+        links pending, its link rules changed, or unresolved members past their retry time). The re-link query
+        comes with the link writer; until then no record is due."""
+        return False
+
+    def _run_report_link_pass(self, accepted: List[AcceptedReport], mode: str) -> Dict[str, Any]:
+        """The link pass over every record accepted this run, written or not (build spec PR5): one pass after all
+        event loops, so that every target a record names is in the graph. It decides per link type what to rebuild
+        and returns its counts: ``rows_written``, ``created``, ``deleted``, ``deferred`` (re-links beyond the run's
+        bound), ``errors`` (link writes that failed; they join ``report_errors``) and ``unresolved`` (members the graph
+        does not hold, by source and kind).
+
+        Filled by the link writer (``Neo4jClient.write_report_links``, PR5). Until then it writes no link and returns
+        zero counts; the node write marks a record whose content changed ``links_pending``, so the first run with the
+        link writer links it."""
+        return {
+            "rows_written": 0,
+            "created": 0,
+            "deleted": 0,
+            "deferred": 0,
+            "errors": 0,
+            "unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
+        }
+
+    def _run_report_phase(self, mode: str) -> None:
+        """Turn the report rows of the run's inbox into report nodes (2026-11-28, build spec PR4-4).
+
+        Runs once, after the first pass, the deferred large events and the retry pass, and before
+        ``apply_sector_labels``. *mode*: ``full`` (no window, no sector: every accepted record is written, and the
+        global sweep may delete nodes whose event is gone), ``listed`` (a sector run) or ``incremental`` (a record is
+        written when its node is absent or its stored state differs). Steps, in order:
+
+        1. Neo4j unavailable (3 consecutive connection failures): one report error, nothing else;
+        2. nothing listed and nothing due for re-linking on a run that is not full: nothing to do;
+        3. every event whose reports could not be listed counts one report error (its nodes are kept);
+        4. one read of the stored node states (``Neo4jClient.report_node_states``); a failure is a report error;
+        5./6. binding of every row (``report_records.classify_report``), the writer's organisation read once and only
+           when a row reaches that step; an organisation that cannot be read is a report error and nothing is written
+           or deleted;
+        7. a source whose rows were all rejected for their organisation is a report error (``[REPORT-BINDING-ORG]``);
+        8. the gating TLP (``report_records.sync_gating_tlp``) and node row (``report_nodes.node_row``) per record;
+        9. the selection (above), 10. the node writes; the count of nodes left on another node rule version
+           (``_count_report_nodes_of_other_rules``); a node whose row no longer binds restricted when MISP now gives
+           it a stricter TLP (``_restrict_unbound_report_nodes``, tighten only); the link pass
+           (``_run_report_link_pass``); the reconcile of deleted and gone records (``_reconcile_reports``).
+
+        Counts go to ``stats`` (``report_records`` by source and outcome, ``report_errors`` and the rest of
+        ``_report_phase_stats``); the run summary logs them and ``run()`` exports them. An exception stops the phase as
+        one report error (its type only). Logs hold event ids, uuids, record refs of accepted records, counts, reason
+        codes and error types; never a report's text, an answer body or an error message."""
+        if mode not in REPORT_PHASE_MODES:
+            raise ValueError(f"unknown report phase mode {mode!r}")
+        self.stats["report_phase_mode"] = mode
+        try:
+            self._report_phase(mode)
+        except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+            self._report_error("phase", f"{type(exc).__name__}: the report phase stopped")
+
+    def _report_phase(self, mode: str) -> None:
+        stats = self.stats
+        inbox: Dict[str, EventReports] = dict(getattr(self, "_report_inbox", None) or {})
+        stats["report_events"] = sum(1 for entry in inbox.values() if entry.rows)
+        if int(getattr(self, "_consecutive_conn_failures", 0) or 0) >= 3:
+            self._report_error("phase", "Neo4j unavailable: no report node written or deleted")
+            return
+        if not inbox and mode != "full" and not self._report_relink_due():
+            return
+        incomplete = sorted((key for key, entry in inbox.items() if not entry.listing_complete), key=_numeric_key)
+        if incomplete:
+            stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + len(incomplete)
+            logger.error(
+                "[REPORT-SYNC-FAILED] stage=listing %d event(s) whose reports could not be listed; their report "
+                "nodes are kept: %s",
+                len(incomplete),
+                ", ".join(incomplete[:20]) + (" ..." if len(incomplete) > 20 else ""),
+            )
+        states = self._read_report_node_states()
+        if states is None:
+            self._report_error("node_states", "the stored report node states could not be read: no report node written")
+            return
+        by_ref = {s["record_ref"]: s for s in states if isinstance(s, dict) and isinstance(s.get("record_ref"), str)}
+        stored_uuids = {
+            str(s.get("uuid") or "").lower()
+            for s in states
+            if isinstance(s, dict) and s.get("edgeguard_managed") is True and s.get("uuid")
+        }
+        bound = self._bind_report_rows(inbox, mode=mode, stored_uuids=stored_uuids)
+        if bound is None:
+            return
+        accepted = self._write_report_nodes(bound, by_ref, mode)
+        self._count_report_nodes_of_other_rules(states, accepted)
+        self._restrict_unbound_report_nodes(states, accepted)
+        links = self._run_report_link_pass(accepted, mode)
+        stats["report_link_rows_written"] = int(links.get("rows_written", 0) or 0)
+        stats["report_links_created"] = int(links.get("created", 0) or 0)
+        stats["report_links_deleted"] = int(links.get("deleted", 0) or 0)
+        stats["report_relink_deferred"] = int(links.get("deferred", 0) or 0)
+        stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + int(links.get("errors", 0) or 0)
+        for source, kinds in (links.get("unresolved") or {}).items():
+            stats["report_members_unresolved"].setdefault(source, {}).update(kinds)
+        self._reconcile_reports(inbox, states, mode)
+
+    @staticmethod
+    def _report_row_source(read: report_records.ContentRead, entry: EventReports) -> str:
+        """The source a row counts under: its record's, else the one its event's name gives, else ``other``."""
+        record = read.record
+        if isinstance(record, dict) and record.get("source") in report_records.REPORT_SOURCES:
+            return str(record["source"])
+        return report_records.event_source(entry.info) or REPORT_OTHER_SOURCE
+
+    def _bind_report_rows(
+        self,
+        inbox: Dict[str, EventReports],
+        *,
+        mode: str = "full",
+        stored_uuids: Optional[set] = None,
+    ) -> Optional[List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]]]:
+        """Steps 5 to 7 of the report phase: bind every row, count it, log the rejected and invalid ones per event,
+        and return the accepted records (one per ``record_ref``: of two listings, the newer report timestamp, else the
+        later event; the other row counts ``duplicate``, ``[REPORT-SYNC-DUPLICATE]``). None when the writer's
+        organisation could not be read (a report error; nothing is written).
+
+        An item of a report answer that is no report row (``EventReports.skipped``) is no row: it counts in
+        ``report_items_unreadable`` (and as ``invalid/item`` in ``report_records_rejected``) under the source its
+        event's name gives, logged per event (``[REPORT-SYNC-ITEM]``). The rows that do not bind (invalid, rejected,
+        not a record) are kept in ``_report_unbound`` for ``_restrict_unbound_report_nodes``.
+
+        A systematic organisation mismatch (step 7) fails the run: a source of which no record was accepted and whose
+        rows were all rejected for their organisation. On an incremental run, whose window may hold only another
+        organisation's copy, it fails only when one of those rows is a node EdgeGuard wrote (*stored_uuids*: a record
+        this deployment wrote, now seen under another organisation); otherwise it is a WARNING (the ``rejected``
+        counter and its alert still count the rows)."""
+        stats = self.stats
+        records = stats["report_records"]
+        rejected_counter = stats["report_records_rejected"]
+        unreadable_items = stats.setdefault("report_items_unreadable", {})
+        org_cache: Dict[str, Any] = {}
+        unbound: List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]] = []
+        self._report_unbound = unbound
+        stored = stored_uuids or set()
+
+        def writer_org() -> Tuple[Optional[str], Optional[str]]:
+            if "org" not in org_cache:
+                org_cache["org"] = self._read_writer_org()
+            org = org_cache["org"]
+            if org is None:
+                raise report_records.WriterOrgUnknown("no writer organisation")
+            return org
+
+        not_bound = 0
+        accepted_by_source: Dict[str, int] = {}
+        org_rejected_by_source: Dict[str, int] = {}
+        org_rejected_stored: Dict[str, int] = {}
+        chosen: Dict[str, Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]] = {}
+        for entry in inbox.values():
+            if not entry.rows and not entry.skipped:
+                continue
+            tallies: Dict[str, Dict[str, int]] = {report_records.KIND_REJECTED: {}, report_records.KIND_INVALID: {}}
+            first: Dict[str, List[str]] = {report_records.KIND_REJECTED: [], report_records.KIND_INVALID: []}
+            if entry.skipped:
+                items = int(entry.skipped)
+                item_source = report_records.event_source(entry.info) or REPORT_OTHER_SOURCE
+                unreadable_items[item_source] = int(unreadable_items.get(item_source, 0) or 0) + items
+                item_reasons = rejected_counter.setdefault(item_source, {})
+                item_reasons["invalid/item"] = item_reasons.get("invalid/item", 0) + items
+                logger.warning(
+                    "[REPORT-SYNC-ITEM] event=%s: %d item(s) of the report answer are no report rows (not read, no row "
+                    "outcome; counted invalid/item)",
+                    entry.event_id,
+                    items,
+                )
+            trusted = bool(is_attribute_creator_trusted({"Orgc": entry.orgc or {}})[0])
+            for row, content in zip(entry.rows, entry.reads, strict=True):
+                source = self._report_row_source(content, entry)
+                counts = records.setdefault(source, dict.fromkeys(REPORT_ROW_OUTCOMES, 0))
+                counts["listed"] += 1
+                try:
+                    read = report_records.classify_report(
+                        row,
+                        event_id=entry.event_id,
+                        event_info=entry.info,
+                        event_orgc=entry.orgc,
+                        writer_org=writer_org,
+                        trusted=trusted,
+                        content_read=content,
+                    )
+                except report_records.WriterOrgUnknown:
+                    not_bound += 1
+                    counts["failed"] += 1
+                    continue
+                if read.kind == report_records.KIND_RECORD and read.record is not None:
+                    accepted_by_source[source] = accepted_by_source.get(source, 0) + 1
+                    ref = str(read.record["record_ref"])
+                    prior = chosen.get(ref)
+                    if prior is not None:
+                        newer = (row.timestamp or -1) >= (prior[1].timestamp or -1)
+                        logger.warning(
+                            "[REPORT-SYNC-DUPLICATE] %s is listed in events %s and %s; the row of event %s is kept, "
+                            "the other counts duplicate",
+                            ref,
+                            prior[0].event_id,
+                            entry.event_id,
+                            entry.event_id if newer else prior[0].event_id,
+                        )
+                        # One of the two rows is bound (one node); the other is no node, so never written or
+                        # unchanged (INV-7 compares those with the nodes).
+                        counts["duplicate"] += 1
+                        if not newer:
+                            continue
+                    chosen[ref] = (entry, row, read)
+                elif read.kind == report_records.KIND_DELETED:
+                    counts["deleted_in_misp"] += 1
+                elif read.kind == report_records.KIND_NOT_RECORD:
+                    counts["not_record"] += 1
+                    unbound.append((entry, row, read))
+                else:
+                    kind, reason = read.kind, str(read.reason)
+                    counts[kind] += 1
+                    unbound.append((entry, row, read))
+                    by_reason = rejected_counter.setdefault(source, {})
+                    by_reason[f"{kind}/{reason}"] = by_reason.get(f"{kind}/{reason}", 0) + 1
+                    tallies[kind][reason] = tallies[kind].get(reason, 0) + 1
+                    if read.uuid and len(first[kind]) < _REPORT_LOG_REFS:
+                        first[kind].append(read.uuid)
+                    if kind == report_records.KIND_REJECTED and reason in ("org", "org_untrusted"):
+                        org_rejected_by_source[source] = org_rejected_by_source.get(source, 0) + 1
+                        if row.uuid in stored:
+                            org_rejected_stored[source] = org_rejected_stored.get(source, 0) + 1
+            for kind, token in ((report_records.KIND_REJECTED, "REJECTED"), (report_records.KIND_INVALID, "INVALID")):
+                if tallies[kind]:
+                    logger.error(
+                        "[REPORT-SYNC-%s] event=%s %s first uuids: %s",
+                        token,
+                        entry.event_id,
+                        " ".join(f"{reason}={n}" for reason, n in sorted(tallies[kind].items())),
+                        ", ".join(first[kind]) or "-",
+                    )
+        if not_bound:
+            self._report_error(
+                "org",
+                f"the writer's organisation could not be read from /users/view/me "
+                f"({self._writer_org_failure or 'no answer'}): {not_bound} report row(s) not bound; no report node "
+                "written or deleted",
+            )
+            return None
+        for source, n in sorted(org_rejected_by_source.items()):
+            if not n or accepted_by_source.get(source):
+                continue
+            if mode != "incremental":
+                stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + 1
+                logger.error(
+                    "[REPORT-BINDING-ORG] %s: %d report row(s) rejected because their event's creator organisation "
+                    "is not the writer's (/users/view/me) or not on EDGEGUARD_TRUSTED_MISP_ORG_*, and no record of "
+                    "the source was accepted: check MISP_API_KEY and the events' Orgc",
+                    source,
+                    n,
+                )
+            elif org_rejected_stored.get(source):
+                stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + 1
+                logger.error(
+                    "[REPORT-BINDING-ORG] %s: %d report row(s) rejected because their event's creator organisation "
+                    "is not the writer's (/users/view/me) or not on EDGEGUARD_TRUSTED_MISP_ORG_*, %d of them records "
+                    "EdgeGuard wrote before (their nodes are kept): check MISP_API_KEY and the events' Orgc",
+                    source,
+                    n,
+                    org_rejected_stored[source],
+                )
+            else:
+                logger.warning(
+                    "[REPORT-BINDING-ORG] %s: %d report row(s) rejected because their event's creator organisation "
+                    "is not the writer's, and the run's window holds no accepted record of the source; none is a "
+                    "record EdgeGuard wrote (another organisation's copy), so the run does not fail",
+                    source,
+                    n,
+                )
+        for _entry, row, read in chosen.values():
+            if read.description_edited and read.record is not None:
+                stats["report_records_description_edited"] = (
+                    int(stats.get("report_records_description_edited", 0) or 0) + 1
+                )
+                logger.info(
+                    "[REPORT-SYNC-EDITED] uuid=%s record_ref=%s: the description was edited in MISP after the "
+                    "record was written (accepted; the block's digest no longer covers it)",
+                    row.uuid,
+                    read.record["record_ref"],
+                )
+        return list(chosen.values())
+
+    @staticmethod
+    def _report_state_equal(props: Dict[str, Any], state: Optional[Dict[str, Any]]) -> bool:
+        """Whether a node's stored state equals its row's state key (build spec PR4-4 step 9): the report timestamp,
+        the record digest, the gating TLP, the report tags' TLP, the event ids and the node rule version."""
+        if state is None:
+            return False
+        stored = (
+            state.get("misp_report_timestamp"),
+            state.get("record_digest"),
+            state.get("tlp"),
+            state.get("report_tag_tlp"),
+            [str(x) for x in (state.get("misp_event_ids") or [])],
+            state.get("node_rules_version"),
+        )
+        current = (
+            props.get("misp_report_timestamp"),
+            props.get("record_digest"),
+            props.get("tlp"),
+            props.get("report_tag_tlp"),
+            [str(x) for x in (props.get("misp_event_ids") or [])],
+            props.get("node_rules_version"),
+        )
+        return stored == current
+
+    def _write_report_nodes(
+        self,
+        bound: List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]],
+        by_ref: Dict[str, Dict[str, Any]],
+        mode: str,
+    ) -> List[AcceptedReport]:
+        """Steps 8 to 10 (node part) of the report phase: the gating TLP and node row of every accepted record, the
+        selection, and the writes (``Neo4jClient.merge_reports_batch``, per label). A record whose row cannot be built
+        or whose write fails counts ``failed`` and one report error."""
+        stats = self.stats
+        records = stats["report_records"]
+        prepared: List[Tuple[str, Dict[str, Any], report_nodes.NodeRow, str, Optional[Dict[str, Any]], bool]] = []
+        mismatched: List[str] = []
+        unmapped_countries: List[str] = []
+        unknown_sectors: List[Tuple[str, str]] = []
+        tags_unread: Dict[str, int] = {}  # event id -> records gated without their report tags
+        unread_by_source = stats.setdefault("report_tags_unread", {})
+        for entry, row, read in bound:
+            record = read.record or {}
+            ref, source = str(record.get("record_ref")), str(record.get("source"))
+            state = by_ref.get(ref)
+            carried = state.get("report_tag_tlp") if state else None
+            if row.tags is None and report_records.tlp_level(carried) is None:
+                # Read through the reports index (no Tag on MISP 2.5.50, nor on /eventReports/view) and no level
+                # carried from a view read: the block and the event's tags gate it, a report tag is not known.
+                tags_unread[entry.event_id] = tags_unread.get(entry.event_id, 0) + 1
+                unread_by_source[source] = int(unread_by_source.get(source, 0) or 0) + 1
+            tlp, report_tag_tlp = report_records.sync_gating_tlp(record.get("tlp"), entry.event_tags, row.tags, carried)
+            if report_records.report_tlp_tag_mismatch(record.get("tlp"), report_tag_tlp):
+                mismatched.append(ref)
+            try:
+                node = report_nodes.node_row(
+                    record,
+                    misp_event_id=entry.event_id,
+                    misp_report_timestamp=row.timestamp,
+                    tlp=tlp,
+                    report_tag_tlp=report_tag_tlp,
+                    description_edited=read.description_edited,
+                )
+            except Exception as exc:  # noqa: BLE001 — a defect of one record's row; counted, never its text
+                records[source]["failed"] += 1
+                self._report_error("node_row", f"{ref}: {type(exc).__name__}")
+                continue
+            unmapped_countries.extend(node.unmapped.get("countries", ()))
+            unknown_sectors.extend((ref, value) for value in node.unmapped.get("ics_sectors", ()))
+            selected = mode != "incremental" or not self._report_state_equal(node.props, state)
+            prepared.append((source, record, node, entry.event_id, state, selected))
+        for event_id, n in sorted(tags_unread.items(), key=lambda kv: _numeric_key(kv[0])):
+            logger.warning(
+                "[REPORT-TAGS-UNREAD] event=%s: %d record(s) gated without their report tags (read through the "
+                "reports index, no report tag level stored on the node); a report-level tlp: tag applies after the "
+                "event is read through its view",
+                event_id,
+                n,
+            )
+        stats["report_tlp_tag_mismatch"] = len(mismatched)
+        if mismatched:
+            logger.warning(
+                "[REPORT-TLP-TAG-MISMATCH] %d record(s) whose report tags state another TLP than their block (the "
+                "stricter level gates them): %s",
+                len(mismatched),
+                ", ".join(mismatched[:_REPORT_LOG_REFS]),
+            )
+        line = country_codes.unmapped_line(unmapped_countries)
+        stats["report_countries_unmapped"] = len({" ".join(n.split()) for n in unmapped_countries if n.strip()})
+        if line:
+            logger.warning(line)
+        distinct_sectors = sorted(set(unknown_sectors))
+        stats["ics_sector_values_unknown"] = len(distinct_sectors)
+        for ref, value in distinct_sectors[:50]:
+            logger.warning("[ICS-SECTOR-UNKNOWN] %s %s", ref, value)
+        if len(distinct_sectors) > 50:
+            logger.warning(
+                "[ICS-SECTOR-UNKNOWN] %d more sector values outside the CISA names", len(distinct_sectors) - 50
+            )
+
+        written: set = set()
+        neo4j = getattr(self, "neo4j", None)
+        for label in report_nodes.REPORT_NODE_LABELS:
+            rows = [node for _s, _r, node, _e, _st, selected in prepared if selected and node.label == label]
+            if not rows:
+                continue
+            try:
+                result = neo4j.merge_reports_batch(label, rows, states=by_ref)  # type: ignore[union-attr]
+                written |= set(result.written)
+            except Exception as exc:  # noqa: BLE001 — every row of the label counts as failed below
+                logger.error("[REPORT-SYNC-FAILED] stage=node_write %s: %s", label, type(exc).__name__)
+        accepted: List[AcceptedReport] = []
+        failed = 0
+        for source, record, node, event_id, state, selected in prepared:
+            ok = selected and node.record_ref in written
+            if not selected:
+                records[source]["unchanged"] += 1
+            elif ok:
+                records[source]["written"] += 1
+            else:
+                records[source]["failed"] += 1
+                failed += 1
+            accepted.append(AcceptedReport(node.record_ref, node.label, record, node, event_id, state, selected, ok))
+        if failed:
+            stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + failed
+        return accepted
+
+    @staticmethod
+    def _managed_report_states(states: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The stored states of the report nodes EdgeGuard wrote (``edgeguard_managed``, a report label, a
+        ``record_ref``)."""
+        return [
+            s
+            for s in states
+            if isinstance(s, dict)
+            and s.get("edgeguard_managed") is True
+            and s.get("label") in report_nodes.REPORT_NODE_LABELS
+            and isinstance(s.get("record_ref"), str)
+            and s.get("record_ref")
+        ]
+
+    def _count_report_nodes_of_other_rules(self, states: List[Dict[str, Any]], accepted: List[AcceptedReport]) -> None:
+        """Count the EdgeGuard report nodes still on another node rule version after the node writes
+        (``report_nodes_other_rules``; 2026-11-28). An incremental run writes again only the records of the events it
+        lists, so after a change of the node rules (zone tables and keywords, ``EDGEGUARD_ZONE_DETECT_THRESHOLD``, the
+        ICS sector and country tables, the text caps, the schema) the others keep the old values until a full sync
+        writes them: one WARNING ``[REPORT-SYNC-RULES]`` with the count by label (counts only)."""
+        current = report_nodes.node_rules_version()
+        rewritten = {a.record_ref for a in accepted if a.written}
+        by_label: Dict[str, int] = {}
+        for state in self._managed_report_states(states):
+            if state.get("node_rules_version") != current and state["record_ref"] not in rewritten:
+                by_label[str(state["label"])] = by_label.get(str(state["label"]), 0) + 1
+        total = sum(by_label.values())
+        self.stats["report_nodes_other_rules"] = total
+        if total:
+            logger.warning(
+                "[REPORT-SYNC-RULES] %d report node(s) were written under another node rule version (%s); an "
+                "incremental run writes again only the records of the events it lists; a full sync "
+                "(NEO4J_FULL_SYNC=true) writes them all",
+                total,
+                ", ".join(f"{label} {n}" for label, n in sorted(by_label.items())),
+            )
+
+    def _restrict_unbound_report_nodes(self, states: List[Dict[str, Any]], accepted: List[AcceptedReport]) -> None:
+        """A row that no longer binds keeps its node, never at a TLP looser than MISP now gives it (2026-11-28).
+
+        A row of the run that is invalid (with a canonical uuid), rejected or not a record (``_report_unbound``) and
+        whose uuid is an EdgeGuard node no record accepted this run wrote keeps that node, which is not deleted for it
+        (``_reconcile_reports``). Such rows are counted (``report_unbound_rows_with_node``) and named, uuid and the
+        node's ``record_ref`` only, in one WARNING per event (``[REPORT-SYNC-UNBOUND]``). When the most restrictive of
+        the event's ``tlp:`` tags, the report's own (the view's tags, else the level the node carries) and the node's
+        stored ``tlp`` is restricted and stricter than the stored ``tlp``, the node is rewritten in place at that
+        level as a restricted node (``Neo4jClient.restrict_report_nodes``: only ``RESTRICTED_KEEP`` stays, no sector
+        label), counted in ``report_nodes_restricted_unbound`` and logged ``[REPORT-SYNC-TLP-TIGHTENED]``. It never
+        loosens a TLP and never deletes; a failed rewrite is a report error (``stage=restrict``)."""
+        unbound = list(getattr(self, "_report_unbound", None) or [])
+        stats = self.stats
+        stats.setdefault("report_unbound_rows_with_node", 0)
+        stats.setdefault("report_nodes_restricted_unbound", 0)
+        if not unbound:
+            return
+        by_uuid = {str(s.get("uuid") or "").lower(): s for s in self._managed_report_states(states) if s.get("uuid")}
+        taken = {str(a.node.uuid).lower() for a in accepted}
+        seen: set = set()
+        kept: Dict[str, List[str]] = {}
+        plans: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        plan_events: Dict[str, Tuple[str, str]] = {}  # record_ref -> (event id, uuid)
+        for entry, row, _read in unbound:
+            uuid = row.uuid
+            if not report_records.is_canonical_uuid(uuid) or uuid in taken or uuid in seen:
+                continue
+            state = by_uuid.get(uuid)
+            if state is None:
+                continue
+            seen.add(uuid)
+            ref = str(state["record_ref"])
+            stats["report_unbound_rows_with_node"] += 1
+            kept.setdefault(entry.event_id, []).append(f"{uuid}={ref}")
+            stored = report_records.tlp_level(state.get("tlp"))
+            if row.tags is not None:
+                report_level = report_records.most_restrictive_tlp_tag(row.tags)
+            else:
+                report_level = report_records.tlp_level(state.get("report_tag_tlp"))
+            event_level = report_records.most_restrictive_tlp_tag(entry.event_tags or [])
+            levels = [lvl for lvl in (stored, event_level, report_level) if lvl in report_records.TLP_RANK]
+            if not levels:
+                continue
+            level = max(levels, key=report_records.TLP_RANK.__getitem__)
+            if level in report_records.PUBLIC_TLP:
+                continue
+            if stored is not None and report_records.TLP_RANK[level] <= report_records.TLP_RANK[stored]:
+                continue
+            plans.setdefault(str(state["label"]), {})[ref] = {
+                "record_ref": ref,
+                "tlp": level,
+                "report_tag_tlp": report_level,
+            }
+            plan_events[ref] = (entry.event_id, uuid)
+        for event_id, names in sorted(kept.items(), key=lambda kv: _numeric_key(kv[0])):
+            logger.warning(
+                "[REPORT-SYNC-UNBOUND] event=%s: %d row(s) that do not bind still have a report node (kept, not "
+                "written): %s",
+                event_id,
+                len(names),
+                ", ".join(names[:_REPORT_LOG_REFS]) + (" ..." if len(names) > _REPORT_LOG_REFS else ""),
+            )
+        if not plans:
+            return
+        neo4j = getattr(self, "neo4j", None)
+        tightened: Dict[str, List[str]] = {}
+        for label, rows in sorted(plans.items()):
+            try:
+                result = neo4j.restrict_report_nodes(label, list(rows.values()))  # type: ignore[union-attr]
+                written, failed = set(result.written), len(rows) - len(set(result.written) & set(rows))
+            except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+                written, failed = set(), len(rows)
+                logger.error("[REPORT-SYNC-FAILED] stage=restrict %s: %s", label, type(exc).__name__)
+            for ref in sorted(set(rows) & written):
+                event_id, uuid = plan_events[ref]
+                tightened.setdefault(event_id, []).append(f"{uuid}={ref} ({rows[ref]['tlp']})")
+            stats["report_nodes_restricted_unbound"] += len(set(rows) & written)
+            if failed:
+                self._report_error("restrict", f"{label}: {failed} report node(s) not restricted")
+        for event_id, names in sorted(tightened.items(), key=lambda kv: _numeric_key(kv[0])):
+            logger.warning(
+                "[REPORT-SYNC-TLP-TIGHTENED] event=%s: %d report node(s) whose row does not bind restricted to the "
+                "TLP MISP now gives them (title, summary and stated text removed): %s",
+                event_id,
+                len(names),
+                ", ".join(names[:_REPORT_LOG_REFS]) + (" ..." if len(names) > _REPORT_LOG_REFS else ""),
+            )
+
+    def _reconcile_reports(self, inbox: Dict[str, EventReports], states: List[Dict[str, Any]], mode: str) -> None:
+        """Delete the report nodes of records deleted in MISP or gone from it (2026-11-28, build spec PR4-5, O3).
+
+        *Per event*, for each event whose reports were listed completely: an EdgeGuard node (``edgeguard_managed``)
+        whose ``misp_event_ids`` hold the event and whose uuid is a soft-deleted row of it (``row_deleted``: a row of
+        the event itself, ``event_id`` the event's) or absent from its rows (``absent_in_event``). A uuid listed live
+        anywhere this run is kept (a record moved to another event), and so is a row that could not be read or bound
+        (present, whatever its kind). An event whose listing holds an item the sync cannot read (an item that is no
+        report row, or a row without a canonical uuid) deletes no node as absent: the unreadable item may be the
+        node's record (``[REPORT-SYNC-RECONCILE] ... no report node of this event deleted as absent``).
+
+        *Global sweep*, on a full sync only, with a complete event index, no failed event, every listing complete and
+        no report error so far: an EdgeGuard node none of whose ``misp_event_ids`` was listed, once every one of them
+        is confirmed gone (``fetch_event_meta`` answers no event); a failed confirmation is a report error and keeps
+        that event's nodes.
+
+        Cap: when more than ``EDGEGUARD_REPORT_SYNC_MAX_DELETIONS`` (default 100) nodes would go, none is deleted,
+        ``[REPORT-SYNC-RECONCILE-REFUSED]`` is logged and a report error counted; 0 disables deletion. A soft-deleted
+        row of its event whose node does not exist counts in ``report_rows_seen_deleted``, and so does a ref a
+        delete statement that finished did not delete (its node was already gone); after a failed statement none
+        is counted."""
+        import config
+
+        stats = self.stats
+        live = {row.uuid for entry in inbox.values() for row in entry.rows if row.deleted is not True and row.uuid}
+        node_uuids = {str(s.get("uuid") or "").lower() for s in states if isinstance(s, dict)}
+
+        def own_deleted(entry: EventReports) -> set:
+            """The canonical uuids of the soft-deleted rows of the event itself (``classify_report`` kind
+            ``deleted``); a soft-deleted row naming another event is rejected and counts as present."""
+            return {
+                row.uuid
+                for row in entry.rows
+                if row.deleted is True
+                and report_records.is_canonical_uuid(row.uuid)
+                and str(row.event_id) == str(entry.event_id)
+            }
+
+        stats["report_rows_seen_deleted"] = int(stats.get("report_rows_seen_deleted", 0) or 0) + sum(
+            1 for entry in inbox.values() for uuid in own_deleted(entry) if uuid not in node_uuids
+        )
+        managed = self._managed_report_states(states)
+        by_event: Dict[str, List[Dict[str, Any]]] = {}
+        for s in managed:
+            for event_id in {str(x) for x in (s.get("misp_event_ids") or [])}:
+                by_event.setdefault(event_id, []).append(s)
+
+        planned: Dict[str, Tuple[Dict[str, Any], str, str]] = {}
+        for event_id, entry in inbox.items():
+            if not entry.listing_complete:
+                continue
+            deleted = own_deleted(entry)
+            present = {row.uuid for row in entry.rows}
+            no_uuid = sum(1 for row in entry.rows if not report_records.is_canonical_uuid(row.uuid))
+            unreadable = int(entry.skipped or 0) + no_uuid
+            kept_absent = 0
+            for s in by_event.get(event_id, []):
+                uuid = str(s.get("uuid") or "").lower()
+                if s["record_ref"] in planned or uuid in live:
+                    continue
+                if uuid in deleted:
+                    planned[s["record_ref"]] = (s, "row_deleted", event_id)
+                elif uuid not in present:
+                    if unreadable:
+                        kept_absent += 1
+                        continue
+                    planned[s["record_ref"]] = (s, "absent_in_event", event_id)
+            if unreadable:
+                # Its own tag: [REPORT-SYNC-ITEM] and [REPORT-SYNC-INVALID] lines count the items and rows once each.
+                logger.warning(
+                    "[REPORT-SYNC-RECONCILE] event=%s: %d item(s) that are no report rows and %d row(s) without a "
+                    "canonical uuid; no report node of this event deleted as absent (%d kept)",
+                    event_id,
+                    int(entry.skipped or 0),
+                    no_uuid,
+                    kept_absent,
+                )
+        per_event = len(planned)
+
+        limit = config.report_sync_max_deletions()
+        sweep = (
+            mode == "full"
+            and not stats.get("events_index_truncated")
+            and int(stats.get("events_failed", 0) or 0) == 0
+            and all(entry.listing_complete for entry in inbox.values())
+            and int(stats.get("report_errors", 0) or 0) == 0
+        )
+        pending: List[Tuple[Dict[str, Any], List[str]]] = []
+        if sweep:
+            for s in managed:
+                uuid = str(s.get("uuid") or "").lower()
+                ids = sorted({str(x) for x in (s.get("misp_event_ids") or [])}, key=_numeric_key)
+                if s["record_ref"] in planned or uuid in live or not ids or any(i in inbox for i in ids):
+                    continue
+                pending.append((s, ids))
+        swept: Dict[str, Tuple[Dict[str, Any], str, str]] = {}
+        confirmed = False
+        if pending and 0 < limit and per_event <= limit:
+            confirmed = True
+            gone: Dict[str, bool] = {}
+            for event_id in sorted({i for _s, ids in pending for i in ids}, key=_numeric_key):
+                meta = self.fetch_event_meta(event_id)
+                if meta is None:
+                    self._report_error(
+                        "reconcile", f"event {event_id}: could not confirm that it is gone; its nodes are kept"
+                    )
+                    gone[event_id] = False
+                elif meta:
+                    gone[event_id] = False
+                    logger.warning(
+                        "[REPORT-SYNC-RECONCILE] event %s exists in MISP but the event index did not list it: its "
+                        "report nodes are kept",
+                        event_id,
+                    )
+                else:
+                    gone[event_id] = True
+            for s, ids in pending:
+                if all(gone.get(i) for i in ids):
+                    swept[s["record_ref"]] = (s, "event_gone", ids[0])
+        global_count = len(swept) if confirmed else len(pending)
+        total = per_event + global_count
+        if total == 0:
+            return
+        if limit == 0:
+            stats["report_deletions_refused"] = int(stats.get("report_deletions_refused", 0) or 0) + total
+            logger.warning(
+                "[REPORT-SYNC-RECONCILE] report node deletion is disabled (EDGEGUARD_REPORT_SYNC_MAX_DELETIONS=0): "
+                "%d + %d nodes kept",
+                per_event,
+                global_count,
+            )
+            return
+        if total > limit:
+            stats["report_deletions_refused"] = int(stats.get("report_deletions_refused", 0) or 0) + total
+            stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + 1
+            logger.error(
+                "[REPORT-SYNC-RECONCILE-REFUSED] %d + %d nodes would be deleted, limit %d; nothing deleted (records "
+                "deleted in MISP, or a MISP emptied without a Neo4j wipe: raise EDGEGUARD_REPORT_SYNC_MAX_DELETIONS "
+                "for one run, or wipe Neo4j)",
+                per_event,
+                global_count,
+                limit,
+            )
+            return
+        groups: Dict[Tuple[str, str, str], List[str]] = {}
+        for ref, (s, reason, event_id) in {**planned, **swept}.items():
+            groups.setdefault((str(s["label"]), reason, event_id), []).append(ref)
+        source_of = {label: source for source, label in report_records.REPORT_LABELS.items()}
+        neo4j = getattr(self, "neo4j", None)
+        for (label, reason, event_id), refs in sorted(groups.items()):
+            result = neo4j.delete_report_nodes(label, refs, reason, event_id=event_id)  # type: ignore[union-attr]
+            source = source_of[label]
+            deleted_by = stats["report_nodes_deleted"].setdefault(source, dict.fromkeys(REPORT_DELETE_REASONS, 0))
+            deleted_by[reason] = deleted_by.get(reason, 0) + len(result.deleted)
+            if result.ok:
+                # The statements finished: a ref they did not delete had no node left (deleted by someone else).
+                stats["report_rows_seen_deleted"] += max(0, len(set(refs)) - len(result.deleted))
+            else:
+                # Which refs a failed statement tried is not known (it was rolled back, the next ones never ran):
+                # none of the refs not deleted is counted as seen deleted.
+                self._report_error("reconcile", f"{label} {reason} event {event_id}: a delete statement failed")
+
+    def _report_summary_line(self) -> Tuple[bool, str]:
+        """``(warn, line)``: the run summary's report line (``[REPORT-SYNC]``, build spec §3.7, with the duplicate
+        rows and the unreadable items); *warn* when rows were duplicate, rejected, invalid or failed, an item was
+        unreadable, or deletions were refused."""
+        stats = self.stats
+        records = stats.get("report_records") or {}
+
+        def total(outcome: str) -> int:
+            return sum(int((counts or {}).get(outcome, 0) or 0) for counts in records.values())
+
+        unresolved = sum(
+            int(n or 0) for kinds in (stats.get("report_members_unresolved") or {}).values() for n in kinds.values()
+        )
+        per_source = ", ".join(
+            f"{source} {int((records.get(source) or {}).get('listed', 0) or 0)}"
+            for source in REPORT_STAT_SOURCES
+            if source != REPORT_OTHER_SOURCE or int((records.get(source) or {}).get("listed", 0) or 0)
+        )
+        refused = int(stats.get("report_deletions_refused", 0) or 0)
+        items = sum(int(n or 0) for n in (stats.get("report_items_unreadable") or {}).values())
+        line = (
+            f"[REPORT-SYNC] mode={stats.get('report_phase_mode') or 'none'}: {total('listed')} report rows in "
+            f"{int(stats.get('report_events', 0) or 0)} events ({per_source}); {total('written')} written, "
+            f"{total('unchanged')} unchanged, {total('duplicate')} duplicates, {total('deleted_in_misp')} deleted in "
+            f"MISP, {total('rejected')} rejected, {total('invalid')} invalid, {total('not_record')} not records, "
+            f"{total('failed')} failed; {items} unreadable items; "
+            f"{refused} deletions refused; links: {int(stats.get('report_links_created', 0) or 0)} created, "
+            f"{int(stats.get('report_links_deleted', 0) or 0)} deleted, {unresolved} unresolved; "
+            f"{int(stats.get('report_relink_deferred', 0) or 0)} re-links deferred"
+        )
+        warn = (total("duplicate") + total("rejected") + total("invalid") + total("failed") + items + refused) > 0
+        return warn, line
+
+    def _report_summary_extra_lines(self) -> List[str]:
+        """The run summary's further report lines, each only when its count is above 0 (counts only):
+        ``[REPORT-TAGS-UNREAD]`` (records gated without their report tags), ``[REPORT-SYNC-RULES]`` (nodes on another
+        node rule version), ``[REPORT-SYNC-UNBOUND]`` (rows that do not bind with a node, and the nodes restricted)."""
+        stats = self.stats
+        lines: List[str] = []
+        unread = stats.get("report_tags_unread") or {}
+        total_unread = sum(int(n or 0) for n in unread.values())
+        if total_unread:
+            lines.append(
+                f"[REPORT-TAGS-UNREAD] {total_unread} record(s) gated without their report tags ("
+                + ", ".join(f"{source} {int(n or 0)}" for source, n in sorted(unread.items()))
+                + "): read through the reports index only; a report-level tlp: tag applies after a view read"
+            )
+        other = int(stats.get("report_nodes_other_rules", 0) or 0)
+        if other:
+            lines.append(
+                f"[REPORT-SYNC-RULES] {other} report node(s) on another node rule version; a full sync "
+                "(NEO4J_FULL_SYNC=true) writes them again"
+            )
+        unbound = int(stats.get("report_unbound_rows_with_node", 0) or 0)
+        if unbound:
+            lines.append(
+                f"[REPORT-SYNC-UNBOUND] {unbound} row(s) that do not bind still have a report node; "
+                f"{int(stats.get('report_nodes_restricted_unbound', 0) or 0)} of those nodes restricted to a stricter "
+                "TLP MISP gives them"
+            )
+        return lines
+
+    def _export_report_metrics(self) -> None:
+        """Export the run's report counters (``metrics_server.record_sync_report_records``): every (source, outcome),
+        (source, reason) and (source, kind) pair, 0 included, and the rejected rows to their counter."""
+        if not _METRICS_AVAILABLE:
+            return
+        stats = self.stats
+        try:
+            record_sync_report_records(
+                stats.get("report_records") or {},
+                stats.get("report_nodes_deleted") or {},
+                int(stats.get("report_errors", 0) or 0),
+                stats.get("report_members_unresolved") or {},
+                rejected=stats.get("report_records_rejected") or {},
+            )
+        except Exception:
+            logger.debug("Report metrics export failed", exc_info=True)
+
     def run(self, incremental: bool = True, since: datetime = None, sector: str = None) -> bool:
         """
         Run the full MISP to Neo4j sync with circuit breaker protection.
@@ -6530,7 +7755,31 @@ class MISPToNeo4jSync:
         self._last_sync_failure_reason = None
         # Events already counted in ``events_paged_incomplete`` this run (``fetch_event_details_paged``).
         self._paged_incomplete_ids: set = set()
+        # 2026-11-28: the run's report inbox, index rows and report counters start empty.
+        self._report_inbox = {}
+        self._event_index_rows = {}
+        self._otx_gate_notes = {}
+        self._writer_org_failure = None
+        self._report_unbound = []
+        self.stats.update(_report_phase_stats())
         self.stats["start_time"] = datetime.now(timezone.utc).isoformat()
+
+        # 2026-11-28: the rule tables of the report nodes (the country table, src/reference/country_codes.json, and
+        # the other rules of report_nodes.NODE_RULES_VERSION) are read once here, so a broken table fails the run
+        # before any MISP read or Neo4j write (build spec PR6b-2) instead of failing every record of the report phase.
+        try:
+            country_codes.load_table()
+            report_nodes.node_rules_version()
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            reason = (
+                "the country table (src/reference/country_codes.json) or another report node rule table could not "
+                f"be loaded ({type(exc).__name__}): nothing was read or written"
+            )
+            self._report_error("country_table", reason)
+            self._last_sync_failure_reason = reason
+            self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
+            record_collection_failure("misp_to_neo4j", reason)
+            return False
 
         # Determine sync window
         self._attr_since = None
@@ -6588,6 +7837,10 @@ class MISPToNeo4jSync:
             # coverage-gap gauges reflect this run even when it stops here.
             events_index_total = len(events)
             self.stats["events_index_total"] = events_index_total
+            # 2026-11-28: the index rows by event id; their ``Orgc`` binds the event's reports (``_collect_event_reports``).
+            self._event_index_rows = {
+                str(ev.get("id")): ev for ev in events if isinstance(ev, dict) and ev.get("id") is not None
+            }
 
             if not events and self.stats.get("events_index_truncated"):
                 # 2026-10: no EdgeGuard event among the rows the cap allowed says nothing about the
@@ -6961,6 +8214,12 @@ class MISPToNeo4jSync:
 
                         gc.collect()
 
+            # 2026-11-28: the report phase, after every event loop (the first pass, the deferred large events, the
+            # retry pass) and before the sector labels: the report nodes of the records the events listed, their
+            # links, and the reconcile of records deleted or gone (build spec PR4-4).
+            report_mode = "listed" if sector else ("full" if since is None else "incremental")
+            self._run_report_phase(report_mode)
+
             logger.info(
                 "Sync totals: %s parsed items across events; %s cross-item rel defs built (pre-Neo4j)",
                 total_parsed_items,
@@ -7046,6 +8305,11 @@ class MISPToNeo4jSync:
             logger.info(f"Malware synced: {self.stats['malware_synced']}")
             logger.info(f"Actors synced: {self.stats['actors_synced']}")
             logger.info(f"Techniques synced: {self.stats['techniques_synced']}")
+            # 2026-11-28: the report records of the run (``_run_report_phase``).
+            report_warn, report_line = self._report_summary_line()
+            (logger.warning if report_warn else logger.info)(report_line)
+            for extra_line in self._report_summary_extra_lines():
+                logger.warning(extra_line)
             # 2026-11-02: rows written and relationships created, two numbers (one line had shown the rows,
             # AFFECTS rows twice, as "Relationships created").
             logger.info(
@@ -7140,7 +8404,9 @@ class MISPToNeo4jSync:
             # only when nothing was lost. 2026-10: an event listing cut at the page cap lost the
             # events beyond it, so it fails the run too (the DAG then keeps its cursor).
             index_truncated = bool(self.stats.get("events_index_truncated"))
-            run_ok = total_errors == 0 and relationships_failed == 0 and not index_truncated
+            # 2026-11-28: failed report steps fail the run too (``report_errors``; never part of total_errors).
+            report_errors = int(self.stats.get("report_errors", 0) or 0)
+            run_ok = total_errors == 0 and relationships_failed == 0 and not index_truncated and report_errors == 0
             if run_ok:
                 record_collection_success("misp_to_neo4j")
             else:
@@ -7182,6 +8448,12 @@ class MISPToNeo4jSync:
                         f"{relationships_failed} relationship row(s) were not written "
                         "(permanent Neo4j batch failures; grep -F '[BATCH-PERMANENT-FAILURE]')"
                     )
+                if report_errors:
+                    reasons.append(
+                        f"{report_errors} report record step(s) failed (listing, org, node states, node row, node "
+                        "write, restrict, links, reconcile, phase; deletion refused; systematic organisation mismatch; "
+                        "grep -F [REPORT-SYNC-FAILED] / [REPORT-SYNC-RECONCILE-REFUSED] / [REPORT-BINDING-ORG])"
+                    )
                 self._last_sync_failure_reason = "; ".join(reasons)
                 record_collection_failure("misp_to_neo4j", self._last_sync_failure_reason)
 
@@ -7217,6 +8489,8 @@ class MISPToNeo4jSync:
                     )
                 except Exception:
                     logger.debug("Sync event accounting export failed", exc_info=True)
+            # 2026-11-28: the report counters of the run, 0 for every pair the run did not reach.
+            self._export_report_metrics()
             if self.neo4j:
                 self.neo4j.close()
 

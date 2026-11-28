@@ -1,0 +1,99 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, 2026-11-27 ~23:10 UTC, read-only: the events 201 (CISA ICS day event) and 302 (OTX day event) as /events/restSearch metadata answered them (no EventReport key), and the Organisation of GET /users/view/me (the writer key)",
+  "writer_commit": "13ec0ee",
+  "note": "users_view_me keeps the recorded Organisation; its User part is reduced to the keys the sync reads (id, org_id), as in tests/fixtures/misp_event_reports_2026_11_07/users_view_me_constructed.json"
+ },
+ "events": {
+  "201": {
+   "id": "201",
+   "uuid": "76f3a855-9824-4253-b419-e472a374d4cb",
+   "info": "EdgeGuard-cisa_ics-2026-11-13",
+   "date": "2026-11-13",
+   "timestamp": "1794535224",
+   "distribution": "1",
+   "sharing_group_id": "0",
+   "threat_level_id": "3",
+   "analysis": "0",
+   "published": false,
+   "org_id": "1",
+   "orgc_id": "1",
+   "attribute_count": "3",
+   "extends_uuid": "",
+   "locked": false,
+   "publish_timestamp": "0",
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Org": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Tag": [
+    {
+     "id": "75",
+     "name": "EdgeGuard",
+     "colour": "#c31642",
+     "exportable": true,
+     "local": false
+    }
+   ]
+  },
+  "302": {
+   "id": "302",
+   "uuid": "2f5323eb-3d03-47a3-9f6a-655bf23439e9",
+   "info": "EdgeGuard-alienvault_otx-2026-11-24",
+   "date": "2026-11-24",
+   "timestamp": "1795536065",
+   "distribution": "1",
+   "sharing_group_id": "0",
+   "threat_level_id": "3",
+   "analysis": "0",
+   "published": false,
+   "org_id": "1",
+   "orgc_id": "1",
+   "attribute_count": "34",
+   "extends_uuid": "",
+   "locked": false,
+   "publish_timestamp": "0",
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Org": {
+    "id": "1",
+    "name": "ADMIN",
+    "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+    "local": true
+   },
+   "Tag": [
+    {
+     "id": "75",
+     "name": "EdgeGuard",
+     "colour": "#c31642",
+     "exportable": true,
+     "local": false
+    }
+   ]
+  }
+ },
+ "users_view_me": {
+  "User": {
+   "id": "1",
+   "org_id": "1"
+  },
+  "Organisation": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  }
+ }
+}

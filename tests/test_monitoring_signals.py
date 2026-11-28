@@ -369,7 +369,12 @@ class TestNodeGauges:
         observed = _sample("edgeguard_neo4j_sync_duration_seconds_count") or 0.0
         started = time.time()
 
-        assert dag_module.run_baseline_full_sync() == {"synced": True}
+        assert dag_module.run_baseline_full_sync() == {
+            "synced": True,
+            "report_records": {},
+            "report_items_unreadable": {},
+            "report_members_unresolved": {},
+        }
 
         assert _sample("edgeguard_neo4j_sync_last_success_timestamp") >= started
         assert _sample("edgeguard_neo4j_sync_duration_seconds_count") == observed + 1
@@ -1556,3 +1561,103 @@ class TestMultiProcess:
         steps = (f"scheduler_start={last}", "scheduler_end=success")
         assert _run_listener_child(tmp_path, metrics_dir, dag_id, *steps) == [last, 0.0]
         assert _value(_aggregate(metrics_dir), "edgeguard_dag_run_in_progress_start_timestamp", dag_id=dag_id) == 0.0
+
+
+class TestReportRecordAlerts:
+    """2026-11-28: the four report-record alerts (build spec §3.7, B27): the report_pending list of a collector
+    (waiting more than a day, records given up) and the sync's report rows (rejected or invalid) and steps (failed)."""
+
+    @staticmethod
+    def _group_of(name: str) -> str:
+        return next(g["name"] for g in _RULES["groups"] for r in g["rules"] if r.get("alert") == name)
+
+    def test_report_pending_waiting(self):
+        rule = _rule("EdgeGuardReportPendingWaiting")
+        assert _norm(rule["expr"]) == (
+            "edgeguard_report_pending_records > 0 and on (source) "
+            "(time() - edgeguard_report_pending_oldest_failure_timestamp_seconds) > 86400"
+        )
+        assert rule["for"] == "30m" and rule["labels"] == {"severity": "warning", "component": "collector"}
+        assert self._group_of("EdgeGuardReportPendingWaiting") == "edgeguard_collection"
+
+    def test_report_pending_given_up_has_the_first_series_clause(self):
+        rule = _rule("EdgeGuardReportPendingGivenUp")
+        metric = "edgeguard_report_pending_given_up_total"
+        assert _norm(rule["expr"]) == (
+            f"sum by (source) (increase({metric}[24h])) > 0 or "
+            f"( sum by (source) ({metric}) > 0 unless sum by (source) ({metric} offset 24h) )"
+        )
+        assert rule["for"] == "0m" and rule["labels"] == {"severity": "warning", "component": "collector"}
+
+    def test_sync_report_records_rejected_reads_the_counter(self):
+        rule = _rule("EdgeGuardSyncReportRecordsRejected")
+        metric = "edgeguard_sync_report_records_rejected_total"
+        assert _norm(rule["expr"]) == (
+            f"sum by (source) (increase({metric}[4d])) > 0 or "
+            f"( sum by (source) ({metric}) > 0 unless sum by (source) ({metric} offset 4d) )"
+        ), "the window covers the longest gap between two sync runs (72 h scheduled, up to 96 h after a baseline)"
+        assert "4 days" in rule["annotations"]["summary"]
+        assert rule["for"] == "0m" and rule["labels"] == {"severity": "warning", "component": "sync"}
+        assert self._group_of("EdgeGuardSyncReportRecordsRejected") == "edgeguard_sync_integrity"
+
+    def test_sync_report_errors(self):
+        rule = _rule("EdgeGuardSyncReportErrors")
+        assert _norm(rule["expr"]) == "edgeguard_sync_report_errors > 0"
+        assert rule["for"] == "10m" and rule["labels"] == {"severity": "warning", "component": "sync"}
+
+    def test_the_docs_name_them(self):
+        names = (
+            "EdgeGuardReportPendingWaiting",
+            "EdgeGuardReportPendingGivenUp",
+            "EdgeGuardSyncReportRecordsRejected",
+            "EdgeGuardSyncReportErrors",
+        )
+        setup = (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]
+        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
+        severity = runbook.split("## Prometheus alert → paging severity", 1)[1].split("\n## ", 1)[0]
+        for name in names:
+            assert f"| `{name}` |" in setup, name
+            assert f"| `{name}` | warning |" in severity, name
+        section = runbook.split("## Report records in the MISP → Neo4j sync", 1)[1].split("\n## ", 1)[0]
+        for text in (
+            "[REPORT-SYNC-FAILED]",
+            "[REPORT-SYNC-RECONCILE-REFUSED]",
+            "[REPORT-BINDING-ORG]",
+            "EDGEGUARD_REPORT_SYNC_MAX_DELETIONS",
+            "last_sync",
+            "edgeguard_sync_report_errors",
+        ):
+            assert text in section, text
+        for metric in (
+            "edgeguard_sync_report_records",
+            "edgeguard_sync_report_nodes_deleted",
+            "edgeguard_sync_report_errors",
+            "edgeguard_sync_report_members_unresolved",
+            "edgeguard_sync_report_records_rejected_total",
+        ):
+            assert f"| `{metric}` |" in setup, metric
+
+    def test_the_recorder_sets_every_pair_and_adds_the_rejected_rows(self):
+        def sample(name, **labels):
+            return REGISTRY.get_sample_value(name, labels)
+
+        before = sample("edgeguard_sync_report_records_rejected_total", source="cisa_ics", reason="invalid/block") or 0
+        records = {"cisa_ics": {"listed": 3, "written": 2, "invalid": 1, "rejected": 0}}
+        metrics_server.record_sync_report_records(
+            records,
+            {"cisa_ics": {"row_deleted": 4, "event_gone": 0}},
+            2,
+            {"cisa_ics": {"cves": 7, "sectors": 0}},
+            rejected={"cisa_ics": {"invalid/block": 1, "rejected/org": 0}},
+        )
+        assert sample("edgeguard_sync_report_records", source="cisa_ics", outcome="written") == 2
+        assert sample("edgeguard_sync_report_records", source="cisa_ics", outcome="rejected") == 0
+        assert sample("edgeguard_sync_report_nodes_deleted", source="cisa_ics", reason="row_deleted") == 4
+        assert sample("edgeguard_sync_report_errors") == 2
+        assert sample("edgeguard_sync_report_members_unresolved", source="cisa_ics", kind="cves") == 7
+        assert sample("edgeguard_sync_report_records_rejected_total", source="cisa_ics", reason="invalid/block") == (
+            before + 1
+        )
+        metrics_server.record_sync_report_records({"cisa_ics": {"written": 0}}, {}, 0, {})
+        assert sample("edgeguard_sync_report_records", source="cisa_ics", outcome="written") == 0, "reset each run"
+        assert sample("edgeguard_sync_report_errors") == 0
