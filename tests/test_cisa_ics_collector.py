@@ -547,11 +547,10 @@ def test_limit_never_cuts_the_items_of_an_advisory_the_cursor_passes(monkeypatch
 
 
 def test_limit_does_not_count_the_overlap_re_reads(monkeypatch):
-    """2026-11-08: the advisories changed at or before the stored cursor, read again because of the 24 h overlap, do
-    not count toward the item limit. Counted, the advisory at the cursor (two CVEs, limit 1) used up every later run's
-    limit before any advisory changed after it was read, and the cursor never moved again. An advisory that shares
-    the cursor's change time is a re-read too, so the one the limit left unread at that time is read by the next
-    run."""
+    """2026-11-08: the advisories changed at or before the stored cursor do not count toward the item limit. Counted,
+    the advisory at the cursor (two CVEs, limit 1) used up every later run's limit before any advisory changed after
+    it was read, and the cursor never moved again. An advisory that shares the cursor's change time does not count
+    either, read before or not, so the one the limit left unread at that time is read by the next run."""
     t1, t2 = "2026-10-08T06:00:00.000000Z", "2026-10-09T06:00:00.000000Z"
     http = _FakeHTTP(
         {
@@ -587,12 +586,97 @@ def test_limit_does_not_count_the_overlap_re_reads(monkeypatch):
     assert run() == ["2026/a.json"]
     assert state["cisa_ics_last_change_ts"] == t1
     assert reported == ["cisa_ics:ICSA-26-281-11"]
-    # Cursor t1: a and b are re-reads and do not count; c counts and is read.
+    # Cursor t1: a (read again) and b (read for the first time) share the cursor's time and do not count; c is read.
     assert run() == ["2026/a.json", "2026/b.json", "2026/c.json"]
     assert state["cisa_ics_last_change_ts"] == t2
     assert sorted(set(pushed)) == ["CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"]
     # Every advisory's record reached MISP: the ones the limit left unread with the run that read them.
     assert sorted(set(reported)) == ["cisa_ics:ICSA-26-281-11", "cisa_ics:ICSA-26-281-12", "cisa_ics:ICSA-26-282-13"]
+
+
+def test_limit_counts_the_advisories_changed_after_the_stored_cursor(monkeypatch, caplog):
+    """2026-11-08: on a scheduled run with a stored cursor, the advisories changed after it count toward the item
+    limit. Cursor t1, limit 1: a (changed at t1, two CVEs) does not count; c (t2) counts and reaches the limit; d (t3)
+    is not read, and the cursor moves to c, not past d."""
+    t1, t2, t3 = "2026-10-08T06:00:00.000000Z", "2026-10-09T06:00:00.000000Z", "2026-10-09T07:00:00.000000Z"
+    http = _FakeHTTP(
+        {
+            "changes.csv": _changes(("2026/d.json", t3), ("2026/c.json", t2), ("2026/a.json", t1)),
+            "2026/a.json": _advisory("ICSA-26-281-11", "CVE-2026-1001", "CVE-2026-1002"),
+            "2026/c.json": _advisory("ICSA-26-282-13", "CVE-2026-1004"),
+            "2026/d.json": _advisory("ICSA-26-282-14", "CVE-2026-1005"),
+        }
+    )
+    state: Dict[str, Any] = {"cisa_ics_last_change_ts": t1}
+    monkeypatch.setattr(mod, "get_source_incremental", lambda _s: dict(state))
+    monkeypatch.setattr(mod, "update_source_incremental", lambda _s, **kw: state.update(kw))
+    c = _collector(http, monkeypatch, push_ok=3)
+    with caplog.at_level("INFO", logger=mod.logger.name):
+        assert c.collect(limit=1, push_to_misp=True, baseline=False)["success"] is True
+    assert [u[len(BASE) :] for u in http.calls if u.endswith(".json")] == ["2026/a.json", "2026/c.json"]
+    pushed = c.misp_writer.push_items.call_args[0][0]
+    assert sorted(i["cve_id"] for i in pushed) == ["CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1004"]
+    assert state["cisa_ics_last_change_ts"] == t2
+    assert (
+        "CISA ICS: the item limit of 1 is reached: 1 (advisory, CVE) items counted, every advisory read kept whole; "
+        "1 advisory file(s) not read for their items"
+    ) in caplog.messages
+
+
+def test_the_run_after_a_cut_inside_a_shared_change_time_reads_the_rest_of_the_group_uncounted(monkeypatch, caplog):
+    """2026-11-28: many advisories share one change time (the 1,030 advisories of the 2026-11-27 collection have 284
+    distinct times, up to 45 advisories on one), so the limit can stop a run inside such a group. Constructed: five
+    advisories of two CVEs at T, three at T2, limit 3. The first run reads two at T and the cursor takes T. The next
+    run reads the three at T that no run read, uncounted, on top of its limit, then counts the advisories at T2 up to
+    the limit: ten items never read before against a limit of 3, the counted ones passing it by less than one
+    advisory's items. Nothing is lost: the third run reads the advisory the second left at T2."""
+    t, t2 = "2026-10-08T06:00:00.000000Z", "2026-10-09T06:00:00.000000Z"
+    group = [f"2026/s{n}.json" for n in range(5)]
+    later = [f"2026/u{n}.json" for n in range(3)]
+    routes: Dict[str, Any] = {"changes.csv": _changes(*((p, t2) for p in later), *((p, t) for p in group))}
+    for n, path in enumerate(group + later):
+        routes[path] = _advisory(f"ICSA-26-290-{n:02d}", f"CVE-2026-{2000 + 2 * n}", f"CVE-2026-{2001 + 2 * n}")
+    http = _FakeHTTP(routes)
+    state: Dict[str, Any] = {}
+    monkeypatch.setattr(mod, "get_source_incremental", lambda _s: dict(state))
+    monkeypatch.setattr(mod, "update_source_incremental", lambda _s, **kw: state.update(kw))
+    pushed: list[set[str]] = []
+
+    def push_items(items: Any, *_a: Any, **_k: Any) -> tuple[int, int]:
+        pushed.append({i["cve_id"] for i in items})
+        return len(items), 0
+
+    def run() -> list[str]:
+        http.calls.clear()
+        caplog.clear()
+        c = _collector(http, monkeypatch)
+        c.misp_writer.push_items.side_effect = push_items
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            assert c.collect(limit=3, push_to_misp=True, baseline=False)["success"] is True
+        return [u[len(BASE) :] for u in http.calls if u.endswith(".json")]
+
+    def cves(*paths: str) -> set[str]:
+        return {v["cve"] for p in paths for v in routes[p]["vulnerabilities"]}
+
+    def limit_line(counted: int, left: int) -> str:
+        return (
+            f"CISA ICS: the item limit of 3 is reached: {counted} (advisory, CVE) items counted, every advisory read "
+            f"kept whole; {left} advisory file(s) not read for their items"
+        )
+
+    # No cursor: every item counts; the limit stops the run inside the group at t.
+    assert run() == group[:2]
+    assert state["cisa_ics_last_change_ts"] == t
+    assert limit_line(4, 6) in caplog.messages
+    # Cursor t: the whole group at t is read uncounted, three advisories of it for the first time; two at t2 count.
+    assert run() == [*group, *later[:2]]
+    assert state["cisa_ics_last_change_ts"] == t2
+    assert pushed[1] - pushed[0] == cves(*group[2:], *later[:2]) and len(pushed[1] - pushed[0]) == 10
+    assert limit_line(4, 1) in caplog.messages
+    # Cursor t2: the advisory left at t2 shares the cursor's time; it is read and every CVE reached the push.
+    assert run() == [*group, *later]
+    assert set().union(*pushed) == cves(*group, *later)
+    assert not any("the item limit of" in m for m in caplog.messages)
 
 
 def test_max_advisories_per_run_cap_applies(monkeypatch):

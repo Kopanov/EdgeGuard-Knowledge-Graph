@@ -109,8 +109,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
-- 2026-11-28 — CISA ICS: `EDGEGUARD_MAX_ENTRIES` is reached at the end of an advisory and does not count the overlap's re-reads.
-- 2026-11-28 — CISA ICS: `EDGEGUARD_MAX_ENTRIES` is reached at the end of an advisory, which keeps all of its items.
+- 2026-11-28 — CISA ICS: `EDGEGUARD_MAX_ENTRIES` is reached at the end of an advisory and does not count the advisories changed at or before the cursor.
 - 2026-11-28 — Other text budgets: the 1,000-character cap is that of `CVE` descriptions; the sync writes no `Vulnerability`.
 - 2026-11-28 — `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` row: with the daily sync, `EdgeGuardNeo4jSyncStale` is 57 h at the default limit (was 122 h), and from 12 h a successful attempt that started after the next 02:00 UTC makes the next daily run skip (the 24 h skip guard is gone).
 - 2026-11-28 — Readers of a part: the sync takes an attribute's source from its tags and binds report records with `report_event_info_pattern` (the text said the sync read the source from the event name).

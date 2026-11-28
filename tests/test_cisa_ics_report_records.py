@@ -727,12 +727,13 @@ class TestPendingRecords:
         assert "cisa_ics:ICSA-26-043-08" in {r["record_ref"] for r in pushed_records(c)}
         assert cursor() == t1
 
-    def test_an_advisory_the_item_limit_skips_is_still_read_for_its_pending_record(self, monkeypatch):
+    def test_an_advisory_the_item_limit_skips_is_still_read_for_its_pending_record(self, monkeypatch, caplog):
         """Constructed: an item limit of 1 (for CISA ICS only ``EDGEGUARD_MAX_ENTRIES`` on a scheduled run, or an explicit
         baseline limit on a baseline, sets one).
         NX's items reach it; COMOS, selected by the run and so not queued as a pending read, has its record on
         report_pending and is read for that record only; ROCKWELL, without one, is not read. The cursor stays at
-        NX, the last advisory read for its items."""
+        NX, the last advisory read for its items. The limit's log line counts both COMOS and ROCKWELL as not read
+        for their items (it counted ROCKWELL only)."""
         t1, t2, t3 = "2026-11-01T00:00:00.000000Z", "2026-11-02T00:00:00.000000Z", "2026-11-03T00:00:00.000000Z"
         put_on_pending("cisa_ics:ICSA-25-317-15")  # COMOS
         http = _HTTP(
@@ -744,7 +745,8 @@ class TestPendingRecords:
             }
         )
         c = collector(monkeypatch, http)
-        st = c.collect(limit=1, push_to_misp=True, baseline=False)
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            st = c.collect(limit=1, push_to_misp=True, baseline=False)
         assert http.advisories() == [NX, COMOS]
         assert {i["cve_id"] for i in pushed_items(c)} == {"CVE-2026-22923"}, "COMOS's items stay out"
         assert sorted(r["record_ref"] for r in pushed_records(c)) == [
@@ -752,6 +754,28 @@ class TestPendingRecords:
             "cisa_ics:ICSA-26-043-08",
         ]
         assert pending() == {} and st["stats"]["pending_fetched"] == 1
+        assert cursor() == t1
+        assert (
+            "CISA ICS: the item limit of 1 is reached: 1 (advisory, CVE) items counted, every advisory read kept "
+            "whole; 2 advisory file(s) not read for their items"
+        ) in caplog.messages
+
+    def test_the_item_limit_log_counts_an_advisory_read_for_its_pending_record_only(self, monkeypatch, caplog):
+        """Constructed: an item limit of 1 that NX reaches, and COMOS, the only advisory after it, read for its
+        report_pending record only. The limit left COMOS's two CVEs out, so the run logs the limit's line with one
+        advisory not read for its items (it logged no line)."""
+        t1, t2 = "2026-11-01T00:00:00.000000Z", "2026-11-02T00:00:00.000000Z"
+        put_on_pending("cisa_ics:ICSA-25-317-15")  # COMOS
+        http = _HTTP({"changes.csv": changes((NX, t1), (COMOS, t2)), NX: advisory(NX), COMOS: advisory(COMOS)})
+        c = collector(monkeypatch, http)
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            c.collect(limit=1, push_to_misp=True, baseline=False)
+        assert http.advisories() == [NX, COMOS]
+        assert {i["cve_id"] for i in pushed_items(c)} == {"CVE-2026-22923"}
+        assert (
+            "CISA ICS: the item limit of 1 is reached: 1 (advisory, CVE) items counted, every advisory read kept "
+            "whole; 1 advisory file(s) not read for their items"
+        ) in caplog.messages
         assert cursor() == t1
 
     def test_the_left_count_of_a_streak_stop_counts_the_reads_still_to_come(self, monkeypatch, caplog):
@@ -782,6 +806,33 @@ class TestPendingRecords:
             for r in caplog.records
         )
 
+    def test_the_item_limit_log_counts_the_advisories_after_a_stop_of_the_pending_reads(self, monkeypatch, caplog):
+        """Constructed: an item limit of 1 that NX reaches; three advisories the run selected have their records on
+        report_pending and answer HTTP 404, and the third read is not tried (two failures in a row stop the pending
+        reads); ROCKWELL, selected after them without a record on the list, is never reached. None of the four is read
+        for its items, and the limit's log line counts all four."""
+        monkeypatch.setattr(mod, "MAX_CONSECUTIVE_FETCH_FAILURES", 2)
+        t0 = "2026-11-04T00:00:00.000000Z"
+        own = [f"2026/icsa-26-300-1{n}.json" for n in range(1, 4)]
+        put_on_pending(*(f"cisa_ics:ICSA-26-300-1{n}" for n in range(1, 4)))
+        http = _HTTP(
+            {
+                "changes.csv": changes((NX, t0), *((p, CHANGED) for p in own), (ROCKWELL, NEWER)),
+                NX: advisory(NX),
+                ROCKWELL: advisory(ROCKWELL),
+            }
+        )
+        c = collector(monkeypatch, http)
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            c.collect(limit=1, push_to_misp=True, baseline=False)
+        assert http.advisories() == [NX, *own[:2]]
+        assert {i["cve_id"] for i in pushed_items(c)} == {"CVE-2026-22923"}
+        assert (
+            "CISA ICS: the item limit of 1 is reached: 1 (advisory, CVE) items counted, every advisory read kept "
+            "whole; 4 advisory file(s) not read for their items"
+        ) in caplog.messages
+        assert cursor() == t0
+
     def test_the_left_count_of_a_breaker_stop_counts_the_reads_still_to_come(self, monkeypatch, caplog):
         """Constructed: an item limit of 1 that NX reaches; COMOS, selected and on report_pending, answers HTTP 503
         and its retries open the breaker; DICOM and XMC20 wait, listed outside the look-back. The WARNING names the
@@ -806,6 +857,32 @@ class TestPendingRecords:
             "circuit breaker is open" in r.getMessage() and "the 2 report_pending record(s)" in r.getMessage()
             for r in caplog.records
         )
+
+    def test_the_item_limit_log_counts_the_advisories_after_a_breaker_stop(self, monkeypatch, caplog):
+        """Constructed: an item limit of 1 that NX reaches; COMOS, selected and on report_pending, answers HTTP 503
+        and its retries open the breaker; the next advisory, selected and on report_pending, is not tried, and
+        ROCKWELL, selected after it without a record on the list, is never reached. None of the three is read for its
+        items, and the limit's log line counts all three."""
+        t1, t2, t3, t4 = (f"2026-11-0{d}T00:00:00.000000Z" for d in range(1, 5))
+        other = "2026/icsa-26-300-11.json"
+        put_on_pending("cisa_ics:ICSA-25-317-15", "cisa_ics:ICSA-26-300-11")
+        http = _HTTP(
+            {
+                "changes.csv": changes((NX, t1), (COMOS, t2), (other, t3), (ROCKWELL, t4)),
+                NX: advisory(NX),
+                COMOS: _Response(status_code=503, text="unavailable"),
+                ROCKWELL: advisory(ROCKWELL),
+            }
+        )
+        c = collector(monkeypatch, http)
+        with caplog.at_level("INFO", logger=mod.logger.name):
+            st = c.collect(limit=1, push_to_misp=True, baseline=False)
+        assert st["success"] is True and other not in http.paths and ROCKWELL not in http.paths
+        assert any("circuit breaker is open" in m for m in caplog.messages)
+        assert (
+            "CISA ICS: the item limit of 1 is reached: 1 (advisory, CVE) items counted, every advisory read kept "
+            "whole; 3 advisory file(s) not read for their items"
+        ) in caplog.messages
 
     def test_a_malformed_advisory_the_run_reads_tries_its_pending_entry(self, monkeypatch):
         """Constructed: COMOS, selected by the run, has its record on report_pending and comes back without a
