@@ -1,0 +1,892 @@
+{
+ "_provenance": "Real answers of MISP 2.5.50 (the project's test instance, written by EdgeGuard at 13ec0ee) to read-only POST /attributes/restSearch calls on 2026-11-28 (by event ids of one source, type and value). Each 'attribute' is one row of 'response.Attribute' verbatim, except that its 'Event' summary keeps only 'id' and 'info'. No key, header or user is recorded. The texts are public: NVD (This product uses data from the NVD API but is not endorsed or certified by the NVD), CISA KEV and CISA ICS advisories (public domain), MITRE ATT&CK ((c) The MITRE Corporation, ATT&CK terms of use, https://attack.mitre.org/resources/legal-and-branding/terms-of-use/), and one AlienVault OTX pulse of TLP white. CWE names: (c) The MITRE Corporation, CWE terms of use.",
+ "attributes": [
+  {
+   "source": "nvd",
+   "why": "NVD's record whose cwe is NVD-CWE-Other only (no named id), while CISA ICS names CWE-20 (the B50(a) drift case; 249 such CVEs in this MISP)",
+   "attribute": {
+    "id": "1709876",
+    "event_id": "138",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "83accae1-ff27-4bea-864e-cf4bc5b4d558",
+    "timestamp": "1794147152",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"2026-07-25T10:17:19.880000+00:00\", \"last_modified\": \"2026-11-06T17:18:52.387000+00:00\", \"cwe\": [\"NVD-CWE-Other\"], \"ref_tags\": [\"Patch\", \"Third Party Advisory\"], \"reference_urls\": [\"https://git.kernel.org/stable/c/7776f9226e99eb49d97492b0b445027cfcb189da\", \"https://git.kernel.org/stable/c/87bd2ad568e15b90d5f7d4bcd70342d05dad649c\", \"https://git.kernel.org/stable/c/8a270b1258797f61b61da44f8bfd41a581b5c85b\", \"https://git.kernel.org/stable/c/8f06363446c5d043c9a7c008b250040e9de98cf9\", \"https://git.kernel.org/stable/c/afed3cdc1cca133f804fcf57ff228974f424b23a\", \"https://git.kernel.org/stable/c/d605d00085adc3fddf67de01dc2a44aebf1a3fb5\", \"https://git.kernel.org/stable/c/e5ffc638faf5dc7d9dc85c9a95e10bf97442e0c0\", \"https://git.kernel.org/stable/c/eb4cec29a78334d09bcfb41c0660cdd62ba05843\", \"https://cert-portal.siemens.com/productcert/html/ssa-019113.html\", \"https://cert-portal.siemens.com/productcert/html/ssa-457936.html\"], \"cpe_type\": [\"o\"], \"result_impacts\": [\"NONE\", \"NONE\", \"HIGH\"], \"affected_products\": [\"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"cpe:2.3:o:linux:linux_kernel:2.6.12:-:*:*:*:*:*:*\", \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc2:*:*:*:*:*:*\", \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc3:*:*:*:*:*:*\", \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc4:*:*:*:*:*:*\", \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc5:*:*:*:*:*:*\"], \"attack_vector\": \"LOCAL\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H\", \"attack_vector\": \"LOCAL\", \"attack_complexity\": \"LOW\", \"privileges_required\": \"LOW\", \"user_interaction\": \"NONE\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"NONE\", \"integrity_impact\": \"NONE\", \"availability_impact\": \"HIGH\", \"base_score\": 5.5, \"base_severity\": \"MEDIUM\", \"impact_score\": 3.6, \"exploitability_score\": 1.8}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"In the Linux kernel, the following vulnerability has been resolved:\\n\\nposix-cpu-timers: Fix pid refcount leak in do_cpu_nanosleep() error path\\n\\nIn do_cpu_nanosleep(), posix_cpu_timer_create() takes a pid reference\\nvia get_pid() and stores it in timer.it.cpu.pid. If the subsequent\\nposix_cpu_timer_set() call fails, the function returns immediately\\nwithout calling posix_cpu_timer_del() to release the pid reference,\\ncausing a leak.\\n\\nFix it by calling posix_cpu_timer_del() before the unlock-and-return\\non the error path, consistent with the other exit paths in the same\\nfunction.\", \"vendor\": \"\", \"product\": \"\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [{\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"2.6.12.1\", \"version_end\": \"5.10.261\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"5.11\", \"version_end\": \"5.15.212\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"5.16\", \"version_end\": \"6.1.178\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"6.2\", \"version_end\": \"6.6.145\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"6.7\", \"version_end\": \"6.12.96\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"6.13\", \"version_end\": \"6.18.39\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*\", \"version_start\": \"6.19\", \"version_end\": \"7.1.4\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:2.6.12:-:*:*:*:*:*:*\", \"version_start\": \"\", \"version_end\": \"\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc2:*:*:*:*:*:*\", \"version_start\": \"\", \"version_end\": \"\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:o:linux:linux_kernel:2.6.12:rc3:*:*:*:*:*:*\", \"version_start\": \"\", \"version_end\": \"\", \"vulnerable\": true}], \"status\": [\"active\"], \"ssvc\": {\"exploitation\": \"none\", \"automatable\": \"no\", \"technical_impact\": \"partial\", \"version\": \"2.0.3\", \"timestamp\": \"2026-11-06T16:37:23.779080Z\"}, \"nvd_vuln_status\": \"Modified\", \"references\": [{\"url\": \"https://git.kernel.org/stable/c/7776f9226e99eb49d97492b0b445027cfcb189da\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/87bd2ad568e15b90d5f7d4bcd70342d05dad649c\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/8a270b1258797f61b61da44f8bfd41a581b5c85b\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/8f06363446c5d043c9a7c008b250040e9de98cf9\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/afed3cdc1cca133f804fcf57ff228974f424b23a\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/d605d00085adc3fddf67de01dc2a44aebf1a3fb5\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/e5ffc638faf5dc7d9dc85c9a95e10bf97442e0c0\", \"tags\": [\"Patch\"]}, {\"url\": \"https://git.kernel.org/stable/c/eb4cec29a78334d09bcfb41c0660cdd62ba05843\", \"tags\": [\"Patch\"]}, {\"url\": \"https://cert-portal.siemens.com/productcert/html/ssa-019113.html\", \"tags\": [\"Third Party Advisory\"]}, {\"url\": \"https://cert-portal.siemens.com/productcert/html/ssa-457936.html\"}], \"affected\": [{\"vendor\": \"Linux\", \"product\": \"Linux\"}], \"cvss_scorers\": {\"cvss_v31_data\": {\"scored_by\": \"nvd@nist.gov\", \"score_type\": \"Primary\"}}}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-07-25T10:17:19.880000+00:00",
+    "last_seen": "2026-11-06T17:18:52.387000+00:00",
+    "value": "CVE-2026-64370",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "223",
+      "name": "source:NVD",
+      "colour": "#e806de",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "224",
+      "name": "severity:medium",
+      "colour": "#02cc8b",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "225",
+      "name": "cvss:medium",
+      "colour": "#167e10",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "138",
+     "info": "EdgeGuard-nvd-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "cisa_ics",
+   "why": "CISA ICS's record of the same CVE: cwe CWE-20, vendor and product of the advisory",
+   "attribute": {
+    "id": "1925036",
+    "event_id": "152",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "fbd21232-c5de-4c95-9d5a-ae47e9364f48",
+    "timestamp": "1794151652",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"2026-10-13T00:00:00+00:00\", \"last_modified\": \"2026-10-22T06:00:00+00:00\", \"cwe\": [\"CWE-20\"], \"ref_tags\": [], \"reference_urls\": [\"https://www.cisa.gov/news-events/ics-advisories/icsa-26-295-11\"], \"cpe_type\": [], \"result_impacts\": [\"NONE\", \"NONE\", \"NONE\"], \"affected_products\": [\"Siemens SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)\", \"Siemens SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AC0)\", \"Siemens SIMATIC S7-1500 CPU 1518F-4 PN/DP MFP (6ES7518-4FX00-1AB0)\", \"Siemens SIMATIC S7-1500 CPU 1518F-4 PN/DP MFP (6ES7518-4FX00-1AC0)\", \"Siemens SIPLUS S7-1500 CPU 1518-4 PN/DP MFP (6AG1518-4AX00-4AC0)\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:N/A:N\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"HIGH\", \"privileges_required\": \"NONE\", \"user_interaction\": \"REQUIRED\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"NONE\", \"integrity_impact\": \"NONE\", \"availability_impact\": \"NONE\", \"base_score\": 0.0, \"base_severity\": \"NONE\", \"impact_score\": null, \"exploitability_score\": null}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"ICSA-26-295-11: Siemens SIMATIC S7-1500 CPU 1518(F)-4 PN/DP MFP \\u2014 In the Linux kernel, the following vulnerability has been resolved:\\n\\nposix-cpu-timers: Fix pid refcount leak in do_cpu_nanosleep() error path\\n\\nIn do_cpu_nanosleep(), posix_cpu_timer_create() takes a pid reference\\nvia get_pid() and stores it in timer.it.cpu.pid. If the subsequent\\nposix_cpu_timer_set() call fails, the function returns immediately\\nwithout calling posix_cpu_timer_del() to release the pid reference,\\ncausing a leak.\\n\\nFix it by calling posix_cpu_timer_del() before the unlock-and-return\\non the error path, consistent with the other exit paths in the same\\nfunction.\", \"vendor\": \"Siemens\", \"product\": \"SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"advisory_ids\": [\"ICSA-26-295-11\"], \"advisory_zones\": {\"ICSA-26-295-11\": [\"energy\", \"finance\", \"healthcare\"]}, \"ics_sectors\": [\"Critical Manufacturing\", \"Energy\", \"Financial Services\", \"Government Services and Facilities\", \"Healthcare and Public Health\", \"Transportation Systems\"]}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-10-13T00:00:00.000000+00:00",
+    "last_seen": "2026-10-22T06:00:00.000000+00:00",
+    "value": "CVE-2026-64370",
+    "Tag": [
+     {
+      "id": "83",
+      "name": "zone:Energy",
+      "colour": "#32cbfb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "84",
+      "name": "zone:Finance",
+      "colour": "#8ab203",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "85",
+      "name": "zone:Healthcare",
+      "colour": "#e9dee7",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2501",
+      "name": "source:CISA-ICS",
+      "colour": "#f30c1a",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "234",
+      "name": "severity:none",
+      "colour": "#ae18ee",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "235",
+      "name": "cvss:none",
+      "colour": "#21104b",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "152",
+     "info": "EdgeGuard-cisa_ics-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "nvd",
+   "why": "a reference URL of 1,585 characters tagged Broken Link, the longest of this MISP (7 URLs over 500 in 7 records)",
+   "attribute": {
+    "id": "1769662",
+    "event_id": "141",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "01f331fa-b9c3-454a-a950-e4535fc0bdc9",
+    "timestamp": "1794148717",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"2026-04-26T19:53:39.010000+00:00\", \"last_modified\": \"2026-10-26T00:10:00.150000+00:00\", \"cwe\": [\"CWE-125\", \"CWE-416\", \"CWE-787\"], \"ref_tags\": [\"Broken Link\", \"Vendor Advisory\"], \"reference_urls\": [\"https://bugzilla.mozilla.org/buglist.cgi?bug_id=1935995%2C1999158%2C2015952%2C2021909%2C2022026%2C2022041%2C2022088%2C2022276%2C2022335%2C2022338%2C2022373%2C2022597%2C2022874%2C2023276%2C2023544%2C2023551%2C2023599%2C2023608%2C2023814%2C2024233%2C2024239%2C2024241%2C2024242%2C2024250%2C2024251%2C2024343%2C2024422%2C2024425%2C2024440%2C2024442%2C2024446%2C2024458%2C2024463%2C2024478%2C2024650%2C2024653%2C2024654%2C2024655%2C2024656%2C2024661%2C2024662%2C2024668%2C2024919%2C2025278%2C2025349%2C2025350%2C2025354%2C2025360%2C2025363%2C2025370%2C2025379%2C2025381%2C2025399%2C2025400%2C2025403%2C2025407%2C2025415%2C2025420%2C2025427%2C2025429%2C2025430%2C2025479%2C2025489%2C2025493%2C2025497%2C2025502%2C2025515%2C2025517%2C2025526%2C2025609%2C2025948%2C2025949%2C2025951%2C2025953%2C2025955%2C2025962%2C2025969%2C2025970%2C2025971%2C2025973%2C2025976%2C2025977%2C2026280%2C2026285%2C2026293%2C2026296%2C2026310%2C2027237%2C2027260%2C2027268%2C2027277%2C2027284%2C2027291%2C2027293%2C2027298%2C2027330%2C2027342%2C2027345%2C2027359%2C2027365%2C2027378%2C2027754%2C2027959%2C2027962%2C2027964%2C2027971%2C2027974%2C2027979%2C2027982%2C2027995%2C2028001%2C2028267%2C2028268%2C2028275%2C2028288%2C2028290%2C2028291%2C2028528%2C2028551%2C2028627%2C2028879%2C2028889%2C2029061%2C2029071%2C2029283%2C2029296%2C2029314%2C2029323%2C2029411%2C2029423%2C2029424%2C2029425%2C2029427%2C2029436%2C2029440%2C2029449%2C2029450%2C2029458%2C2029462%2C2029468%2C2029472%2C2029690%2C2029707%2C2029708%2C2029728%2C2029802%2C2029896%2C2029906%2C2030106%2C2030118%2C2030123%2C2030135%2C2030230%2C2030320\", \"https://www.mozilla.org/security/advisories/mfsa2026-30/\", \"https://www.mozilla.org/security/advisories/mfsa2026-31/\", \"https://www.mozilla.org/security/advisories/mfsa2026-32/\", \"https://www.mozilla.org/security/advisories/mfsa2026-33/\", \"https://www.mozilla.org/security/advisories/mfsa2026-34/\", \"https://access.redhat.com/errata/RHSA-2026:10757\", \"https://access.redhat.com/errata/RHSA-2026:10766\", \"https://access.redhat.com/errata/RHSA-2026:10767\", \"https://access.redhat.com/errata/RHSA-2026:12285\"], \"cpe_type\": [\"a\"], \"result_impacts\": [\"HIGH\", \"HIGH\", \"HIGH\"], \"affected_products\": [\"cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*\", \"cpe:2.3:a:mozilla:firefox:*:*:*:*:-:*:*:*\", \"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:esr:*:*:*\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"HIGH\", \"privileges_required\": \"NONE\", \"user_interaction\": \"REQUIRED\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"HIGH\", \"integrity_impact\": \"HIGH\", \"availability_impact\": \"HIGH\", \"base_score\": 7.5, \"base_severity\": \"HIGH\", \"impact_score\": 5.9, \"exploitability_score\": 1.6}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"Memory safety bugs present in Firefox ESR 115.34, Firefox ESR 140.9, Thunderbird ESR 140.9, Firefox 149 and Thunderbird 149. Some of these bugs showed evidence of memory corruption and we presume that with enough effort some of these could have been exploited to run arbitrary code. This vulnerability was fixed in Firefox 150, Firefox ESR 115.35, Firefox ESR 140.10, Thunderbird 150, and Thunderbird 140.10.\", \"vendor\": \"\", \"product\": \"\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [{\"cpe\": \"cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*\", \"version_start\": \"\", \"version_end\": \"115.35.0\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:a:mozilla:firefox:*:*:*:*:-:*:*:*\", \"version_start\": \"\", \"version_end\": \"150.0\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*\", \"version_start\": \"140.0\", \"version_end\": \"140.10.0\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:esr:*:*:*\", \"version_start\": \"140.0\", \"version_end\": \"140.10.0\", \"vulnerable\": true}], \"status\": [\"active\"], \"ssvc\": {\"exploitation\": \"none\", \"automatable\": \"no\", \"technical_impact\": \"total\", \"version\": \"2.0.3\", \"timestamp\": \"2026-04-22T03:56:15.695178Z\"}, \"nvd_vuln_status\": \"Modified\", \"references\": [{\"url\": \"https://bugzilla.mozilla.org/buglist.cgi?bug_id=1935995%2C1999158%2C2015952%2C2021909%2C2022026%2C2022041%2C2022088%2C2022276%2C2022335%2C2022338%2C2022373%2C2022597%2C2022874%2C2023276%2C2023544%2C2023551%2C2023599%2C2023608%2C2023814%2C2024233%2C2024239%2C2024241%2C2024242%2C2024250%2C2024251%2C2024343%2C2024422%2C2024425%2C2024440%2C2024442%2C2024446%2C2024458%2C2024463%2C2024478%2C2024650%2C2024653%2C2024654%2C2024655%2C2024656%2C2024661%2C2024662%2C2024668%2C2024919%2C2025278%2C2025349%2C2025350%2C2025354%2C2025360%2C2025363%2C2025370%2C2025379%2C2025381%2C2025399%2C2025400%2C2025403%2C2025407%2C2025415%2C2025420%2C2025427%2C2025429%2C2025430%2C2025479%2C2025489%2C2025493%2C2025497%2C2025502%2C2025515%2C2025517%2C2025526%2C2025609%2C2025948%2C2025949%2C2025951%2C2025953%2C2025955%2C2025962%2C2025969%2C2025970%2C2025971%2C2025973%2C2025976%2C2025977%2C2026280%2C2026285%2C2026293%2C2026296%2C2026310%2C2027237%2C2027260%2C2027268%2C2027277%2C2027284%2C2027291%2C2027293%2C2027298%2C2027330%2C2027342%2C2027345%2C2027359%2C2027365%2C2027378%2C2027754%2C2027959%2C2027962%2C2027964%2C2027971%2C2027974%2C2027979%2C2027982%2C2027995%2C2028001%2C2028267%2C2028268%2C2028275%2C2028288%2C2028290%2C2028291%2C2028528%2C2028551%2C2028627%2C2028879%2C2028889%2C2029061%2C2029071%2C2029283%2C2029296%2C2029314%2C2029323%2C2029411%2C2029423%2C2029424%2C2029425%2C2029427%2C2029436%2C2029440%2C2029449%2C2029450%2C2029458%2C2029462%2C2029468%2C2029472%2C2029690%2C2029707%2C2029708%2C2029728%2C2029802%2C2029896%2C2029906%2C2030106%2C2030118%2C2030123%2C2030135%2C2030230%2C2030320\", \"tags\": [\"Broken Link\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-30/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-31/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-32/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-33/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-34/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:10757\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:10766\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:10767\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:12285\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:13537\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:15892\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:17477\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:17687\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:17688\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:17689\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:17690\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19041\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19131\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19201\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19348\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19461\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19462\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19463\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19464\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19465\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19466\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19467\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19468\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19469\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19542\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19655\"}, {\"url\": \"https://access.redhat.com/errata/RHSA-2026:19704\"}, {\"url\": \"https://access.redhat.com/security/cve/CVE-2026-6785\"}, {\"url\": \"https://bugzilla.redhat.com/show_bug.cgi?id=2460104\"}, {\"url\": \"https://security.access.redhat.com/data/csaf/v2/vex/2026/cve-2026-6785.json\"}], \"affected\": [{\"vendor\": \"Mozilla\", \"product\": \"Firefox\"}, {\"vendor\": \"Mozilla\", \"product\": \"Thunderbird\"}], \"cvss_scorers\": {\"cvss_v31_data\": {\"scored_by\": \"134c704f-9b21-4f2e-91b3-4a467353bcc0\", \"score_type\": \"Secondary\"}}, \"cwe_names\": [\"CWE-125: Out-of-bounds Read\", \"CWE-416: Use After Free\", \"CWE-787: Out-of-bounds Write\"], \"cwe_names_version\": \"5.0\"}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-04-26T19:53:39.010000+00:00",
+    "last_seen": "2026-10-26T00:10:00.150000+00:00",
+    "value": "CVE-2026-6785",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "223",
+      "name": "source:NVD",
+      "colour": "#e806de",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "226",
+      "name": "severity:high",
+      "colour": "#6f11ed",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "227",
+      "name": "cvss:high",
+      "colour": "#c48cd3",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "141",
+     "info": "EdgeGuard-nvd-2026-11-08-part4"
+    }
+   }
+  },
+  {
+   "source": "nvd",
+   "why": "an untagged reference URL of 575 characters",
+   "attribute": {
+    "id": "1768497",
+    "event_id": "141",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "a7745bac-b6d5-49c1-b891-5366741f6346",
+    "timestamp": "1794148694",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"2026-04-21T13:16:24.020000+00:00\", \"last_modified\": \"2026-10-26T21:10:00.170000+00:00\", \"cwe\": [\"CWE-125\", \"CWE-416\", \"CWE-787\"], \"ref_tags\": [\"Vendor Advisory\"], \"reference_urls\": [\"https://bugzilla.mozilla.org/buglist.cgi?bug_id=1536243%2C1745382%2C1851073%2C1893400%2C1963301%2C2001319%2C2002899%2C2012436%2C2014435%2C2016901%2C2019916%2C2020486%2C2020612%2C2020817%2C2021788%2C2022051%2C2022367%2C2022431%2C2023302%2C2023670%2C2024225%2C2024238%2C2024240%2C2024265%2C2024367%2C2024369%2C2024424%2C2024760%2C2025281%2C2025361%2C2025387%2C2025466%2C2025954%2C2025958%2C2026278%2C2026292%2C2026297%2C2026378%2C2027148%2C2027287%2C2027341%2C2027384%2C2027427%2C2027694%2C2027993%2C2028009%2C2028270%2C2028416%2C2028524%2C2029295%2C2029699%2C2029800%2C2029801\", \"https://www.mozilla.org/security/advisories/mfsa2026-30/\", \"https://www.mozilla.org/security/advisories/mfsa2026-33/\", \"https://access.redhat.com/security/cve/CVE-2026-6784\", \"https://bugzilla.redhat.com/show_bug.cgi?id=2460084\", \"https://security.access.redhat.com/data/csaf/v2/vex/2026/cve-2026-6784.json\"], \"cpe_type\": [\"a\"], \"result_impacts\": [\"HIGH\", \"HIGH\", \"HIGH\"], \"affected_products\": [\"cpe:2.3:a:mozilla:firefox:*:*:*:*:-:*:*:*\", \"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:-:*:*:*\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:H\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"HIGH\", \"privileges_required\": \"NONE\", \"user_interaction\": \"REQUIRED\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"HIGH\", \"integrity_impact\": \"HIGH\", \"availability_impact\": \"HIGH\", \"base_score\": 7.5, \"base_severity\": \"HIGH\", \"impact_score\": 5.9, \"exploitability_score\": 1.6}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"Memory safety bugs present in Firefox 149 and Thunderbird 149. Some of these bugs showed evidence of memory corruption and we presume that with enough effort some of these could have been exploited to run arbitrary code. This vulnerability was fixed in Firefox 150 and Thunderbird 150.\", \"vendor\": \"\", \"product\": \"\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [{\"cpe\": \"cpe:2.3:a:mozilla:firefox:*:*:*:*:-:*:*:*\", \"version_start\": \"\", \"version_end\": \"150.0\", \"vulnerable\": true}, {\"cpe\": \"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:-:*:*:*\", \"version_start\": \"\", \"version_end\": \"150.0\", \"vulnerable\": true}], \"status\": [\"active\"], \"ssvc\": {\"exploitation\": \"none\", \"automatable\": \"no\", \"technical_impact\": \"total\", \"version\": \"2.0.3\", \"timestamp\": \"2026-04-22T03:56:17.140808Z\"}, \"nvd_vuln_status\": \"Modified\", \"references\": [{\"url\": \"https://bugzilla.mozilla.org/buglist.cgi?bug_id=1536243%2C1745382%2C1851073%2C1893400%2C1963301%2C2001319%2C2002899%2C2012436%2C2014435%2C2016901%2C2019916%2C2020486%2C2020612%2C2020817%2C2021788%2C2022051%2C2022367%2C2022431%2C2023302%2C2023670%2C2024225%2C2024238%2C2024240%2C2024265%2C2024367%2C2024369%2C2024424%2C2024760%2C2025281%2C2025361%2C2025387%2C2025466%2C2025954%2C2025958%2C2026278%2C2026292%2C2026297%2C2026378%2C2027148%2C2027287%2C2027341%2C2027384%2C2027427%2C2027694%2C2027993%2C2028009%2C2028270%2C2028416%2C2028524%2C2029295%2C2029699%2C2029800%2C2029801\"}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-30/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://www.mozilla.org/security/advisories/mfsa2026-33/\", \"tags\": [\"Vendor Advisory\"]}, {\"url\": \"https://access.redhat.com/security/cve/CVE-2026-6784\"}, {\"url\": \"https://bugzilla.redhat.com/show_bug.cgi?id=2460084\"}, {\"url\": \"https://security.access.redhat.com/data/csaf/v2/vex/2026/cve-2026-6784.json\"}], \"affected\": [{\"vendor\": \"Mozilla\", \"product\": \"Firefox\"}, {\"vendor\": \"Mozilla\", \"product\": \"Thunderbird\"}], \"cvss_scorers\": {\"cvss_v31_data\": {\"scored_by\": \"134c704f-9b21-4f2e-91b3-4a467353bcc0\", \"score_type\": \"Secondary\"}}, \"cwe_names\": [\"CWE-125: Out-of-bounds Read\", \"CWE-416: Use After Free\", \"CWE-787: Out-of-bounds Write\"], \"cwe_names_version\": \"5.0\"}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-04-21T13:16:24.020000+00:00",
+    "last_seen": "2026-10-26T21:10:00.170000+00:00",
+    "value": "CVE-2026-6784",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "223",
+      "name": "source:NVD",
+      "colour": "#e806de",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "226",
+      "name": "severity:high",
+      "colour": "#6f11ed",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "227",
+      "name": "cvss:high",
+      "colour": "#c48cd3",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "141",
+     "info": "EdgeGuard-nvd-2026-11-08-part4"
+    }
+   }
+  },
+  {
+   "source": "cisa_kev",
+   "why": "the longest KEV notes of this MISP (1,099 characters)",
+   "attribute": {
+    "id": "1549719",
+    "event_id": "134",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "d0d4a3b2-5e5c-4214-99ef-9cf2c9d8cddd",
+    "timestamp": "1794137756",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"\", \"last_modified\": \"\", \"cwe\": [], \"ref_tags\": [], \"reference_urls\": [], \"cpe_type\": [], \"result_impacts\": [], \"affected_products\": [], \"attack_vector\": null, \"cvss_v40_data\": null, \"cvss_v31_data\": null, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"Linux Kernel contains a missing initialization of a variable vulnerability that could allow for unintended modification of page-cache-backed data via failure to preserve the shared-fragment marker during socket buffer coalescing, causing ESP input processing to decrypt shared fragments in place. This vulnerability can be chained with CVE-2026-109618 and CVE-2026-109619 to implant PHP webshells and run commands as root.\", \"vendor\": \"Linux\", \"product\": \"Kernel\", \"cisa_exploit_add\": \"2026-10-28\", \"cisa_action_due\": \"2026-10-31\", \"cisa_required_action\": \"Apply mitigations in accordance with vendor instructions, ensuring compliance with CISA\\u2019s BOD 26-04 Prioritizing Security Updates Based on Risk (see URL in Notes) guidance and CISA\\u2019s \\u201cForensics Triage Requirements\\u201d (see URL in Notes). Follow applicable BOD 26-04 guidance for cloud services or discontinue use of the product if mitigations are unavailable. Stakeholders are responsible for evaluating each asset's internet exposure and ensuring adherence to BOD 26-04 patching guidelines.\", \"cisa_vulnerability_name\": \"Linux Kernel Missing Initialization of a Variable Vulnerability\", \"known_ransomware_use\": \"Unknown\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"cwe_names\": [\"CWE-456: Missing Initialization of a Variable\"], \"cisa_notes\": \"This vulnerability affects an open-source component, third-party library, protocol, or proprietary implementation that could be used by different products. For more information, please see: ; https://git.kernel.org/stable/c/3599e6b3cc1ada96883d496a50a210d3afbb6987 ; https://git.kernel.org/stable/c/2f2b16022a2e10ca7bccfb98db5ed2ec0f72641c ; https://git.kernel.org/stable/c/9d3e5fd19fe1063bf607219e8562fbd567b8e8d5 ; https://git.kernel.org/stable/c/78bf6b6bb19541d19fbda6242e7cfe2c682763c0 ; https://git.kernel.org/stable/c/760e1addc27ba1a7beb4a0a7e8b3e9ec49e7a34e ; https://git.kernel.org/stable/c/3bd9e113d50034db99d7ef69fd8e5242d15e414a ; https://git.kernel.org/stable/c/3884358a9286b17f389a72b1426fc4547c23c111 ; https://git.kernel.org/stable/c/f84eca5817390257cef78013d0112481c503b4a3 ; BOD 26-04: https://www.cisa.gov/news-events/directives/bod-26-04-prioritizing-security-updates-based-risk ; Forensics Triage Requirements: https://www.cisa.gov/news-events/directives/bod-26-04-implementation-guidance-prioritizing-security-updates-based-risk ; https://nvd.nist.gov/vuln/detail/CVE-2026-46300\", \"cisa_cwes\": [\"CWE-456\"], \"cisa_forensic_triage\": \"Yes\", \"cwe_names_version\": \"5.0\"}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-10-28T00:00:00.000000+00:00",
+    "last_seen": null,
+    "value": "CVE-2026-46300",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "236",
+      "name": "source:CISA-KEV",
+      "colour": "#82bb29",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "232",
+      "name": "severity:unknown",
+      "colour": "#5ba3a2",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "233",
+      "name": "CISA-KEV",
+      "colour": "#d094a0",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "134",
+     "info": "EdgeGuard-cisa_kev-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "cisa_kev",
+   "why": "the longest KEV short description (821 characters)",
+   "attribute": {
+    "id": "1549952",
+    "event_id": "134",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "b4df249e-d707-4403-b637-226ea0264822",
+    "timestamp": "1794137756",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"\", \"last_modified\": \"\", \"cwe\": [], \"ref_tags\": [], \"reference_urls\": [], \"cpe_type\": [], \"result_impacts\": [], \"affected_products\": [], \"attack_vector\": null, \"cvss_v40_data\": null, \"cvss_v31_data\": null, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"Cisco Catalyst SD-WAN Controller, formerly SD-WAN vSmart, and Cisco Catalyst SD-WAN Manager, formerly SD-WAN vManage, contain an authentication bypass vulnerability could allow an unauthenticated, remote attacker to bypass authentication and obtain administrative privileges on an affected system. This vulnerability exists because the peering authentication mechanism in an affected system is not working properly. An attacker could exploit this vulnerability by sending crafted requests to an affected system. A successful exploit could allow the attacker to log in to an affected Cisco Catalyst SD-WAN Controller as an internal, high-privileged, non-root user account. Using this account, the attacker could access NETCONF, which would then allow the attacker to manipulate network configuration for the SD-WAN fabric.\", \"vendor\": \"Cisco\", \"product\": \"Catalyst SD-WAN Controller and Manager\", \"cisa_exploit_add\": \"2026-02-25\", \"cisa_action_due\": \"2026-02-27\", \"cisa_required_action\": \"Please adhere to CISA\\u2019s guidelines to assess exposure and mitigate risks associated with Cisco SD-WAN devices as outlines in CISA\\u2019s Emergency Directive 26-03 (URL listed below in Notes) and CISA\\u2019s \\u201cHunt & Hardening Guidance for Cisco SD-WAN Devices (URL listed below in Notes). Adhere to the applicable BOD 22-01 guidance for cloud services or discontinue use of the product if mitigations are not available.\", \"cisa_vulnerability_name\": \"Cisco Catalyst SD-WAN Controller and Manager Authentication Bypass Vulnerability\", \"known_ransomware_use\": \"Unknown\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"cwe_names\": [\"CWE-287: Improper Authentication\"], \"cisa_notes\": \"CISA Mitigation Instructions: https://www.cisa.gov/news-events/directives/ed-26-03-mitigate-vulnerabilities-cisco-sd-wan-systems ; https://www.cisa.gov/news-events/directives/supplemental-direction-ed-26-03-hunt-and-hardening-guidance-cisco-sd-wan-systems ; https://sec.cloudapps.cisco.com/security/center/content/CiscoSecurityAdvisory/cisco-sa-sdwan-rpa-EHchtZk ; https://nvd.nist.gov/vuln/detail/CVE-2026-20127\", \"cisa_cwes\": [\"CWE-287\"], \"cisa_forensic_triage\": \"No\", \"cwe_names_version\": \"5.0\"}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-02-25T00:00:00.000000+00:00",
+    "last_seen": null,
+    "value": "CVE-2026-20127",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "236",
+      "name": "source:CISA-KEV",
+      "colour": "#82bb29",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "232",
+      "name": "severity:unknown",
+      "colour": "#5ba3a2",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "233",
+      "name": "CISA-KEV",
+      "colour": "#d094a0",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "134",
+     "info": "EdgeGuard-cisa_kev-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "cisa_ics",
+   "why": "a CVE only CISA ICS names (no NVD record; 1,239 such CVEs here)",
+   "attribute": {
+    "id": "1916210",
+    "event_id": "152",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": false,
+    "uuid": "ea74c652-2783-4665-ae4d-7c20e67d9bd9",
+    "timestamp": "1794151551",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "NVD_META:{\"published\": \"2025-04-07T10:30:00+00:00\", \"last_modified\": \"2025-04-07T10:30:00+00:00\", \"cwe\": [\"CWE-200\"], \"ref_tags\": [], \"reference_urls\": [\"https://www.cisa.gov/news-events/ics-advisories/icsa-25-105-08\"], \"cpe_type\": [], \"result_impacts\": [\"LOW\", \"NONE\", \"NONE\"], \"affected_products\": [\"ABB ARM600\", \"ABB SW\"], \"attack_vector\": \"NETWORK\", \"cvss_v40_data\": null, \"cvss_v31_data\": {\"vector_string\": \"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N/E:F/RL:T/RC:C\", \"attack_vector\": \"NETWORK\", \"attack_complexity\": \"LOW\", \"privileges_required\": \"NONE\", \"user_interaction\": \"NONE\", \"scope\": \"UNCHANGED\", \"confidentiality_impact\": \"LOW\", \"integrity_impact\": \"NONE\", \"availability_impact\": \"NONE\", \"base_score\": 5.3, \"base_severity\": \"MEDIUM\", \"impact_score\": null, \"exploitability_score\": null}, \"cvss_v30_data\": null, \"cvss_v2_data\": null, \"description\": \"ICSA-25-105-08: ABB M2M Gateway \\u2014 The \\u201cICMP Timestamp Request Remote Date Disclosure\\u201d vulnerability involves the use of ICMP (internet Control Message Protocol) to request and receive timestamp information from a target system.\", \"vendor\": \"ABB\", \"product\": \"ARM600\", \"cisa_exploit_add\": \"\", \"cisa_action_due\": \"\", \"cisa_required_action\": \"\", \"cisa_vulnerability_name\": \"\", \"known_ransomware_use\": \"\", \"version_constraints\": [], \"status\": [], \"ssvc\": null, \"advisory_ids\": [\"ICSA-25-105-08\"], \"advisory_zones\": {\"ICSA-25-105-08\": [\"energy\"]}, \"ics_sectors\": [\"Energy\"]}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2025-04-07T10:30:00.000000+00:00",
+    "last_seen": "2025-04-07T10:30:00.000000+00:00",
+    "value": "CVE-1999-0524",
+    "Tag": [
+     {
+      "id": "83",
+      "name": "zone:Energy",
+      "colour": "#32cbfb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2501",
+      "name": "source:CISA-ICS",
+      "colour": "#f30c1a",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "224",
+      "name": "severity:medium",
+      "colour": "#02cc8b",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "225",
+      "name": "cvss:medium",
+      "colour": "#167e10",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "152",
+     "info": "EdgeGuard-cisa_ics-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "mitre_attck",
+   "why": "an ICS technique whose only platform tag is platform:none (14 such techniques)",
+   "attribute": {
+    "id": "1552229",
+    "event_id": "135",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "Other",
+    "type": "text",
+    "to_ids": false,
+    "uuid": "eefea42c-4c54-406b-95ba-d8e59f18c972",
+    "timestamp": "1794137825",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "MITRE_TACTIC_PHASES:{\"p\":[\"impact\"]}\nAdversaries may cause a sustained or permanent loss of view where the ICS equipment will require local, hands-on operator intervention; for instance, a restart or manual operation. By causing a sustained reporting or visibility loss, the adversary can effectively hide the present state of operations. This loss of view can occur without affecting the physical processes themselves. (Citation: Corero) (Citation: Michael J. Assante and Robert M. Lee) (Citation: Tyson Macaulay)",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2020-05-21T17:43:26.506000+00:00",
+    "last_seen": "2026-05-12T15:12:00.621000+00:00",
+    "value": "T0829 - Loss of View",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "238",
+      "name": "source:MITRE-ATT&CK",
+      "colour": "#4c7625",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "7896",
+      "name": "attack-domain:ics",
+      "colour": "#c98565",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "7909",
+      "name": "platform:none",
+      "colour": "#ac0f3b",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "7910",
+      "name": "misp-galaxy:mitre-attack-pattern=\"Loss of View - T0829\"",
+      "colour": "#e1f648",
+      "numerical_value": null,
+      "is_galaxy": true,
+      "local": false
+     },
+     {
+      "id": "7911",
+      "name": "mitre-attack:technique=\"T0829\"",
+      "colour": "#95519c",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "135",
+     "info": "EdgeGuard-mitre_attck-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "mitre_attck",
+   "why": "a tool with alias tags, one of them another name (net.exe)",
+   "attribute": {
+    "id": "1553274",
+    "event_id": "135",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "Other",
+    "type": "text",
+    "to_ids": false,
+    "uuid": "3441e3b7-ff8d-48a0-bffe-21acf28e5f25",
+    "timestamp": "1794137891",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "MITRE_USES_TECHNIQUES:{\"t\":[\"T1201\",\"T1069.002\",\"T1124\",\"T1087.002\",\"T1087.001\",\"T1007\",\"T1018\",\"T1135\",\"T1049\",\"T1070.005\",\"T1569.002\",\"T1136.001\",\"T1098.007\",\"T1069.001\",\"T1021.002\",\"T1136.002\"]}\nThe [Net](https://attack.mitre.org/software/S0039) utility is a component of the Windows operating system. It is used in command-line operations for control of users, groups, services, and network connections. (Citation: Microsoft Net Utility)\n\n[Net](https://attack.mitre.org/software/S0039) has a great deal of functionality, (Citation: Savill 1999) much of which is useful for an adversary, such as gathering system and network information for Discovery, moving laterally through [SMB/Windows Admin Shares](https://attack.mitre.org/techniques/T1021/002) using <code>net use</code> commands, and interacting with services. The net1.exe utility is executed for certain functionality when net.exe is run and can be used directly in commands such as <code>net1 user</code>.",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2017-05-31T21:32:31.601000+00:00",
+    "last_seen": "2026-05-12T15:12:00.740000+00:00",
+    "value": "S0039 - Net",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "238",
+      "name": "source:MITRE-ATT&CK",
+      "colour": "#4c7625",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2400",
+      "name": "misp-galaxy:tool=\"Net\"",
+      "colour": "#5b8d4e",
+      "numerical_value": null,
+      "is_galaxy": true,
+      "local": false
+     },
+     {
+      "id": "9165",
+      "name": "misp-galaxy:mitre-tool=\"Net - S0039\"",
+      "colour": "#823bd9",
+      "numerical_value": null,
+      "is_galaxy": true,
+      "local": false
+     },
+     {
+      "id": "9166",
+      "name": "alias:Net",
+      "colour": "#c7fd53",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "9167",
+      "name": "alias:net.exe",
+      "colour": "#fb790e",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "239",
+      "name": "attack-domain:enterprise",
+      "colour": "#5d49ca",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "255",
+      "name": "platform:windows",
+      "colour": "#1b23c5",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2401",
+      "name": "tool-type:tool",
+      "colour": "#295dc2",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "135",
+     "info": "EdgeGuard-mitre_attck-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "mitre_attck",
+   "why": "a tool with three alias tags and three platforms",
+   "attribute": {
+    "id": "1553299",
+    "event_id": "135",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "Other",
+    "type": "text",
+    "to_ids": false,
+    "uuid": "81d7d9f5-13bb-4233-8c7e-e21b6d6956d0",
+    "timestamp": "1794137891",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "MITRE_USES_TECHNIQUES:{\"t\":[\"T1125\",\"T1021.003\",\"T1557.001\",\"T1016\",\"T1059.001\",\"T1482\",\"T1056.001\",\"T1027.010\",\"T1136.001\",\"T1113\",\"T1046\",\"T1552.001\",\"T1560\",\"T1484.001\",\"T1041\",\"T1082\",\"T1115\",\"T1068\",\"T1020\",\"T1546.008\",\"T1119\",\"T1555.001\",\"T1615\",\"T1087.002\",\"T1547.005\",\"T1021.004\",\"T1558.003\",\"T1134.005\",\"T1574.009\",\"T1547.001\",\"T1135\",\"T1574.008\",\"T1558.001\",\"T1210\",\"T1569.002\",\"T1567.001\",\"T1083\",\"T1056.004\",\"T1574.007\",\"T1106\",\"T1047\",\"T1055\",\"T1550.002\",\"T1217\",\"T1127.001\",\"T1552.004\",\"T1567.002\",\"T1071.001\",\"T1134\",\"T1040\",\"T1114.001\",\"T1059.003\",\"T1102.002\",\"T1555.003\",\"T1518.001\",\"T1087.001\",\"T1574.004\",\"T1049\",\"T1053.005\",\"T1003.001\",\"T1573.002\",\"T1134.002\",\"T1543.003\",\"T1059\",\"T1057\",\"T1105\",\"T1070.006\",\"T1547.009\",\"T1574.001\",\"T1136.002\",\"T1033\",\"T1548.002\",\"T1558.002\"]}\n[Empire](https://attack.mitre.org/software/S0363) is an open-source, cross-platform remote administration and post-exploitation framework that is publicly available on GitHub. While the tool itself is primarily written in Python, the post-exploitation agents are written in pure [PowerShell](https://attack.mitre.org/techniques/T1059/001) for Windows and Python for Linux/macOS. [Empire](https://attack.mitre.org/software/S0363) was one of five tools singled out by a joint report on public hacking tools being widely used by adversaries.(Citation: NCSC Joint Report Public Tools)(Citation: Github PowerShell Empire)(Citation: GitHub ATTACK Empire)",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2019-03-11T14:13:40.648000+00:00",
+    "last_seen": "2025-10-24T03:33:19.777000+00:00",
+    "value": "S0363 - Empire",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "238",
+      "name": "source:MITRE-ATT&CK",
+      "colour": "#4c7625",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2426",
+      "name": "misp-galaxy:tool=\"Empire\"",
+      "colour": "#5ba2e2",
+      "numerical_value": null,
+      "is_galaxy": true,
+      "local": false
+     },
+     {
+      "id": "9219",
+      "name": "misp-galaxy:mitre-tool=\"Empire - S0363\"",
+      "colour": "#97794a",
+      "numerical_value": null,
+      "is_galaxy": true,
+      "local": false
+     },
+     {
+      "id": "9220",
+      "name": "alias:Empire",
+      "colour": "#8a0757",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "9221",
+      "name": "alias:EmPyre",
+      "colour": "#23299c",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "9222",
+      "name": "alias:PowerShell Empire",
+      "colour": "#a41223",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "239",
+      "name": "attack-domain:enterprise",
+      "colour": "#5d49ca",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "260",
+      "name": "platform:linux",
+      "colour": "#e2ac02",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "261",
+      "name": "platform:macos",
+      "colour": "#d05117",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "255",
+      "name": "platform:windows",
+      "colour": "#1b23c5",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "2401",
+      "name": "tool-type:tool",
+      "colour": "#295dc2",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "135",
+     "info": "EdgeGuard-mitre_attck-2026-11-08"
+    }
+   }
+  },
+  {
+   "source": "alienvault_otx",
+   "why": "an OTX CVE attribute of a public (white) AlienVault pulse, with its OTX_META block",
+   "attribute": {
+    "id": "1553381",
+    "event_id": "136",
+    "object_id": "0",
+    "object_relation": null,
+    "category": "External analysis",
+    "type": "vulnerability",
+    "to_ids": true,
+    "uuid": "3dabae61-aef0-4705-abbb-da2358e1242c",
+    "timestamp": "1794138773",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "comment": "OTX_META:{\"attack_ids\": [\"T1036.005\", \"T1564\", \"T1543.003\", \"T1608.001\", \"T1190\", \"T1505.003\", \"T1036.004\", \"T1057\", \"T1059.001\", \"T1571\", \"T1059.003\", \"T1071.001\", \"T1105\", \"T1569.002\", \"T1124\"], \"targeted_countries\": [], \"pulse_tags\": [\"kernel driver exploitation\", \"ahsaycbs\", \"cryptomining\", \"webshell\", \"xmrig\", \"msp targeting\"], \"pulse_references\": [\"https://www.huntress.com/blog/ahsaycbs-flaws-exploit\"], \"pulse_author\": \"AlienVault\", \"pulse_tlp\": \"white\", \"otx_industries\": [\"Technology\"], \"description\": \"\", \"pulse_name\": \"Threat Actors Exploit Critical AhsayCBS Flaws to Drop Webshells and XMRig Cryptominer\", \"malware_family\": \"\", \"attributed_to\": \"\", \"pulse_id\": \"6ac84a1665712fe245b07ce7\", \"report_ids\": [], \"indicator_role\": null, \"is_active\": 1, \"mf\": [\"XMRig\"]}",
+    "deleted": false,
+    "disable_correlation": false,
+    "first_seen": "2026-10-09T01:57:43.000000+00:00",
+    "last_seen": "2026-11-08T01:03:47.635000+00:00",
+    "value": "CVE-2026-105133",
+    "Tag": [
+     {
+      "id": "76",
+      "name": "zone:Global",
+      "colour": "#a11edb",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "77",
+      "name": "source:AlienVault-OTX",
+      "colour": "#81f107",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "78",
+      "name": "tlp:white",
+      "colour": "#d78943",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     },
+     {
+      "id": "79",
+      "name": "confidence:medium",
+      "colour": "#90491b",
+      "numerical_value": null,
+      "is_galaxy": false,
+      "local": false
+     }
+    ],
+    "Event": {
+     "id": "136",
+     "info": "EdgeGuard-alienvault_otx-2026-11-08"
+    }
+   }
+  }
+ ]
+}

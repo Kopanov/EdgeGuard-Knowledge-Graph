@@ -1,0 +1,406 @@
+"""The CVE source facts the sync lifts from ``NVD_META`` (2026-11-28, ``src/cve_source_facts.py``) and KEV's notes cut
+(``text_caps.cap_at_separator``).
+
+Records: ``tests/fixtures/cve_source_text_2026_11_07.json`` and ``tests/fixtures/nvd_cve_2023_44487_2026_11_07.json``
+(real NVD CVE API 2.0 and CISA KEV answers, their ``_provenance`` names each record), run through ``NVDCollector`` or
+``CISACollector`` and ``MISPWriter.create_vulnerability_attribute``, the path every record takes into MISP; and
+``tests/fixtures/misp_cve_attack_attributes_2026_11_28.json``, real attributes of the project's test MISP
+(read-only, 2026-11-28). The expectations are computed from the raw NVD record, not from the MISP copy. Values no
+source gives are marked "constructed".
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent
+for _p in (REPO / "src", TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import cve_source_facts as facts  # noqa: E402
+import cwe_names  # noqa: E402
+from collectors.cisa_collector import CISACollector  # noqa: E402
+from collectors.misp_writer import MISPWriter, nvd_meta_of_comment  # noqa: E402
+from collectors.nvd_collector import NVDCollector  # noqa: E402
+from text_caps import CISA_NOTES_CAP, CISA_SHORT_DESCRIPTION_CAP, cap_at_separator, cap_text  # noqa: E402
+
+FIXTURE = json.loads((TESTS / "fixtures" / "cve_source_text_2026_11_07.json").read_text(encoding="utf-8"))
+LARGEST = json.loads((TESTS / "fixtures" / "nvd_cve_2023_44487_2026_11_07.json").read_text(encoding="utf-8"))
+LIVE = json.loads((TESTS / "fixtures" / "misp_cve_attack_attributes_2026_11_28.json").read_text(encoding="utf-8"))
+NVD = {record["cve"]["id"]: record for record in FIXTURE["nvd"] + LARGEST["nvd"]}
+KEV = {entry["cveID"]: entry for entry in FIXTURE["kev"]}
+WRITER = MISPWriter.__new__(MISPWriter)
+
+
+def _nvd_meta(cve_id: str) -> Dict[str, Any]:
+    collector = NVDCollector.__new__(NVDCollector)
+    collector.tag = collector.source_name = "nvd"
+    attribute = WRITER.create_vulnerability_attribute(dict(collector._vulnerability_item(NVD[cve_id])))
+    meta = nvd_meta_of_comment(attribute["comment"])
+    assert meta is not None
+    return meta
+
+
+def _kev_meta(cve_id: str) -> Dict[str, Any]:
+    collector = CISACollector.__new__(CISACollector)
+    collector.tag = "cisa_kev"
+    attribute = WRITER.create_vulnerability_attribute(dict(collector._kev_item(KEV[cve_id])))
+    meta = nvd_meta_of_comment(attribute["comment"])
+    assert meta is not None
+    return meta
+
+
+def _live_meta(source: str, value: str) -> Dict[str, Any]:
+    row = next(r for r in LIVE["attributes"] if r["source"] == source and r["attribute"]["value"] == value)
+    meta = nvd_meta_of_comment(row["attribute"]["comment"])
+    assert meta is not None
+    return meta
+
+
+def _raw_tags(cve_id: str) -> Dict[str, List[str]]:
+    """The raw NVD record's URLs with the union of their tags, in NVD's order."""
+    out: Dict[str, List[str]] = {}
+    for ref in NVD[cve_id]["cve"].get("references", []):
+        tags = out.setdefault(ref["url"].strip(), [])
+        for tag in ref.get("tags", []):
+            if tag not in tags:
+                tags.append(tag)
+    return out
+
+
+def _expected_tagged(cve_id: str, wanted: List[str]) -> List[str]:
+    refs = _raw_tags(cve_id)
+    out: List[str] = []
+    for tag in wanted:
+        for url, tags in refs.items():
+            if tag in tags and "Broken Link" not in tags and url not in out and len(url) <= 500:
+                out.append(url)
+    return out
+
+
+# ------------------------------------------------------------------------------------------ the tagged lists
+class TestTaggedLists:
+    @pytest.mark.parametrize("cve_id", sorted(NVD))
+    def test_the_three_lists_follow_the_raw_record(self, cve_id):
+        values, skipped = facts.tagged_url_lists(facts.references(_nvd_meta(cve_id))[0])
+        assert skipped == {}
+        for field, tags in (
+            ("exploit_urls", ["Exploit"]),
+            ("patch_urls", ["Patch"]),
+            ("advisory_urls", ["Vendor Advisory", "Third Party Advisory"]),
+        ):
+            expected = _expected_tagged(cve_id, tags)
+            assert values[field] == (expected[:5] or None), field
+            assert values[f"{field}_truncated"] == ((len(expected) > 5) if expected else None), field
+
+    def test_the_lists_that_bind(self):
+        bash = facts.tagged_url_lists(facts.references(_nvd_meta("CVE-2014-6271"))[0])[0]
+        rapid = facts.tagged_url_lists(facts.references(_nvd_meta("CVE-2023-44487"))[0])[0]
+        assert len(_expected_tagged("CVE-2014-6271", ["Exploit"])) == 15 and bash["exploit_urls_truncated"] is True
+        assert len(_expected_tagged("CVE-2023-44487", ["Patch"])) == 22 and rapid["patch_urls_truncated"] is True
+        assert len(bash["exploit_urls"]) == len(rapid["patch_urls"]) == 5
+
+    def test_vendor_advisories_come_before_third_party_ones(self):
+        values = facts.tagged_url_lists(facts.references(_nvd_meta("CVE-2024-3400"))[0])[0]
+        tags = _raw_tags("CVE-2024-3400")
+        kinds = ["Vendor Advisory" in tags[u] for u in values["advisory_urls"]]
+        assert kinds == sorted(kinds, reverse=True) and kinds[0] and not kinds[-1]
+
+    def test_a_broken_link_is_in_no_tagged_list(self):
+        refs = facts.references(_nvd_meta("CVE-2014-6271"))[0]
+        broken = {url for url, tags in refs if "Broken Link" in tags}
+        assert len(broken) > 50
+        values = facts.tagged_url_lists(refs)[0]
+        for field in ("exploit_urls", "patch_urls", "advisory_urls"):
+            assert not broken & set(values[field] or [])
+
+    def test_an_overlong_url_is_skipped_and_counted(self):
+        # constructed: one URL over 500 characters tagged Exploit, one within
+        long_url = "https://example.org/" + "a" * 490
+        refs = [(long_url, ("Exploit",)), ("https://example.org/b", ("Exploit", "Patch"))]
+        values, skipped = facts.tagged_url_lists(refs)
+        assert values["exploit_urls"] == ["https://example.org/b"] and values["exploit_urls_truncated"] is False
+        assert values["patch_urls"] == ["https://example.org/b"]
+        assert skipped == {"exploit_urls": 1}
+
+    def test_a_record_without_references_gives_no_lists(self):
+        values, skipped = facts.tagged_url_lists(None)
+        assert all(v is None for v in values.values()) and skipped == {}
+
+
+# ------------------------------------------------------------------------------------------ reference_urls
+class TestReferenceUrls:
+    @pytest.mark.parametrize("cve_id", sorted(NVD))
+    def test_ranked_by_the_best_tag_broken_links_last(self, cve_id):
+        meta = _nvd_meta(cve_id)
+        refs = facts.references(meta)[0]
+        urls, truncated, skipped = facts.ordered_reference_urls(refs, meta.get("reference_urls"))
+        tags = _raw_tags(cve_id)
+        order = ["Exploit", "Patch", "Vendor Advisory", "Mitigation", "Third Party Advisory"]
+
+        def rank(url):
+            t = tags[url]
+            if "Broken Link" in t:
+                return 7
+            if not t:
+                return 6
+            return min(order.index(x) if x in order else 5 for x in t)
+
+        expected = sorted(tags, key=lambda u: (rank(u), list(tags).index(u)))
+        assert urls == expected[:10]
+        assert truncated is (len(tags) > 10)
+        assert skipped == 0
+
+    def test_a_broken_link_ranks_last_even_with_a_key_tag(self):
+        # constructed: Broken Link and Exploit on one URL
+        refs = [("https://a.example/x", ("Exploit", "Broken Link")), ("https://a.example/y", ())]
+        assert facts.ordered_reference_urls(refs, None)[0] == ["https://a.example/y", "https://a.example/x"]
+
+    def test_the_real_overlong_urls_are_skipped(self):
+        """The two longest reference URLs of the test MISP (1,585 characters tagged Broken Link, 575 untagged)."""
+        for cve_id, length in (("CVE-2026-6785", 1585), ("CVE-2026-6784", 575)):
+            meta = _live_meta("nvd", cve_id)
+            refs = facts.references(meta)[0]
+            assert max(len(u) for u, _ in refs) == length
+            urls, _truncated, skipped = facts.ordered_reference_urls(refs, meta.get("reference_urls"))
+            assert skipped == 1 and all(len(u) <= 500 for u in urls)
+            assert facts.tagged_url_lists(refs)[1] == {}
+
+    def test_a_block_written_before_the_references_key(self):
+        """constructed: the pre-2026-11-07 form (no ``references``) falls back to ``reference_urls``, de-duplicated
+        in order, an overlong one skipped."""
+        meta = dict(_nvd_meta("CVE-2014-6271"))
+        meta.pop("references")
+        legacy = list(meta["reference_urls"])
+        meta["reference_urls"] = legacy[:3] + [legacy[0], "https://example.org/" + "x" * 500]
+        urls, truncated, skipped = facts.ordered_reference_urls(facts.references(meta)[0], meta["reference_urls"])
+        assert urls == legacy[:3] and truncated is False and skipped == 1
+
+
+# ------------------------------------------------------------------------------------------ CNA names
+class TestCnaNames:
+    def test_case_folded_first_spelling_kept(self):
+        # constructed: one vendor in two spellings, a placeholder, an overlong name
+        affected = [
+            {"vendor": "Microsoft", "product": "Windows"},
+            {"vendor": "microsoft", "product": "WINDOWS"},
+            {"vendor": "n/a", "product": "Office"},
+            {"vendor": "x" * 257, "product": "-"},
+        ]
+        assert facts.cna_names(affected, "vendor") == (["Microsoft"], 1)
+        assert facts.cna_names(affected, "product") == (["Windows", "Office"], 0)
+
+    @pytest.mark.parametrize("cve_id", ["CVE-2025-10854", "CVE-2023-40660"])
+    def test_package_only_products(self, cve_id):
+        meta = _nvd_meta(cve_id)
+        products, skipped = facts.cna_names(meta["affected"], "product")
+        assert products and skipped == 0
+        expected = []
+        for pair in meta["affected"]:
+            name = pair.get("product")
+            if name and name.casefold() not in {e.casefold() for e in expected}:
+                expected.append(name)
+        assert products == expected
+
+    def test_twenty_two_pairs_kept_as_twenty(self):
+        """CVE-2023-28229: the CNA lists 22 distinct pairs (``_provenance``); the collector keeps 20."""
+        meta = _nvd_meta("CVE-2023-28229")
+        assert len(meta["affected"]) == 20
+        products, skipped = facts.cna_names(meta["affected"], "product")
+        assert len(products) == 20 and skipped == 0
+        assert facts.cna_names(meta["affected"], "vendor")[0] == ["Microsoft"]
+
+    def test_the_cap_counts_what_it_leaves_out(self):
+        # constructed: 25 distinct products in a copy MISP should not hold
+        affected = [{"product": f"p{i}"} for i in range(25)]
+        names, skipped = facts.cna_names(affected, "product")
+        assert names == [f"p{i}" for i in range(20)] and skipped == 5
+
+
+# ------------------------------------------------------------------------------------------ status, scorers, CWE
+class TestOtherNvdFacts:
+    def test_status_and_its_bound(self):
+        assert facts.nvd_vuln_status(_nvd_meta("CVE-2025-10854")) == ("Deferred", {})
+        assert facts.nvd_vuln_status({"nvd_vuln_status": "x" * 33}) == (None, {"nvd_vuln_status": 1})
+
+    def test_scorers_only_for_payloads_the_record_carries(self):
+        meta = _nvd_meta("CVE-2024-3400")
+        scorers, skipped = facts.cvss_scorers(meta, ["cvss_v31_data"])
+        assert set(scorers) == {"cvss_v31_data"} and skipped == {}
+        assert scorers["cvss_v31_data"] == {"scored_by": "psirt@paloaltonetworks.com", "score_type": "Secondary"}
+        assert facts.cvss_scorers(meta, []) == ({}, {})
+
+    def test_scorer_bounds(self):
+        meta = {"cvss_scorers": {"cvss_v31_data": {"scored_by": "x" * 129, "score_type": "Primary"}}}
+        assert facts.cvss_scorers(meta, ["cvss_v31_data"]) == (
+            {"cvss_v31_data": {"scored_by": None, "score_type": "Primary"}},
+            {"scored_by": 1},
+        )
+
+    def test_cwe_names_of_nvd_and_of_another_record(self):
+        meta = _nvd_meta("CVE-2024-3400")
+        cwe = facts.clean_cwe(meta["cwe"])
+        assert facts.record_cwe_names(meta, cwe, True)[0] == meta["cwe_names"] == cwe_names.cwe_names(cwe)
+        # the ICS record of CVE-2026-64370 holds ids but no names: the pinned list names them
+        ics = _live_meta("cisa_ics", "CVE-2026-64370")
+        assert "cwe_names" not in ics
+        assert facts.record_cwe_names(ics, facts.clean_cwe(ics["cwe"]), False)[0] == [
+            "CWE-20: Improper Input Validation"
+        ]
+
+    def test_unnamed_ids_give_no_names(self):
+        nvd = _live_meta("nvd", "CVE-2026-64370")
+        assert nvd["cwe"] == ["NVD-CWE-Other"]
+        assert facts.record_cwe_names(nvd, facts.clean_cwe(nvd["cwe"]), True) == (None, {})
+        assert facts.record_cwe_names({}, [], True) == (None, {})
+
+
+# ------------------------------------------------------------------------------------------ KEV
+class TestKevFacts:
+    @pytest.mark.parametrize("cve_id", sorted(KEV))
+    def test_every_kev_fact(self, cve_id):
+        entry = KEV[cve_id]
+        values, skipped = facts.kev_facts(_kev_meta(cve_id))
+        text, truncated, _ = cap_text(entry["shortDescription"].strip(), CISA_SHORT_DESCRIPTION_CAP)
+        assert (values["cisa_short_description"], values["cisa_short_description_truncated"]) == (text, truncated)
+        notes = entry.get("notes", "").strip()
+        assert values["cisa_notes"] == (cap_at_separator(notes, CISA_NOTES_CAP, ";")[0] if notes else None)
+        assert values["cisa_vendor_project"] == entry["vendorProject"].strip()
+        assert values["cisa_product"] == entry["product"].strip()
+        assert values["cisa_cwes"] == (entry.get("cwes") or None)
+        assert values["cisa_forensic_triage"] == entry.get("forensicTriage")
+        assert skipped == {}
+
+    def test_the_two_long_short_descriptions_are_cut(self):
+        for cve_id, length in (("CVE-2026-20127", 821), ("CVE-2013-3918", 541)):
+            values = facts.kev_facts(_kev_meta(cve_id))[0]
+            assert len(KEV[cve_id]["shortDescription"]) == length
+            assert values["cisa_short_description_truncated"] is True
+            assert len(values["cisa_short_description"]) <= 500
+
+    def test_the_179_character_product_is_kept_whole(self):
+        assert len(facts.kev_facts(_kev_meta("CVE-2020-11261"))[0]["cisa_product"]) == 179
+
+    def test_the_real_longest_notes_and_short_description(self):
+        notes = facts.kev_facts(_live_meta("cisa_kev", "CVE-2026-46300"))[0]
+        assert len(_live_meta("cisa_kev", "CVE-2026-46300")["cisa_notes"]) == 1099
+        assert notes["cisa_notes_truncated"] is False
+        short = facts.kev_facts(_live_meta("cisa_kev", "CVE-2026-20127"))[0]
+        assert short["cisa_short_description_truncated"] is True
+
+    def test_empty_texts_and_bounds(self):
+        values, skipped = facts.kev_facts(
+            {
+                "description": "  ",
+                "vendor": "v" * 256,
+                "product": "p",
+                "cisa_cwes": ["CWE-79", "x" * 17],
+                "cisa_forensic_triage": "Yes",
+            }
+        )
+        assert values["cisa_short_description"] is None and values["cisa_short_description_truncated"] is None
+        assert values["cisa_notes"] is None and values["cisa_notes_truncated"] is None
+        assert values["cisa_vendor_project"] is None and values["cisa_product"] == "p"
+        assert values["cisa_cwes"] == ["CWE-79"]
+        assert skipped == {"cisa_vendor_project": 1, "cisa_cwes": 1}
+
+    def test_a_first_word_longer_than_the_cap(self):
+        # constructed: a 600-character token keeps nothing; the flag says the text was cut
+        values, skipped = facts.kev_facts({"description": "x" * 600})
+        assert values["cisa_short_description"] is None and values["cisa_short_description_truncated"] is True
+        assert skipped == {"cisa_short_description": 1}
+
+
+# ------------------------------------------------------------------------------------------ input boundary
+class TestMalformedShapes:
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            None,
+            "x",
+            3,
+            [],
+            {"references": "x"},
+            {"references": [None, 1, {"url": 3}, {"url": " "}, {"tags": ["Exploit"]}]},
+            {"affected": [None, {"vendor": 3}], "cvss_scorers": [], "nvd_vuln_status": 5},
+            {
+                "references": [{"url": "https://e.example", "tags": "Exploit"}],
+                "affected": "x",
+                "cvss_scorers": {"cvss_v31_data": 3},
+            },
+            {"description": 3, "cisa_notes": ["a"], "cisa_cwes": "CWE-79", "vendor": 1, "product": None},
+        ],
+    )
+    def test_never_raises(self, meta):
+        values, urls, _ = facts.nvd_facts(meta)
+        assert set(values) == set(facts.NVD_FACT_KEYS) and isinstance(urls, list)
+        kev, _ = facts.kev_facts(meta)
+        assert set(kev) == set(facts.KEV_FACT_KEYS)
+        assert facts.cvss_scorers(meta, facts.CVSS_PAYLOAD_KEYS)[0] == {}
+        assert (
+            facts.record_cwe_names(meta, facts.clean_cwe(getattr(meta, "get", lambda *_: None)("cwe")), True)[0] is None
+        )
+
+    def test_bad_reference_entries_are_counted(self):
+        refs, skipped = facts.references({"references": [None, {"url": 3}, {"url": "https://e.example"}]})
+        assert refs == [("https://e.example", ())] and skipped == {"references": 2}
+
+    def test_the_fact_keys(self):
+        assert facts.CVE_SOURCE_FACT_KEYS == set(facts.NVD_FACT_KEYS) | set(facts.KEV_FACT_KEYS) | {
+            "cwe_names",
+            "kev_record",
+            "cvss_scorers",
+        }
+        assert "reference_urls" not in facts.CVE_SOURCE_FACT_KEYS
+
+
+# ------------------------------------------------------------------------------------------ cap_at_separator (T13-2)
+class TestCapAtSeparator:
+    @pytest.mark.parametrize("cve_id", ["CVE-2026-20127", "CVE-2026-19868"])
+    def test_real_notes_pass_unchanged(self, cve_id):
+        notes = KEV[cve_id]["notes"]
+        assert cap_at_separator(notes, CISA_NOTES_CAP, ";") == (notes, False, len(notes))
+
+    def test_a_long_note_is_cut_after_the_last_separator(self):
+        # constructed: parts of 100 characters separated by "; "
+        parts = [f"https://example.org/{i:02d}/" + "p" * 77 for i in range(15)]
+        notes = " ; ".join(parts)
+        text, truncated, full = cap_at_separator(notes, CISA_NOTES_CAP, ";")
+        assert truncated is True and full == len(notes) and len(text) <= CISA_NOTES_CAP
+        assert text == " ; ".join(parts[: text.count(";") + 1])
+        assert not text.endswith((";", " ")) and notes.startswith(text)
+
+    def test_without_a_separator_the_cut_is_at_a_word_end(self):
+        notes = " ".join(f"w{i}" for i in range(600))  # constructed
+        text, truncated, _ = cap_at_separator(notes, CISA_NOTES_CAP, ";")
+        assert truncated and len(text) <= CISA_NOTES_CAP and notes.startswith(text) and notes[len(text)] == " "
+
+    def test_a_first_token_over_the_cap(self):
+        assert cap_at_separator("x" * 1300, CISA_NOTES_CAP, ";") == ("", True, 1300)
+        assert cap_at_separator(";" + "x" * 1300, CISA_NOTES_CAP, ";") == ("", True, 1301)
+
+    def test_idempotent(self):
+        for notes in (" ; ".join(["a" * 90] * 20), " ".join(["word"] * 400), KEV["CVE-2025-39682"]["notes"]):
+            once = cap_at_separator(notes, CISA_NOTES_CAP, ";")[0]
+            assert cap_at_separator(once, CISA_NOTES_CAP, ";")[0] == once
+
+    def test_bad_arguments(self):
+        assert cap_at_separator(None, 10, ";") == ("", False, 0)
+        with pytest.raises(ValueError):
+            cap_at_separator("a", 0, ";")
+        with pytest.raises(ValueError):
+            cap_at_separator("a", 10, "")
+
+
+def test_the_fixture_attributes_are_real_misp_rows():
+    assert {r["source"] for r in LIVE["attributes"]} >= {"nvd", "cisa_kev", "cisa_ics", "mitre_attck", "alienvault_otx"}
+    for row in LIVE["attributes"]:
+        uuid.UUID(row["attribute"]["uuid"])
