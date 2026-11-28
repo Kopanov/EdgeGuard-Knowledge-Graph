@@ -78,6 +78,7 @@ def test_every_node_deleting_path_in_neo4j_client_records(monkeypatch):
         (nc.Neo4jClient.clear_edgeguard_managed, "clear_edgeguard_managed"),
         (nc.Neo4jClient.create_constraints, "cvss_dedup"),
         (nc.Neo4jClient.ensure_sources, "source_alias_cleanup"),
+        (nc.Neo4jClient.delete_report_nodes, "report_node_delete"),
     ):
         src = inspect.getsource(inspect.unwrap(method))
         assert re.search(rf'record_destructive_op\(\s*"{op}"', src), op

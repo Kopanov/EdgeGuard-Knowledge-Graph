@@ -418,3 +418,32 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
         f"[BUILD_RELATIONSHIPS SUMMARY] format must use /{steps} denominator (not a stale number)"
     )
     assert f"%d/{steps} — partial success" in src, f"warning format must use /{steps}"
+
+
+# ---------------------------------------------------------------------------
+# B8 — every label the client counts or labels by sector is an allowed label
+# ---------------------------------------------------------------------------
+
+
+def test_counted_and_sector_labelled_labels_are_allowed_labels(monkeypatch):
+    """B8 (2026-11-28, report nodes): ``count_nodes_by_label`` counts ``NODE_COUNT_LABELS`` and
+    ``apply_sector_labels`` labels ``SECTOR_LABELLED_NODE_LABELS``, both through ``_validate_label``. A label
+    one of them names that ``_ALLOWED_NODE_LABELS`` lacks makes the count raise (no ``edgeguard_neo4j_nodes``
+    gauge for any label) and stops ``apply_sector_labels`` at that label (logged, returns 0, the sync stays
+    green). So a new label goes into ``_ALLOWED_NODE_LABELS`` first."""
+    import importlib
+
+    drop_modules_for_test(monkeypatch, "neo4j_client", "sector_labels")
+    neo4j_client = importlib.import_module("neo4j_client")
+    sector_labels = importlib.import_module("sector_labels")
+
+    counted = set(neo4j_client.NODE_COUNT_LABELS)
+    labelled = set(sector_labels.SECTOR_LABELLED_NODE_LABELS)
+    assert counted | labelled <= neo4j_client._ALLOWED_NODE_LABELS, sorted(
+        (counted | labelled) - neo4j_client._ALLOWED_NODE_LABELS
+    )
+    # the report labels (build spec PR4-8, PR4-9): both counted, only ThreatReport labelled by sector
+    assert {"ThreatReport", "VulnerabilityAdvisory"} <= counted
+    assert "ThreatReport" in labelled and "VulnerabilityAdvisory" not in labelled
+    for label in counted | labelled:
+        assert neo4j_client._validate_label(label) == label

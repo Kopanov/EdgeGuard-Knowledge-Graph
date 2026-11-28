@@ -2,7 +2,7 @@
 
 A node whose ``zone`` list names a sector also carries that sector, capitalised, as a label, so that
 ``MATCH (c:Campaign:Finance)`` finds what ``WHERE 'finance' IN c.zone`` finds. ``global`` gives no label.
-Two writers keep the labels in step with the zones:
+Three writers keep the labels in step with the zones:
 
 * ``Neo4jClient.apply_sector_labels`` adds the labels of every node of ``SECTOR_LABELLED_NODE_LABELS`` at
   the end of each MISP -> Neo4j sync. The sync only ever adds zones to a node, so it only adds labels.
@@ -11,6 +11,11 @@ Two writers keep the labels in step with the zones:
   of the campaign's zones and, on a campaign EdgeGuard created, removes the sector labels its zones no
   longer give. Before 2026-11-02 a campaign got its labels only from the next sync, so after a fresh
   baseline no campaign carried one.
+* ``Neo4jClient.merge_reports_batch`` (2026-11-28) sets the labels of a ``ThreatReport`` with each node write: the
+  report's ``zone`` is its pulse's stated sectors, which a revised pulse can narrow, and a restricted (amber, red)
+  report has none, so on a report EdgeGuard created the write adds the labels of its zones and removes the others.
+  A ``VulnerabilityAdvisory`` never carries a sector label: its sectors are where the products are deployed,
+  not what the advisory targets.
 
 The acceptance script reads ``SECTOR_LABELS_CHECK_QUERY``. Standard library and the stdlib-only
 ``relationship_provenance`` at import.
@@ -22,7 +27,8 @@ from typing import Any, Mapping, Optional, Tuple
 
 from relationship_provenance import as_list
 
-# The node labels ``apply_sector_labels`` labels by zone.
+# The node labels ``apply_sector_labels`` labels by zone (``ThreatReport`` also by its own node write, and so judged
+# by check 10n; never ``VulnerabilityAdvisory``).
 SECTOR_LABELLED_NODE_LABELS: Tuple[str, ...] = (
     "Indicator",
     "Vulnerability",
@@ -34,6 +40,7 @@ SECTOR_LABELLED_NODE_LABELS: Tuple[str, ...] = (
     "Tool",
     "Source",
     "CVE",
+    "ThreatReport",
 )
 
 # The labels of the sector zones (``config.VALID_ZONES`` without ``global``, capitalised).

@@ -959,7 +959,10 @@ def test_merge_vulnerabilities_batch_writes_source_reported_to_edge():
     path = os.path.join(_SRC, "neo4j_client.py")
     with open(path) as fh:
         src = fh.read()
-    start = src.find("MERGE (n:Vulnerability")
+    # the Vulnerability batch's MERGE (``{`` follows the label: ``MERGE (n:VulnerabilityAdvisory`` is the report
+    # node write, 2026-11-28)
+    start = src.find("MERGE (n:Vulnerability {")
+    assert start != -1
     end = src.find('"""', start)
     block = src[start:end]
     assert "r.source_reported_first_at" in block

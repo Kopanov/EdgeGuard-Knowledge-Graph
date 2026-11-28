@@ -470,6 +470,20 @@ def _vulnerability_advisory(record: Mapping[str, Any], unmapped: Dict[str, Tuple
     }
 
 
+# The stored values a node's links derive from beside its record: when one differs from the row, the node write
+# marks the node ``links_pending`` (the link writer rebuilds its links and clears the mark).
+CONTENT_STATE_KEYS: Tuple[str, ...] = ("record_digest", "tlp", "node_rules_version")
+
+
+def content_changed(props: Mapping[str, Any], state: Optional[Mapping[str, Any]]) -> bool:
+    """Whether writing a row with *props* changes the content of its node: True when the node is absent (*state*
+    None, else the node's stored values, ``Neo4jClient.report_node_states``) or its ``record_digest``, ``tlp`` or
+    ``node_rules_version`` differs from the row's (build spec PR4-7)."""
+    if state is None:
+        return True
+    return any(state.get(key) != props.get(key) for key in CONTENT_STATE_KEYS)
+
+
 def is_restricted(tlp: Any) -> bool:
     """Whether a TLP level withholds a report's text: anything but white, clear and green (unknown included)."""
     return report_records.tlp_level(tlp) not in report_records.PUBLIC_TLP

@@ -187,6 +187,38 @@ class TestBatchMerge:
         assert call.get("result") is None and call["summary"].counters.nodes_created == 1
 
 
+REPORT_NODE_WRITE = "MERGE (n:ThreatReport"
+
+
+class TestReportNodeWrite:
+    """``merge_reports_batch`` (2026-11-28): the report node write reads its result where its retry sees the
+    error, and a batch whose result fails is written again row by row. The fake server returns no record, so a
+    statement that succeeds wrote nothing it can name (``not written``)."""
+
+    def _rows(self):
+        from test_report_nodes_write import _rows as report_rows
+
+        return report_rows("ThreatReport")
+
+    def test_a_deadlock_at_the_result_is_retried(self, bolt):
+        server, client = bolt(fail(REPORT_NODE_WRITE, DEADLOCK))
+        rows = self._rows()
+        result = client.merge_reports_batch("ThreatReport", rows)
+        assert count(server.runs, REPORT_NODE_WRITE) == 2, "the deadlocked attempt is retried"
+        assert count(server.committed, REPORT_NODE_WRITE) == 1
+        assert result.written == frozenset() and set(result.failed.values()) == {"not written"}
+
+    def test_a_terminal_error_at_the_result_fails_the_batch_then_each_row(self, bolt, caplog):
+        rows = self._rows()
+        server, client = bolt(fail(REPORT_NODE_WRITE, TYPE_ERROR, times=1 + len(rows)))
+        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
+            result = client.merge_reports_batch("ThreatReport", rows)
+        assert count(server.runs, REPORT_NODE_WRITE) == 1 + len(rows), "the batch once, then every row alone"
+        assert result.written == frozenset() and len(result.failed) == len(rows)
+        assert all(why.startswith("non_retryable ") for why in result.failed.values())
+        assert not any("scripted failure" in r.getMessage() for r in caplog.records), "never the error message"
+
+
 class TestSingleItemMerge:
     """``merge_node_with_source`` (node MERGE, then ``_upsert_sourced_relationship``) and the CVE helpers."""
 
@@ -482,7 +514,7 @@ class TestOtherWrites:
         assert count(server.committed, "CREATE CONSTRAINT malware_key") == 1
 
     def test_the_last_index_failing_is_counted(self, bolt):
-        server, client = bolt(fail("CREATE INDEX alert_uuid", TYPE_ERROR))
+        server, client = bolt(fail("CREATE FULLTEXT INDEX entity_text", TYPE_ERROR))
         _created, errors = client.create_indexes()
         assert errors == 1
 
