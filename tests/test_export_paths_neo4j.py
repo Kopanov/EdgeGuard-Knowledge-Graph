@@ -1208,6 +1208,10 @@ def test_stix_report_exports_on_stored_nodes(client, raw_driver, rest):
     assert all(o["report_types"] == ["vulnerability"] for o in advisories.values())
     shallow = rest.get("/stix/export/cve/CVE-2021-44228?depth=1").json()
     assert not [o for o in shallow["objects"] if o["type"] == "report"]
+    capped = rest.get("/stix/export/cve/CVE-2021-44228?limit=1").json()
+    first = min(recs[k]["record_ref"] for k in ("v", "w", "x"))
+    (only,) = [o for o in capped["objects"] if o["type"] == "report"]
+    assert only["id"] == stix_exporter._report_stix_id(first), "the first advisory by record_ref"
 
 
 def test_object_refs_keep_the_records_own_list_ahead_of_the_join_members(client, raw_driver):

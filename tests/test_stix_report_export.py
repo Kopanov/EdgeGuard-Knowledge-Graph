@@ -1002,3 +1002,12 @@ def test_t9_18_the_route_dispatches_report_with_the_uuid_forms(monkeypatch):
         assert resp.status_code == 200
         ids.add(_report_of(resp.json())["id"])
     assert ids == {f"report--{graph.props['uuid']}"}
+
+
+@pytest.mark.parametrize(("given", "bound"), [(0, 1), (10_000, 500), ("x", 100)])
+def test_t9_12_the_exporter_clamps_limit_itself(given, bound):
+    graph = _graph(OTX_FIXTURE)
+    exporter, session = _exporter(_report_answer(graph))
+    exporter.export_report(graph.props["record_ref"], limit=given)
+    (params,) = [p for c, p in session.calls if "_nodes" in c]
+    assert params["limit"] == bound
