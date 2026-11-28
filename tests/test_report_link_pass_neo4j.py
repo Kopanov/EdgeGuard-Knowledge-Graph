@@ -445,7 +445,9 @@ def test_an_amber_record_s_stated_text_reaches_no_log_line_stat_or_link(database
     events = _events_with(amber, "tlp:amber")
 
     def leaks(sync) -> List[str]:
-        logs = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("neo4j"))
+        logs = "\n".join(
+            r.getMessage() for r in caplog.records if r.name != "neo4j" and not r.name.startswith("neo4j.")
+        )
         graph = _cypher(
             raw,
             "MATCH (r:ThreatReport {record_ref: $ref}) OPTIONAL MATCH (r)-[e]->() "
