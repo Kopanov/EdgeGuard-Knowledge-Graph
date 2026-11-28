@@ -13,8 +13,9 @@ the node's TLP and MISP events) and compares them per link type with the report'
 
 The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
 For an unresolved url, filename, registry key or bitcoin member it also counts the Indicator nodes of the same type
-whose value equals it in another case and that share a MISP event with the report: MISP drops a value from an event
-that holds it in another case already, so the record's spelling has no node of its own. The script never links on such
+whose value equals it in another case and that share a MISP event with the pulse's attributes (the events of the
+Indicators the record's links reach, and the report node's own): MISP drops a value from an event that holds it in
+another case already, so the record's spelling has no node of its own. The script never links on such
 a match. Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
 
 Env: the Neo4j HTTP Query API of ``scripts/verify_fresh_baseline.py`` (``NEO4J_HTTP_URL``, ``NEO4J_USER``,
@@ -129,8 +130,8 @@ def case_fold_matches(
     post: Any = None,
 ) -> Dict[str, int]:
     """Per record ref, its unresolved REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that an Indicator node of the
-    same type equals in another case and that shares one of the report's MISP events (*events* by ref): MISP's
-    case-insensitive duplicate drop within an event. Diagnostic only."""
+    same type equals in another case and that shares one of the record's attribute events (*events* by ref:
+    ``attribute_events``): MISP's case-insensitive duplicate drop within an event. Diagnostic only."""
     post = post or _post
     wanted: Dict[str, List[Tuple[str, str]]] = {}
     for ref, keys in unresolved.items():
@@ -149,6 +150,17 @@ def case_fold_matches(
         for ref, stated in wanted.get(f"{itype}|{value.lower()}", []):
             if value != stated and node_events & {str(e) for e in events.get(ref) or []}:
                 out[ref] = out.get(ref, 0) + 1
+    return out
+
+
+def attribute_events(node_events: Optional[Iterable[Any]], link_rows: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """The MISP events a record's attributes are in: the report node's own events and the events of the Indicators
+    its REPORTS_INDICATOR links reach (``RECORD_LINKS_QUERY``'s ``target_event_ids``). An OTX record sits in a
+    companion "-reports" event that holds no attribute; its pulse's attributes are in the OTX day events (2026-11-28)."""
+    out = {str(e) for e in node_events or [] if e is not None}
+    for row in link_rows:
+        if row.get("type") == "REPORTS_INDICATOR":
+            out.update(str(e) for e in row.get("target_event_ids") or [] if e is not None)
     return out
 
 
@@ -196,11 +208,13 @@ def verify(
         except Exception:  # noqa: BLE001 — counted, never the record's text
             out["not_planned"] += 1
     links: Dict[str, Dict[str, Any]] = {}
+    events: Dict[str, Set[str]] = {}
     for chunk in _chunks([p.record_ref for p in plans], _REFS_PER_READ):
         by_ref: Dict[str, List[Dict[str, Any]]] = {}
         for row in post(rgc.RECORD_LINKS_QUERY, rgc.record_links_params(chunk)):
             by_ref.setdefault(str(row.get("record_ref")), []).append(row)
         links.update({ref: audit.links_by_type(rows) for ref, rows in by_ref.items()})
+        events.update({ref: attribute_events(nodes[ref].get("misp_event_ids"), rows) for ref, rows in by_ref.items()})
     existing: Dict[str, Set[Any]] = {}
     for rel_type, keys in audit.unlinked_planned(plans, links).items():
         found: Set[Any] = set()
@@ -211,7 +225,7 @@ def verify(
     diffs = {p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing) for p in plans}
     folds = case_fold_matches(
         {ref: d[report_links.REPORTS_INDICATOR].unresolved for ref, d in diffs.items()},
-        {ref: nodes[ref].get("misp_event_ids") or [] for ref in diffs},
+        {ref: sorted(events.get(ref) or attribute_events(nodes[ref].get("misp_event_ids"), ())) for ref in diffs},
         post,
     )
     written: List[str] = []

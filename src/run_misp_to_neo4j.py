@@ -1990,6 +1990,10 @@ _REPORT_LOG_REFS = 10
 # The counts of the re-link pass (``_relink_report_records``): nodes due, records read again, records that could not
 # be read, nodes beyond EDGEGUARD_REPORT_RELINK_MAX, and whether the per-event index was read (1) instead of views.
 REPORT_RELINK_COUNTS: Tuple[str, ...] = ("due", "read", "failed", "deferred", "by_index")
+# The re-link pass stops reading after this many MISP requests in a row failed for MISP as a whole (a 5xx, a timeout,
+# a connection error; each request already spent its retries): the records not read count as failed and stay due
+# (2026-11-28). A request MISP answered for the one record (a 4xx, no such report) breaks the run of failures.
+REPORT_RELINK_MAX_TRANSIENT_FAILURES = 3
 
 
 class EventReports(NamedTuple):
@@ -2942,7 +2946,25 @@ class MISPToNeo4jSync:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         return f"HTTP {status}" if isinstance(status, int) else type(exc).__name__
 
-    def fetch_event_reports(self, event_id: str) -> Optional[report_records.ReportRowList]:
+    @staticmethod
+    def _misp_failure_is_transient(exc: BaseException) -> bool:
+        """Whether a failed MISP request points at MISP as a whole (a 5xx, a timeout or connection error, an answer
+        that is not JSON) rather than at the one record or event asked for (a 4xx answer)."""
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return status >= 500 if isinstance(status, int) else True
+
+    def _report_read_failed(self, relink: bool, transient: bool, detail: str, *args: Any) -> None:
+        """Log one failed report read (2026-11-28): ``ERROR [REPORT-SYNC-FAILED] <detail>`` for the listing and the
+        reconcile, whose callers count it as a report error; ``WARNING [REPORT-RELINK] <detail>`` for a read of the
+        re-link pass (*relink*), which is no report error (the record stays due). *transient* is kept for the
+        re-link pass's failure budget (``_report_read_transient``). *detail* holds ids, statuses and type names only."""
+        self._report_read_transient = transient
+        if relink:
+            logger.warning("[REPORT-RELINK] " + detail, *args)
+        else:
+            logger.error("[REPORT-SYNC-FAILED] " + detail, *args)
+
+    def fetch_event_reports(self, event_id: str, *, relink: bool = False) -> Optional[report_records.ReportRowList]:
         """The report rows of one event from ``GET /eventReports/index/event_id:<id>/context:all`` (2026-11-28).
 
         Always this named form: ``/eventReports/index?event_id=<id>`` is answered with the reports of every event
@@ -2950,63 +2972,73 @@ class MISPToNeo4jSync:
         (``ReportRow.tags`` None). None, after ``[REPORT-SYNC-FAILED] event=<id> stage=listing <status or error
         type>``, when MISP answers a 4xx, a body that is not a list, or keeps failing after the retries; the body is
         never logged. The sync reads the index only for an event whose answer carried no ``EventReport`` list (the
-        paged fetch, a PyMISP or REST fallback)."""
+        paged fetch, a PyMISP or REST fallback). The re-link pass reads with *relink*: its failures are logged
+        ``WARNING [REPORT-RELINK] event=<id> stage=listing ...`` (no report error, ``_report_read_failed``)."""
         key = str(event_id).strip()
         if not key.isdigit():
-            logger.error("[REPORT-SYNC-FAILED] event=? stage=listing the event id is not a number")
+            self._report_read_failed(relink, False, "event=? stage=listing the event id is not a number")
             return None
         path = f"/eventReports/index/event_id:{key}/context:all"
         try:
             body = self._misp_get_json(path)
         except Exception as exc:  # noqa: BLE001 — the failure is named by status or type, never by message
-            logger.error("[REPORT-SYNC-FAILED] event=%s stage=listing %s", key, self._http_failure(exc))
+            transient = self._misp_failure_is_transient(exc)
+            self._report_read_failed(relink, transient, "event=%s stage=listing %s", key, self._http_failure(exc))
             return None
         rows = report_records.report_rows(body)
         if rows is None:
-            logger.error(
-                "[REPORT-SYNC-FAILED] event=%s stage=listing a body that is not a list (%s)", key, type(body).__name__
+            self._report_read_failed(
+                relink, True, "event=%s stage=listing a body that is not a list (%s)", key, type(body).__name__
             )
             return None
         return rows
 
-    def fetch_event_report(self, report_uuid: str) -> Optional[report_records.ReportRow]:
+    def fetch_event_report(self, report_uuid: str, *, relink: bool = False) -> Optional[report_records.ReportRow]:
         """One report row from ``GET /eventReports/view/<uuid>`` (lower-case uuid, live check L2), or None after a
-        ``[REPORT-SYNC-FAILED] stage=report_view`` line (a uuid that is not canonical, a 4xx, a body that holds no
-        row, retries exhausted). Read by the link pass for a record its run did not list (2026-11-28)."""
+        ``stage=report_view`` line (a uuid that is not canonical, a 4xx, a body that holds no row, retries exhausted):
+        ``ERROR [REPORT-SYNC-FAILED]``, or with *relink* (the link pass, for a record its run did not list,
+        2026-11-28) ``WARNING [REPORT-RELINK]``."""
         uuid_text = str(report_uuid or "").strip().lower()
         if not report_records.is_canonical_uuid(uuid_text):
-            logger.error("[REPORT-SYNC-FAILED] stage=report_view the report uuid is not canonical")
+            self._report_read_failed(relink, False, "stage=report_view the report uuid is not canonical")
             return None
         try:
             body = self._misp_get_json(f"/eventReports/view/{uuid_text}")
         except Exception as exc:  # noqa: BLE001
-            logger.error("[REPORT-SYNC-FAILED] uuid=%s stage=report_view %s", uuid_text, self._http_failure(exc))
+            transient = self._misp_failure_is_transient(exc)
+            self._report_read_failed(
+                relink, transient, "uuid=%s stage=report_view %s", uuid_text, self._http_failure(exc)
+            )
             return None
         rows = report_records.report_rows([body]) if isinstance(body, dict) else None
         if not rows or rows[0].uuid != uuid_text:
-            logger.error("[REPORT-SYNC-FAILED] uuid=%s stage=report_view the answer holds no such report", uuid_text)
+            self._report_read_failed(
+                relink, False, "uuid=%s stage=report_view the answer holds no such report", uuid_text
+            )
             return None
         return rows[0]
 
-    def fetch_event_meta(self, event_id: str) -> Optional[Dict[str, Any]]:
+    def fetch_event_meta(self, event_id: str, *, relink: bool = False) -> Optional[Dict[str, Any]]:
         """An event's metadata from ``POST /events/restSearch {eventid, metadata: true}`` (2026-11-28): ``info``,
         ``orgc_id``, ``Orgc``, ``Tag``. ``{}`` when MISP lists no such event (it is gone, live check L12); None, after
-        a ``[REPORT-SYNC-FAILED] stage=event_meta`` line, when the request failed. Read by the reconcile to confirm
-        that an event is gone, and by the link pass for a record its run did not list."""
+        a ``stage=event_meta`` line (``ERROR [REPORT-SYNC-FAILED]``, or ``WARNING [REPORT-RELINK]`` with *relink*),
+        when the request failed. Read by the reconcile to confirm that an event is gone, and by the link pass for a
+        record its run did not list."""
         key = str(event_id).strip()
         if not key.isdigit():
-            logger.error("[REPORT-SYNC-FAILED] event=? stage=event_meta the event id is not a number")
+            self._report_read_failed(relink, False, "event=? stage=event_meta the event id is not a number")
             return None
         try:
             body = self._misp_post_json(
                 "/events/restSearch", {"eventid": key, "metadata": True, "returnFormat": "json"}
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("[REPORT-SYNC-FAILED] event=%s stage=event_meta %s", key, self._http_failure(exc))
+            transient = self._misp_failure_is_transient(exc)
+            self._report_read_failed(relink, transient, "event=%s stage=event_meta %s", key, self._http_failure(exc))
             return None
         rows = body.get("response") if isinstance(body, dict) else None
         if not isinstance(rows, list):
-            logger.error("[REPORT-SYNC-FAILED] event=%s stage=event_meta an answer without a response list", key)
+            self._report_read_failed(relink, True, "event=%s stage=event_meta an answer without a response list", key)
             return None
         for row in rows:
             event = misp_event_object_to_event_dict(row)
@@ -6974,19 +7006,35 @@ class MISPToNeo4jSync:
         ``/eventReports/view/<uuid>``); more are read per event (``fetch_event_reports``, the named index of each
         event the nodes name, one request for all of its records). The event's name, creator organisation and tags
         come from ``fetch_event_meta``. A record that cannot be read (a failed request, no such report, its event gone
-        or not confirmed) is counted in ``failed`` and logged by uuid; it stays due and is tried again next run (not a
-        report error: a record deleted from MISP is removed by the reconcile of its event, not here). Returns the
-        entries and the counts ``read`` (rows read), ``failed`` and ``by_index`` (1 when the per-event path was
-        used)."""
+        or not confirmed) is counted in ``failed`` and logged by uuid (``WARNING [REPORT-RELINK]``, the fetchers'
+        *relink* lines); it stays due and is tried again next run (not a report error: a record deleted from MISP is
+        removed by the reconcile of its event, not here). After ``REPORT_RELINK_MAX_TRANSIENT_FAILURES`` requests in a
+        row that failed for MISP as a whole (each after its retries) the pass sends no further request: the records not
+        read count as failed (one WARNING), so a MISP outage after the listing cannot hold the link pass for hours.
+        Returns the entries and the counts ``read`` (rows read), ``failed`` and ``by_index`` (1 when the per-event path
+        was used)."""
         import config
 
         counts = {"read": 0, "failed": 0, "by_index": 0}
         rows_by_event: Dict[str, Dict[str, report_records.ReportRow]] = {}
         failed: List[str] = []
         uuids = [str(s.get("uuid") or "").lower() for s in due]
+        streak = [0]
+
+        def spent() -> bool:
+            return streak[0] >= REPORT_RELINK_MAX_TRANSIENT_FAILURES
+
+        def note(ok: bool) -> None:
+            transient = not ok and bool(getattr(self, "_report_read_transient", False))
+            streak[0] = streak[0] + 1 if transient else 0
+
         if len(due) <= config.report_relink_view_max():
             for uuid in uuids:
-                row = self.fetch_event_report(uuid)
+                if spent():
+                    failed.append(uuid)
+                    continue
+                row = self.fetch_event_report(uuid, relink=True)
+                note(row is not None)
                 if row is None:
                     failed.append(uuid)
                     continue
@@ -6997,7 +7045,10 @@ class MISPToNeo4jSync:
             found: set = set()
             events = sorted({str(e) for s in due for e in (s.get("misp_event_ids") or [])}, key=_numeric_key)
             for event_id in events:
-                rows = self.fetch_event_reports(event_id)
+                if spent():
+                    break
+                rows = self.fetch_event_reports(event_id, relink=True)
+                note(rows is not None)
                 for row in rows or ():
                     if row.uuid in wanted:
                         rows_by_event.setdefault(event_id, {})[row.uuid] = row
@@ -7006,9 +7057,14 @@ class MISPToNeo4jSync:
         entries: List[EventReports] = []
         for event_id in sorted(rows_by_event, key=_numeric_key):
             rows = list(rows_by_event[event_id].values())
-            meta = self.fetch_event_meta(event_id)
+            meta = None if spent() else self.fetch_event_meta(event_id, relink=True)
+            if meta is not None:
+                note(True)
+            elif not spent():
+                note(False)
             if not meta:
-                # None: the request failed; {}: MISP lists no such event (gone). Both are tried again next run.
+                # None: the request failed (or was not sent); {}: MISP lists no such event (gone). Both are tried
+                # again next run.
                 failed.extend(row.uuid for row in rows if row.uuid)
                 continue
             info = meta.get("info") if isinstance(meta.get("info"), str) else None
@@ -7022,6 +7078,12 @@ class MISPToNeo4jSync:
             entries.append(EventReports(event_id, info, orgc, event_tags, "relink", False, False, kept, reads, 0))
             counts["read"] += len(rows)
         counts["failed"] = len(failed)
+        if spent():
+            logger.warning(
+                "[REPORT-RELINK] MISP failed %d requests in a row (a server error, timeout or connection error after "
+                "the retries): the re-link pass sent no further request this run",
+                streak[0],
+            )
         if failed:
             logger.warning(
                 "[REPORT-RELINK] %d record(s) due for re-linking could not be read from MISP (tried again next run): "
@@ -7143,12 +7205,14 @@ class MISPToNeo4jSync:
             s.get("label") == report_nodes.THREAT_REPORT
             and _int_or_zero(s.get("indicator_count")) > _int_or_zero(s.get("indicators_listed"))
             and s.get("links_write_id_indicators")
+            and _int_or_zero(s.get("unresolved_indicators")) == 0
             and s["record_ref"] not in rebuilt_indicators
             for s in self._managed_report_states(states)
         )
         if capped_due:
             # A capped report linked before (its node holds the token of its last REPORTS_INDICATOR rebuild) that this
-            # run did not rebuild: the indicators synced since then that cite it are joined now.
+            # run did not rebuild, all of whose listed members are linked: the indicators synced since then that cite
+            # it are joined now (one with unresolved listed members waits for its retry rebuild, mode i).
             joined = neo4j.join_capped_report_indicators(sorted(rebuilt_indicators))  # type: ignore[union-attr]
             if not joined.ok:
                 out["errors"] += 1

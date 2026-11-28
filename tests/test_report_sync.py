@@ -1003,16 +1003,23 @@ class TestOrder:
 def test_the_summary_line_counts_every_outcome(monkeypatch, caplog):
     events = _events(201, 302)
     events[OTX_EVENT]["EventReport"].append(_broken_block(_otx_row(GREEN_OTX, "9102")))
-    sync = _runner(monkeypatch, ReportMisp(events), ReportGraph(), [index_row(201), index_row(302)])
+    graph = ReportGraph()
+    sync = _runner(monkeypatch, ReportMisp(events), graph, [index_row(201), index_row(302)])
     with caplog.at_level(logging.INFO):
         assert sync.run(incremental=False) is True
     lines = [r for r in caplog.records if r.getMessage().startswith("[REPORT-SYNC] mode=")]
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    # 2026-11-28: the stand-in graph holds no target, so every member the plans state is unresolved; the total comes
+    # from the plans the writer got (it follows the shipped actor reference, revoked map and key rules: 87 on
+    # 2026-11-28), so a reference update does not break this test of the summary line
+    plans = [plan for written, _rebuild in graph.link_writes for plan in written]
+    unresolved = sum(links.members for plan in plans for links in plan.types.values())
+    assert len(plans) == 7 and unresolved > 0
     assert lines[0].getMessage() == (
         "[REPORT-SYNC] mode=full: 8 report rows in 2 events (alienvault_otx 3, cisa_ics 5); 7 written, 0 unchanged, "
         "0 duplicates, 0 deleted in MISP, 0 rejected, 1 invalid, 0 not records, 0 failed; 0 unreadable items; "
-        "0 deletions refused; links: 0 created, 0 deleted, 87 unresolved; 0 re-links deferred"
-    ), "2026-11-28: the stand-in graph holds no target, so every member of the 7 records is unresolved"
+        f"0 deletions refused; links: 0 created, 0 deleted, {unresolved} unresolved; 0 re-links deferred"
+    )
 
 
 def test_the_summary_line_counts_a_duplicate_row_and_an_unreadable_item_apart(monkeypatch, caplog):

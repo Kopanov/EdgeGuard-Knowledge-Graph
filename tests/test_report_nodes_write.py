@@ -182,8 +182,23 @@ def test_the_node_write_statement_contract(label):
         "n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END" in query
     )
     assert "+= $" not in query, "never a parameter map merged into a node or edge"
-    # tlp is the row's current level: no most-restrictive rule, no tlp of its own
-    assert "tlp" not in query
+    # tlp is the row's current level: no most-restrictive rule, no tlp of its own. 2026-11-28: the stored tlp is read
+    # (``old_tlp``) only to decide whether the node's EdgeGuard links get the row's tlp and lose their stated text in
+    # the same statement (a restricted row, or one whose tlp changed)
+    restamp = nc._report_link_restamp_clause(label, "row.props.tlp", nc._REPORT_RESTAMP_CONDITION, "row.restricted")
+    assert nc._REPORT_RESTAMP_CONDITION == "row.restricted OR coalesce(old_tlp, '') <> coalesce(row.props.tlp, '')"
+    assert re.search(r"AS keep, n\.tlp AS old_tlp\n", query)
+    if rl.LINK_TYPES[label]:
+        assert restamp and restamp in query
+        assert query.index("SET n += row.props") < query.index(restamp) < query.index("MERGE (n)-[r:SOURCED_FROM]")
+        assert "x.edgeguard_managed = true" in restamp and "SET e.tlp = row.props.tlp" in restamp
+        for prop in rl.STATED_TEXT_LISTS:
+            assert f"e.{prop} = CASE WHEN row.restricted THEN null ELSE e.{prop} END" in restamp, prop
+    else:
+        assert restamp == "" and "FOREACH (e IN" not in query
+    rest = query.replace(restamp, "").replace("n.tlp AS old_tlp", "")
+    assert "tlp" not in rest
+    assert not re.search(r"\bn\.tlp\s*=", query), "the node's tlp comes from row.props alone"
     # the SOURCED_FROM edge
     assert "MERGE (n)-[r:SOURCED_FROM]->(s)" in query
     assert "r.source = row.source_id" in query and not re.search(r"r\.source_id\s*=", query)
@@ -632,7 +647,9 @@ def test_the_restrict_statement_contract(label):
     keep = re.search(r"WITH n, row, n \{([^}]*)\} AS keep", query)
     assert keep and {k.strip().lstrip(".") for k in keep.group(1).split(",")} == set(rn.RESTRICTED_KEEP[label])
     assert "SET n = keep" in query
-    assert "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true" in query
+    assert "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.last_updated = datetime()" in query
+    # 2026-11-28: the links are re-stamped below, so links_pending keeps its stored value (``keep``)
+    assert "links_pending =" not in query and "links_pending" in keep.group(1)
     from sector_labels import SECTOR_LABELS
 
     if label == TR:
@@ -762,7 +779,7 @@ def test_every_report_writer_sets_only_allowed_keys():
             judged.setdefault(name, set()).add(prop)
             assert prop in allowed, (name, var, prop)
     assert {"merge ThreatReport", "merge VulnerabilityAdvisory"} <= set(judged), "the node writes are judged"
-    assert {"tlp", "report_tag_tlp", "links_pending"} <= judged["restrict ThreatReport"]
+    assert {"tlp", "report_tag_tlp", "last_updated"} <= judged["restrict ThreatReport"]
     assert {"uuid", "edgeguard_managed", "first_imported_at", "last_updated"} <= judged["merge ThreatReport"]
     # 2026-11-28: the link writer's node counters and link state, and the capped join's stamp (PR9-7 item 2)
     for rel_type in rl.REPORT_LINK_TYPES:

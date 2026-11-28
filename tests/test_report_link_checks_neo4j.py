@@ -368,6 +368,29 @@ def test_a_link_citing_its_own_technique_id_beside_a_revoked_one_counts_the_revo
     assert _counters(raw_driver)[0] is True
 
 
+def test_a_revoked_id_whose_successor_has_no_node_leaves_17i_passing(client, raw_driver):
+    """Review fix 2026-11-28 (17i failed on the live graph: 973 translations counted, 966 cited on links): a record
+    stating T1562.001 (revoked, now T1685, a node) and T1441 (revoked, now T1475, ATT&CK Mobile, no node). The writer
+    counts the translation of the technique it linked only, so 17i's cited ids on the links equal the node's
+    ``revoked_ids_translated``."""
+    from attack_revoked import load_revoked_ids
+
+    revoked = load_revoked_ids()
+    assert revoked.technique_successor("T1562.001") == "T1685" and revoked.technique_successor("T1441") == "T1475"
+    record = _record(attack_ids=["T1562.001", "T1441"])
+    ref = record["record_ref"]
+    _write_node(client, raw_driver, record)
+    _node(raw_driver, "Technique", "mitre_id", "T1685")
+    plan = rl.plan_links(record, _ctx(revoked=revoked), misp_event_ids=["137"])
+    assert plan.types["REPORTS_TECHNIQUE"].counters["revoked_ids_translated"] == 2, "the record states two"
+    assert client.write_report_links([plan]).written == {ref}
+    node = _report(raw_driver, ref)
+    assert (node["techniques_linked"], node["unresolved_techniques"], node["revoked_ids_translated"]) == (1, 1, 1)
+    ok, detail = _counters(raw_driver)
+    assert ok is True, detail
+    assert detail[TR]["links"]["cited_translated_ids"] == 1 and detail[TR]["counter_mismatch"] == 0
+
+
 @pytest.mark.parametrize(
     "rel_type, cypher, column",
     [
@@ -444,14 +467,19 @@ def test_an_item_recording_a_sector_its_report_does_not_state_fails_unless_revis
 
 def test_unresolved_cves_and_names_are_counted(linked, raw_driver):
     ref = linked["uncapped"]["record_ref"]
+    _, (_ok, before) = _members(raw_driver)
+    base_linked = before["indicators_linked"]
     _set(raw_driver, ref, "SET r.cves_linked = 0, r.unresolved_cves = 1")
     (cve_ok, cve), _ = _members(raw_driver)
     assert cve_ok is False and cve["examples"] == [{"record_ref": ref, "unresolved": 1}]
-    _set(raw_driver, ref, "SET r.indicators_linked = 0, r.unresolved_indicators = 3")
+    # review fix 2026-11-28: the retried record keeps linked indicators, so the test shows that both its linked and
+    # its unresolved indicators leave the share (a plain sum of indicators_linked would keep its 2)
+    _set(raw_driver, ref, "SET r.indicators_linked = 2, r.unresolved_indicators = 3")
     _, (ind_ok, _ind) = _members(raw_driver)
     assert ind_ok is False
     _, (ind_ok, ind) = _members(raw_driver, retry=[ref])
     assert ind_ok is True and ind["records_on_the_retry_list_left_out"] == 1
+    assert ind["indicators_linked"] == base_linked - 2 and ind["unresolved_indicators"] == 0, ind
     _set(raw_driver, ref, "SET r.unresolved_malware = 1, r.unresolved_techniques = 2")
     ok, detail = _names(raw_driver)
     assert ok is False and detail["alienvault_otx"]["unresolved_techniques"] == 2
@@ -498,6 +526,7 @@ def test_17p_fails_on_a_missing_or_an_extra_link(linked, raw_driver, monkeypatch
     checks = _checks(raw_driver, monkeypatch, _misp(uncapped, capped))
     sample = checks["report_links_match_misp_sample"]
     assert sample["ok"] is False and sample["detail"]["plan"]["by_type"]["REPORTS_CVE"]["missing"] == 1
+    assert "after a DAG run's enrichment task" in sample["detail"]["hint"]
     assert sample["detail"]["plan"]["examples"] == [{"record_ref": ref, "REPORTS_CVE": {"missing": 1, "extra": 0}}]
     # the oracle sees it too: the CVE cites the report, which lists it, and has no link
     assert sample["detail"]["citations"]["defects"]["listed_not_linked"] == 1

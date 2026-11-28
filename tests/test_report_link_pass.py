@@ -34,7 +34,7 @@ from stub_cleanup import clear_graphql_api_magicmock_stubs  # noqa: E402
 if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "neo4j_client" or k.startswith("neo4j")):
     clear_graphql_api_magicmock_stubs()
 
-from report_sync_doubles import MISP_URL, ReportGraph, ReportMisp, index_row, view_event  # noqa: E402
+from report_sync_doubles import MISP_URL, ReportGraph, ReportMisp, Response, index_row, view_event  # noqa: E402
 
 import neo4j_client as nc  # noqa: E402
 import report_links as rl  # noqa: E402
@@ -195,6 +195,26 @@ class TestLinkRebuild:
         assert rl.link_rebuild(plan, written_by_report_nodes, full=False, pending=False, now=NOW) == ()
         assert rl.link_rebuild(plan, _state(plan, link_versions=None), full=False, pending=False, now=NOW) is None
 
+    def test_rules_that_differ_while_every_version_matches_rebuild_every_type(self):
+        """Review fix 2026-11-28: ``()`` names a record the writer leaves out, so a ThreatReport whose stored
+        ``link_rules`` differ from the plan's while every ``link_versions`` entry is the plan's (a link state the
+        writer never leaves, e.g. edited by hand) rebuilds every type: its link state is written again and it is not
+        due every run."""
+        plan = _plan()
+        state = _state(plan, link_rules=None)
+        assert rl.link_rebuild(plan, state, full=False, pending=False, now=NOW) == rl.THREAT_REPORT_LINK_TYPES
+        assert rl.link_rebuild(plan, _state(plan, link_rules="other"), full=False, pending=False, now=NOW) == tuple(
+            plan.types
+        )
+        # end to end: the stand-in writer gets the record with every type and its link state is repaired
+        graph = _linked_graph()
+        ref = OTX_REFS[1]
+        graph.nodes[ref].pop("link_rules", None)
+        _phase(_events(302), graph, "incremental")
+        assert _written_plans(graph)[ref] == rl.THREAT_REPORT_LINK_TYPES
+        (written,) = [p for p in graph.link_writes[-1][0] if p.record_ref == ref]
+        assert graph.nodes[ref]["link_rules"] == written.link_rules and written.link_rules
+
     def test_retry_due(self):
         assert rl.retry_due({"unresolved_total": 0, "links_retry_after": None}, NOW) is False
         assert rl.retry_due({"unresolved_total": 2, "links_retry_after": NOW}, NOW) is True
@@ -334,8 +354,12 @@ class TestLinkPass:
         assert graph.joins == [], "no capped report: no statement"
         ref = OTX_REFS[0]
         graph.nodes[ref].update(indicator_count=5000, indicators_listed=2000)
+        assert graph.nodes[ref]["unresolved_indicators"] > 0
         _phase(_events(201, 302), graph, "incremental")
-        assert graph.joins == [()], "not rebuilt this run: joined by mode (ii)"
+        assert graph.joins == [], "2026-11-28: listed members unresolved: left to the retry rebuild (mode i)"
+        graph.nodes[ref]["unresolved_indicators"] = 0
+        _phase(_events(201, 302), graph, "incremental")
+        assert graph.joins == [()], "not rebuilt this run, every listed member linked: joined by mode (ii)"
         graph.nodes[ref]["links_pending"] = True
         _phase(_events(201, 302), graph, "incremental")
         assert graph.joins == [()], "the only capped report was rebuilt (mode i): no mode (ii) statement"
@@ -343,7 +367,7 @@ class TestLinkPass:
     def test_the_capped_join_skips_the_reports_this_run_rebuilt_and_counts_a_failure(self):
         graph = _linked_graph()
         for ref in OTX_REFS:
-            graph.nodes[ref].update(indicator_count=5000, indicators_listed=2000)
+            graph.nodes[ref].update(indicator_count=5000, indicators_listed=2000, unresolved_indicators=0)
         graph.nodes[OTX_REFS[0]]["links_pending"] = True
         graph.join_result = nc.CappedJoinResult(True, 4, (OTX_REFS[1],))
         sync = _phase(_events(201, 302), graph, "incremental")
@@ -612,3 +636,130 @@ def test_the_relink_settings(monkeypatch, caplog):
         with caplog.at_level(logging.WARNING):
             assert (config.report_relink_max(), config.report_relink_view_max()) == (500, 200)
     assert "EDGEGUARD_REPORT_RELINK_MAX='many' is not a whole number of at least 0; using 500" in caplog.text
+
+
+# --------------------------------------------------------------------------- review fixes 2026-11-28 (the re-link pass)
+
+
+def _seed_due(graph: ReportGraph, n: int) -> List[str]:
+    """*n* constructed EdgeGuard ThreatReport nodes of event 302 whose links are pending (MISP holds no such record),
+    with canonical uuids; returns their uuids in record_ref order."""
+    uuids = []
+    for i in range(n):
+        uuid = f"00000000-0000-4000-8000-{i:012d}"
+        graph.seed(
+            f"alienvault_otx:{i:024x}",
+            uuid=uuid,
+            label=TR,
+            misp_event_ids=[OTX_EVENT],
+            links_pending=True,
+        )
+        uuids.append(uuid)
+    return uuids
+
+
+class TestRelinkReview:
+    def test_the_bound_reads_pending_records_before_retry_due_ones(self, monkeypatch):
+        """Deviation 45: pending first, then record_ref. The earlier record_ref is only retry-due, the later one
+        pending: with a bound of 1 the pending one is read (by its uuid) and the other waits."""
+        graph = _linked_graph()
+        early, late = OTX_REFS
+        assert early < late
+        _due_now(graph, early)
+        graph.nodes[early]["links_pending"] = False
+        graph.nodes[late]["links_pending"] = True
+        graph.nodes[late]["links_retry_after"] = datetime.now(timezone.utc) + timedelta(days=3)
+        monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_MAX", "1")
+        misp = ReportMisp(_events(201, 302))
+        sync = _phase(_events(201), graph, "incremental", misp=misp)
+        views = [p for p in misp.paths("GET") if p.startswith("/eventReports/view/")]
+        assert views == [f"/eventReports/view/{OTX_UUIDS[late]}"], "the pending record first"
+        assert sync.stats["report_relink"]["deferred"] == 1
+
+    def test_a_read_that_fails_logs_a_relink_warning_and_no_report_error_line(self, caplog):
+        """Review fix 2026-11-28: a re-link read that fails is no report error (deviation 47), so it is logged
+        ``WARNING [REPORT-RELINK] ...``, never with the ``[REPORT-SYNC-FAILED]`` token the RUNBOOK lists as failing
+        the run; the listing's own failures keep it."""
+        graph = _linked_graph()
+        ref = OTX_REFS[0]
+        _due_now(graph, ref)
+        misp = ReportMisp(_events(201))  # no such report any more: 404
+        with caplog.at_level(logging.INFO):
+            sync = _phase(_events(201), graph, "incremental", misp=misp)
+        assert sync.stats["report_relink"]["failed"] == 1 and sync.stats["report_errors"] == 0
+        assert "[REPORT-SYNC-FAILED]" not in caplog.text
+        (line,) = [r for r in caplog.records if f"uuid={OTX_UUIDS[ref]} stage=report_view" in r.getMessage()]
+        assert line.levelno == logging.WARNING
+        assert line.getMessage() == f"[REPORT-RELINK] uuid={OTX_UUIDS[ref]} stage=report_view HTTP 404"
+
+        # the event metadata (view path) and the per-event index (more than the view bound)
+        for env, setup, expected in (
+            (None, lambda m: m.meta_status.update({OTX_EVENT: 503}), f"event={OTX_EVENT} stage=event_meta HTTP 503"),
+            ("0", lambda m: m.index_answer.update({OTX_EVENT: 403}), f"event={OTX_EVENT} stage=listing HTTP 403"),
+        ):
+            caplog.clear()
+            graph = _linked_graph()
+            _due_now(graph, ref)
+            misp = ReportMisp(_events(201, 302))
+            setup(misp)
+            mp = pytest.MonkeyPatch()
+            if env is not None:
+                mp.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", env)
+            try:
+                with caplog.at_level(logging.INFO):
+                    sync = _phase(_events(201), graph, "incremental", misp=misp)
+            finally:
+                mp.undo()
+            assert sync.stats["report_relink"]["failed"] == 1 and sync.stats["report_errors"] == 0
+            assert "[REPORT-SYNC-FAILED]" not in caplog.text, expected
+            (line,) = [r for r in caplog.records if expected in r.getMessage()]
+            assert line.levelno == logging.WARNING and line.getMessage() == f"[REPORT-RELINK] {expected}"
+
+    def test_the_listing_s_failures_keep_the_report_error_token(self, caplog):
+        """The default (not the re-link pass) still logs ``ERROR [REPORT-SYNC-FAILED]``."""
+        sync = _syncer(ReportMisp(_events(201)), ReportGraph())
+        with caplog.at_level(logging.WARNING):
+            assert sync.fetch_event_report(OTX_UUIDS[OTX_REFS[0]]) is None
+            assert sync.fetch_event_meta("5x") is None
+        lines = [(r.levelno, r.getMessage()) for r in caplog.records if "REPORT-" in r.getMessage()]
+        assert lines == [
+            (logging.ERROR, f"[REPORT-SYNC-FAILED] uuid={OTX_UUIDS[OTX_REFS[0]]} stage=report_view HTTP 404"),
+            (logging.ERROR, "[REPORT-SYNC-FAILED] event=? stage=event_meta the event id is not a number"),
+        ]
+
+    def test_misp_failing_as_a_whole_stops_the_pass_after_three_requests(self, caplog):
+        """Review fix 2026-11-28: each view request spends its retries (150 s of back-off live); MISP answering every
+        request with a server error must not hold the link pass for hours, so after
+        ``REPORT_RELINK_MAX_TRANSIENT_FAILURES`` (3) failed requests in a row no further request is sent; the records
+        not read count as failed and stay due, and the listed records are still linked."""
+        assert rm.REPORT_RELINK_MAX_TRANSIENT_FAILURES == 3
+        graph = _linked_graph()
+        uuids = _seed_due(graph, 5)
+        misp = ReportMisp(_events(201, 302))
+        real_get = misp.get
+
+        def failing(url, params=None, **kw):
+            if "/eventReports/view/" in url:
+                misp.calls.append(("GET", misp._path(url), params))
+                return Response(503, {"message": "Service unavailable"})
+            return real_get(url, params, **kw)
+
+        misp.get = failing  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(_events(201), graph, "incremental", misp=misp)
+        views = [p for p in misp.paths("GET") if p.startswith("/eventReports/view/")]
+        attempts = rm.MAX_RETRIES + 1
+        assert views == [f"/eventReports/view/{u}" for u in uuids[:3] for _ in range(attempts)]
+        assert sync.stats["report_relink"]["failed"] == 5 and sync.stats["report_errors"] == 0
+        assert "MISP failed 3 requests in a row" in caplog.text
+        assert len(graph.link_writes) == 1, "the records of the run are still linked"
+
+    def test_a_record_misp_answers_for_does_not_count_toward_the_stop(self):
+        """A 404 (no such report) is MISP answering for one record: five of them in a row are all read."""
+        graph = _linked_graph()
+        uuids = _seed_due(graph, 5)
+        misp = ReportMisp(_events(201, 302))
+        sync = _phase(_events(201), graph, "incremental", misp=misp)
+        views = [p for p in misp.paths("GET") if p.startswith("/eventReports/view/")]
+        assert views == [f"/eventReports/view/{u}" for u in uuids]
+        assert sync.stats["report_relink"]["failed"] == 5

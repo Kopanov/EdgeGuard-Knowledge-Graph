@@ -34,10 +34,11 @@ from stub_cleanup import clear_graphql_api_magicmock_stubs  # noqa: E402
 if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "neo4j_client" or k.startswith("neo4j")):
     clear_graphql_api_magicmock_stubs()
 
-from report_sync_doubles import MISP_URL, ReportMisp, index_row, view_event  # noqa: E402
+from report_sync_doubles import MISP_URL, ReportMisp, index_row, rebuilt, record_row, view_event  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
 import neo4j_client  # noqa: E402
+import report_graph_checks as rgc  # noqa: E402
 import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
@@ -292,6 +293,143 @@ def test_a_node_restricted_because_its_row_no_longer_binds_loses_its_edge_text_i
     assert partner["props"] == {"cited_names": ["Partner Name"], "tlp": "white", "sources": ["partner"]}
     node = _node(raw, ZULT)
     assert node["tlp"] == "amber" and "title" not in node and not {"Energy", "Finance"} & set(node["_labels"])
+    # review fix 2026-11-28: the statement re-stamps the links itself, so links_pending keeps its value (false): 17i
+    # passes, and the re-link pass does not read the record again every run while it does not bind
+    assert node["links_pending"] is False
+    ok, detail = rgc.links_follow_counters_verdict(
+        {
+            lb: _cypher(raw, rgc.LINKS_FOLLOW_COUNTERS_QUERIES[lb], **rgc.links_follow_counters_params())[0]
+            for lb in rgc.REPORT_NODE_LABELS
+        }
+    )
+    assert ok is True, detail
+    sync = _run(raw, events, monkeypatch, rows=[index_row(201)], incremental=True, since=SINCE)
+    assert not [p for p in sync.session.paths("GET") if p.startswith("/eventReports/")], "not due: not read again"
+    assert _node(raw, ZULT)["links_pending"] is False
+
+
+def test_a_node_write_that_restricts_a_record_restamps_its_links_even_when_the_link_write_fails(database, monkeypatch):
+    """Review fix 2026-11-28 (build spec §3.2: edge tlp = node tlp, restricted links carry no stated text): the node
+    write re-stamps the node's EdgeGuard links in its own statement, so a link write that then fails (the run fails)
+    leaves no link marked looser than its node and no stated name on a restricted report's links. A record tightened
+    to green (public) keeps its stated text and gets the green TLP; one tightened to amber loses the text."""
+    raw = database
+    _create_targets(raw, OTX[ZULT])
+    _run(raw, _events(), monkeypatch, incremental=False)
+    before = _links(raw, ZULT)
+    assert all(e["props"]["tlp"] == "white" for e in before) and _stated_text(before)
+
+    def down(self, plans, **kw):
+        raise RuntimeError("the link write is down")
+
+    for tag, restricted in (("tlp:green", False), ("tlp:amber", True)):
+        events = _events()
+        events["302"]["Tag"].append({"name": tag})
+        with monkeypatch.context() as m:
+            m.setattr(neo4j_client.Neo4jClient, "write_report_links", down)
+            _run(raw, events, monkeypatch, incremental=True, since=SINCE, expect=False)
+        node = _node(raw, ZULT)
+        level = tag.split(":")[1]
+        assert node["tlp"] == level and node["links_pending"] is True, "the link write did not run"
+        after = _links(raw, ZULT)
+        assert [(e["type"], e["target"]) for e in after] == [(e["type"], e["target"]) for e in before]
+        assert all(e["props"]["tlp"] == level for e in after), level
+        assert all(e["props"]["link_version"] == b["props"]["link_version"] for e, b in zip(after, before, strict=True))
+        if restricted:
+            assert _stated_text(after) == []
+            row = _cypher(
+                raw,
+                rgc.RESTRICTED_QUERIES[TR],
+                public=list(rgc.PUBLIC_TLP),
+                keep=sorted(rgc.RESTRICTED_NODE_KEYS[TR]),
+                sector_labels=list(rgc.SECTOR_LABELS),
+                edge_text_keys=list(rgc.EDGE_TEXT_KEYS),
+            )[0]
+            assert row["restricted_nodes"] == 2 and row["edges_with_text"] == 0, row  # both records of event 302
+        else:
+            assert _stated_text(after) == _stated_text(before), "a public record keeps its stated text"
+    # the next run's link write rebuilds the links at the node's level
+    events = _events()
+    events["302"]["Tag"].append({"name": "tlp:amber"})
+    _run(raw, events, monkeypatch, incremental=True, since=SINCE)
+    assert _node(raw, ZULT)["links_pending"] is False
+    assert all(e["props"]["tlp"] == "amber" for e in _links(raw, ZULT)) and _stated_text(_links(raw, ZULT)) == []
+
+
+# --------------------------------------------------------------------------- review fix 2026-11-28: no stated text in logs
+
+SENTINELS = ("SentinelActorAlpha", "SentinelFamilyBeta", "SentinelAttackGamma", "SentinelTitleDelta", "SentinelDescEps")
+
+
+def _sentinel_record(**fields: Any) -> Dict[str, Any]:
+    """Constructed: ``ZULT`` with a marker in its adversary (a name that links), a malware family (one that links), an
+    ATT&CK value that is no id, an industry no table maps, its title and its description."""
+    base = OTX[ZULT]
+    return rebuilt(
+        base,
+        adversary="SentinelActorAlpha, GreyNoise Threat 13",
+        malware_families=list(base["malware_families"]) + ["SentinelFamilyBeta"],
+        attack_ids=list(base["attack_ids"]) + ["SentinelAttackGamma"],
+        industries=list(base["industries"]) + ["SentinelIndustry"],
+        title="SentinelTitleDelta report",
+        description="SentinelDescEpsilon, a neutral test description.",
+        **fields,
+    )
+
+
+def _events_with(record: Dict[str, Any], tag: str) -> Dict[str, Dict[str, Any]]:
+    events = _events()
+    rows = events["302"]["EventReport"]
+    for i, row in enumerate(rows):
+        if row["uuid"] == OTX_UUIDS[ZULT]:
+            new = record_row(record, "302", report_id=row["id"], timestamp=int(row["timestamp"]) + 10)
+            new["Tag"] = [{"name": "EdgeGuard"}, {"name": tag}]
+            assert new["uuid"] == row["uuid"]
+            rows[i] = new
+    return events
+
+
+def test_an_amber_record_s_stated_text_reaches_no_log_line_stat_or_link(database, monkeypatch, caplog):
+    """Review fix 2026-11-28 (PR4-14 / C10 for the link pass): an amber record with a marker in every stated text is
+    planned, written and linked by a full run, then read again by the re-link pass (its links pending, its event not
+    listed) and linked again: no log line of ours at DEBUG, no stat and no property of the report or its links holds a
+    marker, while the names resolve and link (the targets carry them, as they do for any report)."""
+    import logging
+
+    raw = database
+    white = _sentinel_record()
+    made = _create_targets(raw, white)
+    assert (RA, ("sentinelactoralpha",)) in made and (RM, ("sentinelfamilybeta",)) in made
+    amber = _sentinel_record(tlp="amber")
+    events = _events_with(amber, "tlp:amber")
+
+    def leaks(sync) -> List[str]:
+        logs = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("neo4j"))
+        graph = _cypher(
+            raw,
+            "MATCH (r:ThreatReport {record_ref: $ref}) OPTIONAL MATCH (r)-[e]->() "
+            "RETURN properties(r) AS n, collect(properties(e)) AS e",
+            ref=ZULT,
+        )
+        out = []
+        for where, blob in (("logs", logs), ("stats", json.dumps(sync.stats, default=str)), ("graph", str(graph))):
+            out += [f"{where}:{m}" for m in SENTINELS if m.lower() in blob.lower()]
+        return out
+
+    caplog.set_level(logging.DEBUG)
+    sync = _run(raw, events, monkeypatch, incremental=False)
+    node = _node(raw, ZULT)
+    assert node["tlp"] == "amber" and node["links_pending"] is False
+    targets = {(e["type"], e["target"]) for e in _links(raw, ZULT)}
+    assert {(RA, "sentinelactoralpha"), (RM, "sentinelfamilybeta")} <= targets, "the amber record's names link"
+    assert leaks(sync) == []
+
+    caplog.clear()
+    _cypher(raw, "MATCH (r:ThreatReport {record_ref: $ref}) SET r.links_pending = true", ref=ZULT)
+    sync = _run(raw, events, monkeypatch, rows=[index_row(201)], incremental=True, since=SINCE)
+    assert f"/eventReports/view/{OTX_UUIDS[ZULT]}" in sync.session.paths("GET"), "read again by the re-link pass"
+    assert _node(raw, ZULT)["links_pending"] is False and sync.stats["report_errors"] == 0
+    assert leaks(sync) == []
 
 
 # --------------------------------------------------------------------------- the upgrade path

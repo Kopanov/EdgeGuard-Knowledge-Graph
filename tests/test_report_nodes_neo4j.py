@@ -374,7 +374,8 @@ def test_restrict_rewrites_a_node_in_place_as_a_restricted_node(client, raw_driv
     assert result.written == {ref} and result.failed == {}
     props, labels, edges, _sources = _node(raw_driver, ref)
     assert set(props) <= rn.RESTRICTED_KEEP[TR], set(props) - rn.RESTRICTED_KEEP[TR]
-    assert props["tlp"] == "amber" and props["report_tag_tlp"] == "amber" and props["links_pending"] is True
+    # 2026-11-28: the statement re-stamps the node's links itself, so links_pending keeps its value (false here)
+    assert props["tlp"] == "amber" and props["report_tag_tlp"] == "amber" and props["links_pending"] is False
     assert "title" not in props and "summary" not in props and "actor_names" not in props
     assert props["indicators_linked"] == 3 and props["uuid"] == before["uuid"]
     assert props["first_imported_at"] == before["first_imported_at"]

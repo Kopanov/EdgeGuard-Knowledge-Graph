@@ -508,7 +508,32 @@ def test_t5_9_a_revoked_id_links_its_successor_and_cites_the_stated_id():
     assert _cited(techniques)["T1685"] == ["T1562.001"] and "T1562.001" not in _cited(techniques)
     assert techniques.counters["revoked_ids_translated"] == 1
     assert techniques.counters["technique_ids"] == ["T1008", "T1176", "T1185", "T1539", "T1685"]
-    assert _write(techniques)[1] == {"techniques_linked": 5, "unresolved_techniques": 0}
+    assert _write(techniques)[1] == {"techniques_linked": 5, "unresolved_techniques": 0, "revoked_ids_translated": 1}
+
+
+def test_t5_9_a_translation_to_a_technique_without_a_node_is_not_counted_once_written():
+    """Review fix 2026-11-28 (17i failed on the live graph: 973 planned translations, 966 cited on links): a revoked id
+    whose successor has no Technique node (T1441 -> T1475, ATT&CK Mobile) has no link to cite it, so the node's
+    ``revoked_ids_translated`` counts the translations of the techniques written only. Constructed on the PR4 record
+    of T5-9; the plan still counts both translations (its counter is the record's statement)."""
+    assert REVOKED.technique_successor("T1441") == "T1475" and "T1475" not in EXISTING[RT]
+    assert "T1685" in EXISTING[RT]
+    record, _event = _pr4_record("otx_cve_revoked_technique")
+    techniques = _plan(_changed(record, attack_ids=["T1562.001", "T1441"])).types[RT]
+    assert _cited(techniques) == {"T1685": ["T1562.001"], "T1475": ["T1441"]}
+    assert techniques.counters["revoked_ids_translated"] == 2
+    written, counters = _write(techniques)
+    assert [row["mitre_id"] for row in written] == ["T1685"]
+    assert counters == {"techniques_linked": 1, "unresolved_techniques": 1, "revoked_ids_translated": 1}
+    # what 17i compares: the cited ids of the links written that name another technique
+    assert counters["revoked_ids_translated"] == sum(
+        len([c for c in row["cited_ids"] or [] if c != row["mitre_id"]]) for row in written
+    )
+    # a link of the type written, none linked: no translation
+    none = rl.linked_counters(techniques, [], 0)
+    assert none == {"techniques_linked": 0, "unresolved_techniques": 2, "revoked_ids_translated": 0}
+    # the other types' counters gain no key
+    assert set(rl.linked_counters(_plan(record).types[RC], [], 0)) == {"cves_linked", "unresolved_cves"}
 
 
 def test_t5_9_tactic_ids_are_kept_and_not_linked():
@@ -526,7 +551,7 @@ def test_t5_9_a_mobile_id_is_unresolved():
     assert "T1464" in _targets(techniques) and _cited(techniques)["T1543.003"] == ["T1031"]
     written, counters = _write(techniques)
     assert "T1464" not in [row["mitre_id"] for row in written]
-    assert counters == {"techniques_linked": 6, "unresolved_techniques": 1}
+    assert counters == {"techniques_linked": 6, "unresolved_techniques": 1, "revoked_ids_translated": 1}
 
 
 def test_t5_9_two_revoked_ids_of_one_successor_count_two_translations():
@@ -645,13 +670,35 @@ def test_a_restricted_report_keeps_its_links_and_states_no_text():
 
 def test_a_restricted_version_digests_the_record_so_it_confirms_no_guessed_name():
     """Two amber records that state the same members (their descriptions differ) get different versions; two white
-    ones the same: an amber version cannot be recomputed from guessed names."""
+    ones the same: an amber version changes with every fact of its record."""
     record, event = _pr4_record("otx_actor_malware_industries")
     other = _changed(record, description="Another neutral description.")
     assert other["digest"] != record["digest"]
     assert _plan(record, event).link_versions == _plan(other, event).link_versions
     amber = [_plan(r, event, tlp="amber").link_versions for r in (record, other)]
     assert all(a != b for a, b in zip(amber[0], amber[1], strict=True))
+
+
+def test_a_restricted_version_is_made_of_node_values_only_so_no_stated_name_is_an_input():
+    """Review fix 2026-11-28: ``record_digest``, ``tlp``, ``misp_event_ids`` and the rule versions (``link_rules``)
+    are all on a restricted node, so a version that also digested the stated names would let a graph reader confirm a
+    guessed name the node withholds (try a name, compare with the edge's ``link_version``). A restricted version is
+    therefore exactly ``link_version(type, rule version, None, tlp, events, record digest)``: two amber records that
+    differ only in their stated names but carry the same digest (constructed) get the same versions; white ones do
+    not."""
+    record, event = _pr4_record("otx_actor_malware_industries")
+    guessed = _changed(record, adversary="A Guessed Group", malware_families=["Guessed Loader"], industries=["Oil"])
+    guessed["digest"] = record["digest"]
+    plans = [_plan(r, event, tlp="amber") for r in (record, guessed)]
+    assert plans[0].link_versions == plans[1].link_versions
+    for rel_type in TYPES:
+        assert plans[0].version_of(rel_type) == rl.link_version(
+            rel_type, CTX.rule_versions[rel_type], None, "amber", [event], record["digest"]
+        ), rel_type
+    open_plans = [_plan(r, event) for r in (record, guessed)]
+    assert {t for t in TYPES if open_plans[0].version_of(t) != open_plans[1].version_of(t)} == {RM, RA, RS}, (
+        "an open record's version follows its stated members"
+    )
 
 
 @pytest.mark.parametrize(

@@ -275,22 +275,36 @@ def test_the_capped_joins_have_the_harness_shape_and_the_beyond_list_label(name)
 
 
 def test_the_rebuild_join_skips_the_listed_members_and_partner_edges():
+    """Mode (i) skips the members this write linked from the list (the template's ``source_report`` links of its
+    token; 2026-11-28: not its own beyond-list links, so a transaction run again with the same token matches and counts
+    them again) and every pair a partner's REPORTS_INDICATOR joins; each link counts once."""
     query = rl.CAPPED_JOIN_REBUILD_CYPHER
-    assert "NOT EXISTS { MATCH (r)-[x:REPORTS_INDICATOR]->(i) WHERE x.links_write_id = $write_id }" in query
+    assert (
+        "NOT EXISTS { MATCH (r)-[x:REPORTS_INDICATOR]->(i) WHERE x.links_write_id = $write_id\n"
+        "    AND coalesce(x.match_type, '') <> 'otx_pulse_attribute' }"
+    ) in query
+    assert "NOT EXISTS { MATCH (r)-[p:REPORTS_INDICATOR]->(i) WHERE coalesce(p.edgeguard_managed, false) <> true }" in (
+        query
+    ), "a partner's edge is never matched by the join's MERGE"
     assert "e.links_write_id = $write_id" in query and "e.link_version = $versions[toString(ref)]" in query
     assert "$capped[toString(ref)] IS NOT NULL" in query
+    assert "e.tlp = r.tlp" in query, "a joined link carries the report's TLP"
+    assert query.rstrip().endswith("RETURN ref AS record_ref, count(DISTINCT e) AS beyond")
 
 
 def test_the_update_join_creates_only_and_stamps_the_report():
     """PR5-6 mode (ii), PR9-7 item 2: only members with no REPORTS_INDICATOR from the report, set on create only, with
-    the report's last token; a report that got a link has ``links_updated_at`` stamped."""
+    the report's last token; a report that got a link has ``links_updated_at`` stamped. 2026-11-28: only reports whose
+    listed members are all linked (a listed member synced late would otherwise be joined as one beyond the list), and
+    each link counts once."""
     query = rl.CAPPED_JOIN_UPDATE_CYPHER
     assert "WHERE NOT EXISTS { MATCH (r)-[:REPORTS_INDICATOR]->(i) }" in query
-    merge_to_with = query.split("MERGE (r)-[e:REPORTS_INDICATOR]->(i)", 1)[1].split("WITH r, count(e)", 1)[0]
+    merge_to_with = query.split("MERGE (r)-[e:REPORTS_INDICATOR]->(i)", 1)[1].split("WITH r, count(DISTINCT e)", 1)[0]
     assert merge_to_with.lstrip().startswith("ON CREATE SET") and "\nSET " not in merge_to_with
-    assert "e.links_write_id = r.links_write_id_indicators" in query
-    assert "WITH r, count(e) AS created" in query and "r.links_updated_at = datetime()" in query
+    assert "e.links_write_id = r.links_write_id_indicators" in query and "e.tlp = r.tlp" in query
+    assert "WITH r, count(DISTINCT e) AS created" in query and "r.links_updated_at = datetime()" in query
     assert "NOT c.record_ref IN $rebuilt" in query and "c.links_write_id_indicators IS NOT NULL" in query
+    assert "AND coalesce(c.unresolved_indicators, 0) = 0" in query
 
 
 def test_the_token_delete_spares_partner_edges_and_this_writes_links():
@@ -452,6 +466,62 @@ def test_batches_hold_at_most_the_row_bound_and_never_split_a_record(monkeypatch
         with caplog.at_level(logging.WARNING, logger="neo4j_client"):
             assert nc.report_link_batch_rows() == nc.REPORT_LINK_BATCH_ROWS_DEFAULT == 20000
     assert any("EDGEGUARD_REPORT_LINK_BATCH_ROWS" in r.getMessage() for r in caplog.records)
+
+
+def test_a_capped_record_counts_its_members_beyond_the_list_toward_the_bound(monkeypatch):
+    """Review fix 2026-11-28: the capped join writes a capped record's members beyond its list in the same
+    transaction, so they count toward ``EDGEGUARD_REPORT_LINK_BATCH_ROWS`` (``indicator_count - indicators_listed``):
+    a large capped pulse gets a transaction of its own instead of joining up to 20,000 other rows."""
+    small = _plans(2)
+    capped = _plan(_record("0" * 23 + "c", indicator_count=30000))
+    assert capped.capped and capped.indicator_count - capped.indicators_listed > 20000
+    rows = [sum(len(t.rows) for t in p.types.values()) for p in small + [capped]]
+    assert sum(rows) < 20000, "by template rows alone all three fit one transaction"
+    client, driver = _client()
+    assert client.write_report_links([small[0], capped, small[1]]).written == {p.record_ref for p in small + [capped]}
+    batches = [
+        [n["record_ref"] for n in _statement_of(tx.runs, "r.unresolved_total =")[0]["nodes"]]
+        for _t, tx in driver.transactions
+    ]
+    assert batches == [[small[0].record_ref], [capped.record_ref], [small[1].record_ref]]
+    work, _dups = nc._report_link_work([capped], {capped.record_ref: [RT]})
+    assert nc._link_work_rows(work[0]) == len(capped.types[RT].rows), "no join without a REPORTS_INDICATOR rebuild"
+    work, _dups = nc._report_link_work([capped], None)
+    assert nc._link_work_rows(work[0]) == rows[2] + capped.indicator_count - capped.indicators_listed
+
+
+def test_the_writer_logs_one_line_per_type_and_names_at_most_ten_unresolved_reports(caplog, monkeypatch):
+    """PR5-7 item 4 (the writer's lines): one INFO ``[REPORT-LINK] <type>: N rows, M linked, K unresolved`` per type
+    rebuilt, with the counts the statements returned, and one WARNING naming at most 10 reports with unresolved members
+    (refs only, never a member's text)."""
+    plans = [_plan(_record(f"{i:024x}")) for i in range(1, 12)]
+    driver = _Driver(exists=lambda row: row.get("name") != "iocontrol")
+    real_echo = _echo
+
+    def echo(query, params, exists, nodes_found=True):
+        if "nodes" in params and "unresolved_total" in query:
+            return _Result([{"record_ref": n["record_ref"], "unresolved_total": 1} for n in params["nodes"]])
+        return real_echo(query, params, exists, nodes_found)
+
+    client, _driver = _client(driver)
+    monkeypatch.setitem(globals(), "_echo", echo)
+    with caplog.at_level(logging.INFO, logger="neo4j_client"):
+        result = client.write_report_links(plans)
+    messages = [r.getMessage() for r in caplog.records if r.name == "neo4j_client"]
+    for rel_type in TYPES:
+        rows = sum(len(p.types[rel_type].rows) for p in plans)
+        line = f"[REPORT-LINK] {rel_type}: {rows} rows, {result.linked[rel_type]} linked, "
+        line += f"{result.unresolved[rel_type]} unresolved"
+        assert messages.count(line) == 1, line
+    assert result.unresolved[RM] == 11 and result.linked[RM] == 0
+    (warning,) = [r for r in caplog.records if "reports have unresolved members" in r.getMessage()]
+    assert warning.levelno == logging.WARNING
+    refs = sorted(p.record_ref for p in plans)
+    assert warning.getMessage().endswith("first refs: " + ", ".join(refs[:10]))
+    assert warning.getMessage().startswith("[REPORT-LINK] 11 reports have unresolved members")
+    assert refs[10] not in warning.getMessage()
+    for text in ("IOCONTROL", "CyberAv3ngers"):
+        assert all(text not in m for m in messages), text
 
 
 def test_a_plan_given_twice_is_written_once():

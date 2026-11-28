@@ -630,3 +630,273 @@ def test_unresolved_members_set_the_retry_backoff_and_a_version_change_resets_it
     node = _report(raw_driver, ref)
     assert node["links_retry_count"] == 0 and "links_retry_after" not in node and node["unresolved_total"] == 0
     assert node["indicators_linked"] == 1 and node["unresolved_indicators"] == 0
+
+
+# --------------------------------------------------------------------------- review fixes 2026-11-28
+
+
+def _otx_edges(raw_driver, ref: str) -> List[Dict[str, Any]]:
+    return [e for e in _edges(raw_driver, ref, RI) if e["props"].get("match_type") == rl.BEYOND_LIST_MATCH_TYPE]
+
+
+def test_a_listed_member_synced_late_is_never_joined_as_one_beyond_the_list(client, raw_driver):
+    """Review fix 2026-11-28: the node does not hold its list, so the join outside a rebuild (mode ii) cannot tell a
+    listed member synced after the rebuild from one beyond the list. A capped report with unresolved listed members is
+    left to its unresolved retry: that rebuild links the late member from the list (``source_report``); once every
+    listed member is linked, a member beyond the list synced later is joined by mode (ii)."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=5)
+    ref = capped["record_ref"]
+    for n in (1, 3, 4):
+        _indicator(raw_driver, "ipv4", f"198.51.100.{n}", cites=[ref])
+    _write_node(client, raw_driver, capped)
+    plan = rl.plan_links(capped, _ctx(), misp_event_ids=["137"])
+    client.write_report_links([plan])
+    node = _report(raw_driver, ref)
+    assert (node["indicators_linked"], node["unresolved_indicators"], node["indicators_beyond_list"]) == (1, 1, 2)
+
+    _indicator(raw_driver, "ipv4", "198.51.100.2", cites=[ref])  # the listed member arrives late
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 0, ())
+    assert "198.51.100.2" not in {e["target"] for e in _edges(raw_driver, ref, RI)}
+    assert _report(raw_driver, ref) == node
+
+    again = client.write_report_links([plan], rebuild={ref: [RI]})  # the unresolved retry
+    assert again.written == {ref}
+    assert [(e["target"], e["props"]["match_type"]) for e in _edges(raw_driver, ref, RI)] == [
+        ("198.51.100.1", "source_report"),
+        ("198.51.100.2", "source_report"),
+        ("198.51.100.3", "otx_pulse_attribute"),
+        ("198.51.100.4", "otx_pulse_attribute"),
+    ]
+    node = _report(raw_driver, ref)
+    assert (node["indicators_linked"], node["unresolved_indicators"], node["indicators_beyond_list"]) == (2, 0, 2)
+
+    _indicator(raw_driver, "ipv4", "198.51.100.5", cites=[ref])  # beyond the list, synced later
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 1, (ref,))
+    assert {e["target"] for e in _otx_edges(raw_driver, ref)} == {"198.51.100.3", "198.51.100.4", "198.51.100.5"}
+    assert _report(raw_driver, ref)["indicators_beyond_list"] == 3
+
+
+def test_the_capped_join_edges_carry_the_report_s_tlp(client, raw_driver):
+    """Review fix 2026-11-28 (a test): an amber capped record's links beyond its list, joined in its rebuild (mode i)
+    and outside a rebuild (mode ii), carry the report's TLP like its listed links."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=7)
+    ref = capped["record_ref"]
+    _capped_setup(raw_driver, ref)
+    row = rn.node_row(
+        capped,
+        misp_event_id="137",
+        misp_report_timestamp=1764288000,
+        tlp="amber",
+        report_tag_tlp="amber",
+        description_edited=False,
+    )
+    try:
+        assert client.merge_reports_batch(TR, [row]).written == {ref}
+    finally:
+        _label_report_nodes(raw_driver)
+    plan = rl.plan_links(capped, _ctx(), tlp="amber", misp_event_ids=["137"])
+    assert client.write_report_links([plan]).beyond_list == 3
+    edges = _edges(raw_driver, ref, RI)
+    assert len(edges) == 5 and {e["props"]["tlp"] for e in edges} == {"amber"}
+    _indicator(raw_driver, "ipv4", "198.51.100.6", cites=[ref])
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 1, (ref,))
+    (new,) = [e for e in _edges(raw_driver, ref, RI) if e["target"] == "198.51.100.6"]
+    assert new["props"]["tlp"] == "amber" and new["props"]["match_type"] == "otx_pulse_attribute"
+
+
+def test_the_capped_join_in_a_rebuild_leaves_a_partner_edge_alone(client, raw_driver):
+    """Review fix 2026-11-28 (a test): a partner's REPORTS_INDICATOR from a capped report to a cited member beyond its
+    list is never matched by the join's MERGE (which would make it EdgeGuard's and a later token delete could remove
+    it): after two rebuilds it is unchanged, no EdgeGuard link stands beside it and it is not counted beyond the
+    list."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=5)
+    ref = capped["record_ref"]
+    _capped_setup(raw_driver, ref)
+    _write_node(client, raw_driver, capped)
+    _run(
+        raw_driver,
+        "MATCH (r:ThreatReport {record_ref: $ref}), (i:Indicator {value: '198.51.100.3'}) "
+        "CREATE (r)-[:REPORTS_INDICATOR {partner_note: 'kept'}]->(i)",
+        ref=ref,
+    )
+    plan = rl.plan_links(capped, _ctx(), misp_event_ids=["137"])
+    for _ in range(2):
+        result = client.write_report_links([plan])
+        assert result.written == {ref} and result.beyond_list == 2
+        to_partner = [e for e in _edges(raw_driver, ref, RI) if e["target"] == "198.51.100.3"]
+        assert [e["props"] for e in to_partner] == [{"partner_note": "kept"}]
+        assert _report(raw_driver, ref)["indicators_beyond_list"] == 2
+        assert {e["target"] for e in _otx_edges(raw_driver, ref)} == {"198.51.100.4", "198.51.100.5"}
+
+
+def test_a_link_transaction_run_again_with_its_token_counts_the_joined_links_again(client, raw_driver):
+    """Review fix 2026-11-28: a transaction retried after a commit whose answer was lost (the driver's
+    ``IncompleteCommit``) runs again with the same token. The join skips only the template's own links of that token,
+    so it matches its joined links again: ``indicators_beyond_list`` stays the number of links beyond the list (it
+    was set to 0 before) and 17i's comparison holds."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=5)
+    ref = capped["record_ref"]
+    _capped_setup(raw_driver, ref)
+    _write_node(client, raw_driver, capped)
+    plan = rl.plan_links(capped, _ctx(), misp_event_ids=["137"])
+    first = client.write_report_links([plan], write_id="replayed-token")
+    replay = client.write_report_links([plan], write_id="replayed-token")
+    assert first.beyond_list == replay.beyond_list == 3 and replay.deleted == 0
+    node = _report(raw_driver, ref)
+    assert node["indicators_beyond_list"] == len(_otx_edges(raw_driver, ref)) == 3
+    assert node["indicators_beyond_cap_unlinked"] == 0 and node["indicators_linked"] == 2
+
+
+def test_a_ref_named_twice_in_source_refs_counts_one_joined_link(client, raw_driver):
+    """Review fix 2026-11-28: a SOURCED_FROM whose ``source_refs`` names the report twice (no writer of EdgeGuard's
+    does that; a hand edit or a partner could) gives one link, counted once by both joins."""
+    capped = _record(indicators=[["ip-dst", "198.51.100.1"], ["ip-dst", "198.51.100.2"]], indicator_count=7)
+    ref = capped["record_ref"]
+    for n in (1, 2, 3, 4):
+        _indicator(raw_driver, "ipv4", f"198.51.100.{n}", cites=[ref])
+    _indicator(raw_driver, "ipv4", "198.51.100.5", cites=[ref, ref])
+    _write_node(client, raw_driver, capped)
+    result = client.write_report_links([rl.plan_links(capped, _ctx(), misp_event_ids=["137"])])
+    assert result.beyond_list == 3 and _report(raw_driver, ref)["indicators_beyond_list"] == 3
+    _indicator(raw_driver, "ipv4", "198.51.100.6", cites=[ref, ref])
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 1, (ref,))
+    assert _report(raw_driver, ref)["indicators_beyond_list"] == len(_otx_edges(raw_driver, ref)) == 4
+
+
+def _live_record(name: str) -> Tuple[Dict[str, Any], str]:
+    payload = json.loads((LIVE / f"{name}.json").read_text(encoding="utf-8"))
+    row = payload["event_report_index_row"]["EventReport"]
+    record = rr.record_from_content(row["content"])
+    assert record is not None
+    return record, str(row["event_id"])
+
+
+def test_t5_5_a_record_revised_to_no_indicators_deletes_its_links_and_leaves_the_items_alone(client, raw_driver):
+    """T5-5, the Neo4j half (review fix 2026-11-28): the real record ``alienvault_otx_otx_revised_to_zero_indicators``
+    (revision 2: no indicator, ``indicator_count`` 0). Its revision 1 listed nine ipv4 Indicators (constructed, the
+    documentation range), each citing the pulse in its ``alienvault_otx`` SOURCED_FROM. After revision 2's link write
+    the record has no REPORTS_INDICATOR, every Indicator's SOURCED_FROM is exactly as it was (the citation is the
+    items' history, never retracted by a link write) and nothing is joined (the record is not capped)."""
+    record, event = _live_record("alienvault_otx_otx_revised_to_zero_indicators")
+    assert record["indicators"] == [] and record["indicator_count"] == 0 and record["revision"] == 2
+    ref = record["record_ref"]
+    values = [f"198.51.100.{n}" for n in range(1, 10)]
+    for value in values:
+        _indicator(raw_driver, "ipv4", value, cites=[ref])
+    given = {k: v for k, v in record.items() if k not in ("schema", "source", "record_ref", "digest")}
+    given.update(revision=1, indicators=[["ip-dst", v] for v in values], indicator_count=9)
+    revision1 = rr.build_record(rr.SOURCE_OTX, given, max_indicators=rr.INDICATORS_HARD_MAX)
+    _write_node(client, raw_driver, revision1, event=event)
+    plan1 = rl.plan_links(revision1, _ctx(), misp_event_ids=[event])
+    assert not plan1.capped
+    assert client.write_report_links([plan1]).linked[RI] == 9
+    assert len(_edges(raw_driver, ref, RI)) == 9
+
+    def sourced_from() -> List[Dict[str, Any]]:
+        return _run(
+            raw_driver,
+            "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) WHERE i.value IN $values "
+            "RETURN i.value AS value, properties(sf) AS props, elementId(sf) AS id ORDER BY value",
+            values=values,
+        )
+
+    before = sourced_from()
+    assert len(before) == 9 and all(row["props"]["source_refs"] == [ref] for row in before)
+    _write_node(client, raw_driver, record, event=event)
+    plan2 = rl.plan_links(record, _ctx(), misp_event_ids=[event])
+    assert plan2.types[RI].rows == () and not plan2.capped
+    second = client.write_report_links([plan2])
+    assert second.written == {ref} and second.deleted == 9 and second.beyond_list == 0
+    assert _edges(raw_driver, ref, RI) == []
+    assert sourced_from() == before, "the items' SOURCED_FROM is untouched"
+    node = _report(raw_driver, ref)
+    assert (node["indicator_keys"], node["indicators_linked"], node["indicators_beyond_list"]) == (0, 0, 0)
+    assert client.join_capped_report_indicators() == neo4j_client.CappedJoinResult(True, 0, ())
+    assert _edges(raw_driver, ref, RI) == []
+
+
+@pytest.mark.parametrize("rel_type", rl.THREAT_REPORT_LINK_TYPES)
+def test_a_partner_edge_of_every_report_link_type_is_never_deleted_or_changed(client, raw_driver, rel_type):
+    """Review fix 2026-11-28 (T5-13 for every type): a partner's edge of the type to the member the record states and
+    one to a member it does not state are left exactly as they are by the template and the token delete; the writer
+    adds no edge beside them (the member counts as unresolved), and a revision that states nothing keeps both."""
+    listed = {
+        RI: ("Indicator", "203.0.113.1", {"indicators": [["ip-dst", "203.0.113.1"]], "indicator_count": 1}),
+        RC: ("CVE", "CVE-2026-0001", {"cve_ids": ["CVE-2026-0001"]}),
+        RM: ("Malware", "qbot", {"malware_families": ["QBot"]}),
+        RA: ("ThreatActor", "wizard spider", {"adversary": "Wizard Spider"}),
+        RT: ("Technique", "T1059", {"attack_ids": ["T1059"]}),
+        RS: ("Sector", "energy", {"industries": ["Energy"]}),
+    }
+    others = {RI: "203.0.113.3", RC: "CVE-2026-0002", RM: "other family", RA: "other actor", RT: "T1105", RS: "finance"}
+    label, value, fields = listed[rel_type]
+    key = rl.LINK_TARGETS[rel_type].keys[0][0] if rel_type != RI else "value"
+    for target in (value, others[rel_type]):
+        if rel_type == RI:
+            _indicator(raw_driver, "ipv4", target)
+        else:
+            _node(raw_driver, label, key, target)
+    record = _record(**fields)
+    ref = record["record_ref"]
+    _write_node(client, raw_driver, record)
+    _run(
+        raw_driver,
+        f"MATCH (r:ThreatReport {{record_ref: $ref}}), (t:{label}) WHERE t.{key} IN $targets "
+        f"CREATE (r)-[:{rel_type} {{partner_note: t.{key}}}]->(t)",
+        ref=ref,
+        targets=[value, others[rel_type]],
+    )
+    ctx = _ctx(actors=[{"name": "wizard spider"}, {"name": "other actor"}])
+    plan = rl.plan_links(record, ctx, misp_event_ids=["137"])
+    assert len(plan.types[rel_type].rows) == 1, "the record states the listed member"
+    expected = sorted([(value, {"partner_note": value}), (others[rel_type], {"partner_note": others[rel_type]})])
+    for revision in (record, _record(**{k: ([] if isinstance(v, list) else "") for k, v in fields.items()})):
+        if revision is not record:
+            _write_node(client, raw_driver, revision)
+            plan = rl.plan_links(revision, ctx, misp_event_ids=["137"])
+        assert client.write_report_links([plan]).written == {ref}
+        edges = _edges(raw_driver, ref, rel_type)
+        assert sorted((e["target"], e["props"]) for e in edges) == expected
+        node = _report(raw_driver, ref)
+        kind = rl.MEMBER_KINDS[rel_type]
+        assert node[f"{kind}_linked"] == 0
+        assert node[f"unresolved_{kind}"] == (1 if revision is record else 0), "the member left to the partner"
+
+
+def test_t5_8_step_9b_s_own_cypher_gives_the_variants_of_family_variants(raw_driver):
+    """T5-8, the Neo4j half (review fix 2026-11-28; deviation 26): the names a record holds (one line, single spaces,
+    ``report_records`` collapses whitespace) through step 9b's own expression on Neo4j: ``toLower(trim(fam))``, then
+    ``build_relationships._family_name_variants`` (``attack_software_names.cypher_family_name_variants``) with step
+    9b's ``$software_id_suffix`` and a ``$folded_families`` map, then its WHERE (not blank, no placeholder name) give
+    the names ``report_links.family_variants`` gives, for every case of T5-8."""
+    import build_relationships as br
+
+    folded = {"agenttesla - s0331": "agent tesla", "agenttesla": "agent tesla"}
+    names = [
+        "Cobalt Strike - S0154",
+        "Cobalt Strike",
+        "FinFisher - S0182",
+        "njRAT - S0385",
+        "QBot",
+        "Qbot",
+        "Spyware",
+        "Unknown - S0154",
+        "Unknown",
+        "AgentTesla - S0331",
+        "AgentTesla",
+        "Cobalt Strike - S0154x",
+        "Banking Trojan",
+        "QakBot - S0650",
+    ]
+    statement = (
+        "UNWIND $names AS fam WITH fam, toLower(trim(fam)) AS family "
+        "UNWIND " + br._family_name_variants("family") + " AS fname WITH fam, fname "
+        f'WHERE fname <> "" AND NOT fname IN {br._PLACEHOLDER_NAMES_CYPHER_LIST} '
+        "RETURN fam, collect(fname) AS variants"
+    )
+    rows = _run(raw_driver, statement, names=names, software_id_suffix=br._SOFTWARE_ID_SUFFIX, folded_families=folded)
+    cypher = {row["fam"]: sorted(row["variants"]) for row in rows}
+    for name in names:
+        assert cypher.get(name, []) == sorted(rl.family_variants(name.strip().lower(), folded)), name
+    assert cypher["Cobalt Strike - S0154"] == ["cobalt strike", "cobalt strike - s0154"]
+    assert "Spyware" not in cypher and cypher["AgentTesla"] == ["agent tesla"]

@@ -258,6 +258,6 @@ def _report_sync_seam(request, monkeypatch):
     if request.node.get_closest_marker("report_fetch") is not None:
         return
     for cls in _sync_classes(request):
-        monkeypatch.setattr(cls, "fetch_event_reports", lambda self, event_id: [])
+        monkeypatch.setattr(cls, "fetch_event_reports", lambda self, event_id, relink=False: [])
         monkeypatch.setattr(cls, "_read_writer_org", lambda self: REPORT_SEAM_WRITER_ORG)
         monkeypatch.setattr(cls, "_read_report_node_states", lambda self: [])

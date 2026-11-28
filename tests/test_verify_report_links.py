@@ -223,6 +223,43 @@ def test_the_diagnostic_reaches_the_result():
     assert result["differing_written"] == [], "a diagnostic, never a link"
 
 
+def test_the_diagnostic_looks_in_the_events_of_the_pulse_s_attributes():
+    """Review fix 2026-11-28: an OTX record sits in a companion "-reports" event (here 137, as 3,021 of 3,151 live
+    records) that holds no attribute; its pulse's attributes, and so MISP's case-duplicate drop, are in the OTX day
+    events its linked Indicators name (here 302). The case variant shares event 302 only: it is found."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records)
+    url_rows = [r for r in graph.links[ref] if r["type"] == "REPORTS_INDICATOR" and r["key"][0] == "url"]
+    key = tuple(url_rows[0]["key"])
+    graph = FakeGraph(
+        records,
+        unresolved=[("REPORTS_INDICATOR", key)],
+        folds=[{"indicator_type": "url", "value": key[1].upper(), "misp_event_ids": ["302"]}],
+    )
+    assert {tuple(n["misp_event_ids"]) for n in graph.nodes} == {("137",)}, "the report nodes name event 137 only"
+    for rows in graph.links.values():
+        for row in rows:
+            if row["type"] == "REPORTS_INDICATOR":
+                row["target_event_ids"] = ["302"]
+    result = _verify(graph, records)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["unresolved_case_fold_matches_in_event"] == 1 and result["case_fold_matches"] == 1
+    assert result["differing_written"] == [], "a diagnostic, never a link"
+    assert vrl.attribute_events(["137"], [{"type": "REPORTS_INDICATOR", "target_event_ids": ["302", 303]}]) == {
+        "137",
+        "302",
+        "303",
+    }
+    assert vrl.attribute_events(None, [{"type": "REPORTS_CVE", "target_event_ids": ["9"]}]) == set()
+
+
+def test_the_link_read_returns_the_indicator_events_as_ids_only():
+    query = rgc.RECORD_LINKS_QUERY
+    assert "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN" in query and "t.misp_event_ids" in query
+    assert query.rstrip().endswith("END AS target_event_ids")
+
+
 def test_misp_and_the_state_file_failures_exit_2(monkeypatch, tmp_path, capsys):
     def refused(reader):
         raise mrr.MispReadError("GET /events/index/limit:500/page:1: HTTP 403")

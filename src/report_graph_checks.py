@@ -1520,14 +1520,17 @@ def _ts(value: Any) -> int:
 
 # 17p, the graph side. The EdgeGuard source_report links of the records in ``$refs`` (one row per link: the type,
 # its target's key and its link version; a record without one gives a row with nulls) and the number of its
-# beyond-list links.
+# beyond-list links. A REPORTS_INDICATOR row also carries its Indicator's MISP events (``target_event_ids``, ids
+# only): the events that hold the pulse's attributes, which ``verify_report_links.py``'s case-duplicate diagnostic
+# looks in (an OTX record's own event, a companion "-reports" event, holds no attribute).
 RECORD_LINKS_QUERY = (
     "UNWIND $refs AS ref MATCH (r:ThreatReport {record_ref: ref}) "
     f"OPTIONAL MATCH (r)-[e:{'|'.join(THREAT_REPORT_LINK_TYPES)}]->(t) "
     "WHERE e.edgeguard_managed = true AND e.match_type = $source_report "
     "RETURN ref AS record_ref, type(e) AS type, e.link_version AS link_version, "
     "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN [t.indicator_type, t.value] WHEN 'REPORTS_CVE' THEN [t.cve_id] "
-    "WHEN 'REPORTS_TECHNIQUE' THEN [t.mitre_id] ELSE [t.name] END AS key"
+    "WHEN 'REPORTS_TECHNIQUE' THEN [t.mitre_id] ELSE [t.name] END AS key, "
+    f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_as_list('t.misp_event_ids')} END AS target_event_ids"
 )
 _TARGET_LABELS: Dict[str, str] = {rel_type: spec.end for rel_type, spec in REPORT_REL_SPEC.items()}
 

@@ -1879,11 +1879,19 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
         _post(rgc.ORACLE_LINKED_QUERY, rgc.oracle_params()) if oracle_judged else [],
         _post(rgc.ORACLE_CITED_QUERY, rgc.oracle_params()) if oracle_judged else [],
     )
-    rep.add(
-        "report_links_match_misp_sample",
-        rgc.combined_verdict((ok, oracle_ok)),
-        {"plan": detail, "citations": oracle_detail},
-    )
+    sample_detail: Dict[str, Any] = {"plan": detail, "citations": oracle_detail}
+    if ok is False:
+        sample_detail["hint"] = _REPORT_LINK_SAMPLE_HINT
+    rep.add("report_links_match_misp_sample", rgc.combined_verdict((ok, oracle_ok)), sample_detail)
+
+
+# 17p's hint when a sampled record's links differ from its plan (2026-11-28): the plan resolves actor and family names
+# against the graph as it is now, the links against the graph of their last rebuild.
+_REPORT_LINK_SAMPLE_HINT = (
+    "run 17p after a DAG run's enrichment task has finished: an actor or family name whose node a source re-created "
+    "resolves to that node in the plan while its link points at the node the alias or twin merge folded it into, "
+    "until the merge folds it again; scripts/verify_report_links.py --record <ref> lists the differing members"
+)
 
 
 def _chunks(items: List[Any], size: int) -> List[List[Any]]:

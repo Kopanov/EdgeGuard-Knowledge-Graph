@@ -40,8 +40,10 @@ record states them (after the rules above, before any graph lookup), the report'
 is relinked for a type when the stored version differs (a rule, TLP or event changed). A restricted report (not
 white, clear or green) keeps its links, but its links and node hold no stated text: no ``cited_names`` or
 ``cited_industries``, and the node's ``malware_names``, ``actor_names`` and ``invalid_attack_ids`` are None
-(``report_nodes.LINK_PHASE_STATED_LISTS``); ``cited_ids`` stay (ids). Its versions also digest the record's digest,
-so a version cannot confirm a guessed name.
+(``report_nodes.LINK_PHASE_STATED_LISTS``); ``cited_ids`` stay (ids). Its versions digest the record's digest in
+place of its members: every value a restricted version is made of is on the node already (``record_digest``,
+``tlp``, ``misp_event_ids``, ``link_rules``), so a version confirms no guessed name, and the record digest changes
+with every fact of the record.
 
 A ``VulnerabilityAdvisory`` record plans no link here.
 
@@ -332,8 +334,9 @@ def link_rebuild(
     None: no stored node before this run) or its links are pending (*pending*: the node write found its content
     changed, or an earlier link write did not finish). Otherwise the types whose stored ``link_versions`` entry differs
     from the plan's, and the types with unresolved members (``unresolved_<kind>``) once the node's retry time is reached
-    (``retry_due``). A record due with no type of its own (a label without link types: ``()``) still gets its link
-    state written: it is due when its stored ``link_rules`` differ from the plan's."""
+    (``retry_due``). A record whose stored ``link_rules`` differ from the plan's while every version is the plan's (a
+    node whose link state is not the one the writer leaves) rebuilds every type; a record due with no type of its own
+    (a label without link types: ``()``) still gets its link state written."""
     types = tuple(plan.types)
     if full or state is None or pending:
         return types
@@ -345,7 +348,8 @@ def link_rebuild(
     if due:
         return due
     if state.get("link_rules") != plan.link_rules:
-        return ()
+        # ``()`` names a record the writer leaves out, so a label with link types rebuilds them all (2026-11-28).
+        return types
     return None
 
 
@@ -749,7 +753,8 @@ def link_version(
     record_digest: Optional[str] = None,
 ) -> str:
     """``sha16`` of the canonical JSON of the type, its rule version, its canonical *inputs*, the gating *tlp* and the
-    sorted MISP event ids (the links carry the events), and, for a restricted record, its *record_digest*."""
+    sorted MISP event ids (the links carry the events), and, for a restricted record, its *record_digest* (with
+    *inputs* None: ``plan_links`` never digests a restricted record's stated members)."""
     payload: List[Any] = [rel_type, rule_version, inputs, tlp, sorted(set(misp_event_ids))]
     if record_digest is not None:
         payload.append(record_digest)
@@ -784,10 +789,13 @@ def plan_links(
     types: Dict[str, TypeLinks] = {}
     for rel_type in LINK_TYPES[label]:
         draft = drafts[rel_type]
+        # A restricted record's version digests its record digest in place of its stated members (2026-11-28): the
+        # digest, TLP, events and rule versions are all on the node, so a version made of the stated names next to
+        # them would let a graph reader confirm a guessed name the node withholds.
         version = link_version(
             rel_type,
             ctx.rule_versions[rel_type],
-            draft.inputs,
+            None if restricted else draft.inputs,
             gating,
             event_ids,
             str(record.get("digest") or "") if restricted else None,
@@ -828,14 +836,23 @@ def plan_links(
 def linked_counters(links: TypeLinks, linked_members: Iterable[Any], linked_edges: int) -> Dict[str, int]:
     """The ``<kind>_linked`` and ``unresolved_<kind>`` node counters of a type after its rows were written:
     *linked_edges* links written (the rows whose target exists), *linked_members* the ``members`` of those rows (the
-    writer returns them); a member counts as resolved when one of its targets was linked."""
+    writer returns them); a member counts as resolved when one of its targets was linked. For REPORTS_TECHNIQUE also
+    ``revoked_ids_translated``: the stated ids that differ from their technique, of the techniques linked only (a
+    revoked id whose successor has no node has no link to cite it, 17i)."""
     kind = MEMBER_KINDS[links.rel_type]
     resolved: Set[int] = set()
     for value in linked_members:
         for member in _as_list(value):
             if isinstance(member, int) and not isinstance(member, bool) and 0 <= member < links.members:
                 resolved.add(member)
-    return {f"{kind}_linked": int(linked_edges), f"unresolved_{kind}": links.members - len(resolved)}
+    out = {f"{kind}_linked": int(linked_edges), f"unresolved_{kind}": links.members - len(resolved)}
+    if links.rel_type == REPORTS_TECHNIQUE:
+        out["revoked_ids_translated"] = sum(
+            len([c for c in _as_list(row.get("cited_ids")) if c != row.get("mitre_id")])
+            for row in links.rows
+            if resolved & set(_as_list(row.get("members")))
+        )
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1061,13 +1078,17 @@ _INDICATOR_VERSION_PREFIX = f"{REPORTS_INDICATOR}:"
 # Mode (i), inside a capped record's rebuild transaction, after the template and before the token delete: every
 # member beyond the list that this write did not link from the list, stamped with the write's token and the
 # record's REPORTS_INDICATOR ``link_version`` (``$versions``). A member moving between the list and beyond it keeps
-# its edge and changes its label. ``$capped``: ``{record_ref: true}`` of the capped records being rebuilt.
+# its edge and changes its label. ``$capped``: ``{record_ref: true}`` of the capped records being rebuilt. Safe to run
+# again with the same token (a transaction retried after a commit whose answer was lost): only the template's own
+# links of this write are skipped, so the join's links of this write are matched again and counted. Each link counts
+# once (``count(DISTINCT e)``), however many rows name the pair.
 CAPPED_JOIN_REBUILD_CYPHER = f"""
 MATCH (:Source {{source_id: '{_CAPPED_JOIN_SOURCE}'}})<-[sf:SOURCED_FROM]-(i:Indicator)
 WHERE any(ref IN [] + coalesce(sf.source_refs, []) WHERE $capped[toString(ref)] IS NOT NULL)
 UNWIND [ref IN [] + coalesce(sf.source_refs, []) WHERE $capped[toString(ref)] IS NOT NULL] AS ref
 MATCH (r:ThreatReport {{record_ref: ref}})
-WHERE NOT EXISTS {{ MATCH (r)-[x:REPORTS_INDICATOR]->(i) WHERE x.links_write_id = $write_id }}
+WHERE NOT EXISTS {{ MATCH (r)-[x:REPORTS_INDICATOR]->(i) WHERE x.links_write_id = $write_id
+    AND coalesce(x.match_type, '') <> '{BEYOND_LIST_MATCH_TYPE}' }}
   AND NOT EXISTS {{ MATCH (r)-[p:REPORTS_INDICATOR]->(i) WHERE coalesce(p.edgeguard_managed, false) <> true }}
 MERGE (r)-[e:REPORTS_INDICATOR]->(i)
 SET e.match_type = '{BEYOND_LIST_MATCH_TYPE}', e.confidence_score = {BEYOND_LIST_CONFIDENCE},
@@ -1075,7 +1096,7 @@ SET e.match_type = '{BEYOND_LIST_MATCH_TYPE}', e.confidence_score = {BEYOND_LIST
     e.tlp = r.tlp, e.link_version = $versions[toString(ref)], e.links_write_id = $write_id, e.edgeguard_managed = true,
     e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(), e.src_uuid = r.uuid,
     e.trg_uuid = i.uuid
-RETURN ref AS record_ref, count(e) AS beyond
+RETURN ref AS record_ref, count(DISTINCT e) AS beyond
 """
 
 # Mode (ii), once per sync, for the capped reports this run did not rebuild (``$rebuilt``: the refs it rebuilt
@@ -1083,11 +1104,15 @@ RETURN ref AS record_ref, count(e) AS beyond
 # have no REPORTS_INDICATOR from the report at all yet (an indicator synced after the report's rebuild), each created
 # with the token and REPORTS_INDICATOR version of the report's last rebuild; nothing is deleted or changed. A report
 # with a new member gets its ``indicators_beyond_list`` and ``indicators_beyond_cap_unlinked`` again and
-# ``links_updated_at``; an unchanged capped report costs a read of the join.
+# ``links_updated_at``; an unchanged capped report costs a read of the join. Only reports whose listed members are all
+# linked (``unresolved_indicators`` 0): the node does not hold its list, so a listed member synced late would be
+# joined as one beyond the list; such a report waits for its unresolved retry, whose rebuild links listed members
+# from the list and joins the others (mode i).
 CAPPED_JOIN_UPDATE_CYPHER = f"""
 MATCH (c:ThreatReport)
 WHERE c.edgeguard_managed = true AND c.indicator_count > coalesce(c.indicators_listed, 0)
-  AND c.links_write_id_indicators IS NOT NULL AND NOT c.record_ref IN $rebuilt
+  AND c.links_write_id_indicators IS NOT NULL AND coalesce(c.unresolved_indicators, 0) = 0
+  AND NOT c.record_ref IN $rebuilt
 WITH collect(c.record_ref) AS capped
 WHERE size(capped) > 0
 MATCH (:Source {{source_id: '{_CAPPED_JOIN_SOURCE}'}})<-[sf:SOURCED_FROM]-(i:Indicator)
@@ -1103,7 +1128,7 @@ ON CREATE SET e.match_type = '{BEYOND_LIST_MATCH_TYPE}', e.confidence_score = {B
         | substring(v, {len(_INDICATOR_VERSION_PREFIX)})]),
     e.links_write_id = r.links_write_id_indicators, e.edgeguard_managed = true, e.imported_at = datetime(),
     e.updated_at = datetime(), e.src_uuid = r.uuid, e.trg_uuid = i.uuid
-WITH r, count(e) AS created
+WITH r, count(DISTINCT e) AS created
 SET r.indicators_beyond_list = coalesce(r.indicators_beyond_list, 0) + created, r.links_updated_at = datetime()
 WITH r, created, r.indicator_count - coalesce(r.indicators_listed, 0) - r.indicators_beyond_list AS unlinked
 SET r.indicators_beyond_cap_unlinked = CASE WHEN unlinked > 0 THEN unlinked ELSE 0 END

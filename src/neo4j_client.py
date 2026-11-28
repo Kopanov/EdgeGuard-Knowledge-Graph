@@ -2733,6 +2733,31 @@ def _report_sector_label_clauses() -> str:
     return "\n".join(pairs)
 
 
+def _report_link_restamp_clause(
+    label: str, tlp: str, condition: Optional[str] = None, restricted: Optional[str] = None
+) -> str:
+    """The FOREACH that re-stamps every EdgeGuard link of a report node ``n`` (2026-11-28, build spec §3.2): each edge
+    of ``report_links.LINK_TYPES[label]`` with ``edgeguard_managed`` gets the TLP *tlp* (a Cypher expression) and
+    loses its stated text (``report_links.STATED_TEXT_LISTS``: ``cited_names``, ``cited_industries``), so a report
+    restricted now never keeps a link marked looser or stating a name until its links are rebuilt; a partner's edge is
+    never matched. With *condition* (a Cypher boolean) only when it holds; with *restricted* (a Cypher boolean) the
+    stated text goes only when that holds (a report of a new public TLP keeps it). Empty while the label has no link
+    type (``VulnerabilityAdvisory`` gets its types, and so this clause, with its writer)."""
+    link_types = report_links.LINK_TYPES[label]
+    if not link_types:
+        return ""
+    types = ", ".join(f"'{_validate_prop_name(t)}'" for t in link_types)
+    names = [_validate_prop_name(p) for p in sorted(report_links.STATED_TEXT_LISTS)]
+    if restricted is None:
+        text = ", ".join(f"e.{p} = null" for p in names)
+    else:
+        text = ", ".join(f"e.{p} = CASE WHEN {restricted} THEN null ELSE e.{p} END" for p in names)
+    edges = f"[(n)-[x]->() WHERE type(x) IN [{types}] AND x.edgeguard_managed = true | x]"
+    if condition is not None:
+        edges = f"CASE WHEN {condition} THEN {edges} ELSE [] END"
+    return f"FOREACH (e IN {edges} |\n    SET e.tlp = {tlp}, {text}, e.updated_at = datetime())\n"
+
+
 # The node writes, one literal statement per label (build spec PR4-7). Each row is ``{record_ref, uuid, source_id,
 # content_changed, restricted, props}``; ``props`` holds exactly ``report_nodes.ROW_KEYS[label]``, and ``SET n += row.props``
 # removes a property whose value is null. On a node EdgeGuard created (``edgeguard_managed``) the write first
@@ -2740,17 +2765,22 @@ def _report_sector_label_clauses() -> str:
 # a partner's node only gets the row added. ``links_pending`` becomes true when the record's content changed and
 # is cleared by the link writer. ``tlp`` is the record's current gating level, never the most restrictive one seen.
 # The SOURCED_FROM edge names the record alone: ``source`` (a string), ``source_refs = [record_ref]``, the node's
-# ``misp_event_ids``; never a ``raw_data`` copy of the record (a report's text stays off the edge).
+# ``misp_event_ids``; never a ``raw_data`` copy of the record (a report's text stays off the edge). A row that is
+# restricted, or whose TLP is not the node's stored one, re-stamps the node's EdgeGuard links in the same statement
+# (``_report_link_restamp_clause``: the row's TLP; no stated text when the row is restricted), so they never keep a
+# looser TLP or a stated name while the link writer has not rebuilt them yet (2026-11-28).
+_REPORT_RESTAMP_CONDITION = "row.restricted OR coalesce(old_tlp, '') <> coalesce(row.props.tlp, '')"
 _THREAT_REPORT_MERGE = f"""
 UNWIND $rows AS row
 MATCH (s:Source {{source_id: row.source_id}})
 MERGE (n:ThreatReport {{record_ref: row.record_ref}})
 ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
 ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
-WITH n, row, s, {_report_keep_projection("ThreatReport")}
+WITH n, row, s, {_report_keep_projection("ThreatReport")}, n.tlp AS old_tlp
 FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
 SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
     n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
+{_report_link_restamp_clause("ThreatReport", "row.props.tlp", _REPORT_RESTAMP_CONDITION, "row.restricted")}\
 {_report_sector_label_clauses()}
 MERGE (n)-[r:SOURCED_FROM]->(s)
 ON CREATE SET r.imported_at = datetime()
@@ -2766,10 +2796,11 @@ MATCH (s:Source {{source_id: row.source_id}})
 MERGE (n:VulnerabilityAdvisory {{record_ref: row.record_ref}})
 ON CREATE SET n.uuid = row.uuid, n.edgeguard_managed = true, n.first_imported_at = datetime()
 ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
-WITH n, row, s, {_report_keep_projection("VulnerabilityAdvisory")}
+WITH n, row, s, {_report_keep_projection("VulnerabilityAdvisory")}, n.tlp AS old_tlp
 FOREACH (_ IN CASE WHEN n.edgeguard_managed = true THEN [1] ELSE [] END | SET n = keep)
 SET n += row.props, n.uuid = coalesce(n.uuid, row.uuid), n.last_updated = datetime(),
     n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END
+{_report_link_restamp_clause("VulnerabilityAdvisory", "row.props.tlp", _REPORT_RESTAMP_CONDITION, "row.restricted")}\
 MERGE (n)-[r:SOURCED_FROM]->(s)
 ON CREATE SET r.imported_at = datetime()
 SET r.source = row.source_id, r.source_refs = [row.record_ref], r.misp_event_ids = row.props.misp_event_ids,
@@ -2789,13 +2820,14 @@ def _report_restrict_query(label: str) -> str:
     """The statement that rewrites EdgeGuard report nodes of *label* in place as restricted nodes (2026-11-28): each
     row ``{record_ref, tlp, report_tag_tlp}`` names a node whose record no longer binds while MISP now gives it a
     stricter TLP. The node keeps ``report_nodes.RESTRICTED_KEEP[label]`` only (closed schema: the title, summary and
-    every stated text go), gets the row's ``tlp`` and ``report_tag_tlp`` and ``links_pending`` (the link writer
-    rebuilds its links once its record binds again), and a ``ThreatReport`` loses its sector labels. In the same
-    statement (2026-11-28, build spec §3.2) every EdgeGuard link of the node (``report_links.LINK_TYPES[label]``,
-    ``edgeguard_managed``) gets the row's ``tlp`` and loses its stated text (``report_links.STATED_TEXT_LISTS``:
-    ``cited_names``, ``cited_industries``), so a restricted report never keeps a link that is marked looser or
-    states a name; a partner's edge is never matched. A partner's node is never matched. Plain Cypher; it returns
-    the ``record_ref`` of every node it rewrote."""
+    every stated text go), gets the row's ``tlp`` and ``report_tag_tlp``, and a ``ThreatReport`` loses its sector
+    labels. In the same statement (2026-11-28, build spec §3.2) every EdgeGuard link of the node
+    (``_report_link_restamp_clause``: ``report_links.LINK_TYPES[label]``, ``edgeguard_managed``) gets the row's ``tlp``
+    and loses its stated text (``cited_names``, ``cited_industries``), so a restricted report never keeps a link that
+    is marked looser or states a name; a partner's edge is never matched. Its links are then consistent, so
+    ``links_pending`` keeps its stored value (2026-11-28; it was set true for the link writer to re-stamp the edges):
+    once the record binds again its TLP differs from the one its ``link_versions`` digest, and its links are rebuilt.
+    A partner's node is never matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
@@ -2803,23 +2835,14 @@ def _report_restrict_query(label: str) -> str:
     remove = ""
     if label == "ThreatReport":
         remove = "REMOVE " + ", ".join(f"n:{_validate_prop_name(sector)}" for sector in SECTOR_LABELS) + "\n"
-    edges = ""
-    link_types = report_links.LINK_TYPES[label]
-    if link_types:
-        types = ", ".join(f"'{_validate_prop_name(t)}'" for t in link_types)
-        text = ", ".join(f"e.{_validate_prop_name(p)} = null" for p in sorted(report_links.STATED_TEXT_LISTS))
-        edges = (
-            f"FOREACH (e IN [(n)-[x]->() WHERE type(x) IN [{types}] AND x.edgeguard_managed = true | x] |\n"
-            f"    SET e.tlp = row.tlp, {text}, e.updated_at = datetime())\n"
-        )
     return (
         "UNWIND $rows AS row\n"
         f"MATCH (n:{label} {{record_ref: row.record_ref}}) WHERE n.edgeguard_managed = true\n"
         f"WITH n, row, {keep}\n"
         "SET n = keep\n"
-        "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true, n.last_updated = datetime()\n"
+        "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.last_updated = datetime()\n"
         f"{remove}"
-        f"{edges}"
+        f"{_report_link_restamp_clause(label, 'row.tlp')}"
         "RETURN collect(n.record_ref) AS refs"
     )
 
@@ -3005,14 +3028,26 @@ def _report_link_work(
     return work, duplicates
 
 
+def _link_work_rows(item: _LinkWork) -> int:
+    """The rows a report counts toward a link transaction's bound: its template rows, and, when it rebuilds
+    REPORTS_INDICATOR of a capped record, the members beyond its list the capped join writes in the same transaction
+    (``indicator_count - indicators_listed``); at least one."""
+    beyond = 0
+    if report_links.REPORTS_INDICATOR in item.rebuild and item.plan.capped:
+        beyond = item.plan.indicator_count - item.plan.indicators_listed
+    return max(1, item.rows + beyond)
+
+
 def _report_link_batches(work: Sequence[_LinkWork], max_rows: int) -> List[List[_LinkWork]]:
-    """*work* in order, in batches of at most *max_rows* template rows and ``REPORT_LINK_BATCH_BYTES``; a report counts
-    at least one row and is never split (one larger than a bound alone has a batch of its own)."""
+    """*work* in order, in batches of at most *max_rows* rows (``_link_work_rows``: template rows and the capped join's
+    members beyond the list, 2026-11-28) and ``REPORT_LINK_BATCH_BYTES`` of template rows; a report counts at least one
+    row and is never split (one larger than a bound alone has a batch of its own, so a large capped pulse is never
+    written together with other reports)."""
     batches: List[List[_LinkWork]] = []
     current: List[_LinkWork] = []
     rows = size = 0
     for item in work:
-        n = max(1, item.rows)
+        n = _link_work_rows(item)
         if current and (rows + n > max_rows or size + item.size > REPORT_LINK_BATCH_BYTES):
             batches.append(current)
             current, rows, size = [], 0, 0
