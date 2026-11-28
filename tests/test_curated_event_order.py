@@ -2,7 +2,7 @@
 
 A curated package's claims MATCH both ends and create nothing (``tests/test_curated_packages.py``). ``run()`` took the
 events smallest first, so on a full sync into an empty graph the package events (8 and 19 attributes on the test
-instance) ran before the ATT&CK event (1,890) and the NVD and OTX events that create the claims' ends: 0 of 580 claims
+instance) ran before the ATT&CK event (1,889) and the NVD and OTX events that create the claims' ends: 0 of 580 claims
 attached, and nothing retried them (verification trial of 2026-11-28). Now every event whose listing row carries a
 registered curated source's ``source:*`` tag is held back until every other event of the run is done, its deferred
 large events and its retries included; the smallest goes first within each group.
@@ -116,8 +116,8 @@ def _quiet(monkeypatch):
     rm.INDEX_FETCH_STATE["truncated"] = False
 
 
-def _run(monkeypatch, rows, claims, *, incremental=False, created=(), fail_once=(), dead=()):
-    sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+def _run(monkeypatch, rows, claims, *, incremental=False, created=(), fail_once=(), dead=(), sync=None):
+    sync = sync or rm.MISPToNeo4jSync(neo4j_client=MagicMock())
     graph = StandInGraph(sync, claims, fail_once=fail_once, dead=dead)
     graph.created.update(created)
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
@@ -132,6 +132,14 @@ def _run(monkeypatch, rows, claims, *, incremental=False, created=(), fail_once=
 
 def _accounted(sync) -> bool:
     return sync.stats["events_processed"] + sync.stats["events_failed"] == sync.stats["events_index_total"]
+
+
+def _not_held_back(sync) -> Tuple[int, int]:
+    return sync.stats["curated_claims_not_held_back"], sync.stats["curated_claims_not_held_back_unattached"]
+
+
+def _order_lines(caplog) -> List[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("[CURATED-ORDER]")]
 
 
 # --------------------------------------------------------------------------- the order of a run
@@ -150,7 +158,7 @@ def test_packages_go_after_every_other_event_its_deferred_and_retried_events_inc
     # smallest first among the other events, the deferred large event, the retry, then the packages smallest first
     assert graph.order == [KEV, MITRE, NVD, OTX, NVD, "178", "179", "report phase"]
     assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (6, 0)
-    assert sync.stats["curated_claims_sent_early"] == 0
+    assert _not_held_back(sync) == (0, 0)
     assert _accounted(sync) and sync.stats["events_failed"] == 0
     messages = [r.getMessage() for r in caplog.records]
     assert (
@@ -172,6 +180,46 @@ def test_a_package_that_fails_is_retried_after_the_other_packages_and_counted_on
     assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (3, 0)
     assert _accounted(sync) and sync.stats["events_processed"] == 4
     assert "Event 178 recovered on retry" in [r.getMessage() for r in caplog.records]
+    # the retry of a held-back event is still held back: nothing counted or logged as not held back
+    assert _not_held_back(sync) == (0, 0) and not _order_lines(caplog)
+
+
+def test_packages_over_the_attribute_limit_are_deferred_within_their_own_group(monkeypatch, caplog):
+    """With ``EDGEGUARD_MAX_EVENT_ATTRIBUTES`` at 10 the ATT&CK event (1,890) and the second package (19) are deferred:
+    ATT&CK in the other events' group, the package in the package group, so it still comes after ATT&CK and after the
+    smaller package; each event is processed once and counted."""
+    monkeypatch.setenv("EDGEGUARD_MAX_EVENT_ATTRIBUTES", "10")
+    rows = [_package_row("179", 19), _row(MITRE), _package_row("178", 8)]
+    with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+        sync, graph, ok = _run(monkeypatch, rows, {"178": [(MITRE,)], "179": [(MITRE,)]})
+
+    assert ok is True, sync._last_sync_failure_reason
+    assert graph.order == [MITRE, "178", "179", "report phase"]
+    assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (2, 0)
+    assert _accounted(sync) and sync.stats["events_processed"] == 3 and sync.stats["events_failed"] == 0
+    assert _not_held_back(sync) == (0, 0) and not _order_lines(caplog)
+    assert [r.getMessage().split(" (")[0] for r in caplog.records if r.getMessage().startswith("Deferring event")] == [
+        f"Deferring event {MITRE}",
+        "Deferring event 179",
+    ]
+
+
+def test_the_first_package_fetch_is_paced_after_the_other_events(monkeypatch):
+    """``EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC`` pauses between two event fetches, the last other event and the first
+    package event included; a run that lists only packages does not pause before its first fetch."""
+    monkeypatch.setenv("EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC", "0.5")
+    for rows, expected in (
+        ([_package_row("178", 8), _row(KEV)], [KEV, "pause 0.5", "178", "report phase"]),
+        ([_package_row("179", 19), _package_row("178", 8)], ["178", "pause 0.5", "179", "report phase"]),
+    ):
+        sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+        # the stand-in graph is ``sync._process_single_event`` once ``_run`` has set it; a pause goes into its order
+        monkeypatch.setattr(
+            rm.time, "sleep", lambda seconds, s=sync: s._process_single_event.order.append(f"pause {seconds}")
+        )
+        _sync, graph, ok = _run(monkeypatch, rows, {"178": [(KEV,)], "179": [(KEV,)]}, created={KEV}, sync=sync)
+        assert ok is True, sync._last_sync_failure_reason
+        assert graph.order == expected
 
 
 def test_an_incremental_run_that_lists_only_a_package_syncs_it(monkeypatch, caplog):
@@ -223,7 +271,8 @@ def test_with_neo4j_dead_after_the_other_events_each_package_counts_as_one_failu
 def test_a_package_row_without_its_source_tag_is_synced_among_the_others_and_reported(monkeypatch, caplog):
     """A listing row that names no registered curated source (only ``EdgeGuard``, the title naming a package) is not
     held back: its claims go out before the ATT&CK event and do not attach; ``[CURATED-ORDER]`` and the run summary
-    say so. The package whose row carries the tag is still held back and counts nothing early."""
+    count the claims it sent and those that did not attach. The package whose row carries the tag is still held back
+    and counts nothing."""
     rows = [_row(MITRE), _package_row("178", 8, tags=()), _package_row("179", 19)]
     claims = {"178": [(MITRE,), (MITRE,)], "179": [(MITRE,)]}
     with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
@@ -232,14 +281,72 @@ def test_a_package_row_without_its_source_tag_is_synced_among_the_others_and_rep
     assert ok is True
     assert graph.order == ["178", MITRE, "179", "report phase"]
     assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (1, 2)
-    assert sync.stats["curated_claims_sent_early"] == 2
-    early = [r for r in caplog.records if r.getMessage().startswith("[CURATED-ORDER]")]
+    assert _not_held_back(sync) == (2, 2)
+    early = _order_lines(caplog)
     assert [r.levelno for r in early] == [logging.WARNING]
-    assert early[0].getMessage().startswith("[CURATED-ORDER] event 178 sent 2 curated claim(s) before the run's other")
+    assert early[0].getMessage() == (
+        "[CURATED-ORDER] event 178 sent 2 curated claim(s), 2 not attached, without being held back to the end of the "
+        "run: its listing row names no registered curated source tag; a claim whose subject or object an event after "
+        "it creates attaches at the next full sync"
+    )
     assert (
-        "Curated package claims sent before the run's other events were synced: 2 (an event's listing row named no "
-        "registered curated source; grep -F '[CURATED-ORDER]')"
+        "Curated package claims sent by events not held back to the end of the run: 2, 2 of them not attached (an "
+        "event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
     ) in [r.getMessage() for r in caplog.records]
+
+
+@pytest.mark.parametrize(
+    "rows, incremental, created, order",
+    [
+        # an incremental run that lists only the package; its claims' ends are in the graph from earlier runs
+        ([_package_row("178", 8, tags=())], True, {MITRE}, ["178", "report phase"]),
+        # the package is the largest event of the run, so it goes after the ATT&CK event its claims link
+        ([_package_row("178", 9_999, tags=()), _row(MITRE)], False, set(), [MITRE, "178", "report phase"]),
+    ],
+    ids=["only-event", "after-the-others"],
+)
+def test_a_package_row_without_its_source_tag_whose_claims_attach_reports_none_unattached(
+    monkeypatch, caplog, rows, incremental, created, order
+):
+    """The row is still not held back, so the claims are counted and logged, but with 0 not attached: the count says
+    what was measured (the claims the event sent and how many did not attach), not that an event came after it."""
+    with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+        sync, graph, ok = _run(
+            monkeypatch, rows, {"178": [(MITRE,), (MITRE,)]}, incremental=incremental, created=created
+        )
+
+    assert ok is True, sync._last_sync_failure_reason
+    assert graph.order == order
+    assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (2, 0)
+    assert _not_held_back(sync) == (2, 0)
+    messages = [r.getMessage() for r in _order_lines(caplog)]
+    assert messages == [
+        "[CURATED-ORDER] event 178 sent 2 curated claim(s), 0 not attached, without being held back to the end of the "
+        "run: its listing row names no registered curated source tag; a claim whose subject or object an event after "
+        "it creates attaches at the next full sync"
+    ]
+    assert not [m for m in messages if "before the run's other events" in m or "did not attach" in m]
+    assert (
+        "Curated package claims sent by events not held back to the end of the run: 2, 0 of them not attached (an "
+        "event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
+    ) in [r.getMessage() for r in caplog.records]
+
+
+def test_connection_failures_of_an_earlier_run_do_not_skip_the_packages(monkeypatch, caplog):
+    """The counter of consecutive Neo4j connection failures is the run's own: an instance whose earlier run ended with
+    three of them still syncs a run that lists only a package (the check before the package group reads it)."""
+    sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
+    sync._consecutive_conn_failures = 3
+    with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+        sync, graph, ok = _run(
+            monkeypatch, [_package_row("178", 8)], {"178": [(MITRE,)]}, incremental=True, created={MITRE}, sync=sync
+        )
+
+    assert ok is True, sync._last_sync_failure_reason
+    assert graph.order == ["178", "report phase"]
+    assert sync.stats["events_processed"] == 1 and sync.stats["events_failed"] == 0 and _accounted(sync)
+    assert sync.stats["curated_claims_attached"] == 1
+    assert not [r for r in caplog.records if r.getMessage().startswith("Skipping 1 curated package event(s)")]
 
 
 # --------------------------------------------------------------------------- which rows are package events

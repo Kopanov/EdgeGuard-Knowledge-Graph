@@ -369,7 +369,7 @@ def test_a_full_sync_into_an_empty_graph_attaches_every_claim(graph, importer, m
     assert (sync.stats["curated_claims_attached"], sent) == (CLAIMS, CLAIMS), [
         r.getMessage() for r in caplog.records if r.getMessage().startswith("[CURATED]")
     ]
-    assert sync.stats["curated_claims_sent_early"] == 0
+    assert (sync.stats["curated_claims_not_held_back"], sync.stats["curated_claims_not_held_back_unattached"]) == (0, 0)
     assert sync.stats["events_processed"] == len(events) and sync.stats["events_failed"] == 0
     links = _claim_links(graph)
     assert {t: n for t, (n, _tlps) in links.items()} == {

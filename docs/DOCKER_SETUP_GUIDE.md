@@ -218,7 +218,7 @@ The pipeline includes built-in throttling to pace writes to MISP:
 |---------|---------|--------|
 | `EDGEGUARD_MISP_BATCH_THROTTLE_SEC` | `5.0` | Seconds to pause between MISP push batches (500 attributes by default, fewer on very large events) and after every 50 attribute edits (NVD incremental updates, CISA KEV revisions, refreshes of re-reported indicators). Prevents rapid-fire POSTs from overwhelming Apache. |
 | `EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC` | `2.0` | Seconds to pause between fetching consecutive MISP events during sync. Gives MISP time to free memory after serving large events. |
-| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Events exceeding this attribute count are deferred until the smaller events are done; only curated package events come after them. Smaller events (MITRE, CISA) process first so critical data lands even if a large event OOM-kills the worker. |
+| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Events exceeding this attribute count are deferred until the smaller events are done; after them come the one retry of the events that failed, then the curated package events. Smaller events (MITRE, CISA) process first so critical data lands even if a large event OOM-kills the worker. |
 
 On **memory-constrained hosts** (≤ 16 GB for MISP), increase these:
 
@@ -289,7 +289,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
-- 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events.
+- 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events and the retry of the events that failed.
 - 2026-11-03 — MISP performance tuning, retry backoff: a push batch has three retries (10, 20 and 40 s; it had four), the event lookups four, and a push stops once MISP has kept failing for `EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`.
 - 2026-10-25 — MISP performance tuning: the OTX event (about 150,000 attributes in a 730-day baseline) is the example of a large event, since the writer splits other sources' events at `EDGEGUARD_MISP_EVENT_SPLIT_ABOVE` (the text named an NVD event of about 95K CVEs).
 - 2026-10-23 — § 7 points to CONFIGURATION.md and to the documentation index docs/README.md, which replaced the README's documentation section.

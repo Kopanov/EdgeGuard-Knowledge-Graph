@@ -2220,9 +2220,11 @@ class MISPToNeo4jSync:
             # subject or object is not in it (nothing is written for those; see [CURATED]).
             "curated_claims_attached": 0,
             "curated_claims_unattached": 0,
-            # 2026-11-28: of those, the claims an event sent before the run's other events were synced (its
-            # listing row named no registered curated source, so ``run()`` did not hold it back; [CURATED-ORDER]).
-            "curated_claims_sent_early": 0,
+            # 2026-11-28: of those, the claims sent by an event ``run()`` did not hold back to the end of the run (its
+            # listing row named no registered curated source tag), and how many of them did not attach
+            # ([CURATED-ORDER]).
+            "curated_claims_not_held_back": 0,
+            "curated_claims_not_held_back_unattached": 0,
             # Items no merge path accepts (unknown type, indicator without a value); reported in
             # the run summary, counted neither as successes nor as errors.
             "items_unroutable": 0,
@@ -7384,10 +7386,11 @@ class MISPToNeo4jSync:
     def _run_report_phase(self, mode: str) -> None:
         """Turn the report rows of the run's inbox into report nodes (2026-11-28, build spec PR4-4).
 
-        Runs once, after the first pass, the deferred large events and the retry pass, and before
-        ``apply_sector_labels``. *mode*: ``full`` (no window, no sector: every accepted record is written, and the
-        global sweep may delete nodes whose event is gone), ``listed`` (a sector run) or ``incremental`` (a record is
-        written when its node is absent or its stored state differs). Steps, in order:
+        Runs once, after every event of the run (the first pass, the deferred large events and the retry pass of the
+        other events, then those of the curated package events), and before ``apply_sector_labels``. *mode*: ``full``
+        (no window, no sector: every accepted record is written, and the global sweep may delete nodes whose event is
+        gone), ``listed`` (a sector run) or ``incremental`` (a record is written when its node is absent or its stored
+        state differs). Steps, in order:
 
         1. Neo4j unavailable (3 consecutive connection failures): one report error, nothing else;
         2. nothing listed and nothing due for re-linking on a run that is not full: nothing to do;
@@ -8263,22 +8266,30 @@ class MISPToNeo4jSync:
     def _process_listed_event(self, event: Dict[str, Any], held_back: bool) -> Tuple[int, int, int]:
         """``_process_single_event`` for a row of the run's listing (2026-11-28).
 
-        Curated claims sent by an event that ``run()`` did not hold back to the end (its listing row names no
-        registered curated source) are counted in ``curated_claims_sent_early`` and logged as
-        ``[CURATED-ORDER]``: a claim whose end a later event of the run creates did not attach.
+        Curated claims sent by an event that ``run()`` did not hold back to the end of the run (its listing row names
+        no registered curated source tag) are counted in ``curated_claims_not_held_back``, those of them that did not
+        attach in ``curated_claims_not_held_back_unattached``, and logged as ``[CURATED-ORDER]``. That is what is
+        measured: whether an event that came after it in the run created a missing end is not known here. A claim
+        that did not attach attaches at the next full sync once its ends exist.
         """
-        before = self._curated_claims_sent()
+        sent_before = self._curated_claims_sent()
+        unattached_before = int(self.stats.get("curated_claims_unattached", 0) or 0)
         result = self._process_single_event(str(event.get("id")), event.get("info", ""), _event_sort_key(event))
-        early = self._curated_claims_sent() - before
-        if early > 0 and not held_back:
-            self.stats["curated_claims_sent_early"] = int(self.stats.get("curated_claims_sent_early", 0) or 0) + early
+        sent = self._curated_claims_sent() - sent_before
+        if sent > 0 and not held_back:
+            unattached = int(self.stats.get("curated_claims_unattached", 0) or 0) - unattached_before
+            for key, add in (
+                ("curated_claims_not_held_back", sent),
+                ("curated_claims_not_held_back_unattached", unattached),
+            ):
+                self.stats[key] = int(self.stats.get(key, 0) or 0) + add
             logger.warning(
-                "[CURATED-ORDER] event %s sent %d curated claim(s) before the run's other events were synced: its "
-                "listing row names no registered curated source tag, so it was not held back to the end; a claim "
-                "whose subject or object a later event of this run creates did not attach (the next full sync "
-                "attaches it)",
+                "[CURATED-ORDER] event %s sent %d curated claim(s), %d not attached, without being held back to the "
+                "end of the run: its listing row names no registered curated source tag; a claim whose subject or "
+                "object an event after it creates attaches at the next full sync",
                 event.get("id"),
-                early,
+                sent,
+                unattached,
             )
         return result
 
@@ -8621,6 +8632,9 @@ class MISPToNeo4jSync:
         self._last_sync_failure_reason = None
         # Events already counted in ``events_paged_incomplete`` this run (``fetch_event_details_paged``).
         self._paged_incomplete_ids: set = set()
+        # 2026-11-28: the consecutive Neo4j connection failures of this run (the event loops, the check before the
+        # curated package events and the report phase read it); an earlier run of the same instance does not count.
+        self._consecutive_conn_failures = 0
         # 2026-11-28: the run's report inbox, index rows and report counters start empty.
         self._report_inbox = {}
         self._event_index_rows = {}
@@ -8828,9 +8842,9 @@ class MISPToNeo4jSync:
                 total_cross_rels_built += ecr
                 total_errors += ee
 
-            # 2026-11-28: the report phase, after every event loop (the first pass, the deferred large events, the
-            # retry pass) and before the sector labels: the report nodes of the records the events listed, their
-            # links, and the reconcile of records deleted or gone (build spec PR4-4).
+            # 2026-11-28: the report phase, after every event loop of both groups (each group's first pass, deferred
+            # large events and retry pass) and before the sector labels: the report nodes of the records the events
+            # listed, their links, and the reconcile of records deleted or gone (build spec PR4-4).
             report_mode = "listed" if sector else ("full" if since is None else "incremental")
             self._run_report_phase(report_mode)
 
@@ -8953,12 +8967,14 @@ class MISPToNeo4jSync:
                     curated_attached,
                     curated_unattached,
                 )
-            curated_early = int(self.stats.get("curated_claims_sent_early", 0) or 0)
-            if curated_early:
+            curated_not_held_back = int(self.stats.get("curated_claims_not_held_back", 0) or 0)
+            if curated_not_held_back:
                 logger.warning(
-                    "Curated package claims sent before the run's other events were synced: %d (an event's listing "
-                    "row named no registered curated source; grep -F '[CURATED-ORDER]')",
-                    curated_early,
+                    "Curated package claims sent by events not held back to the end of the run: %d, %d of them not "
+                    "attached (an event's listing row named no registered curated source tag; grep -F "
+                    "'[CURATED-ORDER]')",
+                    curated_not_held_back,
+                    int(self.stats.get("curated_claims_not_held_back_unattached", 0) or 0),
                 )
             relationships_failed = int(self.stats.get("relationships_failed", 0) or 0)
             if relationships_failed:
