@@ -48,6 +48,7 @@ import neo4j_client  # noqa: E402
 import report_graph_checks as rgc  # noqa: E402
 import report_link_audit as audit  # noqa: E402
 import report_links as rl  # noqa: E402
+import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 
@@ -287,6 +288,35 @@ def test_a_report_without_links_is_pending_and_fails_17i(client, raw_driver):
     assert ok is False and detail[TR]["links_pending"] == 1 and detail[TR]["null_counters"] == 0
     (example,) = detail[TR]["examples"]
     assert example["record_ref"] == record["record_ref"] and example["pending"] is True
+
+
+def test_an_advisory_whose_links_are_pending_fails_17i(client, raw_driver):
+    """A ``VulnerabilityAdvisory`` gets its link state from the link writer (no link type of its own yet): pending
+    after its node write, not pending once the writer stamped it."""
+    payload = json.loads(
+        (
+            TESTS / "fixtures" / "report_records_live_2026_11_27" / "records" / "cisa_ics_ics_medical_kind.json"
+        ).read_text(encoding="utf-8")
+    )
+    row = payload["event_report_index_row"]["EventReport"]
+    record = rr.record_from_content(row["content"])
+    node = rn.node_row(
+        record,
+        misp_event_id=row["event_id"],
+        misp_report_timestamp=int(row["timestamp"]),
+        tlp=record["tlp"],
+        report_tag_tlp=record["tlp"],
+        description_edited=False,
+    )
+    try:
+        assert client.merge_reports_batch(VA, [node]).written == {record["record_ref"]}
+    finally:
+        _run(raw_driver, f"MATCH (n:VulnerabilityAdvisory) WHERE NOT n:{LABEL} SET n:{LABEL}")
+    ok, detail = _counters(raw_driver)
+    assert ok is False and detail[VA]["links_pending"] == 1 and detail[TR]["nodes"] == 0
+    assert client.write_report_links([rl.plan_links(record, _ctx(), misp_event_ids=[row["event_id"]])]).written
+    ok, detail = _counters(raw_driver)
+    assert ok is True and detail[VA] == dict(detail[VA], nodes=1, links_pending=0)
 
 
 # ---------------------------------------------------------------------------------------------------- planted defects

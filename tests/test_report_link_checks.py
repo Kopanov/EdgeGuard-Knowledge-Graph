@@ -358,6 +358,8 @@ def test_17o_lists_the_records_newer_than_the_cutoff_and_judges_the_others():
     assert detail["alienvault_otx"]["newer_than_cutoff"] == 1 and detail["alienvault_otx"]["newer_examples"] == [OTX_B]
     ok, _ = rgc.misp_records_verdict(_misp(), {}, _nodes(**{OTX_A: None}), cutoff=150)
     assert ok is False, "A is older than the last sync"
+    ok, detail = rgc.misp_records_verdict(_misp(), {}, _nodes(**{OTX_B: None}), cutoff=200)
+    assert ok is False and detail["alienvault_otx"]["missing"] == 1, "a record at the cutoff is judged"
     # a newer record whose node is looser than MISP's TLP still fails (the TLP is no matter of timing)
     ok, detail = rgc.misp_records_verdict(_misp(**{OTX_B: {"tlp": "amber"}}), {}, _nodes(), cutoff=150)
     assert ok is False and detail["alienvault_otx"]["tlp_looser"] == 1
