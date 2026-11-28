@@ -732,6 +732,23 @@ class TestSingleIndicatorWrite:
         assert ok is False and batch.captured == []
         assert "merge_indicators_batch refused" in caplog.text
 
+    def test_no_production_code_calls_it(self):
+        """The sync sends every item with an ``indicator_type`` and a ``value`` to the batch; the unreachable
+        indicator branch of ``_sync_single_item`` is gone, and no module of ``src/``, ``dags/`` or ``scripts/``
+        calls ``merge_indicator``."""
+        root = TESTS.parent
+        calls = []
+        for folder in ("src", "dags", "scripts"):
+            for path in sorted((root / folder).rglob("*.py")):
+                for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "merge_indicator"
+                    ):
+                        calls.append(f"{path.relative_to(root)}:{node.lineno}")
+        assert calls == []
+
 
 # ---------------------------------------------------------------------------------------- T7-13 ghost lists
 class TestEmptyRuleLists:

@@ -4137,6 +4137,27 @@ class TestListSourceFacts:
         }
         assert _check(rep, "feed_fact_precision")["detail"]["judged"]["edges_with_facts"] > 0
 
+    def test_the_always_given_facts_are_the_confirmed_list(self, vfb):
+        """The facts 17v requires per source: the spec's list, VirusTotal's two candidates kept mandatory
+        (every VirusTotal attribute of the test instance's MISP carried both on 2026-11-28), each a registry
+        fact of its source at its place."""
+        import feed_facts
+
+        assert vfb.LIST_SOURCE_ALWAYS_GIVEN == {
+            "threatfox": (("edge", "threat_type"),),
+            "ssl_blacklist": (("edge", "listing_reason"), ("edge", "reference")),
+            "feodo_tracker": (("edge", "ports"), ("edge", "values_as_of")),
+            "urlhaus": (("edge", "url_status"), ("edge", "values_as_of")),
+            "abuseipdb": (("edge", "abuse_confidence_score"), ("edge", "values_as_of")),
+            "malwarebazaar": (("edge", "reference"), ("node", "file_sha1")),
+            "virustotal": (("edge", "values_as_of"), ("node", "file_sha1")),
+        }
+        assert vfb.LIST_SOURCE_MIN_SHARE == 0.99
+        for source, facts in vfb.LIST_SOURCE_ALWAYS_GIVEN.items():
+            for place, prop in facts:
+                assert prop in {f.prop for f in feed_facts.facts_for(source, place)}, (source, place, prop)
+        assert set(vfb.LIST_SOURCE_ALWAYS_GIVEN) == set(feed_facts.LIST_SOURCES)
+
     def test_not_exercised_without_list_source_edges(self, vfb, monkeypatch):
         def empty(statement, rows):
             if "AS list_source_edges" in statement:

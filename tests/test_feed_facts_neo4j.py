@@ -131,10 +131,26 @@ def test_real_attributes_land_as_parsed(client, raw_driver):
 
 # ------------------------------------------------------------------------------------------------ write rules
 def test_a_copy_without_facts_leaves_the_stored_values(client, raw_driver):
-    _write(client, "feodo_tracker", "203.0.113.10", {"c2_status": "online", "ports": [443], "values_as_of": T1})
+    reference = "https://feodotracker.abuse.ch/browse/host/203.0.113.10/"
+    first = {"c2_status": "online", "ports": [443], "values_as_of": T1, "reference": reference}
+    _write(client, "feodo_tracker", "203.0.113.10", first)
     _write(client, "feodo_tracker", "203.0.113.10")  # a copy written before the facts existed
     r = _edge(raw_driver, "feodo_tracker", "203.0.113.10")["r"]
-    assert (r["c2_status"], r["ports"], _iso(r["values_as_of"])) == ("online", [443], T1)
+    assert (r["c2_status"], r["ports"], _iso(r["values_as_of"]), r["reference"]) == ("online", [443], T1, reference)
+    assert {k for k in r if k in ff.edge_props()} == set(first), "no fact the copies lack, never an empty list"
+    # the file facts of a hash: a copy of the same source without them leaves the node's
+    md5, sha1 = "c" * 32, "d" * 40
+    _write(
+        client,
+        "malwarebazaar",
+        "b" * 64,
+        {"reference": reference},
+        node={"file_md5": md5, "file_sha1": sha1},
+        indicator_type="hash",
+    )
+    _write(client, "malwarebazaar", "b" * 64, indicator_type="hash")
+    n = _edge(raw_driver, "malwarebazaar", "b" * 64)["n"]
+    assert (n["file_md5"], n["file_sha1"]) == (md5, sha1) and "file_size" not in n
 
 
 def test_lists_union_over_copies(client, raw_driver):
@@ -339,6 +355,42 @@ def test_the_acceptance_statements_pass_what_the_writers_wrote(client, raw_drive
     assert found["rows"]["threatfox"]["edges_citing_several_records"] == 1
     assert found["rows"]["feodo_tracker"]["largest_ports"] == 2
     assert found["17y"][1]["judged"]["edges_with_facts"] == len(CASES_WRITTEN)
+
+
+# 17v: each fact the spec names as given by every item of its source, removed from every edge (or node) of that
+# source on the written graph (a literal list, so a fact dropped from the check's list fails here too).
+_ALWAYS_GIVEN_REMOVED = [
+    ("threatfox", "r", "threat_type"),
+    ("ssl_blacklist", "r", "listing_reason"),
+    ("ssl_blacklist", "r", "reference"),
+    ("feodo_tracker", "r", "ports"),
+    ("feodo_tracker", "r", "values_as_of"),
+    ("urlhaus", "r", "url_status"),
+    ("urlhaus", "r", "values_as_of"),
+    ("abuseipdb", "r", "abuse_confidence_score"),
+    ("abuseipdb", "r", "values_as_of"),
+    ("malwarebazaar", "r", "reference"),
+    ("malwarebazaar", "n", "file_sha1"),
+    ("virustotal", "r", "values_as_of"),
+    ("virustotal", "n", "file_sha1"),
+]
+
+
+@pytest.mark.parametrize("source,var,prop", _ALWAYS_GIVEN_REMOVED)
+def test_17v_fails_when_an_always_given_fact_is_missing(client, raw_driver, vfb, source, var, prop):
+    _written_graph(client)
+    # the node follows the URLhaus edge's url_status (B43): remove it there too, so only 17v judges the loss
+    removed = f"{var}.{prop}" + (f", n.{prop}" if var == "r" and prop in ff.NODE_FOLLOWS_EDGE else "")
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:Indicator)-[r:SOURCED_FROM]->(:Source {{source_id: $s}}) REMOVE {removed}", s=source
+        ).consume()
+    found = _checks(vfb, raw_driver)
+    ok, detail = found["17v"]
+    assert ok is False and detail["short"] == [f"{source}.{prop}"], detail
+    place = "edge" if var == "r" else "node"
+    assert detail["by_source"][source]["always_given_shares"][f"{place}.{prop}"] == 0.0
+    assert found["17x"][0] is True and found["17y"][0] is True, "a missing fact is 17v's only"
 
 
 @pytest.mark.parametrize(
