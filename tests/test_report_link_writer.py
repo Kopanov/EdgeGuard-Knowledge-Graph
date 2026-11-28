@@ -236,17 +236,18 @@ def _statement_of(runs, head: str) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------- T5-11 the statements
 
 
-@pytest.mark.parametrize("rel_type", TYPES)
+@pytest.mark.parametrize("rel_type", rl.REPORT_LINK_TYPES)
 def test_every_template_has_the_harness_shape_and_assigns_the_contract(rel_type):
     """T5-11: each template is one literal ``MERGE (r)-[e:<TYPE>]->(t)`` (the contract harness reads it), MATCHes its
     report and target by key (no node is created), assigns every contract property after its MERGE, and no key 12c
-    forbids."""
+    forbids. 2026-11-28: the two VulnerabilityAdvisory types too (build spec PR6b-5)."""
     query = rl.report_link_query(rel_type)
     merges = REL_MERGE.findall(query)
     assert merges == [("e", rel_type)]
     assert query.count("MERGE") == 1 and "CREATE" not in query, "MATCH-only: the only MERGE is the link"
     target = rl.LINK_TARGETS[rel_type]
-    assert f"MATCH (t:{target.label} {{" in query and "MATCH (r:ThreatReport {record_ref: row.record_ref})" in query
+    start = rl.START_LABELS[rel_type]
+    assert f"MATCH (t:{target.label} {{" in query and f"MATCH (r:{start} {{record_ref: row.record_ref}})" in query
     block = query.split(f"MERGE (r)-[e:{rel_type}]->(t)", 1)[1]
     for prop in CONTRACT + ("links_write_id", "edgeguard_managed", "imported_at", "updated_at", "src_uuid", "trg_uuid"):
         assert re.search(rf"\be\.{prop}\s*=(?!=)", block), (rel_type, prop)
@@ -257,6 +258,9 @@ def test_every_template_has_the_harness_shape_and_assigns_the_contract(rel_type)
     assert f"NOT EXISTS {{ MATCH (r)-[p:{rel_type}]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }}" in query
     cited = rl.CITED_LISTS.get(rel_type)
     assert [m for m in re.findall(r"\be\.(cited_\w+)\s*=", query)] == ([cited] if cited else [])
+    # ADVISES_ON_CVE: the pair's text, categories and products, each SET from its row (build spec PR6b-5)
+    pairs = {p for p in rl.ADVISORY_PAIR_PROPS if re.search(rf"\be\.{p}\s*=\s*row\.{p}\b", block)}
+    assert pairs == (set(rl.ADVISORY_PAIR_PROPS) if rel_type == rl.ADVISES_ON_CVE else set())
 
 
 @pytest.mark.parametrize("name", ["capped join rebuild", "capped join update"])
@@ -308,7 +312,7 @@ def test_the_update_join_creates_only_and_stamps_the_report():
 
 
 def test_the_token_delete_spares_partner_edges_and_this_writes_links():
-    for rel_type in TYPES:
+    for rel_type in rl.REPORT_LINK_TYPES:
         query = rl.report_link_delete_query(rel_type)
         assert f"-[e:{rel_type}]->()" in query
         assert "WHERE e.edgeguard_managed = true AND coalesce(e.links_write_id, '') <> $write_id" in query
@@ -592,6 +596,31 @@ def test_a_permanent_failure_rolls_back_and_retries_each_record_alone(failures, 
     text = caplog.text
     assert "secret text" not in text, "an error's message never reaches the logs"
     assert "[REPORT-LINK-FAILED] stage=write REPORTS_CVE" in text and a.record_ref in text
+
+
+def test_a_batch_holds_one_label_so_a_failure_names_its_own_label_and_source(failures, caplog):
+    """Review fix 2026-11-28: a ThreatReport and a VulnerabilityAdvisory never share a link transaction (one label per
+    batch), so the failure line and the permanent-failure metric of an advisory's batch name ``VulnerabilityAdvisory``
+    / ``cisa_ics``, never the first report's label and source; the OTX report's batch commits."""
+    from test_advisory_links import _plan as advisory_plan
+    from test_advisory_links import _record as advisory_record
+
+    record, row = advisory_record("ICSA-26-281-02")
+    otx, advisory = _plans(1)[0], advisory_plan(record, row["event_id"])
+    batches = nc._report_link_batches(nc._report_link_work([otx, advisory], None)[0], 20000)
+    assert [[w.plan.label for w in b] for b in batches] == [["ThreatReport"], ["VulnerabilityAdvisory"]]
+    state = rl.report_link_state_query("VulnerabilityAdvisory")
+
+    def raise_for(query, params):
+        return nc.neo4j_exceptions.ClientError("a value of the record") if query == state else None
+
+    client, driver = _client(_Driver(raise_for=raise_for))
+    with caplog.at_level(logging.INFO, logger="neo4j_client"):
+        result = client.write_report_links([otx, advisory])
+    assert result.written == {otx.record_ref} and set(result.failed) == {advisory.record_ref}
+    assert failures and set(failures) == {("VulnerabilityAdvisory", rr.SOURCE_CISA_ICS, "non_retryable")}
+    assert "[REPORT-LINK-FAILED] stage=write VulnerabilityAdvisory" in caplog.text
+    assert "stage=write ThreatReport" not in caplog.text
 
 
 def test_a_transient_error_retries_the_whole_batch(failures):

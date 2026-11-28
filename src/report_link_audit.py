@@ -1,18 +1,19 @@
 """Report links against the records MISP holds (2026-11-28): the comparison behind acceptance check 17p
 (``scripts/verify_fresh_baseline.py --misp``) and ``scripts/verify_report_links.py`` (build spec PR5-9).
 
-Two independent ways to see whether a ``ThreatReport``'s links are right:
+Two independent ways to see whether a report's links are right:
 
-* **The plan.** A record read from MISP (``misp_report_reader``) is planned again (``report_links.plan_links``, the
-  sync's own rules, with a link context read from the graph and the node's TLP and MISP events, as the sync plans
-  it) and compared per link type with the report's EdgeGuard ``source_report`` links: a planned target that is a node
+* **The plan** (a ``ThreatReport``'s and a ``VulnerabilityAdvisory``'s links alike). A record read from MISP
+  (``misp_report_reader``) is planned again (``report_links.plan_links``, the sync's own rules for the record's label,
+  with a link context read from the graph and the node's TLP and MISP events, as the sync plans it) and compared per
+  link type with the report's EdgeGuard ``source_report`` links: a planned target that is a node
   but has no link is ``missing``, a link to a target the plan does not name is ``extra``, a planned target that is no
   node is ``unresolved`` (the link is MATCH-only), and a planned and linked REPORTS_ACTOR / REPORTS_MALWARE target
   whose link's ``cited_names`` are not the plan's (the list, its order included; none and an empty list alike) is a
   ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an enrichment merge that moved the
   link must cite what the plan cites after it). A link whose ``link_version`` is not the plan's is counted
   (``stale_versions``: the rules or the record moved since the link write; the next sync rebuilds it), not judged.
-* **The citations** (the oracle). An OTX indicator's ``alienvault_otx`` ``SOURCED_FROM`` cites the pulses whose
+* **The citations** (the oracle; OTX records only). An OTX indicator's ``alienvault_otx`` ``SOURCED_FROM`` cites the pulses whose
   attributes MISP stored for it (``source_refs``, from the items' own sync): a different path from the record's lists.
   Per uncapped report, its REPORTS_INDICATOR / REPORTS_CVE links are compared with the Indicator and CVE nodes that
   cite it, and each difference is explained or is a defect. A linked member the node does not cite: a value MISP held
@@ -178,6 +179,22 @@ def select_sample(
         else:
             rest.append(ref)
     return {"capped": capped, "restricted": restricted, "others": sorted(rest, key=sample_order)[: max(0, others)]}
+
+
+def select_label_samples(
+    refs: Iterable[str], nodes: Mapping[str, Mapping[str, Any]], *, others: int = SAMPLE_OTHERS
+) -> Dict[str, List[str]]:
+    """``select_sample`` per report label (the node's ``label``: ``ThreatReport``, ``VulnerabilityAdvisory``), the
+    groups joined: every capped and every restricted record of each label and the first *others* of the rest of each
+    label, so that the advisories are sampled however many OTX records there are (2026-11-28)."""
+    by_label: Dict[Any, List[str]] = {}
+    for ref in refs:
+        by_label.setdefault((nodes.get(ref) or {}).get("label"), []).append(ref)
+    out: Dict[str, List[str]] = {"capped": [], "restricted": [], "others": []}
+    for label in sorted(by_label, key=str):
+        for group, chosen in select_sample(by_label[label], nodes, others=others).items():
+            out[group].extend(chosen)
+    return out
 
 
 def _whole(value: Any) -> int:
@@ -405,6 +422,7 @@ __all__ = [
     "records_with_differences",
     "sample_order",
     "sample_verdict",
+    "select_label_samples",
     "select_sample",
     "target_key",
     "unlinked_planned",

@@ -2118,6 +2118,13 @@ def _report_phase_stats() -> Dict[str, Any]:
         "report_members_unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
         "report_countries_unmapped": 0,
         "ics_sector_values_unknown": 0,
+        # CISA ICS remediation categories of the advisories whose ADVISES_ON_CVE links this run wrote (build spec
+        # B24): of the stored form but outside CSAF's list (counted for every such advisory; a public advisory's links
+        # hold them, a restricted one's withhold them), and not of the form ``^[a-z_]{1,64}$`` (left out, counted).
+        "ics_remediation_categories_unknown": 0,
+        "ics_remediation_categories_dropped": 0,
+        # CVE entries of those advisories naming no CVE of the record's ``cve_ids`` (no link; none expected).
+        "ics_entries_outside_cve_ids": 0,
         "report_events": 0,
         "report_phase_mode": None,
         # OTX per-pulse copies on indicators (``_gate_otx_pulse_copies``).
@@ -7261,8 +7268,11 @@ class MISPToNeo4jSync:
 
         Returns ``rows_written``, ``created``, ``deleted``, ``beyond_list``, ``deferred`` (re-links beyond the run's
         bound), ``errors``, ``unresolved`` (by source and kind), ``unresolved_by_type``, ``actor_names_dropped``,
-        ``attack_ids_invalid``, ``missing`` (records whose node the link write did not find) and ``relink`` (the
-        re-link pass's counts)."""
+        ``attack_ids_invalid``, ``missing`` (records whose node the link write did not find),
+        ``remediation_categories_unknown`` / ``remediation_categories_dropped`` (CISA ICS remediation categories of
+        the advisories whose ADVISES_ON_CVE links were written: outside CSAF's list, or not of the stored form),
+        ``entries_outside_cve_ids`` (their CVE entries naming no CVE of ``cve_ids``) and ``relink`` (the re-link pass's
+        counts)."""
         out: Dict[str, Any] = {
             "rows_written": 0,
             "created": 0,
@@ -7275,6 +7285,9 @@ class MISPToNeo4jSync:
             "actor_names_dropped": 0,
             "attack_ids_invalid": 0,
             "missing": 0,
+            "remediation_categories_unknown": 0,
+            "remediation_categories_dropped": 0,
+            "entries_outside_cve_ids": 0,
             "relink": {"due": 0, "read": 0, "failed": 0, "deferred": 0, "by_index": 0},
         }
         states: List[Dict[str, Any]] = list(getattr(self, "_report_phase_states", None) or [])
@@ -7377,11 +7390,68 @@ class MISPToNeo4jSync:
             for kind, n in kinds.items():
                 bucket[kind] = bucket.get(kind, 0) + int(n or 0)
         written = set(result.written)
+        self._count_advisory_notes(
+            [
+                p
+                for p in plans
+                if p.record_ref in written and report_links.ADVISES_ON_CVE in rebuild.get(p.record_ref, tuple(p.types))
+            ],
+            out,
+        )
         return {
             p.record_ref
             for p in plans
             if p.record_ref in written and report_links.REPORTS_INDICATOR in rebuild.get(p.record_ref, tuple(p.types))
         }
+
+    # The notes of an ADVISES_ON_CVE plan counted per run: (note, level, log token, what).
+    _ADVISORY_NOTES: Tuple[Tuple[str, int, str, str], ...] = (
+        (
+            "remediation_categories_unknown",
+            logging.INFO,
+            "[ICS-REMEDIATION-CATEGORY]",
+            "remediation categories outside CSAF's list (kept on a public advisory's links)",
+        ),
+        (
+            "remediation_categories_dropped",
+            logging.WARNING,
+            "[ICS-REMEDIATION-CATEGORY]",
+            "remediation categories not of the form ^[a-z_]{1,64}$ (left out)",
+        ),
+        (
+            "entries_outside_cve_ids",
+            logging.WARNING,
+            "[ICS-ENTRY-OUTSIDE-CVES]",
+            "CVE entries naming no CVE of the advisory's cve_ids (no link)",
+        ),
+    )
+
+    @classmethod
+    def _count_advisory_notes(cls, plans: List["report_links.ReportLinkPlan"], out: Dict[str, Any]) -> None:
+        """Add the notes of the ADVISES_ON_CVE links of *plans* (advisories whose links this run wrote) to *out*: the
+        remediation categories outside CSAF's list (build spec B24; counted for a restricted advisory too, whose links
+        withhold them, so that a change of CSAF's list shows) and those not of the form ``^[a-z_]{1,64}$`` (left out),
+        and the CVE entries naming no CVE of the record's ``cve_ids`` (no link). One line each, with counts and up to 10
+        record refs (never the values)."""
+        for note, level, token, what in cls._ADVISORY_NOTES:
+            refs = []
+            total = 0
+            for plan in plans:
+                n = int(plan.types[report_links.ADVISES_ON_CVE].notes.get(note) or 0)
+                if n:
+                    total += n
+                    refs.append(plan.record_ref)
+            out[note] = int(out.get(note, 0) or 0) + total
+            if total:
+                logger.log(
+                    level,
+                    "%s %d %s in %d advisories: %s",
+                    token,
+                    total,
+                    what,
+                    len(refs),
+                    ", ".join(sorted(refs)[:_REPORT_LOG_REFS]),
+                )
 
     def _run_report_phase(self, mode: str) -> None:
         """Turn the report rows of the run's inbox into report nodes (2026-11-28, build spec PR4-4).
@@ -7478,6 +7548,9 @@ class MISPToNeo4jSync:
         stats["report_actor_names_dropped"] = int(links.get("actor_names_dropped", 0) or 0)
         stats["report_attack_ids_invalid"] = int(links.get("attack_ids_invalid", 0) or 0)
         stats["report_links_missing_nodes"] = int(links.get("missing", 0) or 0)
+        stats["ics_remediation_categories_unknown"] = int(links.get("remediation_categories_unknown", 0) or 0)
+        stats["ics_remediation_categories_dropped"] = int(links.get("remediation_categories_dropped", 0) or 0)
+        stats["ics_entries_outside_cve_ids"] = int(links.get("entries_outside_cve_ids", 0) or 0)
         for rel_type in report_links.REPORT_LINK_TYPES:
             stats[f"report_links_unresolved_{rel_type}"] = int((links.get("unresolved_by_type") or {}).get(rel_type, 0))
         relink = links.get("relink") or {}

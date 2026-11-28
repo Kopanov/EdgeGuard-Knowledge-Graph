@@ -39,11 +39,13 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
     clear_graphql_api_magicmock_stubs()
 
 import graph_member_keys as gmk  # noqa: E402
+import ics_sectors  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 import report_graph_checks as rgc  # noqa: E402
 import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
+import text_caps  # noqa: E402
 from attack_revoked import RevokedAttackIds, load_revoked_ids  # noqa: E402
 from canonical_threat_actors import load_canonical_reference  # noqa: E402
 from node_identity import _REJECTED_PLACEHOLDER_NAMES  # noqa: E402
@@ -770,8 +772,12 @@ def test_rule_versions_name_their_tables():
         RA: f"act-v1+ref:{rl.reference_version(REFERENCE)}",
         RT: f"tech-v1+rev:{REVOKED.version}",
         RS: CTX.rule_versions[RS],
+        # 2026-11-28 (build spec PR6b-4 item 3): the advisory types name the text caps and the ICS sector tables
+        rl.ADVISES_ON_CVE: f"adv-v1+caps:{text_caps.TEXT_CAPS_VERSION}",
+        rl.STATES_DEPLOYMENT_SECTOR: f"dep-v1+{ics_sectors.ICS_SECTOR_TABLE_VERSION}",
     }
     assert re.fullmatch(r"sec-v1\+ind:[0-9a-f]{12}", CTX.rule_versions[RS])
+    assert re.fullmatch(r"dep-v1\+ics-sectors-v1:[0-9a-f]{12}", CTX.rule_versions[rl.STATES_DEPLOYMENT_SECTOR])
     assert re.fullmatch(r"[0-9a-f]{12}", rl.reference_version(REFERENCE)) and REVOKED.loaded
     empty = rl.build_link_context(reference=None, revoked=RevokedAttackIds())
     assert empty.rule_versions[RA] == "act-v1+ref:none" and empty.rule_versions[RT] == "tech-v1+rev:none"
@@ -786,7 +792,10 @@ def test_rule_versions_name_their_tables():
 
 def test_link_rules_and_stored_link_versions():
     assert CTX.link_rules("ThreatReport") == ";".join(f"{t}={CTX.rule_versions[t]}" for t in sorted(TYPES))
-    assert CTX.link_rules("VulnerabilityAdvisory") == ""
+    assert CTX.link_rules("VulnerabilityAdvisory") == (
+        f"ADVISES_ON_CVE={CTX.rule_versions[rl.ADVISES_ON_CVE]};"
+        f"STATES_DEPLOYMENT_SECTOR={CTX.rule_versions[rl.STATES_DEPLOYMENT_SECTOR]}"
+    )
     assert len(CTX.link_rules("ThreatReport")) < 600, "17e: a node string holds at most 600 characters"
     plan = _plan(_pr4_record("otx_tactic_ids")[0])
     assert rl.parse_link_versions(plan.link_versions) == {t: plan.version_of(t) for t in TYPES}
@@ -797,19 +806,27 @@ def test_link_rules_and_stored_link_versions():
 # --------------------------------------------------------------------------- labels, schema, contract
 
 
-def test_an_advisory_plans_no_link_here_and_another_source_raises():
+def test_an_advisory_plans_its_two_link_types_and_another_source_raises():
+    """2026-11-28 (build spec PR6b-4): a CISA ICS record plans ADVISES_ON_CVE and STATES_DEPLOYMENT_SECTOR (the
+    advisory tests are ``tests/test_advisory_links.py``); ``plan_advisory_links`` refuses an OTX record."""
     payload = json.loads((PR4 / "cisa_ics_ics_medical_kind.json").read_text("utf-8"))
     advisory = rr.record_from_content(payload["event_report_index_row"]["EventReport"]["content"])
     plan = rl.plan_links(advisory, CTX, misp_event_ids=["201"])
-    assert (plan.label, plan.types, plan.link_rules, plan.link_versions) == ("VulnerabilityAdvisory", {}, "", [])
+    assert plan.label == "VulnerabilityAdvisory" and tuple(plan.types) == rl.VULNERABILITY_ADVISORY_LINK_TYPES
+    assert plan.link_rules == CTX.link_rules("VulnerabilityAdvisory")
+    assert rl.plan_advisory_links(advisory, CTX, misp_event_ids=["201"]) == plan
     with pytest.raises(ValueError):
         rl.plan_links({**advisory, "source": "nvd"}, CTX)
+    with pytest.raises(ValueError):
+        rl.plan_advisory_links(_pr4_record("otx_tactic_ids")[0], CTX)
 
 
 def test_the_type_counters_are_the_link_phase_keys_of_a_threat_report():
-    owned = [key for keys in rl.TYPE_NODE_COUNTERS.values() for key in keys] + list(rl.NODE_LINK_STATE)
-    assert len(owned) == len(set(owned)), "each key belongs to one type"
-    assert set(owned) == rn.LINK_PHASE_NODE_PROPS["ThreatReport"]
+    # 2026-11-28: per label (an advisory's ADVISES_ON_CVE writes cves_linked like a ThreatReport's REPORTS_CVE)
+    for label, types in rl.LINK_TYPES.items():
+        owned = [key for t in types for key in rl.TYPE_NODE_COUNTERS[t]] + list(rl.NODE_LINK_STATE)
+        assert len(owned) == len(set(owned)), f"{label}: each key belongs to one type"
+        assert set(owned) == rn.LINK_PHASE_NODE_PROPS[label], label
     for rel_type, keys in rl.TYPE_NODE_COUNTERS.items():
         kind = rl.MEMBER_KINDS[rel_type]
         assert {f"{kind}_linked", f"unresolved_{kind}"} <= set(keys)
@@ -818,7 +835,9 @@ def test_the_type_counters_are_the_link_phase_keys_of_a_threat_report():
         assert set(links.counters) <= set(rl.TYPE_NODE_COUNTERS[rel_type])
     import run_misp_to_neo4j
 
-    assert set(rl.MEMBER_KINDS.values()) == set(run_misp_to_neo4j.REPORT_MEMBER_KINDS[OTX])
+    for label, types in rl.LINK_TYPES.items():
+        source = rgc.LABEL_SOURCES[label]
+        assert tuple(rl.MEMBER_KINDS[t] for t in types) == run_misp_to_neo4j.REPORT_MEMBER_KINDS[source], label
 
 
 def test_the_link_types_are_those_the_checks_judge():
@@ -827,8 +846,14 @@ def test_the_link_types_are_those_the_checks_judge():
         assert (spec.start, spec.end) == ("ThreatReport", rl.LINK_TARGETS[rel_type].label)
         assert spec.match_types[rl.MATCH_TYPE] == rl.CONFIDENCE
     assert rgc.REPORT_REL_SPEC[RI].match_types[rl.BEYOND_LIST_MATCH_TYPE] == rl.BEYOND_LIST_CONFIDENCE
-    assert set(rl.REPORT_LINK_TYPES) <= set(rgc.REPORT_REL_TYPES)
+    assert set(rl.REPORT_LINK_TYPES) == set(rgc.REPORT_REL_TYPES)
     assert rl.STATED_TEXT_LISTS <= set(rgc.EDGE_TEXT_KEYS) and "cited_ids" not in rgc.EDGE_TEXT_KEYS
+    # 2026-11-28: what a restricted report's links never hold is the checks' edge text (17f), type by type
+    assert set().union(*rl.RESTRICTED_EDGE_TEXT.values()) == set(rgc.EDGE_TEXT_KEYS)
+    for rel_type in rl.VULNERABILITY_ADVISORY_LINK_TYPES:
+        spec = rgc.REPORT_REL_SPEC[rel_type]
+        assert (spec.start, spec.end) == ("VulnerabilityAdvisory", rl.LINK_TARGETS[rel_type].label)
+        assert dict(spec.match_types) == {rl.MATCH_TYPE: rl.CONFIDENCE}
 
 
 def test_report_links_are_no_sector_evidence():

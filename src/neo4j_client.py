@@ -1420,6 +1420,11 @@ def _cve_node_props(data: Dict, source_id: str) -> Tuple[Dict, Dict]:
     from_nvd = bool(data.get("nvd_record")) or source_registry.canonical_source_id(source_id) == "nvd"
     record_lists = extra_props if from_nvd else fill_props
     for _list_prop in ("cwe", "ref_tags", "cpe_type", "result_impacts", "reference_urls", "affected_products"):
+        # 2026-11-28 (O9): ``affected_products`` holds NVD's CPE strings only; any other record (CISA ICS's product
+        # names) never writes it, not even where the node has none. The advisory's products are on its
+        # ``ADVISES_ON_CVE`` link (``affected_product_names``); MISP keeps them in the attribute.
+        if _list_prop == "affected_products" and not from_nvd:
+            continue
         _val = data.get(_list_prop)
         if isinstance(_val, list) and _val:
             _clean = [str(x) for x in _val if x is not None and str(x) != ""]
@@ -2741,16 +2746,18 @@ def _report_link_restamp_clause(
 ) -> str:
     """The FOREACH that re-stamps every EdgeGuard link of a report node ``n`` (2026-11-28, build spec §3.2): each edge
     of ``report_links.LINK_TYPES[label]`` with ``edgeguard_managed`` gets the TLP *tlp* (a Cypher expression) and
-    loses its stated text (``report_links.STATED_TEXT_LISTS``: ``cited_names``, ``cited_industries``), so a report
-    restricted now never keeps a link marked looser or stating a name until its links are rebuilt; a partner's edge is
-    never matched. With *condition* (a Cypher boolean) only when it holds; with *restricted* (a Cypher boolean) the
-    stated text goes only when that holds (a report of a new public TLP keeps it). Empty while the label has no link
-    type (``VulnerabilityAdvisory`` gets its types, and so this clause, with its writer)."""
+    loses its stated text (``report_links.RESTRICTED_EDGE_TEXT`` of the label's link types: ``cited_names``,
+    ``cited_industries``; ``cited_sectors`` and the ``ADVISES_ON_CVE`` text, summary, remediation categories and
+    product names), so a report restricted now never keeps a link marked looser or stating a name until its links are
+    rebuilt; a partner's edge is never matched. With *condition* (a Cypher boolean) only when it holds; with
+    *restricted* (a Cypher boolean) the stated text goes only when that holds (a report of a new public TLP keeps it).
+    Empty for a label without link types."""
     link_types = report_links.LINK_TYPES[label]
     if not link_types:
         return ""
     types = ", ".join(f"'{_validate_prop_name(t)}'" for t in link_types)
-    names = [_validate_prop_name(p) for p in sorted(report_links.STATED_TEXT_LISTS)]
+    stated = set().union(*(report_links.RESTRICTED_EDGE_TEXT[t] for t in link_types))
+    names = [_validate_prop_name(p) for p in sorted(stated)]
     if restricted is None:
         text = ", ".join(f"e.{p} = null" for p in names)
     else:
@@ -2826,11 +2833,13 @@ def _report_restrict_query(label: str) -> str:
     every stated text go), gets the row's ``tlp`` and ``report_tag_tlp``, and a ``ThreatReport`` loses its sector
     labels. In the same statement (2026-11-28, build spec §3.2) every EdgeGuard link of the node
     (``_report_link_restamp_clause``: ``report_links.LINK_TYPES[label]``, ``edgeguard_managed``) gets the row's ``tlp``
-    and loses its stated text (``cited_names``, ``cited_industries``), so a restricted report never keeps a link that
-    is marked looser or states a name; a partner's edge is never matched. Its links are then consistent, so
-    ``links_pending`` keeps its stored value (2026-11-28; it was set true for the link writer to re-stamp the edges):
-    once the record binds again its TLP differs from the one its ``link_versions`` digest, and its links are rebuilt.
-    A partner's node is never matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
+    and loses its stated text (``report_links.RESTRICTED_EDGE_TEXT`` of the label's link types: ``cited_names``,
+    ``cited_industries``; ``cited_sectors`` and the ``ADVISES_ON_CVE`` text, summary, remediation categories and
+    product names), so a restricted report never keeps a link that is marked looser or states a name; a partner's
+    edge is never matched. Its links are then consistent, so ``links_pending`` keeps its stored value (2026-11-28; it
+    was set true for the link writer to re-stamp the edges): once the record binds again its TLP differs from the one
+    its ``link_versions`` digest, and its links are rebuilt. A partner's node is never matched. Plain Cypher; it
+    returns the ``record_ref`` of every node it rewrote."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
@@ -3065,13 +3074,19 @@ def _report_link_batches(work: Sequence[_LinkWork], max_rows: int) -> List[List[
     """*work* in order, in batches of at most *max_rows* rows (``_link_work_rows``: template rows and the capped join's
     members beyond the list, 2026-11-28) and ``REPORT_LINK_BATCH_BYTES`` of template rows; a report counts at least one
     row and is never split (one larger than a bound alone has a batch of its own, so a large capped pulse is never
-    written together with other reports)."""
+    written together with other reports). A batch holds the reports of one label (a ``ThreatReport`` and a
+    ``VulnerabilityAdvisory`` never share a transaction), so a failed batch's line and metric name its label and
+    source."""
     batches: List[List[_LinkWork]] = []
     current: List[_LinkWork] = []
     rows = size = 0
     for item in work:
         n = _link_work_rows(item)
-        if current and (rows + n > max_rows or size + item.size > REPORT_LINK_BATCH_BYTES):
+        if current and (
+            item.plan.label != current[0].plan.label
+            or rows + n > max_rows
+            or size + item.size > REPORT_LINK_BATCH_BYTES
+        ):
             batches.append(current)
             current, rows, size = [], 0, 0
         current.append(item)
@@ -4894,7 +4909,8 @@ class Neo4jClient:
         ``published`` and ``last_modified`` are set by NVD's record (``nvd_record``) and only filled,
         where the node has none, by any other record (2026-10); so are ``cwe``, ``ref_tags``,
         ``cpe_type``, ``result_impacts``, ``reference_urls`` and ``affected_products`` (2026-10, a
-        record of the NVD source counting as NVD's), and a CVSS sub-node NVD has asserted keeps NVD's
+        record of the NVD source counting as NVD's; 2026-11-28, O9: ``affected_products`` holds NVD's CPE strings
+        only, so no other record writes it, not even to fill it), and a CVSS sub-node NVD has asserted keeps NVD's
         payload (``_merge_cvss_node``). ``description`` and
         ``description_source`` follow the source ranking NVD > CISA KEV > CISA ICS > any other source
         (``description_ranking.CVE_DESCRIPTIONS``, 2026-10-16). ``cisa_exploit_add``,
@@ -4990,9 +5006,10 @@ class Neo4jClient:
         - the lists ``cwe``, ``ref_tags``, ``cpe_type``, ``result_impacts``, ``reference_urls`` and
           ``affected_products`` are set from the record even when empty (an empty list removes the
           property), but only on a node EdgeGuard manages whose only source is NVD. CISA ICS, the KEV
-          and OTX records and partner writes supply these lists as well, and on such a node an empty
-          NVD list leaves them as they are (on the hosted graph of 2026-10-14, 126,669 of the CVE
-          nodes with ``cwe`` had NVD as their only source);
+          and OTX records and partner writes supply these lists as well (since 2026-11-28, O9, no record
+          but NVD's writes ``affected_products``; a partner write or a graph kept from before can still
+          leave one), and on such a node an empty NVD list leaves them as they are (on the hosted graph
+          of 2026-10-14, 126,669 of the CVE nodes with ``cwe`` had NVD as their only source);
         - a CVSS sub-node of a version the record no longer has is removed when EdgeGuard manages it
           and NVD is the only feed that asserted it (``sources`` of its ``HAS_CVSS_*`` edge, or the
           node's ``tag`` where the edge predates ``sources``): CISA ICS writes CVSS sub-nodes too. On

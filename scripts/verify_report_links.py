@@ -1,11 +1,11 @@
 """
-Read-only: every ThreatReport's links, member by member, against the record MISP holds (2026-11-28).
+Read-only: every report's links, member by member, against the record MISP holds (2026-11-28).
 
-For each OTX report record MISP holds (read and bound as the sync binds it, ``src/misp_report_reader.py``: the named
-report index of every report event, ``context:all``) that has its ``ThreatReport`` node in the graph, the script plans
-the record's links again with the sync's own rules (``report_links.plan_links``, a link context read from the graph,
-the node's TLP and MISP events) and compares them per link type with the report's EdgeGuard ``source_report`` links
-(``src/report_link_audit.py``):
+For each report record MISP holds (read and bound as the sync binds it, ``src/misp_report_reader.py``: the named
+report index of every report event, ``context:all``) that has its node in the graph (an OTX record's ``ThreatReport``,
+a CISA ICS record's ``VulnerabilityAdvisory``), the script plans the record's links again with the sync's own rules
+(``report_links.plan_links``, a link context read from the graph, the node's TLP and MISP events) and compares them per
+link type with the report's EdgeGuard ``source_report`` links (``src/report_link_audit.py``):
 
 - ``missing``: a planned member whose node exists but has no link from the report;
 - ``extra``: a link to a member the record does not state;
@@ -30,6 +30,7 @@ Usage:
   python scripts/verify_report_links.py                      # every record
   python scripts/verify_report_links.py --sample 200 --json  # 200 records (by the sha256 of their ref)
   python scripts/verify_report_links.py --record alienvault_otx:67cee3481de685393015d1b3
+  python scripts/verify_report_links.py --record cisa_ics:ICSA-26-316-01
   python scripts/verify_report_links.py --report-state checkpoints/baseline_checkpoint.json
 
 Exit code 0 = no record whose links are written (``links_pending`` false) differs from its plan; 1 = at least one
@@ -99,9 +100,9 @@ def choose_records(
     records: Sequence[str] = (),
     sample: Optional[int] = None,
 ) -> Tuple[List[str], Dict[str, int]]:
-    """The OTX records MISP holds that have an EdgeGuard node (*nodes* by ref), without the *excluded* refs; only
-    *records* when given; the first *sample* by ``report_link_audit.sample_order`` when given. Also the counts left
-    out (no node, excluded, not asked for)."""
+    """The report records MISP holds (OTX and CISA ICS) that have an EdgeGuard node (*nodes* by ref), without the
+    *excluded* refs; only *records* when given; the first *sample* by ``report_link_audit.sample_order`` when given.
+    Also the counts left out (no node, excluded, not asked for)."""
     import report_link_audit as audit
 
     left_out = {"without_node": 0, "excluded": 0, "not_asked": 0}
@@ -109,7 +110,7 @@ def choose_records(
     asked = set(records)
     chosen: List[str] = []
     for ref, rec in sorted(misp.records.items()):
-        if rec.source != rgc.LABEL_SOURCES[rgc.THREAT_REPORT]:
+        if rec.source not in rgc.REPORT_LABELS:
             continue
         if asked and ref not in asked:
             left_out["not_asked"] += 1
@@ -185,7 +186,13 @@ def verify(
     nodes = {
         str(n["record_ref"]): n
         for n in post(rgc.MISP_MATCH_NODES_QUERY)
-        if n.get("label") == rgc.THREAT_REPORT and n.get("managed") is True and isinstance(n.get("record_ref"), str)
+        if n.get("label") in rgc.LABEL_SOURCES and n.get("managed") is True and isinstance(n.get("record_ref"), str)
+    }
+    # a node of the other label under the same ref (none is expected: a record ref names its source) is no node of it
+    nodes = {
+        ref: n
+        for ref, n in nodes.items()
+        if ref not in misp.records or rgc.LABEL_SOURCES[n["label"]] == misp.records[ref].source
     }
     chosen, left_out = choose_records(misp, nodes, excluded=excluded, records=records, sample=sample)
     out: Dict[str, Any] = {"records": len(chosen), "left_out": left_out, "results": [], "not_planned": 0}
@@ -231,7 +238,11 @@ def verify(
         for p in plans
     }
     folds = case_fold_matches(
-        {ref: d[report_links.REPORTS_INDICATOR].unresolved for ref, d in diffs.items()},
+        {
+            ref: d[report_links.REPORTS_INDICATOR].unresolved
+            for ref, d in diffs.items()
+            if report_links.REPORTS_INDICATOR in d
+        },
         {ref: sorted(events.get(ref) or attribute_events(nodes[ref].get("misp_event_ids"), ())) for ref in diffs},
         post,
     )

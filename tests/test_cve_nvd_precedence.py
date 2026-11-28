@@ -14,7 +14,8 @@ on the order of the events in the sync:
 - **List properties.** ``cwe``, ``ref_tags``, ``cpe_type``, ``result_impacts``, ``reference_urls`` and
   ``affected_products`` of any record were set over NVD's (a CISA ICS record: one advisory URL, product
   names, CISA's CWE). Now NVD's record sets them and any other record only fills a list the node does not
-  have, as for the dates.
+  have, as for the dates; ``affected_products`` (2026-11-28, O9) holds NVD's CPE strings only, so no other
+  record writes it at all, on the per-CVE path and on the batched one (``TestAffectedProductsNvdOnly``).
 
 An NVD record without a CVSS version takes NVD out of ``sources`` of a sub-node CISA ICS also asserted, so
 CISA ICS's next record sets its values again (``TestCvssVersionNvdWithdrew``), and the sync checks NVD_META's
@@ -201,9 +202,12 @@ class TestCveListProperties:
         ics = _synced("CVE-2025-7223__source:CISA-ICS")
         assert ics["tag"] == "cisa_ics" and not ics.get("nvd_record")
         extra, fill = _merge_cve_props(ics, "cisa_ics")
-        for prop in ("cwe", "result_impacts", "reference_urls", "affected_products"):
+        for prop in ("cwe", "result_impacts", "reference_urls"):
             assert prop not in extra, f"{prop}: the advisory's list replaces NVD's"
             assert fill[prop] == ics[prop], prop
+        # 2026-11-28 (O9): the advisory's product names never reach affected_products, not even to fill it
+        assert ics["affected_products"] == ["INVT VT-Designer", "INVT HMITool"]
+        assert "affected_products" not in extra and "affected_products" not in fill
 
     def test_the_nvd_record_sets_the_lists(self):
         nvd = _synced("CVE-2025-7223__source:NVD")
@@ -225,6 +229,56 @@ class TestCveListProperties:
         record; in production the lists come only with ``NVD_META``, which sets the flag."""
         extra, fill = _merge_cve_props({"cve_id": "CVE-2026-1000", "tag": "nvd", "cwe": ["CWE-79"]}, "nvd")
         assert extra["cwe"] == ["CWE-79"] and "cwe" not in fill
+
+
+class TestAffectedProductsNvdOnly:
+    """O9 (2026-11-28): ``CVE.affected_products`` holds NVD's CPE strings only. ``_cve_node_props`` (read by
+    ``merge_cve`` and by the batched write's ``_prepare_cve_write``) leaves the list out of any record that is not
+    NVD's, so a CISA ICS record (product names), a KEV, OTX or MISP record never sets or fills it; NVD's record (or an
+    item of the NVD source) still sets it. Real attributes: CVE-2025-7223 and CVE-2025-14272 of the hosted MISP."""
+
+    @pytest.mark.parametrize("key", ["CVE-2025-7223__source:CISA-ICS", "CVE-2025-14272__source:CISA-ICS"])
+    def test_no_cisa_ics_record_writes_it_on_either_path(self, key):
+        ics = _synced(key)
+        assert ics["affected_products"] and not any(p.startswith("cpe:") for p in ics["affected_products"])
+        extra, fill = neo4j_client._cve_node_props(ics, "cisa_ics")
+        assert "affected_products" not in extra and "affected_products" not in fill
+        row = neo4j_client._prepare_cve_write(ics, "cisa_ics")
+        assert row is not None
+        node = row["node"]
+        assert "affected_products" not in node["set_props"] and "affected_products" not in node["fill_props"]
+        assert "cwe" in node["fill_props"], "the other lists still fill"
+
+    @pytest.mark.parametrize("source_id", ["cisa_kev", "alienvault_otx", "misp"])
+    def test_no_other_record_writes_it(self, source_id):
+        record = {
+            "cve_id": "CVE-2026-1000",
+            "tag": source_id,
+            "affected_products": ["cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"],
+            "reference_urls": ["https://x.test"],
+        }
+        extra, fill = _merge_cve_props(record, source_id)
+        assert "affected_products" not in extra and "affected_products" not in fill
+        assert fill["reference_urls"] == ["https://x.test"]
+
+    def test_the_nvd_record_sets_it_on_either_path(self):
+        nvd = _synced("CVE-2025-7223__source:NVD")
+        extra, fill = neo4j_client._cve_node_props(nvd, "nvd")
+        assert extra["affected_products"] == ["cpe:2.3:a:invt:hmitool:7.1.011:*:*:*:*:*:*:*"]
+        row = neo4j_client._prepare_cve_write(nvd, "nvd")
+        assert row is not None
+        node = row["node"]
+        assert node["set_props"]["affected_products"] == extra["affected_products"]
+        assert "affected_products" not in node["fill_props"]
+
+    def test_the_guard_is_the_one_line_in_the_list_loop(self):
+        """The rule lives in ``_cve_node_props``'s list loop only (both write paths read it), not in the statement of
+        ``_replace_nvd_owned_cve_data``, which keeps ``affected_products`` among NVD's lists."""
+        import inspect
+
+        source = inspect.getsource(neo4j_client._cve_node_props)
+        assert source.count('if _list_prop == "affected_products" and not from_nvd:') == 1
+        assert "affected_products" in neo4j_client._NVD_OWNED_CVE_LISTS
 
 
 class TestCvssVersionNvdWithdrew:

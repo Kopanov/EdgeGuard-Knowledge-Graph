@@ -1438,16 +1438,18 @@ def run_malwarebazaar_collection(**context):
 
 
 # 2026-11-28: the sync state file also names the report generation of the graph it stamped
-# (``{"last_sync": ..., "report_nodes": 2}``). A state file without it was stamped by a sync that wrote no report
+# (``{"last_sync": ..., "report_nodes": 3}``). A state file without it was stamped by a sync that wrote no report
 # nodes: an incremental run lists only the events changed since then, so the records of every other event would get
-# no node. Generation 1 (report nodes) wrote the nodes but no link: an incremental run links the records of the events
-# it lists, and the re-link pass reads at most EDGEGUARD_REPORT_RELINK_MAX (500) of the others per run, so the 3,151 OTX
-# records of a kept graph would take seven runs. The first run after either upgrade is therefore a full sync (every
-# record written and every link type of every record built once); it then stamps the marker. Both writers
+# no node. Generation 1 (report nodes) wrote the nodes but no link, generation 2 linked the ``ThreatReport`` records
+# but no advisory: an incremental run links the records of the events it lists, and the re-link pass reads at most
+# EDGEGUARD_REPORT_RELINK_MAX (500) of the others per run, so the 3,151 OTX records of a kept graph would take seven
+# runs and its 1,030 CISA ICS advisories three. The first run after any of these upgrades is therefore a full sync
+# (every record written and every link type of every record built once); it then stamps the marker. Both writers
 # (``run_neo4j_sync``, the baseline's ``full_neo4j_sync``) write it.
 SYNC_STATE_REPORT_NODES_KEY = "report_nodes"
-# 1: report nodes; 2: report links (``ThreatReport`` links, build spec PR5).
-SYNC_STATE_REPORT_NODES = 2
+# 1: report nodes; 2: report links (``ThreatReport`` links, build spec PR5); 3: advisory links (``VulnerabilityAdvisory``
+# links, build spec PR6b).
+SYNC_STATE_REPORT_NODES = 3
 
 
 def sync_state_payload(sync_started_at: datetime) -> dict:

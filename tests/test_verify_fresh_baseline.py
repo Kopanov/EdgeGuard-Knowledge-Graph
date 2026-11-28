@@ -60,7 +60,7 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
     },
     "SOURCED_FROM": frozenset({"source", "source_refs", "misp_event_ids"}),
     # 2026-11-28: a report record's links (``Neo4jClient.write_report_links`` and the capped join) also state the
-    # record's confidence, TLP and link version.
+    # record's confidence, TLP and link version; the advisory links too.
     **{
         t: _LISTS | {"match_type", "confidence_score", "tlp", "link_version"}
         for t in (
@@ -70,6 +70,8 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
             "REPORTS_CVE",
             "REPORTS_TECHNIQUE",
             "STATES_TARGETED_SECTOR",
+            "ADVISES_ON_CVE",
+            "STATES_DEPLOYMENT_SECTOR",
         )
     },
 }
@@ -605,6 +607,12 @@ def _report_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]
         ]
     if s == rgc.STATED_GLOBAL_SECTOR_QUERY:
         return [{"stated_links_to_global": 0}]
+    # 2026-11-28, the advisory checks (17k's advisory half, 17l, 17q-17t) on a correct graph: the advisories of §4.2 of
+    # the build spec (1,030 records, 5,702 ADVISES_ON_CVE on 4,733 CVEs, 677 deployment sector links, the 13 links the
+    # CVE items do not cite) and O9 applied (no CVE holds a product name in affected_products).
+    advisory = _ADVISORY_CHECK_ROWS.get(s)
+    if advisory is not None:
+        return [dict(advisory)]
     return None
 
 
@@ -615,6 +623,79 @@ _REPORT_LINKS = {
     "REPORTS_ACTOR": 1278,
     "REPORTS_TECHNIQUE": 40500,
     "STATES_TARGETED_SECTOR": 977,
+    "ADVISES_ON_CVE": 5702,
+    "STATES_DEPLOYMENT_SECTOR": 677,
+}
+_ADVISORY_CHECK_ROWS: Dict[str, Dict[str, Any]] = {
+    rgc.DEPLOYMENT_SECTORS_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1030,
+        "deployment_zones": 677,
+        "links": 677,
+        "zones_without_link": 0,
+        "links_without_zone": 0,
+        "global_zones": 0,
+        "zones_without_sector_node": 0,
+        "examples": [],
+    },
+    rgc.ICS_STATED_REFS_QUERY: {
+        "judged_advisories": 1026,
+        "citing_edges": 5689,
+        "zones_differ": 0,
+        "zones_differ_revised": 0,
+        "examples": [],
+        "advisories_with_cves": 1030,
+    },
+    rgc.ADVISORY_SECTOR_LABELS_QUERY: {
+        "nodes": 1030,
+        "partner_nodes": 0,
+        "with_zone": 0,
+        "with_sector_label": 0,
+        "examples": [],
+    },
+    rgc.ADVISORY_CVE_LINKS_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1030,
+        "pending_nodes": 0,
+        "null_counters": 0,
+        "cve_count_mismatch": 0,
+        "cve_count": 5702,
+        "cves_linked": 5702,
+        "unresolved_cves": 0,
+        "advisories_with_unresolved": 0,
+        "examples": [],
+        "pending_refs": [],
+    },
+    rgc.CVE_SIDE_ADVISORY_REFS_QUERY: {
+        "pairs": 5689,
+        "refs": 1026,
+        "linked": 5689,
+        "node_missing": 0,
+        "node_missing_excluded": 0,
+        "link_missing": 0,
+        "link_missing_revised": 0,
+        "link_missing_pending": 0,
+        "examples": [],
+        "excluded_refs": [],
+    },
+    rgc.ADVISORY_LINKS_NOT_CITED_QUERY: {"links": 5702, "links_not_cited": 13, "examples": []},
+    rgc.ICS_SECTORS_CANONICAL_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1028,
+        "values": 2283,
+        "not_strings": 0,
+        "outside_with_mapped_word": 0,
+        "outside_other": 0,
+        "examples": [],
+    },
+    rgc.CVE_AFFECTED_PRODUCTS_QUERY: {
+        "judged_cves": 82617,
+        "cves_with_non_cpe": 0,
+        "non_cpe_entries": 0,
+        "untouched_cves": 0,
+        "untouched_cves_with_non_cpe": 0,
+        "examples": [],
+    },
 }
 _LINKS_FOLLOW_COUNTERS_ROWS = {
     _TR: {
@@ -625,7 +706,14 @@ _LINKS_FOLLOW_COUNTERS_ROWS = {
         "links": {"indicators": 120903, "indicators_beyond_list": 36929, "cves": 2211},
         "examples": [],
     },
-    _VA: {"nodes": 1030, "links_pending": 0, "null_counters": 0, "counter_mismatch": 0, "links": {}, "examples": []},
+    _VA: {
+        "nodes": 1030,
+        "links_pending": 0,
+        "null_counters": 0,
+        "counter_mismatch": 0,
+        "links": {"cves": 5702, "sectors": 677},
+        "examples": [],
+    },
 }
 
 
@@ -1575,8 +1663,9 @@ def _report_node_rows():
 
 
 def _report_link_plans():
-    """Two plans of a white record of the test MISP (``report_links.plan_links``): one with exactly one row per link
-    type, and a capped one (its pulse holds more indicators than it lists)."""
+    """Three plans of white records of the test MISP (``report_links.plan_links``): an OTX record with exactly one row
+    per ThreatReport link type, a capped one (its pulse holds more indicators than it lists), and (2026-11-28) a CISA
+    ICS advisory with exactly one row per VulnerabilityAdvisory link type (one CVE, one deployment zone)."""
     import report_links
     from attack_revoked import RevokedAttackIds
 
@@ -1603,6 +1692,11 @@ def _report_link_plans():
         report_links.THREAT_REPORT_LINK_TYPES, 1
     )
     assert plans[1].capped and not plans[0].capped
+    advisory, row = _live_record("cisa_ics_ics_medical_kind")
+    plans.append(report_links.plan_advisory_links(advisory, ctx, misp_event_ids=[row["event_id"]]))
+    assert {t: len(links.rows) for t, links in plans[2].types.items()} == dict.fromkeys(
+        report_links.VULNERABILITY_ADVISORY_LINK_TYPES, 1
+    )
     return plans
 
 
@@ -5145,9 +5239,17 @@ _LINK_CHECKS = (
     "report_links_state_their_evidence",
     "report_stated_sectors_follow_zones",
     "report_stated_sectors_of_revised_reports",
+    "advisories_carry_no_sector_label",
     "report_members_resolve",
     "report_indicator_members_resolve",
     "report_names_unresolved",
+    "advisory_cve_links_complete",
+    "advisory_cves_resolved",
+    "cve_side_advisory_refs_linked",
+    "cve_side_advisory_refs_of_revised_advisories",
+    "ics_deployment_sectors_canonical",
+    "ics_deployment_sectors_other_values",
+    "cve_affected_products_are_cpe",
     "report_records_match_misp",
     "report_links_match_misp_sample",
 )
@@ -5165,9 +5267,17 @@ class TestReportLinkChecks:
             "report_links_state_their_evidence": True,
             "report_stated_sectors_follow_zones": True,
             "report_stated_sectors_of_revised_reports": None,
+            "advisories_carry_no_sector_label": True,
             "report_members_resolve": True,
             "report_indicator_members_resolve": True,
             "report_names_unresolved": True,
+            "advisory_cve_links_complete": True,
+            "advisory_cves_resolved": True,
+            "cve_side_advisory_refs_linked": True,
+            "cve_side_advisory_refs_of_revised_advisories": None,
+            "ics_deployment_sectors_canonical": True,
+            "ics_deployment_sectors_other_values": True,
+            "cve_affected_products_are_cpe": True,
             "report_records_match_misp": None,
             "report_links_match_misp_sample": None,
         }
@@ -5175,6 +5285,13 @@ class TestReportLinkChecks:
         names = [c["check"] for c in rep.checks]
         assert names.index("report_refs_resolve") < names.index("report_links_follow_counters")
         assert names.index("report_links_match_misp_sample") < names.index("report_closed_schema")
+        # 2026-11-28: 17l after 17k; 17q-17t after 17n and before 17o
+        assert names.index("report_stated_sectors_of_revised_reports") < names.index("advisories_carry_no_sector_label")
+        assert names.index("report_names_unresolved") < names.index("advisory_cve_links_complete")
+        assert names.index("cve_affected_products_are_cpe") < names.index("report_records_match_misp")
+        detail = _check(rep, "report_stated_sectors_follow_zones")["detail"]
+        assert detail["advisories"]["item_statements"]["advisories_no_item_cites"] == 4
+        assert _check(rep, "cve_side_advisory_refs_linked")["detail"]["advisory_side"]["links_not_cited"] == 13
         detail = _check(rep, "no_global_sector_edges")["detail"]
         assert (
             detail["stated_links_to_global"] == 0 and detail["judged_edges"] == _SECTOR_LINK_COUNT_ROW["sector_links"]
@@ -5198,6 +5315,17 @@ class TestReportLinkChecks:
             (rgc.OTX_STATED_REFS_QUERY, {"not_stated": 1}, "report_stated_sectors_follow_zones"),
             (rgc.MEMBERS_RESOLVE_QUERY, {"cves_linked": 1000, "unresolved_cves": 1211}, "report_members_resolve"),
             (rgc.STATED_GLOBAL_SECTOR_QUERY, {"stated_links_to_global": 2}, "no_global_sector_edges"),
+            # 2026-11-28: the advisory checks
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_VA], {"counter_mismatch": 1}, "report_links_follow_counters"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, {"zones_without_link": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, {"global_zones": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.ICS_STATED_REFS_QUERY, {"zones_differ": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.ADVISORY_SECTOR_LABELS_QUERY, {"with_sector_label": 1}, "advisories_carry_no_sector_label"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, {"cve_count_mismatch": 1}, "advisory_cve_links_complete"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, {"node_missing": 1}, "cve_side_advisory_refs_linked"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, {"link_missing": 1}, "cve_side_advisory_refs_linked"),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, {"outside_with_mapped_word": 1}, "ics_deployment_sectors_canonical"),
+            (rgc.CVE_AFFECTED_PRODUCTS_QUERY, {"cves_with_non_cpe": 2637}, "cve_affected_products_are_cpe"),
         ],
     )
     def test_each_defect_fails_its_check_alone(self, vfb, monkeypatch, statement, changes, check):
@@ -5216,6 +5344,15 @@ class TestReportLinkChecks:
                 "report_indicator_members_resolve",
             ),
             (rgc.NAMES_UNRESOLVED_QUERY, {"unresolved_techniques": 53}, "report_names_unresolved"),
+            # 2026-11-28: the advisory warnings
+            (rgc.ICS_STATED_REFS_QUERY, {"zones_differ_revised": 2}, "report_stated_sectors_of_revised_reports"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, {"cves_linked": 5700, "unresolved_cves": 2}, "advisory_cves_resolved"),
+            (
+                rgc.CVE_SIDE_ADVISORY_REFS_QUERY,
+                {"link_missing_revised": 3},
+                "cve_side_advisory_refs_of_revised_advisories",
+            ),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, {"outside_other": 1}, "ics_deployment_sectors_other_values"),
         ],
     )
     def test_the_warnings_leave_the_exit_code(self, vfb, monkeypatch, statement, changes, check):
@@ -5231,12 +5368,49 @@ class TestReportLinkChecks:
             (rgc.STATED_SECTORS_QUERY, "judged_nodes"),
             (rgc.MEMBERS_RESOLVE_QUERY, "unresolved_cves"),
             (rgc.STATED_GLOBAL_SECTOR_QUERY, "stated_links_to_global"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, "links_without_zone"),
+            (rgc.ICS_STATED_REFS_QUERY, "advisories_with_cves"),
+            (rgc.ADVISORY_SECTOR_LABELS_QUERY, "with_zone"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, "null_counters"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, "pairs"),
+            (rgc.ADVISORY_LINKS_NOT_CITED_QUERY, "links_not_cited"),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, "not_strings"),
+            (rgc.CVE_AFFECTED_PRODUCTS_QUERY, "judged_cves"),
         ],
     )
     def test_a_missing_count_fails(self, vfb, monkeypatch, statement, column):
         row = {k: v for k, v in _report_rows(statement, {})[0].items() if k != column}
         rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
         assert rep.failed, column
+
+    def test_an_unresolved_advisory_cve_fails_17q_with_require_cisa_ics(self, vfb, monkeypatch):
+        """17q (2026-11-28): with --require-cisa-ics an unresolved CVE of an advisory fails the run; the warning row is
+        then informational and says where it was judged."""
+        healthy = _report_rows(rgc.ADVISORY_CVE_LINKS_QUERY, {})[0]
+        unresolved = _by_statement({rgc.ADVISORY_CVE_LINKS_QUERY: dict(healthy, cves_linked=5700, unresolved_cves=2)})
+        before = {c["check"] for c in _run(vfb, monkeypatch, require_cisa_ics=True).failed}
+        rep = _run(vfb, monkeypatch, unresolved, require_cisa_ics=True)
+        assert {c["check"] for c in rep.failed} - before == {"advisory_cve_links_complete"}
+        assert "advisory_cve_links_complete" not in before
+        assert _check(rep, "advisory_cves_resolved")["ok"] is None
+        assert "--require-cisa-ics" in _check(rep, "advisory_cves_resolved")["detail"]["note"]
+
+    def test_the_report_state_excludes_advisories_from_17r(self, vfb, monkeypatch):
+        state = rgc.report_state_refs(
+            {"cisa_ics": {"incremental": {"report_pending": [{"record_ref": "cisa_ics:ICSA-26-330-01"}]}}}
+        )
+        params: Dict[str, Any] = {}
+        original = _healthy_rows
+
+        def fake_post(statement, p=None, timeout=180):
+            if statement == rgc.CVE_SIDE_ADVISORY_REFS_QUERY:
+                params.update(p or {})
+            return original(statement, p or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        rep = vfb.run_checks(False, False, False, False, report_state=state)
+        assert params == {"excluded": rgc.cve_side_refs_params(rgc.excluded_refs(state))["excluded"]}
+        assert "note" not in _check(rep, "cve_side_advisory_refs_linked")["detail"]
 
     def test_the_retry_list_of_the_report_state_reaches_17m(self, vfb, monkeypatch):
         state = rgc.report_state_refs({"otx": {"incremental": {"otx_retry_pulses": [{"id": "6a" + "0" * 22}]}}})
@@ -5282,7 +5456,8 @@ def _misp_reports(records):
 
 
 class _LinkedGraph:
-    """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node)."""
+    """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node), a
+    ThreatReport's and a VulnerabilityAdvisory's alike."""
 
     def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None):
         import report_link_audit as audit
@@ -5310,8 +5485,6 @@ class _LinkedGraph:
                 **((node_changes or {}).get(ref) or {}),
             }
             self.nodes.append(node)
-            if node["label"] != _TR:
-                continue
             plan = audit.plan_record(record, node, ctx)
             rows = [
                 {
@@ -5379,9 +5552,12 @@ class TestReportMispChecks:
         assert _check(rep, "report_records_match_misp")["ok"] is True
         sample = _check(rep, "report_links_match_misp_sample")
         assert sample["ok"] is True
-        assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 2}
-        assert sample["detail"]["plan"]["compared"] == 2 and "links" in graph.calls
-        assert sample["detail"]["citations"]["judged_records"] == 2
+        # 2026-11-28: the advisory is sampled and compared too (its own label's sample)
+        assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 3}
+        assert sample["detail"]["plan"]["compared"] == 3 and "links" in graph.calls
+        by_type = sample["detail"]["plan"]["by_type"]
+        assert by_type["ADVISES_ON_CVE"]["records"] == 1 and by_type["ADVISES_ON_CVE"]["linked"] > 0, by_type
+        assert sample["detail"]["citations"]["judged_records"] == 2, "the oracle judges the OTX reports only"
         assert _check(rep, "report_records_match_misp")["detail"]["items_unreadable"] == {}
 
     def test_items_that_are_no_report_rows_are_listed_apart_never_as_rows(self, vfb, monkeypatch):
@@ -5412,10 +5588,16 @@ class TestReportMispChecks:
     def test_a_missing_or_an_extra_link_fails_17p(self, vfb, monkeypatch):
         records = _live_records()
         ref = records[0][0]["record_ref"]
+        ics = records[2][0]["record_ref"]
         for kwargs in (
             {"drop_link": (ref, "REPORTS_INDICATOR")},
             {"extra_link": (ref, "REPORTS_CVE", ["CVE-2026-99999"])},
+            # 2026-11-28: an advisory's links are compared with its record too
+            {"drop_link": (ics, "ADVISES_ON_CVE")},
+            {"extra_link": (ics, "ADVISES_ON_CVE", ["CVE-2026-99999"])},
+            {"extra_link": (ics, "STATES_DEPLOYMENT_SECTOR", ["finance"])},
         ):
+            ref = kwargs.get("drop_link", kwargs.get("extra_link"))[0]
             graph = _LinkedGraph(vfb, records, **kwargs)
             rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
             assert [c["check"] for c in rep.failed] == ["report_links_match_misp_sample"], kwargs
@@ -5442,6 +5624,100 @@ class TestReportMispChecks:
         clean = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
         assert _check(clean, "report_links_match_misp_sample")["ok"] is True
 
+    def test_17ps_hint_names_the_causes_of_the_label_whose_links_differ(self, vfb, monkeypatch):
+        """Review fix 2026-11-28: 17p's hint gives the ThreatReport causes (the enrichment merges, ``cited_names``) only
+        when a ThreatReport link type differs, and the advisory causes when an ``ADVISES_ON_CVE`` or
+        ``STATES_DEPLOYMENT_SECTOR`` link does (no enrichment merge folds a CVE or Sector node); the per-record listing
+        ends every hint, and is all of it when only a record the rules could not plan fails."""
+        import report_link_audit as audit
+
+        records = _live_records()
+        otx, ics = records[0][0]["record_ref"], records[2][0]["record_ref"]
+        merges, advisory = "after a DAG run's enrichment task", "which no enrichment merge folds"
+        listing = "scripts/verify_report_links.py --record <ref> lists the differing members"
+
+        def hint(graph):
+            check = _check(self._run(vfb, monkeypatch, graph, _misp_reports(records)), "report_links_match_misp_sample")
+            assert check["ok"] is False
+            text = check["detail"]["hint"]
+            assert text.endswith(listing) and text.count(listing) == 1, text
+            return text
+
+        for kwargs in (
+            {"drop_link": (ics, "ADVISES_ON_CVE")},
+            {"extra_link": (ics, "ADVISES_ON_CVE", ["CVE-2026-99999"])},
+            {"extra_link": (ics, "STATES_DEPLOYMENT_SECTOR", ["finance"])},
+        ):
+            text = hint(_LinkedGraph(vfb, records, **kwargs))
+            assert advisory in text and "links_retry_after" in text, kwargs
+            assert merges not in text and "cited_names" not in text and "alias or twin merge" not in text, kwargs
+        for kwargs in (
+            {"drop_link": (otx, "REPORTS_INDICATOR")},
+            {"extra_link": (otx, "REPORTS_CVE", ["CVE-2026-99999"])},
+        ):
+            text = hint(_LinkedGraph(vfb, records, **kwargs))
+            assert merges in text and "cited_names" in text and advisory not in text, kwargs
+        import report_links as rl
+
+        text = hint(_LinkedGraph(vfb, records, cited={(otx, rl.REPORTS_MALWARE): ["PlantedName"]}))
+        assert merges in text and advisory not in text and "PlantedName" not in text
+        # both labels differ: both causes, the ThreatReport's first, the listing once at the end
+        text = hint(
+            _LinkedGraph(
+                vfb,
+                records,
+                drop_link=(otx, "REPORTS_INDICATOR"),
+                extra_link=(ics, "ADVISES_ON_CVE", ["CVE-2026-99999"]),
+            )
+        )
+        assert merges in text and advisory in text and text.index(merges) < text.index(advisory)
+        # only a record the rules could not plan: no cause of either label, the listing alone
+        graph = _LinkedGraph(vfb, records)
+        real_plan = audit.plan_record
+
+        def plan_or_fail(record, node, ctx):
+            if record["record_ref"] == ics:
+                raise ValueError("a record the rules cannot plan")
+            return real_plan(record, node, ctx)
+
+        monkeypatch.setattr(audit, "plan_record", plan_or_fail)
+        check = _check(self._run(vfb, monkeypatch, graph, _misp_reports(records)), "report_links_match_misp_sample")
+        assert check["ok"] is False and check["detail"]["plan"]["not_planned"] == 1
+        assert check["detail"]["hint"] == listing
+
+    def test_17p_samples_fifty_others_of_each_label_through_the_checks(self, vfb, monkeypatch):
+        """Review fix 2026-11-28: 17p draws its sample per report label (``report_link_audit.select_label_samples``), so
+        the advisories are compared however many OTX records there are. 60 public, uncapped OTX records and 4 public
+        advisories give 50 OTX others and all 4 advisories; one sample over both labels would give 50 others in all."""
+        base, event, ts = _live_records()[1]
+        assert base["tlp"] == "green" and base["indicator_count"] == len(base["indicators"]), "public and uncapped"
+        fields = {k: v for k, v in base.items() if k not in ("schema", "source", "record_ref", "digest")}
+        otx = [
+            (_rr.build_record(_rr.SOURCE_OTX, {**fields, "record_id": f"{0x5A << 88 | i:024x}"}), event, ts)
+            for i in range(60)
+        ]
+        advisories = []
+        for name in (
+            "cisa_ics_ics_dotted_version",
+            "cisa_ics_ics_medical_kind",
+            "cisa_ics_ics_multi_cve_remediations",
+            "cisa_ics_ics_sector_multiple",
+        ):
+            record, row = _live_record(name)
+            assert record["tlp"] == "white", name
+            advisories.append((record, str(row["event_id"]), int(row["timestamp"])))
+        records = otx + advisories
+        assert len({r["record_ref"] for r, _e, _t in records}) == 64
+        rep = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
+        sample = _check(rep, "report_links_match_misp_sample")
+        assert sample["ok"] is True, sample["detail"]
+        plan = sample["detail"]["plan"]
+        assert plan["sampled"] == {"capped": 0, "restricted": 0, "others": 54}, plan["sampled"]
+        assert plan["compared"] == 54
+        assert (
+            plan["by_type"]["ADVISES_ON_CVE"]["records"] == 4 and plan["by_type"]["REPORTS_INDICATOR"]["records"] == 50
+        )
+
     def test_a_report_with_pending_links_is_not_sampled(self, vfb, monkeypatch):
         records = _live_records()
         ref = records[0][0]["record_ref"]
@@ -5449,7 +5725,8 @@ class TestReportMispChecks:
             vfb, records, drop_link=(ref, "REPORTS_INDICATOR"), node_changes={ref: {"links_pending": True}}
         )
         rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
-        assert _check(rep, "report_links_match_misp_sample")["detail"]["plan"]["compared"] == 1
+        # the other OTX report and the advisory (2026-11-28) are compared, the pending report is not
+        assert _check(rep, "report_links_match_misp_sample")["detail"]["plan"]["compared"] == 2
         # 17i judges a pending report (its statement is answered healthy here)
         assert "report_links_match_misp_sample" not in [c["check"] for c in rep.failed]
 

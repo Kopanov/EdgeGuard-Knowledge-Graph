@@ -1,0 +1,170 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, every Event Report of the instance (/eventReports/index/context:all), 2026-11-27 ~23:10 UTC; writer 13ec0ee (results/2026-11-27_phase_b_live/reports_all.jsonl of the verification notes)",
+  "writer_commit": "13ec0ee",
+  "what": "Event Report rows (the EventReport keys of the index answer; the probe's own keys content_bytes, parse_ok and tlp left out) of 7 CISA ICS records of event 152, with the event (id, info, Orgc from /events/index, as in node_row_rows.json). TLP:WHITE, public domain: kept whole."
+ },
+ "cisa_ics": [
+  {
+   "why": "an affected product name of 219 characters (the longest of the instance), kept whole",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3178",
+    "uuid": "2b0d7653-ce23-51e8-996f-087540a07a8d",
+    "event_id": "152",
+    "name": "Schneider Electric EcoStruxure Power Automation System",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151723",
+    "deleted": false,
+    "content": "```\nSchneider Electric is aware of a vulnerability in its WebHMI component used in EcoStruxure Power  Automation System User Interface product and EcoStruxure Microgrid Operation Large (EMO-L) solution. EcoStruxure Power Automation System User Interface https://www.se.com/ng/en/product-range/61456-ecostruxure-power-automation-system-user-interface/#overview (formerly known as EcoSUI) is a local SCADA/HMI,  based on IEC 61850, that helps operators supervise, monitor, and control large and open electrical networks,  with embedded cybersecurity. Formerly EcoStruxure Substation Operation User Interface. EcoStruxure Microgrid Operation Large (EMO-L) https://www.se.com/ca/en/product-range/65897-ecostruxure-microgrid-operation/#overview  is a power management system dedicated to large and  critical Microgrid application. EMO-L is based on EcoStruxure Power Automation System solution (EPAS)  with dedicated HMI which allows the monitoring and control of the distributed energy resources systems within  the Microgrid. One HMI option for EMO-L is EcoSUI (WebHMI). Failure to apply the remediations provided below may risk unauthorized access to the underlying software  application running WebHMI.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-077-03.json\", \"cve_ids\": [\"CVE-2025-1960\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Commercial Facilities\", \"Critical Manufacturing\", \"Energy\"], \"digest\": \"1ad73a578e663cff9b9b4962b15f53688c1215818e0f0a3c6a11eae94c281b6d\", \"kind\": \"ICSA\", \"last_modified\": \"2025-03-11T04:00:00+00:00\", \"products\": [\"Schneider Electric EPAS User Interface\", \"Schneider Electric EcoStruxure Microgrid Operation Large (EMO-L)\", \"Schneider Electric WebHMI\", \"Schneider Electric WebHMI_Fix_users_for_Standard\"], \"published\": \"2025-03-11T04:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-077-03\", \"record_ref\": \"cisa_ics:ICSA-25-077-03\", \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"c71b814e157f10174ef6d86710714e9eee350a49a2085275f9d96473bb59d144\", \"source\": \"cisa_ics\", \"title\": \"Schneider Electric EcoStruxure Power Automation System\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-077-03\", \"vendor_headquarters\": \"France\", \"vendors\": [\"Schneider Electric\"], \"version\": \"1.0.0\", \"vulnerabilities\": [{\"affected_products\": [\"Schneider Electric WebHMI version 4.1.0.0 and prior installed with Schneider Electric EPAS User Interface version 2.6.30.19 and prior\", \"Schneider Electric WebHMI version 4.1.0.0 and prior installed with Schneider Electric EPAS User Interface version 2.6.30.19 and prior default component of Schneider Electric EcoStruxure Microgrid Operation Large (EMO-L)\"], \"cve_id\": \"CVE-2025-1960\", \"cwes\": [{\"id\": \"CWE-1188\", \"name\": \"Initialization of a Resource with an Insecure Default\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"In addition to the remediation provided above, they should immediately apply the following mitigations to  reduce the risk of exploit: \\n* Once the hotfix, WebHMI_Fix_users_for_Standard.V1, has been applied, we recommend ensuring that all  hardening guidelines provided with the product are implemented to maintain best practices for defense in-depth. Specifically, the WebHMI should not be exposed to the internet. Contact Customer Care Center https://www.se.com/us/en/work/support/contacts.jsp  for  assistance is required.\"}, {\"category\": \"vendor_fix\", \"details\": \"Hotfix WebHMI_Fix_users_for_Standard.V1 of WebHMI includes a fix for this vulnerability and can be obtained from Schneider Electric Customer Care Center.\"}], \"summary\": \"CWE-1188: Initialization of a Resource with an Insecure Default vulnerability exists that could cause an  attacker to execute unauthorized commands when a system's default password credentials have not been  changed on first use. The default username is not displayed correctly in the WebHMI interface.\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "a CVE entry with no affected product and no remediation",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3084",
+    "uuid": "42655b7a-4164-5d4e-a86b-1654f8c93522",
+    "event_id": "152",
+    "name": "Siemens SENTRON Powercenter 1000",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151686",
+    "deleted": false,
+    "content": "```\nSENTRON Powercenter devices are \nnot affected by a denial of service vulnerability that can be triggered during BLE (Bluetooth Low Energy) pairing.\nNote: Unlike stated in the initial version of this security advisory from 2024-12-10, detailed analysis has shown that SENTRON Powercenter devices are not affected by this vulnerability.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2024/icsa-24-347-10.json\", \"cve_ids\": [\"CVE-2024-6657\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Energy\"], \"digest\": \"5a64758ca0445a3ff763ee5e97cd4e2a56ed6cd5e1de13f12224d951f1f7dad6\", \"kind\": \"ICSA\", \"last_modified\": \"2025-06-10T00:00:00+00:00\", \"products\": [\"Siemens SENTRON Powercenter 1000 (7KN1110-0MC00)\", \"Siemens SENTRON Powercenter 1100 (7KN1111-0MC00)\"], \"published\": \"2024-12-10T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-24-347-10\", \"record_ref\": \"cisa_ics:ICSA-24-347-10\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"6fd847ec8a2eb4e382989da3306865a158724236523910f303ccd47d37f14e9b\", \"source\": \"cisa_ics\", \"title\": \"Siemens SENTRON Powercenter 1000\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-24-347-10\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [], \"cve_id\": \"CVE-2024-6657\", \"cwes\": [{\"id\": \"CWE-821\", \"name\": \"Incorrect Synchronization\"}], \"remediations\": [], \"summary\": \"A denial of service may be caused to a single peripheral device in a BLE network when multiple central devices continuously connect and disconnect to the peripheral. A hard reset is required to recover the peripheral device.\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "16 CVE entries whose summaries are empty",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3232",
+    "uuid": "b50c86cc-14ed-532f-84ad-bb5be4e8737d",
+    "event_id": "152",
+    "name": "Hitachi Energy Service Suite",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151744",
+    "deleted": false,
+    "content": "```\nHitachi Energy is aware of the multiple vulnerabilities related to open-source Apache Tomcat components that affect the Service Suite product versions listed in this document. An attacker successfully exploiting these\nvulnerabilities can cause confidentiality, integrity and availability impacts.\nPlease refer to the Recommended Immediate Actions for information about the mitigation/remediation.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-133-01.json\", \"cve_ids\": [\"CVE-2006-20001\", \"CVE-2022-26377\", \"CVE-2022-28330\", \"CVE-2022-28614\", \"CVE-2022-28615\", \"CVE-2022-29404\", \"CVE-2022-30522\", \"CVE-2022-30556\", \"CVE-2022-31813\", \"CVE-2022-36760\", \"CVE-2022-37436\", \"CVE-2023-25690\", \"CVE-2023-27522\", \"CVE-2023-31122\", \"CVE-2023-43622\", \"CVE-2023-45802\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Energy\"], \"digest\": \"25dec5c22a97f1c55cd5d4db04f9862662ac5b21330ac89e9e081225b8631933\", \"kind\": \"ICSA\", \"last_modified\": \"2025-02-25T13:30:00+00:00\", \"products\": [\"Hitachi Energy Service Suite\"], \"published\": \"2025-02-25T13:30:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-133-01\", \"record_ref\": \"cisa_ics:ICSA-25-133-01\", \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"24bdf6bfe9599c93b27fe0c40f0f5304808efa9502896c648d1ad43ebebd41f5\", \"source\": \"cisa_ics\", \"title\": \"Hitachi Energy Service Suite\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-133-01\", \"vendor_headquarters\": \"Switzerland\", \"vendors\": [\"Hitachi Energy\"], \"version\": \"1\", \"vulnerabilities\": [{\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2006-20001\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-26377\", \"cwes\": [{\"id\": \"CWE-444\", \"name\": \"Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-28330\", \"cwes\": [{\"id\": \"CWE-125\", \"name\": \"Out-of-bounds Read\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-28614\", \"cwes\": [{\"id\": \"CWE-200\", \"name\": \"Exposure of Sensitive Information to an Unauthorized Actor\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-28615\", \"cwes\": [{\"id\": \"CWE-190\", \"name\": \"Integer Overflow or Wraparound\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-29404\", \"cwes\": [{\"id\": \"CWE-770\", \"name\": \"Allocation of Resources Without Limits or Throttling\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-30522\", \"cwes\": [{\"id\": \"CWE-789\", \"name\": \"Memory Allocation with Excessive Size Value\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-30556\", \"cwes\": [{\"id\": \"CWE-200\", \"name\": \"Exposure of Sensitive Information to an Unauthorized Actor\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-31813\", \"cwes\": [{\"id\": \"CWE-348\", \"name\": \"Use of Less Trusted Source\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-36760\", \"cwes\": [{\"id\": \"CWE-444\", \"name\": \"Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2022-37436\", \"cwes\": [{\"id\": \"CWE-113\", \"name\": \"Improper Neutralization of CRLF Sequences in HTTP Headers ('HTTP Request/Response Splitting')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2023-25690\", \"cwes\": [{\"id\": \"CWE-444\", \"name\": \"Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2023-27522\", \"cwes\": [{\"id\": \"CWE-444\", \"name\": \"Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2023-31122\", \"cwes\": [{\"id\": \"CWE-125\", \"name\": \"Out-of-bounds Read\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2023-43622\", \"cwes\": [{\"id\": \"CWE-400\", \"name\": \"Uncontrolled Resource Consumption\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}, {\"affected_products\": [\"Hitachi Energy Service Suite versions 9.8.1.3 and below\"], \"cve_id\": \"CVE-2023-45802\", \"cwes\": [{\"id\": \"CWE-404\", \"name\": \"Improper Resource Shutdown or Release\"}], \"remediations\": [{\"category\": \"vendor_fix\", \"details\": \"Update to version 9.8.1.4\"}], \"summary\": \"\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "a CVE summary ending in a markdown link (and a description with one)",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3557",
+    "uuid": "1e2d5c58-fd7a-5236-b318-b284695c2892",
+    "event_id": "152",
+    "name": "Schneider Electric EcoStruxure Foxboro DCS (Update A)",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151871",
+    "deleted": false,
+    "content": "```\nSchneider Electric is aware of a vulnerability disclosed by INTEL used in the EcoStruxure™ Foxboro \nDCS product formerly known as Foxboro Evo Process Automation System and I/A Series. \nThe [EcoStruxure™ Foxboro DCS product](https://www.se.com/ww/en/product-range/63680-ecostruxure-foxboro-dcs/#overview) is an innovative family of fault-tolerant, highly available \ncontrol components, which consolidates critical information and elevates staff capabilities to ensure \nflawless, continuous plant operation.  \nFailure to apply the remediations provided below may risk allowing an authenticated user to \npotentially enable information disclosure via a side channel with local access, which could result in \nloss of system functionality or unauthorized access to system functions.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-020-01.json\", \"cve_ids\": [\"CVE-2018-12130\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Commercial Facilities\", \"Critical Manufacturing\", \"Energy\"], \"digest\": \"ce72f32ccd8637777a947b2aa81e14041733e81b13ef4b7d5a0620e1d12e1651\", \"kind\": \"ICSA\", \"last_modified\": \"2026-02-24T06:00:00+00:00\", \"products\": [\"Intel Xeon\", \"Intel Xeon Silver\", \"Schneider Electric EcoStruxure\\u2122 Foxboro DCS Server\", \"Schneider Electric EcoStruxure\\u2122 Foxboro DCS Standard Workstation\", \"Schneider Electric EcoStruxure\\u2122 Foxboro DCS Virtualization Server\"], \"published\": \"2025-12-09T08:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-020-01\", \"record_ref\": \"cisa_ics:ICSA-26-020-01\", \"revision\": 4, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"08e58f48d840c56b77f5b8489af061d42f8c6cff0bf9148e0357b08392360ad5\", \"source\": \"cisa_ics\", \"title\": \"Schneider Electric EcoStruxure Foxboro DCS (Update A)\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-020-01\", \"vendor_headquarters\": \"France\", \"vendors\": [\"Intel\", \"Schneider Electric\"], \"version\": \"4\", \"vulnerabilities\": [{\"affected_products\": [\"Intel Xeon Silver 4110 default component of EcoStruxure\\u2122 Foxboro DCS Server H90\", \"Intel Xeon Silver 4110 default component of EcoStruxure\\u2122 Foxboro DCS Virtualization Server V91\", \"Intel Xeon W-2123 and prior default component of EcoStruxure\\u2122 Foxboro DCS Standard Workstation H92\"], \"cve_id\": \"CVE-2018-12130\", \"cwes\": [{\"id\": \"CWE-200\", \"name\": \"Exposure of Sensitive Information to an Unauthorized Actor\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"If customers choose not to apply the remediation provided above, they should immediately apply the following mitigations to reduce the risk of exploit: The BIOS, OS security patches are applied to significantly reduce the \\nexploit possibility. Additional information is available here: \\n https://se.my.site.com/PAkb/s/article/KA000127385 \\n \\nSeveral layers of defense-in-depth mechanisms available in the \\nrecommended security architecture of DCS system, including the \\ncomputers themselves, and by following the General Security \\nRecommendations specified below mitigate this vulnerability.  \\n https://pasupport.schneider-electric.com/Content/Documents/IASeries/b0700_lastrev/b0700hz_f.pdf\"}, {\"category\": \"vendor_fix\", \"details\": \"The recommendation is to upgrade to latest Foxboro server (V95, H94) and workstations (Dell D96): Please contact your local Service Representative or Schneider Electric Process Automation Global Customer Support Center for information on how to migrate to new hardware.https://pasupport.schneider-electric.com/home2020.asp?code=i1swrtYD1O7YcWYkLo5iZJHxEEY9U-agDBBtcLSP7EXks\"}], \"summary\": \"Microarchitectural Fill Buffer Data Sampling (MFBDS): Fill buffers on some microprocessors utilizing \\nspeculative execution may allow an authenticated user to potentially enable information disclosure via \\na side channel with local access. \\nAdditional information about the vulnerabilities can be found in the INTEL website: \\n[INTEL-SA-00233](https://www.intel.com/content/www/us/en/security-center/advisory/intel-sa-00233.html)\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "a description full of markdown links (node summary)",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3162",
+    "uuid": "99ea7032-99a2-55b3-85a9-81bda8303a48",
+    "event_id": "152",
+    "name": "Schneider Electric Uni-Telway Driver (Update D)",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151717",
+    "deleted": false,
+    "content": "```\nSchneider Electric is aware of a vulnerability in its [Uni-Telway driver](https://www.se.com/us/en/product-range/573-unitelway/#overview) which is part of [EcoStruxure™ Control Expert](https://www.se.com/ww/en/product-range/548-ecostruxure-control-expert-unity-pro/#overview), [EcoStruxure™ Process Expert](https://www.se.com/ww/en/product-range/65406-ecostruxure-process-expert), [EcoStruxure™ Process Expert for AVEVA System Platform](https://www.se.com/ww/en/product-range/55570689-ecostruxure-process-expert-for-aveva-system-platform/#overview) and [OPC Factory Server](https://www.se.com/ww/en/product-range/547-opc-factory-server/) products.\n\nFailure to apply the mitigations provided below may risk denial of service of engineering workstation, which could result in interruption of engineering operation.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-070-01.json\", \"cve_ids\": [\"CVE-2024-10083\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Commercial Facilities\", \"Critical Manufacturing\", \"Energy\"], \"digest\": \"f05af40acb3b70dad2c1b0c5f47ead13b4ad7ea412f40d6569288dbdd49759df\", \"kind\": \"ICSA\", \"last_modified\": \"2026-06-11T06:00:00+00:00\", \"products\": [\"Schneider Electric EcoStruxure\\u2122 Control Expert\", \"Schneider Electric EcoStruxure\\u2122 Process Expert\", \"Schneider Electric EcoStruxure\\u2122 Process Expert for AVEVA System Platform\", \"Schneider Electric OPC Factory Server\", \"Schneider Electric Uni-Telway driver\"], \"published\": \"2025-02-11T05:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-070-01\", \"record_ref\": \"cisa_ics:ICSA-25-070-01\", \"revision\": 8, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"bcc67572eab6ada6390fe8934d01b4f1a31b2f5932ca61915a53fd4c3ded89dd\", \"source\": \"cisa_ics\", \"title\": \"Schneider Electric Uni-Telway Driver (Update D)\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-070-01\", \"vendor_headquarters\": \"France\", \"vendors\": [\"Schneider Electric\"], \"version\": \"8\", \"vulnerabilities\": [{\"affected_products\": [\"Uni-Telway driver All versions\", \"Uni-Telway driver installed on EcoStruxure\\u2122 Control Expert All versions\", \"Uni-Telway driver installed on EcoStruxure\\u2122 Process Expert All versions\", \"Uni-Telway driver installed on EcoStruxure\\u2122 Process Expert for AVEVA System Platform All versions\", \"Uni-Telway driver installed on OPC Factory Server All versions\"], \"cve_id\": \"CVE-2024-10083\", \"cwes\": [{\"id\": \"CWE-20\", \"name\": \"Improper Input Validation\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"For customers requiring the use of Uni-Telway driver, Schneider Electric recommends using following mitigations to reduce the risk of exploit:\\u2022 McAfee Application and Change Control software for application control. Refer to the Cybersecurity Application Note available https://www.se.com/ww/en/download/document/EIO0000004778/ \\u2022 Follow workstation, network and site-hardening guidelines in the Schneider Electric [Recommended Cybersecurity Best Practices](https://www.se.com/ww/en/download/document/7EN52-0390/) document. For customers not requiring the use of Uni-Telway driver, Schneider Electric recommends uninstalling the driver. Version 16.2 of EcoStruxureTM Control Expert, version 2025 of EcoStruxureTM Process Expert, version 2025 of EcoStruxureTM Process Expert for AVEVA System Platform, and version 3.63SP3 of OPC Factory Server do not include Uni-Telway driver by default anymore. This vulnerability is only affecting customers who have installed Uni-Telway driver.\"}], \"summary\": \"CWE-20: Improper Input Validation vulnerability exists that could cause denial of service of engineering\\nworkstation when specific driver interface is invoked locally by an authenticated user with crafted input.\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "CVE-2024-54091, which ICSA-25-100-03 lists too, with other products",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3078",
+    "uuid": "ce3e77e0-d82b-5a2a-bc2e-a21b54b87ca4",
+    "event_id": "152",
+    "name": "Siemens Parasolid",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151684",
+    "deleted": false,
+    "content": "```\nParasolid is affected by out of bounds write vulnerability that could be triggered when the application reads files in PAR format. If a user is tricked to open a malicious file with the affected applications, an attacker could perform remote code execution in the context of the current process.\n\nSiemens has released new versions for the affected products and recommends to update to the latest versions.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2024/icsa-24-347-04.json\", \"cve_ids\": [\"CVE-2024-54091\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\", \"Energy\"], \"digest\": \"d7c1c52955fceb0915ca1bc4cd43fdb93a4d7a8e405322431aacdae0b38ce025\", \"kind\": \"ICSA\", \"last_modified\": \"2025-05-06T06:00:00+00:00\", \"products\": [\"Siemens Parasolid V36.1\", \"Siemens Parasolid V37.0\", \"Siemens Parasolid V37.1\"], \"published\": \"2024-12-10T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-24-347-04\", \"record_ref\": \"cisa_ics:ICSA-24-347-04\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"4eabf357b51d122fd7bcef9cc0d96ffa3d660b24591c589ab436262a2e62f742\", \"source\": \"cisa_ics\", \"title\": \"Siemens Parasolid\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-24-347-04\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [\"Parasolid V36.1\", \"Parasolid V37.0\", \"Parasolid V37.1\"], \"cve_id\": \"CVE-2024-54091\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Do not open untrusted PAR files in affected applications\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V36.1.225 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V37.0.173 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V37.1.109 or later version\"}], \"summary\": \"The affected applications contain an out of bounds write vulnerability when parsing specially crafted PAR files.\\nThis could allow an attacker to execute code in the context of the current process.\"}]}\n```\n"
+   }
+  },
+  {
+   "why": "CVE-2024-54091, which ICSA-24-347-04 lists too, with other products",
+   "event": {
+    "id": "152",
+    "info": "EdgeGuard-cisa_ics-2026-11-08",
+    "Orgc": {
+     "id": "1",
+     "name": "ADMIN",
+     "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7"
+    }
+   },
+   "EventReport": {
+    "id": "3197",
+    "uuid": "67a37e42-0122-522b-856f-6b52d5f09ff1",
+    "event_id": "152",
+    "name": "Siemens Solid Edge",
+    "distribution": "5",
+    "sharing_group_id": "0",
+    "timestamp": "1794151730",
+    "deleted": false,
+    "content": "```\nSolid Edge is affected by an out of bounds write vulnerability that could be triggered when the application is parsing X_T data or a specially crafted file in X_T format. If a user is tricked to open a malicious file with the affected applications, an attacker could leverage the vulnerability to perform remote code execution in the context of the current process.\n\nSiemens has released new versions for the affected products and recommends to update to the latest versions.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-100-03.json\", \"cve_ids\": [\"CVE-2024-54091\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Critical Manufacturing\"], \"digest\": \"bcb698d7941249553b6172c99c2c3f5a372bf1cf46f82003e844ad4ebffdb191\", \"kind\": \"ICSA\", \"last_modified\": \"2025-05-06T06:00:00+00:00\", \"products\": [\"Siemens Solid Edge SE2024\", \"Siemens Solid Edge SE2025\"], \"published\": \"2025-04-08T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-100-03\", \"record_ref\": \"cisa_ics:ICSA-25-100-03\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"1eba437c25122d43478d73a641f73ea486152299035435b069ad53c35d7baf86\", \"source\": \"cisa_ics\", \"title\": \"Siemens Solid Edge\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-100-03\", \"vendor_headquarters\": \"Germany\", \"vendors\": [\"Siemens\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [\"Solid Edge SE2024\", \"Solid Edge SE2025\"], \"cve_id\": \"CVE-2024-54091\", \"cwes\": [{\"id\": \"CWE-787\", \"name\": \"Out-of-bounds Write\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Do not open untrusted X_T files or provide untrusted X_T data to affected applications\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V224.0 Update 12 or later version\"}, {\"category\": \"vendor_fix\", \"details\": \"Update to V225.0 Update 3 or later version\"}], \"summary\": \"The affected application contains an out of bounds write past the end of an allocated buffer while parsing X_T data or a specially crafted file in X_T format.\\nThis could allow an attacker to execute code in the context of the current process.\"}]}\n```\n"
+   }
+  }
+ ]
+}
