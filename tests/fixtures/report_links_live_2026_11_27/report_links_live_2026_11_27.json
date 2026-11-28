@@ -1,0 +1,1928 @@
+{
+ "_provenance": {
+  "records": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 (writer at 13ec0ee), the 2026-11-27 pull (reports_all.jsonl of the verification notes); TLP:WHITE; derived: description replaced with a neutral text through report_records.build_record (new digest), every other field as MISP stored it",
+  "graph": "iMac Neo4j read-only, 2026-11-26 23:55Z (synced through event 330): the Malware, ThreatActor, Technique and Sector nodes the records name, names only (Malware: mitre = sourced by mitre_attck; merged_from as stored; qakbot keeps its aliases to show they are never read); Malware has no merged_from on that graph",
+  "selected_for": "the plans of these records and of tests/fixtures/report_records_live_2026_11_27/records (OTX), with the reference and revoked map of this commit"
+ },
+ "records": {
+  "alienvault_otx:67cc2ca27d4672d04ef4eb01": {
+   "why": "adversary 'Multiple Russian state-backed groups' (a description: no name)",
+   "misp_event_id": "137",
+   "misp_report_id": "2631",
+   "misp_report_uuid": "5b575c9b-1956-5638-9d3a-d0f36bc1b76c",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "67cc2ca27d4672d04ef4eb01",
+    "record_ref": "alienvault_otx:67cc2ca27d4672d04ef4eb01",
+    "url": "https://otx.alienvault.com/pulse/67cc2ca27d4672d04ef4eb01",
+    "title": "Russian State Actors: Development in Group Attributions",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2025-03-08T11:40:18.794000+00:00",
+    "last_modified": "2025-03-10T12:03:55.656000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Defense",
+     "Energy",
+     "Government",
+     "Technology",
+     "Telecommunications"
+    ],
+    "targeted_countries": [
+     "Ukraine",
+     "United Kingdom of Great Britain and Northern Ireland",
+     "United States of America"
+    ],
+    "tags": [
+     "apt28",
+     "apt29",
+     "apt44",
+     "cve-2023-0669",
+     "cve-2023-34362",
+     "cve-2023-38831",
+     "espionage",
+     "fsb",
+     "gru",
+     "sabotage",
+     "svr",
+     "turla",
+     "unc2589",
+     "whispergate"
+    ],
+    "references": [
+     "https://www.trustwave.com/en-us/resources/blogs/spiderlabs-blog/russian-state-actors-development-in-group-attributions/"
+    ],
+    "adversary": "Multiple Russian state-backed groups",
+    "malware_families": [
+     "WhisperGate - S0689"
+    ],
+    "attack_ids": [],
+    "cve_ids": [
+     "CVE-2023-0669",
+     "CVE-2023-34362",
+     "CVE-2023-38831"
+    ],
+    "indicators": [
+     [
+      "domain",
+      "mockbin.org"
+     ],
+     [
+      "vulnerability",
+      "CVE-2023-0669"
+     ],
+     [
+      "vulnerability",
+      "CVE-2023-34362"
+     ],
+     [
+      "vulnerability",
+      "CVE-2023-38831"
+     ]
+    ],
+    "indicator_count": 4,
+    "digest": "df3e290d23187975dfd32c01c8d29f4de0d1e50bc86e7feaa1e15e4c3bfb231d"
+   }
+  },
+  "alienvault_otx:68af2b5648f9ceb82d43d3b9": {
+   "why": "family 'Spyware' (a placeholder name)",
+   "misp_event_id": "137",
+   "misp_report_id": "1802",
+   "misp_report_uuid": "b612c006-a6b7-58a6-8a42-a116af9aeab5",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "68af2b5648f9ceb82d43d3b9",
+    "record_ref": "alienvault_otx:68af2b5648f9ceb82d43d3b9",
+    "url": "https://otx.alienvault.com/pulse/68af2b5648f9ceb82d43d3b9",
+    "title": "The Price of Trust: Analyzing the Malware Campaign Exploiting TASPEN's Legacy to Target Indonesian Senior Citizens",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2025-08-27T15:59:18.696000+00:00",
+    "last_modified": "2025-09-26T15:00:32.238000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Finance",
+     "Government"
+    ],
+    "targeted_countries": [
+     "Indonesia"
+    ],
+    "tags": [
+     "banking trojan",
+     "indonesia",
+     "mobile malware",
+     "pension fund",
+     "phishing",
+     "senior citizens",
+     "spyware",
+     "taspen"
+    ],
+    "references": [
+     "https://www.cloudsek.com/blog/taspen-malware-campaign-targeting-indonesian-senior-citizens"
+    ],
+    "adversary": "Chinese-speaking threat group",
+    "malware_families": [
+     "Banking Trojan",
+     "Spyware"
+    ],
+    "attack_ids": [
+     "T1056.001",
+     "T1059.007",
+     "T1204.001",
+     "T1563.001"
+    ],
+    "cve_ids": [],
+    "indicators": [
+     [
+      "domain",
+      "rpc.syids.top"
+     ],
+     [
+      "domain",
+      "taspen.ahngo.cc"
+     ],
+     [
+      "sha256",
+      "1963b78a98c24e106ba93168f69ad12914e339a155b797a4d6fb6e8ff88819ea"
+     ],
+     [
+      "sha256",
+      "3ddefbacd77de58c226a388ad92125e1333a7211fc0b1d636dea778923190c4f"
+     ],
+     [
+      "sha256",
+      "5b9bd063360912a57a1cde5c1980594703ab301161c9a91197bff76352410df0"
+     ],
+     [
+      "sha256",
+      "c4a4c485660abe8286c58d2f6c8bb7e2e698db305761e703987efc6653c2ec25"
+     ]
+    ],
+    "indicator_count": 6,
+    "digest": "635a54c94a37bf5ff21c6dcccf48011ada425cf0e3c4f65db3b9b648e0580fce"
+   }
+  },
+  "alienvault_otx:69f36a0940fe2fa665ebe32e": {
+   "why": "adversary 'ClickFix' (the reference lists it as no actor)",
+   "misp_event_id": "137",
+   "misp_report_id": "867",
+   "misp_report_uuid": "8db4346a-b960-5c8f-b114-cf092d56ef53",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "69f36a0940fe2fa665ebe32e",
+    "record_ref": "alienvault_otx:69f36a0940fe2fa665ebe32e",
+    "url": "https://otx.alienvault.com/pulse/69f36a0940fe2fa665ebe32e",
+    "title": "ClickFix Removes Your Background but Leaves the Malware",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-04-30T14:41:13.982000+00:00",
+    "last_modified": "2026-05-30T14:14:55.510000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [],
+    "targeted_countries": [],
+    "tags": [
+     "castleloader",
+     "clickfix",
+     "netsupport rat",
+     "reflective loader",
+     "social engineering"
+    ],
+    "references": [
+     "https://www.huntress.com/blog/clickfix-castleloader-backgroundfix"
+    ],
+    "adversary": "ClickFix",
+    "malware_families": [
+     "CastleLoader",
+     "CastleStealer",
+     "NetSupport RAT"
+    ],
+    "attack_ids": [
+     "T1005",
+     "T1027",
+     "T1036.005",
+     "T1055.002",
+     "T1055.012",
+     "T1056.001",
+     "T1059.001",
+     "T1059.003",
+     "T1071.001",
+     "T1113",
+     "T1140",
+     "T1204.001",
+     "T1497.001",
+     "T1518.001",
+     "T1539",
+     "T1547.001",
+     "T1555.003",
+     "T1573.001"
+    ],
+    "cve_ids": [],
+    "indicators": [
+     [
+      "domain",
+      "ai-scan.digital"
+     ],
+     [
+      "domain",
+      "background-off.com"
+     ],
+     [
+      "domain",
+      "background-ready.online"
+     ],
+     [
+      "domain",
+      "backgroundformat.online"
+     ],
+     [
+      "domain",
+      "bg-go.online"
+     ],
+     [
+      "domain",
+      "bg-ready.online"
+     ],
+     [
+      "domain",
+      "bg-removerok.online"
+     ],
+     [
+      "domain",
+      "bg-transparency.online"
+     ],
+     [
+      "domain",
+      "brionter.com"
+     ],
+     [
+      "domain",
+      "cheeshomireciple.com"
+     ],
+     [
+      "domain",
+      "giovettiadv.com"
+     ],
+     [
+      "domain",
+      "obelnamevalf.org"
+     ],
+     [
+      "domain",
+      "poronto.com"
+     ],
+     [
+      "domain",
+      "trindastal.com"
+     ],
+     [
+      "sha256",
+      "bde21d8be65d31e1c380f2daae2f73c79f3e1f4bca70fb990db6fdf6c3768c92"
+     ],
+     [
+      "sha256",
+      "ed391a16389234f9ebb6727711baaf3e068d7f77c465708fa3e8b7d0565d7fb9"
+     ],
+     [
+      "sha256",
+      "f5dbaa09e60343f252a80d4a313a36ac11442d96b0896022d1a83744e3c11feb"
+     ],
+     [
+      "url",
+      "http://giovettiadv.com:688"
+     ],
+     [
+      "url",
+      "http://poronto.com:688"
+     ],
+     [
+      "url",
+      "https://brionter.com/4ba0af68-0037-5f6e-afd1-64f89fc0f554/net40.bin"
+     ],
+     [
+      "url",
+      "https://obelnamevalf.org/OaTS7yE9zd/default"
+     ],
+     [
+      "url",
+      "https://trindastal.com/8250d149-9bf8-566d-9d7d-ea925eae0a4"
+     ]
+    ],
+    "indicator_count": 22,
+    "digest": "876a310b220c26c93e4bbbd68741556416018aef74abb5951783858b1d1acb6f"
+   }
+  },
+  "alienvault_otx:6ad8db024c84442cd0085496": {
+   "why": "adversary 'INC Ransom, The Gentlemen' (two names)",
+   "misp_event_id": "137",
+   "misp_report_id": "169",
+   "misp_report_uuid": "d5b6f96e-016b-5803-8b49-2a538e80e361",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6ad8db024c84442cd0085496",
+    "record_ref": "alienvault_otx:6ad8db024c84442cd0085496",
+    "url": "https://otx.alienvault.com/pulse/6ad8db024c84442cd0085496",
+    "title": "INC and The Gentlemen Ransomware: Exposed AI Infrastructure",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-10-21T15:32:18.507000+00:00",
+    "last_modified": "2026-11-21T10:01:53.317000+00:00",
+    "revision": 3,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Energy",
+     "Finance",
+     "Government",
+     "Healthcare",
+     "Legal",
+     "Manufacturing",
+     "Retail",
+     "Technology"
+    ],
+    "targeted_countries": [
+     "United States of America"
+    ],
+    "tags": [
+     "ai-driven operations",
+     "athena",
+     "bloodhound",
+     "chisel",
+     "ghost c2",
+     "inc ransomware",
+     "ligolo-ng",
+     "netexec",
+     "phantom",
+     "phantom framework",
+     "quickline",
+     "ransomware-as-a-service",
+     "revsocks",
+     "simplehelp",
+     "sliver",
+     "the gentlemen",
+     "wormgpt"
+    ],
+    "references": [
+     "https://socradar.io/blog/inc-gentlemen-ransomware-ai-infrastructure"
+    ],
+    "adversary": "INC Ransom, The Gentlemen",
+    "malware_families": [
+     "Athena",
+     "BloodHound",
+     "Chisel",
+     "Ghost C2",
+     "INC Ransomware",
+     "Ligolo-ng",
+     "NetExec",
+     "Phantom",
+     "QuickLine",
+     "RevSocks",
+     "Sliver",
+     "WormGPT"
+    ],
+    "attack_ids": [
+     "T1003.003",
+     "T1003.006",
+     "T1005",
+     "T1021.001",
+     "T1021.002",
+     "T1036",
+     "T1053.005",
+     "T1056.002",
+     "T1057",
+     "T1059.001",
+     "T1059.006",
+     "T1070.006",
+     "T1071.001",
+     "T1072",
+     "T1074.001",
+     "T1078",
+     "T1083",
+     "T1087.002",
+     "T1090",
+     "T1105",
+     "T1110",
+     "T1114.001",
+     "T1133",
+     "T1135",
+     "T1136",
+     "T1190",
+     "T1204.002",
+     "T1210",
+     "T1219",
+     "T1486",
+     "T1489",
+     "T1490",
+     "T1555.003",
+     "T1558.003",
+     "T1566.001",
+     "T1567.002",
+     "T1572",
+     "T1583.001",
+     "T1587.001",
+     "T1588.002",
+     "T1591",
+     "T1595.002"
+    ],
+    "cve_ids": [
+     "CVE-2020-1472",
+     "CVE-2021-1675",
+     "CVE-2021-42278",
+     "CVE-2023-27532",
+     "CVE-2024-49112",
+     "CVE-2024-57727",
+     "CVE-2025-49113",
+     "CVE-2025-59718",
+     "CVE-2025-62215",
+     "CVE-2025-66567",
+     "CVE-2025-66568",
+     "CVE-2026-0300",
+     "CVE-2026-108097",
+     "CVE-2026-109618",
+     "CVE-2026-109619",
+     "CVE-2026-15409",
+     "CVE-2026-35616",
+     "CVE-2026-41089",
+     "CVE-2026-41940",
+     "CVE-2026-42208",
+     "CVE-2026-63030",
+     "CVE-2026-9082"
+    ],
+    "indicators": [
+     [
+      "domain",
+      "bossprotect.com"
+     ],
+     [
+      "domain",
+      "cloud-update.live"
+     ],
+     [
+      "domain",
+      "incadmd42ytgp4hwkejirji4m6pcbacazoeic7fc5sd27nr7it5ajyqd.onion"
+     ],
+     [
+      "domain",
+      "incblog.su"
+     ],
+     [
+      "domain",
+      "incblog4uttkxd6b4grii6k2qcj2tn5k37seep5xto3dlghyqla7u7qd.onion"
+     ],
+     [
+      "domain",
+      "incblog6qu4y4mm4zvw5nrmue6qbwtgjsxpw6b7ixzssu36tsajldoad.onion"
+     ],
+     [
+      "domain",
+      "incpaykabjqc2mtdxq6c23nqh4x6m5dkps5fr6vgdkgzp5njssx6qkid.onion"
+     ],
+     [
+      "domain",
+      "iquickline.com"
+     ],
+     [
+      "domain",
+      "mcgrawney.com"
+     ],
+     [
+      "domain",
+      "stackpathcloud.com"
+     ],
+     [
+      "domain",
+      "system-strategy.org"
+     ],
+     [
+      "domain",
+      "trulitesupport.com"
+     ],
+     [
+      "domain",
+      "z26qmezqaixjp3k6spvdpool4us6m3ei453f7wgl7gouojmp2ttkdgad.onion"
+     ],
+     [
+      "md5",
+      "16c3366c6a65802abc37874d250fa23e"
+     ],
+     [
+      "md5",
+      "548f90dd4c3d21b5c0c2af73774ae2ab"
+     ],
+     [
+      "md5",
+      "56542d2d190e7025f9eb9e5086c08b3b"
+     ],
+     [
+      "md5",
+      "66d290b4024a8eea4c097bc2e594a35b"
+     ],
+     [
+      "md5",
+      "84ace3d1da43a16cbb0c615ad10ce64b"
+     ],
+     [
+      "md5",
+      "b1db7f9845901a2451366177b6dd9805"
+     ],
+     [
+      "md5",
+      "c8426598f512934cd1c730452a24217b"
+     ],
+     [
+      "md5",
+      "cf434858f1ffbe652616b4db2138c52e"
+     ],
+     [
+      "md5",
+      "e775ad103decbc903ba03c0b65ae7e75"
+     ],
+     [
+      "sha1",
+      "2470655619454d70222ca9369d16dd975a9cd840"
+     ],
+     [
+      "sha1",
+      "2f769d3d79a5fcfcfa2ec7fdf7279102f271e741"
+     ],
+     [
+      "sha1",
+      "69a26acfec69f177c0cfed77abf7d80f315c352e"
+     ],
+     [
+      "sha1",
+      "9164d980b060efc041b00ac3b84f3700297ca914"
+     ],
+     [
+      "sha1",
+      "afc540179dfe3fec6c16ce6c9121ad496ee09342"
+     ],
+     [
+      "sha1",
+      "c5108cf0060df9d922ace04b1893dd031fc3bd50"
+     ],
+     [
+      "sha1",
+      "c7249f28dbf15d7f73fc9acbb2a105ba55f64053"
+     ],
+     [
+      "sha1",
+      "d6831ac93b8059a007dd38f3d1494e3bf4b72b17"
+     ],
+     [
+      "sha1",
+      "f9dc6467bed6954c76ecd237e1595cd106ede01a"
+     ],
+     [
+      "sha256",
+      "0ae4447d755593ee1931170d4187a07a29bf0690179acc39b7400a4c65cd07c5"
+     ],
+     [
+      "sha256",
+      "14b711bd51096796ac6b38c30e3cced197831092956a4c6ff8d1f5ebb4432212"
+     ],
+     [
+      "sha256",
+      "4286e7035096d002a0f90aca19b93504d7c69354cf0c76eb8b3c93bae2b7885a"
+     ],
+     [
+      "sha256",
+      "70f28e18e7f4083cd542e6bff6b2682f3876c5ef4bcf4323aa22a6d03d4a8a82"
+     ],
+     [
+      "sha256",
+      "7ad718a530a2913f775e62c656060af79ffde5c1f2c04138bcc068142f162a20"
+     ],
+     [
+      "sha256",
+      "ca02f60942a43d8f8b973baa3231df1f8c26328750baa2ed8d4cf07335084ebb"
+     ],
+     [
+      "sha256",
+      "ec4ba1d570601eaa1474ab7cfffafcff218a717e44e8d2d22ed0573676b0463e"
+     ],
+     [
+      "sha256",
+      "ffca6aa96572743200f9f0040a3e435766f6d7c15d6a4c72045a0cbb4db72eb4"
+     ],
+     [
+      "sha256",
+      "ffd47c59a9960a293002c4fff481f613892599191356589eb7b6950ef7465918"
+     ],
+     [
+      "vulnerability",
+      "CVE-2020-1472"
+     ],
+     [
+      "vulnerability",
+      "CVE-2021-1675"
+     ],
+     [
+      "vulnerability",
+      "CVE-2021-42278"
+     ],
+     [
+      "vulnerability",
+      "CVE-2023-27532"
+     ],
+     [
+      "vulnerability",
+      "CVE-2024-49112"
+     ],
+     [
+      "vulnerability",
+      "CVE-2024-57727"
+     ],
+     [
+      "vulnerability",
+      "CVE-2025-49113"
+     ],
+     [
+      "vulnerability",
+      "CVE-2025-59718"
+     ],
+     [
+      "vulnerability",
+      "CVE-2025-62215"
+     ],
+     [
+      "vulnerability",
+      "CVE-2025-66567"
+     ],
+     [
+      "vulnerability",
+      "CVE-2025-66568"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-0300"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-108097"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-109618"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-109619"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-15409"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-35616"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-41089"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-41940"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-42208"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-63030"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-9082"
+     ]
+    ],
+    "indicator_count": 62,
+    "digest": "c6913e21815aaa2b55643cb1ee78fd16158d79823a90e1b8794b6e82b3e030fb"
+   }
+  },
+  "alienvault_otx:6ada5f1e04fbf3494e4114a7": {
+   "why": "adversary 'UAC-0099, Sandworm' (two names)",
+   "misp_event_id": "137",
+   "misp_report_id": "161",
+   "misp_report_uuid": "31fbb334-2a51-5ef1-b504-fcc86e6e3323",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6ada5f1e04fbf3494e4114a7",
+    "record_ref": "alienvault_otx:6ada5f1e04fbf3494e4114a7",
+    "url": "https://otx.alienvault.com/pulse/6ada5f1e04fbf3494e4114a7",
+    "title": "MythicRatatoskr: An Yggdrasil-enabled backdoor deployed in a UAC-0099-Sandworm collaboration",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-10-22T19:08:14.735000+00:00",
+    "last_modified": "2026-11-21T19:00:26.421000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Agriculture"
+    ],
+    "targeted_countries": [
+     "Ukraine"
+    ],
+    "tags": [
+     "matchboil",
+     "mythicratatoskr",
+     "sdelete",
+     "yggdrasil"
+    ],
+    "references": [
+     "https://www.welivesecurity.com/en/eset-research/mythicratatoskr-yggdrasil-enabled-backdoor-deployed-uac0099-sandworm-collaboration/"
+    ],
+    "adversary": "UAC-0099, Sandworm",
+    "malware_families": [
+     "MATCHBOIL",
+     "MATCHWOK",
+     "MythicRatatoskr",
+     "SDelete"
+    ],
+    "attack_ids": [
+     "T1005",
+     "T1041",
+     "T1059.003",
+     "T1071.001",
+     "T1090.001",
+     "T1090.003",
+     "T1105",
+     "T1113",
+     "T1132.001",
+     "T1485",
+     "T1543.003",
+     "T1566.001",
+     "T1573"
+    ],
+    "cve_ids": [],
+    "indicators": [
+     [
+      "domain",
+      "0.ygg.l1qu1d.net"
+     ],
+     [
+      "domain",
+      "adomd.net"
+     ],
+     [
+      "domain",
+      "b.ygg.yt"
+     ],
+     [
+      "domain",
+      "bode.theender.net"
+     ],
+     [
+      "domain",
+      "egyptanimals.com"
+     ],
+     [
+      "domain",
+      "g.ygg.yt"
+     ],
+     [
+      "domain",
+      "helium.avevad.com"
+     ],
+     [
+      "domain",
+      "london.sabretruth.org"
+     ],
+     [
+      "domain",
+      "mlupo.duckdns.org"
+     ],
+     [
+      "domain",
+      "n.ygg.yt"
+     ],
+     [
+      "domain",
+      "s2.i2pd.xyz"
+     ],
+     [
+      "domain",
+      "spain.magicum.net"
+     ],
+     [
+      "domain",
+      "srl.newsdeef.eu"
+     ],
+     [
+      "domain",
+      "sto01.yggdrasil.hosted-by.skhron.eu"
+     ],
+     [
+      "domain",
+      "sysop.link"
+     ],
+     [
+      "domain",
+      "uztickets.com"
+     ],
+     [
+      "domain",
+      "vpn.ltha.de"
+     ],
+     [
+      "domain",
+      "y.zbin.eu"
+     ],
+     [
+      "domain",
+      "ygg-nl.incognet.io"
+     ],
+     [
+      "domain",
+      "yggdrasil.neilalexander.dev"
+     ],
+     [
+      "domain",
+      "yggdrasil.sunsung.fun"
+     ],
+     [
+      "sha1",
+      "01855153ca7a33ad5ff36451de5612dfba0dd2ca"
+     ],
+     [
+      "sha1",
+      "028ca11f3f0d8396043af7bf756231fc2f50f829"
+     ],
+     [
+      "sha1",
+      "09c816697c0c2aff9b4ff58681558ca30d04c9cd"
+     ],
+     [
+      "sha1",
+      "131a371a1e4ee78ec3b2863607c99290ec3b58a6"
+     ],
+     [
+      "sha1",
+      "4e3e6577866e4ce2ed73ca089700ae04230e768f"
+     ],
+     [
+      "sha1",
+      "69969eeb7e0a3d84c4e70193636fcf934c6aa388"
+     ],
+     [
+      "sha1",
+      "8ceb5f8bcdf4995b7164996f1429d682613bb17b"
+     ],
+     [
+      "sha1",
+      "9085896989947c0919a660352f75f6b233fc645b"
+     ],
+     [
+      "sha1",
+      "b69ef0e45b401440c0fde22046775d0c57e87415"
+     ],
+     [
+      "sha1",
+      "d5f9288daebf87ae4579945f8dc6cf235b093cfd"
+     ],
+     [
+      "sha1",
+      "d7e6a5a46c6ed3510997e91b11e51be0250fd2a2"
+     ],
+     [
+      "sha1",
+      "e29af83a07fb32eb47c28733a9382e766d53f704"
+     ],
+     [
+      "sha256",
+      "000000000143db657d1d6f80b5066dd109a4cb31f7dc6cb5d56050fffb014217"
+     ],
+     [
+      "sha256",
+      "0000000998b5ff8c0f1115ce9212f772d0427151f50fe858e6de1d22600f1680"
+     ],
+     [
+      "sha256",
+      "0000006149970f245e6cec43664bce203f2514b60a153e194f31e2b229a1339d"
+     ],
+     [
+      "sha256",
+      "5636b3af4738c3998284c4805d91209cab38921159c66a6f359f3f692af1c908"
+     ],
+     [
+      "sha256",
+      "ecbbcb3298e7d3b4196103333c3e839cfe47a6ca47602b94a6d596683f6bb358"
+     ],
+     [
+      "sha256",
+      "f91b909f43829f8b20732b3bcf80cbc4bb078dd47b41638379a078e35984c9a4"
+     ],
+     [
+      "url",
+      "http://0.ygg.l1qu1d.net:11102?key=0000000998b5ff8c0f1115ce9212f772d0427151f50fe858e6de1d22600f1680"
+     ],
+     [
+      "url",
+      "http://b.ygg.yt:443"
+     ],
+     [
+      "url",
+      "http://bode.theender.net:42169?key=f91b909f43829f8b20732b3bcf80cbc4bb078dd47b41638379a078e35984c9a4"
+     ],
+     [
+      "url",
+      "http://g.ygg.yt:443"
+     ],
+     [
+      "url",
+      "http://helium.avevad.com:1337"
+     ],
+     [
+      "url",
+      "http://london.sabretruth.org:18472"
+     ],
+     [
+      "url",
+      "http://mlupo.duckdns.org:9001"
+     ],
+     [
+      "url",
+      "http://n.ygg.yt:443"
+     ],
+     [
+      "url",
+      "http://s2.i2pd.xyz:39575"
+     ],
+     [
+      "url",
+      "http://spain.magicum.net:36900"
+     ],
+     [
+      "url",
+      "http://srl.newsdeef.eu:59999"
+     ],
+     [
+      "url",
+      "http://sto01.yggdrasil.hosted-by.skhron.eu:8884"
+     ],
+     [
+      "url",
+      "http://sysop.link:555"
+     ],
+     [
+      "url",
+      "http://vpn.ltha.de:443?key=0000006149970f245e6cec43664bce203f2514b60a153e194f31e2b229a1339d"
+     ],
+     [
+      "url",
+      "http://y.zbin.eu:7743"
+     ],
+     [
+      "url",
+      "http://ygg-nl.incognet.io:8884"
+     ],
+     [
+      "url",
+      "http://yggdrasil.neilalexander.dev:64648?key=ecbbcb3298e7d3b4196103333c3e839cfe47a6ca47602b94a6d596683f6bb358"
+     ],
+     [
+      "url",
+      "http://yggdrasil.sunsung.fun:4443"
+     ],
+     [
+      "url",
+      "https://egyptanimals.com/animals/photoalbum"
+     ],
+     [
+      "url",
+      "https://uztickets.com"
+     ]
+    ],
+    "indicator_count": 59,
+    "digest": "cdd2f1babc76048e92b2ab65f2f110e625681d2f5fabdd5b1ad5e9030e016104"
+   }
+  },
+  "alienvault_otx:6adf5e6a54877322e0ed8a09": {
+   "why": "families 'QBot' and 'QakBot - S0650' beside 'Cobalt Strike - S0154'",
+   "misp_event_id": "137",
+   "misp_report_id": "138",
+   "misp_report_uuid": "1e148a06-e069-52a8-890d-66625ff09206",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6adf5e6a54877322e0ed8a09",
+    "record_ref": "alienvault_otx:6adf5e6a54877322e0ed8a09",
+    "url": "https://otx.alienvault.com/pulse/6adf5e6a54877322e0ed8a09",
+    "title": "Beyond the Inbox: How Threat Actors Abuse Microsoft Teams External Chat for Initial Access",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-10-26T14:06:34.990000+00:00",
+    "last_modified": "2026-10-26T18:40:23.622000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [],
+    "targeted_countries": [],
+    "tags": [
+     "cobalt strike",
+     "darkgate",
+     "email bombing",
+     "external chat federation",
+     "gogrpc",
+     "it impersonation",
+     "microsoft teams",
+     "qakbot",
+     "quick assist",
+     "remote access tools",
+     "social engineering",
+     "vishing"
+    ],
+    "references": [
+     "https://arcticwolf.com/resources/blog/threat-actors-abuse-microsoft-teams-external-chat-for-initial-access/"
+    ],
+    "adversary": null,
+    "malware_families": [
+     "Cobalt Strike - S0154",
+     "DarkGate",
+     "GoGRPC",
+     "Pinkslipbot",
+     "QBot",
+     "QakBot - S0650",
+     "QuackBot"
+    ],
+    "attack_ids": [],
+    "cve_ids": [
+     "CVE-2026-76461",
+     "CVE-2026-84869",
+     "CVE-2026-85102",
+     "CVE-2026-85103"
+    ],
+    "indicators": [
+     [
+      "domain",
+      "assis-programupdate.top"
+     ],
+     [
+      "domain",
+      "data-sys-seq.top"
+     ],
+     [
+      "domain",
+      "expertassist.top"
+     ],
+     [
+      "domain",
+      "fix-it.top"
+     ],
+     [
+      "domain",
+      "get-help-systems.top"
+     ],
+     [
+      "domain",
+      "get-help.top"
+     ],
+     [
+      "domain",
+      "get-info-check.top"
+     ],
+     [
+      "domain",
+      "get-sys-info.top"
+     ],
+     [
+      "domain",
+      "get-upd-sys.top"
+     ],
+     [
+      "domain",
+      "getitconnect.top"
+     ],
+     [
+      "domain",
+      "getsysmonitor.top"
+     ],
+     [
+      "domain",
+      "getsystembridge.top"
+     ],
+     [
+      "domain",
+      "help-desk-get.top"
+     ],
+     [
+      "domain",
+      "helpdesk-call.com"
+     ],
+     [
+      "domain",
+      "helpdesk-s1x.com"
+     ],
+     [
+      "domain",
+      "helpdesk-support-office-3.com"
+     ],
+     [
+      "domain",
+      "helpdesk-support-office-4.com"
+     ],
+     [
+      "domain",
+      "helpdesk-support-us-ny.com"
+     ],
+     [
+      "domain",
+      "helpdesk-support-us3.com"
+     ],
+     [
+      "domain",
+      "helpdesk-sys.top"
+     ],
+     [
+      "domain",
+      "infoupdate-it.top"
+     ],
+     [
+      "domain",
+      "it-assistant.top"
+     ],
+     [
+      "domain",
+      "it-seccontrol.top"
+     ],
+     [
+      "domain",
+      "itdeskassist.com"
+     ],
+     [
+      "domain",
+      "kilan.com.pl"
+     ],
+     [
+      "domain",
+      "ms-system-check.top"
+     ],
+     [
+      "domain",
+      "programupdate-assis.top"
+     ],
+     [
+      "domain",
+      "saludcentro.gov.co"
+     ],
+     [
+      "domain",
+      "scan-updseq.top"
+     ],
+     [
+      "domain",
+      "scapini.com.br"
+     ],
+     [
+      "domain",
+      "sec-check-it.top"
+     ],
+     [
+      "domain",
+      "soft-network.top"
+     ],
+     [
+      "domain",
+      "soft-program.top"
+     ],
+     [
+      "domain",
+      "sys-update-check.top"
+     ],
+     [
+      "domain",
+      "techrelay.top"
+     ],
+     [
+      "domain",
+      "upd-check-soft.top"
+     ],
+     [
+      "domain",
+      "update-software.top"
+     ],
+     [
+      "domain",
+      "updsysseq.top"
+     ],
+     [
+      "domain",
+      "verifcontrol-update.top"
+     ],
+     [
+      "domain",
+      "verifsec-update.top"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-76461"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-84869"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-85102"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-85103"
+     ]
+    ],
+    "indicator_count": 44,
+    "digest": "af4d8090f457ff9409ee0b78a2bf567f61e3b3d6ac62dfea7dbfaab351dede9c"
+   }
+  },
+  "alienvault_otx:6afd5a8a1dc37870181386de": {
+   "why": "15 listed pairs, uncapped, no item edge cites the pulse (event 245)",
+   "misp_event_id": "245",
+   "misp_report_id": "4098",
+   "misp_report_uuid": "b2f1cf98-1037-5e14-b328-fb75f2ca6647",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6afd5a8a1dc37870181386de",
+    "record_ref": "alienvault_otx:6afd5a8a1dc37870181386de",
+    "url": "https://otx.alienvault.com/pulse/6afd5a8a1dc37870181386de",
+    "title": "Hackers Exploit Critical ScreenConnect Flaw to Silently Run Malware on MSP Technicians' Computers",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-11-18T07:58:02.864000+00:00",
+    "last_modified": "2026-11-18T07:59:38.975000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Technology"
+    ],
+    "targeted_countries": [],
+    "tags": [
+     "cve-2026-84869",
+     "file transfer abuse",
+     "msp",
+     "remote access",
+     "sckit",
+     "screenconnect",
+     "technician compromise",
+     "vulnerability exploitation"
+    ],
+    "references": [
+     "https://cybersecuritynews.com/critical-screenconnect-flaw/"
+    ],
+    "adversary": null,
+    "malware_families": [
+     "SCKit"
+    ],
+    "attack_ids": [],
+    "cve_ids": [
+     "CVE-2026-84869"
+    ],
+    "indicators": [
+     [
+      "domain",
+      "masterdarky.com"
+     ],
+     [
+      "ip-dst",
+      "154.30.4.248"
+     ],
+     [
+      "ip-dst",
+      "172.81.61.149"
+     ],
+     [
+      "ip-dst",
+      "178.173.246.85"
+     ],
+     [
+      "ip-dst",
+      "181.215.242.106"
+     ],
+     [
+      "ip-dst",
+      "194.15.36.33"
+     ],
+     [
+      "ip-dst",
+      "38.18.228.165"
+     ],
+     [
+      "ip-dst",
+      "38.18.228.173"
+     ],
+     [
+      "ip-dst",
+      "38.18.229.249"
+     ],
+     [
+      "ip-dst",
+      "50.114.203.14"
+     ],
+     [
+      "ip-dst",
+      "66.118.239.23"
+     ],
+     [
+      "ip-dst",
+      "98.142.247.243"
+     ],
+     [
+      "sha256",
+      "f8871b1561d5c77c297378a7f49c84de52a01ff297395544f0e95d13ef972841"
+     ],
+     [
+      "url",
+      "https://masterdarky.com/WindowsUpdate.msi"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-84869"
+     ]
+    ],
+    "indicator_count": 15,
+    "digest": "3d9d582c145159bf04958311b828a406818eadd705cc8b5a2be4f71a72beb5f0"
+   }
+  },
+  "alienvault_otx:6b0880718d39da854175cfda": {
+   "why": "family 'FinFisher - S0182' (ATT&CK software id suffix)",
+   "misp_event_id": "331",
+   "misp_report_id": "4195",
+   "misp_report_uuid": "f892d0c9-7e73-5d22-82d7-d57e8e9bcc0c",
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6b0880718d39da854175cfda",
+    "record_ref": "alienvault_otx:6b0880718d39da854175cfda",
+    "url": "https://otx.alienvault.com/pulse/6b0880718d39da854175cfda",
+    "title": "182 Banks, 38 Crypto Platforms, One Toolkit: The Godfather Tech Android Fraud Arsenal",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-11-26T18:54:41.911000+00:00",
+    "last_modified": "2026-11-27T07:47:25.108000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Finance"
+    ],
+    "targeted_countries": [],
+    "tags": [
+     "android rat",
+     "banking trojan",
+     "chinese-speaking threat",
+     "cryptocurrency theft",
+     "fisher",
+     "flying eagle",
+     "galaxy v6",
+     "mighty eagle 2.0",
+     "octopus goes overseas",
+     "overlay attack",
+     "pandav7",
+     "telegram distribution"
+    ],
+    "references": [
+     "https://www.cloudsek.com/blog/182-banks-38-crypto-platforms-one-toolkit-the-godfather-tech-android-fraud-arsenal"
+    ],
+    "adversary": "Godfather Tech",
+    "malware_families": [
+     "FinFisher - S0182",
+     "FinSpy",
+     "Flying Eagle",
+     "Galaxy V6",
+     "Mighty Eagle 2.0",
+     "Octopus Goes Overseas",
+     "PandaV7"
+    ],
+    "attack_ids": [],
+    "cve_ids": [],
+    "indicators": [
+     [
+      "domain",
+      "a2.xlopz.cn"
+     ],
+     [
+      "domain",
+      "admins.xiongmaodaxia.top"
+     ],
+     [
+      "domain",
+      "alidown3.com"
+     ],
+     [
+      "domain",
+      "beta666888.cc"
+     ],
+     [
+      "domain",
+      "esou.bond"
+     ],
+     [
+      "domain",
+      "mc.333.autos"
+     ],
+     [
+      "domain",
+      "ts5025.cc"
+     ],
+     [
+      "domain",
+      "www.yaxin000.com"
+     ],
+     [
+      "domain",
+      "xfxf.liconsinc.top"
+     ],
+     [
+      "domain",
+      "zj410wtg7.apkdown1.lol"
+     ],
+     [
+      "ip-dst",
+      "103.43.11.143"
+     ],
+     [
+      "ip-dst",
+      "14.128.50.149"
+     ],
+     [
+      "ip-dst",
+      "14.128.50.253"
+     ],
+     [
+      "sha256",
+      "136752b4546400eae540bb594173fe1b71938cc607f5ec5e454c510512b7617b"
+     ],
+     [
+      "sha256",
+      "1f77ddbbd4ebcb4903661e5b35027efa6e15bccfdf33ddaf8f1279b213c53b12"
+     ],
+     [
+      "sha256",
+      "2fe250590004f6130ff551c8a3b89d1dfad7c4fc8383a73c6e135f8d3833c643"
+     ],
+     [
+      "sha256",
+      "4a41cbd3afee7bf08f3538f606f454035f04424a1f6174a26bcc47daf75416f0"
+     ],
+     [
+      "sha256",
+      "6395097d1684d2e738b7356c7c8f444faccf2252643dc1037525c13897c49a3c"
+     ],
+     [
+      "sha256",
+      "749a7ad0e6135b08ec594a1b909563e850b443bf6a20c3f890b6296bbb77b7ca"
+     ],
+     [
+      "sha256",
+      "93015d97897b2eb2be35c5b9c787515a0531aacaf4f2da3987272dbcdfe689b3"
+     ],
+     [
+      "sha256",
+      "ac07c0ad02590d74f101072fe7d2ab6625ebade71b15b8fc882978c13f1c04c2"
+     ],
+     [
+      "sha256",
+      "b5c1612bb553597105ad39c2bdb8f29daf94563c54889731cd0b6ee2aff05a13"
+     ],
+     [
+      "sha256",
+      "b5dd0095e1dd5cf2f770139d9057b037b20c0c56a53c6a0966735243682811df"
+     ],
+     [
+      "sha256",
+      "d897e6d47118827018056034070c142cf6861edcf8209627ddf7d551009d10ef"
+     ],
+     [
+      "sha256",
+      "f55c4621bf09b497b71beb55da8fa16ed1a7c8b5f60b2274f9289f4de4166ffe"
+     ],
+     [
+      "sha256",
+      "fd813ab6570c596784b460e8d4006041b0480df29aef6b331c75d47f73d6b4d2"
+     ],
+     [
+      "url",
+      "http://ts5025.cc/ws/session"
+     ]
+    ],
+    "indicator_count": 27,
+    "digest": "211ebb9af7930e36fb697cbf645e47661e9d4d2ccfbdf821d6ec1a715b2e6f51"
+   }
+  }
+ },
+ "graph": {
+  "malware": [
+   {
+    "name": "agent tesla",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "artex",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "athena",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "banking trojan",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "blackbasta",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "bloodhound",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "castleloader",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "castlestealer",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "chisel",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "cobalt strike",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "conti",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "darkgate",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "finfisher",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "flying eagle",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "ghost c2",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "gogrpc",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "inc ransomware",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "iocontrol",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "kpot stealer",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "ligolo-ng",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "matchboil",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "matchwok",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "megamedusa",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "mythicratatoskr",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "netexec",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "netsupport rat",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "phantom",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "pinkslipbot",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "qakbot",
+    "mitre": true,
+    "merged_from": null,
+    "aliases": [
+     "QakBot",
+     "Pinkslipbot",
+     "QuackBot",
+     "QBot",
+     "QakBot - S0650"
+    ]
+   },
+   {
+    "name": "qbot",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "quackbot",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "quickline",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "revsocks",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "ryuk",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "sckit",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "sdelete",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "sliver",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "stanley",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "teampcp cloud stealer",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "totbrick",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "trickbot",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "tspy_trickload",
+    "mitre": false,
+    "merged_from": null
+   },
+   {
+    "name": "whispergate",
+    "mitre": true,
+    "merged_from": null
+   },
+   {
+    "name": "wormgpt",
+    "mitre": false,
+    "merged_from": null
+   }
+  ],
+  "threat_actors": [
+   {
+    "name": "contagious interview",
+    "merged_from": [
+     "deceptivedevelopment",
+     "tenacious pungsan"
+    ]
+   },
+   {
+    "name": "cyberav3ngers",
+    "merged_from": [
+     "cyber av3ngers"
+    ]
+   },
+   {
+    "name": "inc ransom",
+    "merged_from": [
+     "inc"
+    ]
+   },
+   {
+    "name": "magecart",
+    "merged_from": null
+   },
+   {
+    "name": "sandworm team",
+    "merged_from": [
+     "apt-c-13",
+     "frozenbarents",
+     "sandworm"
+    ]
+   },
+   {
+    "name": "teampcp",
+    "merged_from": [
+     "team pcp"
+    ]
+   },
+   {
+    "name": "the gentlemen",
+    "merged_from": [
+     "storm-2697"
+    ]
+   },
+   {
+    "name": "twonet",
+    "merged_from": null
+   },
+   {
+    "name": "uac-0099",
+    "merged_from": null
+   },
+   {
+    "name": "wizard spider",
+    "merged_from": [
+     "conti",
+     "itg23",
+     "unc1878"
+    ]
+   }
+  ],
+  "techniques": [
+   "T1003",
+   "T1003.003",
+   "T1003.006",
+   "T1005",
+   "T1008",
+   "T1016",
+   "T1016.001",
+   "T1018",
+   "T1021",
+   "T1021.001",
+   "T1021.002",
+   "T1027",
+   "T1027.002",
+   "T1036",
+   "T1036.005",
+   "T1041",
+   "T1046",
+   "T1048",
+   "T1053.003",
+   "T1053.005",
+   "T1055.002",
+   "T1055.012",
+   "T1056.001",
+   "T1056.002",
+   "T1057",
+   "T1059",
+   "T1059.001",
+   "T1059.003",
+   "T1059.004",
+   "T1059.006",
+   "T1059.007",
+   "T1070.004",
+   "T1070.006",
+   "T1071",
+   "T1071.001",
+   "T1072",
+   "T1074.001",
+   "T1078",
+   "T1082",
+   "T1083",
+   "T1087",
+   "T1087.002",
+   "T1090",
+   "T1090.001",
+   "T1090.003",
+   "T1102",
+   "T1102.002",
+   "T1105",
+   "T1110",
+   "T1113",
+   "T1114.001",
+   "T1132.001",
+   "T1133",
+   "T1135",
+   "T1136",
+   "T1140",
+   "T1176",
+   "T1185",
+   "T1190",
+   "T1204",
+   "T1204.001",
+   "T1204.002",
+   "T1210",
+   "T1213",
+   "T1219",
+   "T1485",
+   "T1486",
+   "T1489",
+   "T1490",
+   "T1497",
+   "T1497.001",
+   "T1505.003",
+   "T1518.001",
+   "T1539",
+   "T1543.003",
+   "T1547.001",
+   "T1547.006",
+   "T1552.005",
+   "T1555.003",
+   "T1558",
+   "T1558.003",
+   "T1563.001",
+   "T1566",
+   "T1566.001",
+   "T1567",
+   "T1567.002",
+   "T1571",
+   "T1572",
+   "T1573",
+   "T1573.001",
+   "T1583",
+   "T1583.001",
+   "T1584",
+   "T1585",
+   "T1586",
+   "T1587",
+   "T1587.001",
+   "T1588",
+   "T1588.002",
+   "T1589",
+   "T1590",
+   "T1591",
+   "T1592",
+   "T1593",
+   "T1594",
+   "T1595",
+   "T1595.002",
+   "T1596",
+   "T1608",
+   "T1685"
+  ],
+  "sectors": [
+   "energy",
+   "finance",
+   "healthcare"
+  ]
+ }
+}

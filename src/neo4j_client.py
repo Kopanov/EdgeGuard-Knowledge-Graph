@@ -35,6 +35,7 @@ except ImportError:
 # per-label natural-key map.
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
+import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
 import report_nodes  # noqa: E402  — 2026-11-28: the closed schema of the report nodes (stdlib at import)
 import report_records  # noqa: E402  — 2026-11-28: report sources and labels (stdlib at import)
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
@@ -6090,6 +6091,47 @@ class Neo4jClient:
                 logger.error(
                     "[REPORT-SYNC-FAILED] stage=node_states: %s%s", type(e).__name__, f" [{code}]" if code else ""
                 )
+                return None
+        return None  # pragma: no cover - the loop returns
+
+    def report_link_context_rows(self) -> Optional[Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]]:
+        """What the report link pass reads beyond its records, in one read session (2026-11-28, build spec PR5-4):
+        ``(malware_rows, actor_rows)``, the ``Malware`` nodes that hold folded names or come from MITRE
+        (``attack_software_names.CYPHER_FOLDED_FAMILIES_READ``: ``name``, ``merged_from``, ``mitre``) and every
+        ``ThreatActor`` name with its ``merged_from`` (``report_links.CYPHER_LINK_ACTORS_READ``), for
+        ``report_links.build_link_context``. A transient error is retried twice; None when the read fails (logged
+        ``[REPORT-LINK-FAILED] stage=context`` with the error type only)."""
+        if not self.driver:
+            logger.error("[REPORT-LINK-FAILED] stage=context: no connection to Neo4j")
+            return None
+        attempts = 3
+        for attempt in range(attempts):
+            try:
+                with self.driver.session(default_access_mode=READ_ACCESS) as session:
+                    malware = session.run(
+                        report_links.CYPHER_FOLDED_FAMILIES_READ,
+                        {"mitre_source": report_links.MITRE_SOURCE},
+                        timeout=NEO4J_READ_TIMEOUT,
+                    )
+                    malware_rows = [
+                        {"name": r["name"], "merged_from": r["merged_from"], "mitre": r["mitre"]} for r in malware
+                    ]
+                    actors = session.run(report_links.CYPHER_LINK_ACTORS_READ, timeout=NEO4J_READ_TIMEOUT)
+                    actor_rows = [{"name": r["name"], "merged_from": r["merged_from"]} for r in actors]
+                    return malware_rows, actor_rows
+            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+                code = getattr(e, "code", "") or ""
+                if _is_retryable_neo4j_error(e) and attempt + 1 < attempts:
+                    logger.warning(
+                        "[REPORT-LINK] context read attempt %d/%d: %s%s — retrying",
+                        attempt + 1,
+                        attempts,
+                        type(e).__name__,
+                        f" [{code}]" if code else "",
+                    )
+                    time.sleep(RETRY_DELAY_BASE * (2**attempt))
+                    continue
+                logger.error("[REPORT-LINK-FAILED] stage=context: %s%s", type(e).__name__, f" [{code}]" if code else "")
                 return None
         return None  # pragma: no cover - the loop returns
 
