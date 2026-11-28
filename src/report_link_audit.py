@@ -1,0 +1,411 @@
+"""Report links against the records MISP holds (2026-11-28): the comparison behind acceptance check 17p
+(``scripts/verify_fresh_baseline.py --misp``) and ``scripts/verify_report_links.py`` (build spec PR5-9).
+
+Two independent ways to see whether a ``ThreatReport``'s links are right:
+
+* **The plan.** A record read from MISP (``misp_report_reader``) is planned again (``report_links.plan_links``, the
+  sync's own rules, with a link context read from the graph and the node's TLP and MISP events, as the sync plans
+  it) and compared per link type with the report's EdgeGuard ``source_report`` links: a planned target that is a node
+  but has no link is ``missing``, a link to a target the plan does not name is ``extra``, a planned target that is no
+  node is ``unresolved`` (the link is MATCH-only), and a planned and linked REPORTS_ACTOR / REPORTS_MALWARE target
+  whose link's ``cited_names`` are not the plan's (the list, its order included; none and an empty list alike) is a
+  ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an enrichment merge that moved the
+  link must cite what the plan cites after it). A link whose ``link_version`` is not the plan's is counted
+  (``stale_versions``: the rules or the record moved since the link write; the next sync rebuilds it), not judged.
+* **The citations** (the oracle). An OTX indicator's ``alienvault_otx`` ``SOURCED_FROM`` cites the pulses whose
+  attributes MISP stored for it (``source_refs``, from the items' own sync): a different path from the record's lists.
+  Per uncapped report, its REPORTS_INDICATOR / REPORTS_CVE links are compared with the Indicator and CVE nodes that
+  cite it, and each difference is explained or is a defect. A linked member the node does not cite: a value MISP held
+  already from another pulse or source when this pulse listed it (``cross_event_dedup``: MISP keeps the first
+  attribute; an event not synced yet looks the same) or a node citing the most pulses an attribute carries
+  (``beyond_cap``, 1 + 500); a linked member the record does not list is a defect. A citing node without a link: a
+  member the record lists in another case only (``url_fold``), a revised record that no longer lists it
+  (``revision``: MISP keeps the attributes of every version, build spec B3) or a partner's link of the pair
+  (``partner_edge``); one the record lists, or an unrevised record that never listed it, is a defect.
+
+Ids, keys and counts only: no stated name, title or text reaches a result. Imports ``report_links`` (``config`` is
+read when a record's sectors are planned).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
+
+import report_graph_checks as rgc
+import report_links
+from graph_member_keys import record_cve_key, record_pair_key
+
+# An attribute's OTX_META cites its own pulse and at most 500 more (``misp_writer._MAX_REPORT_IDS``, pinned by a
+# test): a node citing this many pulses may lack the citation of a later one.
+CITATION_REFS_CAP = 501
+# 17p judges every capped and every restricted record and this many others (the first by the sha256 of the ref).
+SAMPLE_OTHERS = 50
+
+Key = Tuple[Any, ...]
+
+
+def sample_order(record_ref: str) -> str:
+    """The order 17p samples records in: the sha256 of the record ref (stable, independent of MISP's order)."""
+    return hashlib.sha256(record_ref.encode("utf-8")).hexdigest()
+
+
+def target_key(rel_type: str, row: Mapping[str, Any]) -> Key:
+    """The key of a planned row's target, in the order of ``report_graph_checks.LINK_TARGET_KEYS``."""
+    return tuple(row.get(field) for _prop, field in report_links.LINK_TARGETS[rel_type].keys)
+
+
+class TypeDiff(NamedTuple):
+    """One link type of one record: planned targets, links, and the differences (keys)."""
+
+    planned: int
+    linked: int
+    missing: List[Key]
+    extra: List[Key]
+    unresolved: List[Key]
+    stale_versions: int
+    # 2026-11-28: the planned and linked targets whose link cites other names than the plan (``CITED_NAME_TYPES``).
+    cited_names: Tuple[Key, ...] = ()
+
+
+# The link types whose ``cited_names`` 17p and ``verify_report_links.py`` compare with the plan: the stated names a
+# link cites depend on the graph the names resolved against (``report_links.MERGED_CITED_TYPES``); the other cited
+# lists (``cited_ids``, ``cited_industries``) are in the type's ``link_version`` already.
+CITED_NAME_TYPES: Tuple[str, ...] = (report_links.REPORTS_MALWARE, report_links.REPORTS_ACTOR)
+
+
+def planned_keys(plan: report_links.ReportLinkPlan) -> Dict[str, Set[Key]]:
+    return {t: {target_key(t, row) for row in links.rows} for t, links in plan.types.items()}
+
+
+def links_by_type(rows: Iterable[Mapping[str, Any]]) -> Dict[str, List[Tuple[Key, Any]]]:
+    """``RECORD_LINKS_QUERY`` rows of one record -> type -> [(key, link_version)] (a row without a link is skipped)."""
+    out: Dict[str, List[Tuple[Key, Any]]] = {}
+    for row in rows:
+        rel_type = row.get("type")
+        key = row.get("key")
+        if isinstance(rel_type, str) and isinstance(key, (list, tuple)):
+            out.setdefault(rel_type, []).append((tuple(key), row.get("link_version")))
+    return out
+
+
+def cited_names_by_type(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[Key, Any]]:
+    """``RECORD_LINKS_QUERY`` rows of one record -> type -> {key: the link's ``cited_names``}, for
+    ``CITED_NAME_TYPES``."""
+    out: Dict[str, Dict[Key, Any]] = {}
+    for row in rows:
+        rel_type = row.get("type")
+        key = row.get("key")
+        if rel_type in CITED_NAME_TYPES and isinstance(key, (list, tuple)):
+            out.setdefault(str(rel_type), {})[tuple(key)] = row.get("cited_names")
+    return out
+
+
+def _cited(value: Any) -> Any:
+    """A ``cited_names`` value as compared: a list as a list (none and an empty list are both None); any other stored
+    value (a scalar APOC's ``combine`` left) as itself, so it differs from every planned list."""
+    if value is None or (isinstance(value, (list, tuple)) and not value):
+        return None
+    return list(value) if isinstance(value, (list, tuple)) else value
+
+
+def unlinked_planned(
+    plans: Iterable[report_links.ReportLinkPlan], links: Mapping[str, Mapping[str, List[Tuple[Key, Any]]]]
+) -> Dict[str, Set[Key]]:
+    """Per type, the planned targets without a link: whether each is a node is read next (``TARGETS_EXIST_QUERIES``)."""
+    out: Dict[str, Set[Key]] = {}
+    for plan in plans:
+        linked = links.get(plan.record_ref) or {}
+        for rel_type, keys in planned_keys(plan).items():
+            have = {k for k, _v in linked.get(rel_type) or []}
+            out.setdefault(rel_type, set()).update(keys - have)
+    return out
+
+
+def compare_plan(
+    plan: report_links.ReportLinkPlan,
+    links: Mapping[str, List[Tuple[Key, Any]]],
+    existing: Mapping[str, Set[Key]],
+    cited: Optional[Mapping[str, Mapping[Key, Any]]] = None,
+) -> Dict[str, TypeDiff]:
+    """The record's links per type against its plan; *existing*: per type, the planned targets that are nodes;
+    *cited*: the links' ``cited_names`` (``cited_names_by_type``), compared for ``CITED_NAME_TYPES`` when given."""
+    out: Dict[str, TypeDiff] = {}
+    for rel_type, keys in planned_keys(plan).items():
+        have = links.get(rel_type) or []
+        linked = {k for k, _v in have}
+        missing = keys - linked
+        missing_nodes = sorted((k for k in missing if k in (existing.get(rel_type) or set())), key=repr)
+        cited_differ: List[Key] = []
+        if cited is not None and rel_type in CITED_NAME_TYPES:
+            stored = cited.get(rel_type) or {}
+            for row in plan.types[rel_type].rows:
+                key = target_key(rel_type, row)
+                if key in linked and _cited(stored.get(key)) != _cited(row.get("cited_names")):
+                    cited_differ.append(key)
+        out[rel_type] = TypeDiff(
+            planned=len(keys),
+            linked=len(linked),
+            missing=missing_nodes,
+            extra=sorted(linked - keys, key=repr),
+            unresolved=sorted((k for k in missing if k not in (existing.get(rel_type) or set())), key=repr),
+            stale_versions=sum(1 for _k, v in have if v != plan.version_of(rel_type)),
+            cited_names=tuple(sorted(cited_differ, key=repr)),
+        )
+    return out
+
+
+def differs(per_type: Mapping[str, TypeDiff]) -> bool:
+    """Whether a record's links differ from its plan: a missing or an extra link, or a ``cited_names`` difference."""
+    return any(d.missing or d.extra or d.cited_names for d in per_type.values())
+
+
+def select_sample(
+    refs: Iterable[str], nodes: Mapping[str, Mapping[str, Any]], *, others: int = SAMPLE_OTHERS
+) -> Dict[str, List[str]]:
+    """17p's sample of *refs* (records MISP holds whose EdgeGuard node's links are written; *nodes* by ref): every
+    capped record (``indicator_count > indicators_listed``), every restricted one (a node TLP not white, clear or
+    green) and the first *others* of the rest by ``sample_order``."""
+    capped: List[str] = []
+    restricted: List[str] = []
+    rest: List[str] = []
+    for ref in sorted(set(refs)):
+        node = nodes.get(ref) or {}
+        if _whole(node.get("indicator_count")) > _whole(node.get("indicators_listed")):
+            capped.append(ref)
+        elif node.get("tlp") not in rgc.PUBLIC_TLP:
+            restricted.append(ref)
+        else:
+            rest.append(ref)
+    return {"capped": capped, "restricted": restricted, "others": sorted(rest, key=sample_order)[: max(0, others)]}
+
+
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def plan_record(
+    record: Mapping[str, Any], node: Mapping[str, Any], ctx: report_links.LinkContext
+) -> report_links.ReportLinkPlan:
+    """The plan the sync makes of *record* for its *node* (the node's TLP and MISP events, ``_write_planned_report_links``)."""
+    return report_links.plan_links(record, ctx, tlp=node.get("tlp"), misp_event_ids=node.get("misp_event_ids") or ())
+
+
+def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[str, int]]:
+    """Per type: records compared, planned targets, links, missing, extra, unresolved, stale versions."""
+    totals: Dict[str, Dict[str, int]] = {}
+    for per_type in diffs.values():
+        for rel_type, d in per_type.items():
+            t = totals.setdefault(
+                rel_type,
+                {
+                    "records": 0,
+                    "planned": 0,
+                    "linked": 0,
+                    "missing": 0,
+                    "extra": 0,
+                    "unresolved": 0,
+                    "stale_versions": 0,
+                    "cited_names": 0,
+                },
+            )
+            t["records"] += 1
+            t["planned"] += d.planned
+            t["linked"] += d.linked
+            t["missing"] += len(d.missing)
+            t["extra"] += len(d.extra)
+            t["unresolved"] += len(d.unresolved)
+            t["stale_versions"] += d.stale_versions
+            t["cited_names"] += len(d.cited_names)
+    return totals
+
+
+def records_with_differences(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> List[str]:
+    return sorted(ref for ref, per_type in diffs.items() if differs(per_type))
+
+
+def sample_verdict(
+    diffs: Mapping[str, Mapping[str, TypeDiff]],
+    sample: Mapping[str, Sequence[str]],
+    *,
+    not_planned: int = 0,
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17p, the plan half: fails when a sampled record has a missing or an extra link of a type, or a link citing
+    other names than its plan (``cited_names``), or a record could not be planned (*not_planned*); informational when
+    nothing was sampled. Ids and counts only."""
+    differing = records_with_differences(diffs)
+    detail: Dict[str, Any] = {
+        "sampled": {group: len(refs) for group, refs in sample.items()},
+        "compared": len(diffs),
+        "by_type": diff_totals(diffs),
+        "records_with_differences": len(differing),
+        "examples": [
+            {
+                "record_ref": ref,
+                **{
+                    t: {"missing": len(d.missing), "extra": len(d.extra), "cited_names": len(d.cited_names)}
+                    for t, d in diffs[ref].items()
+                    if d.missing or d.extra or d.cited_names
+                },
+            }
+            for ref in differing[:10]
+        ],
+        "not_planned": not_planned,
+    }
+    if not diffs and not not_planned:
+        detail["note"] = "not exercised: no record of MISP has an EdgeGuard report node whose links are written"
+    return rgc.set_verdict(len(differing) + not_planned, len(diffs) + not_planned), detail
+
+
+# --------------------------------------------------------------------------- #
+# The oracle: links against the items' citations
+# --------------------------------------------------------------------------- #
+
+ORACLE_REASONS: Tuple[str, ...] = ("cross_event_dedup", "beyond_cap", "url_fold", "revision", "partner_edge")
+ORACLE_DEFECTS: Tuple[str, ...] = ("linked_not_listed", "listed_not_linked", "cited_not_listed")
+
+
+class _Listed(NamedTuple):
+    indicators: Set[Key]
+    cves: Set[str]
+    folded: Set[Key]  # (indicator type, lower-case value) of the keys, and ("*", lower-case value) of the raw values
+
+
+def _listed(record: Mapping[str, Any]) -> _Listed:
+    indicators: Set[Key] = set()
+    folded: Set[Key] = set()
+    for pair in record.get("indicators") or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2 or not isinstance(pair[1], str):
+            continue
+        misp_type, value = pair
+        folded.add(("*", value.strip().lower()))
+        if misp_type == "vulnerability":
+            continue
+        key = record_pair_key(misp_type, value)
+        if key is not None:
+            indicators.add(tuple(key))
+            folded.add((key[0], str(key[1]).lower()))
+    cves = {c for c in (record_cve_key(v) for v in record.get("cve_ids") or []) if c}
+    return _Listed(indicators, cves, folded)
+
+
+def _is_listed(member: Mapping[str, Any], listed: _Listed) -> bool:
+    key = tuple(member.get("key") or ())
+    if member.get("node") == "CVE":
+        return bool(key) and key[0] in listed.cves
+    return key in listed.indicators
+
+
+def _folds(member: Mapping[str, Any], listed: _Listed) -> bool:
+    key = tuple(member.get("key") or ())
+    if member.get("node") == "CVE" or len(key) != 2 or not isinstance(key[1], str):
+        return False
+    lowered = key[1].lower()
+    return (key[0], lowered) in listed.folded or ("*", lowered) in listed.folded
+
+
+def explain_linked_not_cited(member: Mapping[str, Any], listed: _Listed) -> str:
+    """Why a report links a member whose node does not cite it: a reason of ``ORACLE_REASONS`` or a defect."""
+    if not _is_listed(member, listed) and not _folds(member, listed):
+        return "linked_not_listed"
+    if _whole(member.get("refs")) >= CITATION_REFS_CAP:
+        return "beyond_cap"
+    return "cross_event_dedup"
+
+
+def explain_cited_not_linked(member: Mapping[str, Any], listed: _Listed, record: Mapping[str, Any]) -> str:
+    """Why a node cites a report that does not link it: a reason of ``ORACLE_REASONS`` or a defect."""
+    if member.get("partner_edge") is True:
+        return "partner_edge"
+    if _is_listed(member, listed):
+        return "listed_not_linked"
+    if _folds(member, listed):
+        return "url_fold"
+    if _whole(record.get("revision")) > 1:
+        return "revision"
+    return "cited_not_listed"
+
+
+def oracle_verdict(
+    judged: Iterable[str],
+    records: Mapping[str, Mapping[str, Any]],
+    linked_rows: Iterable[Mapping[str, Any]],
+    cited_rows: Iterable[Mapping[str, Any]],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17p, the oracle: *judged* the uncapped EdgeGuard reports whose links are written and whose record MISP holds
+    (*records*: ref -> the record), *linked_rows* / *cited_rows* the rows of ``ORACLE_LINKED_QUERY`` /
+    ``ORACLE_CITED_QUERY``. Fails on an unexplained difference; informational without a judged report."""
+    judged_refs = sorted({r for r in judged if r in records})
+    judged_set = set(judged_refs)
+    reasons = {name: 0 for name in ORACLE_REASONS}
+    defects = {name: 0 for name in ORACLE_DEFECTS}
+    differing: Set[str] = set()
+    defect_refs: Dict[str, Set[str]] = {name: set() for name in ORACLE_DEFECTS}
+    listed_of: Dict[str, _Listed] = {}
+
+    def listed(ref: str) -> _Listed:
+        if ref not in listed_of:
+            listed_of[ref] = _listed(records[ref])
+        return listed_of[ref]
+
+    linked_total = cited_total = 0
+    for row in linked_rows:
+        ref = row.get("record_ref")
+        if ref not in judged_set:
+            continue
+        linked_total += _whole(row.get("linked"))
+        for member in row.get("not_cited") or []:
+            differing.add(str(ref))
+            why = explain_linked_not_cited(member, listed(str(ref)))
+            (defects if why in defects else reasons)[why] += 1
+            if why in defect_refs:
+                defect_refs[why].add(str(ref))
+    for row in cited_rows:
+        ref = row.get("record_ref")
+        if ref not in judged_set:
+            continue
+        cited_total += _whole(row.get("cited"))
+        for member in row.get("not_linked") or []:
+            differing.add(str(ref))
+            why = explain_cited_not_linked(member, listed(str(ref)), records[str(ref)])
+            (defects if why in defects else reasons)[why] += 1
+            if why in defect_refs:
+                defect_refs[why].add(str(ref))
+    detail: Dict[str, Any] = {
+        "judged_records": len(judged_refs),
+        "links": linked_total,
+        "citations": cited_total,
+        "records_matching_exactly": len(judged_refs) - len(differing),
+        "records_with_differences": len(differing),
+        "explained": reasons,
+        "defects": defects,
+        "defect_examples": {k: sorted(v)[:10] for k, v in defect_refs.items() if v},
+    }
+    if not judged_refs:
+        detail["note"] = "not exercised: no uncapped report whose record MISP holds has its links written"
+    return rgc.set_verdict(sum(defects.values()), len(judged_refs)), detail
+
+
+__all__ = [
+    "CITATION_REFS_CAP",
+    "ORACLE_DEFECTS",
+    "ORACLE_REASONS",
+    "SAMPLE_OTHERS",
+    "TypeDiff",
+    "compare_plan",
+    "diff_totals",
+    "cited_names_by_type",
+    "differs",
+    "explain_cited_not_linked",
+    "explain_linked_not_cited",
+    "links_by_type",
+    "oracle_verdict",
+    "plan_record",
+    "planned_keys",
+    "records_with_differences",
+    "sample_order",
+    "sample_verdict",
+    "select_sample",
+    "target_key",
+    "unlinked_planned",
+]

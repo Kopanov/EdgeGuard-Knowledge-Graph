@@ -874,11 +874,15 @@ class TestOrder:
         assert sync.run(incremental=False) is True, sync._last_sync_failure_reason
         # smallest first (201 and 150 hold 3 attributes), 302 deferred, then the retry of 150
         assert order[:4] == [f"event {ICS_EVENT}", "event 150", f"event {OTX_EVENT}", "event 150"]
+        # 2026-11-28: the link pass after the node writes (one context read, one link write over every record),
+        # before the sector labels (build spec §3.1)
         assert order[4:] == [
             "report phase",
             "report_node_states",
             "merge_reports_batch",
             "merge_reports_batch",
+            "report_link_context_rows",
+            "write_report_links",
             "apply_sector_labels",
         ]
 
@@ -896,11 +900,20 @@ class TestOrder:
         sync = _phase(_events(201), graph, "full")
         assert sync.stats["report_errors"] == 1 and graph.writes == []
 
-    def test_nothing_listed_on_an_incremental_run_reads_nothing(self):
+    def test_nothing_listed_on_an_incremental_run_reads_only_the_node_states(self):
+        """2026-11-28 (PR5-7): with nothing listed, the phase reads the node states once to see whether a record is
+        due for re-linking; none is, so nothing else is read or written."""
         graph = ReportGraph()
         sync = _syncer(ReportMisp({}), graph)
         sync._run_report_phase("incremental")
-        assert graph.calls == [] and sync.stats["report_errors"] == 0
+        assert graph.calls == ["report_node_states"] and sync.stats["report_errors"] == 0
+
+    def test_nothing_listed_and_a_failed_state_read_is_a_report_error(self):
+        graph = ReportGraph()
+        graph.fail_states = True
+        sync = _syncer(ReportMisp({}), graph)
+        sync._run_report_phase("incremental")
+        assert graph.calls == ["report_node_states"] and sync.stats["report_errors"] == 1
 
     def test_a_failed_node_write_is_a_report_error(self):
         graph = ReportGraph()
@@ -990,15 +1003,22 @@ class TestOrder:
 def test_the_summary_line_counts_every_outcome(monkeypatch, caplog):
     events = _events(201, 302)
     events[OTX_EVENT]["EventReport"].append(_broken_block(_otx_row(GREEN_OTX, "9102")))
-    sync = _runner(monkeypatch, ReportMisp(events), ReportGraph(), [index_row(201), index_row(302)])
+    graph = ReportGraph()
+    sync = _runner(monkeypatch, ReportMisp(events), graph, [index_row(201), index_row(302)])
     with caplog.at_level(logging.INFO):
         assert sync.run(incremental=False) is True
     lines = [r for r in caplog.records if r.getMessage().startswith("[REPORT-SYNC] mode=")]
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    # 2026-11-28: the stand-in graph holds no target, so every member the plans state is unresolved; the total comes
+    # from the plans the writer got (it follows the shipped actor reference, revoked map and key rules: 87 on
+    # 2026-11-28), so a reference update does not break this test of the summary line
+    plans = [plan for written, _rebuild in graph.link_writes for plan in written]
+    unresolved = sum(links.members for plan in plans for links in plan.types.values())
+    assert len(plans) == 7 and unresolved > 0
     assert lines[0].getMessage() == (
         "[REPORT-SYNC] mode=full: 8 report rows in 2 events (alienvault_otx 3, cisa_ics 5); 7 written, 0 unchanged, "
         "0 duplicates, 0 deleted in MISP, 0 rejected, 1 invalid, 0 not records, 0 failed; 0 unreadable items; "
-        "0 deletions refused; links: 0 created, 0 deleted, 0 unresolved; 0 re-links deferred"
+        f"0 deletions refused; links: 0 created, 0 deleted, {unresolved} unresolved; 0 re-links deferred"
     )
 
 
@@ -1557,14 +1577,17 @@ class TestUnboundRowsWithANode:
         assert sync.stats["report_nodes_restricted_unbound"] == 0 and sync.stats["report_unbound_rows_with_node"] == 1
 
     def test_an_unbound_row_of_a_public_record_is_counted_and_left_as_it_is(self):
+        """2026-11-28: the node is only held out of the re-link pass (``relink_held_at``), nothing else changes."""
         graph = _seeded_graph(201)
         ref = _ref_of(ICS_ROWS[0])
         before = copy.deepcopy(graph.nodes[ref])
         events = _events(201)
         events[ICS_EVENT]["EventReport"][0] = _broken_block(events[ICS_EVENT]["EventReport"][0])
         sync = _phase(events, graph, "incremental")
-        assert graph.nodes[ref] == before and graph.restricts == []
-        assert sync.stats["report_unbound_rows_with_node"] == 1
+        held = graph.nodes[ref].pop(rn.RELINK_HELD_AT)
+        assert held is not None and graph.nodes[ref] == before and graph.restricts == []
+        assert graph.holds == [("VulnerabilityAdvisory", [ref])]
+        assert sync.stats["report_unbound_rows_with_node"] == 1 and sync.stats["report_relink_held"] == 1
 
     def test_a_carried_report_level_counts_for_a_row_read_through_the_index(self):
         graph = _seeded_graph(201)

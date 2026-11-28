@@ -535,12 +535,15 @@ class TestEnrichment:
         edge_props = enrichment_jobs._ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS
         assert {"zone", "source", "misp_event_ids", "aliases"} <= set(node_props)
         # 2026-10 (explainability): ``cited_ids`` is an edge provenance list as well; 2026-10-16 (sector
-        # evidence): so are the zone lists of a SOURCED_FROM edge
+        # evidence): so are the zone lists of a SOURCED_FROM edge; 2026-11-28 (report links): so are the names and
+        # industries a report link cites
         assert set(edge_props) == {
             "sources",
             "source_refs",
             "misp_event_ids",
             "cited_ids",
+            "cited_names",
+            "cited_industries",
             "zones",
             "stated_zones",
             "stated_refs",

@@ -1,0 +1,357 @@
+"""``scripts/verify_report_links.py`` on fakes (2026-11-28, build spec PR5-9).
+
+The script reads the report records MISP holds (``misp_report_reader``, faked here with the records of the test MISP)
+and each ThreatReport's links from Neo4j (``_post``, faked by a graph that answers as the sync left it), plans every
+record again and compares member by member. These tests show which records it compares (the collectors' lists left
+out, ``--record``, ``--sample`` by the sha256 of the ref), what it reports (counts per type, never a member value), the
+case-insensitive duplicate diagnostic, and its exit codes (1 only for a record whose links are written; 2 when MISP or
+the state file cannot be read).
+
+Real data: the OTX records ``alienvault_otx_otx_actor_malware_energy`` and ``alienvault_otx_otx_url_host_case_fold`` of
+``tests/fixtures/report_records_live_2026_11_27`` (TLP:WHITE, the iMac's test MISP of 2026-11-27).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+for _p in (TESTS.parent / "src", TESTS.parent / "scripts"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+os.environ.setdefault("NEO4J_PASSWORD", "unit-test")
+os.environ.setdefault("MISP_API_KEY", "unit-test")
+
+import verify_report_links as vrl  # noqa: E402
+
+import misp_report_reader as mrr  # noqa: E402
+import report_graph_checks as rgc  # noqa: E402
+import report_link_audit as audit  # noqa: E402
+import report_links as rl  # noqa: E402
+import report_records as rr  # noqa: E402
+from attack_revoked import load_revoked_ids  # noqa: E402
+from canonical_threat_actors import load_canonical_reference  # noqa: E402
+
+LIVE = TESTS / "fixtures" / "report_records_live_2026_11_27" / "records"
+NAMES = ("alienvault_otx_otx_actor_malware_energy", "alienvault_otx_otx_url_host_case_fold")
+
+
+def _records() -> List[Dict[str, Any]]:
+    out = []
+    for name in NAMES:
+        payload = json.loads((LIVE / f"{name}.json").read_text(encoding="utf-8"))
+        record = rr.record_from_content(payload["event_report_index_row"]["EventReport"]["content"])
+        assert record is not None
+        out.append(record)
+    return out
+
+
+def _misp(records) -> mrr.MispReports:
+    out = mrr.MispReports(unbound={"alienvault_otx": []})
+    for record in records:
+        ref = record["record_ref"]
+        out.records[ref] = mrr.MispRecord(
+            ref, rr.SOURCE_OTX, rr.record_uuid(record), "137", ("137",), 1, record["tlp"], record["digest"], record
+        )
+    return out
+
+
+class FakeGraph:
+    """The graph as the sync left it for *records*: every planned target a node and linked, except the changes."""
+
+    def __init__(self, records, *, drop=None, extra=None, pending=(), unresolved=None, folds=(), cited=None):
+        ctx = rl.build_link_context(reference=load_canonical_reference(), revoked=load_revoked_ids())
+        self.nodes = []
+        self.links: Dict[str, List[Dict[str, Any]]] = {}
+        self.unresolved = set(unresolved or ())
+        self.folds = list(folds)
+        self.statements: List[str] = []
+        for record in records:
+            ref = record["record_ref"]
+            node = {
+                "label": rgc.THREAT_REPORT,
+                "record_ref": ref,
+                "managed": True,
+                "tlp": record["tlp"],
+                "links_pending": ref in pending,
+                "misp_event_ids": ["137"],
+                "indicator_count": record.get("indicator_count"),
+                "indicators_listed": len(record.get("indicators") or []),
+            }
+            self.nodes.append(node)
+            plan = audit.plan_record(record, node, ctx)
+            rows = [
+                {
+                    "record_ref": ref,
+                    "type": t,
+                    "key": list(audit.target_key(t, row)),
+                    "link_version": links.link_version,
+                    # the names the link cites, as the writer sets them (``cited``: (ref, type) -> other names)
+                    "cited_names": (cited or {}).get((ref, t), row.get("cited_names")),
+                }
+                for t, links in plan.types.items()
+                for row in links.rows
+                if (t, audit.target_key(t, row)) not in self.unresolved
+            ]
+            if drop and drop[0] == ref:
+                gone = next(r for r in rows if r["type"] == drop[1])
+                rows = [r for r in rows if r is not gone]
+            if extra and extra[0] == ref:
+                rows.append({"record_ref": ref, "type": extra[1], "key": extra[2], "link_version": "x"})
+            self.links[ref] = rows
+
+    def __call__(self, statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180):
+        params = params or {}
+        self.statements.append(statement)
+        if statement == rgc.MISP_MATCH_NODES_QUERY:
+            return [dict(n) for n in self.nodes]
+        if statement == rgc.RECORD_LINKS_QUERY:
+            return [dict(r) for ref in params["refs"] for r in self.links.get(ref) or []]
+        for rel_type, query in rgc.TARGETS_EXIST_QUERIES.items():
+            if statement == query:
+                return [{"key": k} for k in params["keys"] if (rel_type, tuple(k)) not in self.unresolved]
+        if statement == rgc.CASE_FOLD_MATCH_QUERY:
+            self.fold_params = params
+            return [dict(f) for f in self.folds]
+        return []  # the link context reads (no folded malware, no actor)
+
+
+def _verify(graph, records, **kw):
+    return vrl.verify(_misp(records), post=graph, **kw)
+
+
+def test_a_graph_as_the_sync_left_it_has_no_difference():
+    records = _records()
+    result = _verify(FakeGraph(records), records)
+    assert result["records"] == 2 and result["differing_written"] == [] and result["not_planned"] == 0
+    assert result["by_type"]["REPORTS_INDICATOR"]["missing"] == 0
+    assert {r["record_ref"] for r in result["results"]} == {r["record_ref"] for r in records}
+
+
+def test_a_missing_and_an_extra_link_are_counted_per_type_without_their_values():
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"), extra=(ref, "REPORTS_CVE", ["CVE-2026-99999"]))
+    result = _verify(graph, records)
+    assert result["differing_written"] == [ref]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"]["REPORTS_INDICATOR"]["missing"] == 1 and item["types"]["REPORTS_CVE"]["extra"] == 1
+    assert "CVE-2026-99999" not in json.dumps(result)
+    # a planned target that is no node is unresolved, not missing
+    technique = next((r["type"], tuple(r["key"])) for r in graph.links[ref] if r["type"] == "REPORTS_TECHNIQUE")
+    result = _verify(FakeGraph(records, unresolved=[technique]), records)
+    assert result["differing_written"] == [] and result["by_type"]["REPORTS_TECHNIQUE"]["unresolved"] == 1
+
+
+def test_a_record_with_pending_links_is_reported_and_does_not_fail(monkeypatch, capsys):
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"), pending=[ref])
+    result = _verify(graph, records)
+    assert result["differing_written"] == [] and result["differing_pending"] == [ref]
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    assert vrl.main([]) == 0
+    out = capsys.readouterr().out
+    assert f"[PENDING] {ref}" in out and "0 differ with their links written, 1 with their links pending" in out
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    monkeypatch.setattr(vrl, "_post", graph)
+    assert vrl.main(["--json"]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["differing_written"] == [ref]
+
+
+def test_the_lists_the_record_option_and_the_sample_choose_the_records():
+    records = _records()
+    refs = sorted(r["record_ref"] for r in records)
+    nodes = {ref: {} for ref in refs}
+    misp = _misp(records)
+    chosen, left = vrl.choose_records(misp, nodes, excluded=[refs[0]])
+    assert chosen == [refs[1]] and left["excluded"] == 1
+    chosen, left = vrl.choose_records(misp, {refs[0]: {}})
+    assert chosen == [refs[0]] and left["without_node"] == 1
+    chosen, left = vrl.choose_records(misp, nodes, records=[refs[1]])
+    assert chosen == [refs[1]] and left["not_asked"] == 1
+    chosen, left = vrl.choose_records(misp, nodes, sample=1)
+    assert chosen == [min(refs, key=audit.sample_order)] and left["not_asked"] == 1
+    # a CISA ICS record is no ThreatReport: never compared here
+    ics = mrr.MispRecord("cisa_ics:ICSA-1", "cisa_ics", "u", "152", ("152",), 1, "white", "d", {})
+    misp.records[ics.record_ref] = ics
+    assert vrl.choose_records(misp, dict(nodes, **{ics.record_ref: {}}))[0] == refs
+
+
+def test_an_unresolved_member_misp_dropped_as_a_case_duplicate_is_diagnosed_never_linked():
+    unresolved = {
+        "alienvault_otx:a": [("url", "https://Example.test/A"), ("ipv4", "203.0.113.1"), ("filename", "Evil.EXE")],
+        "alienvault_otx:b": [("url", "https://Example.test/A")],
+    }
+    events = {"alienvault_otx:a": ["302"], "alienvault_otx:b": ["137"]}
+    seen: Dict[str, Any] = {}
+
+    def post(statement, params=None, timeout=180):
+        seen.update(params or {})
+        return [
+            {"indicator_type": "url", "value": "https://example.test/A", "misp_event_ids": ["302"]},
+            {"indicator_type": "filename", "value": "Evil.EXE", "misp_event_ids": ["302"]},
+        ]
+
+    assert vrl.case_fold_matches(unresolved, events, post) == {"alienvault_otx:a": 1}
+    assert seen["types"] == list(vrl.CASE_FOLD_TYPES)
+    assert set(seen["lowered"]) == {"url|https://example.test/a", "filename|evil.exe"}, "no ipv4 member is asked"
+    assert vrl.case_fold_matches({"x": [("ipv4", "203.0.113.1")]}, {}, post) == {}
+
+
+def test_the_diagnostic_reaches_the_result():
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records)
+    ref = records[1]["record_ref"]
+    url_rows = [r for r in graph.links[ref] if r["type"] == "REPORTS_INDICATOR" and r["key"][0] == "url"]
+    assert url_rows, "the record lists urls"
+    key = tuple(url_rows[0]["key"])
+    graph = FakeGraph(
+        records,
+        unresolved=[("REPORTS_INDICATOR", key)],
+        folds=[{"indicator_type": "url", "value": key[1].upper(), "misp_event_ids": ["137"]}],
+    )
+    result = _verify(graph, records)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["unresolved_case_fold_matches_in_event"] == 1 and result["case_fold_matches"] == 1
+    assert result["differing_written"] == [], "a diagnostic, never a link"
+
+
+def test_the_diagnostic_looks_in_the_events_of_the_pulse_s_attributes():
+    """Review fix 2026-11-28: an OTX record sits in a companion "-reports" event (here 137, as 3,021 of 3,151 live
+    records) that holds no attribute; its pulse's attributes, and so MISP's case-duplicate drop, are in the OTX day
+    events its linked Indicators name (here 302). The case variant shares event 302 only: it is found."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records)
+    url_rows = [r for r in graph.links[ref] if r["type"] == "REPORTS_INDICATOR" and r["key"][0] == "url"]
+    key = tuple(url_rows[0]["key"])
+    graph = FakeGraph(
+        records,
+        unresolved=[("REPORTS_INDICATOR", key)],
+        folds=[{"indicator_type": "url", "value": key[1].upper(), "misp_event_ids": ["302"]}],
+    )
+    assert {tuple(n["misp_event_ids"]) for n in graph.nodes} == {("137",)}, "the report nodes name event 137 only"
+    for rows in graph.links.values():
+        for row in rows:
+            if row["type"] == "REPORTS_INDICATOR":
+                row["target_event_ids"] = ["302"]
+    result = _verify(graph, records)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["unresolved_case_fold_matches_in_event"] == 1 and result["case_fold_matches"] == 1
+    assert result["differing_written"] == [], "a diagnostic, never a link"
+    assert vrl.attribute_events(["137"], [{"type": "REPORTS_INDICATOR", "target_event_ids": ["302", 303]}]) == {
+        "137",
+        "302",
+        "303",
+    }
+    assert vrl.attribute_events(None, [{"type": "REPORTS_CVE", "target_event_ids": ["9"]}]) == set()
+
+
+def test_a_link_citing_other_names_than_the_plan_differs_and_fails_without_naming_them(monkeypatch, capsys):
+    """D1 (2026-11-28): a malware family link of a record whose links are written cites a name the plan does not (as a
+    link an enrichment merge moved without its names would): the record differs (exit 1), per type the count only."""
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]})
+    result = _verify(graph, records)
+    assert result["differing_written"] == [ref]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"][rl.REPORTS_MALWARE] == {
+        "planned": 1,
+        "linked": 1,
+        "missing": 0,
+        "extra": 0,
+        "unresolved": 0,
+        "stale_versions": 0,
+        "cited_names": 1,
+    }
+    assert result["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
+    assert "PlantedName" not in json.dumps(result), "counts only"
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main([]) == 1
+    printed = capsys.readouterr().out
+    assert f"[DIFF] {ref}" in printed and '"cited_names": 1' in printed and "PlantedName" not in printed
+    pending = FakeGraph(records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]}, pending={ref})
+    assert _verify(pending, records)["differing_pending"] == [ref], "a pending record is rebuilt by the next sync"
+
+
+def test_the_link_read_returns_the_indicator_events_as_ids_only():
+    query = rgc.RECORD_LINKS_QUERY
+    assert "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN" in query and "t.misp_event_ids" in query
+    assert query.rstrip().endswith("END AS target_event_ids")
+
+
+def test_misp_and_the_state_file_failures_exit_2(monkeypatch, tmp_path, capsys):
+    def refused(reader):
+        raise mrr.MispReadError("GET /events/index/limit:500/page:1: HTTP 403")
+
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", refused)
+    assert vrl.main([]) == 2
+    assert "HTTP 403" in capsys.readouterr().err
+    bad = tmp_path / "state.json"
+    bad.write_text("not json")
+    assert vrl.main(["--report-state", str(bad)]) == 2
+    assert capsys.readouterr().err.startswith("ERROR: cannot read ")
+
+
+def test_the_report_state_leaves_the_listed_records_out(monkeypatch, tmp_path, capsys):
+    records = _records()
+    ref = records[0]["record_ref"]
+    state = tmp_path / "checkpoint.json"
+    state.write_text(json.dumps({"otx": {"incremental": {"report_pending": [{"record_ref": ref}]}}}))
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main(["--report-state", str(state), "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["left_out"]["excluded"] == 1 and printed["records"] == 1
+
+
+@pytest.mark.parametrize("state_key", [rgc.PENDING_STATE_KEY, rgc.NOT_IN_MISP_STATE_KEY])
+def test_a_record_on_either_collector_list_is_left_out_and_its_difference_does_not_fail(
+    state_key, monkeypatch, tmp_path, capsys
+):
+    """PR5-9: a record on ``report_pending`` or on ``report_not_in_misp`` (here the second record, whose links differ
+    from its plan) is left out with ``--report-state``; without the flag the same graph exits 1."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main(["--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["differing_written"] == [ref]
+    entry = {"record_ref": ref, "reason": "given_up", "at": "2026-11-27T00:00:00Z"}
+    state = tmp_path / "checkpoint.json"
+    state.write_text(json.dumps({"otx": {"incremental": {state_key: [entry]}}}))
+    assert vrl.main(["--report-state", str(state), "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["left_out"]["excluded"] == 1 and printed["records"] == 1
+    assert [r["record_ref"] for r in printed["results"]] == [records[0]["record_ref"]]
+
+
+def test_the_script_writes_nothing():
+    """Every statement it sends is a read of ``report_graph_checks`` or of the link context."""
+    records = _records()
+    graph = FakeGraph(records)
+    _verify(graph, records)
+    for statement in graph.statements:
+        upper = statement.upper()
+        assert not any(w in upper for w in ("MERGE ", "CREATE ", "SET ", "DELETE ", "REMOVE ")), statement[:80]
+    source = (TESTS.parent / "scripts" / "verify_report_links.py").read_text(encoding="utf-8")
+    assert '"accessMode": "Read"' in source

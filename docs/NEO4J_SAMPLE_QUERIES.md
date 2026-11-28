@@ -378,7 +378,8 @@ domain. Measure ICS through the links into ICS techniques (`IMPLEMENTS_TECHNIQUE
 `SUBTECHNIQUE_OF`) and `IN_TACTIC` from an ICS technique to an ICS tactic:
 
 ```cypher
-// Links into ATT&CK for ICS techniques, by relationship type and start label
+// Links into ATT&CK for ICS techniques, by relationship type and start label (a ThreatReport's REPORTS_TECHNIQUE
+// rows count the OTX reports that list an ICS technique)
 MATCH (n)-[r]->(t:Technique {attack_domain: 'ics'})
 RETURN type(r) AS rel, labels(n)[0] AS label, count(*) AS links, count(DISTINCT n) AS nodes
 ORDER BY links DESC
@@ -401,6 +402,61 @@ LIMIT 25
 
 ---
 
+## Threat reports
+
+A `ThreatReport` is one OTX pulse as its report record in MISP states it ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)); its links name the members the record states (`REPORTS_INDICATOR`, `REPORTS_CVE`, `REPORTS_MALWARE`, `REPORTS_ACTOR`, `REPORTS_TECHNIQUE`, `STATES_TARGETED_SECTOR`). An amber or red report keeps its links but holds no title or summary: filter on `tlp` before reading text. These queries are for analysts; they are not written for the partner's query guard, which does not yet accept the TLP literals or the report vocabulary.
+
+### The newest public reports on the energy sector
+
+```cypher
+MATCH (r:ThreatReport)-[:STATES_TARGETED_SECTOR]->(:Sector {name: 'energy'})
+WHERE r.tlp IN ['clear','white','green'] AND r.published IS NOT NULL
+WITH r ORDER BY r.published DESC LIMIT 5
+RETURN r.title AS title, r.published AS published, r.targeted_country_codes AS countries,
+       r.summary AS summary, r.url AS url,
+       [(r)-[:REPORTS_MALWARE]->(m:Malware) | m.name] AS malware,
+       [(r)-[:REPORTS_ACTOR]->(a:ThreatActor) | a.name] AS actors,
+       [(r)-[:REPORTS_CVE]->(c:CVE) | c.cve_id] AS cves
+ORDER BY published DESC LIMIT 5
+```
+
+`published` is a DATE_TIME (`date(r.published)` gives the day). Count a sector's reports by `STATES_TARGETED_SECTOR` or by the indicators' `TARGETS {match_type: 'otx_industries'}`, never both: they are one statement of the pulse read two ways.
+
+### A report's members by type
+
+```cypher
+MATCH (r:ThreatReport {record_ref: $ref})-[e]->(t)
+WHERE type(e) IN ['REPORTS_INDICATOR', 'REPORTS_CVE', 'REPORTS_MALWARE', 'REPORTS_ACTOR', 'REPORTS_TECHNIQUE',
+                  'STATES_TARGETED_SECTOR']
+RETURN type(e) AS type, e.match_type AS evidence, count(t) AS members,
+       collect(coalesce(t.value, t.cve_id, t.mitre_id, t.name))[..10] AS first_members
+ORDER BY type
+```
+
+### The members beyond a capped report's list
+
+A capped record lists only the first of its pulse's indicators (`indicator_count > indicators_listed`); the others are linked through the indicators' own pulse citations, labelled `otx_pulse_attribute`:
+
+```cypher
+MATCH (r:ThreatReport) WHERE r.indicator_count > r.indicators_listed
+OPTIONAL MATCH (r)-[e:REPORTS_INDICATOR {match_type: 'otx_pulse_attribute'}]->(i:Indicator)
+RETURN r.record_ref AS report, r.indicator_count AS in_the_pulse, r.indicators_listed AS listed,
+       count(i) AS linked_beyond_the_list, r.indicators_beyond_cap_unlinked AS not_in_the_graph
+ORDER BY in_the_pulse DESC
+```
+
+### Reports with members no node stands for
+
+```cypher
+MATCH (r:ThreatReport) WHERE r.unresolved_total > 0
+RETURN r.record_ref AS report, r.unresolved_indicators AS indicators, r.unresolved_cves AS cves,
+       r.unresolved_malware AS malware, r.unresolved_actors AS actors, r.unresolved_techniques AS techniques,
+       r.links_retry_after AS next_try
+ORDER BY r.unresolved_total DESC LIMIT 25
+```
+
+`scripts/verify_report_links.py --record <ref>` compares one report member by member with its record in MISP.
+
 *Save queries to test the prototype*
 
 _Last updated: 2026-11-28_
@@ -408,6 +464,7 @@ _Last updated: 2026-11-28_
 ## History
 
 - 2026-11-28 — Samples: exploit URLs of KEV CVEs, techniques and software by ATT&CK platform, revoked ids a technique replaces; a platform filter now works, and `detection` is absent.
+- 2026-11-28 — Threat reports: the newest public reports on a sector, a report's members by type, the members beyond a capped report's list and the reports with unresolved members; the ICS link count notes the reports' `REPORTS_TECHNIQUE` rows.
 - 2026-11-08 — Technique sample: `detection` is always an empty string; the platforms are in `raw_data` on the `SOURCED_FROM` edge, not on the node.
 - 2026-11-02 — Label note: `:Vulnerability` is empty on a graph the pipeline builds, as no step creates such a node (the note gave the production snapshot of 2026-05-25: 99,757 `:CVE`, 0 `:Vulnerability`).
 - 2026-11-02 — Sector labels: campaigns get theirs from `build_campaign_nodes`, after the sync.

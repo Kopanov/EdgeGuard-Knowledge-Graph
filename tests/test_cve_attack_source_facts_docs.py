@@ -90,3 +90,14 @@ def test_each_changed_file_records_the_change_in_its_history(name, topic):
     (updated,) = re.findall(r"_Last updated: (\d{4}-\d{2}-\d{2})_", text)
     assert updated >= CHANGE_DATE, name
     assert not [b for b in bullets if re.search(r"#\d{3}\b", b)], "no PR numbers"
+
+
+def test_every_checklist_command_that_writes_the_kept_acceptance_json_applies_the_cve_gate():
+    """The JSON kept with the baseline record applies the CVE source facts gate (2026-11-28 review): every acceptance
+    command of the checklist that writes ``baseline_acceptance.json`` passes ``--require-cve-source-facts``, the
+    command with ``--misp`` included."""
+    text = (DOCS / "BASELINE_LAUNCH_CHECKLIST.md").read_text(encoding="utf-8").split("\n## History", 1)[0]
+    joined = text.replace("\\\n", " ")
+    commands = re.findall(r"verify_fresh_baseline\.py[^`\n]*>\s*baseline_acceptance\.json", joined)
+    assert len(commands) >= 4 and any("--misp" in c for c in commands), commands
+    assert [c for c in commands if "--require-cve-source-facts" not in c] == []

@@ -410,6 +410,7 @@ class TestMergeOnNeo4j:
                 strategy=enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY,
                 mitre_source="mitre_attck",
                 reference_canonicals=[],
+                report_citations={},  # 2026-11-28: the report links' names, from the batch's citation read
             ).single()
         assert record["merged"] == 0  # clop is not ATT&CK-sourced and not named; unc2452 is ATT&CK-sourced
         assert "cl0p" in _names(driver) and "unc2452" in _names(driver)

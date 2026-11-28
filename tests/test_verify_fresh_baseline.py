@@ -17,6 +17,7 @@ import os
 import re
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, FrozenSet, List, Optional
@@ -58,8 +59,29 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
         for t in ("HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40")
     },
     "SOURCED_FROM": frozenset({"source", "source_refs", "misp_event_ids"}),
+    # 2026-11-28: a report record's links (``Neo4jClient.write_report_links`` and the capped join) also state the
+    # record's confidence, TLP and link version.
+    **{
+        t: _LISTS | {"match_type", "confidence_score", "tlp", "link_version"}
+        for t in (
+            "REPORTS_INDICATOR",
+            "REPORTS_MALWARE",
+            "REPORTS_ACTOR",
+            "REPORTS_CVE",
+            "REPORTS_TECHNIQUE",
+            "STATES_TARGETED_SECTOR",
+        )
+    },
 }
 _SCAN_PROPS = ("sources", "source_refs", "misp_event_ids", "match_type", "source", "evidence_types")
+# The scan columns of the report link types (2026-11-28): the 22 other types keep ``_SCAN_PROPS`` (some of their
+# writers set ``tlp`` or ``confidence_score`` on some rows only, which no contract promises).
+_REPORT_LINK_TYPES = frozenset(t for t, props in _WRITTEN_BY_TYPE.items() if "link_version" in props)
+_REPORT_SCAN_PROPS = _SCAN_PROPS + ("confidence_score", "tlp", "link_version")
+
+
+def _scan_props(rel_type: str):
+    return _REPORT_SCAN_PROPS if rel_type in _REPORT_LINK_TYPES else _SCAN_PROPS
 
 
 def _scan_row(rel_type, edges=10, managed=None, written=None, empty_events=0, legacy=0):
@@ -67,7 +89,7 @@ def _scan_row(rel_type, edges=10, managed=None, written=None, empty_events=0, le
     managed = edges if managed is None else managed
     written = _WRITTEN_BY_TYPE.get(rel_type, frozenset()) if written is None else written
     row = {"type": rel_type, "edges": edges, "managed": managed, "empty_misp_event_ids": empty_events}
-    row.update({f"with_{p}": managed if p in written else 0 for p in _SCAN_PROPS})
+    row.update({f"with_{p}": managed if p in written else 0 for p in _scan_props(rel_type)})
     row["legacy_keys"] = legacy
     return row
 
@@ -531,7 +553,80 @@ def _report_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]
             ]
         if s == rgc.CLOSED_SCHEMA_QUERIES[label]:
             return [{"nodes": nodes, "partner_nodes": 0, "open_schema": 0, "examples": [], "extra_keys": []}]
+        if s == rgc.LINKS_FOLLOW_COUNTERS_QUERIES[label]:
+            return [dict(_LINKS_FOLLOW_COUNTERS_ROWS[label])]
+    # 2026-11-28, checks 17i-17n and 10a3 on a correct graph: the links of §4.2 of the build spec (the iMac's records of
+    # 2026-11-27 after a rebuild), none pending, every CVE and name resolved.
+    for rel_type in rgc.REPORT_REL_TYPES:
+        if s == rgc.LINK_EVIDENCE_QUERIES[rel_type]:
+            managed = _REPORT_LINKS.get(rel_type, 0)
+            return [{"edges": managed, "managed": managed, **{c: 0 for c in rgc.LINK_EVIDENCE_DEFECTS}, "examples": []}]
+    if s == rgc.STATED_SECTORS_QUERY:
+        return [
+            {
+                "nodes": 3151,
+                "judged_nodes": 3151,
+                "stated_zones": 977,
+                "links": 977,
+                "zones_without_link": 0,
+                "links_without_zone": 0,
+                "zones_without_sector_node": 0,
+                "examples": [],
+            }
+        ]
+    if s == rgc.OTX_STATED_REFS_QUERY:
+        return [{"judged_pairs": 1210, "citing_edges": 41260, "not_stated": 0, "not_stated_revised": 0, "examples": []}]
+    if s == rgc.MEMBERS_RESOLVE_QUERY:
+        return [
+            {
+                "nodes": 3151,
+                "cves_linked": 2211,
+                "unresolved_cves": 0,
+                "indicators_linked": 120864,
+                "unresolved_indicators": 39,
+                "retried_records": 0,
+                "cve_examples": [],
+                "indicator_examples": [],
+            }
+        ]
+    if s == rgc.NAMES_UNRESOLVED_QUERY:
+        return [
+            {
+                "nodes": 3151,
+                "judged_nodes": 2950,
+                **{c: 0 for c in rgc.NAMES_UNRESOLVED_COUNTS},
+                "records_with_unresolved_malware": 0,
+                "records_with_unresolved_actors": 0,
+                "records_with_unresolved_techniques": 0,
+                "malware_examples": [],
+                "actor_examples": [],
+                "technique_examples": [],
+            }
+        ]
+    if s == rgc.STATED_GLOBAL_SECTOR_QUERY:
+        return [{"stated_links_to_global": 0}]
     return None
+
+
+_REPORT_LINKS = {
+    "REPORTS_INDICATOR": 157832,
+    "REPORTS_CVE": 2211,
+    "REPORTS_MALWARE": 6454,
+    "REPORTS_ACTOR": 1278,
+    "REPORTS_TECHNIQUE": 40500,
+    "STATES_TARGETED_SECTOR": 977,
+}
+_LINKS_FOLLOW_COUNTERS_ROWS = {
+    _TR: {
+        "nodes": 3151,
+        "links_pending": 0,
+        "null_counters": 0,
+        "counter_mismatch": 0,
+        "links": {"indicators": 120903, "indicators_beyond_list": 36929, "cves": 2211},
+        "examples": [],
+    },
+    _VA: {"nodes": 1030, "links_pending": 0, "null_counters": 0, "counter_mismatch": 0, "links": {}, "examples": []},
+}
 
 
 def _shape_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
@@ -1243,6 +1338,12 @@ class TestRelationshipProvenanceContract:
             ("SOURCED_FROM", "source"),
             ("SOURCED_FROM", "source_refs"),
             ("SOURCED_FROM", "misp_event_ids"),
+            # 2026-11-28: the report links
+            ("REPORTS_INDICATOR", "link_version"),
+            ("REPORTS_ACTOR", "tlp"),
+            ("STATES_TARGETED_SECTOR", "confidence_score"),
+            ("REPORTS_CVE", "source_refs"),
+            ("REPORTS_TECHNIQUE", "match_type"),
         ],
     )
     def test_a_missing_contract_property_fails(self, vfb, monkeypatch, rel_type, prop):
@@ -1274,7 +1375,16 @@ class TestRelationshipProvenanceContract:
         columns = {
             name: expr for expr, name in re.findall(r"sum\((CASE WHEN .*?END)\)\s+AS (\w+)", vfb._REL_PROVENANCE_SCAN)
         }
-        for prop in ("sources", "source_refs", "misp_event_ids", "match_type", "evidence_types"):
+        for prop in (
+            "sources",
+            "source_refs",
+            "misp_event_ids",
+            "match_type",
+            "evidence_types",
+            "confidence_score",
+            "tlp",
+            "link_version",
+        ):
             assert columns[f"with_{prop}"] == (
                 f"CASE WHEN r.edgeguard_managed = true AND r.{prop} IS NOT NULL THEN 1 ELSE 0 END"
             ), prop
@@ -1375,6 +1485,65 @@ class _RecordingSession:
         rows = rows if isinstance(rows, list) else []
         return _Result(len(rows), [r.get("record_ref") for r in rows if isinstance(r, dict)])
 
+    def begin_transaction(self, timeout=None):
+        # 2026-11-28: the report link writer runs its statements in one explicit transaction.
+        return _RecordingTransaction(self.queries)
+
+
+class _TxResult:
+    """A transaction statement's result: the records it returns, then its summary."""
+
+    def __init__(self, records: List[Dict[str, Any]]):
+        self._records = records
+
+    def __iter__(self):
+        return iter(self._records)
+
+    def single(self):
+        return _Record(self._records[0]) if self._records else None
+
+    def consume(self):
+        return SimpleNamespace(counters=SimpleNamespace(nodes_created=1, relationships_created=len(self._records)))
+
+
+class _RecordingTransaction:
+    """Records the statements of an explicit transaction (``run``, ``commit``, ``rollback``, a context manager);
+    each returns what was sent: a link template one row per record of its rows (every target found), the capped join
+    and the token delete one row per record, the link state every node it names."""
+
+    def __init__(self, queries):
+        self.queries = queries
+        self.state = "open"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.state == "open":
+            self.rollback()
+        return False
+
+    def commit(self):
+        self.state = "committed"
+
+    def rollback(self):
+        self.state = "rolled back"
+
+    def run(self, query, parameters=None, **kwargs):
+        self.queries.append(query)
+        params = dict(parameters or {}, **kwargs)
+        refs: Dict[str, Dict[str, Any]] = {}
+        for row in params.get("rows") or []:
+            out = refs.setdefault(row["record_ref"], {"record_ref": row["record_ref"], "linked": 0, "members": []})
+            out["linked"] += 1
+            out["members"].append(row.get("members"))
+        records: List[Dict[str, Any]] = list(refs.values())
+        records += [{"record_ref": ref, "beyond": 1} for ref in params.get("capped") or {}]
+        records += [{"record_ref": rep["record_ref"], "deleted": 0} for rep in params.get("reports") or []]
+        if "unresolved_total" in query:
+            records += [{"record_ref": n["record_ref"], "unresolved_total": 0} for n in params.get("nodes") or []]
+        return _TxResult(records)
+
 
 _LIVE = Path(__file__).resolve().parent / "fixtures" / "report_records_live_2026_11_27"
 
@@ -1403,6 +1572,38 @@ def _report_node_rows():
         )
         rows[node.label] = node
     return rows
+
+
+def _report_link_plans():
+    """Two plans of a white record of the test MISP (``report_links.plan_links``): one with exactly one row per link
+    type, and a capped one (its pulse holds more indicators than it lists)."""
+    import report_links
+    from attack_revoked import RevokedAttackIds
+
+    record, _row = _live_record("alienvault_otx_otx_actor_malware_energy")
+    given = {k: v for k, v in record.items() if k not in ("schema", "source", "record_ref", "digest")}
+    given.update(
+        indicators=record["indicators"][:1],
+        indicator_count=1,
+        cve_ids=["CVE-2024-3400"],
+        attack_ids=record["attack_ids"][:1],
+        industries=["Energy"],
+    )
+    one = _rr.build_record("alienvault_otx", given, max_indicators=_rr.INDICATORS_HARD_MAX)
+    capped = _rr.build_record(
+        "alienvault_otx",
+        dict(given, record_id="0" * 23 + "1", indicator_count=40),
+        max_indicators=_rr.INDICATORS_HARD_MAX,
+    )
+    ctx = report_links.build_link_context(
+        reference=None, revoked=RevokedAttackIds(), actor_rows=[{"name": "cyberav3ngers", "merged_from": None}]
+    )
+    plans = [report_links.plan_links(r, ctx, misp_event_ids=["137"]) for r in (one, capped)]
+    assert {t: len(links.rows) for t, links in plans[0].types.items()} == dict.fromkeys(
+        report_links.THREAT_REPORT_LINK_TYPES, 1
+    )
+    assert plans[1].capped and not plans[0].capped
+    return plans
 
 
 class TestContractIsWhatTheWritersWrite:
@@ -1471,6 +1672,13 @@ class TestContractIsWhatTheWritersWrite:
         # 2026-11-28: the report nodes' SOURCED_FROM, one statement per label, from rows of real records.
         for label, row in _report_node_rows().items():
             assert client.merge_reports_batch(label, [row]).written == {row.record_ref}, label
+        # 2026-11-28: the report link writer (one row per link type, and a capped record, whose rebuild runs the
+        # capped join), and the capped join outside a rebuild.
+        writer = "report_links"
+        plans = _report_link_plans()
+        links = client.write_report_links(plans)
+        assert links.written == {plan.record_ref for plan in plans} and links.failed == {}
+        assert client.join_capped_report_indicators(rebuilt=[]).ok
         return by_writer
 
     @staticmethod
@@ -1482,7 +1690,9 @@ class TestContractIsWhatTheWritersWrite:
                 var, rel_type = merge.groups()
                 block = query[merge.end() :].split("MERGE (", 1)[0]
                 per_type[rel_type].append(
-                    frozenset(p for p in _SCAN_PROPS if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block))
+                    frozenset(
+                        p for p in _scan_props(rel_type) if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
+                    )
                 )
         return per_type
 
@@ -1509,6 +1719,12 @@ class TestContractIsWhatTheWritersWrite:
         assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 5, (
             "single + two batch writers + the report node writes of both labels"
         )
+        # 2026-11-28: the report link writer, one template per type; REPORTS_INDICATOR also by the two capped joins
+        assert merged["report_links"] == set(_REPORT_LINK_TYPES)
+        report_links = self._assignments(by_writer["report_links"])
+        assert {t: len(v) for t, v in report_links.items()} == {
+            t: 3 if t == "REPORTS_INDICATOR" else 1 for t in _REPORT_LINK_TYPES
+        }
 
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
@@ -3143,8 +3359,8 @@ class TestRankedDescriptionsAndAging:
         monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
         assert vfb.main() == 0
-        # 2026-11-28: the report checks' options (17c, 17h, 17b) only add what is judged or listed
-        report_options = {"require_otx_reports": False, "report_state": None, "sync_cutoff": None}
+        # 2026-11-28: the report checks' options (17c, 17h, 17b; 17o, 17p with --misp) only add what is judged or listed
+        report_options = {"require_otx_reports": False, "report_state": None, "sync_cutoff": None, "misp": None}
         assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == report_options
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-otx-industries"])
         assert vfb.main() == 0
@@ -4879,6 +5095,7 @@ class TestReportStateOptions:
             "pending": ["alienvault_otx:bb"],
             "not_in_misp": [{"record_ref": "alienvault_otx:cc", "reason": "deleted_in_misp"}],
             "given_up": [],
+            "retry": [],
         }
         assert rgc.excluded_refs(seen["report_state"]) == ["alienvault_otx:bb", "alienvault_otx:cc"]
 
@@ -4919,3 +5136,347 @@ def test_the_script_imports_without_secrets_or_config():
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+# ---------------------------------------------------------------------------------------------- report links (17i-17p)
+
+_LINK_CHECKS = (
+    "report_links_follow_counters",
+    "report_links_state_their_evidence",
+    "report_stated_sectors_follow_zones",
+    "report_stated_sectors_of_revised_reports",
+    "report_members_resolve",
+    "report_indicator_members_resolve",
+    "report_names_unresolved",
+    "report_records_match_misp",
+    "report_links_match_misp_sample",
+)
+
+
+class TestReportLinkChecks:
+    """Checks 17i-17p and 10a3 (2026-11-28): each passes on the links of a correct graph, fails (or warns) on a planted
+    defect and on a missing count; 17o and 17p are informational ("not run") without --misp."""
+
+    def test_a_correct_graph_passes_every_report_link_check(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch)
+        assert rep.failed == [] and rep.warnings == []
+        assert {name: _check(rep, name)["ok"] for name in _LINK_CHECKS} == {
+            "report_links_follow_counters": True,
+            "report_links_state_their_evidence": True,
+            "report_stated_sectors_follow_zones": True,
+            "report_stated_sectors_of_revised_reports": None,
+            "report_members_resolve": True,
+            "report_indicator_members_resolve": True,
+            "report_names_unresolved": True,
+            "report_records_match_misp": None,
+            "report_links_match_misp_sample": None,
+        }
+        assert "--misp" in _check(rep, "report_records_match_misp")["detail"]["note"]
+        names = [c["check"] for c in rep.checks]
+        assert names.index("report_refs_resolve") < names.index("report_links_follow_counters")
+        assert names.index("report_links_match_misp_sample") < names.index("report_closed_schema")
+        detail = _check(rep, "no_global_sector_edges")["detail"]
+        assert (
+            detail["stated_links_to_global"] == 0 and detail["judged_edges"] == _SECTOR_LINK_COUNT_ROW["sector_links"]
+        )
+
+    @pytest.mark.parametrize(
+        "statement, changes, check",
+        [
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_TR], {"counter_mismatch": 1}, "report_links_follow_counters"),
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_TR], {"null_counters": 2}, "report_links_follow_counters"),
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_VA], {"links_pending": 1030}, "report_links_follow_counters"),
+            (rgc.LINK_EVIDENCE_QUERIES["REPORTS_INDICATOR"], {"wrong_tlp": 1}, "report_links_state_their_evidence"),
+            (
+                rgc.LINK_EVIDENCE_QUERIES["REPORTS_INDICATOR"],
+                {"beyond_list_from_uncapped": 1},
+                "report_links_state_their_evidence",
+            ),
+            (rgc.LINK_EVIDENCE_QUERIES["REPORTS_ACTOR"], {"dropped_keys": 3}, "report_links_state_their_evidence"),
+            (rgc.STATED_SECTORS_QUERY, {"zones_without_link": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.STATED_SECTORS_QUERY, {"links_without_zone": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.OTX_STATED_REFS_QUERY, {"not_stated": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.MEMBERS_RESOLVE_QUERY, {"cves_linked": 1000, "unresolved_cves": 1211}, "report_members_resolve"),
+            (rgc.STATED_GLOBAL_SECTOR_QUERY, {"stated_links_to_global": 2}, "no_global_sector_edges"),
+        ],
+    )
+    def test_each_defect_fails_its_check_alone(self, vfb, monkeypatch, statement, changes, check):
+        healthy = _report_rows(statement, {})
+        assert healthy, statement
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(healthy[0], **changes)}))
+        assert [c["check"] for c in rep.failed] == [check]
+
+    @pytest.mark.parametrize(
+        "statement, changes, check",
+        [
+            (rgc.OTX_STATED_REFS_QUERY, {"not_stated_revised": 4}, "report_stated_sectors_of_revised_reports"),
+            (
+                rgc.MEMBERS_RESOLVE_QUERY,
+                {"indicators_linked": 10, "unresolved_indicators": 120893},
+                "report_indicator_members_resolve",
+            ),
+            (rgc.NAMES_UNRESOLVED_QUERY, {"unresolved_techniques": 53}, "report_names_unresolved"),
+        ],
+    )
+    def test_the_warnings_leave_the_exit_code(self, vfb, monkeypatch, statement, changes, check):
+        healthy = _report_rows(statement, {})
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(healthy[0], **changes)}))
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == [check]
+
+    @pytest.mark.parametrize(
+        "statement, column",
+        [
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_TR], "links_pending"),
+            (rgc.LINK_EVIDENCE_QUERIES["STATES_TARGETED_SECTOR"], "wrong_source_refs"),
+            (rgc.STATED_SECTORS_QUERY, "judged_nodes"),
+            (rgc.MEMBERS_RESOLVE_QUERY, "unresolved_cves"),
+            (rgc.STATED_GLOBAL_SECTOR_QUERY, "stated_links_to_global"),
+        ],
+    )
+    def test_a_missing_count_fails(self, vfb, monkeypatch, statement, column):
+        row = {k: v for k, v in _report_rows(statement, {})[0].items() if k != column}
+        rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
+        assert rep.failed, column
+
+    def test_the_retry_list_of_the_report_state_reaches_17m(self, vfb, monkeypatch):
+        state = rgc.report_state_refs({"otx": {"incremental": {"otx_retry_pulses": [{"id": "6a" + "0" * 22}]}}})
+        params: Dict[str, Any] = {}
+        original = _healthy_rows
+
+        def fake_post(statement, p=None, timeout=180):
+            if statement == rgc.MEMBERS_RESOLVE_QUERY:
+                params.update(p or {})
+            return original(statement, p or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        rep = vfb.run_checks(False, False, False, False, report_state=state)
+        assert params == {"retry": ["alienvault_otx:6a" + "0" * 22]}
+        assert "note" not in _check(rep, "report_indicator_members_resolve")["detail"]
+
+
+# 17o / 17p with --misp: the records of the test MISP read as the MISP reader reads them, the graph answering as the
+# sync left it (every record a node, every planned link written); then one record changed at a time.
+def _misp_reports(records):
+    import misp_report_reader as mrr
+
+    out = mrr.MispReports(
+        unbound={s: [] for s in _rr.REPORT_SOURCES},
+        rows={s: {} for s in _rr.REPORT_SOURCES},
+        events={s: [] for s in _rr.REPORT_SOURCES},
+    )
+    for record, event, ts in records:
+        ref = record["record_ref"]
+        out.records[ref] = mrr.MispRecord(
+            record_ref=ref,
+            source=record["source"],
+            uuid=_rr.record_uuid(record),
+            event_id=event,
+            event_ids=(event,),
+            timestamp=ts,
+            tlp=record["tlp"],
+            digest=record["digest"],
+            record=record,
+        )
+        out.events[record["source"]].append(event)
+    return out
+
+
+class _LinkedGraph:
+    """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node)."""
+
+    def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None):
+        import report_link_audit as audit
+        import report_links as rl
+        from attack_revoked import load_revoked_ids
+        from canonical_threat_actors import load_canonical_reference
+
+        ctx = rl.build_link_context(reference=load_canonical_reference(), revoked=load_revoked_ids())
+        self.nodes = []
+        self.links: Dict[str, List[Dict[str, Any]]] = {}
+        for record, event, ts in records:
+            ref = record["record_ref"]
+            node = {
+                "label": _rr.report_label(record["source"]),
+                "record_ref": ref,
+                "uuid": _rr.record_uuid(record),
+                "managed": True,
+                "record_digest": record["digest"],
+                "misp_report_timestamp": ts,
+                "tlp": record["tlp"],
+                "links_pending": False,
+                "misp_event_ids": [event],
+                "indicator_count": record.get("indicator_count"),
+                "indicators_listed": len(record.get("indicators") or []),
+                **((node_changes or {}).get(ref) or {}),
+            }
+            self.nodes.append(node)
+            if node["label"] != _TR:
+                continue
+            plan = audit.plan_record(record, node, ctx)
+            rows = [
+                {
+                    "record_ref": ref,
+                    "type": t,
+                    "key": list(audit.target_key(t, row)),
+                    "link_version": links.link_version,
+                    # as the writer sets them; ``cited``: (ref, type) -> the names the link holds instead
+                    "cited_names": (cited or {}).get((ref, t), row.get("cited_names")),
+                }
+                for t, links in plan.types.items()
+                for row in links.rows
+            ]
+            if drop_link and drop_link[0] == ref:
+                dropped = next(r for r in rows if r["type"] == drop_link[1])
+                rows = [r for r in rows if r is not dropped]
+            if extra_link and extra_link[0] == ref:
+                rows.append({"record_ref": ref, "type": extra_link[1], "key": extra_link[2], "link_version": "x"})
+            self.links[ref] = rows
+        self.calls: List[str] = []
+
+    def __call__(self, statement, params=None, timeout=180):
+        params = params or {}
+        if statement == rgc.MISP_MATCH_NODES_QUERY:
+            return [dict(n) for n in self.nodes]
+        if statement == rgc.RECORD_LINKS_QUERY:
+            self.calls.append("links")
+            return [dict(r) for ref in params["refs"] for r in self.links.get(ref) or []]
+        if statement in rgc.TARGETS_EXIST_QUERIES.values():
+            self.calls.append("exist")
+            return [{"key": k} for k in params["keys"]]
+        if statement == rgc.ORACLE_REPORTS_QUERY:
+            return [{"refs": [n["record_ref"] for n in self.nodes if n["label"] == _TR]}]
+        if statement in (rgc.ORACLE_LINKED_QUERY, rgc.ORACLE_CITED_QUERY):
+            return []
+        if "MATCH (m:Malware)" in statement or "MATCH (a:ThreatActor) RETURN a.name" in statement:
+            return []
+        return _healthy_rows(statement, params)
+
+
+def _live_records():
+    rows = []
+    for name in (
+        "alienvault_otx_otx_actor_malware_energy",
+        "alienvault_otx_otx_tlp_green",
+        "cisa_ics_ics_medical_kind",
+    ):
+        record, row = _live_record(name)
+        rows.append((record, str(row["event_id"]), int(row["timestamp"])))
+    return rows
+
+
+class TestReportMispChecks:
+    """17o and 17p with --misp (2026-11-28) on the records of the test MISP."""
+
+    def _run(self, vfb, monkeypatch, graph, misp, sync_cutoff=None):
+        monkeypatch.setattr(vfb, "_post", graph)
+        return vfb.run_checks(False, False, False, False, misp=misp, sync_cutoff=sync_cutoff)
+
+    def test_a_graph_that_holds_what_misp_holds_passes(self, vfb, monkeypatch):
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+        assert rep.failed == [], [c["check"] for c in rep.failed]
+        assert _check(rep, "report_records_match_misp")["ok"] is True
+        sample = _check(rep, "report_links_match_misp_sample")
+        assert sample["ok"] is True
+        assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 2}
+        assert sample["detail"]["plan"]["compared"] == 2 and "links" in graph.calls
+        assert sample["detail"]["citations"]["judged_records"] == 2
+        assert _check(rep, "report_records_match_misp")["detail"]["items_unreadable"] == {}
+
+    def test_items_that_are_no_report_rows_are_listed_apart_never_as_rows(self, vfb, monkeypatch):
+        """2026-11-28, as the sync counts them (``report_items_unreadable``): the reader's ``items_unreadable`` is in
+        17o's detail, and the rows' kinds stay those of the rows (no ``invalid`` for an item)."""
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        misp = _misp_reports(records)
+        misp.items_unreadable = {"alienvault_otx": 2, "cisa_ics": 0}
+        rep = self._run(vfb, monkeypatch, graph, misp)
+        detail = _check(rep, "report_records_match_misp")["detail"]
+        assert detail["items_unreadable"] == {"alienvault_otx": 2, "cisa_ics": 0}
+        assert detail["rows"] == {"alienvault_otx": {}, "cisa_ics": {}}
+        assert _check(rep, "report_records_match_misp")["ok"] is True, "every node's record is among MISP's"
+
+    def test_a_record_without_its_node_fails_17o_unless_newer_than_the_last_sync(self, vfb, monkeypatch):
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        graph.nodes = [n for n in graph.nodes if n["label"] != _VA]
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+        assert [c["check"] for c in rep.failed] == ["report_records_match_misp"]
+        assert _check(rep, "report_records_match_misp")["detail"]["cisa_ics"]["missing"] == 1
+        # the advisory was written after the last sync: listed, not judged
+        cutoff = datetime.fromtimestamp(records[2][2] - 1, tz=timezone.utc).isoformat()
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records), sync_cutoff=cutoff)
+        assert "report_records_match_misp" not in [c["check"] for c in rep.failed]
+
+    def test_a_missing_or_an_extra_link_fails_17p(self, vfb, monkeypatch):
+        records = _live_records()
+        ref = records[0][0]["record_ref"]
+        for kwargs in (
+            {"drop_link": (ref, "REPORTS_INDICATOR")},
+            {"extra_link": (ref, "REPORTS_CVE", ["CVE-2026-99999"])},
+        ):
+            graph = _LinkedGraph(vfb, records, **kwargs)
+            rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+            assert [c["check"] for c in rep.failed] == ["report_links_match_misp_sample"], kwargs
+            plan = _check(rep, "report_links_match_misp_sample")["detail"]["plan"]
+            assert plan["records_with_differences"] == 1 and plan["examples"][0]["record_ref"] == ref
+            assert "CVE-2026-99999" not in json.dumps(plan), "counts only"
+
+    def test_a_link_citing_other_names_than_the_plan_fails_17p(self, vfb, monkeypatch):
+        """D1 (2026-11-28): 17p compares the names a malware family / actor link cites with the plan (a link an
+        enrichment merge moved must cite what the plan cites after the merge); counts only, never a name."""
+        import report_links as rl
+
+        records = _live_records()
+        ref = records[0][0]["record_ref"]
+        graph = _LinkedGraph(vfb, records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]})
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+        assert [c["check"] for c in rep.failed] == ["report_links_match_misp_sample"]
+        plan = _check(rep, "report_links_match_misp_sample")["detail"]["plan"]
+        assert plan["records_with_differences"] == 1 and plan["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
+        assert plan["examples"] == [
+            {"record_ref": ref, rl.REPORTS_MALWARE: {"missing": 0, "extra": 0, "cited_names": 1}}
+        ]
+        assert "PlantedName" not in json.dumps(_check(rep, "report_links_match_misp_sample")), "counts only"
+        clean = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
+        assert _check(clean, "report_links_match_misp_sample")["ok"] is True
+
+    def test_a_report_with_pending_links_is_not_sampled(self, vfb, monkeypatch):
+        records = _live_records()
+        ref = records[0][0]["record_ref"]
+        graph = _LinkedGraph(
+            vfb, records, drop_link=(ref, "REPORTS_INDICATOR"), node_changes={ref: {"links_pending": True}}
+        )
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+        assert _check(rep, "report_links_match_misp_sample")["detail"]["plan"]["compared"] == 1
+        # 17i judges a pending report (its statement is answered healthy here)
+        assert "report_links_match_misp_sample" not in [c["check"] for c in rep.failed]
+
+    def test_main_reads_misp_only_with_the_flag_and_exits_2_when_it_cannot(self, vfb, monkeypatch, capsys):
+        import misp_report_reader as mrr
+
+        seen: Dict[str, Any] = {}
+
+        def fake_run_checks(*args, **kwargs):
+            seen.update(kwargs)
+            rep = vfb.Report()
+            rep.add("x", True, {})
+            return rep
+
+        monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
+        monkeypatch.setattr(vfb, "read_misp_reports", lambda: "MISP")
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
+        assert vfb.main() == 0 and seen["misp"] is None
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--misp"])
+        assert vfb.main() == 0 and seen["misp"] == "MISP"
+
+        def refused():
+            raise mrr.MispReadError("GET /users/view/me: HTTP 403")
+
+        monkeypatch.setattr(vfb, "read_misp_reports", refused)
+        seen.clear()
+        assert vfb.main() == 2 and seen == {}
+        assert capsys.readouterr().err.strip() == (
+            "ERROR: cannot read MISP's report records: GET /users/view/me: HTTP 403"
+        )

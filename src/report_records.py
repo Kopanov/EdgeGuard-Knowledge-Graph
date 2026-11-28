@@ -669,7 +669,7 @@ OTX_PULSE_URL = "https://otx.alienvault.com/pulse/{}"
 
 def _otx_family_name(entry: Any) -> str:
     """The name of one ``malware_families`` entry: a string, or an object named by ``name``,
-    ``display_name`` or ``id`` (the rule of ``otx_collector._family_entry_name``)."""
+    ``display_name`` or ``id`` (the rule of ``report_actor_names.family_entry_name``)."""
     if isinstance(entry, str):
         return entry.strip()
     if isinstance(entry, Mapping):

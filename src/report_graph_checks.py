@@ -3,7 +3,7 @@
 The MISP -> Neo4j sync writes one node per report record (``report_nodes``, ``Neo4jClient.merge_reports_batch``):
 an OTX pulse is a ``ThreatReport``, a CISA ICS advisory a ``VulnerabilityAdvisory``, each with one ``SOURCED_FROM``
 edge to its Source. This module holds the statements and verdicts that judge them, read by the acceptance script
-(``scripts/verify_fresh_baseline.py``, checks 17a-17h and 17u) and by the baseline postcheck (invariant INV-7):
+(``scripts/verify_fresh_baseline.py``, checks 17a-17p and 17u) and by the baseline postcheck (invariant INV-7):
 
 * 17a: the constraints and indexes of the two labels exist and are ONLINE (``REPORT_SCHEMA``);
 * 17b: an inventory (nodes per label and TLP, report links per type and evidence label, link counter sums);
@@ -19,6 +19,20 @@ edge to its Source. This module holds the statements and verdicts that judge the
 * 17h: every ``alienvault_otx:`` / ``cisa_ics:`` record reference an item's ``SOURCED_FROM`` cites resolves to a
   report node, those on the collectors' ``report_pending`` and ``report_not_in_misp`` lists excluded and listed;
 * 17u: an EdgeGuard report node holds no key outside ``ALLOWED_NODE_KEYS`` (the closed schema).
+
+The report links (2026-11-28; ``report_links``, ``Neo4jClient.write_report_links``):
+
+* 17i: no EdgeGuard report node's links are pending, and a ThreatReport's links follow the counters its node keeps
+  (``LINKS_FOLLOW_COUNTERS_QUERIES``);
+* 17j: every EdgeGuard report link joins its labels, names its record alone, carries its report's TLP, a link version
+  and its type's evidence label and confidence (``LINK_EVIDENCE_QUERIES``);
+* 17k (ThreatReport): a public report's stated sectors and its STATES_TARGETED_SECTOR links match both ways, and the
+  sectors its OTX items record it as stating are among them (``STATED_SECTORS_QUERY``, ``OTX_STATED_REFS_QUERY``);
+* 17m, 17n: the members resolve (``MEMBERS_RESOLVE_QUERY``, ``NAMES_UNRESOLVED_QUERY``);
+* 10a3: no report link states the ``global`` marker (``STATED_GLOBAL_SECTOR_QUERY``);
+* the graph side of 17o and 17p, which compare with the records MISP holds (``MISP_MATCH_NODES_QUERY``,
+  ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, the citation oracle ``ORACLE_*``;
+  the comparison is ``report_link_audit``), and the case-duplicate diagnostic of ``verify_report_links.py``.
 
 Every check over a set is informational ("not exercised") on an empty set, fails on any defect, and a missing
 count fails. The key lists here are literals, written apart from ``report_nodes`` on purpose: a test pins them
@@ -203,9 +217,11 @@ LINK_PHASE_KEYS: Dict[str, FrozenSet[str]] = {
         + _LINK_STATE_KEYS
     ),
 }
+# The re-link hold the sync sets on a node whose row does not bind (``report_nodes.RELINK_HOLD_KEYS``).
+RELINK_HOLD_KEYS: FrozenSet[str] = frozenset(("relink_held_at",))
 # Every key an EdgeGuard report node may hold (17u).
 ALLOWED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
-    label: ROW_KEYS[label] | MARKER_KEYS | LINK_PHASE_KEYS[label] for label in REPORT_NODE_LABELS
+    label: ROW_KEYS[label] | MARKER_KEYS | LINK_PHASE_KEYS[label] | RELINK_HOLD_KEYS for label in REPORT_NODE_LABELS
 }
 _RESTRICTED_COMMON = (
     "record_ref",
@@ -229,15 +245,17 @@ LINK_PHASE_STATED_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(("malware_names", "actor_names", "invalid_attack_ids")),
     VULNERABILITY_ADVISORY: frozenset(),
 }
-# Every key a restricted report node may hold (17f, build spec B14): ids, dates, counts, markers and link state;
-# never a title, summary, summary_truncated, description_length or a stated name list.
+# Every key a restricted report node may hold (17f, build spec B14): ids, dates, counts, markers, link state and the
+# re-link hold; never a title, summary, summary_truncated, description_length or a stated name list.
 RESTRICTED_NODE_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(_RESTRICTED_COMMON + ("indicator_count", "indicators_listed"))
     | MARKER_KEYS
-    | (LINK_PHASE_KEYS[THREAT_REPORT] - LINK_PHASE_STATED_KEYS[THREAT_REPORT]),
+    | (LINK_PHASE_KEYS[THREAT_REPORT] - LINK_PHASE_STATED_KEYS[THREAT_REPORT])
+    | RELINK_HOLD_KEYS,
     VULNERABILITY_ADVISORY: frozenset(_RESTRICTED_COMMON + ("kind", "cve_count", "product_count"))
     | MARKER_KEYS
-    | (LINK_PHASE_KEYS[VULNERABILITY_ADVISORY] - LINK_PHASE_STATED_KEYS[VULNERABILITY_ADVISORY]),
+    | (LINK_PHASE_KEYS[VULNERABILITY_ADVISORY] - LINK_PHASE_STATED_KEYS[VULNERABILITY_ADVISORY])
+    | RELINK_HOLD_KEYS,
 }
 # The keys a node write always sets to a value (17c), by label and by open (white, clear, green) or restricted TLP.
 _REQUIRED_COMMON = (
@@ -337,6 +355,9 @@ LINK_COUNTERS: Dict[str, Tuple[str, ...]] = {
 STATE_SOURCES: Dict[str, str] = {"alienvault_otx": "otx", "cisa_ics": "cisa_ics"}
 PENDING_STATE_KEY = "report_pending"
 NOT_IN_MISP_STATE_KEY = "report_not_in_misp"
+# The OTX collector's item retry list (``otx_collector._RETRY_STATE_KEY``): the pulses whose items did not all reach
+# MISP (``id``, the pulse id). 17m leaves their records out of the indicator share.
+OTX_RETRY_STATE_KEY = "otx_retry_pulses"
 
 # --------------------------------------------------------------------------- #
 # 17a: schema
@@ -919,8 +940,10 @@ def refs_resolve_verdict(
 def report_state_refs(checkpoints: Any) -> Dict[str, Dict[str, Any]]:
     """The records on the collectors' lists, per report source, from a checkpoint file's content (``load_checkpoint``,
     or the JSON of ``checkpoints/baseline_checkpoint.json``): ``pending`` (record refs on ``report_pending``),
-    ``not_in_misp`` (``{record_ref, reason}`` of ``report_not_in_misp``) and ``given_up`` (the refs given up, a part
-    of ``not_in_misp``). Entries of another source, or without a ref, are left out; anything unreadable is empty."""
+    ``not_in_misp`` (``{record_ref, reason}`` of ``report_not_in_misp``), ``given_up`` (the refs given up, a part
+    of ``not_in_misp``) and ``retry`` (the record refs of the OTX pulses on the item retry list
+    ``otx_retry_pulses``; empty for another source). Entries of another source, or without a ref, are left out;
+    anything unreadable is empty."""
     out: Dict[str, Dict[str, Any]] = {}
     data = checkpoints if isinstance(checkpoints, Mapping) else {}
     for source, state_source in STATE_SOURCES.items():
@@ -938,21 +961,654 @@ def report_state_refs(checkpoints: Any) -> Dict[str, Dict[str, Any]]:
             for e in inc.get(NOT_IN_MISP_STATE_KEY) or []
             if isinstance(e, Mapping) and isinstance(e.get("record_ref"), str) and e["record_ref"].startswith(prefix)
         ]
+        retry: List[str] = []
+        if source == "alienvault_otx":
+            for e in inc.get(OTX_RETRY_STATE_KEY) or []:
+                pulse = e.get("id") if isinstance(e, Mapping) else None
+                if isinstance(pulse, str) and pulse.strip() and f"{prefix}{pulse.strip()}" not in retry:
+                    retry.append(f"{prefix}{pulse.strip()}")
         out[source] = {
             "pending": pending,
             "not_in_misp": not_in_misp,
             "given_up": [e["record_ref"] for e in not_in_misp if e["reason"] == "given_up"],
+            "retry": retry,
         }
     return out
 
 
 def excluded_refs(state: Mapping[str, Mapping[str, Any]]) -> List[str]:
-    """Every record ref on a list of ``report_state_refs``."""
+    """Every record ref on a list of ``report_state_refs`` (``pending`` and ``not_in_misp``; never ``retry``)."""
     refs: set = set()
     for lists in state.values():
         refs.update(lists.get("pending") or [])
         refs.update(e["record_ref"] for e in lists.get("not_in_misp") or [])
     return sorted(refs)
+
+
+# --------------------------------------------------------------------------- #
+# The report links (17i, 17j, 17k, 17m, 17n, 10a3; the graph side of 17o and 17p)
+# --------------------------------------------------------------------------- #
+
+# The key of the node each report link type ends at (``report_links.LINK_TARGETS``, pinned by a test): the target's
+# properties, in the order a link's ``key`` lists them.
+LINK_TARGET_KEYS: Dict[str, Tuple[str, ...]] = {
+    "REPORTS_INDICATOR": ("indicator_type", "value"),
+    "REPORTS_MALWARE": ("name",),
+    "REPORTS_ACTOR": ("name",),
+    "REPORTS_CVE": ("cve_id",),
+    "REPORTS_TECHNIQUE": ("mitre_id",),
+    "STATES_TARGETED_SECTOR": ("name",),
+    "ADVISES_ON_CVE": ("cve_id",),
+    "STATES_DEPLOYMENT_SECTOR": ("name",),
+}
+# The member kind of each ThreatReport link type: the node counters ``<kind>_linked`` and ``unresolved_<kind>``
+# (``report_links.MEMBER_KINDS``, pinned by a test).
+THREAT_REPORT_LINK_KINDS: Dict[str, str] = {
+    "REPORTS_INDICATOR": "indicators",
+    "REPORTS_CVE": "cves",
+    "REPORTS_MALWARE": "malware",
+    "REPORTS_ACTOR": "actors",
+    "REPORTS_TECHNIQUE": "techniques",
+    "STATES_TARGETED_SECTOR": "sectors",
+}
+THREAT_REPORT_LINK_TYPES: Tuple[str, ...] = tuple(THREAT_REPORT_LINK_KINDS)
+SOURCE_REPORT = "source_report"
+BEYOND_LIST = "otx_pulse_attribute"
+# The counters a linked ThreatReport holds as whole numbers (the link writer sets every one of them; 17i).
+THREAT_REPORT_LINK_COUNTERS: Tuple[str, ...] = (
+    "indicator_keys",
+    "indicators_linked",
+    "indicators_unkeyable",
+    "unresolved_indicators",
+    "indicators_beyond_list",
+    "indicators_beyond_cap_unlinked",
+    "cves_linked",
+    "unresolved_cves",
+    "malware_linked",
+    "unresolved_malware",
+    "actors_linked",
+    "unresolved_actors",
+    "actor_names_dropped",
+    "techniques_linked",
+    "unresolved_techniques",
+    "revoked_ids_translated",
+    "sectors_linked",
+    "unresolved_sectors",
+    "unresolved_total",
+)
+# The resolved share of a report's CVE members 17m requires (``graph_shape_checks.SOURCE_DELIVERY_MIN_SHARE``).
+MEMBERS_MIN_SHARE = 0.9
+
+
+def _managed_edge_count(rel_type: str, end: str, condition: str = "") -> str:
+    return f"COUNT {{ MATCH (n)-[e:{rel_type}]->(:{end}) WHERE e.edgeguard_managed = true{condition} }}"
+
+
+# 17i, per label. ThreatReport: the EdgeGuard links of each type against the node's counters (the source_report
+# REPORTS_INDICATOR against ``indicators_linked``, the beyond-list ones against ``indicators_beyond_list``; REPORTS_CVE,
+# REPORTS_TECHNIQUE and STATES_TARGETED_SECTOR exactly; REPORTS_MALWARE and REPORTS_ACTOR from 1 up to the counter, as
+# the enrichment merges may collapse two links of one report into one, and none for a counter of 0), the cited ids
+# that name another technique than their link's against ``revoked_ids_translated``, ``indicator_keys`` against the
+# linked and unresolved indicators and ``unresolved_total`` against the sum of the unresolved counters. A node whose
+# links are pending (or never written) and a counter that is not a whole number are defects. VulnerabilityAdvisory:
+# its links are not pending (its link types and counters come with their writer).
+_THREAT_REPORT_LINKS_FOLLOW_COUNTERS_QUERY = (
+    "MATCH (n:ThreatReport) WHERE n.edgeguard_managed = true "
+    "WITH n, coalesce(n.links_pending, true) = true AS pending, "
+    "[k IN $counters WHERE NOT coalesce(valueType(n[k]) STARTS WITH 'INTEGER', false)] AS null_counters, "
+    f"{_managed_edge_count('REPORTS_INDICATOR', 'Indicator', ' AND e.match_type = $source_report')} AS listed, "
+    f"{_managed_edge_count('REPORTS_INDICATOR', 'Indicator', ' AND e.match_type = $beyond_list')} AS beyond, "
+    f"{_managed_edge_count('REPORTS_CVE', 'CVE')} AS cves, "
+    f"{_managed_edge_count('REPORTS_MALWARE', 'Malware')} AS malware, "
+    f"{_managed_edge_count('REPORTS_ACTOR', 'ThreatActor')} AS actors, "
+    f"{_managed_edge_count('REPORTS_TECHNIQUE', 'Technique')} AS techniques, "
+    f"{_managed_edge_count('STATES_TARGETED_SECTOR', 'Sector')} AS sectors, "
+    "reduce(s = 0, x IN [(n)-[e:REPORTS_TECHNIQUE]->(t:Technique) WHERE e.edgeguard_managed = true | "
+    f"size([c IN {_as_list('e.cited_ids')} WHERE c <> t.mitre_id])] | s + x) AS translated "
+    "WITH n, pending, null_counters, listed, beyond, cves, malware, actors, techniques, sectors, translated, "
+    "CASE WHEN pending OR size(null_counters) > 0 THEN [] ELSE [x IN ["
+    "CASE WHEN listed <> n.indicators_linked THEN 'indicators' END, "
+    "CASE WHEN beyond <> n.indicators_beyond_list THEN 'indicators_beyond_list' END, "
+    "CASE WHEN cves <> n.cves_linked THEN 'cves' END, "
+    "CASE WHEN techniques <> n.techniques_linked THEN 'techniques' END, "
+    "CASE WHEN sectors <> n.sectors_linked THEN 'sectors' END, "
+    "CASE WHEN (n.malware_linked = 0 AND malware > 0) OR (n.malware_linked > 0 AND (malware < 1 "
+    "OR malware > n.malware_linked)) THEN 'malware' END, "
+    "CASE WHEN (n.actors_linked = 0 AND actors > 0) OR (n.actors_linked > 0 AND (actors < 1 "
+    "OR actors > n.actors_linked)) THEN 'actors' END, "
+    "CASE WHEN translated <> n.revoked_ids_translated THEN 'revoked_ids_translated' END, "
+    "CASE WHEN n.indicator_keys <> n.indicators_linked + n.unresolved_indicators THEN 'indicator_keys' END, "
+    "CASE WHEN n.unresolved_total <> n.unresolved_indicators + n.unresolved_cves + n.unresolved_malware "
+    "+ n.unresolved_actors + n.unresolved_techniques + n.unresolved_sectors THEN 'unresolved_total' END"
+    "] WHERE x IS NOT NULL] END AS mismatched "
+    "RETURN count(n) AS nodes, sum(CASE WHEN pending THEN 1 ELSE 0 END) AS links_pending, "
+    "sum(CASE WHEN NOT pending AND size(null_counters) > 0 THEN 1 ELSE 0 END) AS null_counters, "
+    "sum(CASE WHEN size(mismatched) > 0 THEN 1 ELSE 0 END) AS counter_mismatch, "
+    "{indicators: sum(listed), indicators_beyond_list: sum(beyond), cves: sum(cves), malware: sum(malware), "
+    "actors: sum(actors), techniques: sum(techniques), sectors: sum(sectors), cited_translated_ids: sum(translated)} "
+    "AS links, "
+    "collect(CASE WHEN pending OR size(null_counters) + size(mismatched) > 0 THEN {record_ref: n.record_ref, "
+    "pending: pending, null_counters: null_counters[..5], mismatched: mismatched} END)[..10] AS examples"
+)
+_ADVISORY_LINKS_FOLLOW_COUNTERS_QUERY = (
+    "MATCH (n:VulnerabilityAdvisory) WHERE n.edgeguard_managed = true "
+    "WITH n, coalesce(n.links_pending, true) = true AS pending "
+    "WITH count(n) AS nodes, sum(CASE WHEN pending THEN 1 ELSE 0 END) AS links_pending, "
+    "collect(CASE WHEN pending THEN {record_ref: n.record_ref, pending: true} END)[..10] AS examples "
+    "RETURN nodes, links_pending, 0 AS null_counters, 0 AS counter_mismatch, {} AS links, examples"
+)
+LINKS_FOLLOW_COUNTERS_QUERIES: Dict[str, str] = {
+    THREAT_REPORT: _THREAT_REPORT_LINKS_FOLLOW_COUNTERS_QUERY,
+    VULNERABILITY_ADVISORY: _ADVISORY_LINKS_FOLLOW_COUNTERS_QUERY,
+}
+LINKS_FOLLOW_COUNTERS_DEFECTS: Tuple[str, ...] = ("links_pending", "null_counters", "counter_mismatch")
+
+
+def links_follow_counters_params() -> Dict[str, Any]:
+    return {"counters": list(THREAT_REPORT_LINK_COUNTERS), "source_report": SOURCE_REPORT, "beyond_list": BEYOND_LIST}
+
+
+def links_follow_counters_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17i: fails when an EdgeGuard report node's links are pending, a ThreatReport counter is not a whole number or
+    its links do not follow its counters, or a count is missing; informational without an EdgeGuard report node."""
+    detail: Dict[str, Any] = {lb: dict(rows.get(lb) or {}) for lb in REPORT_NODE_LABELS}
+    defects = 0
+    judged = 0
+    for label in REPORT_NODE_LABELS:
+        n = _defects(rows.get(label), LINKS_FOLLOW_COUNTERS_DEFECTS)
+        m = _count(rows.get(label), "nodes")
+        if n is None or m is None:
+            return False, detail
+        defects += n
+        judged += m
+    if not judged:
+        detail["note"] = "not exercised: no EdgeGuard report node"
+    elif any(_count(rows.get(lb), "links_pending") for lb in REPORT_NODE_LABELS):
+        detail["hint"] = (
+            "a report whose links are pending was not linked by the last sync (a failed link write, a record that no "
+            "longer binds, or a run that stopped): grep -F '[REPORT-LINK' in the sync log"
+        )
+    return set_verdict(defects, judged), detail
+
+
+def _link_evidence_query(rel_type: str) -> str:
+    spec = REPORT_REL_SPEC[rel_type]
+    return (
+        f"MATCH (a)-[e:{rel_type}]->(b) "
+        "WITH a, e, b, e.edgeguard_managed = true AS managed "
+        "WITH a, e, managed, "
+        f"managed AND NOT (a:{spec.start} AND b:{spec.end}) AS wrong_ends, "
+        f"managed AND coalesce({_as_list('e.source_refs')} <> [a.record_ref], true) AS wrong_source_refs, "
+        "managed AND coalesce(e.tlp <> a.tlp, true) AS wrong_tlp, "
+        "managed AND e.link_version IS NULL AS no_link_version, "
+        "managed AND NOT coalesce(e.match_type IN $match_types, false) AS wrong_match_type, "
+        "managed AND coalesce(e.match_type IN $match_types, false) "
+        "AND coalesce(e.confidence_score <> $confidence[e.match_type], true) AS wrong_confidence, "
+        "managed AND e.match_type = $beyond_list "
+        "AND NOT coalesce(a.indicator_count > a.indicators_listed, false) AS beyond_list_from_uncapped, "
+        "managed AND (e.source_id IS NOT NULL OR e.source_ids IS NOT NULL OR e.report_ids IS NOT NULL) AS dropped_keys "
+        "WITH a, managed, [x IN [CASE WHEN wrong_ends THEN 'ends' END, CASE WHEN wrong_source_refs THEN 'source_refs' "
+        "END, CASE WHEN wrong_tlp THEN 'tlp' END, CASE WHEN no_link_version THEN 'link_version' END, "
+        "CASE WHEN wrong_match_type THEN 'match_type' END, CASE WHEN wrong_confidence THEN 'confidence_score' END, "
+        "CASE WHEN beyond_list_from_uncapped THEN 'beyond_list_from_uncapped' END, "
+        "CASE WHEN dropped_keys THEN 'dropped_keys' END] WHERE x IS NOT NULL] AS defects "
+        "RETURN count(*) AS edges, sum(CASE WHEN managed THEN 1 ELSE 0 END) AS managed, "
+        + ", ".join(
+            f"sum(CASE WHEN '{name}' IN defects THEN 1 ELSE 0 END) AS {column}"
+            for name, column in _LINK_EVIDENCE_COLUMNS
+        )
+        + ", collect(CASE WHEN size(defects) > 0 THEN {record_ref: a.record_ref, defects: defects} END)[..10] "
+        "AS examples"
+    )
+
+
+_LINK_EVIDENCE_COLUMNS: Tuple[Tuple[str, str], ...] = (
+    ("ends", "wrong_ends"),
+    ("source_refs", "wrong_source_refs"),
+    ("tlp", "wrong_tlp"),
+    ("link_version", "no_link_version"),
+    ("match_type", "wrong_match_type"),
+    ("confidence_score", "wrong_confidence"),
+    ("beyond_list_from_uncapped", "beyond_list_from_uncapped"),
+    ("dropped_keys", "dropped_keys"),
+)
+LINK_EVIDENCE_DEFECTS: Tuple[str, ...] = tuple(column for _name, column in _LINK_EVIDENCE_COLUMNS)
+# 17j, per report link type: every EdgeGuard link starts at its report label and ends at its target label, names its
+# report alone (``source_refs = [record_ref]``), carries its report's TLP and a ``link_version``, an evidence label of
+# its type at that label's confidence (``otx_pulse_attribute`` only from a capped report) and no dropped key. A
+# partner's edge of the type is counted, not judged.
+LINK_EVIDENCE_QUERIES: Dict[str, str] = {rel_type: _link_evidence_query(rel_type) for rel_type in REPORT_REL_TYPES}
+
+
+def link_evidence_params(rel_type: str) -> Dict[str, Any]:
+    spec = REPORT_REL_SPEC[rel_type]
+    return {
+        "match_types": sorted(spec.match_types),
+        "confidence": dict(spec.match_types),
+        "beyond_list": BEYOND_LIST,
+    }
+
+
+def link_evidence_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17j: *rows* by link type (``LINK_EVIDENCE_QUERIES``). Fails on a defect or a missing count; informational
+    without an EdgeGuard report link."""
+    defects = 0
+    judged = 0
+    detail: Dict[str, Any] = {}
+    for rel_type in REPORT_REL_TYPES:
+        row = rows.get(rel_type)
+        n = _defects(row, LINK_EVIDENCE_DEFECTS)
+        m = _count(row, "managed")
+        detail[rel_type] = dict(row or {})
+        if n is None or m is None:
+            return False, detail
+        defects += n
+        judged += m
+    if not judged:
+        detail["note"] = "not exercised: no EdgeGuard report link"
+    return set_verdict(defects, judged), detail
+
+
+# 17k, ThreatReport: the sectors a public report states (``zone``, ``global`` left out) and its EdgeGuard
+# STATES_TARGETED_SECTOR links, both ways. A zone whose Sector node does not exist is counted (the link is
+# MATCH-only: the member is unresolved), not judged. A restricted report holds no zone and is not judged.
+STATED_SECTORS_QUERY = (
+    "OPTIONAL MATCH (s:Sector) WITH collect(s.name) AS sector_nodes "
+    "MATCH (n:ThreatReport) WHERE n.edgeguard_managed = true "
+    "WITH sector_nodes, n, coalesce(n.tlp IN $public, false) AS open "
+    f"WITH sector_nodes, n, open, [z IN {_as_list('n.zone')} WHERE z <> 'global'] AS zones, "
+    "[(n)-[e:STATES_TARGETED_SECTOR]->(s:Sector) WHERE e.edgeguard_managed = true | s.name] AS linked "
+    "WITH n, open, zones, linked, "
+    "CASE WHEN open THEN [z IN zones WHERE NOT z IN linked AND z IN sector_nodes] ELSE [] END AS unlinked, "
+    "CASE WHEN open THEN [z IN zones WHERE NOT z IN sector_nodes] ELSE [] END AS no_sector_node, "
+    "CASE WHEN open THEN [x IN linked WHERE NOT x IN zones] ELSE [] END AS unstated "
+    "RETURN count(n) AS nodes, sum(CASE WHEN open THEN 1 ELSE 0 END) AS judged_nodes, "
+    "sum(CASE WHEN open THEN size(zones) ELSE 0 END) AS stated_zones, "
+    "sum(CASE WHEN open THEN size(linked) ELSE 0 END) AS links, "
+    "sum(size(unlinked)) AS zones_without_link, sum(size(unstated)) AS links_without_zone, "
+    "sum(size(no_sector_node)) AS zones_without_sector_node, "
+    "collect(CASE WHEN size(unlinked) + size(unstated) > 0 THEN {record_ref: n.record_ref, "
+    "zones_without_link: unlinked, links_without_zone: unstated} END)[..10] AS examples"
+)
+STATED_SECTORS_DEFECTS: Tuple[str, ...] = ("zones_without_link", "links_without_zone")
+# 17k's cross-check from another path: the sector an OTX item's SOURCED_FROM records a pulse as stating
+# (``stated_refs``, ``"<zone>|alienvault_otx:<pulse id>"``, written by the item's sync) is one the pulse's report node
+# states (``stated_zones``). Judged per (zone, report) of a public EdgeGuard report; a revised report (``revision``
+# above 1) is counted apart (its items keep the statement of the pulse version that listed them).
+OTX_STATED_REFS_QUERY = (
+    "MATCH (:Source {source_id: 'alienvault_otx'})<-[sf:SOURCED_FROM]-(i) "
+    "WHERE sf.stated_refs IS NOT NULL AND NOT i:ThreatReport AND NOT i:VulnerabilityAdvisory "
+    f"UNWIND {_as_list('sf.stated_refs')} AS entry "
+    "WITH entry WHERE valueType(entry) STARTS WITH 'STRING' AND entry CONTAINS $separator "
+    "WITH split(entry, $separator)[0] AS zone, entry "
+    "WITH zone, substring(entry, size(zone) + size($separator)) AS ref "
+    "WHERE ref STARTS WITH 'alienvault_otx:' "
+    "WITH zone, ref, count(*) AS citing_edges "
+    "MATCH (r:ThreatReport {record_ref: ref}) WHERE r.edgeguard_managed = true AND coalesce(r.tlp IN $public, false) "
+    f"WITH zone, ref, citing_edges, zone IN {_as_list('r.stated_zones')} AS stated, "
+    "coalesce(r.revision, 0) > 1 AS revised "
+    "RETURN count(*) AS judged_pairs, sum(citing_edges) AS citing_edges, "
+    "sum(CASE WHEN NOT stated AND NOT revised THEN 1 ELSE 0 END) AS not_stated, "
+    "sum(CASE WHEN NOT stated AND revised THEN 1 ELSE 0 END) AS not_stated_revised, "
+    "collect(CASE WHEN NOT stated THEN {record_ref: ref, zone: zone, revised: revised} END)[..10] AS examples"
+)
+
+
+def stated_sectors_params() -> Dict[str, Any]:
+    return {"public": list(PUBLIC_TLP), "separator": "|"}
+
+
+def stated_sectors_verdict(
+    row: Mapping[str, Any], refs_row: Mapping[str, Any]
+) -> Tuple[Optional[bool], Dict[str, Any], Optional[bool]]:
+    """17k, ThreatReport: ``(verdict, detail, revised_verdict)``. Fails when a public report states a sector it has
+    no STATES_TARGETED_SECTOR link to (the Sector existing), links a sector it does not state, an unrevised report's
+    OTX items record it as stating a sector it does not state, or a count is missing; informational when no public
+    report and no item statement is judged. *revised_verdict* judges the revised reports' item statements apart (a
+    warning: False when one disagrees, None when none is judged)."""
+    detail: Dict[str, Any] = {"nodes": dict(row), "item_statements": dict(refs_row)}
+    node_defects = _defects(row, STATED_SECTORS_DEFECTS)
+    ref_defects = _count(refs_row, "not_stated")
+    judged_nodes = _count(row, "judged_nodes")
+    judged_pairs = _count(refs_row, "judged_pairs")
+    revised = _count(refs_row, "not_stated_revised")
+    if node_defects is None or ref_defects is None or judged_nodes is None or judged_pairs is None or revised is None:
+        return False, detail, None
+    if not judged_nodes and not judged_pairs:
+        detail["note"] = "not exercised: no public report states a sector and no OTX item records one"
+    revised_verdict: Optional[bool] = False if revised else None
+    return set_verdict(node_defects + ref_defects, judged_nodes + judged_pairs), detail, revised_verdict
+
+
+# 17m, ThreatReport: the members resolved, from the counters of every EdgeGuard report whose links are written.
+# ``$retry``: the record refs of the OTX pulses on the item retry list (their indicators did not all reach MISP), left
+# out of the indicator share.
+MEMBERS_RESOLVE_QUERY = (
+    "MATCH (n:ThreatReport) WHERE n.edgeguard_managed = true AND n.links_pending = false "
+    "WITH n, n.record_ref IN $retry AS retried, coalesce(n.unresolved_cves, 0) AS uc, "
+    "coalesce(n.unresolved_indicators, 0) AS ui "
+    "RETURN count(n) AS nodes, sum(coalesce(n.cves_linked, 0)) AS cves_linked, sum(uc) AS unresolved_cves, "
+    "sum(CASE WHEN retried THEN 0 ELSE coalesce(n.indicators_linked, 0) END) AS indicators_linked, "
+    "sum(CASE WHEN retried THEN 0 ELSE ui END) AS unresolved_indicators, "
+    "sum(CASE WHEN retried THEN 1 ELSE 0 END) AS retried_records, "
+    "collect(CASE WHEN uc > 0 THEN {record_ref: n.record_ref, unresolved: uc} END)[..10] AS cve_examples, "
+    "collect(CASE WHEN ui > 0 AND NOT retried THEN {record_ref: n.record_ref, unresolved: ui} END)[..10] "
+    "AS indicator_examples"
+)
+
+
+def members_resolve_params(retry: Iterable[str] = ()) -> Dict[str, Any]:
+    return {"retry": sorted({x for x in retry if isinstance(x, str)})}
+
+
+def _share_verdict(linked: Optional[int], unresolved: Optional[int]) -> Tuple[Optional[bool], Optional[float]]:
+    if linked is None or unresolved is None:
+        return False, None
+    total = linked + unresolved
+    if not total:
+        return None, None
+    share = linked / total
+    return share >= MEMBERS_MIN_SHARE, round(share, 4)
+
+
+def members_resolve_verdict(
+    row: Mapping[str, Any], *, state_given: bool
+) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
+    """17m: ``((cve verdict, detail), (indicator verdict, detail))``. The CVE pairs of the reports (mandatory) and their
+    indicator pairs (a warning, the records of pulses on the OTX item retry list left out with ``--report-state``) each
+    resolve at a share of at least ``MEMBERS_MIN_SHARE``; informational without such a pair; a missing count fails."""
+    cve_ok, cve_share = _share_verdict(_count(row, "cves_linked"), _count(row, "unresolved_cves"))
+    ind_ok, ind_share = _share_verdict(_count(row, "indicators_linked"), _count(row, "unresolved_indicators"))
+    cve_detail: Dict[str, Any] = {
+        "reports": row.get("nodes"),
+        "cves_linked": row.get("cves_linked"),
+        "unresolved_cves": row.get("unresolved_cves"),
+        "resolved_share": cve_share,
+        "min_share": MEMBERS_MIN_SHARE,
+        "examples": row.get("cve_examples"),
+    }
+    ind_detail: Dict[str, Any] = {
+        "reports": row.get("nodes"),
+        "indicators_linked": row.get("indicators_linked"),
+        "unresolved_indicators": row.get("unresolved_indicators"),
+        "resolved_share": ind_share,
+        "min_share": MEMBERS_MIN_SHARE,
+        "records_on_the_retry_list_left_out": row.get("retried_records"),
+        "examples": row.get("indicator_examples"),
+    }
+    if not state_given:
+        ind_detail["note"] = "no record left out: pass --report-state to leave out the pulses on otx_retry_pulses"
+    if cve_ok is None:
+        cve_detail["note"] = "not exercised: no report names a CVE"
+    if ind_ok is None:
+        ind_detail.setdefault("note_judged", "not exercised: no report lists an indicator")
+    return (cve_ok, cve_detail), (ind_ok, ind_detail)
+
+
+# 17n, ThreatReport: the malware, actors and techniques the reports name that no node stands for (counts and record
+# refs, never the names).
+NAMES_UNRESOLVED_QUERY = (
+    "MATCH (n:ThreatReport) WHERE n.edgeguard_managed = true AND n.links_pending = false "
+    "WITH n, coalesce(n.unresolved_malware, 0) AS um, coalesce(n.unresolved_actors, 0) AS ua, "
+    "coalesce(n.unresolved_techniques, 0) AS ut "
+    "WITH n, um, ua, ut, coalesce(n.malware_linked, 0) + um + coalesce(n.actors_linked, 0) + ua "
+    "+ coalesce(n.techniques_linked, 0) + ut AS named "
+    "RETURN count(n) AS nodes, sum(CASE WHEN named > 0 THEN 1 ELSE 0 END) AS judged_nodes, "
+    "sum(um) AS unresolved_malware, sum(ua) AS unresolved_actors, sum(ut) AS unresolved_techniques, "
+    "sum(CASE WHEN um > 0 THEN 1 ELSE 0 END) AS records_with_unresolved_malware, "
+    "sum(CASE WHEN ua > 0 THEN 1 ELSE 0 END) AS records_with_unresolved_actors, "
+    "sum(CASE WHEN ut > 0 THEN 1 ELSE 0 END) AS records_with_unresolved_techniques, "
+    "collect(CASE WHEN um > 0 THEN {record_ref: n.record_ref, unresolved: um} END)[..10] AS malware_examples, "
+    "collect(CASE WHEN ua > 0 THEN {record_ref: n.record_ref, unresolved: ua} END)[..10] AS actor_examples, "
+    "collect(CASE WHEN ut > 0 THEN {record_ref: n.record_ref, unresolved: ut} END)[..10] AS technique_examples"
+)
+NAMES_UNRESOLVED_COUNTS: Tuple[str, ...] = ("unresolved_malware", "unresolved_actors", "unresolved_techniques")
+
+
+def names_unresolved_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17n (a warning): fails when a report names malware, an actor or a technique no node stands for (or a count is
+    missing), passes when every one resolves; informational when no report names one. Per source; ids and counts
+    only (``verify_report_links.py`` lists the members of a record)."""
+    detail: Dict[str, Any] = {LABEL_SOURCES[THREAT_REPORT]: dict(row)}
+    unresolved = _defects(row, NAMES_UNRESOLVED_COUNTS)
+    judged = _count(row, "judged_nodes")
+    if not judged:
+        detail["note"] = "not exercised: no report names malware, an actor or a technique"
+    elif unresolved:
+        detail["hint"] = (
+            "names no node stands for (a family or actor the graph does not hold, an ATT&CK Mobile id): run "
+            "scripts/verify_report_links.py for the members of a record"
+        )
+    return set_verdict(unresolved, judged), detail
+
+
+# 10a3: the report links never point at the "no sector" marker either (counted apart from the TARGETS / AFFECTS links
+# the check already judges).
+STATED_GLOBAL_SECTOR_QUERY = (
+    "MATCH ()-[r:STATES_TARGETED_SECTOR|STATES_DEPLOYMENT_SECTOR]->(:Sector {name: 'global'}) "
+    "RETURN count(r) AS stated_links_to_global"
+)
+
+
+# 17o, the graph side: every report node's record ref, uuid and the state the sync compares (no text).
+MISP_MATCH_NODES_QUERY = (
+    "MATCH (n) WHERE n:ThreatReport OR n:VulnerabilityAdvisory "
+    "RETURN CASE WHEN n:ThreatReport THEN 'ThreatReport' ELSE 'VulnerabilityAdvisory' END AS label, "
+    "n.record_ref AS record_ref, n.uuid AS uuid, n.edgeguard_managed = true AS managed, "
+    "n.record_digest AS record_digest, n.misp_report_timestamp AS misp_report_timestamp, n.tlp AS tlp, "
+    "n.links_pending AS links_pending, n.misp_event_ids AS misp_event_ids, n.indicator_count AS indicator_count, "
+    "n.indicators_listed AS indicators_listed, n.link_versions AS link_versions"
+)
+_TLP_RANK: Dict[str, int] = {"white": 1, "clear": 1, "green": 2, "amber": 3, "amber+strict": 4, "red": 5}
+
+
+def tlp_rank(value: Any) -> int:
+    """The rank of a TLP level (``report_records.TLP_RANK``); 0 for none or an unknown level."""
+    return _TLP_RANK.get(str(value).strip().lower(), 0) if isinstance(value, str) else 0
+
+
+MISP_MATCH_DEFECTS: Tuple[str, ...] = (
+    "missing",
+    "extra",
+    "digest_mismatch",
+    "timestamp_mismatch",
+    "tlp_looser",
+    "unbound_present",
+)
+
+
+def misp_records_verdict(
+    misp: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    unbound: Mapping[str, Sequence[Mapping[str, Any]]],
+    nodes: Sequence[Mapping[str, Any]],
+    *,
+    cutoff: Optional[int],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17o: the report records MISP holds against the report nodes, per source.
+
+    *misp*: source -> record_ref -> ``{uuid, timestamp, digest, tlp}`` of each record that binds (§3.3; ``tlp`` the
+    most restrictive of its block and its event's tags); *unbound*: source -> ``{uuid, kind, reason}`` of the rows
+    that do not (soft-deleted, rejected, invalid); *nodes*: ``MISP_MATCH_NODES_QUERY``'s rows; *cutoff*: the report
+    timestamp (epoch seconds) up to which MISP's records are synced (``--sync-state``), None to judge every record.
+
+    Defects: a record judged (timestamp at or before *cutoff*) without its node (``missing``), an EdgeGuard node whose
+    record MISP does not hold (``extra``), a judged record whose node holds another digest or report timestamp, a node
+    whose TLP is looser than its record's, and a node of a row that does not bind (``unbound_present``). A record newer
+    than the cutoff is listed, not judged; a partner's node is counted, not judged. Ids and counts only."""
+    detail: Dict[str, Any] = {"cutoff": cutoff}
+    defects = 0
+    judged = 0
+    by_label: Dict[str, List[Mapping[str, Any]]] = {label: [] for label in REPORT_NODE_LABELS}
+    for row in nodes:
+        if isinstance(row, Mapping) and row.get("label") in by_label:
+            by_label[str(row["label"])].append(row)
+    for source, label in sorted(REPORT_LABELS.items()):
+        records = misp.get(source) or {}
+        rows = by_label[label]
+        node_by_ref = {r.get("record_ref"): r for r in rows if isinstance(r.get("record_ref"), str)}
+        managed = [r for r in rows if r.get("managed") is True]
+        unbound_uuids = {
+            str(u.get("uuid")).lower() for u in unbound.get(source) or () if isinstance(u.get("uuid"), str)
+        }
+        newer = sorted(ref for ref, rec in records.items() if cutoff is not None and _ts(rec) > cutoff)
+        judged_refs = sorted(ref for ref in records if ref not in set(newer))
+        missing = [ref for ref in judged_refs if ref not in node_by_ref]
+        digest = [
+            ref
+            for ref in judged_refs
+            if ref in node_by_ref and node_by_ref[ref].get("record_digest") != records[ref].get("digest")
+        ]
+        stamp = [
+            ref
+            for ref in judged_refs
+            if ref in node_by_ref and _ts(node_by_ref[ref].get("misp_report_timestamp")) != _ts(records[ref])
+        ]
+        looser = [
+            ref
+            for ref in records
+            if ref in node_by_ref and tlp_rank(node_by_ref[ref].get("tlp")) < tlp_rank(records[ref].get("tlp"))
+        ]
+        unbound_present = sorted(
+            str(r.get("record_ref"))
+            for r in managed
+            if r.get("record_ref") not in records and str(r.get("uuid") or "").lower() in unbound_uuids
+        )
+        extra = sorted(
+            str(r.get("record_ref"))
+            for r in managed
+            if r.get("record_ref") not in records and str(r.get("record_ref")) not in set(unbound_present)
+        )
+        found = {
+            "missing": missing,
+            "extra": extra,
+            "digest_mismatch": digest,
+            "timestamp_mismatch": stamp,
+            "tlp_looser": sorted(looser),
+            "unbound_present": unbound_present,
+        }
+        detail[source] = {
+            "records": len(records),
+            "judged_records": len(judged_refs),
+            "newer_than_cutoff": len(newer),
+            "newer_examples": newer[:20],
+            "nodes": len(rows),
+            "partner_nodes": len(rows) - len(managed),
+            "rows_not_bound": len(unbound_uuids),
+            **{k: len(v) for k, v in found.items()},
+            "examples": {k: v[:10] for k, v in found.items() if v},
+        }
+        defects += sum(len(v) for v in found.values())
+        judged += len(judged_refs) + len(managed)
+    if not judged:
+        detail["note"] = "not exercised: MISP holds no report record and the graph no EdgeGuard report node"
+    if cutoff is None:
+        detail["note_cutoff"] = (
+            "no cutoff: every record is judged (pass --sync-state, or pause the scheduled DAGs, so that records "
+            "written after the last sync are not counted missing)"
+        )
+    return set_verdict(defects, judged), detail
+
+
+def _ts(value: Any) -> int:
+    """A report timestamp (epoch seconds) of a record mapping (``timestamp``) or a value; -1 when not a number."""
+    if isinstance(value, Mapping):
+        value = value.get("timestamp")
+    if isinstance(value, bool):
+        return -1
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return -1
+
+
+# 17p, the graph side. The EdgeGuard source_report links of the records in ``$refs`` (one row per link: the type,
+# its target's key and its link version; a record without one gives a row with nulls) and the number of its
+# beyond-list links. A REPORTS_INDICATOR row also carries its Indicator's MISP events (``target_event_ids``, ids
+# only): the events that hold the pulse's attributes, which ``verify_report_links.py``'s case-duplicate diagnostic
+# looks in (an OTX record's own event, a companion "-reports" event, holds no attribute). A REPORTS_MALWARE /
+# REPORTS_ACTOR row carries the link's ``cited_names`` (2026-11-28), which the comparison reads in Python and never
+# returns (``report_link_audit.compare_plan``: counts only).
+RECORD_LINKS_QUERY = (
+    "UNWIND $refs AS ref MATCH (r:ThreatReport {record_ref: ref}) "
+    f"OPTIONAL MATCH (r)-[e:{'|'.join(THREAT_REPORT_LINK_TYPES)}]->(t) "
+    "WHERE e.edgeguard_managed = true AND e.match_type = $source_report "
+    "RETURN ref AS record_ref, type(e) AS type, e.link_version AS link_version, "
+    "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN [t.indicator_type, t.value] WHEN 'REPORTS_CVE' THEN [t.cve_id] "
+    "WHEN 'REPORTS_TECHNIQUE' THEN [t.mitre_id] ELSE [t.name] END AS key, "
+    "CASE WHEN type(e) IN ['REPORTS_MALWARE', 'REPORTS_ACTOR'] THEN e.cited_names END AS cited_names, "
+    f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_as_list('t.misp_event_ids')} END AS target_event_ids"
+)
+_TARGET_LABELS: Dict[str, str] = {rel_type: spec.end for rel_type, spec in REPORT_REL_SPEC.items()}
+
+
+def _targets_exist_query(rel_type: str) -> str:
+    props = LINK_TARGET_KEYS[rel_type]
+    key = ", ".join(f"{p}: k[{i}]" for i, p in enumerate(props))
+    return f"UNWIND $keys AS k MATCH (t:{_TARGET_LABELS[rel_type]} {{{key}}}) RETURN DISTINCT k AS key"
+
+
+# Which of the keys in ``$keys`` (lists, as ``LINK_TARGET_KEYS`` orders them) are a node of the type's target label.
+TARGETS_EXIST_QUERIES: Dict[str, str] = {
+    rel_type: _targets_exist_query(rel_type) for rel_type in THREAT_REPORT_LINK_TYPES
+}
+
+
+def record_links_params(refs: Iterable[str]) -> Dict[str, Any]:
+    return {"refs": sorted({r for r in refs if isinstance(r, str)}), "source_report": SOURCE_REPORT}
+
+
+# 17p's oracle: per uncapped EdgeGuard OTX report whose links are written, the members of its REPORTS_INDICATOR /
+# REPORTS_CVE links (source_report) whose ``alienvault_otx`` SOURCED_FROM does not cite the report, and the
+# Indicator / CVE nodes whose SOURCED_FROM cites it without such a link: the citations come from the items' own sync
+# (OTX_META pulse references), a different path from the record's lists. Keys and counts only.
+_UNCAPPED_LINKED = (
+    "r.edgeguard_managed = true AND r.links_pending = false "
+    "AND coalesce(r.indicator_count, 0) <= coalesce(r.indicators_listed, 0)"
+)
+ORACLE_LINKED_QUERY = (
+    "MATCH (r:ThreatReport)-[e:REPORTS_INDICATOR|REPORTS_CVE]->(t) "
+    f"WHERE {_UNCAPPED_LINKED} AND e.edgeguard_managed = true AND e.match_type = $source_report "
+    "WITH r, t, [(t)-[sf:SOURCED_FROM]->(:Source {source_id: $source}) | sf.source_refs] AS cited_lists "
+    f"WITH r, t, size(cited_lists) > 0 AS has_edge, reduce(acc = [], l IN cited_lists | acc + {_as_list('l')}) AS refs "
+    "WITH r, t, has_edge, refs, r.record_ref IN refs AS cited "
+    "RETURN r.record_ref AS record_ref, count(t) AS linked, "
+    "collect(CASE WHEN NOT cited THEN {node: CASE WHEN t:CVE THEN 'CVE' ELSE 'Indicator' END, "
+    "key: CASE WHEN t:CVE THEN [t.cve_id] ELSE [t.indicator_type, t.value] END, has_edge: has_edge, "
+    "refs: size(refs)} END) AS not_cited"
+)
+ORACLE_CITED_QUERY = (
+    "MATCH (:Source {source_id: $source})<-[sf:SOURCED_FROM]-(t) WHERE t:Indicator OR t:CVE "
+    f"UNWIND [x IN {_as_list('sf.source_refs')} WHERE x STARTS WITH $prefix] AS ref "
+    "WITH DISTINCT ref, t "
+    f"MATCH (r:ThreatReport {{record_ref: ref}}) WHERE {_UNCAPPED_LINKED} "
+    "WITH r, t, EXISTS { MATCH (r)-[e:REPORTS_INDICATOR|REPORTS_CVE]->(t) WHERE e.edgeguard_managed = true "
+    "AND e.match_type = $source_report } AS linked, "
+    "EXISTS { MATCH (r)-[p:REPORTS_INDICATOR|REPORTS_CVE]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true } "
+    "AS partner "
+    "RETURN r.record_ref AS record_ref, count(t) AS cited, "
+    "collect(CASE WHEN NOT linked THEN {node: CASE WHEN t:CVE THEN 'CVE' ELSE 'Indicator' END, "
+    "key: CASE WHEN t:CVE THEN [t.cve_id] ELSE [t.indicator_type, t.value] END, partner_edge: partner} END) "
+    "AS not_linked"
+)
+# The uncapped reports the oracle judges (the set; a report with neither a link nor a citation matches trivially).
+ORACLE_REPORTS_QUERY = f"MATCH (r:ThreatReport) WHERE {_UNCAPPED_LINKED} RETURN collect(r.record_ref) AS refs"
+
+
+def oracle_params() -> Dict[str, Any]:
+    source = LABEL_SOURCES[THREAT_REPORT]
+    return {"source": source, "prefix": f"{source}:", "source_report": SOURCE_REPORT}
+
+
+# verify_report_links.py's diagnostic (build spec PR5-9): the Indicator nodes of the given types whose value equals a
+# value of ``$lowered`` when both are lower case (``$lowered``: ``"<indicator_type>|<lower-case value>"`` -> true), with
+# their MISP events. MISP drops a value from an event when the event already holds it in another case, so a member
+# the record states in the dropped spelling has no node of its own.
+CASE_FOLD_MATCH_QUERY = (
+    "MATCH (i:Indicator) WHERE i.indicator_type IN $types "
+    "AND $lowered[i.indicator_type + '|' + toLower(i.value)] IS NOT NULL "
+    "RETURN i.indicator_type AS indicator_type, i.value AS value, i.misp_event_ids AS misp_event_ids"
+)
 
 
 # --------------------------------------------------------------------------- #

@@ -92,7 +92,7 @@ def env(tmp_path, monkeypatch, dag_module):
     state_dir.mkdir(mode=0o700)
     state_file = state_dir / "edgeguard_last_neo4j_sync.json"
     previous = datetime.now(timezone.utc) - timedelta(days=3)
-    state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 1}))
+    state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 2}))
     monkeypatch.setenv("EDGEGUARD_STATE_DIR", str(state_dir))
     monkeypatch.setenv("EDGEGUARD_BASELINE_LOCK_PATH", str(tmp_path / "no_such.lock"))
     _Variables.store = {"NEO4J_FULL_SYNC": "true"}

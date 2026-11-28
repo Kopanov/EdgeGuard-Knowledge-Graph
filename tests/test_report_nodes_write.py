@@ -36,6 +36,7 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
     clear_graphql_api_magicmock_stubs()
 
 import neo4j_client as nc  # noqa: E402
+import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 
@@ -181,8 +182,23 @@ def test_the_node_write_statement_contract(label):
         "n.links_pending = CASE WHEN row.content_changed THEN true ELSE coalesce(n.links_pending, false) END" in query
     )
     assert "+= $" not in query, "never a parameter map merged into a node or edge"
-    # tlp is the row's current level: no most-restrictive rule, no tlp of its own
-    assert "tlp" not in query
+    # tlp is the row's current level: no most-restrictive rule, no tlp of its own. 2026-11-28: the stored tlp is read
+    # (``old_tlp``) only to decide whether the node's EdgeGuard links get the row's tlp and lose their stated text in
+    # the same statement (a restricted row, or one whose tlp changed)
+    restamp = nc._report_link_restamp_clause(label, "row.props.tlp", nc._REPORT_RESTAMP_CONDITION, "row.restricted")
+    assert nc._REPORT_RESTAMP_CONDITION == "row.restricted OR coalesce(old_tlp, '') <> coalesce(row.props.tlp, '')"
+    assert re.search(r"AS keep, n\.tlp AS old_tlp\n", query)
+    if rl.LINK_TYPES[label]:
+        assert restamp and restamp in query
+        assert query.index("SET n += row.props") < query.index(restamp) < query.index("MERGE (n)-[r:SOURCED_FROM]")
+        assert "x.edgeguard_managed = true" in restamp and "SET e.tlp = row.props.tlp" in restamp
+        for prop in rl.STATED_TEXT_LISTS:
+            assert f"e.{prop} = CASE WHEN row.restricted THEN null ELSE e.{prop} END" in restamp, prop
+    else:
+        assert restamp == "" and "FOREACH (e IN" not in query
+    rest = query.replace(restamp, "").replace("n.tlp AS old_tlp", "")
+    assert "tlp" not in rest
+    assert not re.search(r"\bn\.tlp\s*=", query), "the node's tlp comes from row.props alone"
     # the SOURCED_FROM edge
     assert "MERGE (n)-[r:SOURCED_FROM]->(s)" in query
     assert "r.source = row.source_id" in query and not re.search(r"r\.source_id\s*=", query)
@@ -631,7 +647,9 @@ def test_the_restrict_statement_contract(label):
     keep = re.search(r"WITH n, row, n \{([^}]*)\} AS keep", query)
     assert keep and {k.strip().lstrip(".") for k in keep.group(1).split(",")} == set(rn.RESTRICTED_KEEP[label])
     assert "SET n = keep" in query
-    assert "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.links_pending = true" in query
+    assert "SET n.tlp = row.tlp, n.report_tag_tlp = row.report_tag_tlp, n.last_updated = datetime()" in query
+    # 2026-11-28: the links are re-stamped below, so links_pending keeps its stored value (``keep``)
+    assert "links_pending =" not in query and "links_pending" in keep.group(1)
     from sector_labels import SECTOR_LABELS
 
     if label == TR:
@@ -640,6 +658,19 @@ def test_the_restrict_statement_contract(label):
         assert "REMOVE" not in query
     assert "apoc." not in query and "MERGE" not in query and "DELETE" not in query
     assert query.rstrip().endswith("RETURN collect(n.record_ref) AS refs")
+    # 2026-11-28: the node's EdgeGuard links get its TLP and lose their stated text in the same statement
+    edges = re.search(
+        r"FOREACH \(e IN \[\(n\)-\[x\]->\(\) WHERE type\(x\) IN \[([^\]]*)\] AND x\.edgeguard_managed = true \| x\] \|",
+        query,
+    )
+    if rl.LINK_TYPES[label]:
+        assert edges and [t.strip(" '") for t in edges.group(1).split(",")] == list(rl.LINK_TYPES[label])
+        clause = query[edges.end() :]
+        assert "SET e.tlp = row.tlp" in clause
+        for prop in rl.STATED_TEXT_LISTS:
+            assert f"e.{prop} = null" in clause, prop
+    else:
+        assert edges is None and "FOREACH (e IN" not in query
 
 
 def test_restrict_sends_only_restricted_levels_with_a_timeout():
@@ -678,6 +709,49 @@ def test_restrict_counts_a_ref_not_returned_and_a_failed_statement():
         client.restrict_report_nodes("Indicator", [])
 
 
+# --------------------------------------------------------------------------- the re-link hold (2026-11-28)
+
+
+@pytest.mark.parametrize("label", [TR, VA])
+def test_the_relink_hold_statement_contract(label):
+    """The hold sets ``relink_held_at`` alone, keeps an earlier hold, matches only an EdgeGuard node of *label*; no
+    node write keeps it (closed schema), a restricted node does."""
+    query = nc.REPORT_RELINK_HOLD_QUERIES[label]
+    assert f"MATCH (n:{label} {{record_ref: ref}}) WHERE n.edgeguard_managed = true" in query
+    assert "SET n.relink_held_at = coalesce(n.relink_held_at, datetime())" in query
+    assert _written_props(query) == {("n", rn.RELINK_HELD_AT)}
+    assert "MERGE" not in query and "DELETE" not in query and "apoc." not in query
+    assert query.rstrip().endswith("RETURN collect(n.record_ref) AS refs")
+    assert rn.RELINK_HELD_AT not in _keep_keys(nc.REPORT_MERGE_QUERIES[label]) | _keep_unless_restricted(
+        nc.REPORT_MERGE_QUERIES[label]
+    ), "a node write removes the hold"
+    assert rn.RELINK_HELD_AT in rn.RESTRICTED_KEEP[label] and rn.RELINK_HELD_AT in rn.ALLOWED[label]
+    with pytest.raises(ValueError):
+        nc._report_relink_hold_query("Indicator")
+
+
+def test_the_relink_hold_sends_each_ref_once_and_counts_a_ref_not_returned():
+    refs = ["cisa_ics:ICSA-26-001-01", "cisa_ics:ICSA-26-001-02", "cisa_ics:ICSA-26-001-01", "", None]
+    client = _client(lambda query, params: {"refs": params["refs"][:1]})
+    result = client.hold_report_relinks(VA, refs)
+    ((query, params, timeout),) = client.driver.calls
+    assert query == nc.REPORT_RELINK_HOLD_QUERIES[VA] and timeout and timeout > 0
+    assert params == {"refs": ["cisa_ics:ICSA-26-001-01", "cisa_ics:ICSA-26-001-02"]}
+    assert result.written == {"cisa_ics:ICSA-26-001-01"} and result.failed == {"cisa_ics:ICSA-26-001-02": "not written"}
+
+    def raising(query, params):
+        raise nc.neo4j_exceptions.ClientError("cannot store a value")
+
+    result = _client(raising).hold_report_relinks(TR, ["alienvault_otx:1"])
+    assert result.failed == {"alienvault_otx:1": "non_retryable ClientError"}
+    client = _client()
+    client.driver = None
+    result = client.hold_report_relinks(TR, ["alienvault_otx:1"])
+    assert result.failed == {"alienvault_otx:1": "no connection to Neo4j"}
+    with pytest.raises(ValueError):
+        _client().hold_report_relinks("Indicator", [])
+
+
 # --------------------------------------------------------------------------- the writer pin (PR4-6 item 1)
 
 _REPORT_LABEL_RE = r"(?:ThreatReport|VulnerabilityAdvisory)"
@@ -688,14 +762,17 @@ _CLAUSE_RE = re.compile(
 
 
 def _report_statements():
-    """Every statement that may write a report node: the runtime statements of the report writers, and every string
-    literal (f-strings with their placeholders) of the writer modules that names a report label."""
+    """Every statement that may write a report node: the runtime statements of the report writers (the node writes
+    and, 2026-11-28, every statement of the link writer), and every string literal (f-strings with their placeholders)
+    of the writer modules that names a report label."""
     import ast
 
     statements = {f"merge {label}": nc.REPORT_MERGE_QUERIES[label] for label in rn.REPORT_NODE_LABELS}
     statements.update({f"restrict {label}": nc.REPORT_RESTRICT_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
+    statements.update({f"hold {label}": nc.REPORT_RELINK_HOLD_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
     statements.update({f"delete {label}": nc.report_delete_query(label) for label in rn.REPORT_NODE_LABELS})
-    for module in ("neo4j_client.py", "enrichment_jobs.py"):
+    statements.update({f"links {name}": statement for name, statement in rl.REPORT_LINK_STATEMENTS.items()})
+    for module in ("neo4j_client.py", "enrichment_jobs.py", "report_links.py"):
         tree = ast.parse((TESTS.parent / "src" / module).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -746,8 +823,18 @@ def test_every_report_writer_sets_only_allowed_keys():
             judged.setdefault(name, set()).add(prop)
             assert prop in allowed, (name, var, prop)
     assert {"merge ThreatReport", "merge VulnerabilityAdvisory"} <= set(judged), "the node writes are judged"
-    assert {"tlp", "report_tag_tlp", "links_pending"} <= judged["restrict ThreatReport"]
+    assert {"tlp", "report_tag_tlp", "last_updated"} <= judged["restrict ThreatReport"]
     assert {"uuid", "edgeguard_managed", "first_imported_at", "last_updated"} <= judged["merge ThreatReport"]
+    for label in rn.REPORT_NODE_LABELS:
+        assert judged[f"hold {label}"] == set(rn.RELINK_HOLD_KEYS), "2026-11-28: the re-link hold"
+    # 2026-11-28: the link writer's node counters and link state, and the capped join's stamp (PR9-7 item 2)
+    for rel_type in rl.REPORT_LINK_TYPES:
+        assert set(rl.TYPE_NODE_COUNTERS[rel_type]) == judged[f"links counters {rel_type}"], rel_type
+    for label in rn.REPORT_NODE_LABELS:
+        assert set(rl.NODE_LINK_STATE) == judged[f"links state {label}"], label
+    assert {"indicators_beyond_list", "indicators_beyond_cap_unlinked", "links_updated_at"} == judged[
+        "links capped join update"
+    ]
 
 
 def test_the_writer_pin_finds_a_stray_property(monkeypatch):
@@ -758,4 +845,32 @@ def test_the_writer_pin_finds_a_stray_property(monkeypatch):
     assert stray != nc.REPORT_MERGE_QUERIES[TR]
     monkeypatch.setitem(nc.REPORT_MERGE_QUERIES, TR, stray)
     with pytest.raises(AssertionError, match="stray_prop"):
+        test_every_report_writer_sets_only_allowed_keys()
+
+
+def test_the_writer_pin_judges_the_merge_stamp_of_reports():
+    """2026-11-28 (PR9-7 item 4): the alias and twin merges stamp ``rep.links_updated_at`` on the reports linking a
+    duplicate; the pin finds that literal of ``enrichment_jobs.py``, takes ``rep`` for a report node and allows the key,
+    and a stray key through the same variable fails it."""
+    import enrichment_jobs
+
+    stamp = enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP
+    found = [
+        name for name, text in _report_statements().items() if name.startswith("enrichment_jobs.py:") and text == stamp
+    ]
+    assert found, "the pin reads the literal"
+    assert "rep" in _report_vars(stamp)
+    assert _written_props(stamp) == {("rep", "links_updated_at")}
+    assert "links_updated_at" in rn.ALLOWED[TR]
+    stray = _written_props(stamp.replace("rep.links_updated_at", "rep.stray_prop"))
+    assert stray == {("rep", "stray_prop")} and "stray_prop" not in rn.ALLOWED[TR]
+
+
+def test_the_writer_pin_finds_a_stray_property_of_the_link_writer(monkeypatch):
+    """2026-11-28: the link writer's statements are judged too (a counter outside ``ALLOWED`` fails the pin)."""
+    name = "counters REPORTS_CVE"
+    stray = rl.REPORT_LINK_STATEMENTS[name].replace("r.cves_linked = n.cves_linked", "r.cve_names = n.cves_linked")
+    assert stray != rl.REPORT_LINK_STATEMENTS[name]
+    monkeypatch.setitem(rl.REPORT_LINK_STATEMENTS, name, stray)
+    with pytest.raises(AssertionError, match="cve_names"):
         test_every_report_writer_sets_only_allowed_keys()

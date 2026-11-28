@@ -572,8 +572,8 @@ def test_the_acceptance_script_reports_these_counters(graph, monkeypatch):
     # check 2: seven mitre_explicit links, one from a node not from MITRE
     assert checks["mitre_explicit_only_from_mitre_nodes"]["ok"] is False
     assert detail("mitre_explicit_only_from_mitre_nodes") == {"judged_edges": 7, "c": 1}
-    # the links to a Sector: four, three of them EdgeGuard's
-    assert checks["no_global_sector_edges"]["detail"] == {"c": 0, "judged_edges": 4}
+    # the links to a Sector: four, three of them EdgeGuard's (2026-11-28: no report link states ``global`` either)
+    assert checks["no_global_sector_edges"]["detail"] == {"c": 0, "stated_links_to_global": 0, "judged_edges": 4}
     assert checks["sector_links_name_only_feeds_that_gave_the_sector"]["detail"]["judged_edges"] == 3
     # the edges of EdgeGuard's types: every edge but the partner's ON
     edges = _row(

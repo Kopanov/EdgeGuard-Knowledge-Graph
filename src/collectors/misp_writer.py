@@ -46,6 +46,7 @@ from config import (
 )
 from cvss_selection import cvss_rating_tag, normalize_attack_vector
 from lock_files import exclusive_flock, misp_event_lock_path
+from misp_value_rules import CASE_NORMALISED_TYPES, MISP_REFANG_RULES, refang_as_misp  # noqa: F401  — see below
 from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
     PULSE_COPY_KEYS,
     org_of_user_answer,
@@ -1595,64 +1596,10 @@ def _edit_confirmed(stored: Dict[str, Any], changes: Dict[str, Any], written_aft
     return True
 
 
-# How MISP refangs a value before it stores it (MISP 2.5, ``ComplexTypeTool::REFANG_REGEX_TABLE``, applied by
-# ``refangValue`` to the trimmed value on every attribute save): each rule rewrites a value of the listed types, in
-# this order. The patterns are MISP's: the scheme rule only at the start of the value and ignoring case, the others
-# exactly as written. Other defang forms (``(.)``, ``{.}``, ``(at)``) MISP stores as given.
-_MISP_REFANG_RULES: Tuple[Tuple["re.Pattern[str]", str, frozenset], ...] = (
-    (re.compile(r"^(hxxp|hxtp|htxp|meow|h\[tt\]p)", re.IGNORECASE), "http", frozenset({"link", "url"})),
-    (
-        re.compile(r"(\[\.\]|\[dot\]|\(dot\))"),
-        ".",
-        frozenset(
-            {"link", "url", "ip-dst", "ip-src", "domain|ip", "domain", "hostname", "email", "email-src", "email-dst"}
-        ),
-    ),
-    (re.compile(r"\[hxxp://\]"), "http://", frozenset({"link", "url"})),
-    (re.compile(r"\[@\]|\[at\]"), "@", frozenset({"email", "email-src", "email-dst"})),
-    (re.compile(r"\[:\]"), ":", frozenset({"url", "link"})),
-)
-
-
-def refang_as_misp(misp_type: Any, value: Any) -> Any:
-    """*value* refanged as MISP refangs a value of MISP type *misp_type* on save (``_MISP_REFANG_RULES``):
-    ``https://bashupload.com/uCiPm/SENT_Kill[.]zip`` as ``url`` is ``https://bashupload.com/uCiPm/SENT_Kill.zip``,
-    the value MISP stores. A type the rules do not name, and a value that is not a string, are returned unchanged.
-    MISP refangs the trimmed value; a caller passes the value it sends, trimmed."""
-    if not isinstance(value, str):
-        return value
-    for pattern, replacement, types in _MISP_REFANG_RULES:
-        if misp_type in types:
-            value = pattern.sub(replacement, value)
-    return value
-
-
-# 2026-11: the attribute types whose value MISP changes in case on save (MISP 2.5,
-# ``AttributeValidationTool::modifyBeforeValidation``): hashes and other fingerprints, host names,
-# domains, e-mail addresses, IP addresses (an IPv6 address is written in lower case), MAC addresses,
-# UUIDs and booleans are lower-cased (of a ``filename|<hash>`` value, the hash part); CVE ids,
-# weaknesses, HTTP methods, hex, IBAN / BIC and AS numbers upper-cased. MISP stores every other value
-# (text, malware and threat-actor names, URLs, file names, registry keys, ...) in the case given. A
-# case-insensitive comparison of every type confirmed the active ATT&CK for ICS malware "Triton" because
-# the event held the deprecated "TRITON": MISP had not stored "Triton", and the loss went unreported.
-# The type names are lower-cased ("as" for MISP's "AS"): the comparison reads the type case-insensitively.
-_CASE_NORMALISED_TYPES = frozenset(
-    {
-        "md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha512/224", "sha512/256",
-        "sha3-224", "sha3-256", "sha3-384", "sha3-512", "ja3-fingerprint-md5", "jarm-fingerprint",
-        "hassh-md5", "hasshserver-md5", "pehash", "authentihash", "vhash", "imphash", "telfhash", "tlsh",
-        "cdhash", "dom-hash", "anonymised", "uuid", "boolean",
-        "x509-fingerprint-md5", "x509-fingerprint-sha1", "x509-fingerprint-sha256",
-        "hostname", "hostname|port", "domain", "domain|ip", "onion-address",
-        "email", "email-src", "email-dst", "target-email", "whois-registrant-email",
-        "ip-src", "ip-dst", "ip-src|port", "ip-dst|port", "mac-address", "mac-eui-64",
-        "filename|md5", "filename|sha1", "filename|imphash", "filename|sha224", "filename|sha256",
-        "filename|sha384", "filename|sha512", "filename|sha512/224", "filename|sha512/256",
-        "filename|sha3-224", "filename|sha3-256", "filename|sha3-384", "filename|sha3-512",
-        "filename|authentihash", "filename|vhash", "filename|pehash", "filename|tlsh",
-        "vulnerability", "weakness", "http-method", "hex", "iban", "bic", "as",
-    }
-)  # fmt: skip
+# How MISP refangs a value on save (``refang_as_misp``) and which types' values it changes in case: moved to
+# ``misp_value_rules`` (2026-11-28), which the sync shares; re-exported here under the old names.
+_MISP_REFANG_RULES = MISP_REFANG_RULES
+_CASE_NORMALISED_TYPES = CASE_NORMALISED_TYPES
 
 
 def _attribute_match_key(attribute: Any) -> Optional[Tuple[str, str]]:

@@ -78,6 +78,7 @@ def test_the_node_schema_is_the_writers(label):
     assert rgc.MARKER_KEYS == rn.MARKERS
     assert rgc.ROW_KEYS[label] == rn.ROW_KEYS[label]
     assert rgc.LINK_PHASE_KEYS[label] == rn.LINK_PHASE_NODE_PROPS[label]
+    assert rgc.RELINK_HOLD_KEYS == rn.RELINK_HOLD_KEYS
     assert rgc.ALLOWED_NODE_KEYS[label] == rn.ALLOWED[label]
     assert rgc.RESTRICTED_NODE_KEYS[label] == rn.RESTRICTED_KEEP[label]
     assert rgc.LINK_PHASE_STATED_KEYS[label] == rn.LINK_PHASE_STATED_LISTS[label]
@@ -364,9 +365,11 @@ def test_report_state_refs_reads_the_checkpoint():
                     {"record_ref": "alienvault_otx:b", "reason": "given_up", "at": "2026-11-01T00:00:00+00:00"},
                     {"record_ref": "alienvault_otx:c", "reason": "foreign"},
                 ],
+                # 2026-11-28: the item retry list (17m leaves its pulses out of the indicator share)
+                "otx_retry_pulses": [{"id": "d", "attempts": 1}, {"id": "d"}, {"attempts": 2}, "e"],
             }
         },
-        "cisa_ics": {"page": 3},
+        "cisa_ics": {"page": 3, "incremental": {"otx_retry_pulses": [{"id": "f"}]}},
     }
     state = rgc.report_state_refs(checkpoints)
     assert state["alienvault_otx"] == {
@@ -376,7 +379,8 @@ def test_report_state_refs_reads_the_checkpoint():
             {"record_ref": "alienvault_otx:c", "reason": "foreign"},
         ],
         "given_up": ["alienvault_otx:b"],
+        "retry": ["alienvault_otx:d"],
     }
-    assert state["cisa_ics"] == {"pending": [], "not_in_misp": [], "given_up": []}
-    assert rgc.excluded_refs(state) == ["alienvault_otx:a", "alienvault_otx:b", "alienvault_otx:c"]
+    assert state["cisa_ics"] == {"pending": [], "not_in_misp": [], "given_up": [], "retry": []}
+    assert rgc.excluded_refs(state) == ["alienvault_otx:a", "alienvault_otx:b", "alienvault_otx:c"], "never retry"
     assert rgc.report_state_refs(None) == rgc.report_state_refs({})

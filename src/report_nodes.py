@@ -5,10 +5,11 @@ a CISA ICS advisory a ``VulnerabilityAdvisory``. This module is the pure part of
 
 * the closed property schema of each label: ``ROW_KEYS`` (every key a node write sets; a None value removes the
   property), ``MARKERS`` (identity and bookkeeping the writer sets itself), ``LINK_PHASE_NODE_PROPS`` (the link
-  counters and link state only the link writer sets; a node write keeps them), ``ALLOWED`` (the three together:
+  counters and link state only the link writer sets; a node write keeps them), ``RELINK_HOLD_KEYS`` (the re-link
+  hold the sync sets on a node whose row does not bind; a node write removes it), ``ALLOWED`` (the four together:
   no other key may stay on an EdgeGuard node) and ``RESTRICTED_KEEP`` (what an amber or red node keeps: ids, dates,
-  counts, markers and the link state, never a title, summary or other stated text: the stated name lists of the link
-  phase, ``LINK_PHASE_STATED_LISTS``, are not kept either);
+  counts, markers, the link state and the re-link hold, never a title, summary or other stated text: the stated name
+  lists of the link phase, ``LINK_PHASE_STATED_LISTS``, are not kept either);
 * ``node_row(record, ...)``: the row of one record, every key of ``ROW_KEYS[label]`` set, the texts and lists cut
   to the graph's caps (``TEXT_CAPS``, ``LIST_CAPS``) with a ``<field>_truncated`` flag for every capped list, and
   every key outside ``RESTRICTED_KEEP`` None for a restricted TLP. The description itself never enters the row:
@@ -175,8 +176,16 @@ LINK_PHASE_NODE_PROPS: Dict[str, FrozenSet[str]] = {
     ),
 }
 
+# Set by the sync when a node's MISP row does not bind (invalid, rejected, not a record; or, read again by the re-link
+# pass, soft-deleted in MISP), to the time it first found so (2026-11-28): the re-link pass leaves such a node out
+# (``report_links.relink_due``), so its row is not read and counted again on every run while its event is not listed.
+# No node write keeps it (closed schema): a write of the node, once its row binds again in a listed event or on a full
+# sync, removes it. A restricted node keeps it.
+RELINK_HELD_AT = "relink_held_at"
+RELINK_HOLD_KEYS: FrozenSet[str] = frozenset({RELINK_HELD_AT})
+
 ALLOWED: Dict[str, FrozenSet[str]] = {
-    label: ROW_KEYS[label] | MARKERS | LINK_PHASE_NODE_PROPS[label] for label in REPORT_NODE_LABELS
+    label: ROW_KEYS[label] | MARKERS | LINK_PHASE_NODE_PROPS[label] | RELINK_HOLD_KEYS for label in REPORT_NODE_LABELS
 }
 # The link-phase keys that hold what a record states in its own words (2026-11-28): the malware and actor names as
 # the pulse spells them, and the ATT&CK values that are no valid id. A restricted node keeps the other link-phase
@@ -210,13 +219,17 @@ RESTRICTED_ROW_KEYS: Dict[str, FrozenSet[str]] = {
     VULNERABILITY_ADVISORY: frozenset(_RESTRICTED_COMMON + ("kind", "cve_count", "product_count")),
 }
 RESTRICTED_KEEP: Dict[str, FrozenSet[str]] = {
-    label: RESTRICTED_ROW_KEYS[label] | MARKERS | (LINK_PHASE_NODE_PROPS[label] - LINK_PHASE_STATED_LISTS[label])
+    label: RESTRICTED_ROW_KEYS[label]
+    | MARKERS
+    | (LINK_PHASE_NODE_PROPS[label] - LINK_PHASE_STATED_LISTS[label])
+    | RELINK_HOLD_KEYS
     for label in REPORT_NODE_LABELS
 }
 
 for _label in REPORT_NODE_LABELS:
     assert not ROW_KEYS[_label] & MARKERS, f"{_label}: a row key is a marker"
     assert not ROW_KEYS[_label] & LINK_PHASE_NODE_PROPS[_label], f"{_label}: a row key is a link-phase key"
+    assert not RELINK_HOLD_KEYS & (ROW_KEYS[_label] | MARKERS | LINK_PHASE_NODE_PROPS[_label]), f"{_label}: hold key"
     assert RESTRICTED_ROW_KEYS[_label] <= ROW_KEYS[_label], f"{_label}: a restricted key is no row key"
     assert LINK_PHASE_STATED_LISTS[_label] <= LINK_PHASE_NODE_PROPS[_label], f"{_label}: a stated list is no link key"
 
@@ -653,6 +666,7 @@ REPORT_INTERNAL_KEYS: Dict[str, FrozenSet[str]] = {
         }
     )
     | LINK_PHASE_NODE_PROPS[label]
+    | RELINK_HOLD_KEYS
     for label in REPORT_NODE_LABELS
 }
 # Keys an API answer adds, never stored: the report label, whether the text is withheld (restricted TLP) and, when

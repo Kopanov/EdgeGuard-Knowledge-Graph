@@ -706,11 +706,16 @@ groups:
         # (invalid: uuid, deleted flag, schema, block, an item that is no report row). The record is in MISP and is
         # not written; a row that no longer binds keeps the node an earlier run wrote ([REPORT-SYNC-UNBOUND]). The
         # counter grows once per sync that lists the row; a row in an event the next incremental run does not list
-        # is not counted again until a full sync or a change to the event. The 4-day window covers the longest gap
-        # between two sync runs (72 h scheduled, up to 96 h after a baseline or a forced sync), so the alert stays
-        # on from one sync that counts the row to the next. Warning: the run stays green for single rows (a
-        # systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause: increase() is 0 for
-        # a series that has just been created; the series start at 0 (metrics_server.start_series_at_zero).
+        # is not counted again until a full sync or a change to the event, or until the re-link pass reads it again:
+        # a record due for re-linking that no listed event holds is read again and counted once when its row does
+        # not bind (its node is then held out of the pass until its event is listed again, relink_held_at), and when
+        # that pass reads an event's reports index (above EDGEGUARD_REPORT_RELINK_VIEW_MAX records due) the event's
+        # items that are no report rows count invalid/item on each run that reads it ([REPORT-RELINK]). The 4-day
+        # window covers the longest gap between two sync runs (72 h scheduled, up to 96 h after a baseline or a forced
+        # sync), so the alert stays on from one sync that counts the row to the next. Warning: the run stays green for
+        # single rows (a systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause:
+        # increase() is 0 for a series that has just been created; the series start at 0
+        # (metrics_server.start_series_at_zero).
         expr: |
           sum by (source) (increase(edgeguard_sync_report_records_rejected_total[4d])) > 0
           or
