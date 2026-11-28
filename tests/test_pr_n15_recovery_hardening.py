@@ -465,25 +465,6 @@ class TestFix2MergeIndicatorsBatchUsesHelper:
 
 
 # ===========================================================================
-# Fix #3 — merge_vulnerabilities_batch uses the helper
-# ===========================================================================
-
-
-class TestFix3MergeVulnerabilitiesBatchUsesHelper:
-    def test_batch_uses_execute_batch_with_retry(self):
-        src = (SRC / "neo4j_client.py").read_text()
-        block = _extract_function_body(src, "def merge_vulnerabilities_batch")
-        assert "_execute_batch_with_retry" in block, "merge_vulnerabilities_batch must use the retry helper"
-        assert 'label="Vulnerability"' in block
-
-    def test_outer_except_emits_counter(self):
-        src = (SRC / "neo4j_client.py").read_text()
-        block = _extract_function_body(src, "def merge_vulnerabilities_batch")
-        if "error_count += len(batch)" in block:
-            assert '_emit_batch_permanent_failure(label="Vulnerability"' in block
-
-
-# ===========================================================================
 # Metrics counter declaration
 # ===========================================================================
 

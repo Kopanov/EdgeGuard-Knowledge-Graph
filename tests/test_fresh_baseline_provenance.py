@@ -1582,14 +1582,6 @@ class TestOwnershipMarkerOnOtherWriters:
             assert "r1.edgeguard_managed = true" in statement
             assert "r2.edgeguard_managed = true" in statement
 
-    @pytest.mark.parametrize("method", ["create_vulnerability_refers_to_cve", "create_cve_refers_to_vulnerability"])
-    def test_refers_to_bridges_marked(self, method):
-        import inspect
-
-        src = inspect.getsource(getattr(Neo4jClient, method))
-        assert "[r:REFERS_TO]" in src
-        assert "r.edgeguard_managed = true" in src
-
     def test_batch_indicator_sourced_from_edge_marked(self):
         client, session = _make_neo4j_mock()
         client.merge_indicators_batch(

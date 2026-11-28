@@ -47,12 +47,12 @@ python -m pytest tests/test_resilmesh_schema.py -q
 
 The file is a pytest module (run as a plain script it only defines its test functions and checks nothing). It needs no Neo4j, creates no nodes and applies no constraints. It checks that:
 
-- `Neo4jClient` has these node merges: `merge_ip`, `merge_host`, `merge_device`, `merge_subnet`, `merge_node`, `merge_softwareversion`, `merge_application`, `merge_networkservice`, `merge_resilmesh_cve`, `merge_resilmesh_user`, `merge_role`, `merge_component`, `merge_mission`, `merge_organizationunit`, `merge_missiondependency` and `merge_resilmesh_vulnerability`. CVSS nodes come from `merge_cve`; there are no standalone `merge_cvss*` mergers.
-- `Neo4jClient` has the relationship helpers it names: `create_softwareversion_on_host`, `create_role_to_device`, `create_role_assigned_to_user`, `create_device_has_identity_host`, `create_host_is_a_node`, `create_ip_part_of_subnet`, `create_subnet_part_of_subnet`, `create_networkservice_on_host`, `create_vulnerability_in_softwareversion` and `create_cve_refers_to_vulnerability`. **CVSS edges (`HAS_CVSS_v*`: `HAS_CVSS_v2` / `HAS_CVSS_v30` / `HAS_CVSS_v31` / `HAS_CVSS_v40`)** are NOT exposed as standalone helpers — they are created automatically by `merge_cve()` via `_merge_cvss_node` when CVSS data is present in the input dict; there are no `create_cve_has_cvss_v*` helpers.
+- `Neo4jClient` has these node merges: `merge_ip`, `merge_host`, `merge_device`, `merge_subnet`, `merge_node`, `merge_softwareversion`, `merge_application`, `merge_networkservice`, `merge_resilmesh_cve`, `merge_resilmesh_user`, `merge_role`, `merge_component`, `merge_mission`, `merge_organizationunit` and `merge_missiondependency`. EdgeGuard has no writer of `Vulnerability`, ResilMesh's finding. CVSS nodes come from `merge_cve`; there are no standalone `merge_cvss*` mergers.
+- `Neo4jClient` has the relationship helpers it names: `create_softwareversion_on_host`, `create_role_to_device`, `create_role_assigned_to_user`, `create_device_has_identity_host`, `create_host_is_a_node`, `create_ip_part_of_subnet`, `create_subnet_part_of_subnet` and `create_networkservice_on_host`. **CVSS edges (`HAS_CVSS_v*`: `HAS_CVSS_v2` / `HAS_CVSS_v30` / `HAS_CVSS_v31` / `HAS_CVSS_v40`)** are NOT exposed as standalone helpers — they are created automatically by `merge_cve()` via `_merge_cvss_node` when CVSS data is present in the input dict; there are no `create_cve_has_cvss_v*` helpers.
 - `Neo4jClient` has the EdgeGuard core methods it names (`merge_indicator`, `merge_cve`, `merge_node_with_source`, `create_constraints`, `create_indexes`, …).
 - `_ALLOWED_NODE_LABELS` holds the ResilMesh and EdgeGuard labels.
 
-Bridge-style methods that **do exist**: `create_vulnerability_refers_to_cve`, `create_cve_refers_to_vulnerability` (plus automatic **`bridge_vulnerability_cve`** from `enrichment_jobs`). **Planned / not in `neo4j_client`:** `create_indicator_resolves_to_ip` (planned edge type: `INDICATOR_RESOLVES_TO`, NOT `RESOLVES_TO`, to avoid ISIM collision), `create_malware_targets_host`. There is no `create_vulnerability_maps_to_cve` — use `create_vulnerability_refers_to_cve` instead, or rely on `bridge_vulnerability_cve` to auto-create the REFERS_TO edge during enrichment.
+The `Vulnerability` ↔ `CVE` bridge is the automatic **`bridge_vulnerability_cve`** of `enrichment_jobs` (one `REFERS_TO` pair per finding); there is no single-pair helper. **Planned / not in `neo4j_client`:** `create_indicator_resolves_to_ip` (planned edge type: `INDICATOR_RESOLVES_TO`, NOT `RESOLVES_TO`, to avoid ISIM collision), `create_malware_targets_host`. There is no `create_vulnerability_maps_to_cve` — `bridge_vulnerability_cve` creates the REFERS_TO edges during enrichment.
 
 **Expected outcome**: every test passes, so every method and label the file names is present. Creating nodes and relationships in a running Neo4j is a separate check (the unit-test example in [RESILMESH_INTEGRATION_GUIDE.md](RESILMESH_INTEGRATION_GUIDE.md) § Testing the Integration).
 
@@ -95,11 +95,10 @@ To verify a full flow from external feeds all the way into the ResilMesh data mo
    # ranked_for_descriptions=False) whose id sorts after it, such as stix_import's. cwe, ref_tags,
    # cpe_type and result_impacts are kept when omitted.
 
-   # Example: create the bridge between a ResilMesh Vulnerability (keyed on cve_id) and the CVE.
-   # Use create_vulnerability_refers_to_cve (REFERS_TO edge); there is no
-   # create_vulnerability_maps_to_cve helper. Or rely on
-   # enrichment_jobs.bridge_vulnerability_cve() to auto-create the bridge.
-   client.create_vulnerability_refers_to_cve(cve_id="CVE-2024-12345")
+   # Example: link every ResilMesh Vulnerability that carries a cve_id to its CVE, one REFERS_TO
+   # pair per finding (several findings may share one cve_id). There is no single-pair helper.
+   import enrichment_jobs
+   enrichment_jobs.bridge_vulnerability_cve(client)
    ```
 
    `tests/test_resilmesh_schema.py` only checks that the helpers exist; for calls with real arguments see the relationship examples in [RESILMESH_INTEGRATION_GUIDE.md](RESILMESH_INTEGRATION_GUIDE.md).
@@ -116,7 +115,7 @@ To verify a full flow from external feeds all the way into the ResilMesh data mo
 **EdgeGuard responsibilities:**
 
 - Ingest and normalize threat intelligence; write the threat-intelligence layer and `CVE` + `CVSSv*` into the shared database. CVSS sub-nodes + `(:CVE)-[:HAS_CVSS_v*]->(:CVSSv*)` edges (`HAS_CVSS_v2` / `HAS_CVSS_v30` / `HAS_CVSS_v31` / `HAS_CVSS_v40`) are created internally: by `merge_cve()` via `_merge_cvss_node`, and in the sync by the CVSS statement of its CVE batches (`merge_cves_batch`, each CVE as `merge_cve` writes it) — not via standalone helpers.
-- `REFERS_TO` between a ResilMesh `Vulnerability` that carries `cve_id` and its `CVE`, through the automatic `enrichment_jobs.bridge_vulnerability_cve()` (the helpers `create_vulnerability_refers_to_cve` / `create_cve_refers_to_vulnerability` write the same edge from custom code).
+- `REFERS_TO` between a ResilMesh `Vulnerability` that carries `cve_id` and its `CVE`, through the automatic `enrichment_jobs.bridge_vulnerability_cve()`, one pair per finding.
 - Not yet: `Indicator` → `IP` / `Host` — **planned** via `create_indicator_resolves_to_ip` (planned `INDICATOR_RESOLVES_TO` edge) and `create_malware_targets_host`. Not implemented in `neo4j_client.py`; do not require these in smoke tests.
 
 **ResilMesh responsibilities:**
@@ -147,6 +146,7 @@ _Last updated: 2026-11-02_
 
 ## History
 
+- 2026-11-28 — The `Vulnerability` writer and the single-pair `IN` / `REFERS_TO` helpers are gone; the bridge example runs `bridge_vulnerability_cve`.
 - 2026-11-02 — End-to-end test: `python src/run_pipeline.py` writes nothing to Neo4j (it loaded a reduced graph through a STIX import).
 - 2026-11-01 — Who should run what: the CVSS sub-nodes and their edges are written by `merge_cve()` and, in the sync, by the CVSS statement of its CVE batches (`merge_cves_batch`); the text named `merge_cve()` alone.
 - 2026-11-01 — End-to-end test: the graph is filled by a smoke baseline of the `edgeguard_baseline` DAG (the step ran `python src/run_pipeline.py`, whose STIX import builds a reduced graph).

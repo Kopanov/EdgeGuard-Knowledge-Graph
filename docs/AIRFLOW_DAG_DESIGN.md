@@ -386,10 +386,10 @@ Instead of `CREATE`, use `MERGE` to dynamically handle duplicates:
 
 ```python
 # Instead of CREATE (creates duplicates):
-CREATE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+CREATE (v:CVE {cve_id: 'CVE-2024-1234'})
 
 # Use MERGE (creates OR updates):
-MERGE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+MERGE (v:CVE {cve_id: 'CVE-2024-1234'})
 SET 
     v.description = '...',
     v.cvss_score = 8.5,
@@ -401,7 +401,7 @@ SET
 Every merge records the source and confidence:
 
 ```cypher
-MERGE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+MERGE (v:CVE {cve_id: 'CVE-2024-1234'})
 SET 
     v.description = '...',
     v.updated_at = timestamp(),
@@ -442,7 +442,7 @@ full provenance. Nodes carry no `n.first_seen` field.
 
 ```cypher
 // Day 1: NVD reports CVE-2024-1234
-MERGE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+MERGE (v:CVE {cve_id: 'CVE-2024-1234'})
 ON CREATE SET v.first_imported_at = datetime()
 SET v.sources           = ['NVD'],
     v.confidence_score  = 0.5,
@@ -450,7 +450,7 @@ SET v.sources           = ['NVD'],
 // ... and the SOURCED_FROM edge carries the per-source NVD timestamps.
 
 // Day 3: MISP reports same CVE
-MERGE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+MERGE (v:CVE {cve_id: 'CVE-2024-1234'})
 SET v.sources          = ['NVD', 'MISP'],
     v.confidence_score = 0.7,  // Boosted!
     v.last_updated     = datetime()
@@ -459,7 +459,7 @@ SET v.sources          = ['NVD', 'MISP'],
 // provenance intact.
 
 // Day 5: CISA KEV reports it (known exploited)
-MERGE (v:Vulnerability {cve_id: 'CVE-2024-1234'})
+MERGE (v:CVE {cve_id: 'CVE-2024-1234'})
 SET 
     v.sources = ['NVD', 'MISP', 'CISA_KEV'],
     v.confidence_score = 0.9,  // High confidence!
@@ -518,6 +518,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — MERGE examples: the label is `CVE`, the one EdgeGuard writes.
 - 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 hours) and skips the chain when the last sync started at or after the latest 02:00 UTC (was within 24 hours of the last sync start).
 - 2026-11-28 — Campaign Node Builder: the shared-malware count reads open links only (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim); a campaign whose `tlp` falls from a restricted level takes the dates of the indicators it counts now.
 - 2026-11-08 — `cisa_ics` is no longer marked flag-guarded in the DAG diagram: it runs by default, and `EDGEGUARD_ENABLE_CISA_ICS=false` skips it.

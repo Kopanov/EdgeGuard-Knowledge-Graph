@@ -283,8 +283,8 @@ _INDICATOR_RECENCY = "coalesce(n.last_reported_at, n.first_imported_at)"
 # rewritten above an indicator reported in the latest run: the two clocks cannot be compared.
 _ZONE_RECENCY = "coalesce(n.last_reported_at, n.first_imported_at, n.created_at)"
 
-# 2026-10-16: of a CVE's twin nodes (``:CVE`` from ``merge_cve``, ``:Vulnerability`` from the per-item
-# fallback and the alert path), the description the source ranking keeps
+# 2026-10-16: of a CVE's nodes (``:CVE`` from ``merge_cve``; a ``:Vulnerability`` that EdgeGuard created
+# before 2026-04 or enriched, ResilMesh's finding otherwise, which the readers' filter leaves out), the description the source ranking keeps
 # (``description_ranking.CVE_DESCRIPTIONS``), as ``[rank, description_source, description]``: the
 # highest stored rank; at an equal rank the twin that names a source (a text written before the
 # ranking counts as the top source's, and the write rule lets that source's record replace it), then
@@ -2178,8 +2178,8 @@ async def graph_explore(
             elif view == GraphView.vulnerabilities:
                 # CVEs sized by CVSS, CISA KEV highlighted.
                 # The sync writes CVE nodes (score, severity and KEV fields, ``merge_cve``);
-                # Vulnerability nodes come only from the per-item fallback and the alert path
-                # (2026-10). Both labels are read and grouped by cve_id, so a twin pair is one node.
+                # 2026-11-28: EdgeGuard writes no Vulnerability (ResilMesh's finding); only one EdgeGuard
+                # created or enriched passes the filter. Both labels are read and grouped by cve_id.
                 zone_vuln = ""
                 if zone:
                     zone_vuln = "AND $zone IN coalesce(n.zone, [])"

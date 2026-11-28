@@ -1793,8 +1793,8 @@ class TestContractIsWhatTheWritersWrite:
     """The script's contract must equal what the writers of the baseline DAG put on each type:
     stricter fails a correct graph, looser misses a defect. Derived from the writers' own Cypher —
     every ``build_relationships`` step (rendered without a database), the sync's batch writer, the
-    campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the three ``SOURCED_FROM``
-    writers of the items, and (2026-11-28) the report node writes of both labels, which give a report
+    campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the ``SOURCED_FROM``
+    writers of the items (2026-11-28: no Vulnerability batch writer), and (2026-11-28) the report node writes of both labels, which give a report
     node its ``SOURCED_FROM``. A property counts for a type when every writer of that type assigns it
     after its MERGE. Single-pair writers outside the baseline DAG are left out. The report link types
     join the contract with their writer."""
@@ -1851,7 +1851,6 @@ class TestContractIsWhatTheWritersWrite:
         key = {"value": "1.2.3.4", "indicator_type": "ipv4"}
         assert client._upsert_sourced_relationship("Indicator", key, "threatfox", "{}", 0.7, misp_event_id="13")
         client.merge_indicators_batch([dict(key, tag="threatfox", misp_event_id="13")], source_id="threatfox")
-        client.merge_vulnerabilities_batch([{"cve_id": "CVE-2024-1", "tag": "nvd", "misp_event_id": "13"}], "nvd")
         # 2026-11-28: the report nodes' SOURCED_FROM, one statement per label, from rows of real records.
         for label, row in _report_node_rows().items():
             assert client.merge_reports_batch(label, [row]).written == {row.record_ref}, label
@@ -1899,8 +1898,8 @@ class TestContractIsWhatTheWritersWrite:
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
-        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 5, (
-            "single + two batch writers + the report node writes of both labels"
+        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 4, (
+            "single + the Indicator batch writer + the report node writes of both labels"
         )
         # 2026-11-28: the report link writer, one template per type; REPORTS_INDICATOR also by the two capped joins
         assert merged["report_links"] == set(_REPORT_LINK_TYPES)

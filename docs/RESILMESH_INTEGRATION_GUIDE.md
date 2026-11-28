@@ -74,7 +74,7 @@ EdgeGuard serves as the **Threat Intelligence Enrichment Layer** for ResilMesh. 
 | Mission Dependency | MissionDependency | `:MissionDependency` | Dependency tracking |
 | CVE Entry | CVE | `:CVE` | Vulnerability database entry |
 | CVSS Score | CVSSv2/v30/v31/v40 | `:CVSSv2`, `:CVSSv30`, `:CVSSv31`, `:CVSSv40` | Scoring metrics |
-| Vulnerability | Vulnerability | `:Vulnerability` | ResilMesh vuln tracking |
+| Vulnerability | Vulnerability | `:Vulnerability` | ResilMesh's scanner finding, one per host or software version (several per `cve_id`); EdgeGuard writes none and links each to its CVE |
 
 ### Node Creation Examples
 
@@ -126,7 +126,7 @@ client.merge_resilmesh_cve({
 })
 ```
 
-`published` and `last_modified` only fill a CVE node that has none: NVD's record, written by the MISP → Neo4j sync, sets them, and a call without them leaves the stored values in place. `description` follows the source ranking of the sync: the call writes it with `description_source` `"resilmesh"`, a source below every registered feed, so it fills a CVE without a description and never replaces a feed's text (NVD's, the KEV's, …); `merge_resilmesh_vulnerability` does the same on a `Vulnerability` node. `cpe_type`, `result_impacts`, `ref_tags` and `cwe` are set when the call carries them and kept when it does not.
+`published` and `last_modified` only fill a CVE node that has none: NVD's record, written by the MISP → Neo4j sync, sets them, and a call without them leaves the stored values in place. `description` follows the source ranking of the sync: the call writes it with `description_source` `"resilmesh"`, a source below every registered feed, so it fills a CVE without a description and never replaces a feed's text (NVD's, the KEV's, …). EdgeGuard has no writer of `Vulnerability`: the label is ResilMesh's finding, and ResilMesh sets its key. `cpe_type`, `result_impacts`, `ref_tags` and `cwe` are set when the call carries them and kept when it does not.
 
 ---
 
@@ -158,11 +158,9 @@ client.merge_resilmesh_cve({
 | Service on Host | `create_networkservice_on_host()` | `(:NetworkService)-[:ON]->(:Host)` | Service location |
 | App is Component | `create_application_has_identity_component()` | `(:Application)-[:HAS_IDENTITY]->(:Component)` | App identity |
 | Component is App | `create_component_has_identity_application()` | `(:Component)-[:HAS_IDENTITY]->(:Application)` | Component identity |
-| Vuln refers to CVE | `create_vulnerability_refers_to_cve()` | `(:Vulnerability)-[:REFERS_TO]->(:CVE)` | Vuln mapping |
-| CVE refers to Vuln | `create_cve_refers_to_vulnerability()` | `(:CVE)-[:REFERS_TO]->(:Vulnerability)` | CVE mapping |
 | CVE has CVSS | *(internal: `_merge_cvss_node` inside `merge_cve()`)* | `(:CVE)-[:HAS_CVSS_v*]->(:CVSSv*)` | Scoring link — created automatically by `Neo4jClient.merge_cve()` when CVSS data is present in the input. There is **no** standalone `create_cve_has_cvss()` or `create_cve_has_cvss_v*` helper, because the relationship is fully derived from CVSS sub-node creation in `_merge_cvss_node`. |
 | Indicator → IP (planned) | *(no method yet — see INTEROP § cross-layer bridges)* | `INDICATOR_RESOLVES_TO` planned | Use **`IP.address`** for future matching. Note: the planned edge name is **`INDICATOR_RESOLVES_TO`** (NOT `RESOLVES_TO`) to avoid collision with ISIM's `(IP)-[:RESOLVES_TO]->(DomainName)`. |
-| Vuln ↔ CVE bridge | `create_vulnerability_refers_to_cve()` / `create_cve_refers_to_vulnerability()` | `(:Vulnerability)-[:REFERS_TO]->(:CVE)` (+ reverse) | Also created by **`enrichment_jobs.bridge_vulnerability_cve()`** |
+| Vuln ↔ CVE bridge | *(job: **`enrichment_jobs.bridge_vulnerability_cve()`**)* | `(:Vulnerability)-[:REFERS_TO]->(:CVE)` (+ reverse) | One pair per finding that carries `cve_id`; there is no single-pair helper |
 | Malware → Host | *(not implemented)* | `(:Malware)-[:TARGETS]->(:Host)` | Listed in INTEROP as **not** in scheduled pipeline |
 
 ### Relationship Creation Examples
@@ -670,8 +668,7 @@ edge_data = {
 The ResilMesh helpers `merge_host`, `merge_device`, `merge_subnet`, `merge_networkservice`,
 `merge_softwareversion`, `merge_application`, `merge_role`, `merge_component`, `merge_mission`,
 `merge_organizationunit`, `merge_missiondependency`, `merge_resilmesh_user`, `merge_resilmesh_cve` and
-`merge_node` set `first_seen` (the first EdgeGuard write) on the node; `merge_ip` and
-`merge_resilmesh_vulnerability` set `first_imported_at`.
+`merge_node` set `first_seen` (the first EdgeGuard write) on the node; `merge_ip` sets `first_imported_at`.
 
 ### 3. Zone Handling
 Use multi-zone support for cross-sector threats:
@@ -698,7 +695,7 @@ EdgeGuard's ResilMesh integration today:
 
 - ✅ **Shared Neo4j database** — EdgeGuard writes the threat-intelligence layer (`Indicator`, `Malware`, `ThreatActor`, `Campaign`, `Technique`, `Tactic`, `Tool`, `Sector`, `Source`, `CVE` + `CVSSv*`) with `edgeguard_managed` on every node it creates and `edgeguard_enriched` on partner nodes it writes to; 22 relationship types, every edge stamped (`edgeguard_managed`, provenance), and every claim between threat-intelligence entities evidence-labelled (`match_type`); the structural `SOURCED_FROM`, `HAS_CVSS_*`, `REFERS_TO` and `INVOLVES` carry no `match_type`.
 - ✅ **Schema-compatible helpers** for the ResilMesh topology / identity / mission labels and their relationships (the tables above) — available to an alert or import path; the scheduled pipeline does not write them.
-- ✅ **Vulnerability ↔ CVE bridge job** (`REFERS_TO`, both directions) for any `Vulnerability` node carrying `cve_id`.
+- ✅ **Vulnerability ↔ CVE bridge job** (`REFERS_TO`, both directions) for every `Vulnerability` node carrying `cve_id`, one pair per finding.
 - ✅ **Inbound alert enrichment** — `resilmesh.alerts.zone.*` → `Alert` node, `Indicator`, `INVOLVES`, enrichment chain.
 - ⚠️ **Not implemented:** publishing the enriched response back over NATS, a deployable NATS consumer service, validation against a payload schema agreed with ResilMesh (the processor checks only `alert_id` and `threat`), the `SoftwareVersion` bridge (`IN` / `ON`), `INDICATOR_RESOLVES_TO`, `Malware → Host`. What each needs is listed in [ROADMAP.md § ResilMesh integration](ROADMAP.md#resilmesh-integration).
 
@@ -719,6 +716,7 @@ _Last updated: 2026-10-23_
 
 ## History
 
+- 2026-11-28 — `Vulnerability` is ResilMesh's finding: `merge_resilmesh_vulnerability` and the single-pair `REFERS_TO` helpers are gone; the bridge job links each finding to its CVE.
 - 2026-10-23 — The summary no longer lists inbound payload validation as missing: the alert processor rejects a payload without an `alert_id` or whose `threat` is not an object; what is missing is a schema agreed with ResilMesh. What each missing part needs is in ROADMAP.md, which lists `INDICATOR_RESOLVES_TO` and `Malware → Host` with the other planned work.
 - 2026-10-18 — The alert enrichment also reads `(Indicator)-[:INDICATES]->(CVE)`, a CVE named in the same OTX report.
 - 2026-10-17 — Rewritten as a guide to current behaviour and checked against the code: 22 relationship types; the relationship examples call the helpers with their real arguments (no `tag`); `merge_cve` takes a data dict and runs its CVSS sub-writes in transactions of their own; the test examples count nodes and `ON` edges directly; the manual Cypher selects and cleans up the test nodes by key and follows `INDICATES` / `EXPLOITS` to `CVE`; `SOURCED_FROM.imported_at` is set on create only; `zone` is a list.

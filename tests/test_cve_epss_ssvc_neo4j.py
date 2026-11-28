@@ -235,14 +235,8 @@ def test_without_nvd_record_an_empty_description_is_filled_and_otx_adds_nothing(
     }
 
 
-def test_batch_and_resilmesh_paths_keep_nvd_text(client, raw_driver):
-    _create(raw_driver, "Vulnerability", "CVE-2025-21042")
-    kev, nvd = _real_record("CVE-2025-21042__source:CISA-KEV"), _real_record("CVE-2025-21042__source:NVD")
-    otx = _real_record("CVE-2025-21042__source:AlienVault-OTX")
-    for item in (kev, nvd, otx, kev):
-        assert client.merge_vulnerabilities_batch([dict(item)], source_id=item["tag"]) == (1, 0)
-    assert _text(raw_driver, "Vulnerability", "CVE-2025-21042") == _expected(nvd)
-
+def test_the_resilmesh_path_keeps_nvd_text(client, raw_driver):
+    nvd = _real_record("CVE-2025-21042__source:NVD")
     _create(raw_driver, "CVE", "CVE-2025-21042")
     assert client.merge_cve(nvd, "nvd")
     assert client.merge_resilmesh_cve({"cve_id": "CVE-2025-21042", "description": "partner text"})
@@ -254,10 +248,3 @@ def test_batch_and_resilmesh_paths_keep_nvd_text(client, raw_driver):
     with raw_driver.session() as session:
         stored = session.run("MATCH (c:CVE {cve_id: 'CVE-2025-21042'}) RETURN properties(c) AS p").single()["p"]
     assert {prop: stored.get(prop) for prop in lists} == {prop: nvd[prop] for prop in lists}
-
-    # A ResilMesh-native Vulnerability write without a status keeps the stored one.
-    assert client.merge_resilmesh_vulnerability({"cve_id": "CVE-2025-21042", "status": "open"})
-    assert client.merge_resilmesh_vulnerability({"cve_id": "CVE-2025-21042"})
-    with raw_driver.session() as session:
-        status = session.run("MATCH (v:Vulnerability {cve_id: 'CVE-2025-21042'}) RETURN v.status AS s").single()["s"]
-    assert status == "open"

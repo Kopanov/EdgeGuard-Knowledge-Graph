@@ -23,9 +23,10 @@ Fixes pinned here:
    merge into a single node instead of three nodes-sharing-one-uuid.
 
 4. **Null-key MERGE refusal** (Bug Hunter Tier S A3):
-   merge_ip(None) / merge_host(None) /
-   merge_resilmesh_vulnerability(no cve_id) must REFUSE rather
-   than collapse all unknown rows onto one sentinel node.
+   merge_ip(None) / merge_host(None) must REFUSE rather
+   than collapse all unknown rows onto one sentinel node (2026-11-28:
+   merge_resilmesh_vulnerability, the third, is gone; EdgeGuard writes
+   no Vulnerability finding).
 """
 
 from __future__ import annotations
@@ -370,43 +371,3 @@ def test_merge_host_refuses_null_hostname():
     result = client.merge_host({"hostname": None})
     assert result is False
     client.driver.session.assert_not_called()
-
-
-def test_merge_resilmesh_vulnerability_refuses_null_cve_id():
-    """The CVE-0000-00000 sentinel default is GONE — caller must pass
-    a real cve_id."""
-    from unittest.mock import MagicMock
-
-    from neo4j_client import Neo4jClient
-
-    client = Neo4jClient.__new__(Neo4jClient)
-    client.driver = MagicMock()
-    # No cve_id key at all
-    result = client.merge_resilmesh_vulnerability({"name": "vendor advisory"})
-    assert result is False
-    # Empty cve_id
-    result2 = client.merge_resilmesh_vulnerability({"cve_id": "", "name": "x"})
-    assert result2 is False
-    # Whitespace-only cve_id
-    result3 = client.merge_resilmesh_vulnerability({"cve_id": "   ", "name": "x"})
-    assert result3 is False
-    client.driver.session.assert_not_called()
-
-
-def test_merge_resilmesh_vulnerability_no_longer_uses_cve_0000_sentinel():
-    """Source-grep pin: the literal "CVE-0000-00000" must NOT appear as
-    a default value in merge_resilmesh_vulnerability — that was the
-    sentinel that silently collapsed unrelated rows."""
-    path = os.path.join(_SRC, "neo4j_client.py")
-    with open(path) as fh:
-        src = fh.read()
-    start = src.find("def merge_resilmesh_vulnerability")
-    end = src.find("\n    def ", start + 1)
-    body = src[start:end]
-    # Tolerate the string appearing in a comment that documents the historical bug
-    code_lines = [line for line in body.splitlines() if not line.lstrip().startswith("#")]
-    code_only = "\n".join(code_lines)
-    assert 'cve_id = data.get("cve_id", "CVE-0000-00000")' not in code_only, (
-        "merge_resilmesh_vulnerability MUST NOT default cve_id to the CVE-0000-00000 sentinel — "
-        "that pattern silently collapsed unrelated vulnerability rows onto one node"
-    )

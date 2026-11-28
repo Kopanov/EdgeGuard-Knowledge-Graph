@@ -312,7 +312,7 @@ class TestCveEnrichmentFollowsExploits:
 class TestGraphCves:
     """Score and severity come as a pair from one node (2026-10). A ``CVE`` node is either
     ``{score, matching severity}`` or, without CVSS, ``{null, "UNKNOWN"}`` (``merge_cve``); a
-    ``Vulnerability`` node can keep an older score (``merge_vulnerabilities_batch`` coalesces); a
+    ``Vulnerability`` node (a partner's finding) can carry another score; a
     ``CVE`` node a partner wrote (``merge_resilmesh_cve``) can state neither."""
 
     def test_one_entry_per_cve_id_the_pair_from_one_node(self):

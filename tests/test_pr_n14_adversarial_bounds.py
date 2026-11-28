@@ -185,9 +185,9 @@ class TestFix2ConfidenceClamp:
         assert _clamp_confidence_with_log(0.8, label="Indicator", source_id="otx") == 0.8
 
     def test_batch_paths_no_duplicate_clamp_call(self):
-        """Regression pin: both merge_indicators_batch and
-        merge_vulnerabilities_batch must use the helper, not the
-        old double-call ternary pattern."""
+        """Regression pin: the batch path (merge_indicators_batch; the
+        Vulnerability batch writer was removed 2026-11-28) must use the
+        helper, not the old double-call ternary pattern."""
         src = (SRC / "neo4j_client.py").read_text()
         # The old pattern was:
         #     clamp_confidence_score(item.get("confidence_score"))
@@ -198,9 +198,9 @@ class TestFix2ConfidenceClamp:
             "regression: batch paths must NOT call clamp_confidence_score twice per row "
             "(use _clamp_confidence_with_log instead)"
         )
-        # The helper must be referenced at least twice (one per batch path).
+        # The helper must be referenced by the batch path (+ its definition).
         count = src.count("_clamp_confidence_with_log(")
-        assert count >= 3, f"helper must be used in both batch paths (+ definition); got {count}"
+        assert count >= 2, f"helper must be used in the batch path (+ definition); got {count}"
 
     def test_merge_node_applies_clamp_with_fallback(self):
         """Regression pin: the merge_node_with_source read site uses

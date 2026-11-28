@@ -35,7 +35,6 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -48,7 +47,6 @@ if str(SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n20")
 os.environ.setdefault("MISP_API_KEY", "test-key-pr-n20")
 
-from description_ranking import CVE_DESCRIPTIONS  # noqa: E402  (2026-10-16: the description's source ranking)
 
 # ===========================================================================
 # Fix #1 — RUNBOOK has the launch-path section (CLI vs DAG+pause)
@@ -304,58 +302,6 @@ class TestFix2PreflightScript:
         assert "CURL_TLS_FLAG_STR" in code_only, (
             "fix uses a plain string ``CURL_TLS_FLAG_STR`` (always set) that's safe to expand unquoted across bash 3.2+"
         )
-
-
-# ===========================================================================
-# Fix #3 — merge_vulnerability promotes published + last_modified (symmetry
-# with post-PR-N19 merge_cve)
-# ===========================================================================
-
-
-class TestFix3MergeVulnerabilitySymmetry:
-    """2026-10: as on ``merge_cve``, NVD's record sets the dates (``extra_props``) and any other
-    record fills them where the node has none (``fill_props``); the description goes with its source
-    and rank to the source ranking (``description``, 2026-10-16)."""
-
-    @staticmethod
-    def _merge(data: dict, source_id: str = "nvd") -> dict:
-        from neo4j_client import Neo4jClient
-
-        c = Neo4jClient.__new__(Neo4jClient)
-        c.driver = MagicMock()
-        c.merge_node_with_source = MagicMock(return_value=True)
-        assert c.merge_vulnerability(data, source_id=source_id) is True
-        return c.merge_node_with_source.call_args.kwargs
-
-    _DATA = {
-        "cve_id": "CVE-2024-12345",
-        "description": "Symmetry test",
-        "cvss_score": 7.5,
-        "severity": "HIGH",
-        "published": "2024-02-14T12:00:00.000",
-        "last_modified": "2024-03-01T08:30:00.000",
-    }
-
-    def test_merge_vulnerability_nvd_record_sets_published_and_last_modified(self):
-        """Behavioral pin: NVD's record passes both dates to extra_props (same shape as merge_cve)."""
-        kwargs = self._merge({**self._DATA, "nvd_record": True})
-        extra_props = kwargs.get("extra_props") or {}
-        assert extra_props.get("published") == "2024-02-14T12:00:00.000", (
-            f"merge_vulnerability must pass NVD's published to extra_props; got {extra_props.get('published')!r}"
-        )
-        assert extra_props.get("last_modified") == "2024-03-01T08:30:00.000"
-        assert "description" not in extra_props
-        assert kwargs["description"] == CVE_DESCRIPTIONS.record("Symmetry test", "nvd")
-        assert not kwargs.get("fill_props")
-
-    def test_merge_vulnerability_other_record_fills_published_and_last_modified(self):
-        kwargs = self._merge(dict(self._DATA), source_id="cisa_kev")
-        assert kwargs["fill_props"] == {
-            "published": "2024-02-14T12:00:00.000",
-            "last_modified": "2024-03-01T08:30:00.000",
-        }
-        assert kwargs["description"] == CVE_DESCRIPTIONS.record("Symmetry test", "cisa_kev")
-        assert (kwargs.get("extra_props") or {}).get("cvss_score") == 7.5
 
 
 # ===========================================================================

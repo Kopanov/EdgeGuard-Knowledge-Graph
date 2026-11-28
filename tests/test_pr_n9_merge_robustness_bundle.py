@@ -240,20 +240,6 @@ class TestFixBMergeObservability:
                 "silent-write detector invariant is preserved"
             )
 
-    def test_merge_vulnerabilities_batch_calls_helper(self):
-        """Same rationale as indicators — accept direct or via-helper call."""
-        src = self._src()
-        fn_idx = src.find("def merge_vulnerabilities_batch(")
-        next_def = src.find("\n    def ", fn_idx + 1)
-        body = src[fn_idx : next_def if next_def != -1 else fn_idx + 20000]
-        direct = "_record_batch_counters(" in body
-        via_helper = "_execute_batch_with_retry(" in body
-        assert direct or via_helper, (
-            "merge_vulnerabilities_batch must invoke B6 counter inspection either "
-            "directly or via _execute_batch_with_retry"
-        )
-        assert 'label="Vulnerability"' in body
-
     def test_optional_import_graceful_degradation(self):
         """The nested counter import must be inside a try/except so older
         metrics_server deploys don't break the PR-N4/N5 counters."""

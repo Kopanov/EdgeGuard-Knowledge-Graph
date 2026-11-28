@@ -287,7 +287,7 @@ query:
   {
     "kind": "node",
     "uuid": "85b67b2e-bb0c-5a7a-ae6f-2b6cc1aa077b",
-    "label": "Vulnerability",
+    "label": "CVE",
     "props": {"cve_id": "CVE-2024-1234", "severity": "HIGH", "cvss_score": 8.1}
   },
   {
@@ -416,10 +416,9 @@ For each edge delta — **MUST use label-scoped MATCH** (see warning below):
 ```cypher
 UNWIND $edge_deltas AS e
 // Scope MATCHes to the source/target labels carried in the edge delta —
-// CVE and Vulnerability deliberately share a uuid (twin-node design,
-// see "CVE/Vulnerability twin-node design" below), and a bare
-// `MATCH (a {uuid: ...})` would non-deterministically pick whichever node
-// Neo4j returns first.
+// A uuid is unique per label, not across labels (see "CVE and
+// Vulnerability nodes" below), and a bare `MATCH (a {uuid: ...})` would
+// non-deterministically pick whichever node Neo4j returns first.
 MATCH (a) WHERE a.uuid = e.src_uuid AND e.src_label IN labels(a)
 MATCH (b) WHERE b.uuid = e.trg_uuid AND e.trg_label IN labels(b)
 CALL apoc.merge.relationship(a, e.rel_type, {}, e.props, b, e.props)
@@ -451,18 +450,15 @@ RETURN type(r)                                      AS rel_type,
 The uuid index (`CREATE INDEX <label>_uuid` in
 `Neo4jClient.create_indexes`) keeps endpoint MATCHes O(1).
 
-> **CVE/Vulnerability twin-node design.** EdgeGuard models a CVE as TWO
-> Neo4j nodes connected by `REFERS_TO`: `(:CVE)` is the NVD-canonical /
-> ResilMesh-shared view, `(:Vulnerability)` is the EdgeGuard-managed /
-> MISP-derived view. Both deterministically produce the **same**
-> `n.uuid` because both map to STIX type `vulnerability` (STIX has only
-> one `vulnerability` SDO per CVE, and uuid parity with STIX is the
-> namespace contract). This means a bare `MATCH (n {uuid: $u})` may
-> match BOTH nodes — always include the label in the MATCH (`MATCH
-> (n:CVE {uuid: $u})` or `MATCH (n:Vulnerability {uuid: $u})`) when
-> resolving an edge endpoint or a STIX SDO id back to Neo4j. The label
-> is implicit in every edge document via the `src_label` / `trg_label`
-> fields shown above.
+> **CVE and Vulnerability nodes.** EdgeGuard writes a CVE as one `(:CVE)`
+> node. A `(:Vulnerability)` node is ResilMesh's scanner finding (several
+> per CVE), linked to its CVE by `REFERS_TO`; EdgeGuard writes none and
+> stamps no uuid on one, so the `REFERS_TO` edges of a finding without a
+> uuid carry a null end uuid and stay out of the delta. Always include
+> the label in the MATCH (`MATCH (n:CVE {uuid: $u})`) when resolving an
+> edge endpoint or a STIX SDO id back to Neo4j. The label is implicit in
+> every edge document via the `src_label` / `trg_label` fields shown
+> above.
 
 **The delta carries no deletions.** Campaigns and campaign links without
 evidence (`enrichment_jobs.build_campaign_nodes`), CVSS sub-nodes that NVD
@@ -488,8 +484,8 @@ DETACH DELETE n
 ### Recipe 2 — extract a self-describing subgraph for an LLM / RAG store
 
 ```cypher
-// Seed: the CVE node (EdgeGuard's label; the Vulnerability twin shares its uuid,
-// see the twin-node design above). Pull 1 hop on each side. Output is fully
+// Seed: the CVE node (EdgeGuard's label; a Vulnerability is ResilMesh's finding,
+// see "CVE and Vulnerability nodes" above). Pull 1 hop on each side. Output is fully
 // self-describing — every edge document carries src_uuid + trg_uuid, every node
 // carries uuid.
 MATCH (v:CVE {cve_id: $cve_id})
@@ -559,9 +555,9 @@ natural-key constraints in `Neo4jClient.create_constraints`.
 # Consumer side, given a STIX bundle from EdgeGuard:
 import json
 
-# STIX type → Neo4j label(s) — needed because some STIX types map to
-# multiple Neo4j labels (vulnerability → CVE + Vulnerability twin nodes,
-# see "CVE/Vulnerability twin-node design" in Recipe 1).
+# STIX type → Neo4j label(s): the names differ (vulnerability → CVE,
+# EdgeGuard's node of the CVE record; see "CVE and Vulnerability nodes" in
+# Recipe 1).
 STIX_TO_NEO4J_LABELS = {
     "indicator":      ["Indicator"],
     "malware":        ["Malware"],
@@ -569,7 +565,7 @@ STIX_TO_NEO4J_LABELS = {
     "attack-pattern": ["Technique"],
     "x-mitre-tactic": ["Tactic"],
     "tool":           ["Tool"],
-    "vulnerability":  ["CVE", "Vulnerability"],   # twin nodes
+    "vulnerability":  ["CVE"],
     "identity":       ["Sector"],
     "campaign":       ["Campaign"],
 }
@@ -582,8 +578,7 @@ for sdo in bundle["objects"]:
     labels = STIX_TO_NEO4J_LABELS.get(stix_type, [])
     if not labels:
         continue  # SROs and unknown types
-    # Scope MATCH to the candidate label(s); for vulnerability this returns
-    # both twin nodes (consumer can pick whichever it needs).
+    # Scope MATCH to the candidate label(s).
     cypher = (
         "MATCH (n) WHERE n.uuid = $u AND any(lbl IN $labels WHERE lbl IN labels(n)) "
         "RETURN labels(n) AS labels, properties(n) AS props"
@@ -593,10 +588,9 @@ for sdo in bundle["objects"]:
 ```
 
 No id-mapping table, no fuzzy joins. The STIX→Neo4j round-trip is the
-shortest possible path. The label-scoped MATCH is required because a bare
-`MATCH (n {uuid: $u})` would non-deterministically pick one of the
-CVE/Vulnerability twin nodes when the STIX type is `vulnerability` —
-see Recipe 1's "CVE/Vulnerability twin-node design" callout.
+shortest possible path. The label-scoped MATCH is required because a uuid
+is unique per label only — see Recipe 1's "CVE and Vulnerability nodes"
+callout.
 
 ## Operator runbook
 
@@ -675,7 +669,7 @@ snapshot. Steps:
    Stream those into the cloud receiver and apply via:
 
    ```cypher
-   // CLOUD: MERGE by uuid (label-scoped to handle CVE/Vulnerability twins)
+   // CLOUD: MERGE by uuid (label-scoped: a uuid is unique per label)
    UNWIND $rows AS d
    CALL apoc.merge.node([d.label], {uuid: d.uuid}, d.props, d.props) YIELD node
    CALL apoc.create.addLabels(node, d.labels) YIELD node AS labelled
@@ -769,31 +763,19 @@ one-shot refresh through `merge_indicator` / `merge_indicators_batch`
 from a small driver script — both code paths re-compute the uuid via
 `node_identity.compute_node_uuid` on every call.
 
-## CVE / Vulnerability twin-node design — read this before writing recipes
+## CVE and Vulnerability nodes — read this before writing recipes
 
-EdgeGuard maintains TWO Neo4j labels for the same logical CVE:
+- `(:CVE)` — the CVE record, NVD-canonical, ResilMesh-shared. Created by the MISP → Neo4j sync (`Neo4jClient.merge_cves_batch`, which writes each CVE as `merge_cve` writes it) from the CVE attributes in MISP; NVD's record takes precedence for the fields it supplies. The label belongs to the ResilMesh schema, which the shared database also uses. Its uuid is the uuid of the CVE's STIX `vulnerability` SDO.
+- `(:Vulnerability)` — ResilMesh's scanner finding: one per host or software version, so several findings share one `cve_id`, and ResilMesh sets their key. EdgeGuard writes none and stamps no uuid on one. `enrichment_jobs.bridge_vulnerability_cve` links each finding that carries `cve_id` to its CVE with a `REFERS_TO` pair, which carries a null end uuid where the finding has none and so stays out of the delta.
 
-- `(:CVE)` — NVD-canonical, ResilMesh-shared. Created by the MISP → Neo4j sync (`Neo4jClient.merge_cves_batch`, which writes each CVE as `merge_cve` writes it) from the CVE attributes in MISP; NVD's record takes precedence for the fields it supplies. The label belongs to the ResilMesh schema, which the shared database also uses.
-- `(:Vulnerability)` — EdgeGuard-managed, MISP-derived. Created by the MISP sync.
-
-Both use `cve_id` as the natural key, and both are deliberately mapped to STIX
-type `vulnerability` in `node_identity.NEO4J_TO_STIX_TYPE`. **This means the
-same `cve_id` produces the SAME `n.uuid` for both labels.** They're connected
-via `REFERS_TO` edges; an analyst can pivot freely between them.
-
-**Operational consequence — always scope MATCH-by-uuid to the LABEL:**
+**Always scope MATCH-by-uuid to the LABEL:**
 
 ```cypher
 ✅ CORRECT — label-scoped MATCH
-MATCH (v:Vulnerability {uuid: $u}) RETURN v;
-MATCH (c:CVE          {uuid: $u}) RETURN c;
+MATCH (c:CVE {uuid: $u}) RETURN c;
 
-❌ WRONG — bare MATCH matches BOTH twins (returns 2 rows for one logical CVE)
-MATCH (n {uuid: $u}) RETURN n;  // returns Vulnerability + CVE for same cve_id
-
-❌ WRONG — assumes uuid is unique per logical entity (it's not — it's per-twin)
-WITH 'abc-123-...' AS u
-MATCH (n {uuid: u}) DETACH DELETE n;  // deletes BOTH twins, not one
+❌ WRONG — a uuid is unique per label only; another system's node may carry it
+MATCH (n {uuid: $u}) RETURN n;
 ```
 
 **For delta sync recipes**: every `MERGE`/`MATCH` keyed on `n.uuid` must
@@ -801,16 +783,9 @@ include the label. Recipe 1 already does this with the
 `e.src_label IN labels(a)` guard — keep that pattern.
 
 **For STIX exporter consumers**: a STIX bundle has ONE `vulnerability` SDO
-per CVE. The bundle could have come from either twin. Cloud-side merge
-should: receive the SDO, find the matching `cve_id`, MERGE both
-`(:Vulnerability)` and `(:CVE)` if either is missing, then `MERGE
-(v)-[:REFERS_TO]-(c)` to keep them linked.
-
-This twin design is intentional (separation of concerns: NVD-canonical
-vs EdgeGuard-derived state) and pinned by
-`tests/test_node_identity.py::test_neo4j_uuid_equals_stix_sdo_id_uuid_portion`.
-
----
+per CVE, built from the `(:CVE)` node. The cloud side MERGEs the `(:CVE)`
+by its uuid; a finding is ResilMesh's data and travels with ResilMesh's
+own sync, not in EdgeGuard's delta.
 
 ## Caveats
 
@@ -828,6 +803,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — CVE and Vulnerability nodes: EdgeGuard writes a CVE as one `CVE` node; a `Vulnerability` is ResilMesh's finding without an EdgeGuard uuid, and its `REFERS_TO` edges stay out of the delta; the twin-node design is gone.
 - 2026-11-28 — Cloud schema: the startup sequence creates 20 UNIQUE constraints, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`).
 - 2026-11-28 — Report nodes: the sync writes `ThreatReport` and `VulnerabilityAdvisory` nodes; their deltas need property replacement and sector-label removal on the cloud side (the node recipe adds properties and labels only), and a report node deleted locally is one of the deletions the reconcile finds.
 - 2026-11-07 — The report labels `ThreatReport` and `VulnerabilityAdvisory`, keyed by `record_ref` and mapped to the STIX type `report`; the uuid of a report node is the uuid of its MISP Event Report; the cloud schema setup creates 21 UNIQUE constraints (`threatreport_key` and `vulnerabilityadvisory_key` added).

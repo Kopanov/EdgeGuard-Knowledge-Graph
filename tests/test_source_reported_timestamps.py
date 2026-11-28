@@ -956,26 +956,6 @@ def test_merge_indicators_batch_writes_source_reported_to_edge():
     assert "n.last_seen_at_source" not in node_only_block, "Node must NOT write last_seen_at_source"
 
 
-def test_merge_vulnerabilities_batch_writes_source_reported_to_edge():
-    """Same contract for the Vulnerability batch."""
-    path = os.path.join(_SRC, "neo4j_client.py")
-    with open(path) as fh:
-        src = fh.read()
-    # the Vulnerability batch's MERGE (``{`` follows the label: ``MERGE (n:VulnerabilityAdvisory`` is the report
-    # node write, 2026-11-28)
-    start = src.find("MERGE (n:Vulnerability {")
-    assert start != -1
-    end = src.find('"""', start)
-    block = src[start:end]
-    assert "r.source_reported_first_at" in block
-    assert "r.source_reported_last_at" in block
-    assert "datetime(item.first_seen_at_source) < r.source_reported_first_at" in block
-    assert "datetime(item.last_seen_at_source) > r.source_reported_last_at" in block
-    node_only = block[: block.find("MATCH (s:Source")]
-    assert "n.first_seen_at_source" not in node_only
-    assert "n.last_seen_at_source" not in node_only
-
-
 def test_upsert_sourced_relationship_writes_source_reported_with_min_max_case():
     """Standalone helper used by ``merge_node_with_source`` (which
     services Malware/Actor/Technique/etc.) MUST write per-source

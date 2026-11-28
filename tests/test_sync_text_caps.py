@@ -169,29 +169,12 @@ class TestCveDescription:
         (node,) = _statements(server, SINGLE_CVE)
         assert node["ranked_description"] == _capped_cve("CVE-2026-69245")
 
-    @pytest.mark.parametrize("cve_id", LONG_CVES)
-    def test_the_vulnerability_writes_store_it_capped(self, bolt, cve_id):
-        server, client = bolt()
-        item = _synced_cve(cve_id)
-        assert client.merge_vulnerability(copy.deepcopy(item), source_id="nvd") is True
-        (node,) = _statements(server, SINGLE_VULNERABILITY)
-        assert node["ranked_description"] == _capped_cve(cve_id)
-        (edge,) = [p for p in _statements(server, SINGLE_EDGE) if "raw_data" in p]
-        assert json.loads(edge["raw_data"])["description"] == _capped_cve(cve_id)
-
-        assert client.merge_vulnerabilities_batch([copy.deepcopy(item)], source_id="nvd") == (1, 0)
-        (batch,) = _statements(server, BATCH_VULNERABILITY)
-        (row,) = batch["batch"]
-        assert row["description"] == _capped_cve(cve_id)
-        assert json.loads(row["raw_data"])["description"] == _capped_cve(cve_id)
-
     def test_a_resilmesh_native_write_stores_it_capped(self, bolt):
         server, client = bolt()
         text = _nvd_description("CVE-2026-69245")
         assert client.merge_resilmesh_cve({"cve_id": "CVE-2026-69245", "description": text}) is True
-        assert client.merge_resilmesh_vulnerability({"cve_id": "CVE-2026-69245", "description": text}) is True
         found = [p["description"] for p in server.parameters if "description_source" in p]
-        assert found == [_capped_cve("CVE-2026-69245")] * 2
+        assert found == [_capped_cve("CVE-2026-69245")]
 
     def test_a_bracket_that_opens_no_link_reaches_the_graph(self, bolt):
         """A kernel CVE description (NVD API 2.0, kernel.org CNA) with a half-open interval: the batch path stores

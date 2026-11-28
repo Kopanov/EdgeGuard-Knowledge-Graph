@@ -603,8 +603,8 @@ class TestCvePathsUnchanged:
         assert _fact_tokens("SET n.reports = 1, n.reference_urls = [], r.ports = [1]") == ["r.ports"]
         assert _fact_tokens("SET c.reference = $reference, c.reference_urls = $reference_urls") == ["c.reference"]
 
-    def test_the_cve_and_vulnerability_writes_carry_no_list_source_fact(self):
-        """Every statement of the CVE and Vulnerability writes, those of the CVE source facts (2026-11-28) and of
+    def test_the_cve_writes_carry_no_list_source_fact(self):
+        """Every statement of the CVE writes, those of the CVE source facts (2026-11-28) and of
         ``merge_cves_batch``, the path the sync takes, included: none names a list-source fact."""
         session = MagicMock()
         session.run.return_value.single.return_value = None
@@ -618,8 +618,6 @@ class TestCvePathsUnchanged:
             lambda: client.merge_cve(dict(_CVE_NVD), source_id="nvd"),
             lambda: client.merge_cve(dict(_CVE_KEV), source_id="cisa_kev"),
             lambda: client.merge_cves_batch([(dict(_CVE_NVD), "nvd"), (dict(_CVE_KEV), "cisa_kev")]),
-            lambda: client.merge_vulnerability(dict(_CVE_PLAIN), source_id="nvd"),
-            lambda: client.merge_vulnerabilities_batch([dict(_CVE_PLAIN)], source_id="nvd"),
         ):
             try:
                 call()
@@ -644,7 +642,6 @@ class TestCvePathsUnchanged:
         assert [name for name, s in expected.items() if s not in statements] == [], "every CVE statement was captured"
         scorers = [s for s in statements if "CVSSv31" in s and "scored_by" in s]
         assert any("$scored_by" in s for s in scorers) and any("row.scored_by" in s for s in scorers), "CVSS scorer"
-        assert any("Vulnerability" in s for s in statements), "the Vulnerability writes were captured"
         assert [t for s in statements for t in _fact_tokens(s)] == []
 
 

@@ -696,7 +696,7 @@ def _parse_neo4j_sync_chunk_size(raw: Optional[str], n_items: int) -> Tuple[int,
     - **Positive integer:** max items per chunk (``max(1, int)``).
     - **Invalid / negative:** fall back to default with a warning.
 
-    ``Neo4jClient.merge_indicators_batch`` / ``merge_vulnerabilities_batch`` still UNWIND in
+    ``Neo4jClient.merge_indicators_batch`` / ``merge_cves_batch`` still UNWIND in
     sub-batches regardless of this setting.
     """
     raw_in = (raw or "").strip()
@@ -5202,9 +5202,8 @@ class MISPToNeo4jSync:
                         errors += 1
 
             if plain_vulns:
-                # Plain CVEs (no CVSS sub-nodes) also use merge_cve() to ensure :CVE label
-                # consistency. Previously used merge_vulnerabilities_batch() which created
-                # :Vulnerability nodes — wrong label for CVEs.
+                # Plain CVEs (no CVSS sub-nodes) are written as merge_cve() writes them, :CVE like the
+                # others. ``Vulnerability`` is ResilMesh's scanner finding; EdgeGuard writes none.
                 logger.info(f"  Processing {len(plain_vulns)} plain CVEs (no CVSS sub-nodes)...")
                 for vuln, outcome in zip(plain_vulns, self._merge_cves(plain_vulns), strict=True):
                     src = vuln.get("tag", "misp")
@@ -5455,7 +5454,7 @@ class MISPToNeo4jSync:
 
         Items are sorted so tactics/techniques/malware/actors are written before
         vulnerabilities/indicators when split across chunks. Each chunk runs the same
-        merge logic as before; ``merge_indicators_batch`` / ``merge_vulnerabilities_batch``
+        merge logic as before; ``merge_indicators_batch`` / ``merge_cves_batch``
         still UNWIND in sub-batches inside ``Neo4jClient``.
 
         After each chunk, embedded ``relationships`` lists are removed from item dicts
@@ -5536,18 +5535,11 @@ class MISPToNeo4jSync:
 
         try:
             if _item_is_vulnerability_sync_bucket(item):
-                # Use merge_cve() when rich NVD metadata is present so that
-                # CVSS sub-nodes (v4/v3.1/v3.0/v2) are created in the same call.
-                if (
-                    item.get("cvss_v40_data")
-                    or item.get("cvss_v31_data")
-                    or item.get("cvss_v30_data")
-                    or item.get("cvss_v2_data")
-                ):
-                    ok = self.neo4j.merge_cve(item, source_id=source_id)
-                else:
-                    ok = self.neo4j.merge_vulnerability(item, source_id=source_id)
-                if ok:
+                # 2026-11-28: every CVE item is a :CVE, with or without CVSS data (merge_cve writes the CVSS
+                # sub-nodes when it has them), as the chunk path writes it; ``Vulnerability`` is ResilMesh's
+                # scanner finding and EdgeGuard writes none. The chunk path sends every such item to its CVE
+                # batch, so no sync reaches this branch.
+                if self.neo4j.merge_cve(item, source_id=source_id):
                     self.stats["vulnerabilities_synced"] += 1
 
             elif item_type == "malware":

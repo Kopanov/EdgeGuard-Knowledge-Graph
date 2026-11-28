@@ -222,7 +222,7 @@ When data is pushed to MISP, it gets tagged with:
 
 ### Nodes
 - **Indicator** - IP, domain, URL, hash, certificate fingerprint
-- **CVE** - vulnerabilities, written by the sync in batches (`merge_cves_batch`, each CVE as `merge_cve` writes it); `Vulnerability` comes from ResilMesh's path (`merge_resilmesh_vulnerability`) and the sync's single-item fallback, and is linked to the CVE by `REFERS_TO`
+- **CVE** - vulnerabilities, written by the sync in batches (`merge_cves_batch`, each CVE as `merge_cve` writes it); `Vulnerability` is ResilMesh's scanner finding (several per CVE), which EdgeGuard does not write and links to its CVE by `REFERS_TO`
 - **CVSSv2 / CVSSv30 / CVSSv31 / CVSSv40** - score sub-nodes of a CVE
 - **Malware**, **ThreatActor**, **Technique**, **Tactic**, **Tool** - ATT&CK and feed entities
 - **Campaign** - built by enrichment
@@ -533,6 +533,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Nodes: `Vulnerability` is ResilMesh's finding; EdgeGuard writes none.
 - 2026-11-28 — GraphQL types: `ThreatReport`, `VulnerabilityAdvisory` and `AdvisoryCveLink`, with an example query of both report lists.
 - 2026-11-28 — STIX: the sync's MISP → STIX conversion helpers, which no pipeline step called, are removed; STIX leaves EdgeGuard only through the graph exporter.
 - 2026-11-28 — GraphQL example: the actor query selects fields the graph holds; no source gives `sophistication` or `primaryMotivation`.

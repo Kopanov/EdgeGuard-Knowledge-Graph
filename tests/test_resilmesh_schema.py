@@ -36,7 +36,6 @@ def test_neo4j_client_has_resilmesh_node_methods():
         "merge_mission",
         "merge_organizationunit",
         "merge_missiondependency",
-        "merge_resilmesh_vulnerability",
     ]
 
     client_methods = set(dir(Neo4jClient))
@@ -59,8 +58,6 @@ def test_neo4j_client_has_resilmesh_relationship_methods():
         "create_ip_part_of_subnet",
         "create_subnet_part_of_subnet",
         "create_networkservice_on_host",
-        "create_vulnerability_in_softwareversion",
-        "create_cve_refers_to_vulnerability",
     ]
 
     client_methods = set(dir(Neo4jClient))
@@ -74,7 +71,6 @@ def test_neo4j_client_has_edgeguard_core_methods():
 
     required_methods = [
         "merge_indicator",
-        "merge_vulnerability",
         "merge_cve",
         "merge_malware",
         "merge_actor",
@@ -83,7 +79,6 @@ def test_neo4j_client_has_edgeguard_core_methods():
         "merge_tool",
         "merge_node_with_source",
         "merge_indicators_batch",
-        "merge_vulnerabilities_batch",
         "get_stats",
         "health_check",
         "create_constraints",
@@ -115,10 +110,11 @@ def test_allowed_node_labels_include_resilmesh_types():
         "Mission",
         "OrganizationUnit",
         "MissionDependency",
+        # 2026-11-28: the scanner finding; EdgeGuard writes none and links each to its CVE (REFERS_TO)
+        "Vulnerability",
     }
     edgeguard_labels = {
         "Indicator",
-        "Vulnerability",
         "CVE",
         "Malware",
         "ThreatActor",

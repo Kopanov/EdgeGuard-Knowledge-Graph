@@ -495,17 +495,6 @@ class TestMergeOrder:
 
 # ---------------------------------------------------------------- the other write paths
 class TestOtherWritePaths:
-    @pytest.mark.parametrize("first", ["NVD", "CISA-KEV"])
-    def test_merge_vulnerability_follows_the_same_rule(self, first):
-        client, session = _recording_client()
-        node: dict = {}
-        order = ("NVD", "CISA-KEV") if first == "NVD" else ("CISA-KEV", "NVD")
-        for source in order:
-            item = synced_key(f"CVE-2025-21042__source:{source}")
-            assert client.merge_vulnerability(item, source_id=item["tag"])
-            _apply(node, *_node_statement(session, "Vulnerability"))
-        assert without_flags(node) == _record_text(synced_key("CVE-2025-21042__source:NVD"))
-
     @pytest.mark.parametrize(
         ("label", "extra_props", "fill_props"),
         [
@@ -534,60 +523,7 @@ class TestOtherWritePaths:
                 "Indicator", {"value": "x"}, {"value": "x"}, "misp", description=CVE_DESCRIPTIONS.record("t", "nvd")
             )
 
-    def test_batch_rows_carry_their_ranked_text_and_nvd_rows_set_the_dates(self):
-        client, session = _recording_client()
-        nvd, kev = synced_key("CVE-2025-21042__source:NVD"), synced_key("CVE-2025-21042__source:CISA-KEV")
-        client.merge_vulnerabilities_batch([kev], source_id="cisa_kev")
-        client.merge_vulnerabilities_batch([nvd], source_id="nvd")
-        batch_calls = [c for c in session.run.call_args_list if c.args and "UNWIND $batch as item" in c.args[0]]
-        assert len(batch_calls) == 2
-        query = batch_calls[0].args[0]
-        for prop in RECORD_DATES:
-            assert (
-                f"n.{prop} = CASE WHEN item.nvd_record THEN coalesce(item.{prop}, n.{prop}) "
-                f"ELSE CASE WHEN n.{prop} IS NULL OR n.{prop} = '' THEN item.{prop} ELSE n.{prop} END END"
-            ) in query
-        block = CVE_DESCRIPTIONS.set_cypher(
-            "n",
-            "n, item",
-            "item.description",
-            "item.description_source",
-            "item.description_rank",
-            "item.description_truncated",
-            "item.description_length",
-        )
-        assert query.count(block) == 1
-        assert not re.search(r"\bn\.description(_source|_truncated|_length)? = ", query.replace(block, ""))
-        assert block + "\n" in query and query.index(block) < query.index("MATCH (s:Source")
-        rows = [c.kwargs["batch"][0] for c in batch_calls]
-        assert [row["nvd_record"] for row in rows] == [False, True]
-        assert [(row["description"], row["description_source"], row["description_rank"]) for row in rows] == [
-            (kev["description"], "cisa_kev", CVE_DESCRIPTIONS.rank("cisa_kev")),
-            (nvd["description"], "nvd", CVE_DESCRIPTIONS.top_rank),
-        ]
-        # The rows in either order leave NVD's text (the mirror of the ranked SET).
-        node: dict = {}
-        for row in rows[::-1] + rows:
-            record = CVE_DESCRIPTIONS.record(row["description"], row["description_source"])
-            if CVE_DESCRIPTIONS.replaces(node.get("description"), node.get("description_source"), record):
-                node.update(description=record.text, description_source=record.source)
-        assert node == {"description": nvd["description"], "description_source": "nvd"}
-
-    def test_a_batch_row_without_text_carries_none(self):
-        client, session = _recording_client()
-        client.merge_vulnerabilities_batch(
-            [synced_key("CVE-2015-5477__source:AlienVault-OTX")], source_id="alienvault_otx"
-        )
-        (row,) = [c.kwargs["batch"][0] for c in session.run.call_args_list if c.args and "UNWIND $batch" in c.args[0]]
-        assert not {
-            "description",
-            "description_source",
-            "description_rank",
-            "description_truncated",
-            "description_length",
-        } & set(row)
-
-    @pytest.mark.parametrize(("method", "var"), [("merge_resilmesh_cve", "c"), ("merge_resilmesh_vulnerability", "v")])
+    @pytest.mark.parametrize(("method", "var"), [("merge_resilmesh_cve", "c")])
     def test_resilmesh_native_writes_rank_below_every_feed(self, method, var):
         client, session = _recording_client()
         assert getattr(client, method)(
@@ -615,7 +551,7 @@ class TestOtherWritePaths:
         assert not CVE_DESCRIPTIONS.replaces("legacy", None, record)
         assert CVE_DESCRIPTIONS.replaces(None, None, record) and CVE_DESCRIPTIONS.replaces("x", "stix_import", record)
 
-    @pytest.mark.parametrize("method", ["merge_resilmesh_cve", "merge_resilmesh_vulnerability"])
+    @pytest.mark.parametrize("method", ["merge_resilmesh_cve"])
     def test_a_resilmesh_native_write_without_text_changes_no_description(self, method):
         # A call without a description used to remove the stored one (SET to null).
         client, session = _recording_client()
@@ -635,15 +571,14 @@ class TestOtherWritePaths:
         ("method", "props"),
         [
             ("merge_resilmesh_cve", ("cpe_type", "result_impacts", "ref_tags", "cwe")),
-            ("merge_resilmesh_vulnerability", ("status",)),
         ],
     )
     def test_resilmesh_native_writes_keep_what_the_call_omits(self, method, props):
-        # A call without NVD's lists (or a Vulnerability's status) used to SET them to null.
+        # A call without NVD's lists used to SET them to null.
         client, session = _recording_client()
         assert getattr(client, method)({"cve_id": "CVE-2025-21042"})
         query, params = session.run.call_args_list[-1].args[0], session.run.call_args_list[-1].kwargs
-        var = "c" if method == "merge_resilmesh_cve" else "v"
+        var = "c"
         for prop in props:
             assert f"{var}.{prop} = coalesce(${prop}, {var}.{prop})" in query
             assert f"{var}.{prop} = ${prop}" not in query

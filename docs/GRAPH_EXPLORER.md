@@ -139,9 +139,8 @@ MATCH (n)
 WHERE (n:Vulnerability OR n:CVE) AND n.cve_id IS NOT NULL
 // The MISP → Neo4j sync writes :CVE nodes, which carry the score, the
 // severity and the CISA KEV fields (merge_cves_batch, each as merge_cve
-// writes it); :Vulnerability nodes come only from the per-item fallback
-// and the alert path. Both labels are read and grouped by cve_id, so a
-// CVE / Vulnerability pair is one node.
+// writes it); a :Vulnerability node is ResilMesh's scanner finding, which
+// EdgeGuard does not write. Both labels are read and grouped by cve_id.
 ```
 
 ---
@@ -255,6 +254,7 @@ _Last updated: 2026-11-02_
 
 ## History
 
+- 2026-11-28 — CVE query: a `Vulnerability` node is ResilMesh's finding, which EdgeGuard does not write.
 - 2026-11-02 — Response format: `family` is null on every malware node, as no writer sets `Malware.family` (the example showed a family name).
 - 2026-11-01 — Vulnerability query comment: the sync writes `:CVE` nodes in batches (`merge_cves_batch`, each as `merge_cve` writes it); the comment named `merge_cve`.
 - 2026-10-17 — Main text restated as a guide to current behaviour; change history moved to this section.

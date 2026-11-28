@@ -168,7 +168,7 @@ class TestTheFlagsGoOnlyThroughTheRanking:
 
     def test_every_set_cypher_call_passes_the_flags(self):
         """A source scan: each call of ``set_cypher`` in ``src/`` passes the seven arguments, the flags last, at the
-        five call sites."""
+        three call sites (2026-11-28: the two Vulnerability writers are gone)."""
         sites = []
         for path in sorted((REPO / "src").glob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -187,4 +187,4 @@ class TestTheFlagsGoOnlyThroughTheRanking:
                         node.lineno,
                     )
                     sites.append(path.name)
-        assert sites.count("neo4j_client.py") == 5 and set(sites) == {"neo4j_client.py"}
+        assert sites.count("neo4j_client.py") == 3 and set(sites) == {"neo4j_client.py"}

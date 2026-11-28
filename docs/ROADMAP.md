@@ -31,10 +31,10 @@ The dependency of an item is one of:
   The subjects, the schema and the hosting are ResilMesh's ([RESILMESH_INTEGRATION_GUIDE.md](RESILMESH_INTEGRATION_GUIDE.md)).
 - **Indicator type in alert enrichment.** One value may be stored under several indicator types. `/search/indicator` answers with the node of the resolved type; the five queries of `AlertProcessor._enrich_indicator` match on the value alone. Missing: the same type preference in those queries, with a test for a value stored under two types.
 - **ISIM GraphQL schema extension.** The GraphQL API on port 4001 serves `CVE` with its CVSS sub-nodes, `Vulnerability` (read from the `CVE` nodes), `Indicator`, `ThreatActor`, `Malware`, `Tool`, `Technique`, `Tactic` and `Campaign` in EdgeGuard's own schema: camelCase fields, relationship traversal only to the CVSS sub-nodes. ISIM's schema has no threat-intelligence types. Missing: the schema extension agreed with ResilMesh (proposed types: [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) § 8.4). A committed SDL file with a drift test would give ResilMesh a concrete schema to review.
-- **SoftwareVersion bridge** `(Vulnerability)-[:IN]->(SoftwareVersion)-[:ON]->(Host)`. For each CVE the NVD collector stores up to ten CPE match strings (`affected_products`) and their CPE parts (`cpe_type`) on the node and up to ten version ranges in MISP only (`NVD_META.version_constraints`); no job maps them to `SoftwareVersion` nodes, and the `IN` and `ON` helpers in `src/neo4j_client.py` have no caller in the pipeline. Missing:
+- **SoftwareVersion bridge** `(Vulnerability)-[:IN]->(SoftwareVersion)-[:ON]->(Host)`. For each CVE the NVD collector stores up to ten CPE match strings (`affected_products`) and their CPE parts (`cpe_type`) on the node and up to ten version ranges in MISP only (`NVD_META.version_constraints`); no job maps them to `SoftwareVersion` nodes, the `ON` helper in `src/neo4j_client.py` has no caller in the pipeline, and EdgeGuard has no `IN` writer. Missing:
   - complete CPE configurations from NVD: the collector keeps ten, drops `versionStartExcluding` and does not record whether the end bound is inclusive;
   - a matcher on the exact CPE vendor and product with a version-range check, and a normaliser for the version strings ResilMesh's scanners write;
-  - the `SoftwareVersion` and `Host` nodes those scanners write, and ResilMesh's decision on who writes `Vulnerability` and `IN`.
+  - the `SoftwareVersion` and `Host` nodes those scanners write, ResilMesh's key for its findings (`Vulnerability`, several per CVE), and its decision on who writes them and their `IN` links (EdgeGuard writes neither).
 
   The chain and the attack-surface query it enables: [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) § 4.4.
 - **Links to the topology layer.** No EdgeGuard threat-intelligence node links to a node of ResilMesh's topology layer (`IP`, `Host`): there is no `(Indicator)-[:INDICATOR_RESOLVES_TO]->(IP)` (no helper exists in `src/neo4j_client.py`; the name avoids ISIM's `(IP)-[:RESOLVES_TO]->(DomainName)`) and no `(Malware)-[:TARGETS]->(Host)`. Missing: the data each link would rest on (DNS resolutions for the indicator link), ResilMesh's `IP` and `Host` nodes with the keys `IP.address` and `Host.hostname`, and the matching rule for each link ([RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) § 3.2).
@@ -225,6 +225,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — SoftwareVersion bridge: EdgeGuard has no `IN` writer and no writer of findings; ResilMesh's key for its findings is still to agree.
 - 2026-11-28 — Sync state file: a `last_sync` in the future is treated as an unreadable file (fixed window, the guard syncs); the full sync after it stays planned.
 - 2026-11-28 — Curated packages: a full sync on an empty graph attaches a package's claims (the sync writes them after every other event of its run); the item keeps the import after every wipe.
 - 2026-11-28 — SoftwareVersion bridge: the version ranges are in MISP only, not on the CVE node.
