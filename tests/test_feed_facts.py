@@ -433,6 +433,16 @@ class TestParserOrderAndTypes:
         assert result.record_ids == ["41"] and result.drops == [("ioc_ids", "type")]
         assert ff.parse({"ioc_ids": ["41"]}, "feodo_tracker").record_ids == [], "ThreatFox only"
 
+    def test_an_attribute_without_facts_gets_no_fact_keys(self, sync):
+        """The item keys are set only with a value: absent stays absent, never ``{}`` or ``[]``."""
+        for tag, meta in (
+            ("ThreatFox", {**_TF_DEFAULTS, "ioc_id": "7", "ioc_ids": [], "ports": [], "families": []}),
+            ("Feodo-Tracker", {**_TF_DEFAULTS, "tags": ["port:443"], "ioc_ids": ["7"]}),
+        ):
+            item, _rels = sync.parse_attribute(_attr(tag, meta), _EVENT)
+            assert item is not None
+            assert not {"feed_facts", "file_facts", "ioc_ids"} & set(item), tag
+
 
 # -------------------------------------------------------------------------------------- T7-5 statement shape
 _OTHER_SOURCES = ("alienvault_otx", "misp", "nvd")

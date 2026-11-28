@@ -903,7 +903,8 @@ def _item_source_refs(item: Dict, source: str) -> List[str]:
     """The feed's own record ids behind ``item``, each as ``"<source>:<id>"`` (2026-10).
 
     Covers the feeds that give a record id of their own: the OTX pulse (``pulse_id`` plus
-    the other pulses of the run in ``report_ids``), the ThreatFox IOC id, the URLhaus entry,
+    the other pulses of the run in ``report_ids``), the ThreatFox IOC ids (the primary record's
+    ``ioc_id``, then every record of a merged value in ``ioc_ids``), the URLhaus entry,
     the MITRE ATT&CK id and (2026-10-16) the CISA ICS advisories that name the CVE
     (``advisory_ids`` from ``NVD_META``, e.g. ``cisa_ics:ICSA-24-123-01``). Feeds keyed by the
     value itself (NVD and KEV by CVE id, MalwareBazaar and VirusTotal by hash, Feodo Tracker
