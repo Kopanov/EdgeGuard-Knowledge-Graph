@@ -144,7 +144,6 @@ class CVE:
     cvss_v30: Optional[CVSSv30] = strawberry.field(default=None)
     cvss_v2: Optional[CVSSv2] = strawberry.field(default=None)
     # Enrichment fields
-    version_constraints: Optional[str] = None  # JSON string
     cisa_cwes: Optional[List[str]] = None
     cisa_notes: Optional[str] = None
 
@@ -191,7 +190,6 @@ class Vulnerability:
     first_imported_at: Optional[str] = None
     last_imported_from: Optional[str] = None
     # Enrichment fields
-    version_constraints: Optional[str] = None  # JSON string
     cisa_cwes: Optional[List[str]] = None
     cisa_notes: Optional[str] = None
 
@@ -238,11 +236,12 @@ class Indicator:
     # legacy scalars misp_event_id / misp_attribute_id removed).
     misp_event_ids: Optional[List[str]] = None
     misp_attribute_ids: Optional[List[str]] = None
-    # Computed from MISP_URL env + each id in misp_event_ids[]; one URL per event.
+    # Computed from the MISP base (EDGEGUARD_MISP_PUBLIC_URL when set, else MISP_URL) + each id in
+    # misp_event_ids[]; one URL per event.
     misp_event_urls: Optional[List[str]] = None
-    # Computed from MISP_URL env + each UUID in misp_attribute_ids[]: <MISP_URL>/attributes/view/<uuid>.
+    # Computed from the same base + each UUID in misp_attribute_ids[]: <base>/attributes/view/<uuid>.
     # A client sending a MISP API key receives exactly that attribute as JSON (value, type, category,
-    # comment metadata, tags, first/last seen); a browser needs a MISP login. Null when MISP_URL is unset.
+    # comment metadata, tags, first/last seen); a browser needs a MISP login. Null when neither is set.
     misp_attribute_urls: Optional[List[str]] = None
     # Import audit trail
     first_imported_at: Optional[str] = None
@@ -250,8 +249,6 @@ class Indicator:
     # Enrichment fields
     yara_rules: Optional[List[str]] = None
     sigma_rules: Optional[List[str]] = None
-    sandbox_verdicts: Optional[str] = None  # JSON string
-    abuse_categories: Optional[List[int]] = None
     indicator_role: Optional[str] = None
     url_status: Optional[str] = None
     last_online: Optional[str] = None

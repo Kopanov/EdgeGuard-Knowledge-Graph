@@ -90,7 +90,7 @@ No STIX bundle is materialized on this path: each MISP attribute is parsed into 
 
 **CLI / `run_pipeline.py` (development only)** — **`python src/run_pipeline.py`** runs the enabled collectors once into MISP and writes nothing to Neo4j; the MISP → Neo4j sync above is the one path from MISP into the graph. Its `--baseline`, `--fresh-baseline`, `--baseline-days` and `--stix-flow` exit with code 2: every baseline runs through the `edgeguard_baseline` DAG ([AIRFLOW_DAGS.md § One baseline path](AIRFLOW_DAGS.md#one-baseline-path)).
 
-The MISP → STIX conversion helpers **`MISPToNeo4jSync.convert_to_stix21`** / **`fetch_stix21_from_misp`** are **not** invoked by **`MISPToNeo4jSync.run()`** used from Airflow, nor by any other pipeline step. STIX leaves EdgeGuard only through the graph exporter, **`GET /stix/export/{object_type}/{identifier}`** (`src/stix_exporter.py`, [RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md)).
+STIX leaves EdgeGuard only through the graph exporter, **`GET /stix/export/{object_type}/{identifier}`** (`src/stix_exporter.py`, [RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md)).
 
 **After sync** — DAG **`edgeguard_neo4j_sync`** runs **`build_relationships.py`**, then **`enrichment_jobs.run_all_enrichment_jobs`** (bridge, actor alias merge, Malware ATT&CK-id twin merge, indicator aging — one rule for every Indicator, evaluated at the database's current time, as in every Indicator write, or at a node's `aging_evaluated_at` when that is later, so a re-run of an older run never moves a node's aging back ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md#airflow-task-run_neo4j_sync-edgeguard_neo4j_sync-dag), *Indicator aging time*) —, campaigns, FIRST EPSS). Baseline DAG runs the same pattern after **`full_neo4j_sync`**.
 
@@ -521,6 +521,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — STIX: the sync's MISP → STIX conversion helpers, which no pipeline step called, are removed; STIX leaves EdgeGuard only through the graph exporter.
 - 2026-11-28 — GraphQL example: the actor query selects fields the graph holds; no source gives `sophistication` or `primaryMotivation`.
 - 2026-11-28 — Report nodes: the MISP → Neo4j sync reads the Event Reports of every event with its attributes and, after all events, writes one `ThreatReport` or `VulnerabilityAdvisory` node per report record; it read no report before.
 - 2026-11-08 — CISA ICS is one of the 11 active sources (on by default; `EDGEGUARD_ENABLE_CISA_ICS=false` turns it off); MalwareBazaar is the one flag-guarded source. MISP holds report records: one Event Report per OTX pulse and per CISA ICS advisory, in the day event or the `EdgeGuard-{source}-{date}-reports` event. The sync does not read them. Key Files: `src/report_records.py`, `src/cwe_names.py` and `src/attack_platforms.py`; the `misp_writer.py` row names the day events, the metadata comments and the report records (`push_reports`).

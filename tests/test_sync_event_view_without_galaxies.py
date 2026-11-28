@@ -189,16 +189,6 @@ def test_the_sync_writes_the_same_items_from_both_views(pymisp_double):
     assert bare.stats["events_processed"] == full.stats["events_processed"] == 1
 
 
-def test_the_stix_fallback_reads_the_view_without_galaxy_clusters(pymisp_double):
-    """The other caller: when MISP's STIX export fails, the event is read whole and converted."""
-    syncer = _syncer(
-        {f"/events/{EVENT_ID}/stix2": Response(404, {"message": "Not found"}), VIEW: Response(200, WITHOUT_GALAXIES)}
-    )
-    bundle = syncer.fetch_stix21_from_misp(EVENT_ID)
-    assert _paths(syncer) == [f"/events/{EVENT_ID}/stix2", VIEW] and pymisp_double.calls == []
-    assert bundle.get("type") == "bundle" and bundle.get("objects")
-
-
 # --------------------------------------------------------------------------- MISP refuses the view
 
 

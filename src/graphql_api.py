@@ -61,7 +61,8 @@ from package_meta import deployed_git_sha, package_version
 
 logger = logging.getLogger(__name__)
 
-# Used to construct back-links to the originating MISP event (e.g. misp_event_url field)
+# Used to construct back-links to the originating MISP event (e.g. misp_event_url field) when
+# EDGEGUARD_MISP_PUBLIC_URL is unset (``MISP_PUBLIC_URL`` below; ``_misp_link_base``).
 MISP_URL = os.getenv("MISP_URL", "").rstrip("/")
 
 # A MISP attribute reference as the graph stores it: the attribute UUID (``attr.uuid``, stable across
@@ -81,7 +82,11 @@ EDGEGUARD_API_KEY = os.getenv("EDGEGUARD_API_KEY", "")
 # check (graphql_api.py had _is_prod_env, query_api.py had _ENV ==
 # "prod") — split state. See ``config.is_production_env`` for full
 # rationale + allowlist.
-from config import is_production_env  # noqa: E402
+from config import is_production_env, misp_public_url  # noqa: E402
+
+# 2026-11-28: the address MISP's users open it at (``EDGEGUARD_MISP_PUBLIC_URL``). ``MISP_URL`` is the address the
+# containers reach MISP at, often one a browser cannot open, so the MISP links take this base when it is set.
+MISP_PUBLIC_URL = misp_public_url() or ""
 
 # Module-level prod flag — used by both the API-key enforcement gate
 # (below) AND the GraphQL introspection extension (further down).
@@ -202,17 +207,33 @@ def _neo4j_list(val) -> Optional[List[str]]:
     return [str(val)]
 
 
+def _misp_link_base() -> str:
+    """The base of every MISP link: ``EDGEGUARD_MISP_PUBLIC_URL`` when set, else ``MISP_URL``, else ``""`` (no link).
+
+    Resolved at call time from the two module attributes, so an unset public address changes nothing."""
+    return (MISP_PUBLIC_URL or MISP_URL or "").rstrip("/")
+
+
+def _misp_event_urls(event_ids: List[str]) -> Optional[List[str]]:
+    """``<base>/events/view/<id>`` for each stored MISP event id, in stored order; None without a base or an id."""
+    base = _misp_link_base()
+    if not base or not event_ids:
+        return None
+    return [f"{base}/events/view/{eid}" for eid in event_ids if eid] or None
+
+
 def _misp_attribute_urls(attribute_ids: List[str]) -> Optional[List[str]]:
-    """``<MISP_URL>/attributes/view/<uuid>`` for each stored MISP attribute reference, in stored order.
+    """``<base>/attributes/view/<uuid>`` for each stored MISP attribute reference, in stored order.
 
     The event-level links (``misp_event_urls``) open a whole source event, which for OTX holds
-    100,000+ attributes; this link names the one attribute. None when ``MISP_URL`` is unset or nothing
-    usable is stored; a value that is neither a UUID nor a numeric id is skipped.
+    100,000+ attributes; this link names the one attribute. None without a base (``_misp_link_base``) or when
+    nothing usable is stored; a value that is neither a UUID nor a numeric id is skipped.
     """
-    if not MISP_URL or not attribute_ids:
+    base = _misp_link_base()
+    if not base or not attribute_ids:
         return None
     refs = (str(ref).strip() for ref in attribute_ids)
-    urls = [f"{MISP_URL}/attributes/view/{ref}" for ref in refs if _MISP_ATTRIBUTE_REF.fullmatch(ref)]
+    urls = [f"{base}/attributes/view/{ref}" for ref in refs if _MISP_ATTRIBUTE_REF.fullmatch(ref)]
     return urls or None
 
 
@@ -287,7 +308,6 @@ def _resolve_cve(client: Neo4jClient, cve_id: str) -> Optional[CVE]:
         first_imported_at=str(c["first_imported_at"]) if c.get("first_imported_at") else None,
         last_updated=str(c["last_updated"]) if c.get("last_updated") else None,
         last_imported_from=c.get("last_imported_from"),
-        version_constraints=c.get("version_constraints"),
         cisa_cwes=c.get("cisa_cwes"),
         cisa_notes=c.get("cisa_notes"),
         cvss_v40=CVSSv40(
@@ -422,7 +442,6 @@ def _resolve_vulnerabilities(client: Neo4jClient, f: VulnerabilityFilter) -> Lis
                     misp_event_ids=vuln_event_ids,
                     first_imported_at=str(n["first_imported_at"]) if n.get("first_imported_at") else None,
                     last_imported_from=n.get("last_imported_from"),
-                    version_constraints=n.get("version_constraints"),
                     cisa_cwes=n.get("cisa_cwes"),
                     cisa_notes=n.get("cisa_notes"),
                 )
@@ -465,9 +484,7 @@ def _resolve_indicators(client: Neo4jClient, f: IndicatorFilter) -> List[Indicat
         for record in session.run(query, **params, timeout=NEO4J_READ_TIMEOUT):
             n = record["n"]
             event_ids = _neo4j_list(n.get("misp_event_ids")) or []
-            event_urls: Optional[List[str]] = (
-                [f"{MISP_URL}/events/view/{eid}" for eid in event_ids if eid] if (MISP_URL and event_ids) else None
-            )
+            event_urls = _misp_event_urls(event_ids)
             attribute_ids = _neo4j_list(n.get("misp_attribute_ids")) or []
             results.append(
                 Indicator(
@@ -496,8 +513,6 @@ def _resolve_indicators(client: Neo4jClient, f: IndicatorFilter) -> List[Indicat
                     last_imported_from=n.get("last_imported_from"),
                     yara_rules=n.get("yara_rules"),
                     sigma_rules=n.get("sigma_rules"),
-                    sandbox_verdicts=n.get("sandbox_verdicts"),
-                    abuse_categories=n.get("abuse_categories"),
                     indicator_role=n.get("indicator_role"),
                     url_status=n.get("url_status"),
                     last_online=n.get("last_online"),

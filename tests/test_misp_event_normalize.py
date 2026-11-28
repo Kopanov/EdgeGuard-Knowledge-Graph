@@ -6,9 +6,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from run_misp_to_neo4j import (  # noqa: E402
-    MISPToNeo4jSync,
     _unwrap_single_misp_event_row,
-    apply_edgeguard_zone_metadata_to_stix_dict,
     coerce_misp_attribute_list,
     misp_event_object_to_event_dict,
     normalize_misp_event_index_payload,
@@ -78,60 +76,3 @@ def test_normalize_misp_tag_list_strings_and_singleton():
     assert normalize_misp_tag_list("source:otx") == [{"name": "source:otx"}]
     assert normalize_misp_tag_list({"name": "zone:finance"}) == [{"name": "zone:finance"}]
     assert normalize_misp_tag_list(["source:nvd", {"name": "sector:energy"}])[0]["name"] == "source:nvd"
-
-
-def test_stix21_sco_uses_x_edgeguard_zones_not_labels():
-    """STIX 2.1 SCOs must not carry ``labels``; EdgeGuard uses x_edgeguard_zones (see spec)."""
-    o = {"type": "ipv4-addr", "spec_version": "2.1", "id": "ipv4-addr--test", "value": "1.1.1.1"}
-    apply_edgeguard_zone_metadata_to_stix_dict(o, ["zone:finance"])
-    assert "labels" not in o
-    assert o.get("x_edgeguard_zones") == ["zone:finance"]
-
-
-def test_stix21_sdo_gets_labels():
-    o = {
-        "type": "indicator",
-        "spec_version": "2.1",
-        "id": "indicator--test",
-        "pattern": "[ipv4-addr:value = '1.1.1.1']",
-    }
-    apply_edgeguard_zone_metadata_to_stix_dict(o, ["zone:energy"])
-    assert o.get("labels") == ["zone:energy"]
-
-
-def test_stix21_sco_migrates_zone_like_labels_from_pymisp():
-    o = {
-        "type": "domain-name",
-        "spec_version": "2.1",
-        "id": "domain-name--t",
-        "value": "x.com",
-        "labels": ["zone:healthcare"],
-    }
-    apply_edgeguard_zone_metadata_to_stix_dict(o, [])
-    assert "labels" not in o
-    assert "zone:healthcare" in o.get("x_edgeguard_zones", [])
-
-
-def test_attribute_to_stix21_strips_redundant_global_when_specific_present():
-    """Align STIX zone list with parse_attribute (specifics win over global)."""
-    sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-    attr = {
-        "type": "ip-dst",
-        "value": "10.0.0.1",
-        "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-        "Tag": [{"name": "zone:global"}, {"name": "zone:energy"}],
-    }
-    stix = MISPToNeo4jSync._attribute_to_stix21(sync, attr, "event-uuid", ["global"])
-    assert stix.get("x_edgeguard_zones") == ["zone:energy"]
-
-
-def test_attribute_to_stix21_event_zones_global_plus_specific_normalized():
-    sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-    attr = {
-        "type": "ip-dst",
-        "value": "10.0.0.2",
-        "uuid": "bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee",
-        "Tag": [],
-    }
-    stix = MISPToNeo4jSync._attribute_to_stix21(sync, attr, "event-uuid", ["global", "finance"])
-    assert stix.get("x_edgeguard_zones") == ["zone:finance"]

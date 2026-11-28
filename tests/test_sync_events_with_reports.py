@@ -50,10 +50,9 @@ from stub_cleanup import clear_graphql_api_magicmock_stubs  # noqa: E402
 if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "neo4j_client" or k.startswith("neo4j")):
     clear_graphql_api_magicmock_stubs()
 
-import run_misp_to_neo4j  # noqa: E402
+import report_records  # noqa: E402
 from run_misp_to_neo4j import (  # noqa: E402
     MISPToNeo4jSync,
-    _event_source_id,
     _fetch_edgeguard_events_via_requests_index,
     _is_edgeguard_index_event,
     misp_event_object_to_event_dict,
@@ -111,7 +110,7 @@ def test_the_index_keeps_the_day_event_and_its_reports_companion():
     listed = normalize_misp_event_index_payload(_fetch_edgeguard_events_via_requests_index(session, "https://m", None))
     assert [(e["id"], e["info"]) for e in listed] == [("122", DAY), ("123", COMPANION)]
     assert all(_is_edgeguard_index_event(e) for e in listed)
-    assert [_event_source_id(e["info"]) for e in listed] == ["alienvault_otx", "alienvault_otx"]
+    assert [report_records.event_source(e["info"]) for e in listed] == ["alienvault_otx", "alienvault_otx"]
 
 
 # --------------------------------------------------------------------------- the fetch paths
@@ -323,4 +322,5 @@ def test_an_indicator_of_a_pulse_without_copies_gets_no_pulse_name(level, expect
 
 @pytest.mark.parametrize("info", [DAY, COMPANION])
 def test_the_event_source_of_both_events_is_otx(info):
-    assert run_misp_to_neo4j._event_source_id(info) == "alienvault_otx"
+    assert report_records.report_event_info_pattern("alienvault_otx").match(info)
+    assert report_records.event_source(info) == "alienvault_otx"

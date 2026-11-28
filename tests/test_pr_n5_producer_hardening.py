@@ -131,14 +131,8 @@ class TestB4StrCoerceAttrValue:
         )
 
     def test_run_misp_to_neo4j_str_coerces(self):
+        # 2026-11-28: the STIX build path this pinned (the MISP-event converter) is removed; the idiom pin stays.
         src = (SRC / "run_misp_to_neo4j.py").read_text()
-        assert '_raw_value = attr.get("value")' in src, (
-            "run_misp_to_neo4j.py (STIX build path) must extract value via an intermediate variable"
-        )
-        assert 'value = str(_raw_value) if _raw_value is not None else ""' in src, (
-            "run_misp_to_neo4j.py must use explicit is-not-None coerce so "
-            "integer zero / False don't collapse to empty string"
-        )
         assert not self._file_has_buggy_or_idiom(src), "Bugbot PR-N5 R1 regression pin"
 
     def test_b4_behaviour_int_value_does_not_crash_lower(self):

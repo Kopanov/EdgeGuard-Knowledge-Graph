@@ -481,7 +481,6 @@ class TestGraphExplorer:
             "cisa_action_due": "2022-07-10",
             "cisa_notes": "",
             "cisa_cwes": [],
-            "version_constraints": None,
             "description": "KEV text",
             "description_source": "cisa_kev",
         }
@@ -668,6 +667,75 @@ class TestGraphqlTlp:
         for name in ("CVSSv2", "CVSSv30", "CVSSv31", "CVSSv40"):  # parts of a CVE: its tlp applies
             fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
             assert "tlp" not in fields, name
+
+
+# ---------------------------------------------------------------------------
+# T9-21: fields no writer fills are not served
+# ---------------------------------------------------------------------------
+
+# ``version_constraints`` (the NVD version ranges stay in MISP), ``sandbox_verdicts`` (no writer) and
+# ``abuse_categories`` (the sync never writes it) were always null or ``[]`` (2026-11-28).
+_GHOST_FIELDS = ("version_constraints", "sandbox_verdicts", "abuse_categories")
+
+
+class TestGhostFields:
+    def test_the_graphql_schema_has_none_of_them(self):
+        import graphql_schema
+
+        sdl = graphql_api.schema.as_str()
+        for snake in _GHOST_FIELDS:
+            camel = re.sub(r"_(\w)", lambda m: m.group(1).upper(), snake)
+            assert camel not in sdl and snake not in sdl, snake
+        for name in ("CVE", "Vulnerability", "Indicator"):
+            fields = {f.name for f in getattr(graphql_schema, name).__strawberry_definition__.fields}
+            assert not fields & set(_GHOST_FIELDS), name
+        assert "threat_category" in {f.name for f in graphql_schema.Indicator.__strawberry_definition__.fields}
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "{ indicators { value abuseCategories } }",
+            "{ indicators { value sandboxVerdicts } }",
+            "{ vulnerabilities { cveId versionConstraints } }",
+            '{ cve(cveId: "CVE-2021-44228") { cveId versionConstraints } }',
+        ],
+    )
+    def test_a_client_that_selects_one_gets_a_validation_error(self, monkeypatch, query):
+        monkeypatch.setattr(graphql_api, "_client", _ConnectedClient(_Session()))
+        result = graphql_api.schema.execute_sync(query)
+        assert result.errors and "Cannot query field" in result.errors[0].message
+
+    def test_the_graph_explorer_rows_have_none_of_them(self, monkeypatch):
+        indicator = {
+            "value": "203.0.113.5",
+            "ind_type": "ipv4",
+            "zones": ["energy"],
+            "confidence": 0.8,
+            "abuse_categories": [18, 22],
+            "sandbox_verdicts": "{}",
+        }
+        vulnerability = {
+            "cve_id": "CVE-2015-5477",
+            "cvss_score": 7.8,
+            "severity": "HIGH",
+            "zones": ["global"],
+            "version_constraints": "[]",
+            "description": "text",
+        }
+        session = _Session(
+            [
+                ("MATCH (n:Indicator)", _Result([indicator])),
+                ("WHERE (n:Vulnerability OR n:CVE)", _Result([vulnerability])),
+            ]
+        )
+        client = _rest(monkeypatch, session)
+        for view, node_id in (("indicators", "indicator:203.0.113.5"), ("vulnerabilities", "vuln:CVE-2015-5477")):
+            resp = client.get(f"/graph/explore?view={view}")
+            assert resp.status_code == 200, resp.text
+            node = next(n["data"] for n in resp.json()["nodes"] if n["data"]["id"] == node_id)
+            assert not set(node) & set(_GHOST_FIELDS), (view, sorted(node))
+        for query, _params in session.calls:
+            assert not any(field in query for field in _GHOST_FIELDS), query
 
 
 # ---------------------------------------------------------------------------

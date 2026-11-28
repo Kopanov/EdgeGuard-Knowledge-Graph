@@ -337,7 +337,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_ENABLE_ADMIN_QUERY` | `false` | Enable `POST /admin/query` (read-only Cypher) |
 | `EDGEGUARD_ADMIN_TOKEN` | unset | Token `POST /admin/query` expects |
 | `EDGEGUARD_GIT_SHA` | unset | Deployed commit, reported by `/health` |
-| `EDGEGUARD_MISP_PUBLIC_URL` | unset | The address MISP's users open it at; when set, the REST API gives each report node its MISP page as `misp_report_url` (`<url>/eventReports/view/<uuid>`) |
+| `EDGEGUARD_MISP_PUBLIC_URL` | unset | The address MISP's users open it at; when set, the REST API gives each report node its MISP page as `misp_report_url` (`<url>/eventReports/view/<uuid>`), and the GraphQL MISP links of an indicator (`mispEventUrls`, `mispAttributeUrls`) use it instead of `MISP_URL` |
 
 - **Production** is `EDGEGUARD_ENV` unset, empty or any value other than `dev`, `development`, `local`, `staging` and `test` (`stage` and `edge` included). In production both APIs refuse to start without `EDGEGUARD_API_KEY`, whatever `EDGEGUARD_ALLOW_UNAUTH` says, GraphQL introspection is blocked, `/docs` and `/redoc` are off and `/openapi.json` needs the key. In non-production an API without a key starts only on a loopback bind or with `EDGEGUARD_ALLOW_UNAUTH=1` ([ENVIRONMENTS.md](ENVIRONMENTS.md)).
 - `./install.sh` generates `EDGEGUARD_API_KEY` when it is blank. `GET /health` needs no key.
@@ -345,7 +345,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 - The rate limits count per client address; behind a reverse proxy every client shares the proxy's address, so raise `EDGEGUARD_RATE_LIMIT_GRAPHQL` (for example to `600/minute`) for integrations. An empty or invalid limit falls back to the default.
 - `POST /admin/query` refuses write clauses and needs the `X-Admin-Token` header and, when it is set, the API key; enabled without a token it answers 503.
 - `EDGEGUARD_GIT_SHA` is written into `.env` by `scripts/record_deployed_commit.sh`, which `./install.sh` runs; set it there, not as a shell export. Compose forwards it to `api` and `graphql` only. The REST and GraphQL `/health` responses report it as `git_sha` (null when unset) and STIX exports as the `X-EdgeGuard-Git-Sha` header ([DOCKER_SETUP_GUIDE.md](DOCKER_SETUP_GUIDE.md)).
-- `EDGEGUARD_MISP_PUBLIC_URL` is optional (a trailing slash is dropped); unset, the API gives no MISP link. `MISP_URL` is not used for it, because it is often an address only the pipeline reaches. Opening the link needs a MISP account, and an amber or red report opens only inside EdgeGuard's own MISP organisation. Compose forwards it to `api` and `graphql` only, as `EDGEGUARD_GIT_SHA`. A report node leaves every REST route only through its projection: its API fields, `node_label` and `text_withheld`, and no title, summary or other stated text unless its TLP is white, clear or green ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)).
+- `EDGEGUARD_MISP_PUBLIC_URL` is optional (a trailing slash is dropped); unset, the REST API gives no report link and the GraphQL indicator links keep `MISP_URL` as their base. `MISP_URL` is not used for the report link, because it is often an address only the pipeline reaches. Opening the link needs a MISP account, and an amber or red report opens only inside EdgeGuard's own MISP organisation. Compose forwards it to `api` and `graphql` only, as `EDGEGUARD_GIT_SHA`. A report node leaves every REST route only through its projection: its API fields, `node_label` and `text_withheld`, and no title, summary or other stated text unless its TLP is white, clear or green ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)).
 
 ---
 
@@ -485,6 +485,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL`: the GraphQL MISP links of an indicator (`mispEventUrls`, `mispAttributeUrls`) take it as their base when it is set, and `MISP_URL` otherwise.
 - 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events and the retry of the events that failed.
 - 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL` (optional, `api` and `graphql` only): MISP's public address, from which the REST API links each report node to its MISP page (`misp_report_url`).
 - 2026-11-28 — The baseline postcheck's delivery check (INV-6) counts the `SOURCED_FROM` edges of a source's items; the edges of its report nodes (one per OTX pulse or CISA ICS advisory record) are left out.

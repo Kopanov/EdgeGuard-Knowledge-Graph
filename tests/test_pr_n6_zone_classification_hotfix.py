@@ -105,20 +105,6 @@ class TestFinding1ValidZonesWhitelist:
         # And the filter must be a membership check on the extracted zone
         assert "in VALID_ZONES" in body, "filter must be 'zone_name in VALID_ZONES' membership check"
 
-    def test_run_misp_to_neo4j_stix_fallback_filters_through_valid_zones(self):
-        """Audit finding #1 site 2: the attribute-level manual-STIX
-        fallback in ``_attribute_to_stix21`` previously read
-        ``zone:<anything>`` verbatim and emitted STIX labels. Must
-        now filter through VALID_ZONES."""
-        src = (SRC / "run_misp_to_neo4j.py").read_text()
-        # Find the attribute-tag zone loop by its distinctive
-        # ``labels.append(f"zone:{zone_name}")`` line
-        marker = 'labels.append(f"zone:{zone_name}")'
-        idx = src.find(marker)
-        assert idx != -1
-        block = src[max(0, idx - 800) : idx]
-        assert "VALID_ZONES" in block, "the manual-STIX fallback zone loop must filter through VALID_ZONES"
-
     def test_stix_exporter_extract_zones_defense_in_depth_filter(self):
         """Audit finding #1 site 4: ``_extract_zones`` in stix_exporter.py
         reads zones from Neo4j and emits STIX labels/custom props.
@@ -412,14 +398,6 @@ class TestFinding5SectorPrefixConsistency:
         next_fn = src.find("\n    def ", fn_idx + 1)
         body = src[fn_idx : next_fn if next_fn != -1 else len(src)]
         assert '"sector:"' in body, "misp_collector reader must accept sector: prefix"
-
-    def test_run_misp_to_neo4j_stix_fallback_accepts_sector_prefix(self):
-        src = (SRC / "run_misp_to_neo4j.py").read_text()
-        marker = 'labels.append(f"zone:{zone_name}")'
-        idx = src.find(marker)
-        assert idx != -1
-        block = src[max(0, idx - 800) : idx]
-        assert '"sector:"' in block, "manual-STIX fallback must accept sector: prefix"
 
     def test_behaviour_misp_collector_reads_sector_tag(self):
         """Given a MISP tag ``sector:healthcare``, the reader must

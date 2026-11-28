@@ -141,8 +141,8 @@ Auth:    Configured via environment variables
   pulse_malware_actor_pairs: LIST,   // "family::adversary::pulse" pairs named by the same pulse, the family without the suffix
   several_actor_pulses: LIST,        // The OTX pulses that listed the IOC and that the OTX collector judged, with the canonical threat-actor reference, to name several actors (OTX_META.sap; a judgement by name without it, OTX_META.sapn, is not stored); step 2d links no pair of them and removes the same-pulse links resting only on them
   // Not set by the sync: domain and hostnames (written only from an item that carries them; no MISP record
-  // carries them). abuse_categories is not written (no MISP key holds it): absent on a rebuilt graph, where
-  // GraphQL and the REST graph view return null for it.
+  // carries them). abuse_categories is not written (no MISP key holds it): absent on a rebuilt graph; neither
+  // GraphQL nor the REST graph view returns it.
   // The source's own facts of a list-source record are properties of its SOURCED_FROM edge, one value per
   // source (docs/KNOWLEDGE_GRAPH.md, SOURCED_FROM). Edge only: threat_type, threat_types, malware_families,
   // ports, feed_tags, confidence_level, listing_reason, listing_family, ip_country_code, file_type, and the
@@ -1164,6 +1164,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — GraphQL and `/graph/explore` no longer return `version_constraints`, `sandbox_verdicts` or `abuse_categories` (no writer fills them).
 - 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events.
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.

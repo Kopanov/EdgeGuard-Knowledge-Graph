@@ -245,34 +245,11 @@ Flag new embedded JSON sentinels added on one side without the other, or truncat
 
 Default **`500`** (Python-side chunk size). **`0`** or **`all`** (case-insensitive) = **single pass** over the sorted item list — same peak-memory shape as unchunked sync (**OOM risk** on large backfills). Flag changes to **`_parse_neo4j_sync_chunk_size`** / **`sync_to_neo4j`** without updates to **`.env.example`**, **`docs/CONFIGURATION.md`**, **`docs/AIRFLOW_DAGS.md`**, and related ops docs.
 
-### STIX 2.1: never put `labels` on Cyber-observable Objects (SCOs)
-
-STIX 2.1 does not define **`labels`** on SCO types (`ipv4-addr`, `domain-name`, `file`, `url`, …). The PyMISP **`to_stix2()`** bundle path must call **`apply_edgeguard_zone_metadata_to_stix_dict()`** so zones go to **`x_edgeguard_zones`** on SCOs and **`labels`** only on SDOs.
-
-Flag any change that adds **`labels`** to SCO dicts in **`convert_to_stix21()`** or strips **`x_edgeguard_zones`** from observables.
-
 ---
 
 ## 4. ZONE & ENRICHMENT INTEGRITY — Blocking
 
 Each rule below has a test case that fails when the rule is broken; `scripts/debug_zone_check.py` runs the zone and linking logic standalone, without a Neo4j driver.
-
-### Zone combination must merge, not replace
-
-In `run_misp_to_neo4j.py`, `convert_to_stix21()` and `_manual_convert_to_stix21()`, the zone combination block must **merge** both sources:
-
-```python
-# CORRECT: merge, prefer specific sectors over global
-all_zones = set()
-if zone_from_name:
-    all_zones.add(zone_from_name)
-for z in zones_from_tags:
-    all_zones.add(z)
-specific = {z for z in all_zones if z != "global"}
-event_zones = sorted(specific) if specific else ["global"]
-```
-
-Flag any version that uses `if zone_from_name: event_zones = [zone_from_name]` — this silently discards tag-sourced zones. Example failure: event tags `zone:finance` + `zone:healthcare` → should produce `['finance','healthcare']`, and `zone:global` + `zone:healthcare` → `['healthcare']` (a specific sector wins over `global`). Event names carry no zone (`_extract_zone_from_event_name` returns None), so the name never adds one; an attribute's own specific zone tags take precedence over all of these (next rule).
 
 ### `parse_attribute` must use all three zone sources with priority layers
 
@@ -1091,6 +1068,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — The sync's MISP → STIX converter is removed (it had no caller), and with it the rules on its SCO labels and its event-zone merge; the `parse_attribute` zone rule stays.
 - 2026-11-28 — Report link names through the merges: the group level the merge statement raises the links to gates the names, and family names are decided by the family rule.
 - 2026-11-28 — Report links through the merges: the actor alias and Malware twin merges set the `cited_names` of the report links they move (computed in Python), and 17p / `verify_report_links.py` compare them.
 - 2026-11-28 — Report node rules, review: the restrict-in-place writer and tighten-only TLP of rows that do not bind; no stated name list on a restricted node; no `absent_in_event` deletion beside an unreadable listing item, no `row_deleted` for a row of another event; every report-phase failure in `report_errors`; full-text index definitions in `src/text_search.py`.

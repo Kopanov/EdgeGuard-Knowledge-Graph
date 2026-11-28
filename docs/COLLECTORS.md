@@ -1059,7 +1059,7 @@ Pulls data from the local MISP instance (no DAG or `run_pipeline.py` runs it), i
 - MITRE techniques
 - Relationships
 
-**Note:** **Production Airflow** does **not** use this module for graph fill. Scheduled **MISP → Neo4j** is **`run_misp_to_neo4j`**: **attribute parse** → **per-event** dedupe and same-event cross-item edges → chunked node merges (**`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**) → batched relationship writes (**`EDGEGUARD_REL_BATCH_SIZE`**). `python src/run_pipeline.py` runs the collectors into MISP only and writes nothing to Neo4j, and the MISP → STIX helpers of `MISPToNeo4jSync` (`convert_to_stix21`, `fetch_stix21_from_misp`) have no pipeline caller ([ARCHITECTURE.md § Pipeline flow](ARCHITECTURE.md#pipeline-flow-what-actually-runs-where)).
+**Note:** **Production Airflow** does **not** use this module for graph fill. Scheduled **MISP → Neo4j** is **`run_misp_to_neo4j`**: **attribute parse** → **per-event** dedupe and same-event cross-item edges → chunked node merges (**`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**) → batched relationship writes (**`EDGEGUARD_REL_BATCH_SIZE`**). `python src/run_pipeline.py` runs the collectors into MISP only and writes nothing to Neo4j ([ARCHITECTURE.md § Pipeline flow](ARCHITECTURE.md#pipeline-flow-what-actually-runs-where)).
 
 **Limits & wiring:** This module is **not** run by the **`edgeguard_baseline`** DAG or by **`run_pipeline.py`** (external collectors only). **`run_misp_to_neo4j`** discovers events via **paginated `/events/index`** (+ client filter) with a **paginated `restSearch` fallback** (event headers only) — see **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)**. This collector uses **`resolve_collection_limit(..., baseline=False)`** and caps **`/events`** fetch at **`min(3×limit, 2000)`** or **2000**, plus **500** attributes per event.
 
@@ -1531,6 +1531,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Pipeline note: the MISP → STIX helpers of `MISPToNeo4jSync` are removed (they had no caller).
 - 2026-11-28 — NVD, CISA KEV, MITRE ATT&CK: the source facts in `NVD_META` and the ATT&CK tags (platforms, domains, tool aliases) reach the graph; the MITRE technique item no longer carries `detection` or `data_sources`.
 - 2026-11-28 — Feed metadata: the list-source `TF_META` keys reach the graph through one registry (`src/feed_facts.py`): the source's facts on its `SOURCED_FROM` edge (set when present, lists by union, the time-variant values as one group dated by `values_as_of`), the MD5, SHA-1, size and VirusTotal threat category on the hash Indicator, the node's `url_status` following the URLhaus edge, ThreatFox's `source_refs` naming every record of a merged value; a value not lifted is counted (`[FEED-FACT]`), never cut. `raw_data.pulse_name` is OTX's only (on new edges; a rebuild removes earlier copies). Copies of one edge in one write are taken in date order. SSL Blacklist's listing reason and family, the confidence names, the MalwareBazaar file facts and the time-variant values read "as of `values_as_of`" accordingly (the text said the sync did not read these keys).
 - 2026-11-28 — OTX copies at the sync: the gate binds an OTX indicator of type CVE (its description) and honours the event's `tlp:` tags; the strictest known `tlp:` tag of an attribute raises the item's TLP.

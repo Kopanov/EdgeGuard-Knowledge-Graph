@@ -15,7 +15,6 @@ Test surface:
 
   TestCoerceIsoUTCInjection      — F1
   TestNvdProducerHygiene          — F1.5
-  TestStixReadPath               — F2 / F3 / F10 (manual STIX fallback)
   TestStixExporterValidFromChain — design choice (c) inferred flag
   TestProducerHonestNullPattern  — F4 (VT) / F5 (OTX) / Agent 4 (misp_collector)
   TestParseAttributeDeadKey       — F11
@@ -263,89 +262,6 @@ class TestParseAttributeDeadKey:
         # or the NVD-meta form)
         assert '"last_updated": _coerce_to_iso(attr.get("timestamp"))' not in src
         assert '"last_updated": _coerce_to_iso(nvd_meta.get("last_modified") or attr.get("timestamp"))' not in src
-
-
-# ===========================================================================
-# F2 / F3 / F10 — STIX manual fallback read path
-# ===========================================================================
-
-
-class TestStixManualFallbackReadPath:
-    """The manual STIX 2.1 fallback in ``_manual_convert_to_stix21`` /
-    ``_attribute_to_stix21`` MUST follow the four-concept timestamp
-    model when emitting Report and Indicator SDOs."""
-
-    def _read(self) -> str:
-        return (SRC / "run_misp_to_neo4j.py").read_text()
-
-    def test_report_sdo_uses_now_not_event_date(self):
-        src = self._read()
-        # The pre-PR-M2 form was ``"created": event_date`` — must be
-        # ``"created": report_now`` (where report_now = now() at fallback time)
-        assert '"created": report_now' in src
-        assert '"modified": report_now' in src
-        assert '"published": report_now' in src
-        # Negative: event_date no longer feeds Report.created
-        assert '"created": event_date' not in src
-
-    def test_attribute_to_stix21_separates_now_from_first_seen(self):
-        src = self._read()
-        # The new code uses stix_now for created/modified and
-        # stix_valid_from for valid_from — never the raw attr.timestamp.
-        assert "stix_now = datetime.now(timezone.utc).isoformat()" in src
-        assert 'attr_first_seen = _coerce_to_iso(attr.get("first_seen"))' in src
-        assert "stix_valid_from = attr_first_seen" in src
-
-    def test_attribute_to_stix21_no_raw_epoch_as_iso(self):
-        src = self._read()
-        # The pre-PR-M2 form ``timestamp = attr.get("timestamp", datetime.now...))``
-        # used raw epoch as ISO — must be gone
-        assert 'timestamp = attr.get("timestamp", datetime.now(timezone.utc).isoformat())' not in src
-        # The fallback Indicator branch must use stix_valid_from, not timestamp
-        assert '"valid_from": stix_valid_from' in src
-
-    def test_inferred_flag_stamped_on_fallback(self):
-        src = self._read()
-        # The inferred-flag pattern must be present
-        assert "valid_from_inferred = True" in src
-        assert '"x_edgeguard_first_seen_inferred"' in src
-
-    def test_misp_attr_timestamp_preserved_as_audit_extension(self):
-        src = self._read()
-        assert "x_edgeguard_misp_attribute_timestamp" in src, (
-            "MISP attribute.timestamp (write-time epoch) must be preserved as an "
-            "audit-only custom property, not as a STIX-spec field"
-        )
-
-    def test_attribute_to_stix21_uses_3_step_chain_with_misp_timestamp(self):
-        """Bugbot finding (PR-M2 round 2, MED): the manual STIX
-        fallback's ``valid_from`` chain MUST be the canonical 3-step
-        chain from docs/TIMESTAMPS.md:
-
-          (1) source-truthful first_seen
-          (2) MISP Attribute.timestamp (concept-3 analogue for the
-              manual-fallback path — MISP first ingested datum)
-          (3) wall-clock NOW (defensive last resort)
-
-        The pre-fix 2-step chain skipped step (2), conflating ``now()``
-        with ``first_imported_at``."""
-        src = self._read()
-        # The new branch must be present
-        assert "elif misp_attr_timestamp:" in src, (
-            "valid_from chain must include the MISP attribute.timestamp "
-            "intermediate fallback (step 2) per TIMESTAMPS.md spec"
-        )
-        # The branch must assign valid_from from misp_attr_timestamp
-        assert "stix_valid_from = misp_attr_timestamp" in src, (
-            "step (2) branch must set stix_valid_from to misp_attr_timestamp"
-        )
-        # And mark inferred=True (it's not the source-truthful branch)
-        # Check that the elif branch is followed by valid_from_inferred = True
-        elif_idx = src.find("elif misp_attr_timestamp:")
-        assert elif_idx != -1
-        # Within ~200 chars of the elif, find inferred=True assignment
-        block = src[elif_idx : elif_idx + 200]
-        assert "valid_from_inferred = True" in block
 
 
 # ===========================================================================

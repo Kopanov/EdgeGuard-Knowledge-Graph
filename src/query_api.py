@@ -1455,8 +1455,7 @@ async def graph_explore(
                            n.source AS sources,
                            n.indicator_role AS indicator_role,
                            n.url_status AS url_status,
-                           n.threat_label AS threat_label,
-                           n.abuse_categories AS abuse_categories
+                           n.threat_label AS threat_label
                     ORDER BY coalesce(n.confidence_score, -1) DESC
                     LIMIT $limit
                 """
@@ -1476,7 +1475,6 @@ async def graph_explore(
                             "indicator_role": r.get("indicator_role", ""),
                             "url_status": r.get("url_status", ""),
                             "threat_label": r.get("threat_label", ""),
-                            "abuse_categories": r.get("abuse_categories", []),
                         },
                     )
                     for z in r.get("zones", []):
@@ -1506,20 +1504,19 @@ async def graph_explore(
                          head(collect(n.cisa_action_due)) AS cisa_action_due,
                          head(collect(n.cisa_notes)) AS cisa_notes,
                          head(collect(n.cisa_cwes)) AS cisa_cwes,
-                         head(collect(n.version_constraints)) AS version_constraints,
                          // 2026-10-16: the description with the source it came from, both of one node:
                          // of the twins, the one the source ranking keeps (``_TWIN_DESCRIPTION``).
                          {_TWIN_DESCRIPTION} AS described
                     WITH cve_id, cvss_score, severity, attack_vector,
                          apoc.coll.toSet(zones_raw) AS zones,
                          cisa_exploit_add, cisa_action_due, cisa_notes,
-                         cisa_cwes, version_constraints, described[2] AS description,
+                         cisa_cwes, described[2] AS description,
                          described[1] AS description_source
                     ORDER BY coalesce(cvss_score, 0) DESC
                     LIMIT $limit
                     RETURN cve_id, cvss_score, severity, attack_vector, zones,
                            cisa_exploit_add, cisa_action_due, cisa_notes,
-                           cisa_cwes, version_constraints, description, description_source
+                           cisa_cwes, description, description_source
                 """
                 result = session.run(cypher, limit=limit, **zone_param, timeout=_NEO4J_QUERY_TIMEOUT)
                 vuln_ids = []
@@ -1538,7 +1535,6 @@ async def graph_explore(
                             "cisa_action_due": r.get("cisa_action_due", ""),
                             "cisa_notes": r.get("cisa_notes", ""),
                             "cisa_cwes": r.get("cisa_cwes", []),
-                            "version_constraints": r.get("version_constraints"),
                             "description": (r.get("description") or "")[:200],
                             "description_source": r.get("description_source"),
                             "sector": r.get("zones", ["global"])[0] if r.get("zones") else "global",

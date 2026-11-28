@@ -741,10 +741,13 @@ class TestNameParsing:
         assert _event_name("nvd", "2026-10-22", 1) == "EdgeGuard-nvd-2026-10-22"
         assert _event_name("nvd", "2026-10-22", 3) == "EdgeGuard-nvd-2026-10-22-part3"
 
-    def test_sync_source_id_accepts_the_suffix(self):
-        from run_misp_to_neo4j import _event_source_id
+    def test_the_sync_binding_pattern_accepts_the_suffix(self):
+        import report_records
 
-        assert _event_source_id("EdgeGuard-alienvault_otx-2026-10-22-part2") == "alienvault_otx"
+        part = _event_name("alienvault_otx", "2026-10-22", 2)
+        assert part == "EdgeGuard-alienvault_otx-2026-10-22-part2"
+        assert report_records.report_event_info_pattern("alienvault_otx").match(part)
+        assert report_records.event_source(part) == "alienvault_otx"
 
     def test_cli_summary_counts_parts_under_their_source(self, monkeypatch):
         import requests
