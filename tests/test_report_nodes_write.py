@@ -667,8 +667,22 @@ def test_the_restrict_statement_contract(label):
         assert edges and [t.strip(" '") for t in edges.group(1).split(",")] == list(rl.LINK_TYPES[label])
         clause = query[edges.end() :]
         assert "SET e.tlp = row.tlp" in clause
-        for prop in rl.STATED_TEXT_LISTS:
-            assert f"e.{prop} = null" in clause, prop
+        stated = set().union(*(rl.RESTRICTED_EDGE_TEXT[t] for t in rl.LINK_TYPES[label]))
+        assert set(re.findall(r"e\.(\w+) = null", clause)) == stated
+        # build spec §3.2: the edges of a restricted report hold no stated text; ids and counts stay
+        expected = {
+            TR: {"cited_names", "cited_industries"},
+            VA: {
+                "cited_sectors",
+                "summary",
+                "summary_truncated",
+                "remediation_categories",
+                "affected_product_names",
+                "affected_products_truncated",
+            },
+        }
+        assert stated == expected[label]
+        assert "cited_ids" not in clause and "affected_product_count" not in clause
     else:
         assert edges is None and "FOREACH (e IN" not in query
 

@@ -53,12 +53,16 @@ def _changed(record: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
 
 
 def test_the_link_literals_are_the_writers():
-    for rel_type in rl.THREAT_REPORT_LINK_TYPES:
+    # 2026-11-28: every report link type, the two VulnerabilityAdvisory types included
+    assert set(rl.REPORT_LINK_TYPES) == set(rgc.REPORT_REL_SPEC)
+    for rel_type in rl.REPORT_LINK_TYPES:
         target = rl.LINK_TARGETS[rel_type]
         assert rgc.LINK_TARGET_KEYS[rel_type] == tuple(prop for prop, _field in target.keys), rel_type
         assert rgc.REPORT_REL_SPEC[rel_type].end == target.label, rel_type
-        assert rgc.REPORT_REL_SPEC[rel_type].start == rl.START_LABELS[rel_type] == TR
-    assert rgc.THREAT_REPORT_LINK_KINDS == rl.MEMBER_KINDS
+        assert rgc.REPORT_REL_SPEC[rel_type].start == rl.START_LABELS[rel_type], rel_type
+    assert {rl.START_LABELS[t] for t in rl.THREAT_REPORT_LINK_TYPES} == {TR}
+    assert {rl.START_LABELS[t] for t in rl.VULNERABILITY_ADVISORY_LINK_TYPES} == {VA}
+    assert rgc.THREAT_REPORT_LINK_KINDS == {t: rl.MEMBER_KINDS[t] for t in rl.THREAT_REPORT_LINK_TYPES}
     assert rgc.THREAT_REPORT_LINK_TYPES == rl.THREAT_REPORT_LINK_TYPES
     assert (rgc.SOURCE_REPORT, rgc.BEYOND_LIST) == (rl.MATCH_TYPE, rl.BEYOND_LIST_MATCH_TYPE)
     assert dict(rgc.REPORT_REL_SPEC[rl.REPORTS_INDICATOR].match_types) == {
@@ -77,7 +81,7 @@ def test_the_counters_17i_reads_are_the_whole_number_counters_the_writer_sets():
         "cited_tactic_ids",
         "links_write_id_indicators",
     }
-    written = {k for keys in rl.TYPE_NODE_COUNTERS.values() for k in keys}
+    written = {k for t in rl.THREAT_REPORT_LINK_TYPES for k in rl.TYPE_NODE_COUNTERS[t]}
     assert set(rgc.THREAT_REPORT_LINK_COUNTERS) == (written - lists_and_tokens) | {"unresolved_total"}
     assert set(rgc.THREAT_REPORT_LINK_COUNTERS) <= rgc.LINK_PHASE_KEYS[TR]
     for kind in rgc.THREAT_REPORT_LINK_KINDS.values():

@@ -236,17 +236,18 @@ def _statement_of(runs, head: str) -> List[Dict[str, Any]]:
 # --------------------------------------------------------------------------- T5-11 the statements
 
 
-@pytest.mark.parametrize("rel_type", TYPES)
+@pytest.mark.parametrize("rel_type", rl.REPORT_LINK_TYPES)
 def test_every_template_has_the_harness_shape_and_assigns_the_contract(rel_type):
     """T5-11: each template is one literal ``MERGE (r)-[e:<TYPE>]->(t)`` (the contract harness reads it), MATCHes its
     report and target by key (no node is created), assigns every contract property after its MERGE, and no key 12c
-    forbids."""
+    forbids. 2026-11-28: the two VulnerabilityAdvisory types too (build spec PR6b-5)."""
     query = rl.report_link_query(rel_type)
     merges = REL_MERGE.findall(query)
     assert merges == [("e", rel_type)]
     assert query.count("MERGE") == 1 and "CREATE" not in query, "MATCH-only: the only MERGE is the link"
     target = rl.LINK_TARGETS[rel_type]
-    assert f"MATCH (t:{target.label} {{" in query and "MATCH (r:ThreatReport {record_ref: row.record_ref})" in query
+    start = rl.START_LABELS[rel_type]
+    assert f"MATCH (t:{target.label} {{" in query and f"MATCH (r:{start} {{record_ref: row.record_ref}})" in query
     block = query.split(f"MERGE (r)-[e:{rel_type}]->(t)", 1)[1]
     for prop in CONTRACT + ("links_write_id", "edgeguard_managed", "imported_at", "updated_at", "src_uuid", "trg_uuid"):
         assert re.search(rf"\be\.{prop}\s*=(?!=)", block), (rel_type, prop)
@@ -257,6 +258,9 @@ def test_every_template_has_the_harness_shape_and_assigns_the_contract(rel_type)
     assert f"NOT EXISTS {{ MATCH (r)-[p:{rel_type}]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }}" in query
     cited = rl.CITED_LISTS.get(rel_type)
     assert [m for m in re.findall(r"\be\.(cited_\w+)\s*=", query)] == ([cited] if cited else [])
+    # ADVISES_ON_CVE: the pair's text, categories and products, each SET from its row (build spec PR6b-5)
+    pairs = {p for p in rl.ADVISORY_PAIR_PROPS if re.search(rf"\be\.{p}\s*=\s*row\.{p}\b", block)}
+    assert pairs == (set(rl.ADVISORY_PAIR_PROPS) if rel_type == rl.ADVISES_ON_CVE else set())
 
 
 @pytest.mark.parametrize("name", ["capped join rebuild", "capped join update"])
@@ -308,7 +312,7 @@ def test_the_update_join_creates_only_and_stamps_the_report():
 
 
 def test_the_token_delete_spares_partner_edges_and_this_writes_links():
-    for rel_type in TYPES:
+    for rel_type in rl.REPORT_LINK_TYPES:
         query = rl.report_link_delete_query(rel_type)
         assert f"-[e:{rel_type}]->()" in query
         assert "WHERE e.edgeguard_managed = true AND coalesce(e.links_write_id, '') <> $write_id" in query

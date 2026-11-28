@@ -571,7 +571,7 @@ def dag_env(tmp_path, monkeypatch, dag_module):
 class TestDagCursor:
     def test_a_later_page_timeout_does_not_advance_last_sync(self, dag_module, dag_env):
         previous = datetime.now(timezone.utc) - timedelta(days=3)
-        dag_env.state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 2}))
+        dag_env.state_file.write_text(json.dumps({"last_sync": previous.isoformat(), "report_nodes": 3}))
         dag_env.set_session(
             _PagedIndex(
                 page_size=3, pages=4, fail_page=2, fail=requests.exceptions.ReadTimeout("timed out"), ts=_recent_ts()

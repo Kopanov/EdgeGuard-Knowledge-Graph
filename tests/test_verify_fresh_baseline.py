@@ -60,7 +60,7 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
     },
     "SOURCED_FROM": frozenset({"source", "source_refs", "misp_event_ids"}),
     # 2026-11-28: a report record's links (``Neo4jClient.write_report_links`` and the capped join) also state the
-    # record's confidence, TLP and link version.
+    # record's confidence, TLP and link version; the advisory links too.
     **{
         t: _LISTS | {"match_type", "confidence_score", "tlp", "link_version"}
         for t in (
@@ -70,6 +70,8 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
             "REPORTS_CVE",
             "REPORTS_TECHNIQUE",
             "STATES_TARGETED_SECTOR",
+            "ADVISES_ON_CVE",
+            "STATES_DEPLOYMENT_SECTOR",
         )
     },
 }
@@ -1575,8 +1577,9 @@ def _report_node_rows():
 
 
 def _report_link_plans():
-    """Two plans of a white record of the test MISP (``report_links.plan_links``): one with exactly one row per link
-    type, and a capped one (its pulse holds more indicators than it lists)."""
+    """Three plans of white records of the test MISP (``report_links.plan_links``): an OTX record with exactly one row
+    per ThreatReport link type, a capped one (its pulse holds more indicators than it lists), and (2026-11-28) a CISA
+    ICS advisory with exactly one row per VulnerabilityAdvisory link type (one CVE, one deployment zone)."""
     import report_links
     from attack_revoked import RevokedAttackIds
 
@@ -1603,6 +1606,11 @@ def _report_link_plans():
         report_links.THREAT_REPORT_LINK_TYPES, 1
     )
     assert plans[1].capped and not plans[0].capped
+    advisory, row = _live_record("cisa_ics_ics_medical_kind")
+    plans.append(report_links.plan_advisory_links(advisory, ctx, misp_event_ids=[row["event_id"]]))
+    assert {t: len(links.rows) for t, links in plans[2].types.items()} == dict.fromkeys(
+        report_links.VULNERABILITY_ADVISORY_LINK_TYPES, 1
+    )
     return plans
 
 

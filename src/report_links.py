@@ -45,7 +45,24 @@ place of its members: every value a restricted version is made of is on the node
 ``tlp``, ``misp_event_ids``, ``link_rules``), so a version confirms no guessed name, and the record digest changes
 with every fact of the record.
 
-A ``VulnerabilityAdvisory`` record plans no link here.
+``VulnerabilityAdvisory`` link types (a CISA ICS advisory, ``plan_advisory_links``):
+
+* ``ADVISES_ON_CVE`` -> ``CVE {cve_id}``: one link per CVE of the record's ``cve_ids`` (``record_cve_key``; at most
+  5,000), never one per entry (the record keeps at most 1,000 ``vulnerabilities`` entries). The entries of a CVE are
+  read together: the ``summary`` of its first entry (``text_caps.cap_text``, 500 characters, markup stripped;
+  ``summary_truncated``), the sorted distinct remediation categories of all of them (each matching
+  ``^[a-z_]{1,64}$``; a value outside CSAF's list is stored and counted, a value that does not match is counted and
+  left out) and their affected products in record order, each once (``affected_product_names``: the first 10, a name
+  over 300 characters left out whole; ``affected_product_count`` exact; ``affected_products_truncated``). A CVE the
+  record lists without an entry gets a link with provenance only (counted ``cves_without_entry``); a CVE with several
+  entries is counted (``cves_with_several_entries``).
+* ``STATES_DEPLOYMENT_SECTOR`` -> ``Sector {name}``: the zones of the advisory's canonical deployment sectors
+  (``ics_sectors.normalise_sectors`` then ``deployment_zones``: the sectors where the product is deployed, never
+  targeted; ``global`` never), each with the canonical CISA sector names that map to it (``cited_sectors``).
+
+A restricted advisory keeps its links without stated text: no ``cited_sectors``, and its ``ADVISES_ON_CVE`` links hold
+no ``summary``, ``summary_truncated``, ``remediation_categories``, ``affected_product_names`` or
+``affected_products_truncated`` (``RESTRICTED_EDGE_TEXT``); ``affected_product_count`` stays (a count).
 
 The enrichment merges (the actor alias merge, the Malware twin merge) move a folded node's report links to the node it
 was folded into; before they do, they set the links' ``cited_names`` to what the plan gives after the merge
@@ -70,8 +87,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
+import ics_sectors
 import report_nodes
 import report_records
+import text_caps
 from attack_revoked import RevokedAttackIds, load_revoked_ids
 from attack_software_names import CYPHER_FOLDED_FAMILIES_READ, CYPHER_SOFTWARE_ID_SUFFIX, folded_family_names
 from canonical_threat_actors import MITRE_SOURCE, CanonicalReference, name_key
@@ -91,6 +110,8 @@ REPORTS_MALWARE = "REPORTS_MALWARE"
 REPORTS_ACTOR = "REPORTS_ACTOR"
 REPORTS_TECHNIQUE = "REPORTS_TECHNIQUE"
 STATES_TARGETED_SECTOR = "STATES_TARGETED_SECTOR"
+ADVISES_ON_CVE = "ADVISES_ON_CVE"
+STATES_DEPLOYMENT_SECTOR = "STATES_DEPLOYMENT_SECTOR"
 
 # The link types of each report label, in the order a record's links are planned and written.
 THREAT_REPORT_LINK_TYPES: Tuple[str, ...] = (
@@ -101,7 +122,11 @@ THREAT_REPORT_LINK_TYPES: Tuple[str, ...] = (
     REPORTS_TECHNIQUE,
     STATES_TARGETED_SECTOR,
 )
-LINK_TYPES: Dict[str, Tuple[str, ...]] = {THREAT_REPORT: THREAT_REPORT_LINK_TYPES, VULNERABILITY_ADVISORY: ()}
+VULNERABILITY_ADVISORY_LINK_TYPES: Tuple[str, ...] = (ADVISES_ON_CVE, STATES_DEPLOYMENT_SECTOR)
+LINK_TYPES: Dict[str, Tuple[str, ...]] = {
+    THREAT_REPORT: THREAT_REPORT_LINK_TYPES,
+    VULNERABILITY_ADVISORY: VULNERABILITY_ADVISORY_LINK_TYPES,
+}
 REPORT_LINK_TYPES: Tuple[str, ...] = tuple(t for types in LINK_TYPES.values() for t in types)
 
 
@@ -119,6 +144,8 @@ LINK_TARGETS: Dict[str, LinkTarget] = {
     REPORTS_ACTOR: LinkTarget("ThreatActor", (("name", "name"),)),
     REPORTS_TECHNIQUE: LinkTarget("Technique", (("mitre_id", "mitre_id"),)),
     STATES_TARGETED_SECTOR: LinkTarget("Sector", (("name", "sector"),)),
+    ADVISES_ON_CVE: LinkTarget("CVE", (("cve_id", "cve_id"),)),
+    STATES_DEPLOYMENT_SECTOR: LinkTarget("Sector", (("name", "sector"),)),
 }
 # The list a link type carries beside its provenance (build spec §3.5); the stated-text ones are None on the rows of a
 # restricted report.
@@ -127,8 +154,26 @@ CITED_LISTS: Dict[str, str] = {
     REPORTS_ACTOR: "cited_names",
     REPORTS_TECHNIQUE: "cited_ids",
     STATES_TARGETED_SECTOR: "cited_industries",
+    STATES_DEPLOYMENT_SECTOR: "cited_sectors",
 }
-STATED_TEXT_LISTS: FrozenSet[str] = frozenset({"cited_names", "cited_industries"})
+STATED_TEXT_LISTS: FrozenSet[str] = frozenset({"cited_names", "cited_industries", "cited_sectors"})
+# What an ``ADVISES_ON_CVE`` link states of its CVE beside its provenance (build spec PR6b-4, §3.5): the advisory's
+# entry text, remediation categories and affected products. Every row sets each of them (None removes it).
+ADVISORY_PAIR_PROPS: Tuple[str, ...] = (
+    "summary",
+    "summary_truncated",
+    "remediation_categories",
+    "affected_product_names",
+    "affected_product_count",
+    "affected_products_truncated",
+)
+# The properties of each type's links that state what the record says in its own words: None on every row of a
+# restricted report (build spec §3.2). ``cited_ids`` (ids) and ``affected_product_count`` (a count) are no text.
+RESTRICTED_EDGE_TEXT: Dict[str, FrozenSet[str]] = {
+    rel_type: frozenset({CITED_LISTS[rel_type]} & STATED_TEXT_LISTS) if rel_type in CITED_LISTS else frozenset()
+    for rel_type in REPORT_LINK_TYPES
+}
+RESTRICTED_EDGE_TEXT[ADVISES_ON_CVE] = frozenset(ADVISORY_PAIR_PROPS) - {"affected_product_count"}
 # The member kind of each type: the ``<kind>_linked`` / ``unresolved_<kind>`` node counters and the sync's
 # ``report_members_unresolved`` stats (``run_misp_to_neo4j.REPORT_MEMBER_KINDS``).
 MEMBER_KINDS: Dict[str, str] = {
@@ -138,6 +183,8 @@ MEMBER_KINDS: Dict[str, str] = {
     REPORTS_ACTOR: "actors",
     REPORTS_TECHNIQUE: "techniques",
     STATES_TARGETED_SECTOR: "sectors",
+    ADVISES_ON_CVE: "cves",
+    STATES_DEPLOYMENT_SECTOR: "sectors",
 }
 
 # Evidence labels (build spec §3.5, B1, B2): every planned link states its record; the capped join's links (members
@@ -156,11 +203,13 @@ RULE_VERSION_BASES: Dict[str, str] = {
     REPORTS_ACTOR: "act-v1",
     REPORTS_TECHNIQUE: "tech-v1",
     STATES_TARGETED_SECTOR: "sec-v1",
+    ADVISES_ON_CVE: "adv-v1",
+    STATES_DEPLOYMENT_SECTOR: "dep-v1",
 }
 
-# The ThreatReport node keys each type's rebuild writes (``report_nodes.LINK_PHASE_NODE_PROPS``, pinned by a test):
-# ``indicators_beyond_list``, ``indicators_beyond_cap_unlinked`` and ``links_write_id_indicators`` come from the
-# capped join; the rest of ``NODE_LINK_STATE`` belongs to the node, not to a type.
+# The report node keys each type's rebuild writes (``report_nodes.LINK_PHASE_NODE_PROPS`` of the type's label, pinned
+# by a test): ``indicators_beyond_list``, ``indicators_beyond_cap_unlinked`` and ``links_write_id_indicators`` come from
+# the capped join; the rest of ``NODE_LINK_STATE`` belongs to the node, not to a type.
 TYPE_NODE_COUNTERS: Dict[str, Tuple[str, ...]] = {
     REPORTS_INDICATOR: (
         "indicator_keys",
@@ -183,6 +232,8 @@ TYPE_NODE_COUNTERS: Dict[str, Tuple[str, ...]] = {
         "cited_tactic_ids",
     ),
     STATES_TARGETED_SECTOR: ("sectors_linked", "unresolved_sectors"),
+    ADVISES_ON_CVE: ("cves_linked", "unresolved_cves", "cves_without_entry", "cves_with_several_entries"),
+    STATES_DEPLOYMENT_SECTOR: ("sectors_linked", "unresolved_sectors"),
 }
 NODE_LINK_STATE: Tuple[str, ...] = (
     "unresolved_total",
@@ -196,6 +247,17 @@ NODE_LINK_STATE: Tuple[str, ...] = (
 
 CITED_TACTIC_IDS_MAX = 50
 CITED_INDUSTRIES_MAX = 20
+# ``ADVISES_ON_CVE`` (build spec PR6b-4, §3.6, B23, B24): the entry summary's cap, the affected product names a link
+# lists (the first in record order) and a name's length (a longer one is left out whole, never cut), the form of a
+# stored remediation category, and CSAF's categories (2.0: mitigation, no_fix_planned, none_available, vendor_fix,
+# workaround; 2.1 adds fix_planned and optional_patch): a category of the form outside the list is stored and counted.
+ADVISORY_SUMMARY_CAP = text_caps.SUMMARY_CAP
+AFFECTED_PRODUCT_NAMES_MAX = 10
+AFFECTED_PRODUCT_NAME_MAX_CHARS = 300
+REMEDIATION_CATEGORY_RE = re.compile(r"[a-z_]{1,64}")
+CSAF_REMEDIATION_CATEGORIES: FrozenSet[str] = frozenset(
+    {"fix_planned", "mitigation", "no_fix_planned", "none_available", "optional_patch", "vendor_fix", "workaround"}
+)
 # A stated name longer than this stays a member (it is resolved and linked) but is left out whole of the node's name
 # lists and of ``cited_names`` (build spec §3.6: names over their cap are left out whole; the record's own name cap).
 STATED_NAME_MAX_CHARS = report_records.NAME_MAX_CHARS
@@ -258,10 +320,12 @@ def rule_versions(
     revoked: RevokedAttackIds,
     industry_aliases: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
-    """The rule version of each ThreatReport link type (build spec PR5-4 item 7): the rule's base
+    """The rule version of each report link type (build spec PR5-4 item 7, PR6b-4 item 3): the rule's base
     (``RULE_VERSION_BASES``) and the version of each table it reads: the actor reference
     (``act-v1+ref:<reference_version>``), the revoked ATT&CK id map (``tech-v1+rev:<map version>``, ``none`` when the
-    map is not loaded) and the OTX industry table (``sec-v1+ind:<sha12 of config.OTX_INDUSTRY_ZONE_ALIASES>``)."""
+    map is not loaded), the OTX industry table (``sec-v1+ind:<sha12 of config.OTX_INDUSTRY_ZONE_ALIASES>``), the text
+    caps (``adv-v1+caps:<text_caps.TEXT_CAPS_VERSION>``) and the ICS sector tables
+    (``dep-v1+<ics_sectors.ICS_SECTOR_TABLE_VERSION>``)."""
     if industry_aliases is None:
         import config
 
@@ -274,6 +338,8 @@ def rule_versions(
         REPORTS_ACTOR: f"{RULE_VERSION_BASES[REPORTS_ACTOR]}+ref:{reference_version(reference)}",
         REPORTS_TECHNIQUE: f"{RULE_VERSION_BASES[REPORTS_TECHNIQUE]}+rev:{revoked_version}",
         STATES_TARGETED_SECTOR: f"{RULE_VERSION_BASES[STATES_TARGETED_SECTOR]}+ind:{_sha12(dict(industry_aliases))}",
+        ADVISES_ON_CVE: f"{RULE_VERSION_BASES[ADVISES_ON_CVE]}+caps:{text_caps.TEXT_CAPS_VERSION}",
+        STATES_DEPLOYMENT_SECTOR: f"{RULE_VERSION_BASES[STATES_DEPLOYMENT_SECTOR]}+{ics_sectors.ICS_SECTOR_TABLE_VERSION}",
     }
 
 
@@ -752,6 +818,125 @@ def _threat_report_drafts(record: Mapping[str, Any], ctx: LinkContext, restricte
     }
 
 
+def _capped_names(values: Iterable[Any], max_items: int, max_chars: int) -> Tuple[Optional[List[str]], bool]:
+    """``(names, truncated)``: the string items of *values* of at most *max_chars* characters, the first *max_items*
+    in order (None for none); *truncated* when an item was left out or the list was cut (``report_nodes``' list rule:
+    an item over its cap is left out whole, never cut)."""
+    kept: List[str] = []
+    dropped = False
+    for value in values:
+        if not isinstance(value, str) or not value:
+            continue
+        if len(value) > max_chars:
+            dropped = True
+            continue
+        kept.append(value)
+    return (kept[:max_items] or None), dropped or len(kept) > max_items
+
+
+def advisory_pair(entries: Iterable[Mapping[str, Any]]) -> Tuple[Dict[str, Any], Dict[str, int]]:
+    """What the ``ADVISES_ON_CVE`` link of one CVE states (``ADVISORY_PAIR_PROPS``) from the advisory's entries of that
+    CVE (build spec PR6b-4 item 1), and the notes ``remediation_categories_unknown`` (stored categories outside CSAF's
+    list) and ``remediation_categories_dropped`` (categories not of the form ``^[a-z_]{1,64}$``, left out).
+
+    ``summary``: ``text_caps.cap_text`` of the first entry's summary (500 characters, markup stripped), None when
+    empty; ``summary_truncated``: whether it was cut. ``remediation_categories``: the sorted distinct categories of
+    every entry, None for none. ``affected_product_names``: the products of every entry in record order, each once,
+    the first 10 (a name over 300 characters left out whole), None for none; ``affected_product_count``: how many
+    distinct products (exact); ``affected_products_truncated``: whether names were left out. No entry (a CVE the
+    record lists without one): every value None (a link with provenance only)."""
+    entries = [e for e in entries if isinstance(e, Mapping)]
+    if not entries:
+        return dict.fromkeys(ADVISORY_PAIR_PROPS), {
+            "remediation_categories_unknown": 0,
+            "remediation_categories_dropped": 0,
+        }
+    summary, summary_cut, _length = text_caps.cap_text(
+        entries[0].get("summary") or "", ADVISORY_SUMMARY_CAP, older_cut=False, emphasis=True
+    )
+    categories: Set[str] = set()
+    for entry in entries:
+        for remediation in entry.get("remediations") or []:
+            if isinstance(remediation, Mapping) and isinstance(remediation.get("category"), str):
+                categories.add(remediation["category"])
+    stored = sorted(c for c in categories if REMEDIATION_CATEGORY_RE.fullmatch(c))
+    products: List[str] = []
+    seen: Set[str] = set()
+    for entry in entries:
+        for product in entry.get("affected_products") or []:
+            if isinstance(product, str) and product and product not in seen:
+                seen.add(product)
+                products.append(product)
+    names, names_cut = _capped_names(products, AFFECTED_PRODUCT_NAMES_MAX, AFFECTED_PRODUCT_NAME_MAX_CHARS)
+    pair = {
+        "summary": summary or None,
+        "summary_truncated": bool(summary_cut),
+        "remediation_categories": stored or None,
+        "affected_product_names": names,
+        "affected_product_count": len(products),
+        "affected_products_truncated": names_cut,
+    }
+    notes = {
+        "remediation_categories_unknown": sum(1 for c in stored if c not in CSAF_REMEDIATION_CATEGORIES),
+        "remediation_categories_dropped": len(categories) - len(stored),
+    }
+    return pair, notes
+
+
+def _advisory_cves(record: Mapping[str, Any], restricted: bool) -> _Draft:
+    entries: Dict[str, List[Mapping[str, Any]]] = {}
+    for entry in record.get("vulnerabilities") or []:
+        if isinstance(entry, Mapping):
+            key = record_cve_key(entry.get("cve_id"))
+            if key:
+                entries.setdefault(key, []).append(entry)
+    cves: Dict[str, int] = {}
+    for value in record.get("cve_ids") or []:
+        key = record_cve_key(value)
+        if key and key not in cves:
+            cves[key] = len(cves)
+    targets: List[Dict[str, Any]] = []
+    inputs: List[List[Any]] = []
+    notes = {"remediation_categories_unknown": 0, "remediation_categories_dropped": 0}
+    without = several = 0
+    for cve, index in cves.items():
+        group = entries.get(cve) or []
+        if not group:
+            without += 1
+        elif len(group) > 1:
+            several += 1
+        pair, pair_notes = advisory_pair(group)
+        for key, n in pair_notes.items():
+            notes[key] += n
+        inputs.append([cve, [pair[key] for key in ADVISORY_PAIR_PROPS]])
+        if restricted:
+            pair = {
+                key: (None if key in RESTRICTED_EDGE_TEXT[ADVISES_ON_CVE] else value) for key, value in pair.items()
+            }
+        targets.append({"cve_id": cve, **pair, "members": [index]})
+    counters = {"cves_without_entry": without, "cves_with_several_entries": several}
+    notes.update(counters)
+    return _Draft(targets, len(cves), 0, counters, {"cves": sorted(inputs, key=lambda item: item[0])}, notes)
+
+
+def _deployment_sectors(record: Mapping[str, Any], restricted: bool) -> _Draft:
+    canonical, _unknown = ics_sectors.normalise_sectors(record.get("deployment_sectors") or [])
+    targets: List[Dict[str, Any]] = []
+    inputs: List[List[Any]] = []
+    for index, zone in enumerate(ics_sectors.deployment_zones(canonical)):
+        cited = [name for name in canonical if ics_sectors.deployment_zones([name]) == [zone]]
+        targets.append({"sector": zone, "cited_sectors": None if restricted else (cited or None), "members": [index]})
+        inputs.append([zone, cited])
+    return _Draft(targets, len(targets), 0, {}, {"sectors": inputs}, {})
+
+
+def _advisory_drafts(record: Mapping[str, Any], restricted: bool) -> Dict[str, _Draft]:
+    return {
+        ADVISES_ON_CVE: _advisory_cves(record, restricted),
+        STATES_DEPLOYMENT_SECTOR: _deployment_sectors(record, restricted),
+    }
+
+
 def link_version(
     rel_type: str,
     rule_version: str,
@@ -781,8 +966,9 @@ def plan_links(
 
     *tlp*: the gating TLP of the report's node (``report_records.sync_gating_tlp``; a level it does not name counts
     as amber); without it the record's own (``report_records.gating_tlp``). *misp_event_ids*: the node's MISP events,
-    which every link carries. ``ValueError`` for a record of no report source. A ``VulnerabilityAdvisory`` record
-    plans no link type here."""
+    which every link carries. ``ValueError`` for a record of no report source. A ``ThreatReport`` record plans the
+    ``THREAT_REPORT_LINK_TYPES``, a ``VulnerabilityAdvisory`` record the ``VULNERABILITY_ADVISORY_LINK_TYPES``
+    (``plan_advisory_links``)."""
     source = record.get("source")
     label = report_records.report_label(source if isinstance(source, str) else "")
     if tlp is None:
@@ -792,7 +978,10 @@ def plan_links(
     restricted = gating not in report_records.PUBLIC_TLP
     event_ids = tuple(dict.fromkeys(str(e) for e in (misp_event_ids or ()) if e is not None and str(e)))
     record_ref = str(record["record_ref"])
-    drafts = _threat_report_drafts(record, ctx, restricted) if label == THREAT_REPORT else {}
+    if label == THREAT_REPORT:
+        drafts = _threat_report_drafts(record, ctx, restricted)
+    else:
+        drafts = _advisory_drafts(record, restricted)
     stated_lists = report_nodes.LINK_PHASE_STATED_LISTS[label]
     types: Dict[str, TypeLinks] = {}
     for rel_type in LINK_TYPES[label]:
@@ -839,6 +1028,24 @@ def plan_links(
         types=types,
         link_rules=ctx.link_rules(label),
     )
+
+
+def plan_advisory_links(
+    record: Mapping[str, Any],
+    ctx: LinkContext,
+    *,
+    tlp: Optional[str] = None,
+    misp_event_ids: Optional[Iterable[Any]] = None,
+) -> ReportLinkPlan:
+    """The links of the CISA ICS advisory *record* (build spec PR6b-4): ``plan_links`` of a ``VulnerabilityAdvisory``.
+    ``ADVISES_ON_CVE`` has one row per CVE of ``cve_ids`` (``advisory_pair``; a CVE without an entry gets a row with
+    provenance only), ``STATES_DEPLOYMENT_SECTOR`` one row per zone of the canonical deployment sectors with the CISA
+    names that map to it (``cited_sectors``). The node counters ``cves_without_entry`` and ``cves_with_several_entries``
+    and the notes ``remediation_categories_unknown`` / ``remediation_categories_dropped`` are on the
+    ``ADVISES_ON_CVE`` part. ``ValueError`` for a record of another source."""
+    if record.get("source") != report_records.SOURCE_CISA_ICS:
+        raise ValueError("not a CISA ICS advisory record")
+    return plan_links(record, ctx, tlp=tlp, misp_event_ids=misp_event_ids)
 
 
 def linked_counters(links: TypeLinks, linked_members: Iterable[Any], linked_edges: int) -> Dict[str, int]:
@@ -1053,6 +1260,35 @@ SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids
     e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_industries = row.cited_industries
 RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
 """,
+    ADVISES_ON_CVE: """
+UNWIND $rows AS row
+MATCH (r:VulnerabilityAdvisory {record_ref: row.record_ref})
+MATCH (t:CVE {cve_id: row.cve_id})
+WHERE NOT EXISTS { MATCH (r)-[p:ADVISES_ON_CVE]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:ADVISES_ON_CVE]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.summary = row.summary, e.summary_truncated = row.summary_truncated,
+    e.remediation_categories = row.remediation_categories, e.affected_product_names = row.affected_product_names,
+    e.affected_product_count = row.affected_product_count,
+    e.affected_products_truncated = row.affected_products_truncated
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    STATES_DEPLOYMENT_SECTOR: """
+UNWIND $rows AS row
+MATCH (r:VulnerabilityAdvisory {record_ref: row.record_ref})
+MATCH (t:Sector {name: row.sector})
+WHERE NOT EXISTS { MATCH (r)-[p:STATES_DEPLOYMENT_SECTOR]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:STATES_DEPLOYMENT_SECTOR]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_sectors = row.cited_sectors
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
 }
 assert set(_REPORT_LINK_CYPHER) == set(REPORT_LINK_TYPES), "a report link type without its template"
 for _rel_type, _statement in _REPORT_LINK_CYPHER.items():
@@ -1065,6 +1301,8 @@ for _rel_type, _statement in _REPORT_LINK_CYPHER.items():
     assert _cited == (
         {f"e.{CITED_LISTS[_rel_type]} = row.{CITED_LISTS[_rel_type]}"} if _rel_type in CITED_LISTS else set()
     )
+    _pairs = {f"e.{name} = row.{name}" for name in ADVISORY_PAIR_PROPS if f"e.{name} = row." in _statement}
+    assert _pairs == ({f"e.{n} = row.{n}" for n in ADVISORY_PAIR_PROPS} if _rel_type == ADVISES_ON_CVE else set())
 
 
 def report_link_query(rel_type: str) -> str:
@@ -1258,7 +1496,19 @@ def indicators_beyond_cap_unlinked(indicator_count: int, indicators_listed: int,
 
 
 __all__ = [
+    "ADVISES_ON_CVE",
+    "ADVISORY_PAIR_PROPS",
+    "ADVISORY_SUMMARY_CAP",
+    "AFFECTED_PRODUCT_NAMES_MAX",
+    "AFFECTED_PRODUCT_NAME_MAX_CHARS",
     "BEYOND_LIST_CONFIDENCE",
+    "CSAF_REMEDIATION_CATEGORIES",
+    "REMEDIATION_CATEGORY_RE",
+    "RESTRICTED_EDGE_TEXT",
+    "STATES_DEPLOYMENT_SECTOR",
+    "VULNERABILITY_ADVISORY_LINK_TYPES",
+    "advisory_pair",
+    "plan_advisory_links",
     "CAPPED_JOIN_REBUILD_CYPHER",
     "CAPPED_JOIN_UPDATE_CYPHER",
     "LINKS_RETRY_MAX_DAYS",

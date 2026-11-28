@@ -93,7 +93,8 @@ copy of a pulse that is not public carries the pulse's text (17g), when a record
 and is on neither of the collectors' record lists (17h), and when an EdgeGuard report node holds a key outside its
 schema (17u); 17b reports the inventory. The delivery checks (10, 10i, 15) count the edges of the CVE / item nodes
 only, never the report nodes' own ``SOURCED_FROM`` edges. Since the report links of 2026-11-28 (``REPORTS_INDICATOR``,
-``REPORTS_CVE``, ``REPORTS_MALWARE``, ``REPORTS_ACTOR``, ``REPORTS_TECHNIQUE``, ``STATES_TARGETED_SECTOR``) it fails
+``REPORTS_CVE``, ``REPORTS_MALWARE``, ``REPORTS_ACTOR``, ``REPORTS_TECHNIQUE``, ``STATES_TARGETED_SECTOR``; an
+advisory's ``ADVISES_ON_CVE`` and ``STATES_DEPLOYMENT_SECTOR``, which join the provenance contract) it fails
 when a report's links are pending or do not follow the counters its node keeps (17i), when a report link does not join
 its report label to its target label, name its record alone, carry its report's TLP, a link version and its type's
 evidence label at that label's confidence, or carries a dropped key (17j), when a public report's stated sectors and
@@ -304,10 +305,10 @@ EDGEGUARD_LABELS = (
     "ThreatReport",
     "VulnerabilityAdvisory",
 )
-# The report link types (``report_graph_checks.REPORT_REL_SPEC``) join EDGEGUARD_REL_TYPES and the provenance
-# contract with the link writer that writes them (2026-11-28: the six ThreatReport types,
-# ``Neo4jClient.write_report_links``); the two VulnerabilityAdvisory types join with theirs.
-_REPORT_LINK_REL_TYPES = tuple(t for t, spec in rgc.REPORT_REL_SPEC.items() if spec.start == rgc.THREAT_REPORT)
+# The report link types (``report_graph_checks.REPORT_REL_SPEC``: the six ThreatReport types and the two
+# VulnerabilityAdvisory types, all written by ``Neo4jClient.write_report_links``) join EDGEGUARD_REL_TYPES and the
+# provenance contract (2026-11-28).
+_REPORT_LINK_REL_TYPES = tuple(rgc.REPORT_REL_SPEC)
 EDGEGUARD_REL_TYPES = (
     "SOURCED_FROM",
     "EMPLOYS_TECHNIQUE",
@@ -337,7 +338,8 @@ EDGEGUARD_REL_TYPES = (
     # alerts flow.
     "INVOLVES",
     # 2026-11-28: a report record's links (REPORTS_INDICATOR, REPORTS_MALWARE, REPORTS_ACTOR, REPORTS_CVE,
-    # REPORTS_TECHNIQUE, STATES_TARGETED_SECTOR), written by the sync's link writer.
+    # REPORTS_TECHNIQUE, STATES_TARGETED_SECTOR; an advisory's ADVISES_ON_CVE, STATES_DEPLOYMENT_SECTOR), written by
+    # the sync's link writer.
     *_REPORT_LINK_REL_TYPES,
 )
 # Relationships built from the sources, which must say who asserts them (2026-10 relationship

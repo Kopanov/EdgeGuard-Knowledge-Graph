@@ -2118,6 +2118,10 @@ def _report_phase_stats() -> Dict[str, Any]:
         "report_members_unresolved": {source: dict.fromkeys(kinds, 0) for source, kinds in REPORT_MEMBER_KINDS.items()},
         "report_countries_unmapped": 0,
         "ics_sector_values_unknown": 0,
+        # CISA ICS remediation categories on the ADVISES_ON_CVE links written this run (build spec B24): of the stored
+        # form but outside CSAF's list (stored, counted), and not of the form ``^[a-z_]{1,64}$`` (left out, counted).
+        "ics_remediation_categories_unknown": 0,
+        "ics_remediation_categories_dropped": 0,
         "report_events": 0,
         "report_phase_mode": None,
         # OTX per-pulse copies on indicators (``_gate_otx_pulse_copies``).
@@ -7261,8 +7265,10 @@ class MISPToNeo4jSync:
 
         Returns ``rows_written``, ``created``, ``deleted``, ``beyond_list``, ``deferred`` (re-links beyond the run's
         bound), ``errors``, ``unresolved`` (by source and kind), ``unresolved_by_type``, ``actor_names_dropped``,
-        ``attack_ids_invalid``, ``missing`` (records whose node the link write did not find) and ``relink`` (the
-        re-link pass's counts)."""
+        ``attack_ids_invalid``, ``missing`` (records whose node the link write did not find),
+        ``remediation_categories_unknown`` / ``remediation_categories_dropped`` (CISA ICS remediation categories on the
+        ADVISES_ON_CVE links written: outside CSAF's list, or not of the stored form) and ``relink`` (the re-link pass's
+        counts)."""
         out: Dict[str, Any] = {
             "rows_written": 0,
             "created": 0,
@@ -7275,6 +7281,8 @@ class MISPToNeo4jSync:
             "actor_names_dropped": 0,
             "attack_ids_invalid": 0,
             "missing": 0,
+            "remediation_categories_unknown": 0,
+            "remediation_categories_dropped": 0,
             "relink": {"due": 0, "read": 0, "failed": 0, "deferred": 0, "by_index": 0},
         }
         states: List[Dict[str, Any]] = list(getattr(self, "_report_phase_states", None) or [])
@@ -7377,11 +7385,46 @@ class MISPToNeo4jSync:
             for kind, n in kinds.items():
                 bucket[kind] = bucket.get(kind, 0) + int(n or 0)
         written = set(result.written)
+        self._count_remediation_categories(
+            [
+                p
+                for p in plans
+                if p.record_ref in written and report_links.ADVISES_ON_CVE in rebuild.get(p.record_ref, tuple(p.types))
+            ],
+            out,
+        )
         return {
             p.record_ref
             for p in plans
             if p.record_ref in written and report_links.REPORTS_INDICATOR in rebuild.get(p.record_ref, tuple(p.types))
         }
+
+    @staticmethod
+    def _count_remediation_categories(plans: List["report_links.ReportLinkPlan"], out: Dict[str, Any]) -> None:
+        """Add the remediation categories of the ADVISES_ON_CVE links of *plans* (advisories whose links this run wrote)
+        to *out* (build spec B24): categories outside CSAF's list (stored) and categories not of the form
+        ``^[a-z_]{1,64}$`` (left out). One line each, with counts and up to 10 record refs (never the values)."""
+        for note, level, what in (
+            ("remediation_categories_unknown", logging.INFO, "outside CSAF's list (stored)"),
+            ("remediation_categories_dropped", logging.WARNING, "not of the form ^[a-z_]{1,64}$ (left out)"),
+        ):
+            refs = []
+            total = 0
+            for plan in plans:
+                n = int(plan.types[report_links.ADVISES_ON_CVE].notes.get(note) or 0)
+                if n:
+                    total += n
+                    refs.append(plan.record_ref)
+            out[note] = int(out.get(note, 0) or 0) + total
+            if total:
+                logger.log(
+                    level,
+                    "[ICS-REMEDIATION-CATEGORY] %d remediation categories %s in %d advisories: %s",
+                    total,
+                    what,
+                    len(refs),
+                    ", ".join(sorted(refs)[:_REPORT_LOG_REFS]),
+                )
 
     def _run_report_phase(self, mode: str) -> None:
         """Turn the report rows of the run's inbox into report nodes (2026-11-28, build spec PR4-4).
@@ -7478,6 +7521,8 @@ class MISPToNeo4jSync:
         stats["report_actor_names_dropped"] = int(links.get("actor_names_dropped", 0) or 0)
         stats["report_attack_ids_invalid"] = int(links.get("attack_ids_invalid", 0) or 0)
         stats["report_links_missing_nodes"] = int(links.get("missing", 0) or 0)
+        stats["ics_remediation_categories_unknown"] = int(links.get("remediation_categories_unknown", 0) or 0)
+        stats["ics_remediation_categories_dropped"] = int(links.get("remediation_categories_dropped", 0) or 0)
         for rel_type in report_links.REPORT_LINK_TYPES:
             stats[f"report_links_unresolved_{rel_type}"] = int((links.get("unresolved_by_type") or {}).get(rel_type, 0))
         relink = links.get("relink") or {}

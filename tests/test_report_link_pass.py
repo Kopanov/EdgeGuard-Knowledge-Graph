@@ -14,6 +14,7 @@ state the way the real client does (the real statements run in ``tests/test_repo
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
 import sys
 from datetime import datetime, timedelta, timezone
@@ -186,11 +187,26 @@ class TestLinkRebuild:
         assert rl.link_rebuild(plan, {**state, "links_retry_after": naive}, full=False, pending=False, now=NOW) == due
         assert rl.link_rebuild(plan, {**state, "links_retry_after": "x"}, full=False, pending=False, now=NOW) == due
 
-    def test_a_label_without_link_types_is_due_once_for_its_link_state(self):
+    def test_an_advisory_never_linked_rebuilds_both_types_and_is_then_done(self):
+        """2026-11-28 (build spec PR6b-5): an advisory node a node write left (no link rules, no link versions, as a
+        graph linked before advisory links holds them) rebuilds ADVISES_ON_CVE and STATES_DEPLOYMENT_SECTOR."""
         record = rr.record_from_content(view_event(201)["EventReport"][0]["content"])
         ctx = rl.build_link_context(reference=None, revoked=RevokedAttackIds())
         plan = rl.plan_links(record, ctx, misp_event_ids=["201"])
-        assert plan.label == VA and plan.types == {} and plan.link_rules == ""
+        assert plan.label == VA and tuple(plan.types) == rl.VULNERABILITY_ADVISORY_LINK_TYPES
+        written_by_report_nodes = _state(plan, link_rules=None, link_versions=None)
+        assert rl.link_rebuild(plan, written_by_report_nodes, full=False, pending=False, now=NOW) == tuple(plan.types)
+        assert rl.link_rebuild(plan, _state(plan), full=False, pending=False, now=NOW) is None, "stamped: done"
+        assert rl.relink_due(
+            {"label": VA, "link_rules": "", "links_pending": False, "unresolved_total": 0},
+            {VA: plan.link_rules},
+            NOW,
+        ), "a node linked before advisory links (link_rules '') is due for the re-link pass"
+
+    def test_a_label_without_link_types_is_due_once_for_its_link_state(self):
+        record = rr.record_from_content(view_event(201)["EventReport"][0]["content"])
+        ctx = rl.build_link_context(reference=None, revoked=RevokedAttackIds())
+        plan = dataclasses.replace(rl.plan_links(record, ctx, misp_event_ids=["201"]), types={}, link_rules="")
         written_by_report_nodes = _state(plan, link_rules=None, link_versions=None)
         assert rl.link_rebuild(plan, written_by_report_nodes, full=False, pending=False, now=NOW) == ()
         assert rl.link_rebuild(plan, _state(plan, link_versions=None), full=False, pending=False, now=NOW) is None
@@ -252,7 +268,9 @@ class TestLinkPass:
         assert sorted(p.record_ref for p in plans) == sorted(OTX_REFS + ICS_REFS)
         assert all(rebuild[p.record_ref] == tuple(p.types) for p in plans), "every type of every record"
         assert all(node["links_pending"] is False for node in graph.nodes.values())
-        assert {node["link_rules"] for ref, node in graph.nodes.items() if ref in ICS_REFS} == {""}
+        rules = rl.build_link_context(reference=None, revoked=RevokedAttackIds()).link_rules(VA)
+        assert {node["link_rules"] for ref, node in graph.nodes.items() if ref in ICS_REFS} == {rules}
+        assert {rebuild[ref] for ref in ICS_REFS} == {rl.VULNERABILITY_ADVISORY_LINK_TYPES}
 
         sync = _phase(_events(201, 302), graph, "incremental")
         assert len(graph.link_writes) == 1, "nothing is due: no link write"
@@ -273,7 +291,7 @@ class TestLinkPass:
         graph = _linked_graph()
         monkeypatch.setitem(rl.RULE_VERSION_BASES, RC, "cve-v2")
         _phase(_events(201, 302), graph, "incremental")
-        assert _written_plans(graph) == {ref: (RC,) for ref in OTX_REFS}, "advisories have no CVE link yet"
+        assert _written_plans(graph) == {ref: (RC,) for ref in OTX_REFS}, "REPORTS_CVE is no advisory type"
         assert all(graph.nodes[ref]["link_rules"].count("REPORTS_CVE=cve-v2") == 1 for ref in OTX_REFS)
 
     def test_unresolved_members_are_retried_once_the_backoff_ran_out(self):
@@ -338,21 +356,34 @@ class TestLinkPass:
         graph = ReportGraph()
         row = next(r for r in view_event(302)["EventReport"] if _refs([r]) == [OTX_REFS[1]])
         record = rr.record_from_content(row["content"])
-        graph.targets = {RS: {("energy",), ("finance",)}, RC: {(record["cve_ids"][0],)}}
+        # 2026-11-28: the advisories of event 201 state 7 CVEs (CVE-2026-111497 in three of them) and the energy
+        # zone twice; the stand-in graph holds that CVE and the energy Sector for the advisory link types.
+        graph.targets = {
+            RS: {("energy",), ("finance",)},
+            RC: {(record["cve_ids"][0],)},
+            rl.ADVISES_ON_CVE: {("CVE-2026-111497",)},
+            rl.STATES_DEPLOYMENT_SECTOR: {("energy",)},
+        }
         sync = _phase(_events(201, 302), graph, "full")
         stats = sync.stats
-        assert stats["report_link_rows_written"] > 0 and stats["report_links_created"] == 3
+        assert stats["report_link_rows_written"] > 0 and stats["report_links_created"] == 3 + 3 + 2
         assert stats[f"report_links_unresolved_{RC}"] == len(record["cve_ids"]) - 1
         assert stats[f"report_links_unresolved_{RS}"] == 0
-        per_type = sum(stats[f"report_links_unresolved_{t}"] for t in rl.REPORT_LINK_TYPES)
-        assert per_type == sum(stats["report_members_unresolved"]["alienvault_otx"].values())
+        assert stats[f"report_links_unresolved_{rl.ADVISES_ON_CVE}"] == 4
+        assert stats[f"report_links_unresolved_{rl.STATES_DEPLOYMENT_SECTOR}"] == 0
+        for source, types in (
+            ("alienvault_otx", rl.THREAT_REPORT_LINK_TYPES),
+            ("cisa_ics", rl.VULNERABILITY_ADVISORY_LINK_TYPES),
+        ):
+            per_type = sum(stats[f"report_links_unresolved_{t}"] for t in types)
+            assert per_type == sum(stats["report_members_unresolved"][source].values()), source
         assert stats["report_members_unresolved"]["alienvault_otx"]["cves"] == len(record["cve_ids"]) - 1
-        assert stats["report_members_unresolved"]["cisa_ics"] == {"cves": 0, "sectors": 0}
+        assert stats["report_members_unresolved"]["cisa_ics"] == {"cves": 4, "sectors": 0}
         lines = sync._report_link_summary_lines()
         assert lines and lines[0][0] is False and lines[0][1].startswith("[REPORT-LINK] ")
         assert f"{RS} 0" in lines[0][1] and f"{RC} {len(record['cve_ids']) - 1}" in lines[0][1]
         warn, line = sync._report_summary_line()
-        assert "links: 3 created, 0 deleted," in line
+        assert "links: 8 created, 0 deleted," in line
 
     def test_every_count_of_the_link_write_reaches_its_own_stat_and_the_summary(self, monkeypatch):
         """PR5-7 item 4: each count the link write returns lands in its own stat and summary field (distinct values,

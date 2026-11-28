@@ -2741,16 +2741,18 @@ def _report_link_restamp_clause(
 ) -> str:
     """The FOREACH that re-stamps every EdgeGuard link of a report node ``n`` (2026-11-28, build spec §3.2): each edge
     of ``report_links.LINK_TYPES[label]`` with ``edgeguard_managed`` gets the TLP *tlp* (a Cypher expression) and
-    loses its stated text (``report_links.STATED_TEXT_LISTS``: ``cited_names``, ``cited_industries``), so a report
-    restricted now never keeps a link marked looser or stating a name until its links are rebuilt; a partner's edge is
-    never matched. With *condition* (a Cypher boolean) only when it holds; with *restricted* (a Cypher boolean) the
-    stated text goes only when that holds (a report of a new public TLP keeps it). Empty while the label has no link
-    type (``VulnerabilityAdvisory`` gets its types, and so this clause, with its writer)."""
+    loses its stated text (``report_links.RESTRICTED_EDGE_TEXT`` of the label's link types: ``cited_names``,
+    ``cited_industries``; ``cited_sectors`` and the ``ADVISES_ON_CVE`` text, summary, remediation categories and
+    product names), so a report restricted now never keeps a link marked looser or stating a name until its links are
+    rebuilt; a partner's edge is never matched. With *condition* (a Cypher boolean) only when it holds; with
+    *restricted* (a Cypher boolean) the stated text goes only when that holds (a report of a new public TLP keeps it).
+    Empty for a label without link types."""
     link_types = report_links.LINK_TYPES[label]
     if not link_types:
         return ""
     types = ", ".join(f"'{_validate_prop_name(t)}'" for t in link_types)
-    names = [_validate_prop_name(p) for p in sorted(report_links.STATED_TEXT_LISTS)]
+    stated = set().union(*(report_links.RESTRICTED_EDGE_TEXT[t] for t in link_types))
+    names = [_validate_prop_name(p) for p in sorted(stated)]
     if restricted is None:
         text = ", ".join(f"e.{p} = null" for p in names)
     else:
@@ -2826,11 +2828,13 @@ def _report_restrict_query(label: str) -> str:
     every stated text go), gets the row's ``tlp`` and ``report_tag_tlp``, and a ``ThreatReport`` loses its sector
     labels. In the same statement (2026-11-28, build spec §3.2) every EdgeGuard link of the node
     (``_report_link_restamp_clause``: ``report_links.LINK_TYPES[label]``, ``edgeguard_managed``) gets the row's ``tlp``
-    and loses its stated text (``cited_names``, ``cited_industries``), so a restricted report never keeps a link that
-    is marked looser or states a name; a partner's edge is never matched. Its links are then consistent, so
-    ``links_pending`` keeps its stored value (2026-11-28; it was set true for the link writer to re-stamp the edges):
-    once the record binds again its TLP differs from the one its ``link_versions`` digest, and its links are rebuilt.
-    A partner's node is never matched. Plain Cypher; it returns the ``record_ref`` of every node it rewrote."""
+    and loses its stated text (``report_links.RESTRICTED_EDGE_TEXT`` of the label's link types: ``cited_names``,
+    ``cited_industries``; ``cited_sectors`` and the ``ADVISES_ON_CVE`` text, summary, remediation categories and
+    product names), so a restricted report never keeps a link that is marked looser or states a name; a partner's
+    edge is never matched. Its links are then consistent, so ``links_pending`` keeps its stored value (2026-11-28; it
+    was set true for the link writer to re-stamp the edges): once the record binds again its TLP differs from the one
+    its ``link_versions`` digest, and its links are rebuilt. A partner's node is never matched. Plain Cypher; it
+    returns the ``record_ref`` of every node it rewrote."""
     if label not in REPORT_NODE_LABELS:
         raise ValueError(f"{label!r} is not a report label")
     keep = "n {" + ", ".join(f".{_validate_prop_name(key)}" for key in sorted(report_nodes.RESTRICTED_KEEP[label]))
