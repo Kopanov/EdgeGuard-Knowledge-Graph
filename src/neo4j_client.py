@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from uuid import uuid4 as _uuid4
 
 # Add src to path if needed
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -603,6 +604,9 @@ class RelationshipBatchResult(int):
     batch of AFFECTS rows reported twice its rows). ``created`` is what Neo4j reports the
     groups' statements created (``relationships_created`` of each result's counters), every
     group included: a row whose edge already existed, or whose end is missing, creates none.
+
+    2026-11-28: ``unknown_type`` counts the rows of a relationship type (or of a type and end) that no group
+    writes; they are dropped and logged ``[REL-UNKNOWN-TYPE]`` (ERROR), never sent.
     """
 
     failed: int
@@ -610,6 +614,7 @@ class RelationshipBatchResult(int):
     curated_matched: int
     curated_missing: Tuple[str, ...]
     created: int
+    unknown_type: int
 
     def __new__(
         cls,
@@ -619,6 +624,7 @@ class RelationshipBatchResult(int):
         curated_matched: int = 0,
         curated_missing: Sequence[str] = (),
         created: int = 0,
+        unknown_type: int = 0,
     ) -> "RelationshipBatchResult":
         obj = super().__new__(cls, int(written))
         obj.failed = int(failed)
@@ -626,6 +632,7 @@ class RelationshipBatchResult(int):
         obj.curated_matched = int(curated_matched)
         obj.curated_missing = tuple(curated_missing)
         obj.created = int(created)
+        obj.unknown_type = int(unknown_type)
         return obj
 
 
@@ -2836,6 +2843,172 @@ class ReportDeleteResult(NamedTuple):
 
     deleted: Tuple[str, ...]
     ok: bool
+
+
+# --------------------------------------------------------------------------- #
+# Report links (2026-11-28, build spec PR5-5, PR5-6): ``Neo4jClient.write_report_links`` writes the links a report
+# record states (``report_links.plan_links``), MATCH-only, one transaction per batch of records.
+# --------------------------------------------------------------------------- #
+
+# A link transaction holds the records of at most this many template rows (``EDGEGUARD_REPORT_LINK_BATCH_ROWS``); a
+# record is never split, so a record with more rows has a transaction of its own. A record counts at least one row
+# (its token deletes, counters and state are written even when it states no member).
+REPORT_LINK_BATCH_ROWS_DEFAULT = 20000
+# ... and at most this many bytes of template rows (UTF-8 JSON), with the same rule for a larger record.
+REPORT_LINK_BATCH_BYTES = 16 * 1024 * 1024
+# A transient error retries the whole transaction this many times.
+REPORT_LINK_MAX_RETRIES = 3
+
+
+def report_link_batch_rows() -> int:
+    """``EDGEGUARD_REPORT_LINK_BATCH_ROWS`` (default 20,000): the template rows one report link transaction holds at
+    most. A value that is not a whole number, or is below 1, uses the default (logged once per value)."""
+    raw = (os.getenv("EDGEGUARD_REPORT_LINK_BATCH_ROWS") or "").strip()
+    if not raw:
+        return REPORT_LINK_BATCH_ROWS_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        if raw not in _REPORT_LINK_SETTING_WARNED:
+            _REPORT_LINK_SETTING_WARNED.add(raw)
+            logger.warning(
+                "EDGEGUARD_REPORT_LINK_BATCH_ROWS=%r is not a whole number of at least 1; using %d",
+                raw[:20],
+                REPORT_LINK_BATCH_ROWS_DEFAULT,
+            )
+        return REPORT_LINK_BATCH_ROWS_DEFAULT
+    return value
+
+
+_REPORT_LINK_SETTING_WARNED: set = set()
+
+
+class ReportLinkResult(NamedTuple):
+    """What ``Neo4jClient.write_report_links`` wrote (2026-11-28).
+
+    ``written``: the ``record_ref`` of every report whose transaction committed (its links of the types it rebuilt
+    replaced, its counters and link state written); ``failed``: every report whose links were not written, with why
+    (the error type, never its message): it keeps its old links, ``link_versions`` and ``links_pending``, and counts
+    in the run's ``report_errors``; ``missing``: reports whose node the transaction did not find (nothing written for
+    them; their node write failed or the node was deleted). The counts are those of the committed reports: ``rows``
+    (template rows sent), ``linked`` (links the templates wrote) and ``unresolved`` (members without a target), each
+    by link type; ``rows_written`` (all template rows), ``created`` (relationships Neo4j created, the capped join's
+    included), ``deleted`` (links the token deletes removed), ``beyond_list`` (links the capped join wrote),
+    ``unresolved_by_source`` (``{source: {kind: members}}``), ``unresolved_refs`` (the reports whose
+    ``unresolved_total`` is above 0 after the write, sorted), ``actor_names_dropped`` and ``attack_ids_invalid``
+    (stated names and ATT&CK values the plans set aside). ``write_id``: the write's token."""
+
+    written: FrozenSet[str]
+    failed: Dict[str, str]
+    missing: FrozenSet[str]
+    rows: Dict[str, int]
+    linked: Dict[str, int]
+    unresolved: Dict[str, int]
+    rows_written: int
+    created: int
+    deleted: int
+    beyond_list: int
+    unresolved_by_source: Dict[str, Dict[str, int]]
+    unresolved_refs: Tuple[str, ...]
+    actor_names_dropped: int
+    attack_ids_invalid: int
+    write_id: str
+
+    @property
+    def errors(self) -> int:
+        """The reports whose links were not written (they join ``report_errors``)."""
+        return len(self.failed)
+
+
+class CappedJoinResult(NamedTuple):
+    """What ``Neo4jClient.join_capped_report_indicators`` (the capped join outside a rebuild) wrote: whether its
+    statement ran, the links it created and the ``record_ref`` of each report that got one."""
+
+    ok: bool
+    created: int
+    reports: Tuple[str, ...]
+
+
+class _LinkWork(NamedTuple):
+    """One report of a link write: its plan and the link types it rebuilds (``LINK_TYPES`` order)."""
+
+    ref: str
+    plan: report_links.ReportLinkPlan
+    rebuild: Tuple[str, ...]
+    rows: int
+    size: int
+
+
+class _LinkOutcome(NamedTuple):
+    """One committed link transaction: per report, the links written, members unresolved, links deleted and joined
+    (``per_ref``), the relationships Neo4j created, and ``unresolved_total`` of each report node it found."""
+
+    per_ref: Dict[str, Dict[str, Any]]
+    created: int
+    present: Dict[str, int]
+
+
+def _report_link_work(
+    plans: Sequence[report_links.ReportLinkPlan], rebuild: Optional[Mapping[str, Iterable[str]]]
+) -> Tuple[List[_LinkWork], int]:
+    """The reports of a link write, validated before any session opens: every plan a ``ReportLinkPlan`` of a report
+    label, every type of a plan and of *rebuild* a report link type of that label (``report_links.report_link_query``);
+    ``ValueError`` otherwise. A ``record_ref`` given twice is written once (the first plan) and counted; a report whose
+    *rebuild* entry names no type is left out (nothing of it is due)."""
+    work: List[_LinkWork] = []
+    seen: set = set()
+    duplicates = 0
+    for plan in plans:
+        if not isinstance(plan, report_links.ReportLinkPlan):
+            raise ValueError(f"not a report link plan: {type(plan).__name__}")
+        if plan.label not in report_links.LINK_TYPES:
+            raise ValueError(f"{plan.label!r} is not a report label")
+        allowed = report_links.LINK_TYPES[plan.label]
+        for rel_type in plan.types:
+            report_links.report_link_query(rel_type)
+            if rel_type not in allowed:
+                raise ValueError(f"{rel_type} is no link type of {plan.label}")
+        if rebuild is not None and plan.record_ref in rebuild:
+            wanted = set()
+            for rel_type in rebuild[plan.record_ref]:
+                report_links.report_link_query(rel_type)
+                if rel_type not in plan.types:
+                    raise ValueError(f"{rel_type} is no link type of {plan.label}")
+                wanted.add(rel_type)
+            if not wanted:
+                continue
+            types = tuple(t for t in allowed if t in wanted)
+        else:
+            types = tuple(t for t in allowed if t in plan.types)
+        if plan.record_ref in seen:
+            duplicates += 1
+            continue
+        seen.add(plan.record_ref)
+        rows = [row for rel_type in types for row in plan.types[rel_type].rows]
+        size = len(json.dumps(rows, default=str, ensure_ascii=False).encode("utf-8")) if rows else 0
+        work.append(_LinkWork(plan.record_ref, plan, types, len(rows), size))
+    return work, duplicates
+
+
+def _report_link_batches(work: Sequence[_LinkWork], max_rows: int) -> List[List[_LinkWork]]:
+    """*work* in order, in batches of at most *max_rows* template rows and ``REPORT_LINK_BATCH_BYTES``; a report counts
+    at least one row and is never split (one larger than a bound alone has a batch of its own)."""
+    batches: List[List[_LinkWork]] = []
+    current: List[_LinkWork] = []
+    rows = size = 0
+    for item in work:
+        n = max(1, item.rows)
+        if current and (rows + n > max_rows or size + item.size > REPORT_LINK_BATCH_BYTES):
+            batches.append(current)
+            current, rows, size = [], 0, 0
+        current.append(item)
+        rows += n
+        size += item.size
+    if current:
+        batches.append(current)
+    return batches
 
 
 def report_row_refusal(label: str, row: Any) -> Optional[str]:
@@ -6798,7 +6971,9 @@ class Neo4jClient:
         confidence and provenance like every other row; ``create_indicator_vulnerability_relationship``
         (no caller) writes neither.
 
-        Unknown ``rel_type`` / shape combinations are skipped during row collection.
+        Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
+        and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR
+        ``[REL-UNKNOWN-TYPE] <rel_type>/<to_type>: N rows dropped`` (2026-11-28).
         Each UNWIND query runs in its own try/except so earlier groups still commit if a
         later group fails. Returns a ``RelationshipBatchResult``: as an ``int`` it is the
         sum of row counts for the groups that were written; its ``failed`` attribute is the
@@ -6841,6 +7016,9 @@ class Neo4jClient:
         malware_exploits_rows: List[Dict[str, Any]] = []
 
         _dropped_rels = 0
+        # 2026-11-28 (build spec B37): rows of a type, or of a type and end, no group below writes, by
+        # ``<rel_type>/<to_type>``; dropped, counted (``RelationshipBatchResult.unknown_type``) and logged ERROR.
+        unknown_types: Dict[str, int] = {}
         for rel in relationships:
             rt = rel.get("rel_type")
             fk = rel.get("from_key") or {}
@@ -7166,6 +7344,14 @@ class Neo4jClient:
                     )
                 else:
                     _dropped_rels += 1
+            else:
+                # 2026-11-28 (build spec B37): no group writes this type (or this type to this end): before, the
+                # row fell through the chain without a trace.
+                unknown_key = f"{rt}/{to_type}"
+                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
+
+        for unknown_key, unknown_rows in sorted(unknown_types.items()):
+            logger.error("[REL-UNKNOWN-TYPE] %s: %d rows dropped", unknown_key, unknown_rows)
 
         # PR #33 round 13: log the drop count UNCONDITIONALLY so the operator
         # can distinguish "0 drops" (healthy) from "we forgot to log" (silent).
@@ -7658,7 +7844,395 @@ class Neo4jClient:
                 total + failed + curated_sent - curated_matched,
                 source_id,
             )
-        return RelationshipBatchResult(total, failed, curated_sent, curated_matched, curated_missing, created=created)
+        return RelationshipBatchResult(
+            total,
+            failed,
+            curated_sent,
+            curated_matched,
+            curated_missing,
+            created=created,
+            unknown_type=sum(unknown_types.values()),
+        )
+
+    # ------------------------------------------------------------------ #
+    # Report links (2026-11-28, build spec PR5-5, PR5-6)
+    # ------------------------------------------------------------------ #
+
+    def write_report_links(
+        self,
+        plans: Sequence[report_links.ReportLinkPlan],
+        *,
+        rebuild: Optional[Mapping[str, Iterable[str]]] = None,
+        write_id: Optional[str] = None,
+    ) -> ReportLinkResult:
+        """Write the links of report records from their plans (``report_links.plan_links``), MATCH-only (2026-11-28,
+        build spec PR5-5).
+
+        *rebuild*: per ``record_ref``, the link types to rebuild (PR5-7 decides them); a report it does not name
+        rebuilds every type of its plan, one it names with no type is left out. Every plan and type is validated
+        before a session opens (``ValueError``: no plan, no report label, a type that is no report link type of the
+        plan's label, ``report_links.report_link_query``).
+
+        The reports go in batches of at most ``EDGEGUARD_REPORT_LINK_BATCH_ROWS`` template rows (default 20,000; a
+        report is never split), one transaction each, opened with the statement timeout. Per link type being
+        rebuilt, in ``LINK_TYPES`` order: the type's template (``report_links._REPORT_LINK_CYPHER``: the record's
+        targets that exist, each link SET from the record alone and stamped with the write's token); for
+        REPORTS_INDICATOR of a capped record the capped join (``CAPPED_JOIN_REBUILD_CYPHER``, PR5-6 mode i); the token
+        delete (the record's EdgeGuard links of the type the write did not stamp; a partner's edge is never matched);
+        the type's node counters (``TYPE_NODE_COUNTERS``). Then each report's link state
+        (``report_link_state_query``: ``unresolved_total``, ``link_versions``, ``link_rules``, ``links_pending`` false,
+        ``links_updated_at`` and the retry state). Every result is read inside the transaction.
+
+        A transient error retries the whole transaction up to ``REPORT_LINK_MAX_RETRIES`` times (every statement is
+        idempotent). A permanent failure (any other error, or the retries spent) rolls back and counts
+        ``edgeguard_neo4j_batch_permanent_failure_total{label=<the failing type>}``; the batch is then written one report
+        at a time (not once Neo4j cannot be reached), and a report that still fails keeps its old links, link versions
+        and ``links_pending`` (``ReportLinkResult.failed``). Nothing is committed partially.
+
+        Logs ids, counts and error types only: one INFO line per link type (``[REPORT-LINK] <type>: N rows, M linked,
+        K unresolved``), a WARNING naming up to 10 reports with unresolved members, and ERROR lines for the failed."""
+        work, duplicates = _report_link_work(plans, rebuild)
+        token = write_id or _uuid4().hex
+        empty: Dict[str, int] = {t: 0 for t in report_links.REPORT_LINK_TYPES}
+        rows_by_type, linked_by_type, unresolved_by_type = dict(empty), dict(empty), dict(empty)
+        unresolved_by_source: Dict[str, Dict[str, int]] = {}
+        written: set = set()
+        missing: set = set()
+        failed: Dict[str, str] = {}
+        unresolved_refs: List[str] = []
+        totals = {"rows": 0, "created": 0, "deleted": 0, "beyond": 0, "dropped": 0, "invalid": 0}
+        if duplicates:
+            logger.warning("[REPORT-LINK] %d plans named a report given before; the first plan is written", duplicates)
+        if work and not self.driver:
+            logger.error("[REPORT-LINK-FAILED] stage=write: no connection to Neo4j (%d reports not linked)", len(work))
+            failed.update({w.ref: "no connection to Neo4j" for w in work})
+            work = []
+
+        def settle(batch: Sequence[_LinkWork], outcome: _LinkOutcome) -> None:
+            totals["created"] += outcome.created
+            for w in batch:
+                if w.ref not in outcome.present:
+                    missing.add(w.ref)
+                    continue
+                written.add(w.ref)
+                if outcome.present[w.ref] > 0:
+                    unresolved_refs.append(w.ref)
+                tally = outcome.per_ref[w.ref]
+                totals["rows"] += w.rows
+                totals["deleted"] += tally["deleted"]
+                totals["beyond"] += tally["beyond"]
+                for rel_type in w.rebuild:
+                    links = w.plan.types[rel_type]
+                    rows_by_type[rel_type] += len(links.rows)
+                    linked_by_type[rel_type] += tally["linked"][rel_type]
+                    unresolved_by_type[rel_type] += tally["unresolved"][rel_type]
+                    kinds = unresolved_by_source.setdefault(w.plan.source, {})
+                    kind = report_links.MEMBER_KINDS[rel_type]
+                    kinds[kind] = kinds.get(kind, 0) + tally["unresolved"][rel_type]
+                    if rel_type == report_links.REPORTS_ACTOR:
+                        totals["dropped"] += int(links.counters.get("actor_names_dropped") or 0)
+                    if rel_type == report_links.REPORTS_TECHNIQUE:
+                        totals["invalid"] += int(links.notes.get("invalid_ids") or 0)
+
+        unavailable = False
+        for batch in _report_link_batches(work, report_link_batch_rows()):
+            if unavailable:
+                failed.update({w.ref: "not attempted (Neo4j unavailable)" for w in batch})
+                continue
+            outcome, reason, unavailable = self._report_link_attempts(batch, token)
+            if outcome is not None:
+                settle(batch, outcome)
+                continue
+            if len(batch) == 1 or unavailable:
+                failed.update({w.ref: reason for w in batch})
+                continue
+            logger.warning(
+                "[REPORT-LINK] a batch of %d reports was not written (%s); writing its reports one at a time",
+                len(batch),
+                reason,
+            )
+            for w in batch:
+                if unavailable:
+                    failed[w.ref] = "not attempted (Neo4j unavailable)"
+                    continue
+                one, why, unavailable = self._report_link_attempts([w], token)
+                if one is not None:
+                    settle([w], one)
+                else:
+                    failed[w.ref] = why
+
+        for rel_type in report_links.REPORT_LINK_TYPES:
+            if rows_by_type[rel_type] or any(rel_type in w.rebuild for w in work if w.ref in written):
+                logger.info(
+                    "[REPORT-LINK] %s: %d rows, %d linked, %d unresolved",
+                    rel_type,
+                    rows_by_type[rel_type],
+                    linked_by_type[rel_type],
+                    unresolved_by_type[rel_type],
+                )
+        if written or failed or missing:
+            logger.info(
+                "[REPORT-LINK] %d reports linked: %d links created, %d deleted, %d beyond the list; %d failed, %d "
+                "without a node",
+                len(written),
+                totals["created"],
+                totals["deleted"],
+                totals["beyond"],
+                len(failed),
+                len(missing),
+            )
+        unresolved_refs.sort()
+        if unresolved_refs:
+            logger.warning(
+                "[REPORT-LINK] %d reports have unresolved members (no node of that key or name); first refs: %s",
+                len(unresolved_refs),
+                ", ".join(unresolved_refs[:10]),
+            )
+        if missing:
+            logger.warning(
+                "[REPORT-LINK] %d reports have no node, nothing linked; first refs: %s",
+                len(missing),
+                ", ".join(sorted(missing)[:10]),
+            )
+        if failed:
+            reasons: Dict[str, int] = {}
+            for why in failed.values():
+                reasons[why] = reasons.get(why, 0) + 1
+            logger.error(
+                "[REPORT-LINK-FAILED] stage=write %d reports not linked (%s); first refs: %s",
+                len(failed),
+                ", ".join(f"{why}: {n}" for why, n in sorted(reasons.items())),
+                ", ".join(sorted(failed)[:10]),
+            )
+        return ReportLinkResult(
+            written=frozenset(written),
+            failed=failed,
+            missing=frozenset(missing),
+            rows=rows_by_type,
+            linked=linked_by_type,
+            unresolved=unresolved_by_type,
+            rows_written=totals["rows"],
+            created=totals["created"],
+            deleted=totals["deleted"],
+            beyond_list=totals["beyond"],
+            unresolved_by_source=unresolved_by_source,
+            unresolved_refs=tuple(unresolved_refs),
+            actor_names_dropped=totals["dropped"],
+            attack_ids_invalid=totals["invalid"],
+            write_id=token,
+        )
+
+    def _report_link_attempts(
+        self, batch: Sequence[_LinkWork], write_id: str
+    ) -> Tuple[Optional[_LinkOutcome], str, bool]:
+        """One link transaction for *batch*, retried on a transient error: ``(outcome, "", False)`` when it committed,
+        else ``(None, reason, unavailable)`` after the permanent failure was logged and counted (``reason``:
+        ``non_retryable`` or ``retries_exhausted`` and the error type; ``unavailable``: the last error says Neo4j
+        cannot be reached)."""
+        stage = [""]
+        last: Optional[BaseException] = None
+        metric_reason = "retries_exhausted"
+        for attempt in range(REPORT_LINK_MAX_RETRIES + 1):
+            stage[0] = ""
+            try:
+                return self._report_link_transaction(batch, write_id, stage), "", False
+            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+                last = e
+                _log_if_timed_out(
+                    e,
+                    float(NEO4J_READ_TIMEOUT),
+                    f"[REPORT-LINK] the link transaction of {len(batch)} reports (templates, capped join, token "
+                    "deletes, counters and link state in one transaction)",
+                )
+                if not _is_retryable_neo4j_error(e):
+                    metric_reason = "non_retryable"
+                    break
+                if attempt >= REPORT_LINK_MAX_RETRIES:
+                    break
+                code = getattr(e, "code", "") or ""
+                logger.warning(
+                    "[REPORT-LINK] link transaction of %d reports, attempt %d/%d at %s: %s%s — retrying",
+                    len(batch),
+                    attempt + 1,
+                    REPORT_LINK_MAX_RETRIES + 1,
+                    stage[0] or "start",
+                    type(e).__name__,
+                    f" [{code}]" if code else "",
+                )
+                time.sleep(RETRY_DELAY_BASE * (2**attempt))
+        name = type(last).__name__ if last is not None else "UNKNOWN"
+        code = getattr(last, "code", "") or ""
+        failing = stage[0] if stage[0] in report_links.REPORT_LINK_TYPES else batch[0].plan.label
+        logger.error(
+            "[REPORT-LINK-FAILED] stage=write %s: the link transaction of %d reports failed (%s %s%s); rolled back",
+            failing,
+            len(batch),
+            metric_reason,
+            name,
+            f" [{code}]" if code else "",
+        )
+        _emit_batch_permanent_failure(label=failing, source_id=batch[0].plan.source, reason=metric_reason)
+        return None, f"{metric_reason} {name}", _neo4j_unreachable(last)
+
+    def _report_link_transaction(self, batch: Sequence[_LinkWork], write_id: str, stage: List[str]) -> _LinkOutcome:
+        """The statements of one link transaction (``write_report_links``), committed at the end; *stage* names the
+        statement running (the link type, or the report label for the link state), for the failure line and metric."""
+        per_ref: Dict[str, Dict[str, Any]] = {
+            w.ref: {"linked": {}, "unresolved": {}, "deleted": 0, "beyond": 0} for w in batch
+        }
+        present: Dict[str, int] = {}
+        created = 0
+        with self.driver.session() as session:
+            with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
+                for rel_type in report_links.REPORT_LINK_TYPES:
+                    items = [w for w in batch if rel_type in w.rebuild]
+                    if not items:
+                        continue
+                    stage[0] = rel_type
+                    rows = [row for w in items for row in w.plan.types[rel_type].rows]
+                    linked: Dict[str, Tuple[int, List[Any]]] = {}
+                    if rows:
+                        result = tx.run(report_links.report_link_query(rel_type), rows=rows, write_id=write_id)
+                        for record in result:
+                            ref = record.get("record_ref")
+                            if isinstance(ref, str):
+                                linked[ref] = (int(record.get("linked") or 0), list(record.get("members") or []))
+                        created += _relationships_created(result.consume())
+                    beyond: Dict[str, int] = {}
+                    capped = [w for w in items if rel_type == report_links.REPORTS_INDICATOR and w.plan.capped]
+                    if capped:
+                        result = tx.run(
+                            report_links.CAPPED_JOIN_REBUILD_CYPHER,
+                            capped={w.ref: True for w in capped},
+                            versions={w.ref: w.plan.version_of(rel_type) for w in capped},
+                            write_id=write_id,
+                        )
+                        for record in result:
+                            ref = record.get("record_ref")
+                            if isinstance(ref, str):
+                                beyond[ref] = int(record.get("beyond") or 0)
+                        created += _relationships_created(result.consume())
+                    result = tx.run(
+                        report_links.report_link_delete_query(rel_type),
+                        reports=[{"record_ref": w.ref} for w in items],
+                        write_id=write_id,
+                    )
+                    for record in result:
+                        ref = record.get("record_ref")
+                        if isinstance(ref, str) and ref in per_ref:
+                            per_ref[ref]["deleted"] += int(record.get("deleted") or 0)
+                    result.consume()
+                    nodes = []
+                    for w in items:
+                        links = w.plan.types[rel_type]
+                        n_linked, members = linked.get(w.ref, (0, []))
+                        counters = dict(links.counters)
+                        counters.update(report_links.linked_counters(links, members, n_linked))
+                        if rel_type == report_links.REPORTS_INDICATOR:
+                            joined = beyond.get(w.ref, 0)
+                            counters["indicators_beyond_list"] = joined
+                            counters["indicators_beyond_cap_unlinked"] = report_links.indicators_beyond_cap_unlinked(
+                                w.plan.indicator_count, w.plan.indicators_listed, joined
+                            )
+                            counters["links_write_id_indicators"] = write_id
+                            per_ref[w.ref]["beyond"] = joined
+                        kind = report_links.MEMBER_KINDS[rel_type]
+                        per_ref[w.ref]["linked"][rel_type] = int(counters[f"{kind}_linked"])
+                        per_ref[w.ref]["unresolved"][rel_type] = int(counters[f"unresolved_{kind}"])
+                        nodes.append(
+                            {
+                                "record_ref": w.ref,
+                                **{k: counters.get(k) for k in report_links.TYPE_NODE_COUNTERS[rel_type]},
+                            }
+                        )
+                    tx.run(report_links.report_link_counters_query(rel_type), nodes=nodes).consume()
+                for label in report_nodes.REPORT_NODE_LABELS:
+                    states = [
+                        {
+                            "record_ref": w.ref,
+                            "link_versions": w.plan.link_versions or None,
+                            "link_rules": w.plan.link_rules,
+                        }
+                        for w in batch
+                        if w.plan.label == label
+                    ]
+                    if not states:
+                        continue
+                    stage[0] = label
+                    result = tx.run(report_links.report_link_state_query(label), nodes=states)
+                    for record in result:
+                        ref = record.get("record_ref")
+                        if isinstance(ref, str):
+                            present[ref] = int(record.get("unresolved_total") or 0)
+                    result.consume()
+                stage[0] = batch[0].plan.label if batch else ""
+                tx.commit()
+        return _LinkOutcome(per_ref, created, present)
+
+    def join_capped_report_indicators(self, rebuilt: Iterable[str] = ()) -> CappedJoinResult:
+        """The capped join outside a rebuild, once per sync (2026-11-28, build spec PR5-6 mode ii): for every capped
+        report EdgeGuard linked before whose REPORTS_INDICATOR this run did not rebuild (*rebuilt*: the refs it
+        rebuilt), link the members beyond its list that have no REPORTS_INDICATOR from it yet
+        (``report_links.CAPPED_JOIN_UPDATE_CYPHER``: ``otx_pulse_attribute`` at 0.9, the token and link version of the
+        report's last rebuild; nothing deleted or changed). A report that gets a link has its ``indicators_beyond_list``
+        and ``indicators_beyond_cap_unlinked`` updated and ``links_updated_at`` stamped. One statement with the
+        statement timeout, retried on a transient error; a failure is logged ``[REPORT-LINK-FAILED] stage=capped_join``
+        with the error type only, counted as a permanent batch failure of REPORTS_INDICATOR, and returns ``ok`` False."""
+        refs = sorted({str(ref) for ref in rebuilt if isinstance(ref, str) and ref})
+        if not self.driver:
+            logger.error("[REPORT-LINK-FAILED] stage=capped_join: no connection to Neo4j")
+            return CappedJoinResult(False, 0, ())
+        last: Optional[BaseException] = None
+        metric_reason = "retries_exhausted"
+        for attempt in range(REPORT_LINK_MAX_RETRIES + 1):
+            try:
+                with self.driver.session() as session:
+                    result = session.run(
+                        report_links.CAPPED_JOIN_UPDATE_CYPHER, rebuilt=refs, timeout=NEO4J_READ_TIMEOUT
+                    )
+                    rows = []
+                    for record in result:
+                        ref = record.get("record_ref")
+                        if isinstance(ref, str):
+                            rows.append((ref, int(record.get("created") or 0)))
+                    result.consume()
+                created = sum(n for _ref, n in rows)
+                reports = tuple(sorted(ref for ref, n in rows if n > 0))
+                if reports:
+                    logger.info(
+                        "[REPORT-LINK] capped join: %d links beyond the list created for %d reports: %s",
+                        created,
+                        len(reports),
+                        ", ".join(reports[:10]),
+                    )
+                return CappedJoinResult(True, created, reports)
+            except Exception as e:  # noqa: BLE001 — classified below; never logs the message
+                last = e
+                if not _is_retryable_neo4j_error(e):
+                    metric_reason = "non_retryable"
+                    break
+                if attempt >= REPORT_LINK_MAX_RETRIES:
+                    break
+                code = getattr(e, "code", "") or ""
+                logger.warning(
+                    "[REPORT-LINK] capped join attempt %d/%d: %s%s — retrying",
+                    attempt + 1,
+                    REPORT_LINK_MAX_RETRIES + 1,
+                    type(e).__name__,
+                    f" [{code}]" if code else "",
+                )
+                time.sleep(RETRY_DELAY_BASE * (2**attempt))
+        code = getattr(last, "code", "") or ""
+        logger.error(
+            "[REPORT-LINK-FAILED] stage=capped_join: %s %s%s",
+            metric_reason,
+            type(last).__name__ if last is not None else "UNKNOWN",
+            f" [{code}]" if code else "",
+        )
+        _emit_batch_permanent_failure(
+            label=report_links.REPORTS_INDICATOR, source_id=report_records.SOURCE_OTX, reason=metric_reason
+        )
+        return CappedJoinResult(False, 0, ())
 
     def count_nodes_by_label(self, labels: Sequence[str] = NODE_COUNT_LABELS) -> Dict[str, int]:
         """Node count per label, in one read-only query (2026-10, for the ``edgeguard_neo4j_nodes`` gauge).

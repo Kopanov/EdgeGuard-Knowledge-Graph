@@ -70,6 +70,7 @@ from attack_software_names import CYPHER_FOLDED_FAMILIES_READ, CYPHER_SOFTWARE_I
 from canonical_threat_actors import MITRE_SOURCE, CanonicalReference, name_key
 from graph_member_keys import record_cve_key, record_pair_key
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
+from relationship_provenance import capped_event_ids
 from report_actor_names import report_actor_names
 
 logger = logging.getLogger(__name__)
@@ -763,8 +764,303 @@ def linked_counters(links: TypeLinks, linked_members: Iterable[Any], linked_edge
     return {f"{kind}_linked": int(linked_edges), f"unresolved_{kind}": links.members - len(resolved)}
 
 
+# --------------------------------------------------------------------------- #
+# The link writer's statements (build spec PR5-5, PR5-6)
+# --------------------------------------------------------------------------- #
+
+# The report label each link type starts at.
+START_LABELS: Dict[str, str] = {rel_type: label for label, types in LINK_TYPES.items() for rel_type in types}
+
+# The template of each link type (``Neo4jClient.write_report_links``), one literal per type. A row is one target of one
+# record (``TypeLinks.rows``). MATCH-only: a missing report node or target writes nothing (the row then counts as
+# unresolved), and a link never creates a node. A pair a partner's edge of the type already joins (one without
+# ``edgeguard_managed``) is left to the partner: never matched, changed or deleted. Every property is SET, so an edge
+# says exactly what this record states (``sources`` and ``source_refs`` name the record alone; a list that is now
+# empty is removed), and ``links_write_id`` carries the write's token: after the template, the token delete removes
+# the record's EdgeGuard links of the type this write did not stamp. Each returns, per record, the links written and
+# the members their rows stand for (``linked_counters``).
+_REPORT_LINK_CYPHER: Dict[str, str] = {
+    REPORTS_INDICATOR: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:Indicator {indicator_type: row.indicator_type, value: row.value})
+WHERE NOT EXISTS { MATCH (r)-[p:REPORTS_INDICATOR]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:REPORTS_INDICATOR]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    REPORTS_CVE: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:CVE {cve_id: row.cve_id})
+WHERE NOT EXISTS { MATCH (r)-[p:REPORTS_CVE]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:REPORTS_CVE]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    REPORTS_MALWARE: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:Malware {name: row.name})
+WHERE NOT EXISTS { MATCH (r)-[p:REPORTS_MALWARE]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:REPORTS_MALWARE]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_names = row.cited_names
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    REPORTS_ACTOR: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:ThreatActor {name: row.name})
+WHERE NOT EXISTS { MATCH (r)-[p:REPORTS_ACTOR]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:REPORTS_ACTOR]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_names = row.cited_names
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    REPORTS_TECHNIQUE: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:Technique {mitre_id: row.mitre_id})
+WHERE NOT EXISTS { MATCH (r)-[p:REPORTS_TECHNIQUE]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:REPORTS_TECHNIQUE]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_ids = row.cited_ids
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+    STATES_TARGETED_SECTOR: """
+UNWIND $rows AS row
+MATCH (r:ThreatReport {record_ref: row.record_ref})
+MATCH (t:Sector {name: row.sector})
+WHERE NOT EXISTS { MATCH (r)-[p:STATES_TARGETED_SECTOR]->(t) WHERE coalesce(p.edgeguard_managed, false) <> true }
+MERGE (r)-[e:STATES_TARGETED_SECTOR]->(t)
+SET e.sources = [row.source], e.source_refs = [row.record_ref], e.misp_event_ids = row.misp_event_ids,
+    e.match_type = row.match_type, e.confidence_score = row.confidence, e.tlp = row.tlp,
+    e.link_version = row.link_version, e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(),
+    e.src_uuid = r.uuid, e.trg_uuid = t.uuid, e.cited_industries = row.cited_industries
+RETURN row.record_ref AS record_ref, count(e) AS linked, collect(row.members) AS members
+""",
+}
+assert set(_REPORT_LINK_CYPHER) == set(REPORT_LINK_TYPES), "a report link type without its template"
+for _rel_type, _statement in _REPORT_LINK_CYPHER.items():
+    _target = LINK_TARGETS[_rel_type]
+    assert f"MERGE (r)-[e:{_rel_type}]->(t)" in _statement, _rel_type
+    assert f"MATCH (r:{START_LABELS[_rel_type]} {{record_ref: row.record_ref}})" in _statement, _rel_type
+    _key = ", ".join(f"{prop}: row.{fld}" for prop, fld in _target.keys)
+    assert f"MATCH (t:{_target.label} {{{_key}}})" in _statement, _rel_type
+    _cited = {f"e.{name} = row.{name}" for name in set(CITED_LISTS.values()) if f"e.{name} = row." in _statement}
+    assert _cited == (
+        {f"e.{CITED_LISTS[_rel_type]} = row.{CITED_LISTS[_rel_type]}"} if _rel_type in CITED_LISTS else set()
+    )
+
+
+def report_link_query(rel_type: str) -> str:
+    """The template of the report link type *rel_type* (``_REPORT_LINK_CYPHER``). ``ValueError`` for any other
+    type, so a writer validates every type before it opens a session."""
+    try:
+        return _REPORT_LINK_CYPHER[rel_type]
+    except (KeyError, TypeError):
+        raise ValueError(f"{rel_type!r} is no report link type") from None
+
+
+def _delete_statement(rel_type: str) -> str:
+    return (
+        "UNWIND $reports AS rep\n"
+        f"MATCH (r:{START_LABELS[rel_type]} {{record_ref: rep.record_ref}})-[e:{rel_type}]->()\n"
+        "WHERE e.edgeguard_managed = true AND coalesce(e.links_write_id, '') <> $write_id\n"
+        "DELETE e\n"
+        "RETURN rep.record_ref AS record_ref, count(*) AS deleted"
+    )
+
+
+# The token delete of each type: a rebuilt record's EdgeGuard links of the type that this write did not stamp (a
+# member the record no longer states, a target the rules now resolve elsewhere). A partner's edge (no
+# ``edgeguard_managed``) is never deleted.
+_REPORT_LINK_DELETE_CYPHER: Dict[str, str] = {rel_type: _delete_statement(rel_type) for rel_type in REPORT_LINK_TYPES}
+
+
+def report_link_delete_query(rel_type: str) -> str:
+    """The token delete of *rel_type* (``ValueError`` for any other type)."""
+    report_link_query(rel_type)
+    return _REPORT_LINK_DELETE_CYPHER[rel_type]
+
+
+def _counters_statement(rel_type: str) -> str:
+    sets = ",\n    ".join(f"r.{key} = n.{key}" for key in TYPE_NODE_COUNTERS[rel_type])
+    return (
+        "UNWIND $nodes AS n\n"
+        f"MATCH (r:{START_LABELS[rel_type]} {{record_ref: n.record_ref}})\n"
+        f"SET {sets}\n"
+        "RETURN count(r) AS nodes"
+    )
+
+
+# The node counters of each type after its rebuild (``TYPE_NODE_COUNTERS``; a None value removes the property).
+_REPORT_LINK_COUNTERS_CYPHER: Dict[str, str] = {
+    rel_type: _counters_statement(rel_type) for rel_type in REPORT_LINK_TYPES
+}
+
+
+def report_link_counters_query(rel_type: str) -> str:
+    """The node counters statement of *rel_type* (``ValueError`` for any other type)."""
+    report_link_query(rel_type)
+    return _REPORT_LINK_COUNTERS_CYPHER[rel_type]
+
+
+# The days a report with unresolved members waits before its unresolved types are rebuilt again: ``2 ** count`` days
+# after its ``count``-th rebuild in a row that left members unresolved, at most this many.
+LINKS_RETRY_MAX_DAYS = 30
+
+
+def _state_statement(label: str) -> str:
+    unresolved = sorted(
+        key
+        for key in report_nodes.LINK_PHASE_NODE_PROPS[label]
+        if key.startswith("unresolved_") and key != "unresolved_total"
+    )
+    total = " + ".join(f"coalesce(r.{key}, 0)" for key in unresolved) or "0"
+    # ``2 ** count`` days, capped: the smallest count whose power reaches the cap gives the cap.
+    cap_count = next(n for n in range(64) if 2**n >= LINKS_RETRY_MAX_DAYS)
+    return (
+        "UNWIND $nodes AS n\n"
+        f"MATCH (r:{label} {{record_ref: n.record_ref}})\n"
+        "WITH r, n, coalesce(r.links_pending, false) = true\n"
+        "     OR coalesce(r.link_versions, []) <> coalesce(n.link_versions, []) AS reset\n"
+        f"SET r.unresolved_total = {total},\n"
+        "    r.link_versions = n.link_versions, r.link_rules = n.link_rules, r.links_pending = false,\n"
+        "    r.links_updated_at = datetime()\n"
+        "WITH r, reset\n"
+        "SET r.links_retry_count = CASE WHEN r.unresolved_total > 0\n"
+        "    THEN CASE WHEN reset THEN 1 ELSE coalesce(r.links_retry_count, 0) + 1 END ELSE 0 END\n"
+        "WITH r\n"
+        "SET r.links_retry_after = CASE WHEN r.unresolved_total > 0\n"
+        f"    THEN datetime() + duration({{days: CASE WHEN r.links_retry_count >= {cap_count} "
+        f"THEN {LINKS_RETRY_MAX_DAYS} ELSE toInteger(2 ^ r.links_retry_count) END}})\n"
+        "    ELSE null END\n"
+        "RETURN r.record_ref AS record_ref, r.unresolved_total AS unresolved_total"
+    )
+
+
+# The link state of each rebuilt report (build spec PR5-5 item 2, PR5-7 item 3), after its types' counters:
+# ``unresolved_total`` (the sum of the node's ``unresolved_<kind>``, those of types not rebuilt included), the
+# ``link_versions`` and ``link_rules`` of the plan, ``links_pending`` cleared, ``links_updated_at``, and the retry state:
+# with members unresolved, ``links_retry_count`` + 1 (from 0 again when the node was pending or its versions changed)
+# and ``links_retry_after`` = now + min(2 ** count, 30) days; without, 0 and null. It returns the ``record_ref`` of
+# every node it found, so a record whose node is missing is told apart.
+_REPORT_LINK_STATE_CYPHER: Dict[str, str] = {label: _state_statement(label) for label in LINK_TYPES}
+
+
+def report_link_state_query(label: str) -> str:
+    """The link state statement of the report label *label* (``ValueError`` for any other label)."""
+    try:
+        return _REPORT_LINK_STATE_CYPHER[label]
+    except (KeyError, TypeError):
+        raise ValueError(f"{label!r} is not a report label") from None
+
+
+# The capped join (build spec PR5-6, B2): a capped record (``indicator_count > indicators_listed``) lists only the first
+# of its pulse's indicators; the others are the ``Indicator`` nodes whose ``alienvault_otx`` ``SOURCED_FROM`` names the
+# record in its ``source_refs``. They are linked ``otx_pulse_attribute`` at 0.9, the record's links of its list stay
+# ``source_report``. Only ``Indicator`` members (the record's CVEs come from ``cve_ids``).
+_CAPPED_JOIN_SOURCE = report_records.SOURCE_OTX
+_CAPPED_EVENT_IDS = capped_event_ids("[] + coalesce(r.misp_event_ids, []) + coalesce(sf.misp_event_ids, [])")
+_INDICATOR_VERSION_PREFIX = f"{REPORTS_INDICATOR}:"
+
+# Mode (i), inside a capped record's rebuild transaction, after the template and before the token delete: every
+# member beyond the list that this write did not link from the list, stamped with the write's token and the
+# record's REPORTS_INDICATOR ``link_version`` (``$versions``). A member moving between the list and beyond it keeps
+# its edge and changes its label. ``$capped``: ``{record_ref: true}`` of the capped records being rebuilt.
+CAPPED_JOIN_REBUILD_CYPHER = f"""
+MATCH (:Source {{source_id: '{_CAPPED_JOIN_SOURCE}'}})<-[sf:SOURCED_FROM]-(i:Indicator)
+WHERE any(ref IN [] + coalesce(sf.source_refs, []) WHERE $capped[toString(ref)] IS NOT NULL)
+UNWIND [ref IN [] + coalesce(sf.source_refs, []) WHERE $capped[toString(ref)] IS NOT NULL] AS ref
+MATCH (r:ThreatReport {{record_ref: ref}})
+WHERE NOT EXISTS {{ MATCH (r)-[x:REPORTS_INDICATOR]->(i) WHERE x.links_write_id = $write_id }}
+  AND NOT EXISTS {{ MATCH (r)-[p:REPORTS_INDICATOR]->(i) WHERE coalesce(p.edgeguard_managed, false) <> true }}
+MERGE (r)-[e:REPORTS_INDICATOR]->(i)
+SET e.match_type = '{BEYOND_LIST_MATCH_TYPE}', e.confidence_score = {BEYOND_LIST_CONFIDENCE},
+    e.sources = ['{_CAPPED_JOIN_SOURCE}'], e.source_refs = [ref], e.misp_event_ids = {_CAPPED_EVENT_IDS},
+    e.tlp = r.tlp, e.link_version = $versions[toString(ref)], e.links_write_id = $write_id, e.edgeguard_managed = true,
+    e.imported_at = coalesce(e.imported_at, datetime()), e.updated_at = datetime(), e.src_uuid = r.uuid,
+    e.trg_uuid = i.uuid
+RETURN ref AS record_ref, count(e) AS beyond
+"""
+
+# Mode (ii), once per sync, for the capped reports this run did not rebuild (``$rebuilt``: the refs it rebuilt
+# REPORTS_INDICATOR of) and that were linked before (``links_write_id_indicators``): the members beyond the list that
+# have no REPORTS_INDICATOR from the report at all yet (an indicator synced after the report's rebuild), each created
+# with the token and REPORTS_INDICATOR version of the report's last rebuild; nothing is deleted or changed. A report
+# with a new member gets its ``indicators_beyond_list`` and ``indicators_beyond_cap_unlinked`` again and
+# ``links_updated_at``; an unchanged capped report costs a read of the join.
+CAPPED_JOIN_UPDATE_CYPHER = f"""
+MATCH (c:ThreatReport)
+WHERE c.edgeguard_managed = true AND c.indicator_count > coalesce(c.indicators_listed, 0)
+  AND c.links_write_id_indicators IS NOT NULL AND NOT c.record_ref IN $rebuilt
+WITH collect(c.record_ref) AS capped
+WHERE size(capped) > 0
+MATCH (:Source {{source_id: '{_CAPPED_JOIN_SOURCE}'}})<-[sf:SOURCED_FROM]-(i:Indicator)
+WHERE any(ref IN [] + coalesce(sf.source_refs, []) WHERE ref IN capped)
+UNWIND [ref IN [] + coalesce(sf.source_refs, []) WHERE ref IN capped] AS ref
+MATCH (r:ThreatReport {{record_ref: ref}})
+WHERE NOT EXISTS {{ MATCH (r)-[:REPORTS_INDICATOR]->(i) }}
+MERGE (r)-[e:REPORTS_INDICATOR]->(i)
+ON CREATE SET e.match_type = '{BEYOND_LIST_MATCH_TYPE}', e.confidence_score = {BEYOND_LIST_CONFIDENCE},
+    e.sources = ['{_CAPPED_JOIN_SOURCE}'], e.source_refs = [ref], e.misp_event_ids = {_CAPPED_EVENT_IDS},
+    e.tlp = r.tlp,
+    e.link_version = head([v IN [] + coalesce(r.link_versions, []) WHERE v STARTS WITH '{_INDICATOR_VERSION_PREFIX}'
+        | substring(v, {len(_INDICATOR_VERSION_PREFIX)})]),
+    e.links_write_id = r.links_write_id_indicators, e.edgeguard_managed = true, e.imported_at = datetime(),
+    e.updated_at = datetime(), e.src_uuid = r.uuid, e.trg_uuid = i.uuid
+WITH r, count(e) AS created
+SET r.indicators_beyond_list = coalesce(r.indicators_beyond_list, 0) + created, r.links_updated_at = datetime()
+WITH r, created, r.indicator_count - coalesce(r.indicators_listed, 0) - r.indicators_beyond_list AS unlinked
+SET r.indicators_beyond_cap_unlinked = CASE WHEN unlinked > 0 THEN unlinked ELSE 0 END
+RETURN r.record_ref AS record_ref, created
+"""
+
+# Every statement the link writer sends, by name (the writer pin of ``tests/test_report_nodes_write.py`` judges what
+# each sets on a report node).
+REPORT_LINK_STATEMENTS: Dict[str, str] = {
+    **{f"template {t}": s for t, s in _REPORT_LINK_CYPHER.items()},
+    **{f"delete {t}": s for t, s in _REPORT_LINK_DELETE_CYPHER.items()},
+    **{f"counters {t}": s for t, s in _REPORT_LINK_COUNTERS_CYPHER.items()},
+    **{f"state {label}": s for label, s in _REPORT_LINK_STATE_CYPHER.items()},
+    "capped join rebuild": CAPPED_JOIN_REBUILD_CYPHER,
+    "capped join update": CAPPED_JOIN_UPDATE_CYPHER,
+}
+
+
+def indicators_beyond_cap_unlinked(indicator_count: int, indicators_listed: int, beyond_list: int) -> int:
+    """The members of a pulse neither listed nor linked by the capped join (informational, build spec PR5-6):
+    ``max(0, indicator_count - indicators_listed - indicators_beyond_list)``."""
+    return max(0, int(indicator_count) - int(indicators_listed) - int(beyond_list))
+
+
 __all__ = [
     "BEYOND_LIST_CONFIDENCE",
+    "CAPPED_JOIN_REBUILD_CYPHER",
+    "CAPPED_JOIN_UPDATE_CYPHER",
+    "LINKS_RETRY_MAX_DAYS",
+    "REPORT_LINK_STATEMENTS",
+    "START_LABELS",
     "BEYOND_LIST_MATCH_TYPE",
     "CITED_LISTS",
     "CONFIDENCE",
@@ -787,6 +1083,7 @@ __all__ = [
     "TypeLinks",
     "build_link_context",
     "family_variants",
+    "indicators_beyond_cap_unlinked",
     "link_rules_string",
     "link_version",
     "linked_counters",
@@ -794,5 +1091,9 @@ __all__ = [
     "parse_link_versions",
     "plan_links",
     "reference_version",
+    "report_link_counters_query",
+    "report_link_delete_query",
+    "report_link_query",
+    "report_link_state_query",
     "rule_versions",
 ]

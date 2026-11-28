@@ -36,6 +36,7 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
     clear_graphql_api_magicmock_stubs()
 
 import neo4j_client as nc  # noqa: E402
+import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 
@@ -688,14 +689,16 @@ _CLAUSE_RE = re.compile(
 
 
 def _report_statements():
-    """Every statement that may write a report node: the runtime statements of the report writers, and every string
-    literal (f-strings with their placeholders) of the writer modules that names a report label."""
+    """Every statement that may write a report node: the runtime statements of the report writers (the node writes
+    and, 2026-11-28, every statement of the link writer), and every string literal (f-strings with their placeholders)
+    of the writer modules that names a report label."""
     import ast
 
     statements = {f"merge {label}": nc.REPORT_MERGE_QUERIES[label] for label in rn.REPORT_NODE_LABELS}
     statements.update({f"restrict {label}": nc.REPORT_RESTRICT_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
     statements.update({f"delete {label}": nc.report_delete_query(label) for label in rn.REPORT_NODE_LABELS})
-    for module in ("neo4j_client.py", "enrichment_jobs.py"):
+    statements.update({f"links {name}": statement for name, statement in rl.REPORT_LINK_STATEMENTS.items()})
+    for module in ("neo4j_client.py", "enrichment_jobs.py", "report_links.py"):
         tree = ast.parse((TESTS.parent / "src" / module).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -748,6 +751,14 @@ def test_every_report_writer_sets_only_allowed_keys():
     assert {"merge ThreatReport", "merge VulnerabilityAdvisory"} <= set(judged), "the node writes are judged"
     assert {"tlp", "report_tag_tlp", "links_pending"} <= judged["restrict ThreatReport"]
     assert {"uuid", "edgeguard_managed", "first_imported_at", "last_updated"} <= judged["merge ThreatReport"]
+    # 2026-11-28: the link writer's node counters and link state, and the capped join's stamp (PR9-7 item 2)
+    for rel_type in rl.REPORT_LINK_TYPES:
+        assert set(rl.TYPE_NODE_COUNTERS[rel_type]) == judged[f"links counters {rel_type}"], rel_type
+    for label in rn.REPORT_NODE_LABELS:
+        assert set(rl.NODE_LINK_STATE) == judged[f"links state {label}"], label
+    assert {"indicators_beyond_list", "indicators_beyond_cap_unlinked", "links_updated_at"} == judged[
+        "links capped join update"
+    ]
 
 
 def test_the_writer_pin_finds_a_stray_property(monkeypatch):
@@ -758,4 +769,14 @@ def test_the_writer_pin_finds_a_stray_property(monkeypatch):
     assert stray != nc.REPORT_MERGE_QUERIES[TR]
     monkeypatch.setitem(nc.REPORT_MERGE_QUERIES, TR, stray)
     with pytest.raises(AssertionError, match="stray_prop"):
+        test_every_report_writer_sets_only_allowed_keys()
+
+
+def test_the_writer_pin_finds_a_stray_property_of_the_link_writer(monkeypatch):
+    """2026-11-28: the link writer's statements are judged too (a counter outside ``ALLOWED`` fails the pin)."""
+    name = "counters REPORTS_CVE"
+    stray = rl.REPORT_LINK_STATEMENTS[name].replace("r.cves_linked = n.cves_linked", "r.cve_names = n.cves_linked")
+    assert stray != rl.REPORT_LINK_STATEMENTS[name]
+    monkeypatch.setitem(rl.REPORT_LINK_STATEMENTS, name, stray)
+    with pytest.raises(AssertionError, match="cve_names"):
         test_every_report_writer_sets_only_allowed_keys()

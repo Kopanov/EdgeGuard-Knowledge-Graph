@@ -279,7 +279,9 @@ EDGEGUARD_LABELS = (
     "VulnerabilityAdvisory",
 )
 # The report link types (``report_graph_checks.REPORT_REL_SPEC``) join EDGEGUARD_REL_TYPES and the provenance
-# contract with the link writer that writes them; until then the graph holds none.
+# contract with the link writer that writes them (2026-11-28: the six ThreatReport types,
+# ``Neo4jClient.write_report_links``); the two VulnerabilityAdvisory types join with theirs.
+_REPORT_LINK_REL_TYPES = tuple(t for t, spec in rgc.REPORT_REL_SPEC.items() if spec.start == rgc.THREAT_REPORT)
 EDGEGUARD_REL_TYPES = (
     "SOURCED_FROM",
     "EMPLOYS_TECHNIQUE",
@@ -308,6 +310,9 @@ EDGEGUARD_REL_TYPES = (
     # marker since 2026-10; none exist on a baseline, so the checks below are vacuous until
     # alerts flow.
     "INVOLVES",
+    # 2026-11-28: a report record's links (REPORTS_INDICATOR, REPORTS_MALWARE, REPORTS_ACTOR, REPORTS_CVE,
+    # REPORTS_TECHNIQUE, STATES_TARGETED_SECTOR), written by the sync's link writer.
+    *_REPORT_LINK_REL_TYPES,
 )
 # Relationships built from the sources, which must say who asserts them (2026-10 relationship
 # provenance: ``r.sources`` / ``r.source_refs`` / ``r.misp_event_ids``). Not SOURCED_FROM (the
@@ -338,7 +343,12 @@ REL_PROVENANCE_CONTRACT: Dict[str, Tuple[str, ...]] = {
     **{
         t: _PROVENANCE_LISTS + ("match_type",)
         for t in PROVENANCE_REL_TYPES
-        if t not in _INHERITED_REL_TYPES + _CVSS_REL_TYPES + _CAMPAIGN_REL_TYPES
+        if t not in _INHERITED_REL_TYPES + _CVSS_REL_TYPES + _CAMPAIGN_REL_TYPES + _REPORT_LINK_REL_TYPES
+    },
+    # 2026-11-28: a report link states its record's evidence, confidence, TLP and link version (build spec §3.5;
+    # ``Neo4jClient.write_report_links`` and the capped join).
+    **{
+        t: _PROVENANCE_LISTS + ("match_type", "confidence_score", "tlp", "link_version") for t in _REPORT_LINK_REL_TYPES
     },
     **{t: _PROVENANCE_LISTS + ("match_type", "evidence_types") for t in _CAMPAIGN_REL_TYPES},
     **{t: _PROVENANCE_LISTS for t in _INHERITED_REL_TYPES},
@@ -349,9 +359,10 @@ REL_PROVENANCE_CONTRACT: Dict[str, Tuple[str, ...]] = {
 }
 # One pass over the relationships, one row per type, for checks 12b and 12c: how many edges
 # EdgeGuard manages, how many of those carry each contract property (``source`` only as a string,
-# ``evidence_types`` of the campaign links since 2026-10-16,
-# the scalar it must stay), how many have an empty ``misp_event_ids``, and how many edges carry a
-# key dropped in 2026-10 (``source_id``, ``source_ids``, ``report_ids``).
+# the scalar it must stay; ``evidence_types`` of the campaign links since 2026-10-16; ``confidence_score``,
+# ``tlp`` and ``link_version`` of the report links since 2026-11-28), how many have an empty
+# ``misp_event_ids``, and how many edges carry a key dropped in 2026-10 (``source_id``, ``source_ids``,
+# ``report_ids``).
 _REL_PROVENANCE_SCAN = (
     "MATCH ()-[r]->() RETURN type(r) AS type, count(*) AS edges, "
     "sum(CASE WHEN r.edgeguard_managed = true THEN 1 ELSE 0 END) AS managed, "
@@ -362,6 +373,11 @@ _REL_PROVENANCE_SCAN = (
     "sum(CASE WHEN r.edgeguard_managed = true AND r.match_type IS NOT NULL THEN 1 ELSE 0 END) AS with_match_type, "
     "sum(CASE WHEN r.edgeguard_managed = true AND r.evidence_types IS NOT NULL THEN 1 ELSE 0 END) "
     "AS with_evidence_types, "
+    "sum(CASE WHEN r.edgeguard_managed = true AND r.confidence_score IS NOT NULL THEN 1 ELSE 0 END) "
+    "AS with_confidence_score, "
+    "sum(CASE WHEN r.edgeguard_managed = true AND r.tlp IS NOT NULL THEN 1 ELSE 0 END) AS with_tlp, "
+    "sum(CASE WHEN r.edgeguard_managed = true AND r.link_version IS NOT NULL THEN 1 ELSE 0 END) "
+    "AS with_link_version, "
     "sum(CASE WHEN r.edgeguard_managed = true AND r.source IS NOT NULL "
     "THEN CASE apoc.meta.cypher.type(r.source) WHEN 'STRING' THEN 1 ELSE 0 END ELSE 0 END) AS with_source, "
     "sum(CASE WHEN r.edgeguard_managed = true AND r.misp_event_ids = [] THEN 1 ELSE 0 END) AS empty_misp_event_ids, "

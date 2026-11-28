@@ -881,7 +881,8 @@ def test_a_failed_context_read_returns_none_and_logs_the_type_only(monkeypatch, 
 
 
 def test_the_module_reads_no_alias_and_no_feed_family_rule():
-    """B4 / PR-N14: neither the malware nor the actor rule reads ``aliases`` or ``family_resolution``."""
+    """B4 / PR-N14: neither the malware nor the actor rule reads ``aliases`` or ``family_resolution``; the module's
+    only read is the actor read, and no statement of the link writer (2026-11-28) reads ``aliases`` either."""
     import ast
 
     tree = ast.parse((SRC / "report_links.py").read_text("utf-8"))
@@ -891,8 +892,10 @@ def test_the_module_reads_no_alias_and_no_feed_family_rule():
     modules |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
     cypher = [s for s in strings if s.lstrip().startswith(("MATCH ", "UNWIND ", "WITH "))]
-    assert cypher == [rl.CYPHER_LINK_ACTORS_READ]
+    writer = list(rl.REPORT_LINK_STATEMENTS.values())
+    reads = [s for s in cypher if not any(s in statement for statement in writer)]
+    assert reads == [rl.CYPHER_LINK_ACTORS_READ]
     assert "family_resolution" not in modules and "resolve_feed_families" not in names
-    assert "aliases" not in names and not [s for s in cypher if "aliases" in s]
-    assert not [s for s in cypher if re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE)\b", s)]
+    assert "aliases" not in names and not [s for s in cypher + writer if "aliases" in s]
+    assert not [s for s in reads if re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE)\b", s)]
     assert "aliases" not in rl.CYPHER_FOLDED_FAMILIES_READ

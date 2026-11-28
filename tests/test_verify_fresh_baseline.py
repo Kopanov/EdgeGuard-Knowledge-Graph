@@ -58,8 +58,29 @@ _WRITTEN_BY_TYPE: Dict[str, FrozenSet[str]] = {
         for t in ("HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40")
     },
     "SOURCED_FROM": frozenset({"source", "source_refs", "misp_event_ids"}),
+    # 2026-11-28: a report record's links (``Neo4jClient.write_report_links`` and the capped join) also state the
+    # record's confidence, TLP and link version.
+    **{
+        t: _LISTS | {"match_type", "confidence_score", "tlp", "link_version"}
+        for t in (
+            "REPORTS_INDICATOR",
+            "REPORTS_MALWARE",
+            "REPORTS_ACTOR",
+            "REPORTS_CVE",
+            "REPORTS_TECHNIQUE",
+            "STATES_TARGETED_SECTOR",
+        )
+    },
 }
 _SCAN_PROPS = ("sources", "source_refs", "misp_event_ids", "match_type", "source", "evidence_types")
+# The scan columns of the report link types (2026-11-28): the 22 other types keep ``_SCAN_PROPS`` (some of their
+# writers set ``tlp`` or ``confidence_score`` on some rows only, which no contract promises).
+_REPORT_LINK_TYPES = frozenset(t for t, props in _WRITTEN_BY_TYPE.items() if "link_version" in props)
+_REPORT_SCAN_PROPS = _SCAN_PROPS + ("confidence_score", "tlp", "link_version")
+
+
+def _scan_props(rel_type: str):
+    return _REPORT_SCAN_PROPS if rel_type in _REPORT_LINK_TYPES else _SCAN_PROPS
 
 
 def _scan_row(rel_type, edges=10, managed=None, written=None, empty_events=0, legacy=0):
@@ -67,7 +88,7 @@ def _scan_row(rel_type, edges=10, managed=None, written=None, empty_events=0, le
     managed = edges if managed is None else managed
     written = _WRITTEN_BY_TYPE.get(rel_type, frozenset()) if written is None else written
     row = {"type": rel_type, "edges": edges, "managed": managed, "empty_misp_event_ids": empty_events}
-    row.update({f"with_{p}": managed if p in written else 0 for p in _SCAN_PROPS})
+    row.update({f"with_{p}": managed if p in written else 0 for p in _scan_props(rel_type)})
     row["legacy_keys"] = legacy
     return row
 
@@ -1243,6 +1264,12 @@ class TestRelationshipProvenanceContract:
             ("SOURCED_FROM", "source"),
             ("SOURCED_FROM", "source_refs"),
             ("SOURCED_FROM", "misp_event_ids"),
+            # 2026-11-28: the report links
+            ("REPORTS_INDICATOR", "link_version"),
+            ("REPORTS_ACTOR", "tlp"),
+            ("STATES_TARGETED_SECTOR", "confidence_score"),
+            ("REPORTS_CVE", "source_refs"),
+            ("REPORTS_TECHNIQUE", "match_type"),
         ],
     )
     def test_a_missing_contract_property_fails(self, vfb, monkeypatch, rel_type, prop):
@@ -1274,7 +1301,16 @@ class TestRelationshipProvenanceContract:
         columns = {
             name: expr for expr, name in re.findall(r"sum\((CASE WHEN .*?END)\)\s+AS (\w+)", vfb._REL_PROVENANCE_SCAN)
         }
-        for prop in ("sources", "source_refs", "misp_event_ids", "match_type", "evidence_types"):
+        for prop in (
+            "sources",
+            "source_refs",
+            "misp_event_ids",
+            "match_type",
+            "evidence_types",
+            "confidence_score",
+            "tlp",
+            "link_version",
+        ):
             assert columns[f"with_{prop}"] == (
                 f"CASE WHEN r.edgeguard_managed = true AND r.{prop} IS NOT NULL THEN 1 ELSE 0 END"
             ), prop
@@ -1375,6 +1411,65 @@ class _RecordingSession:
         rows = rows if isinstance(rows, list) else []
         return _Result(len(rows), [r.get("record_ref") for r in rows if isinstance(r, dict)])
 
+    def begin_transaction(self, timeout=None):
+        # 2026-11-28: the report link writer runs its statements in one explicit transaction.
+        return _RecordingTransaction(self.queries)
+
+
+class _TxResult:
+    """A transaction statement's result: the records it returns, then its summary."""
+
+    def __init__(self, records: List[Dict[str, Any]]):
+        self._records = records
+
+    def __iter__(self):
+        return iter(self._records)
+
+    def single(self):
+        return _Record(self._records[0]) if self._records else None
+
+    def consume(self):
+        return SimpleNamespace(counters=SimpleNamespace(nodes_created=1, relationships_created=len(self._records)))
+
+
+class _RecordingTransaction:
+    """Records the statements of an explicit transaction (``run``, ``commit``, ``rollback``, a context manager);
+    each returns what was sent: a link template one row per record of its rows (every target found), the capped join
+    and the token delete one row per record, the link state every node it names."""
+
+    def __init__(self, queries):
+        self.queries = queries
+        self.state = "open"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.state == "open":
+            self.rollback()
+        return False
+
+    def commit(self):
+        self.state = "committed"
+
+    def rollback(self):
+        self.state = "rolled back"
+
+    def run(self, query, parameters=None, **kwargs):
+        self.queries.append(query)
+        params = dict(parameters or {}, **kwargs)
+        refs: Dict[str, Dict[str, Any]] = {}
+        for row in params.get("rows") or []:
+            out = refs.setdefault(row["record_ref"], {"record_ref": row["record_ref"], "linked": 0, "members": []})
+            out["linked"] += 1
+            out["members"].append(row.get("members"))
+        records: List[Dict[str, Any]] = list(refs.values())
+        records += [{"record_ref": ref, "beyond": 1} for ref in params.get("capped") or {}]
+        records += [{"record_ref": rep["record_ref"], "deleted": 0} for rep in params.get("reports") or []]
+        if "unresolved_total" in query:
+            records += [{"record_ref": n["record_ref"], "unresolved_total": 0} for n in params.get("nodes") or []]
+        return _TxResult(records)
+
 
 _LIVE = Path(__file__).resolve().parent / "fixtures" / "report_records_live_2026_11_27"
 
@@ -1403,6 +1498,38 @@ def _report_node_rows():
         )
         rows[node.label] = node
     return rows
+
+
+def _report_link_plans():
+    """Two plans of a white record of the test MISP (``report_links.plan_links``): one with exactly one row per link
+    type, and a capped one (its pulse holds more indicators than it lists)."""
+    import report_links
+    from attack_revoked import RevokedAttackIds
+
+    record, _row = _live_record("alienvault_otx_otx_actor_malware_energy")
+    given = {k: v for k, v in record.items() if k not in ("schema", "source", "record_ref", "digest")}
+    given.update(
+        indicators=record["indicators"][:1],
+        indicator_count=1,
+        cve_ids=["CVE-2024-3400"],
+        attack_ids=record["attack_ids"][:1],
+        industries=["Energy"],
+    )
+    one = _rr.build_record("alienvault_otx", given, max_indicators=_rr.INDICATORS_HARD_MAX)
+    capped = _rr.build_record(
+        "alienvault_otx",
+        dict(given, record_id="0" * 23 + "1", indicator_count=40),
+        max_indicators=_rr.INDICATORS_HARD_MAX,
+    )
+    ctx = report_links.build_link_context(
+        reference=None, revoked=RevokedAttackIds(), actor_rows=[{"name": "cyberav3ngers", "merged_from": None}]
+    )
+    plans = [report_links.plan_links(r, ctx, misp_event_ids=["137"]) for r in (one, capped)]
+    assert {t: len(links.rows) for t, links in plans[0].types.items()} == dict.fromkeys(
+        report_links.THREAT_REPORT_LINK_TYPES, 1
+    )
+    assert plans[1].capped and not plans[0].capped
+    return plans
 
 
 class TestContractIsWhatTheWritersWrite:
@@ -1471,6 +1598,13 @@ class TestContractIsWhatTheWritersWrite:
         # 2026-11-28: the report nodes' SOURCED_FROM, one statement per label, from rows of real records.
         for label, row in _report_node_rows().items():
             assert client.merge_reports_batch(label, [row]).written == {row.record_ref}, label
+        # 2026-11-28: the report link writer (one row per link type, and a capped record, whose rebuild runs the
+        # capped join), and the capped join outside a rebuild.
+        writer = "report_links"
+        plans = _report_link_plans()
+        links = client.write_report_links(plans)
+        assert links.written == {plan.record_ref for plan in plans} and links.failed == {}
+        assert client.join_capped_report_indicators(rebuilt=[]).ok
         return by_writer
 
     @staticmethod
@@ -1482,7 +1616,9 @@ class TestContractIsWhatTheWritersWrite:
                 var, rel_type = merge.groups()
                 block = query[merge.end() :].split("MERGE (", 1)[0]
                 per_type[rel_type].append(
-                    frozenset(p for p in _SCAN_PROPS if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block))
+                    frozenset(
+                        p for p in _scan_props(rel_type) if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
+                    )
                 )
         return per_type
 
@@ -1509,6 +1645,12 @@ class TestContractIsWhatTheWritersWrite:
         assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 5, (
             "single + two batch writers + the report node writes of both labels"
         )
+        # 2026-11-28: the report link writer, one template per type; REPORTS_INDICATOR also by the two capped joins
+        assert merged["report_links"] == set(_REPORT_LINK_TYPES)
+        report_links = self._assignments(by_writer["report_links"])
+        assert {t: len(v) for t, v in report_links.items()} == {
+            t: 3 if t == "REPORTS_INDICATOR" else 1 for t in _REPORT_LINK_TYPES
+        }
 
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
