@@ -34,6 +34,7 @@ except ImportError:
 # src/node_identity.py for the namespace, canonicalization rules, and the
 # per-label natural-key map.
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
+import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
 from attack_urls import ATTACK_URL_MAX_CHARS, attack_page_url  # noqa: E402  — 2026-11-28: ``attack_url``
 from cve_source_facts import CVE_SOURCE_FACT_KEYS  # noqa: E402  — 2026-11-28: kept out of ``raw_data`` (B59)
@@ -1473,6 +1474,81 @@ def _canonical_source_list(names: Any) -> List[str]:
         if sid and sid not in out:
             out.append(sid)
     return out
+
+
+# 2026-11-28: the keys of an Indicator sync item that never go into its SOURCED_FROM edge's ``raw_data``: the
+# node key and the tag, the list-source facts the batch writes as properties (``feed_facts``) and the ThreatFox
+# record ids, which reach ``source_refs``.
+_INDICATOR_RAW_DATA_EXCLUDED = ("indicator_type", "value", "tag", "feed_facts", "file_facts", "ioc_ids")
+
+
+def _feed_fact_name(prop: str) -> str:
+    if not _PROP_NAME_RE.match(prop):
+        raise ValueError(f"feed fact property name {prop!r} is not a Cypher identifier")
+    return prop
+
+
+def _feed_fact_node_items(source_id: str) -> str:
+    """``SET`` items of the file facts of ``source_id`` (``feed_facts``, place ``node``), each set when the row
+    carries it: ``n.<p> = CASE WHEN item.file_facts.<p> IS NULL THEN n.<p> ELSE item.file_facts.<p> END``, each
+    followed by a comma (empty for a source without file facts)."""
+    items = []
+    for fact in feed_facts.facts_for(source_id, feed_facts.PLACE_NODE):
+        p = _feed_fact_name(fact.prop)
+        items.append(f"n.{p} = CASE WHEN item.file_facts.{p} IS NULL THEN n.{p} ELSE item.file_facts.{p} END,\n")
+    return "".join(items)
+
+
+def _feed_fact_edge_items(source_id: str) -> str:
+    """``SET`` items of the static and list facts of ``source_id`` on its ``SOURCED_FROM`` edge ``r``, each led
+    by a comma (empty without any): set_when_present keeps the stored value when the row has none;
+    union_when_present adds the row's entries to the stored list (no cap on the union of several copies,
+    each copy holds at most its fact's cap)."""
+    items = []
+    for fact in feed_facts.facts_for(source_id, feed_facts.PLACE_EDGE):
+        p = _feed_fact_name(fact.prop)
+        if fact.rule == feed_facts.RULE_SET_WHEN_PRESENT:
+            items.append(f"r.{p} = CASE WHEN item.feed_facts.{p} IS NULL THEN r.{p} ELSE item.feed_facts.{p} END")
+        elif fact.rule == feed_facts.RULE_UNION_WHEN_PRESENT:
+            union = _dedup_concat_clause(f"r.{p}", f"item.feed_facts.{p}")
+            items.append(f"r.{p} = CASE WHEN item.feed_facts.{p} IS NULL THEN r.{p} ELSE {union} END")
+    return "".join(f",\n    {item}" for item in items)
+
+
+def _feed_fact_time_variant_clauses(source_id: str) -> str:
+    """The time-variant group of ``source_id`` on its ``SOURCED_FROM`` edge (empty for a source without one).
+
+    One decision per row, in a ``WITH`` before any value of the group is written (nested CASE: Cypher's
+    AND / OR do not short-circuit): a dated row whose date (``feed_facts.DATED_BY``) is newer than or equal to
+    the edge's, or any dated row on an undated edge, replaces the whole group (a fact the row lacks is removed);
+    an undated row (a copy written before the writer dated its values) fills an undated edge per fact; else the
+    edge keeps its group. Then the node takes the edge's value of each fact in ``feed_facts.NODE_FOLLOWS_EDGE``."""
+    group = feed_facts.time_variant_props(source_id)
+    if not group:
+        return ""
+    dated = feed_facts.DATED_BY
+    decision = (
+        "WITH n, r, item, CASE\n"
+        f"    WHEN item.feed_facts.{dated} IS NULL THEN CASE WHEN r.{dated} IS NULL THEN 'fill' ELSE 'keep' END\n"
+        f"    WHEN r.{dated} IS NULL THEN 'replace'\n"
+        f"    WHEN datetime(item.feed_facts.{dated}) >= r.{dated} THEN 'replace'\n"
+        "    ELSE 'keep' END AS _tv"
+    )
+    items = []
+    for prop in group:
+        p = _feed_fact_name(prop)
+        if p == dated:
+            continue
+        items.append(
+            f"r.{p} = CASE _tv WHEN 'replace' THEN item.feed_facts.{p} "
+            f"WHEN 'fill' THEN coalesce(r.{p}, item.feed_facts.{p}) ELSE r.{p} END"
+        )
+    items.append(f"r.{dated} = CASE _tv WHEN 'replace' THEN datetime(item.feed_facts.{dated}) ELSE r.{dated} END")
+    clauses = decision + "\nSET " + ",\n    ".join(items)
+    follows = [_feed_fact_name(p) for p in feed_facts.NODE_FOLLOWS_EDGE if p in group]
+    if follows:
+        clauses += "\nSET " + ", ".join(f"n.{p} = r.{p}" for p in follows)
+    return clauses
 
 
 # PR-N15 (2026-04-21 pre-baseline audit Fix #1): Neo4j error codes that
@@ -4136,28 +4212,17 @@ class Neo4jClient:
         )
 
     def merge_indicator(self, data: Dict, source_id: str = "alienvault_otx") -> bool:
-        """MERGE an Indicator node with source tracking.
+        """MERGE one Indicator through ``merge_indicators_batch`` (2026-11-28): the batch's statement and its one
+        row, so a single Indicator is written exactly as the sync writes it (list-source facts, aging, report
+        times). No sync path reaches this method: the sync sends every item with an ``indicator_type`` and a
+        ``value`` to the batch.
 
-        PR #37 commit X (bugbot HIGH): the natural-key value is canonicalized
-        via ``canonicalize_merge_key`` BEFORE the MERGE, matching the
-        treatment in ``merge_indicators_batch`` and ``merge_malware``/
-        ``merge_actor``. Without this, indicators arriving through the
-        single-item path (today the ``_sync_single_item`` fallback of the
-        MISP -> Neo4j sync) retained original casing in the
-        Cypher MERGE while UUID was computed case-insensitively → two
-        Neo4j nodes sharing ONE uuid. The audit-driven batch fix was
-        applied in PR #37 commit 3 but the single-item path was missed
-        — bugbot caught it.
-
-        PR-N13 (2026-04-21 pre-baseline audit Fix #1): reject None /
-        empty / whitespace-only ``value`` or ``indicator_type`` at
-        entry. The prior code let ``{"indicator_type": None, "value":
-        None}`` reach the Cypher MERGE, which collapses every None-
-        keyed row into ONE sentinel Indicator node. A single malformed
-        OTX pulse emitting ``{"type": "ipv4", "indicator": ""}`` can
-        therefore poison a production hub node that every subsequent
-        empty row cross-joins to. Mirror of ``merge_ip`` / ``merge_host``
-        None-guards (already established pattern).
+        PR-N13 (2026-04-21 pre-baseline audit Fix #1): reject None / empty / whitespace-only ``value`` or
+        ``indicator_type`` at entry, so no null-keyed sentinel hub node is created. PR #37 commit X (bugbot
+        HIGH): the natural-key value is canonicalized via ``canonicalize_merge_key`` before the write, so the
+        MERGE key and the uuid agree. The batch receives a copy carrying that canonical key; the caller's dict
+        is left unchanged (the batch stamps ``source_id`` on its rows). A source that is not registered is
+        refused with an ERROR, as the batch refuses it, and nothing is written.
         """
         norm_value = nonempty_graph_string(data.get("value"))
         norm_type = nonempty_graph_string(data.get("indicator_type"))
@@ -4178,25 +4243,8 @@ class Neo4jClient:
                 "value": norm_value,
             },
         )
-        # Promote enrichment fields to queryable node properties
-        extra_props: Dict = {}
-        if data.get("attack_ids"):
-            extra_props["attack_ids"] = data["attack_ids"]
-        if data.get("targeted_countries"):
-            extra_props["targeted_countries"] = data["targeted_countries"]
-        if data.get("malware_family"):
-            extra_props["malware_family"] = data["malware_family"]
-        if data.get("malware_malpedia"):
-            extra_props["malware_malpedia"] = data["malware_malpedia"]
-        if data.get("reference"):
-            extra_props["reference"] = data["reference"]
-        if data.get("reporter"):
-            extra_props["reporter"] = data["reporter"]
-        if data.get("domain"):
-            extra_props["domain"] = data["domain"]
-        if data.get("hostnames"):
-            extra_props["hostnames"] = data["hostnames"]
-        return self.merge_node_with_source("Indicator", key_props, data, source_id, extra_props=extra_props or None)
+        row = {**data, "indicator_type": norm_type, "value": key_props["value"]}
+        return self.merge_indicators_batch([row], source_id)[0] == 1
 
     def merge_cve(self, data: Dict, source_id: str = "nvd", *, refresh_raw_data: bool = True) -> bool:
         """
@@ -5113,7 +5161,8 @@ class Neo4jClient:
                 # Prepare batch data with zone information
                 batch_data = []
                 for item in batch:
-                    raw_data = {k: v for k, v in item.items() if k not in ["indicator_type", "value", "tag"]}
+                    # 2026-11-28: the list-source facts are edge and node properties, never ``raw_data``.
+                    raw_data = {k: v for k, v in item.items() if k not in _INDICATOR_RAW_DATA_EXCLUDED}
                     # Extract zone from item (always a list — defensive coercion)
                     zone = item.get("zone", ["global"])
                     if isinstance(zone, str):
@@ -5210,6 +5259,10 @@ class Neo4jClient:
                         # 2026-10-16 (indicator aging): the report this item makes (recorded_at,
                         # reported_at, report_ref, reported_basis; all None without one).
                         "report": report_row(item),
+                        # 2026-11-28: the list-source facts of the source's edge and the file facts of the
+                        # node (``feed_facts.parse``), each None when the item has none.
+                        "feed_facts": item.get("feed_facts") or None,
+                        "file_facts": item.get("file_facts") or None,
                     }
 
                     # PR #34 round 17 historical context: dropped the old
@@ -5235,12 +5288,10 @@ class Neo4jClient:
                         batch_item["indicator_role"] = item["indicator_role"]
                     if item.get("tlp"):
                         batch_item["tlp"] = str(item["tlp"])  # 2026-10: TLP level from the tlp:<level> MISP tag
-                    if item.get("url_status"):
-                        batch_item["url_status"] = item["url_status"]
+                    # 2026-11-28: ``url_status`` follows the URLhaus edge (``feed_facts.NODE_FOLLOWS_EDGE``), and
+                    # ``abuse_categories`` is not written (no MISP key holds it).
                     if item.get("last_online"):
                         batch_item["last_online"] = item["last_online"]
-                    if item.get("abuse_categories"):
-                        batch_item["abuse_categories"] = item["abuse_categories"]
                     if item.get("yara_rules"):
                         batch_item["yara_rules"] = item["yara_rules"]
                     if item.get("sigma_rules"):
@@ -5290,6 +5341,11 @@ class Neo4jClient:
                 # specifics-override-global rule on write — see
                 # _zone_override_global_clause for rationale.
                 _zone_clause = _zone_override_global_clause("n", "item.zone")
+                # 2026-11-28: the list-source facts of this batch's source (``feed_facts``): the file facts on
+                # the node, the static and list facts on the edge, then the time-variant group.
+                _node_fact_items = _feed_fact_node_items(source_id)
+                _edge_fact_items = _feed_fact_edge_items(source_id)
+                _time_variant_clauses = _feed_fact_time_variant_clauses(source_id)
                 # PR (S5) (architecture redesign — user-driven):
                 # source-truthful timestamps moved OFF the node and ONTO
                 # the per-source ``SOURCED_FROM`` edge. The node now
@@ -5316,11 +5372,10 @@ class Neo4jClient:
                     n.misp_attribute_ids = {_dedup_concat_optional_clause("n.misp_attribute_ids", "item.misp_attribute_id")},
                     n.indicator_role = coalesce(item.indicator_role, n.indicator_role),
                     n.tlp = {_tlp_most_restrictive_clause("n.tlp", "item.tlp")},
-                    n.url_status = coalesce(item.url_status, n.url_status),
                     n.last_online = coalesce(item.last_online, n.last_online),
-                    n.abuse_categories = {_dedup_concat_clause("n.abuse_categories", "coalesce(item.abuse_categories, [])")},
-                    n.yara_rules = {_dedup_concat_clause("n.yara_rules", "coalesce(item.yara_rules, [])")},
-                    n.sigma_rules = {_dedup_concat_clause("n.sigma_rules", "coalesce(item.sigma_rules, [])")},
+                    // 2026-11-28: a list only when a copy carries one, never an empty list.
+                    n.yara_rules = CASE WHEN item.yara_rules IS NULL THEN n.yara_rules ELSE {_dedup_concat_clause("n.yara_rules", "item.yara_rules")} END,
+                    n.sigma_rules = CASE WHEN item.sigma_rules IS NULL THEN n.sigma_rules ELSE {_dedup_concat_clause("n.sigma_rules", "item.sigma_rules")} END,
                     n.threat_label = coalesce(item.threat_label, n.threat_label),
                     n.attack_ids = coalesce(item.attack_ids, n.attack_ids),
                     n.targeted_countries = coalesce(item.targeted_countries, n.targeted_countries),
@@ -5333,7 +5388,7 @@ class Neo4jClient:
                     n.pulse_malware_families = {_dedup_concat_clause("n.pulse_malware_families", "coalesce(item.pulse_malware_families, [])")},
                     n.pulse_malware_actor_pairs = {_dedup_concat_clause("n.pulse_malware_actor_pairs", "coalesce(item.pulse_malware_actor_pairs, [])")},
                     n.several_actor_pulses = {_dedup_concat_clause("n.several_actor_pulses", "coalesce(item.several_actor_pulses, [])")},
-                    // 2026-10-16 (indicator aging): the report, forward only (``indicator_aging``).
+                    {_node_fact_items}// 2026-10-16 (indicator aging): the report, forward only (``indicator_aging``).
                     {node_report_items("n", "item.report", "item.source_id")}
                 // 2026-10-16: the one aging rule, in a SET clause of its own, so it reads the report and
                 // source_confidence recorded above; a newer report reactivates the node in this write.
@@ -5374,7 +5429,8 @@ class Neo4jClient:
                             THEN datetime(item.last_seen_at_source)
                         ELSE r.source_reported_last_at END,
                     // 2026-10-16: this source's report times, forward only (``indicator_aging``)
-                    {edge_report_items("r", "item.report", "item.source_id")}
+                    {edge_report_items("r", "item.report", "item.source_id")}{_edge_fact_items}
+                {_time_variant_clauses}
                 """
 
                 # PR-N15 (2026-04-21 pre-baseline audit Fix #2): run

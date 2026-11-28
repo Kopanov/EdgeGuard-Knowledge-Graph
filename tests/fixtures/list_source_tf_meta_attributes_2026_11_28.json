@@ -1,0 +1,355 @@
+{
+ "_provenance": "Captured 2026-11-28 from the EdgeGuard test instance's MISP (MISP 2.5.50, EdgeGuard 13ec0ee writer), read-only: POST /attributes/restSearch per list-source event (returnFormat json). One attribute per case of PR7's T7-2, chosen for neutral public values (feed values of abuse.ch ThreatFox, URLhaus, MalwareBazaar, Feodo Tracker, SSL Blacklist, AbuseIPDB and a VirusTotal lookup; the MalwareBazaar and VirusTotal file names chosen are hash names, no lure name). Each attribute keeps its type, category, value, comment (verbatim), uuid, event_id, timestamp, first_seen, last_seen, to_ids and deleted, and its tags by name; the instance's own attribute id, distribution, sharing group and the Event sub-object (local org ids) are left out. 'event' is the event's id, info, date and timestamp. Over all 248,512 list-source attributes of that MISP the PR7 parser lifted every value (0 drops).",
+ "cases": {
+  "threatfox_merged_value": {
+   "event": {
+    "id": "147",
+    "info": "EdgeGuard-threatfox-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151255"
+   },
+   "attribute": {
+    "type": "ip-dst",
+    "category": "Network activity",
+    "value": "192.255.149.226",
+    "comment": "TF_META:{\"malware_malpedia\": \"https://malpedia.caad.fkie.fraunhofer.de/details/win.sliver\", \"reference\": \"https://magnify.modat.io/hosts/192.255.149.226\", \"tags\": [\"drb-ra\", \"sliver\", \"modat\", \"Havoc\"], \"last_seen\": \"2026-11-08 14:44:08 UTC\", \"threat_type_desc\": \"Indicator that identifies a botnet command&control server (C&C)\", \"malware_family\": \"Sliver\", \"reporter\": \"abuse_ch\", \"attributed_to\": \"\", \"threat_type\": \"botnet_cc\", \"ioc_id\": \"2017266\", \"malware_alias\": null, \"confidence_level\": 75, \"ports\": [443, 8887, 8888, 31337], \"ioc_ids\": [\"2016390\", \"2016853\", \"2017265\", \"2017266\"], \"threat_types\": [\"botnet_cc\"], \"families\": [\"Sliver\", \"Havoc\"]}",
+    "uuid": "9fc59283-884f-4139-adc2-66021def256d",
+    "event_id": "147",
+    "timestamp": "1794151120",
+    "first_seen": "2026-11-05T19:44:19.000000+00:00",
+    "last_seen": "2026-11-08T14:44:08.000000+00:00",
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:ThreatFox"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "urlhaus_comma_tags": {
+   "event": {
+    "id": "149",
+    "info": "EdgeGuard-urlhaus-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151573"
+   },
+   "attribute": {
+    "type": "url",
+    "category": "Network activity",
+    "value": "http://180.190.240.131:44875/i",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://urlhaus.abuse.ch/url/4060926/\", \"tags\": \"32-bit,arm,elf,Mozi\", \"last_seen\": \"2026-11-08 13:58:11\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"geenensp\", \"attributed_to\": \"\", \"threat_type\": \"malware_download\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"url_status\": \"online\", \"last_online\": \"2026-11-08 13:58:11\", \"as_of\": \"2026-11-08T15:18:25+00:00\"}",
+    "uuid": "074b00db-f12e-4aae-a93e-a4af97eea5c4",
+    "event_id": "149",
+    "timestamp": "1794151121",
+    "first_seen": "2026-11-08T13:58:11.000000+00:00",
+    "last_seen": "2026-11-08T13:58:11.000000+00:00",
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:URLhaus"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "feodo_multi_family": {
+   "event": {
+    "id": "146",
+    "info": "EdgeGuard-feodo_tracker-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151217"
+   },
+   "attribute": {
+    "type": "ip-dst",
+    "category": "Network activity",
+    "value": "195.159.28.230",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://feodotracker.abuse.ch/browse/host/195.159.28.230/\", \"tags\": [\"c2_status:offline\", \"port:4443\", \"port:8080\", \"family:Emotet\", \"family:Dridex\"], \"last_seen\": \"2021-01-26\", \"threat_type_desc\": \"Botnet Command&Control server (C&C)\", \"malware_family\": \"Emotet\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"botnet_cc\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"last_online\": \"2021-01-26\", \"c2_status\": \"offline\", \"ports\": [4443, 8080], \"families\": [\"Emotet\", \"Dridex\"], \"as_of\": \"2026-11-08T15:17:28+00:00\"}",
+    "uuid": "ed09e060-064d-44ff-b272-76159a3572c4",
+    "event_id": "146",
+    "timestamp": "1794151057",
+    "first_seen": "2021-01-17T07:44:47.000000+00:00",
+    "last_seen": "2021-01-26T00:00:00.000000+00:00",
+    "to_ids": false,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:Feodo-Tracker"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:low"
+     }
+    ]
+   }
+  },
+  "ssl_blacklist_family": {
+   "event": {
+    "id": "150",
+    "info": "EdgeGuard-ssl_blacklist-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151476"
+   },
+   "attribute": {
+    "type": "x509-fingerprint-sha1",
+    "category": "Network activity",
+    "value": "2bd2f03a3b80945764e4f552162c5529447af270",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://sslbl.abuse.ch/ssl-certificates/sha1/2bd2f03a3b80945764e4f552162c5529447af270/\", \"tags\": [], \"last_seen\": \"\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"botnet_cc\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"listing_reason\": \"PureRAT C&C\", \"listing_family\": \"PureRAT\"}",
+    "uuid": "d800ba4c-de16-4e05-bbf6-8c054e9d2266",
+    "event_id": "150",
+    "timestamp": "1794151233",
+    "first_seen": "2026-11-08T10:58:26.000000+00:00",
+    "last_seen": null,
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:SSL-Blacklist"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "ssl_blacklist_malware_cc": {
+   "event": {
+    "id": "150",
+    "info": "EdgeGuard-ssl_blacklist-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151476"
+   },
+   "attribute": {
+    "type": "x509-fingerprint-sha1",
+    "category": "Network activity",
+    "value": "f27ee2327532465a3db66496a09ad92e8d47abdb",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://sslbl.abuse.ch/ssl-certificates/sha1/f27ee2327532465a3db66496a09ad92e8d47abdb/\", \"tags\": [], \"last_seen\": \"\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"botnet_cc\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"listing_reason\": \"Malware C&C\"}",
+    "uuid": "b0eaaf17-821d-44ea-b4e8-6c4e02fc3530",
+    "event_id": "150",
+    "timestamp": "1794151233",
+    "first_seen": "2026-11-08T10:59:59.000000+00:00",
+    "last_seen": null,
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:SSL-Blacklist"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "ssl_blacklist_reason_without_role": {
+   "event": {
+    "id": "150",
+    "info": "EdgeGuard-ssl_blacklist-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151476"
+   },
+   "attribute": {
+    "type": "x509-fingerprint-sha1",
+    "category": "Network activity",
+    "value": "3daea1141d907b74ee9ee0f3d310501f8294e124",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://sslbl.abuse.ch/ssl-certificates/sha1/3daea1141d907b74ee9ee0f3d310501f8294e124/\", \"tags\": [], \"last_seen\": \"\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"listing_reason\": \"QuasarRAT\"}",
+    "uuid": "bf8123e0-218c-4423-89a6-ffbdbced3ba5",
+    "event_id": "150",
+    "timestamp": "1794151307",
+    "first_seen": "2025-06-03T10:06:09.000000+00:00",
+    "last_seen": null,
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:SSL-Blacklist"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "abuseipdb": {
+   "event": {
+    "id": "148",
+    "info": "EdgeGuard-abuseipdb-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151272"
+   },
+   "attribute": {
+    "type": "ip-dst",
+    "category": "Network activity",
+    "value": "112.151.168.124",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"\", \"tags\": [], \"last_seen\": \"2026-11-08T01:17:02+00:00\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"ip_country_code\": \"KR\", \"abuse_confidence_score\": 100, \"as_of\": \"2026-11-08T15:17:27+00:00\"}",
+    "uuid": "9b48c326-a9f7-4e5f-b09a-211c5aa03126",
+    "event_id": "148",
+    "timestamp": "1794151058",
+    "first_seen": null,
+    "last_seen": "2026-11-08T01:17:02.000000+00:00",
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:AbuseIPDB"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:high"
+     }
+    ]
+   }
+  },
+  "malwarebazaar_labelled": {
+   "event": {
+    "id": "151",
+    "info": "EdgeGuard-malwarebazaar-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151297"
+   },
+   "attribute": {
+    "type": "sha256",
+    "category": "Payload delivery",
+    "value": "a0796de3b0f3b80b721a15e1b4cb523d617e53541f8a2ef00e95864c4300f710",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://bazaar.abuse.ch/sample/a0796de3b0f3b80b721a15e1b4cb523d617e53541f8a2ef00e95864c4300f710/\", \"tags\": [\"exe\"], \"last_seen\": \"\", \"threat_type_desc\": \"\", \"malware_family\": \"GolstaStealer\", \"reporter\": \"abuse_ch\", \"attributed_to\": \"\", \"threat_type\": \"\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"file_name\": \"16ccc76a17cb2da3d715854e8729ff04.exe\", \"file_md5\": \"16ccc76a17cb2da3d715854e8729ff04\", \"file_sha1\": \"83739efa01c6234ca39b5913f9800a18abf44120\", \"file_type\": \"exe\"}",
+    "uuid": "c692b253-ee71-44ea-8b7f-f1c10f2801e8",
+    "event_id": "151",
+    "timestamp": "1794151287",
+    "first_seen": "2026-11-08T10:37:54.000000+00:00",
+    "last_seen": null,
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:MalwareBazaar"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "malwarebazaar_unlabelled": {
+   "event": {
+    "id": "151",
+    "info": "EdgeGuard-malwarebazaar-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794151297"
+   },
+   "attribute": {
+    "type": "sha256",
+    "category": "Payload delivery",
+    "value": "40eae1b929fa8a40b19339a3e4b9f5b877d3b75969296e83f2820c4e0bdc8a64",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"https://bazaar.abuse.ch/sample/40eae1b929fa8a40b19339a3e4b9f5b877d3b75969296e83f2820c4e0bdc8a64/\", \"tags\": [\"elf\"], \"last_seen\": \"\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"abuse_ch\", \"attributed_to\": \"\", \"threat_type\": \"\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"file_name\": \"6a43f59bdc17c0cb34bff1d34e0650913290755f6e9773cbd1e6ef91a6e86c5f\", \"file_md5\": \"5983d83fa6edc5aaaab7ea785fd9f6b7\", \"file_sha1\": \"417f59c33b068d9a8574205bd75ab9b03835b946\", \"file_type\": \"elf\"}",
+    "uuid": "894855ee-f86b-44ad-83b8-d14ef684b104",
+    "event_id": "151",
+    "timestamp": "1794151297",
+    "first_seen": "2026-11-08T14:27:19.000000+00:00",
+    "last_seen": null,
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:MalwareBazaar"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:medium"
+     }
+    ]
+   }
+  },
+  "virustotal_lookup": {
+   "event": {
+    "id": "157",
+    "info": "EdgeGuard-virustotal-2026-11-08",
+    "date": "2026-11-08",
+    "timestamp": "1794168859"
+   },
+   "attribute": {
+    "type": "sha256",
+    "category": "Payload delivery",
+    "value": "6e7d9b33f1e72ea1ede71373a604ecdb060dab7d42055179c1eede9ecd1fd239",
+    "comment": "TF_META:{\"malware_malpedia\": \"\", \"reference\": \"\", \"tags\": [], \"last_seen\": \"2026-04-16T01:16:36+00:00\", \"threat_type_desc\": \"\", \"malware_family\": \"\", \"reporter\": \"\", \"attributed_to\": \"\", \"threat_type\": \"\", \"ioc_id\": \"\", \"malware_alias\": \"\", \"threat_label\": \"trojan.msil/agentb\", \"sigma_rules\": [\"Files With System Process Name In Unsuspected Locations\"], \"file_md5\": \"b53f5d8baf6840fa3a5ea8e56d208ddf\", \"file_sha1\": \"701f2a5c8d8bdc28e51e11a12955197fbd652698\", \"file_type\": \"ZIP\", \"meaningful_name\": \"6e7d9b33f1e72ea1ede71373a604ecdb060dab7d42055179c1eede9ecd1fd239.zip\", \"threat_category\": \"trojan\", \"file_size\": 134661, \"detection_malicious\": 43, \"detection_total\": 64, \"as_of\": \"2026-11-08T20:14:17+00:00\"}",
+    "uuid": "c67a77ce-d3df-471b-b142-0209b79215da",
+    "event_id": "157",
+    "timestamp": "1794168859",
+    "first_seen": "2026-04-16T01:16:36.000000+00:00",
+    "last_seen": "2026-04-16T01:16:36.000000+00:00",
+    "to_ids": true,
+    "deleted": false,
+    "Tag": [
+     {
+      "name": "zone:Global"
+     },
+     {
+      "name": "source:VirusTotal"
+     },
+     {
+      "name": "tlp:white"
+     },
+     {
+      "name": "confidence:high"
+     }
+    ]
+   }
+  }
+ }
+}

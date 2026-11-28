@@ -117,24 +117,25 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
         assert "n.confidence_score = CASE" not in node_set, "confidence_score comes from the rule only"
         assert ia.edge_report_items("r", "item.report", "item.source_id") in cy
 
-    def test_single_indicator_merge_splices_the_rule(self):
+    def test_single_indicator_merge_sends_the_batch_statement(self):
+        """2026-11-28: ``merge_indicator`` writes through ``merge_indicators_batch``: the batch's statement, with
+        the rule last before ``WITH n, item``, and one row."""
         client, session = _client()
         client.merge_indicator(
             {"indicator_type": "ipv4", "value": "203.0.113.6", "tag": "stix_import", "zone": ["global"]},
             source_id="stix_import",
         )
-        node = _node_merge(session, "Indicator")
-        assert ia.source_confidence_item("n", "$confidence") in node
-        assert ia.node_report_items("n", "$report", "$source_id") in node
-        _assert_rule_in_its_own_clause(
-            node,
-            "n",
-            (ia.source_confidence_item("n", "$confidence"), ia.node_report_items("n", "$report", "$source_id")),
+        single = _node_merge(session, "Indicator")
+        rows = next(c.kwargs["batch"] for c in session.run.call_args_list if c.args and c.args[0] == single)
+        batch_client, batch_session = _client()
+        batch_client.merge_indicators_batch(
+            [{"indicator_type": "ipv4", "value": "203.0.113.6", "tag": "stix_import", "zone": ["global"]}],
+            source_id="stix_import",
         )
-        sourced = next(
-            c.args[0] for c in session.run.call_args_list if c.args and "MERGE (n)-[r:SOURCED_FROM]" in c.args[0]
-        )
-        assert ia.edge_report_items("r", "$report", "$source_id") in sourced
+        assert single == _node_merge(batch_session, "Indicator") and len(rows) == 1
+        node_set = single.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+        assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n"))
+        assert ia.edge_report_items("r", "item.report", "item.source_id") in single
 
     def test_alert_path_and_its_fallback_apply_the_rule_in_a_second_statement(self):
         """2026-10-16: the alert path applies the rule in a second statement of the same transaction,
@@ -179,8 +180,8 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             assert ia.aging_set_clause("n") in call.args[0]
 
     def test_a_single_merge_with_more_items_still_ends_its_clause_before_the_rule(self):
-        """``merge_node_with_source`` appends the MISP ids, ``extra_props`` and ``fill_props`` to its SET
-        clause after the report items: the rule's clause follows all of them."""
+        """``merge_indicator`` (2026-11-28: through the batch) records the MISP ids and the TLP in the node's
+        ``SET`` clause; the rule's clause follows all of them."""
         client, session = _client()
         client.merge_indicator(
             {
@@ -194,9 +195,13 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             },
             source_id="misp",
         )
-        node = _node_merge(session, "Indicator")
+        node = _node_merge(session, "Indicator").split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
         assert node.index("n.misp_attribute_ids = ") < node.index(ia.aging_set_clause("n"))
         _assert_rule_in_its_own_clause(node, "n", ("n.misp_event_ids = ", "n.misp_attribute_ids = "))
+        (row,) = next(
+            c.kwargs["batch"] for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0]
+        )
+        assert (row["misp_event_id"], row["misp_attribute_id"], row["tlp"]) == ("41", "9", "amber")
 
     def test_manual_decommission_still_wins(self):
         body = ia.aging_map("n", "datetime()")

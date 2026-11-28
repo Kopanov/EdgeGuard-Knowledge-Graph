@@ -126,6 +126,10 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+# 2026-11-28: the list-source facts the sync lifts from ``TF_META`` (checks 17v, 17x and 17y). Standard library
+# only.
+import feed_facts  # noqa: E402
+
 # The Neo4j address, credentials and User-Agent of every request (no remote default).
 # Standard library only (no driver, no config): the revoked ATT&CK ids of check 9b, the ATT&CK
 # software ids in malware family names of checks 10a4 / 10a5, and (2026-10-16) the campaign evidence
@@ -1238,6 +1242,297 @@ def _ranked_description_and_aging_checks(rep: Report) -> None:
     rep.add("indicators_have_aging_basis", ok if judged else None, r)
 
 
+# Checks 17v, 17x and 17y (2026-11-28): the list-source facts on the SOURCED_FROM edges and the Indicator
+# nodes (``src/feed_facts.py``). The statements run per source to stay within the time budget of a statement.
+# Each fact every item of a source carries (measured on the test instance's MISP on 2026-11-28: every attribute
+# of each source holds it), judged by 17v at the share below; ``node`` facts sit on the Indicator.
+LIST_SOURCE_ALWAYS_GIVEN: Dict[str, Tuple[Tuple[str, str], ...]] = {
+    "threatfox": (("edge", "threat_type"),),
+    "ssl_blacklist": (("edge", "listing_reason"), ("edge", "reference")),
+    "feodo_tracker": (("edge", "ports"), ("edge", "values_as_of")),
+    "urlhaus": (("edge", "url_status"), ("edge", "values_as_of")),
+    "abuseipdb": (("edge", "abuse_confidence_score"), ("edge", "values_as_of")),
+    "malwarebazaar": (("edge", "reference"), ("node", "file_sha1")),
+    # ``values_as_of`` is absent when VirusTotal's verdict counts are incomplete (none on 2026-11-28).
+    "virustotal": (("edge", "values_as_of"), ("node", "file_sha1")),
+}
+LIST_SOURCE_MIN_SHARE = 0.99
+_PRE_313_HINT = (
+    "a graph synced from MISP attributes written before 2026-11-07 lacks these facts by design (MISP never "
+    "re-comments a stored attribute); judge a fresh baseline or a Neo4j rebuild of a MISP written since"
+)
+# The Cypher type ``apoc.meta.cypher.type`` gives each kind (17x).
+_KIND_CYPHER_TYPE = {
+    feed_facts.KIND_STR: "STRING",
+    feed_facts.KIND_URL: "STRING",
+    feed_facts.KIND_INT: "INTEGER",
+    feed_facts.KIND_STR_LIST: "LIST OF STRING",
+    feed_facts.KIND_INT_LIST: "LIST OF INTEGER",
+    feed_facts.KIND_DATETIME: "DATE_TIME",
+}
+
+
+def _fact_defect_expr(ref: str, fact: "feed_facts.FeedFact") -> str:
+    """A Cypher CASE that is 1 when ``ref`` (``r.<prop>`` / ``n.<prop>``) holds a value its fact never has: an
+    empty string or list, another Cypher type, a value outside the range, a string that misses the pattern or
+    is longer than the cap, a URL without http(s). Nested CASE: Cypher's AND / OR do not short-circuit."""
+    expected = _KIND_CYPHER_TYPE[fact.kind]
+    whens = [f"WHEN {ref} IS NULL THEN 0", f"WHEN apoc.meta.cypher.type({ref}) <> '{expected}' THEN 1"]
+    if fact.kind in feed_facts.LIST_KINDS:
+        # No item cap: the union of several copies may hold more than one copy's cap.
+        whens.append(f"WHEN size({ref}) = 0 THEN 1")
+        if fact.kind == feed_facts.KIND_INT_LIST:
+            if fact.int_min is not None:
+                whens.append(f"WHEN any(x IN {ref} WHERE x < {fact.int_min}) THEN 1")
+            if fact.int_max is not None:
+                whens.append(f"WHEN any(x IN {ref} WHERE x > {fact.int_max}) THEN 1")
+        else:
+            whens.append(f"WHEN any(x IN {ref} WHERE trim(x) = '') THEN 1")
+            if fact.max_chars is not None:
+                whens.append(f"WHEN any(x IN {ref} WHERE size(x) > {fact.max_chars}) THEN 1")
+    elif fact.kind == feed_facts.KIND_INT:
+        if fact.int_min is not None:
+            whens.append(f"WHEN {ref} < {fact.int_min} THEN 1")
+        if fact.int_max is not None:
+            whens.append(f"WHEN {ref} > {fact.int_max} THEN 1")
+    elif fact.kind in (feed_facts.KIND_STR, feed_facts.KIND_URL):
+        whens.append(f"WHEN trim({ref}) = '' THEN 1")
+        if fact.max_chars is not None:
+            whens.append(f"WHEN size({ref}) > {fact.max_chars} THEN 1")
+        if fact.pattern:
+            whens.append(f"WHEN NOT {ref} =~ '{fact.pattern}' THEN 1")
+        if fact.kind == feed_facts.KIND_URL:
+            whens.append(f"WHEN NOT ({ref} STARTS WITH 'http://' OR {ref} STARTS WITH 'https://') THEN 1")
+    return "CASE " + " ".join(whens) + " ELSE 0 END"
+
+
+def list_source_facts_statement(source: str) -> str:
+    """Checks 17v and 17x for one source: over its Indicator ``SOURCED_FROM`` edges, the edges and nodes
+    carrying each fact of the source, the largest list, the ``values_as_of`` range, the ThreatFox edges citing
+    several records, and the values of a wrong shape per fact (``bad_<prop>``). Counts only, never values."""
+    cols = ["count(r) AS list_source_edges"]
+    for fact in feed_facts.facts_for(source):
+        ref = f"{'r' if fact.place == feed_facts.PLACE_EDGE else 'n'}.{fact.prop}"
+        cols.append(f"count({ref}) AS with_{fact.prop}")
+        cols.append(f"sum({_fact_defect_expr(ref, fact)}) AS bad_{fact.prop}")
+        if fact.kind in feed_facts.LIST_KINDS:
+            cols.append(
+                f"max(CASE WHEN apoc.meta.cypher.type({ref}) STARTS WITH 'LIST' THEN size({ref}) END) "
+                f"AS largest_{fact.prop}"
+            )
+    if "detection_malicious" in {f.prop for f in feed_facts.facts_for(source)}:
+        cols.append(
+            "sum(CASE WHEN r.detection_malicious IS NULL OR r.detection_total IS NULL THEN 0 "
+            "WHEN apoc.meta.cypher.type(r.detection_malicious) <> 'INTEGER' THEN 0 "
+            "WHEN apoc.meta.cypher.type(r.detection_total) <> 'INTEGER' THEN 0 "
+            "WHEN r.detection_malicious > r.detection_total THEN 1 ELSE 0 END) AS bad_detection_counts"
+        )
+    if feed_facts.VALUES_AS_OF in {f.prop for f in feed_facts.facts_for(source)}:
+        cols.append(
+            "toString(min(CASE WHEN apoc.meta.cypher.type(r.values_as_of) = 'DATE_TIME' THEN r.values_as_of END)) "
+            "AS values_as_of_min"
+        )
+        cols.append(
+            "toString(max(CASE WHEN apoc.meta.cypher.type(r.values_as_of) = 'DATE_TIME' THEN r.values_as_of END)) "
+            "AS values_as_of_max"
+        )
+    if source == "threatfox":
+        cols.append(
+            "sum(CASE WHEN size([x IN coalesce(r.source_refs, []) WHERE x STARTS WITH 'threatfox:']) >= 2 "
+            "THEN 1 ELSE 0 END) AS edges_citing_several_records"
+        )
+    return "MATCH (n:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: $source}) RETURN " + ", ".join(cols)
+
+
+# 17y (a) and (b), per source: the registry properties on a SOURCED_FROM edge of a source outside the
+# property's sources, and on one whose start node is not an Indicator (a slip into the builder the CVE batch
+# shares). Property names only.
+LIST_SOURCE_PRECISION_STATEMENT = (
+    "MATCH (n)-[r:SOURCED_FROM]->(:Source {source_id: $source}) "
+    "WITH n, [k IN keys(r) WHERE k IN $edge_props] AS facts "
+    "WITH n, facts, [k IN facts WHERE NOT k IN $allowed] AS foreign "
+    "RETURN count(*) AS scanned_edges, "
+    "sum(CASE WHEN size(facts) > 0 THEN 1 ELSE 0 END) AS edges_with_facts, "
+    "sum(CASE WHEN size(foreign) > 0 THEN 1 ELSE 0 END) AS foreign_fact_edges, "
+    "sum(CASE WHEN size(facts) > 0 AND NOT n:Indicator THEN 1 ELSE 0 END) AS non_indicator_fact_edges, "
+    "apoc.coll.toSet(apoc.coll.flatten(collect(foreign))) AS foreign_facts, "
+    "apoc.coll.toSet([l IN collect(CASE WHEN size(facts) > 0 AND NOT n:Indicator THEN labels(n)[0] END) "
+    "WHERE l IS NOT NULL]) AS non_indicator_labels"
+)
+# 17y (c)-(f): node properties.
+LIST_SOURCE_NODE_PRECISION_STATEMENT = (
+    "MATCH (n) WHERE n.ip_country_code IS NOT NULL OR n.file_md5 IS NOT NULL OR n.file_sha1 IS NOT NULL "
+    "OR n.file_size IS NOT NULL "
+    "RETURN sum(CASE WHEN n.ip_country_code IS NULL THEN 0 ELSE 1 END) AS nodes_with_ip_country_code, "
+    "sum(CASE WHEN n.file_md5 IS NULL AND n.file_sha1 IS NULL AND n.file_size IS NULL THEN 0 ELSE 1 END) "
+    "AS nodes_with_file_facts, "
+    "sum(CASE WHEN n.file_md5 IS NULL AND n.file_sha1 IS NULL AND n.file_size IS NULL THEN 0 "
+    "WHEN NOT n:Indicator THEN 1 WHEN n.indicator_type = 'hash' THEN 0 ELSE 1 END) AS file_facts_off_hash"
+)
+LIST_SOURCE_ABUSEIPDB_ONLY_STATEMENT = (
+    "MATCH (n:Indicator)-[:SOURCED_FROM]->(:Source {source_id: 'abuseipdb'}) "
+    "WITH n, COUNT { (n)-[:SOURCED_FROM]->() } AS feeds "
+    "RETURN count(n) AS abuseipdb_indicators, "
+    "sum(CASE WHEN feeds = 1 AND n.targeted_countries IS NOT NULL THEN 1 ELSE 0 END) "
+    "AS abuseipdb_only_with_targeted_countries"
+)
+LIST_SOURCE_URL_STATUS_STATEMENT = (
+    "MATCH (n:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: 'urlhaus'}) "
+    "RETURN count(r) AS urlhaus_edges, "
+    "sum(CASE WHEN n.url_status IS NULL THEN CASE WHEN r.url_status IS NULL THEN 0 ELSE 1 END "
+    "WHEN r.url_status IS NULL THEN 1 WHEN n.url_status = r.url_status THEN 0 ELSE 1 END) AS url_status_differs"
+)
+LIST_SOURCE_EMPTY_LISTS_STATEMENT = (
+    "MATCH (n:Indicator) RETURN count(n) AS indicators, "
+    "sum(CASE WHEN n.yara_rules = [] OR n.sigma_rules = [] OR n.abuse_categories = [] THEN 1 ELSE 0 END) "
+    "AS indicators_with_empty_rule_lists"
+)
+
+
+def list_source_edge_facts_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Check 17v: ``(ok, detail)`` from the 17v/17x row of each list source. Fails when a source with Indicator
+    edges carries one of its always-given facts on less than ``LIST_SOURCE_MIN_SHARE`` of them (a missing
+    count fails); informational when no list source has an Indicator edge."""
+    detail: Dict[str, Any] = {"min_share": LIST_SOURCE_MIN_SHARE, "by_source": {}, "short": []}
+    judged = 0
+    for source, row in rows.items():
+        edges = row.get("list_source_edges") or 0
+        entry: Dict[str, Any] = {"edges": edges}
+        if not edges:
+            entry["exercised"] = False
+            detail["by_source"][source] = entry
+            continue
+        judged += edges
+        shares = {}
+        for place, prop in LIST_SOURCE_ALWAYS_GIVEN.get(source, ()):
+            count = row.get(f"with_{prop}")
+            share = round(count / edges, 4) if isinstance(count, int) else None
+            shares[f"{place}.{prop}"] = share
+            if share is None or share < LIST_SOURCE_MIN_SHARE:
+                detail["short"].append(f"{source}.{prop}")
+        entry["always_given_shares"] = shares
+        entry["with"] = {k[len("with_") :]: v for k, v in row.items() if k.startswith("with_")}
+        entry["largest_list"] = {k[len("largest_") :]: v for k, v in row.items() if k.startswith("largest_")}
+        for key in ("values_as_of_min", "values_as_of_max", "edges_citing_several_records"):
+            if key in row:
+                entry[key] = row[key]
+        detail["by_source"][source] = entry
+    detail["judged_edges"] = judged
+    if detail["short"]:
+        detail["hint"] = _PRE_313_HINT
+        return False, detail
+    return (None if not judged else True), detail
+
+
+def feed_fact_shapes_verdict(
+    rows: Mapping[str, Mapping[str, Any]],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Check 17x: fails on any fact value of a wrong shape (``bad_<prop>``, ``bad_detection_counts``) on the
+    edges and nodes of a list source; a missing count fails; informational when no list source has an
+    Indicator edge."""
+    bad: Dict[str, int] = {}
+    missing: List[str] = []
+    judged = 0
+    for source, row in rows.items():
+        edges = row.get("list_source_edges") or 0
+        judged += edges
+        if not edges:
+            continue
+        names = [f"bad_{f.prop}" for f in feed_facts.facts_for(source)]
+        if "detection_malicious" in {f.prop for f in feed_facts.facts_for(source)}:
+            names.append("bad_detection_counts")
+        for name in names:
+            value = row.get(name)
+            if not isinstance(value, int):
+                missing.append(f"{source}.{name}")
+            elif value:
+                bad[f"{source}.{name[len('bad_') :]}"] = value
+    detail: Dict[str, Any] = {"judged_edges": judged, "defects": bad}
+    if missing:
+        detail["missing_counts"] = missing
+    if bad or missing:
+        return False, detail
+    return (None if not judged else True), detail
+
+
+def feed_fact_precision_verdict(
+    edge_rows: Mapping[str, Mapping[str, Any]],
+    node_row: Mapping[str, Any],
+    abuseipdb_row: Mapping[str, Any],
+    url_status_row: Mapping[str, Any],
+    empty_lists_row: Mapping[str, Any],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """Check 17y: ``(ok, detail)``. Fails on (a) a registry property on the edge of a source outside its
+    sources, (b) one on a SOURCED_FROM edge whose start node is not an Indicator, (c) a node property
+    ``ip_country_code`` or an AbuseIPDB-only Indicator with ``targeted_countries``, (d) a file fact on a node
+    that is not a hash Indicator, (e) a URLhaus Indicator whose ``url_status`` differs from its edge's (a
+    null on one side counts), (f) an Indicator with ``yara_rules``, ``sigma_rules`` or ``abuse_categories``
+    equal to ``[]``. A missing count fails; informational when nothing was judged."""
+    foreign = {s: r.get("foreign_facts") for s, r in edge_rows.items() if r.get("foreign_fact_edges")}
+    defects = {
+        "a_foreign_fact_edges": sum(int(r.get("foreign_fact_edges") or 0) for r in edge_rows.values()),
+        "b_non_indicator_fact_edges": sum(int(r.get("non_indicator_fact_edges") or 0) for r in edge_rows.values()),
+        "c_nodes_with_ip_country_code": node_row.get("nodes_with_ip_country_code"),
+        "c_abuseipdb_only_with_targeted_countries": abuseipdb_row.get("abuseipdb_only_with_targeted_countries"),
+        "d_file_facts_off_hash": node_row.get("file_facts_off_hash"),
+        "e_url_status_differs": url_status_row.get("url_status_differs"),
+        "f_indicators_with_empty_rule_lists": empty_lists_row.get("indicators_with_empty_rule_lists"),
+    }
+    missing = [k for k, v in defects.items() if not isinstance(v, int)]
+    if any(not isinstance(r.get(k), int) for r in edge_rows.values() for k in ("foreign_fact_edges",)):
+        missing.append("a_foreign_fact_edges")
+    judged = {
+        "edges_with_facts": sum(int(r.get("edges_with_facts") or 0) for r in edge_rows.values()),
+        "nodes_with_file_facts": node_row.get("nodes_with_file_facts") or 0,
+        "abuseipdb_indicators": abuseipdb_row.get("abuseipdb_indicators") or 0,
+        "urlhaus_edges": url_status_row.get("urlhaus_edges") or 0,
+        "indicators": empty_lists_row.get("indicators") or 0,
+    }
+    detail: Dict[str, Any] = {"defects": defects, "judged": judged}
+    if foreign:
+        detail["foreign_facts_by_source"] = foreign
+    labels = {s: r.get("non_indicator_labels") for s, r in edge_rows.items() if r.get("non_indicator_fact_edges")}
+    if labels:
+        detail["non_indicator_labels_by_source"] = labels
+    if missing:
+        detail["missing_counts"] = sorted(set(missing))
+        return False, detail
+    if any(defects.values()):
+        return False, detail
+    return (None if not any(judged.values()) else True), detail
+
+
+def _list_source_fact_checks(rep: "Report", source_rows: List[Dict[str, Any]]) -> None:
+    """Checks 17v ``list_source_edge_facts``, 17x ``feed_fact_shapes`` and 17y ``feed_fact_precision``
+    (2026-11-28), all mandatory. One statement per source; the precision statement runs over every source
+    with SOURCED_FROM edges."""
+    fact_rows = {
+        source: _one(list_source_facts_statement(source), {"source": source}) for source in feed_facts.LIST_SOURCES
+    }
+    ok, detail = list_source_edge_facts_verdict(fact_rows)
+    rep.add("list_source_edge_facts", ok, detail)
+    ok, detail = feed_fact_shapes_verdict(fact_rows)
+    rep.add("feed_fact_shapes", ok, detail)
+    edge_props = list(feed_facts.edge_props())
+    edge_rows = {}
+    for row in source_rows:
+        source = row.get("source_id")
+        if not source or not row.get("sourced_from"):
+            continue
+        allowed = [f.prop for f in feed_facts.facts_for(source, feed_facts.PLACE_EDGE)]
+        edge_rows[source] = _one(
+            LIST_SOURCE_PRECISION_STATEMENT, {"source": source, "edge_props": edge_props, "allowed": allowed}
+        )
+    ok, detail = feed_fact_precision_verdict(
+        edge_rows,
+        _one(LIST_SOURCE_NODE_PRECISION_STATEMENT),
+        _one(LIST_SOURCE_ABUSEIPDB_ONLY_STATEMENT),
+        _one(LIST_SOURCE_URL_STATUS_STATEMENT),
+        _one(LIST_SOURCE_EMPTY_LISTS_STATEMENT),
+    )
+    rep.add("feed_fact_precision", ok, detail)
+
+
 def run_checks(
     require_ics: bool,
     require_cisa_ics: bool,
@@ -2096,6 +2391,9 @@ def run_checks(
     _ranked_description_and_aging_checks(rep)
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
     _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])
+
+    # 17v, 17x, 17y. The list-source facts on the SOURCED_FROM edges and the Indicator nodes (2026-11-28).
+    _list_source_fact_checks(rep, source_rows)
     return rep
 
 

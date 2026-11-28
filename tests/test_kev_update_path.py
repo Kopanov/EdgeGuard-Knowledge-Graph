@@ -685,4 +685,6 @@ def test_only_a_cve_write_refreshes_the_edge_record():
         source_id="alienvault_otx",
     )
     (edge_query,) = [c[0][0] for c in session.run.call_args_list if "MERGE (n)-[r:SOURCED_FROM]->(s)" in c[0][0]]
-    assert edge_query.count("r.raw_data = $raw_data") == 1, "an Indicator's edge keeps the record that created it"
+    # 2026-11-28: ``merge_indicator`` writes through the batch statement, which sets ``raw_data`` on creation only.
+    assert edge_query.count("r.raw_data = item.raw_data") == 1, "an Indicator's edge keeps the record that created it"
+    assert edge_query.index("r.raw_data = item.raw_data") < edge_query.index("SET r.confidence")

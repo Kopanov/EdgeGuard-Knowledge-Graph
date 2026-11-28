@@ -61,6 +61,8 @@ from config import (
     misp_http_headers_for_pymisp,
 )
 from cvss_selection import CVSS_VERSIONS, cvss_attack_vector, select_cvss
+from feed_facts import fold as feed_facts_fold
+from feed_facts import parse as feed_facts_parse
 from indicator_aging import BASIS_MISP_RECORDED, BASIS_SOURCE_DATE
 from ioc_normalize import MISP_IP_ATTRIBUTE_TYPES, ip_address_type
 from misp_health import MISPHealthCheck
@@ -911,7 +913,8 @@ def _item_source_refs(item: Dict, source: str) -> List[str]:
     if source == "alienvault_otx":
         record_ids = [item.get("pulse_id")] + list(item.get("report_ids") or [])
     elif source == "threatfox":
-        record_ids = [item.get("ioc_id")]
+        # 2026-11-28: every record of a merged value (``ioc_ids``, ``feed_facts.parse``), the primary first.
+        record_ids = [item.get("ioc_id")] + list(item.get("ioc_ids") or [])
     elif source == "urlhaus":
         match = _URLHAUS_ENTRY_RE.search(str(item.get("reference") or ""))
         record_ids = [match.group(1)] if match else []
@@ -1236,6 +1239,9 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                 # (``indicator_aging``). A duplicate of another source is dropped as before.
                 if item.get("indicator_type") and kept.get("indicator_type") and item.get("tag") == kept.get("tag"):
                     _merge_duplicate_report(kept, item)
+                    # 2026-11-28: and its list-source facts (``feed_facts.fold``): an ``ip-src`` and an
+                    # ``ip-dst`` copy of one address, or a second MISP copy of a value in one event.
+                    feed_facts_fold(kept, item, canonical_source_id(kept.get("tag")) or "misp")
     _dropped = sum(_dropped_by_reason.values())
     _dupes = len(items) - len(unique_items) - _dropped
     if _dropped or _dupes:
@@ -2092,6 +2098,9 @@ class MISPToNeo4jSync:
             # 0 expected), and the CVE source facts left out by a bound per field (``_count_cve_source_skips``).
             "cve_unbatched_records": 0,
             "cve_source_values_skipped": {},
+            # 2026-11-28: list-source values ``feed_facts.parse`` did not lift, "<source>|<prop>|<reason>" -> count
+            # ([FEED-FACT]); reported in the run summary, not errors (MISP keeps them).
+            "feed_facts_dropped": {},
             "errors": 0,
             "start_time": None,
             "end_time": None,
@@ -4189,6 +4198,57 @@ class MISPToNeo4jSync:
                 rel.setdefault("source_refs", list(refs))
         return item, relationships
 
+    def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
+        """Keep the list-source values ``feed_facts.parse`` did not lift from one attribute (2026-11-28) until
+        the event's parse is done (``_flush_feed_fact_drops``)."""
+        pending: List[Tuple[str, List[Tuple[str, str]], str]] = self.__dict__.setdefault("_feed_fact_pending", [])
+        pending.append((source_id, list(drops), attr_uuid))
+
+    def _flush_feed_fact_drops(self, event_id: Any, *, count: bool = True) -> None:
+        """Count and log the list-source values the event's attributes did not lift (2026-11-28).
+
+        ``stats["feed_facts_dropped"]["<source>|<prop>|<reason>"]`` (string keys, JSON-safe), the counter
+        ``edgeguard_sync_feed_fact_values_dropped_total{source,reason}`` and one ``[FEED-FACT]`` WARNING per
+        event naming the properties, reasons and the first attribute uuids, never a value. Not an error: MISP
+        keeps every value, and the run's verdict is unchanged. ``count=False`` discards what is pending (the
+        parse of unchanged attributes that only join the cross-item build).
+        """
+        pending: List[Tuple[str, List[Tuple[str, str]], str]] = self.__dict__.pop("_feed_fact_pending", [])
+        if not count or not pending:
+            return
+        by_key: Dict[str, int] = {}
+        by_metric: Dict[Tuple[str, str], int] = {}
+        uuids: List[str] = []
+        for source_id, drops, attr_uuid in pending:
+            for prop, reason in drops:
+                key = f"{source_id}|{prop}|{reason}"
+                by_key[key] = by_key.get(key, 0) + 1
+                by_metric[(source_id, reason)] = by_metric.get((source_id, reason), 0) + 1
+            if attr_uuid and attr_uuid not in uuids:
+                uuids.append(attr_uuid)
+        stats = getattr(self, "stats", None)
+        if isinstance(stats, dict):
+            totals = stats.setdefault("feed_facts_dropped", {})
+            for key, n in by_key.items():
+                totals[key] = int(totals.get(key, 0) or 0) + n
+        try:
+            from metrics_server import record_sync_feed_fact_values_dropped
+
+            for (source_id, reason), n in by_metric.items():
+                record_sync_feed_fact_values_dropped(source_id, reason, n)
+        except Exception:
+            logger.debug("Metrics recording for list-source values not lifted failed", exc_info=True)
+        parts = ", ".join(
+            f"{key.split('|')[0]}.{key.split('|')[1]} {key.split('|')[2]} ×{n}" for key, n in sorted(by_key.items())
+        )
+        logger.warning(
+            "[FEED-FACT] event %s: %d value(s) not lifted (%s; first uuids %s); MISP keeps them",
+            event_id,
+            sum(by_key.values()),
+            parts,
+            ", ".join(uuids[:3]) or "-",
+        )
+
     def _skip_unreadable_attack_value(self, value: str, attr_uuid: str, event_info: Dict) -> None:
         """Log and count a ``text`` value that starts like an ATT&CK id but holds no valid one (2026-10-20).
 
@@ -5176,12 +5236,18 @@ class MISPToNeo4jSync:
                 # vulnerability site for the rationale).
                 "confidence_score": confidence,
                 # 2026-11-07: a metadata block is never the fallback. The sync item reaches the SOURCED_FROM
-                # edge's ``raw_data``, so the whole block of an item without a pulse name or a family (SSL
-                # Blacklist, AbuseIPDB, VirusTotal, an unlabelled MalwareBazaar sample) would carry the
-                # fields that stay in MISP into the graph; a plain comment is still taken.
-                "pulse_name": otx_meta.get("pulse_name")
-                or tf_meta.get("malware_family")
-                or ("" if _METADATA_COMMENT_RE.match(raw_comment) else raw_comment),
+                # edge's ``raw_data``, so the whole block would carry the fields that stay in MISP into the graph.
+                # 2026-11-28: OTX only (the pulse's name, else a plain comment); every other source gets no
+                # ``pulse_name``: a list source's family is on its edge (``feed_facts``), and a plain comment
+                # of another source (an analyst's comment under ``misp`` included) stays in MISP.
+                **(
+                    {
+                        "pulse_name": otx_meta.get("pulse_name")
+                        or ("" if _METADATA_COMMENT_RE.match(raw_comment) else raw_comment)
+                    }
+                    if source_id == "alienvault_otx"
+                    else {}
+                ),
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
@@ -5282,6 +5348,19 @@ class MISPToNeo4jSync:
                         _clean = [str(x).strip()[:200] for x in _opt_list if isinstance(x, str) and x.strip()][:20]
                         if _clean:
                             item[_opt] = _clean
+                # 2026-11-28: the list-source facts of the registry (``feed_facts``): the edge facts, the
+                # file facts of the node and the ThreatFox record ids, each key set only with a value (one
+                # mixed or empty list fails a whole UNWIND batch). A value not lifted is counted, never an
+                # error: MISP keeps it whole.
+                _facts = feed_facts_parse(tf_meta, source_id)
+                if _facts.edge:
+                    item["feed_facts"] = _facts.edge
+                if _facts.node:
+                    item["file_facts"] = _facts.node
+                if _facts.record_ids and source_id == "threatfox":
+                    item["ioc_ids"] = _facts.record_ids
+                if _facts.drops:
+                    self._note_feed_fact_drops(source_id, _facts.drops, attr_misp_uuid)
 
             return self._with_provenance(item, relationships)
 
@@ -5872,10 +5951,6 @@ class MISPToNeo4jSync:
                 if ok:
                     self.stats["vulnerabilities_synced"] += 1
 
-            elif item.get("indicator_type") and item.get("value"):
-                if self.neo4j.merge_indicator(item, source_id=source_id):
-                    self.stats["indicators_synced"] += 1
-
             elif item_type == "malware":
                 if self.neo4j.merge_malware(item, source_id=source_id):
                     self.stats["malware_synced"] += 1
@@ -6185,6 +6260,9 @@ class MISPToNeo4jSync:
         """
         event_items: List[Dict] = []
         event_embedded_rels: List[Dict] = []
+        # 2026-11-28: values left pending by an event that failed before its flush are its own (its retry
+        # counts them again), never this event's.
+        self._flush_feed_fact_drops(event_id, count=False)
 
         for attr in attributes:
             item, rels = self.parse_attribute(attr, full_event)
@@ -6192,6 +6270,8 @@ class MISPToNeo4jSync:
                 event_items.append(item)
                 if rels:
                     event_embedded_rels.extend(rels)
+        # 2026-11-28: one [FEED-FACT] line for the event's list-source values not lifted.
+        self._flush_feed_fact_drops(event_id)
 
         if not event_items:
             logger.debug("Event %s: no parsed items, skipping Neo4j writes", event_id)
@@ -6207,6 +6287,7 @@ class MISPToNeo4jSync:
         cross_input = unique_event_items
         changed_reports = set().union(*map(_item_report_ids, unique_event_items))
         context = self._same_report_context(context_attrs, full_event, changed_reports)
+        self._flush_feed_fact_drops(event_id, count=False)  # the context is not written
         cross_reports: Optional[set] = None
         if context:
             cross_input = _dedupe_parsed_items(unique_event_items + context)
@@ -6301,6 +6382,7 @@ class MISPToNeo4jSync:
         )
         total_attrs = len(all_attributes)
         num_pages = (total_attrs + page_size - 1) // page_size
+        self._flush_feed_fact_drops(event_id, count=False)  # 2026-11-28: nothing pending of another event
 
         for page_num in range(num_pages):
             start = page_num * page_size
@@ -6358,9 +6440,12 @@ class MISPToNeo4jSync:
         del all_attributes
         gc.collect()
 
+        # 2026-11-28: one [FEED-FACT] line for the list-source values the event's pages did not lift.
+        self._flush_feed_fact_drops(event_id)
         # Incremental run: unchanged items of the same reports join the cross-item build only.
         _changed_reports = set().union(*map(_item_report_ids, _rel_items))
         _context = self._same_report_context(context_attrs, full_event, _changed_reports)
+        self._flush_feed_fact_drops(event_id, count=False)  # the context is not written
         _cross_reports: Optional[set] = None
         for _item in _context:
             _rel_items.append({k: _item.get(k) for k in _REL_KEYS if _item.get(k) is not None})
@@ -6978,6 +7063,18 @@ class MISPToNeo4jSync:
                     "Items not synced because no merge path accepted them: %d "
                     "(grep -F '[ITEM-UNROUTABLE]'; counted neither as success nor as error)",
                     items_unroutable,
+                )
+            # 2026-11-28: list-source values of TF_META not lifted into the graph (``_flush_feed_fact_drops``).
+            feed_fact_drops = self.stats.get("feed_facts_dropped") or {}
+            feed_fact_values = (
+                sum(int(v or 0) for v in feed_fact_drops.values()) if isinstance(feed_fact_drops, dict) else 0
+            )
+            if feed_fact_values:
+                logger.warning(
+                    "List-source values not lifted into the graph: %d (%s; grep -F '[FEED-FACT]'; "
+                    "MISP keeps them; not counted as errors)",
+                    feed_fact_values,
+                    ", ".join(f"{k} ×{v}" for k, v in sorted(feed_fact_drops.items())[:10]),
                 )
             # 2026-10-20: ATT&CK values with no valid ATT&CK id (``_skip_unreadable_attack_value``).
             attack_values_skipped = int(self.stats.get("attack_values_skipped", 0) or 0)

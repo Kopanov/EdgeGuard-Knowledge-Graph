@@ -925,6 +925,25 @@ class TestTheRunSummaryReportsFallbacks:
         )
         assert line.levelno == logging.INFO
 
+    def test_list_source_values_not_lifted_are_in_the_summary_and_leave_the_run_green(self, run_sync, caplog):
+        """2026-11-28: values ``feed_facts.parse`` did not lift are counted per source, property and reason; the
+        summary names them with the grep hint, as a WARNING, and the run's verdict is unchanged."""
+        drops = {"threatfox|ports|type": 2, "urlhaus|feed_tags|over_cap": 1}
+        with caplog.at_level(logging.INFO):
+            sync, ok, outcomes = run_sync(stats={"feed_facts_dropped": dict(drops)})
+        assert ok is True and outcomes == {"success": 1, "failure": []} and sync.stats["errors"] == 0
+        (line,) = [r for r in caplog.records if r.getMessage().startswith("List-source values not lifted")]
+        assert line.levelno == logging.WARNING
+        assert line.getMessage() == (
+            "List-source values not lifted into the graph: 3 (threatfox|ports|type ×2, urlhaus|feed_tags|over_cap ×1; "
+            "grep -F '[FEED-FACT]'; MISP keeps them; not counted as errors)"
+        )
+        json.dumps(sync.stats["feed_facts_dropped"])
+        with caplog.at_level(logging.INFO):
+            caplog.clear()
+            run_sync()
+        assert not [r for r in caplog.records if r.getMessage().startswith("List-source values not lifted")]
+
     def test_every_grep_hint_of_the_summary_finds_its_marker(self, run_sync, caplog, tmp_path):
         """2026-11: each grep the run summary and the failure reason print, run with the system grep over a log of
         real lines of the 730-day baseline's sync (``tests/test_grep_hints.py``) holding a line of every marker,
@@ -941,6 +960,7 @@ class TestTheRunSummaryReportsFallbacks:
             "events_paged_incomplete": 1,
             "placeholder_rejections": 2,
             "relationships_failed": 3,
+            "feed_facts_dropped": {"threatfox|ports|type": 2},
         }
         with caplog.at_level(logging.INFO):
             sync, ok, outcomes = run_sync(
@@ -962,6 +982,7 @@ class TestTheRunSummaryReportsFallbacks:
             "[MERGE-REJECT]",
             "[BATCH-PERMANENT-FAILURE]",
             "[CVE-BATCH-FALLBACK]",
+            "[FEED-FACT]",
         }, "the run printed every hint"
 
         def emitted(marker: str) -> str:
@@ -983,6 +1004,12 @@ class TestTheRunSummaryReportsFallbacks:
         lines["PAGED-FETCH-INCOMPLETE"] = [
             log_line(
                 "[PAGED-FETCH-INCOMPLETE] Event 145: /attributes/restSearch returned 99 attribute rows (top-level and object), the MISP index lists 100."
+            )
+        ]
+        lines["FEED-FACT"] = [
+            log_line(
+                "[FEED-FACT] event 147: 2 value(s) not lifted (threatfox.ports type ×2; first uuids "
+                "f7dd6a36-0ff7-4e8f-97c6-31b5d4672cac); MISP keeps them"
             )
         ]
         lines["BATCH-PERMANENT-FAILURE"] = [

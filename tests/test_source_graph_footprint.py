@@ -59,11 +59,12 @@ def path(monkeypatch: pytest.MonkeyPatch):
 
 
 def _assert_block_stays_in_misp(row: Dict[str, Any], *absent: str) -> None:
-    """2026-11-07: the edge's ``raw_data`` takes no metadata block. ``pulse_name`` falls back to a plain
-    comment only, so the TF_META of an item without a pulse name or a family (SSL Blacklist, AbuseIPDB,
-    VirusTotal, an unlabelled MalwareBazaar sample) stays in MISP with the list-source fields it holds."""
+    """2026-11-07: the edge's ``raw_data`` takes no metadata block. 2026-11-28: ``pulse_name`` is OTX's only,
+    and the list-source facts the registry lifts are on the row's ``feed_facts`` / ``file_facts`` (edge and
+    node properties), never in ``raw_data``; the fields that stay in MISP (lure names) are on neither."""
     raw = row["raw_data"]
-    assert raw["pulse_name"] == "", "no pulse name, no family, no plain comment: nothing to name"
+    assert "pulse_name" not in raw, "a list source gets no pulse_name"
+    assert not {"feed_facts", "file_facts", "ioc_ids"} & set(raw)
     text = json.dumps(raw)
     assert "TF_META" not in text
     for word in absent:
@@ -118,6 +119,35 @@ def test_virustotal_threat_label_and_rule_names_reach_the_node(path) -> None:
     assert row["last_seen_at_source"] == "2025-10-12T20:13:20+00:00"
 
 
+def test_virustotal_file_facts_are_on_the_node_and_the_counts_on_the_edge(path) -> None:
+    """2026-11-28 (constructed lookup): the file facts are node properties, the file type and the dated
+    detection counts are on VirusTotal's edge; the meaningful name stays in MISP."""
+    _attr, _sync_item, row = path(_vt_item())
+    assert row["file_facts"] == {
+        "file_md5": "0" * 32,
+        "file_sha1": "1" * 40,
+        "threat_category": "trojan",
+        "file_size": 82344,
+    }
+    facts = row["feed_facts"]
+    assert {k: facts[k] for k in ("file_type", "detection_malicious", "detection_total")} == {
+        "file_type": "ELF",
+        "detection_malicious": 48,
+        "detection_total": 63,
+    }
+    assert facts["values_as_of"].endswith("+00:00")
+    _assert_block_stays_in_misp(row, "meaningful_name", "bot.arm7")
+
+
+def test_virustotal_without_complete_counts_is_undated(path) -> None:
+    item = _vt_item(last_analysis_stats={"malicious": 48, "undetected": 14})  # suspicious / harmless missing
+    _attr, _sync_item, row = path(item)
+    facts = row["feed_facts"]
+    assert "detection_malicious" not in facts and "detection_total" not in facts
+    assert "values_as_of" not in facts, "no time-variant value, no date"
+    assert row["file_facts"]["file_sha1"] == "1" * 40
+
+
 def test_virustotal_does_not_overwrite_the_family_or_reference_of_another_source(path) -> None:
     """The node is shared with the source that reported the hash; ``coalesce(item.x, n.x)`` lets the last
     writer win, so the corroborating source must not send those two properties at all."""
@@ -156,7 +186,9 @@ def test_virustotal_item_with_nothing_structured_keeps_a_plain_comment(path) -> 
     attr, _sync_item, row = path(item)
     assert attr["comment"] == "Malicious file detected by VirusTotal", "nothing to carry: a readable comment"
     assert "threat_label" not in row and "yara_rules" not in row
-    assert row["raw_data"]["pulse_name"] == attr["comment"], "a plain comment is still the edge's pulse_name"
+    # 2026-11-28: a plain comment of a source other than OTX stays in MISP.
+    assert "pulse_name" not in row["raw_data"] and attr["comment"] not in json.dumps(row["raw_data"])
+    assert row["feed_facts"] is None and row["file_facts"] is None
 
 
 def test_one_hash_from_three_sources_is_one_node(path) -> None:
@@ -261,9 +293,50 @@ def test_urlhaus_status_and_last_online_reach_the_node(path) -> None:
         "reference": "https://urlhaus.abuse.ch/url/3500000/",
     }
     _attr, _sync_item, row = path(item)
-    assert row["url_status"] == "online" and row["last_online"] == "2026-09-01 23:10:00"
+    # 2026-11-28 (B43): the status is on the URLhaus edge, dated, and the node follows the edge.
+    assert "url_status" not in row and row["last_online"] == "2026-09-01 23:10:00"
+    assert row["feed_facts"]["url_status"] == "online"
+    assert row["feed_facts"]["values_as_of"].endswith("+00:00"), "the write time of the first report"
+    assert row["feed_facts"]["feed_tags"] == ["elf", "mirai"] and row["feed_facts"]["reporter"] == "abuse_ch"
     assert row["last_seen_at_source"] == "2026-09-01T23:10:00+00:00"
-    _assert_block_stays_in_misp(row, "as_of")
+    assert path.query().rstrip().endswith("SET n.url_status = r.url_status")
+    _assert_block_stays_in_misp(row, "as_of", "values_as_of")
+
+
+def test_otx_rows_keep_their_pulse_name(path) -> None:
+    """2026-11-28: ``pulse_name`` is OTX's: the pulse's name from OTX_META, else the attribute's plain comment."""
+    from run_misp_to_neo4j import MISPToNeo4jSync
+
+    item = {
+        "indicator_type": "domain",
+        "value": "example-c2.test",
+        "zone": ["global"],
+        "tag": "alienvault_otx",
+        "source": ["alienvault_otx"],
+        "confidence_score": 0.5,
+        "pulse_id": "6512a0b1c2d3e4f5a6b7c8d9",
+        "pulse_name": "Example pulse",
+        "pulse_tlp": "white",
+    }
+    _attr, _sync_item, row = path(item)
+    assert row["raw_data"]["pulse_name"] == "Example pulse"
+    assert row["feed_facts"] is None, "nothing is lifted from OTX"
+    sync = MISPToNeo4jSync(neo4j_client=MagicMock())
+    plain = {
+        "type": "domain",
+        "value": "example-c2.test",
+        "uuid": "u-3",
+        "comment": "Seen in an analyst's report",
+        "Tag": [{"name": "source:AlienVault-OTX"}],
+    }
+    parsed, _rels = sync.parse_attribute(plain, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28", "Tag": []})
+    assert parsed["pulse_name"] == "Seen in an analyst's report"
+    block, _rels = sync.parse_attribute(
+        {**plain, "comment": 'OTX_META:{"pulse_id": "p1"}'}, {"id": 5, "info": "EdgeGuard-alienvault_otx-2026-11-28"}
+    )
+    assert block["pulse_name"] == "", "a block is never the fallback"
+    other, _rels = sync.parse_attribute({**plain, "Tag": [{"name": "source:MISP"}]}, {"id": 5, "info": "x"})
+    assert "pulse_name" not in other, "a plain comment of another source stays in MISP"
 
 
 def test_feodo_node_carries_family_last_online_and_the_activity_window(path, monkeypatch) -> None:
