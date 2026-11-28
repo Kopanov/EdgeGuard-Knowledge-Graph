@@ -1,0 +1,274 @@
+"""The CVE and ATT&CK source facts end to end on a real Neo4j, judged by acceptance group 17w (2026-11-28).
+
+Real records go the way production takes them: NVD and KEV records of the 2026-11-07 fixtures through their
+collectors and MISPWriter, the real attributes of the test MISP (NVD, KEV, CISA ICS, OTX and ATT&CK, read on
+2026-11-28), the sync's ``parse_attribute`` and the batched CVE write or the MITRE merges, then
+``build_relationships``' ``revoked_ids`` step. ``scripts/verify_fresh_baseline.py`` then runs its 17w statements on
+this database (read transactions, as the script's Query API calls), so the Cypher, Neo4j's ``size`` and the verdicts
+are checked together; a constructed defect then fails the check that judges it.
+
+Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, refuses a
+database that holds a node this suite did not write, and gives every node the writers create the label
+``EdgeGuardIT``.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from unittest.mock import MagicMock
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent
+for _p in (REPO / "src", TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from neo4j import READ_ACCESS  # noqa: E402
+from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
+
+import build_relationships as br  # noqa: E402
+import neo4j_client  # noqa: E402
+from collectors import mitre_collector as mc  # noqa: E402
+from collectors.cisa_collector import CISACollector  # noqa: E402
+from collectors.misp_writer import MISPWriter  # noqa: E402
+from collectors.nvd_collector import NVDCollector  # noqa: E402
+from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
+
+FIXTURES = TESTS / "fixtures"
+SOURCE_TEXT = json.loads((FIXTURES / "cve_source_text_2026_11_07.json").read_text(encoding="utf-8"))
+LARGEST = json.loads((FIXTURES / "nvd_cve_2023_44487_2026_11_07.json").read_text(encoding="utf-8"))
+LIVE = json.loads((FIXTURES / "misp_cve_attack_attributes_2026_11_28.json").read_text(encoding="utf-8"))
+ATTACK = json.loads((FIXTURES / "attack_source_text_objects_2026_11_07.json").read_text(encoding="utf-8"))
+CHECKS = (
+    "description_flags_consistent",
+    "cve_cwe_names_follow_cwe",
+    "cve_nvd_source_facts",
+    "cve_kev_source_facts",
+    "cve_kev_source_facts_only_on_kev",
+    "cvss_scorer_attribution",
+    "cvss_scorer_coverage",
+    "attack_node_properties",
+    "attack_url_on_mitre_nodes",
+    "attack_platforms_and_domains_present",
+    "attack_tool_aliases_present",
+    "attack_revoked_ids_match_map",
+    "cve_attack_values_within_caps",
+)
+
+
+@pytest.fixture(scope="module")
+def raw_driver():
+    yield from open_test_database()
+
+
+@pytest.fixture
+def graph(raw_driver):
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+        session.run(
+            f"UNWIND $ids AS sid CREATE (:Source:{LABEL} {{source_id: sid}})", ids=sorted(neo4j_client.SOURCES)
+        ).consume()
+    client = neo4j_client.Neo4jClient(
+        URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
+    )
+    assert client.connect()
+    _write_records(client)
+    _label_everything(raw_driver)
+    yield client, raw_driver
+    client.close()
+
+
+def _label_everything(driver) -> None:
+    """The database held only this suite's nodes when the module started (``open_test_database``): every node the
+    writers created gets the suite's label, so the cleanup removes it."""
+    with driver.session() as session:
+        session.run(f"MATCH (n) WHERE NOT n:{LABEL} SET n:{LABEL}").consume()
+
+
+def _cve_items() -> List[Dict[str, Any]]:
+    writer, sync = MISPWriter.__new__(MISPWriter), MISPToNeo4jSync(neo4j_client=MagicMock())
+    nvd = NVDCollector.__new__(NVDCollector)
+    nvd.tag = nvd.source_name = "nvd"
+    kev = CISACollector.__new__(CISACollector)
+    kev.tag = "cisa_kev"
+    items = []
+    built = [
+        (nvd._vulnerability_item(r), "601", "EdgeGuard-nvd-2026-11-07") for r in SOURCE_TEXT["nvd"] + LARGEST["nvd"]
+    ]
+    built += [(kev._kev_item(e), "602", "EdgeGuard-cisa_kev-2026-11-07") for e in SOURCE_TEXT["kev"]]
+    for item, event_id, info in built:
+        attribute = writer.create_vulnerability_attribute(dict(item))
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, event_id + item["cve_id"])), event_id=event_id)
+        attribute["timestamp"] = "1"
+        items.append(sync.parse_attribute(attribute, {"id": event_id, "info": info, "Tag": []})[0])
+    # the real attributes, ICS before NVD (the drift case CVE-2026-64370 meets ICS's names first)
+    rows = sorted(
+        (r for r in LIVE["attributes"] if r["attribute"]["type"] == "vulnerability"),
+        key=lambda r: r["source"] != "cisa_ics",
+    )
+    for row in rows:
+        attribute = dict(row["attribute"])
+        event = attribute.pop("Event")
+        items.append(sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})[0])
+    return items
+
+
+def _attack_items() -> List[Dict[str, Any]]:
+    writer, sync = MISPWriter.__new__(MISPWriter), MISPToNeo4jSync(neo4j_client=MagicMock())
+    collector = mc.MITRECollector(misp_writer=MagicMock())
+    parsed = mc.MITRECollector._merge_domain_bundles(
+        collector._parse_bundle(
+            copy.deepcopy(ATTACK["enterprise"]), domain=mc.ATTACK_DOMAIN_ENTERPRISE, kill_chain_name="mitre-attack"
+        ),
+        collector._parse_bundle(
+            copy.deepcopy(ATTACK["ics"]), domain=mc.ATTACK_DOMAIN_ICS, kill_chain_name=mc.ICS_KILL_CHAIN_NAME
+        ),
+    )
+    builders = {
+        "techniques": "create_technique_attribute",
+        "tactics": "create_tactic_attribute",
+        "actors": "create_actor_attribute",
+        "malware": "create_malware_attribute",
+        "tools": "create_tool_attribute",
+    }
+    items = []
+    for key, builder in builders.items():
+        for item in parsed[key]:
+            attribute = getattr(writer, builder)(copy.deepcopy(item))
+            if attribute is None:
+                continue
+            attribute.update(
+                uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}:{item['name']}")), event_id="135", timestamp="1"
+            )
+            parsed_item, _ = sync.parse_attribute(
+                attribute, {"id": "135", "info": "EdgeGuard-mitre_attck-2026-11-08", "Tag": []}
+            )
+            if parsed_item:
+                items.append(parsed_item)
+    for row in LIVE["attributes"]:
+        if row["source"] == "mitre_attck":
+            attribute = dict(row["attribute"])
+            attribute.pop("Event")
+            items.append(
+                sync.parse_attribute(attribute, {"id": "135", "info": "EdgeGuard-mitre_attck-2026-11-08", "Tag": []})[0]
+            )
+    return items
+
+
+def _write_records(client) -> None:
+    items = _cve_items()
+    results = client.merge_cves_batch([(i, i["tag"]) for i in items])
+    assert results == [True] * len(items)
+    merges = {
+        "technique": "merge_technique",
+        "tactic": "merge_tactic",
+        "actor": "merge_actor",
+        "malware": "merge_malware",
+        "tool": "merge_tool",
+    }
+    for item in _attack_items():
+        assert getattr(client, merges[item["type"]])(item, source_id=item["tag"]), item.get("name")
+    # an OTX record of a MITRE malware leaves its ATT&CK facts; the revoked ids of the real map on MITRE's nodes
+    assert client.merge_malware(
+        {"name": "Industroyer2", "tag": "alienvault_otx", "source": ["alienvault_otx"]}, source_id="alienvault_otx"
+    )
+    assert br._revoked_ids_step(client) == "ok"
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location(
+        "verify_fresh_baseline_source_facts", REPO / "scripts" / "verify_fresh_baseline.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _rows(driver, statement: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    with driver.session(default_access_mode=READ_ACCESS) as session:
+        return session.execute_read(lambda tx: [r.data() for r in tx.run(statement, params or {})])
+
+
+def _judge(driver, monkeypatch, require: bool = False) -> Dict[str, Dict[str, Any]]:
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(driver, statement, params))
+    checks = {}
+    rep = vfb.Report()
+    vfb._cve_attack_source_fact_checks(rep, require)
+    for c in rep.checks:
+        checks[c["check"]] = c
+    assert set(checks) == set(CHECKS)
+    return checks
+
+
+def test_a_graph_the_writers_built_passes_group_17w(graph, monkeypatch):
+    _client, driver = graph
+    checks = _judge(driver, monkeypatch, require=True)
+    verdicts = {name: c["ok"] for name, c in checks.items()}
+    assert verdicts == {
+        **{name: True for name in CHECKS},
+        "cve_nvd_source_facts": None,  # fewer than 100 analysed NVD CVEs in this graph
+        # a warning here: of this graph's few techniques, T0829 has no platform (ATT&CK's None, dropped)
+        "attack_platforms_and_domains_present": False,
+    }, {n: checks[n]["detail"] for n, ok in verdicts.items() if ok is not True}
+    shares = checks["attack_platforms_and_domains_present"]["detail"]["shares"]
+    assert shares["groups_and_software_with_domains"] == 1.0 and shares["techniques_with_platforms"] < 1.0
+    assert not checks["attack_platforms_and_domains_present"]["mandatory"]
+    assert checks["description_flags_consistent"]["detail"]["nvd_cves_truncated"] >= 1
+    assert checks["description_flags_consistent"]["detail"]["mitre_nodes_truncated"] >= 1
+    assert checks["cve_cwe_names_follow_cwe"]["detail"]["cve_with_named_cwe"] >= 10
+    assert checks["cve_kev_source_facts"]["detail"]["kev_cves"] >= 7
+    assert checks["cvss_scorer_coverage"]["detail"]["nvd_with_scorer"] >= 5
+    assert checks["attack_url_on_mitre_nodes"]["detail"]["judged_nodes"] >= 10
+    assert checks["attack_revoked_ids_match_map"]["detail"]["judged_nodes"] >= 1
+
+
+@pytest.mark.parametrize(
+    "defect, check",
+    [
+        (
+            "MATCH (c:CVE {cve_id: 'CVE-2026-64370'}) SET c.cwe_names = ['CWE-20: Improper Input Validation']",
+            "cve_cwe_names_follow_cwe",
+        ),
+        ("MATCH (c:CVE {cve_id: 'CVE-1999-0524'}) SET c.cisa_notes = 'n'", "cve_kev_source_facts_only_on_kev"),
+        ("MATCH (c:CVE {cve_id: 'CVE-2026-20127'}) REMOVE c.cisa_forensic_triage", "cve_kev_source_facts"),
+        ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.description_length = 3", "description_flags_consistent"),
+        ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.description_truncated = null", "description_flags_consistent"),
+        (
+            "MATCH (c:CVE {cve_id: 'CVE-2014-6271'}) SET c.exploit_urls = c.exploit_urls[..3]",
+            "cve_attack_values_within_caps",
+        ),
+        (
+            "MATCH (c:CVE {cve_id: 'CVE-2014-6271'}) SET c.reference_urls = c.reference_urls + ['https://e.example/x']",
+            "cve_attack_values_within_caps",
+        ),
+        ("MATCH (m:Malware {name: 'industroyer2'}) SET m.source = ['alienvault_otx']", "attack_node_properties"),
+        ("MATCH (t:Tool {mitre_id: 'S0039'}) SET t.attack_url = t.attack_url + '/'", "attack_url_on_mitre_nodes"),
+        ("MATCH (t:Tool {mitre_id: 'S0039'}) REMOVE t.attack_url", "attack_url_on_mitre_nodes"),
+        ("MATCH (t:Technique {mitre_id: 'T1136'}) SET t.revoked_ids = ['T0001']", "attack_revoked_ids_match_map"),
+        ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.revoked_ids = ['T0001']", "attack_revoked_ids_match_map"),
+        (
+            "MATCH (:CVE {cve_id: 'CVE-2026-64370'})-[r:HAS_CVSS_v31]->(s) SET r.sources = ['cisa_ics'], s.scored_by = 'x'",
+            "cvss_scorer_attribution",
+        ),
+    ],
+)
+def test_each_constructed_defect_fails_its_check(graph, monkeypatch, defect, check):
+    _client, driver = graph
+    with driver.session() as session:
+        assert session.run(defect + " RETURN 1 AS done").single() is not None, "the defect names a node of the graph"
+    checks = _judge(driver, monkeypatch, require=True)
+    failed = {name for name, c in checks.items() if c["ok"] is False and c["mandatory"]}
+    assert failed == {check}, {n: checks[n]["detail"] for n in failed}
