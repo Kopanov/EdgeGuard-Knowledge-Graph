@@ -1,7 +1,8 @@
 """The caps on the texts the MISP -> Neo4j sync writes to the graph (2026-11-07).
 
 MISP holds the text a source gives as the collector sent it; the graph holds a short form of it. Every cut of a
-text bound for Neo4j is made here, on the sync's write path (``Neo4jClient``), never in a collector:
+description bound for Neo4j (and of KEV's notes) is made by this module's functions, on the sync's write path,
+never in a collector; the report nodes' other caps are in ``report_nodes``:
 
 - ``CVE.description`` and ``Vulnerability.description``: ``CVE_DESCRIPTION_CAP`` (1,000 characters);
 - the description of a ``Technique`` (sub-techniques included), ``Tactic``, ``ThreatActor``, ``Malware`` and
@@ -10,6 +11,11 @@ text bound for Neo4j is made here, on the sync's write path (``Neo4jClient``), n
   record's statement, ``Neo4jClient._replace_kev_only_cve_data``): ``CISA_SHORT_DESCRIPTION_CAP`` (500);
 - CISA KEV's ``notes`` (``CVE.cisa_notes``, the same statement): ``CISA_NOTES_CAP`` (1,200), cut by
   ``cap_at_separator`` after the last ``;`` within the cap (CISA separates the notes' parts with ``;``).
+- the ``summary`` of a report node (``ThreatReport``, ``VulnerabilityAdvisory``): ``cap_text`` of the record's
+  description at ``SUMMARY_CAP`` (500), with ``emphasis`` (``report_nodes``). The title (255, cut at a word end
+  by ``report_records.cut_at_word_end``), URLs, names and list items follow ``report_nodes.TEXT_CAPS`` and
+  ``report_nodes.LIST_CAPS``; a report node records ``TEXT_CAPS_VERSION`` through
+  ``report_nodes.NODE_RULES_VERSION``.
 
 ``cap_text(text, cap, older_cut=False, emphasis=False)`` returns ``(text, truncated, full_length)``:
 
