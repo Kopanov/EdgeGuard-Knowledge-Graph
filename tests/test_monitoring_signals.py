@@ -372,6 +372,7 @@ class TestNodeGauges:
         assert dag_module.run_baseline_full_sync() == {
             "synced": True,
             "report_records": {},
+            "report_items_unreadable": {},
             "report_members_unresolved": {},
         }
 

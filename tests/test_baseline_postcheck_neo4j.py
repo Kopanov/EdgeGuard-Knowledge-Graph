@@ -410,7 +410,10 @@ def _report_counts(records: int) -> dict:
 
 
 def _report_xcoms(written: Dict[str, int]) -> Dict[str, Optional[dict]]:
-    zero = {k: 0 for k in ("listed", "unchanged", "deleted_in_misp", "rejected", "invalid", "not_record", "failed")}
+    zero = {
+        k: 0
+        for k in ("listed", "unchanged", "duplicate", "deleted_in_misp", "rejected", "invalid", "not_record", "failed")
+    }
     return dict(
         XCOMS,
         **{

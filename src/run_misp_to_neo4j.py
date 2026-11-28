@@ -1977,11 +1977,15 @@ def apply_edgeguard_zone_metadata_to_stix_dict(obj_dict: Dict[str, Any], zone_la
 # (``_run_report_phase``): ``ThreatReport`` for an OTX pulse, ``VulnerabilityAdvisory`` for a CISA ICS advisory.
 # --------------------------------------------------------------------------- #
 
-# What became of each report row a run listed; ``listed`` is the sum of the others.
+# What became of each report row a run listed; ``listed`` is the sum of the others. ``written`` and ``unchanged``
+# count the accepted records, one per node; ``duplicate`` counts a row whose record another listed row of the run
+# also holds (MISP keeps one row per uuid, so only a change while the run reads gives one): one of the two is bound.
+# An item of a report answer that is no report row is no row: it is counted apart (``report_items_unreadable``).
 REPORT_ROW_OUTCOMES: Tuple[str, ...] = (
     "listed",
     "written",
     "unchanged",
+    "duplicate",
     "deleted_in_misp",
     "rejected",
     "invalid",
@@ -2056,6 +2060,9 @@ def _report_phase_stats() -> Dict[str, Any]:
         "report_rows_seen_deleted": 0,
         "report_records_description_edited": 0,
         "report_records_rejected": {source: {} for source in REPORT_STAT_SOURCES},
+        # Items of a report answer that are no report rows (``EventReports.skipped``), by the source the event's name
+        # gives: not rows, so in no row outcome; ``report_records_rejected`` counts them as ``invalid/item``.
+        "report_items_unreadable": dict.fromkeys(REPORT_STAT_SOURCES, 0),
         "report_tlp_tag_mismatch": 0,
         # Records gated without their report tags (read through the reports index, no level carried), by source.
         "report_tags_unread": {source: 0 for source in report_records.REPORT_SOURCES},
@@ -6531,12 +6538,6 @@ class MISPToNeo4jSync:
             reads = tuple(report_records.read_content(r.content, parse=r.deleted is False) for r in rows)
             kept = tuple(r._replace(content=None) for r in rows)
             inbox[key] = EventReports(key, info, orgc, event_tags, path, tags_known, True, kept, reads, skipped)
-            if skipped:
-                logger.warning(
-                    "[REPORT-SYNC-INVALID] event=%s: %d item(s) of the report answer are no report rows (skipped)",
-                    key,
-                    skipped,
-                )
         except Exception as exc:  # noqa: BLE001 — the reports never stop the event's attributes
             logger.error("[REPORT-SYNC-FAILED] event=%s stage=%s %s", key, stage, type(exc).__name__)
             inbox[key] = EventReports(key, info, orgc, event_tags, "", False, False, (), (), 0)
@@ -7070,11 +7071,13 @@ class MISPToNeo4jSync:
     ) -> Optional[List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]]]:
         """Steps 5 to 7 of the report phase: bind every row, count it, log the rejected and invalid ones per event,
         and return the accepted records (one per ``record_ref``: of two listings, the newer report timestamp, else the
-        later event). None when the writer's organisation could not be read (a report error; nothing is written).
+        later event; the other row counts ``duplicate``, ``[REPORT-SYNC-DUPLICATE]``). None when the writer's
+        organisation could not be read (a report error; nothing is written).
 
-        An item of a report answer that is no report row (``EventReports.skipped``) counts as listed and invalid
-        (``invalid/item``) under the source its event's name gives. The rows that do not bind (invalid, rejected, not
-        a record) are kept in ``_report_unbound`` for ``_restrict_unbound_report_nodes``.
+        An item of a report answer that is no report row (``EventReports.skipped``) is no row: it counts in
+        ``report_items_unreadable`` (and as ``invalid/item`` in ``report_records_rejected``) under the source its
+        event's name gives, logged per event (``[REPORT-SYNC-ITEM]``). The rows that do not bind (invalid, rejected,
+        not a record) are kept in ``_report_unbound`` for ``_restrict_unbound_report_nodes``.
 
         A systematic organisation mismatch (step 7) fails the run: a source of which no record was accepted and whose
         rows were all rejected for their organisation. On an incremental run, whose window may hold only another
@@ -7084,6 +7087,7 @@ class MISPToNeo4jSync:
         stats = self.stats
         records = stats["report_records"]
         rejected_counter = stats["report_records_rejected"]
+        unreadable_items = stats.setdefault("report_items_unreadable", {})
         org_cache: Dict[str, Any] = {}
         unbound: List[Tuple[EventReports, report_records.ReportRow, report_records.ReportRead]] = []
         self._report_unbound = unbound
@@ -7108,13 +7112,17 @@ class MISPToNeo4jSync:
             tallies: Dict[str, Dict[str, int]] = {report_records.KIND_REJECTED: {}, report_records.KIND_INVALID: {}}
             first: Dict[str, List[str]] = {report_records.KIND_REJECTED: [], report_records.KIND_INVALID: []}
             if entry.skipped:
+                items = int(entry.skipped)
                 item_source = report_records.event_source(entry.info) or REPORT_OTHER_SOURCE
-                item_counts = records.setdefault(item_source, dict.fromkeys(REPORT_ROW_OUTCOMES, 0))
-                item_counts["listed"] += int(entry.skipped)
-                item_counts[report_records.KIND_INVALID] += int(entry.skipped)
+                unreadable_items[item_source] = int(unreadable_items.get(item_source, 0) or 0) + items
                 item_reasons = rejected_counter.setdefault(item_source, {})
-                item_reasons["invalid/item"] = item_reasons.get("invalid/item", 0) + int(entry.skipped)
-                tallies[report_records.KIND_INVALID]["item"] = int(entry.skipped)
+                item_reasons["invalid/item"] = item_reasons.get("invalid/item", 0) + items
+                logger.warning(
+                    "[REPORT-SYNC-ITEM] event=%s: %d item(s) of the report answer are no report rows (not read, no row "
+                    "outcome; counted invalid/item)",
+                    entry.event_id,
+                    items,
+                )
             trusted = bool(is_attribute_creator_trusted({"Orgc": entry.orgc or {}})[0])
             for row, content in zip(entry.rows, entry.reads, strict=True):
                 source = self._report_row_source(content, entry)
@@ -7141,13 +7149,16 @@ class MISPToNeo4jSync:
                     if prior is not None:
                         newer = (row.timestamp or -1) >= (prior[1].timestamp or -1)
                         logger.warning(
-                            "[REPORT-SYNC-DUPLICATE] %s is listed in events %s and %s; the row of event %s is written",
+                            "[REPORT-SYNC-DUPLICATE] %s is listed in events %s and %s; the row of event %s is kept, "
+                            "the other counts duplicate",
                             ref,
                             prior[0].event_id,
                             entry.event_id,
                             entry.event_id if newer else prior[0].event_id,
                         )
-                        counts["unchanged"] += 1
+                        # One of the two rows is bound (one node); the other is no node, so never written or
+                        # unchanged (INV-7 compares those with the nodes).
+                        counts["duplicate"] += 1
                         if not newer:
                             continue
                     chosen[ref] = (entry, row, read)
@@ -7491,7 +7502,7 @@ class MISPToNeo4jSync:
         anywhere this run is kept (a record moved to another event), and so is a row that could not be read or bound
         (present, whatever its kind). An event whose listing holds an item the sync cannot read (an item that is no
         report row, or a row without a canonical uuid) deletes no node as absent: the unreadable item may be the
-        node's record (``[REPORT-SYNC-INVALID] ... no report node of this event deleted as absent``).
+        node's record (``[REPORT-SYNC-RECONCILE] ... no report node of this event deleted as absent``).
 
         *Global sweep*, on a full sync only, with a complete event index, no failed event, every listing complete and
         no report error so far: an EdgeGuard node none of whose ``misp_event_ids`` was listed, once every one of them
@@ -7535,9 +7546,8 @@ class MISPToNeo4jSync:
                 continue
             deleted = own_deleted(entry)
             present = {row.uuid for row in entry.rows}
-            unreadable = int(entry.skipped or 0) + sum(
-                1 for row in entry.rows if not report_records.is_canonical_uuid(row.uuid)
-            )
+            no_uuid = sum(1 for row in entry.rows if not report_records.is_canonical_uuid(row.uuid))
+            unreadable = int(entry.skipped or 0) + no_uuid
             kept_absent = 0
             for s in by_event.get(event_id, []):
                 uuid = str(s.get("uuid") or "").lower()
@@ -7551,11 +7561,13 @@ class MISPToNeo4jSync:
                         continue
                     planned[s["record_ref"]] = (s, "absent_in_event", event_id)
             if unreadable:
+                # Its own tag: [REPORT-SYNC-ITEM] and [REPORT-SYNC-INVALID] lines count the items and rows once each.
                 logger.warning(
-                    "[REPORT-SYNC-INVALID] event=%s: %d unreadable item(s); no report node of this event deleted as "
-                    "absent (%d kept)",
+                    "[REPORT-SYNC-RECONCILE] event=%s: %d item(s) that are no report rows and %d row(s) without a "
+                    "canonical uuid; no report node of this event deleted as absent (%d kept)",
                     event_id,
-                    unreadable,
+                    int(entry.skipped or 0),
+                    no_uuid,
                     kept_absent,
                 )
         per_event = len(planned)
@@ -7644,8 +7656,9 @@ class MISPToNeo4jSync:
                 self._report_error("reconcile", f"{label} {reason} event {event_id}: a delete statement failed")
 
     def _report_summary_line(self) -> Tuple[bool, str]:
-        """``(warn, line)``: the run summary's report line (``[REPORT-SYNC]``, build spec §3.7); *warn* when rows
-        were rejected, invalid or failed, or deletions were refused."""
+        """``(warn, line)``: the run summary's report line (``[REPORT-SYNC]``, build spec §3.7, with the duplicate
+        rows and the unreadable items); *warn* when rows were duplicate, rejected, invalid or failed, an item was
+        unreadable, or deletions were refused."""
         stats = self.stats
         records = stats.get("report_records") or {}
 
@@ -7661,16 +7674,18 @@ class MISPToNeo4jSync:
             if source != REPORT_OTHER_SOURCE or int((records.get(source) or {}).get("listed", 0) or 0)
         )
         refused = int(stats.get("report_deletions_refused", 0) or 0)
+        items = sum(int(n or 0) for n in (stats.get("report_items_unreadable") or {}).values())
         line = (
             f"[REPORT-SYNC] mode={stats.get('report_phase_mode') or 'none'}: {total('listed')} report rows in "
             f"{int(stats.get('report_events', 0) or 0)} events ({per_source}); {total('written')} written, "
-            f"{total('unchanged')} unchanged, {total('deleted_in_misp')} deleted in MISP, {total('rejected')} rejected, "
-            f"{total('invalid')} invalid, {total('not_record')} not records, {total('failed')} failed; "
+            f"{total('unchanged')} unchanged, {total('duplicate')} duplicates, {total('deleted_in_misp')} deleted in "
+            f"MISP, {total('rejected')} rejected, {total('invalid')} invalid, {total('not_record')} not records, "
+            f"{total('failed')} failed; {items} unreadable items; "
             f"{refused} deletions refused; links: {int(stats.get('report_links_created', 0) or 0)} created, "
             f"{int(stats.get('report_links_deleted', 0) or 0)} deleted, {unresolved} unresolved; "
             f"{int(stats.get('report_relink_deferred', 0) or 0)} re-links deferred"
         )
-        warn = (total("rejected") + total("invalid") + total("failed") + refused) > 0
+        warn = (total("duplicate") + total("rejected") + total("invalid") + total("failed") + items + refused) > 0
         return warn, line
 
     def _report_summary_extra_lines(self) -> List[str]:

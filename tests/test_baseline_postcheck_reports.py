@@ -12,6 +12,8 @@ its defect with a message that names it, and is not judged where it must not be.
 from __future__ import annotations
 
 import copy
+import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -63,11 +65,13 @@ def _outcomes(**sync: Any) -> Dict[str, Any]:
     }
     for source, values in sync.items():
         base[source].update(values)
-    zero = {k: 0 for k in ("deleted_in_misp", "rejected", "invalid", "not_record", "failed")}
+    zero = {k: 0 for k in ("duplicate", "deleted_in_misp", "rejected", "invalid", "not_record", "failed")}
     return {source: {**zero, **values} for source, values in base.items()}
 
 
-def _xcoms(sync_records: Optional[dict] = None, *, otx=None, ics=None, sync: bool = True) -> Dict[str, Any]:
+def _xcoms(
+    sync_records: Optional[dict] = None, *, otx=None, ics=None, sync: bool = True, items: Optional[dict] = None
+) -> Dict[str, Any]:
     xcoms = copy.deepcopy(shape.XCOMS_730D)
     xcoms["tier1_core.collect_otx"]["report_counts"] = otx if otx is not None else _report_counts(3151, 3151)
     xcoms["tier2_feeds.collect_cisa_ics"]["report_counts"] = ics if ics is not None else _report_counts(1030, 1030)
@@ -75,6 +79,7 @@ def _xcoms(sync_records: Optional[dict] = None, *, otx=None, ics=None, sync: boo
         xcoms["full_neo4j_sync"] = {
             "synced": True,
             "report_records": _outcomes() if sync_records is None else sync_records,
+            "report_items_unreadable": {"alienvault_otx": 0, "cisa_ics": 0, "other": 0, **(items or {})},
             "report_members_unresolved": {},
         }
     return xcoms
@@ -265,6 +270,37 @@ class TestReportRecordsReachedTheGraph:
             out.violations
         )
 
+    def test_a_duplicate_row_is_no_node_and_warns_without_failing(self, ep, monkeypatch):
+        """A record two listed rows hold is one node: the sync counts 1,030 written and 1 duplicate of 1,031 rows.
+        (b) holds, and the duplicate is a WARNING naming its log tag on a fresh baseline and an additive one."""
+        records = _outcomes(cisa_ics={"listed": 1031, "duplicate": 1})
+        for conf in (FRESH, None):
+            out = _postcheck(ep, monkeypatch, _xcoms(records), conf=conf)
+            assert out.error is None, out.violations
+            assert (
+                "[INV-7] cisa_ics: 1 report row(s) whose record another listed row also holds (one node each, not "
+                "counted as written or unchanged): grep -F '[REPORT-SYNC-DUPLICATE]' in the full_neo4j_sync log"
+            ) in _warnings(out)
+
+    def test_unreadable_items_are_no_rows_and_warn_without_failing(self, ep, monkeypatch):
+        """An item of MISP's report answer that is no report row is no row EdgeGuard wrote: (c) does not count it;
+        a WARNING names it with its own log tag, on a fresh baseline and an additive one."""
+        for conf in (FRESH, None):
+            out = _postcheck(ep, monkeypatch, _xcoms(items={"cisa_ics": 2}), conf=conf)
+            assert out.error is None, out.violations
+            assert (
+                "[INV-7] cisa_ics: 2 item(s) of MISP's report answers are no report rows and were not read"
+            ) in _warnings(out)
+            assert "grep -F '[REPORT-SYNC-ITEM]' in the full_neo4j_sync log names the events" in _warnings(out)
+        out = _postcheck(ep, monkeypatch, _xcoms(), conf=FRESH)
+        assert "[REPORT-SYNC-ITEM]" not in _warnings(out) and "[REPORT-SYNC-DUPLICATE]" not in _warnings(out)
+
+    def test_a_sync_xcom_from_before_the_item_count_is_still_judged(self, ep, monkeypatch):
+        xcoms = _xcoms()
+        del xcoms["full_neo4j_sync"]["report_items_unreadable"]
+        out = _postcheck(ep, monkeypatch, xcoms, conf=FRESH)
+        assert out.error is None, out.violations
+
     # (d)
     def test_fewer_nodes_than_the_records_misp_settled_fail(self, ep, monkeypatch):
         """The collector settled 3,151 records in MISP and the sync wrote 3,000: 151 never reached the graph."""
@@ -351,3 +387,104 @@ class TestReportRecordsReachedTheGraph:
         xcoms["full_neo4j_sync"] = {"synced": True}
         out = _postcheck(ep, monkeypatch, xcoms, conf=FRESH)
         assert "(1 violations) — INV-7." in out.message
+
+
+# --------------------------------------------------------------------------- the sync's counts, end to end
+
+
+def _tagged_counts(caplog, tag: str) -> int:
+    """The rows or items the sync's log lines of *tag* count: ``<reason>=<n>`` per event for the rejected and invalid
+    rows, ``<n> item(s)`` for the items, one line per duplicate row."""
+    total = 0
+    for record in caplog.records:
+        message = record.getMessage()
+        if not message.startswith(tag):
+            continue
+        if tag == "[REPORT-SYNC-DUPLICATE]":
+            total += 1
+        elif tag == "[REPORT-SYNC-ITEM]":
+            total += int(re.search(r": (\d+) item\(s\)", message).group(1))
+        else:
+            head = message.split(" first uuids:")[0]
+            total += sum(int(n) for reason, n in re.findall(r"(\w+)=(\d+)", head) if reason != "event")
+    return total
+
+
+@pytest.mark.report_fetch
+class TestTheSyncsCountsAgainstInv7:
+    """The real report phase (``tests/test_report_sync.py``'s doubles: the test MISP's view of event 201, 5 CISA ICS
+    records) on an empty graph, its XCom (``_sync_xcom``) handed to INV-7 of a fresh baseline whose CISA ICS collector
+    settled those 5 records (OTX pushed none, so it is not judged), with the node count the phase left. The synced
+    count is the nodes, and a fresh baseline fails only on rows EdgeGuard wrote badly, naming the tag of the log lines
+    that give the count."""
+
+    def _judge(self, ep, monkeypatch, caplog, events, **phase):
+        import test_report_sync as trs
+
+        graph = trs.ReportGraph()
+        with caplog.at_level(logging.WARNING):
+            sync = trs._phase(events, graph, "full", **phase)
+        nodes = sum(1 for node in graph.nodes.values() if node.get("label") == VA)
+        xcoms = _xcoms(otx=_report_counts(0, 0), ics=_report_counts(5, 5))
+        xcoms["full_neo4j_sync"] = ep._sync_xcom(sync)
+        rows = _report_rows(
+            **{
+                rgc.REPORT_NODE_COUNTS_QUERY: [{TR: 0, VA: nodes}],
+                rgc.REFS_RESOLVE_QUERY: [_refs_row("cisa_ics", nodes)],
+            }
+        )
+        counts = sync.stats["report_records"]["cisa_ics"]
+        assert counts["listed"] == sum(v for k, v in counts.items() if k != "listed"), "every row in one outcome"
+        return sync, counts, nodes, _postcheck(ep, monkeypatch, xcoms, rows, conf=FRESH)
+
+    def test_a_record_listed_twice_is_one_node_and_passes(self, ep, monkeypatch, caplog):
+        import test_report_sync as trs
+
+        events = trs._events(201)
+        trs._move_row(events, 0, "250")
+        events["201"]["EventReport"].insert(0, dict(events["250"]["EventReport"][0], event_id="201", timestamp="1"))
+        _sync, counts, nodes, out = self._judge(ep, monkeypatch, caplog, events)
+        assert nodes == 5 and (counts["written"], counts["unchanged"], counts["duplicate"]) == (5, 0, 1)
+        assert out.error is None, out.violations
+        assert "cisa_ics nodes 5 / synced 5 / settled 5" in "\n".join(out.lines("info"))
+        assert "grep -F '[REPORT-SYNC-DUPLICATE]'" in _warnings(out)
+        assert _tagged_counts(caplog, "[REPORT-SYNC-DUPLICATE]") == counts["duplicate"]
+
+    @pytest.mark.parametrize("form", ["null in the view", "garbled index item"])
+    def test_an_item_that_is_no_row_passes_with_a_warning(self, ep, monkeypatch, caplog, form):
+        import test_report_sync as trs
+
+        events = trs._events(201)
+        phase: Dict[str, Any] = {}
+        if form == "null in the view":
+            events["201"]["EventReport"].append(None)
+        else:
+            misp = trs.ReportMisp(events)
+            body = misp.index_body("201") + [{"EventReport": "garbled"}]
+            misp.index_answer["201"] = lambda _attempt: trs.Response(200, body)
+            phase = {"via_index": {"201"}, "misp": misp}
+        sync, counts, nodes, out = self._judge(ep, monkeypatch, caplog, events, **phase)
+        assert nodes == 5 and (counts["listed"], counts["written"], counts["invalid"]) == (5, 5, 0)
+        assert sync.stats["report_items_unreadable"]["cisa_ics"] == 1
+        assert sync.stats["report_records_rejected"]["cisa_ics"] == {"invalid/item": 1}, "the counter still counts it"
+        assert out.error is None, out.violations
+        assert "grep -F '[REPORT-SYNC-ITEM]'" in _warnings(out)
+        assert _tagged_counts(caplog, "[REPORT-SYNC-ITEM]") == 1
+        assert _tagged_counts(caplog, "[REPORT-SYNC-INVALID]") == counts["invalid"] == 0
+
+    def test_an_invalid_row_fails_through_c_with_the_tag_of_its_log_lines(self, ep, monkeypatch, caplog):
+        """Control: a row EdgeGuard wrote that the sync cannot read still fails a fresh baseline, and the
+        ``[REPORT-SYNC-INVALID]`` lines count exactly the invalid rows (C10: the uuid, never the content)."""
+        import test_report_sync as trs
+
+        events = trs._events(201)
+        events["201"]["EventReport"][0] = trs._broken_block(events["201"]["EventReport"][0])
+        _sync, counts, nodes, out = self._judge(ep, monkeypatch, caplog, events)
+        assert nodes == 4 and (counts["written"], counts["invalid"]) == (4, 1)
+        assert out.error is not None
+        assert (
+            "[INV-7] cisa_ics: 0 rejected and 1 invalid report rows in the sync of a fresh baseline, whose records "
+            "EdgeGuard wrote itself: grep -F '[REPORT-SYNC-REJECTED]' and grep -F '[REPORT-SYNC-INVALID]'"
+        ) in out.violations
+        assert _tagged_counts(caplog, "[REPORT-SYNC-INVALID]") == counts["invalid"]
+        assert _tagged_counts(caplog, "[REPORT-SYNC-REJECTED]") == counts["rejected"] == 0

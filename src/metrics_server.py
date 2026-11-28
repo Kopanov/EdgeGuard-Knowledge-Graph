@@ -442,9 +442,10 @@ SYNC_EVENTS_PAGED_INCOMPLETE = Gauge(
 
 # 2026-11-28: report records in the MISP -> Neo4j sync (``MISPToNeo4jSync._run_report_phase``). Per run, every
 # (source, outcome) pair is set, 0 when absent: the rows MISP listed (``listed``) and what became of each (written,
-# unchanged, deleted_in_misp, rejected, invalid, not_record, failed; they sum to ``listed``); the report nodes the run
-# deleted by reason; the report steps that failed (listing, writer organisation, node states, node write, links,
-# reconcile), which fail the run; and the members a report names that the graph does not hold. Read by
+# unchanged, duplicate, deleted_in_misp, rejected, invalid, not_record, failed; they sum to ``listed``; an item of a
+# report answer that is no row is in none of them, only in the rejected counter as ``invalid/item``); the report
+# nodes the run deleted by reason; the report steps that failed (listing, writer organisation, node states, node
+# write, links, reconcile), which fail the run; and the members a report names that the graph does not hold. Read by
 # EdgeGuardSyncReportErrors. ``source`` is ``alienvault_otx``, ``cisa_ics`` or ``other`` (a row of neither source).
 SYNC_REPORT_RECORDS = Gauge(
     "edgeguard_sync_report_records",
@@ -479,8 +480,9 @@ SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
 # A counter, read with a window of the sync cadence (4 days, EdgeGuardSyncReportRecordsRejected): it grows once per
 # sync that lists the row, so the alert stays on from one such sync to the next. A row in an event the next
 # incremental run does not list is not counted again until a full sync or a change to the event; the
-# [REPORT-SYNC-REJECTED] / [REPORT-SYNC-INVALID] log lines name the rows. ``reason`` is ``rejected/<step>`` or
-# ``invalid/<step>`` (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``).
+# [REPORT-SYNC-REJECTED] / [REPORT-SYNC-INVALID] log lines name the rows ([REPORT-SYNC-ITEM] the items of an answer
+# that are no rows, ``invalid/item``). ``reason`` is ``rejected/<step>`` or ``invalid/<step>``
+# (``report_records.REJECTED_REASONS`` / ``INVALID_REASONS``).
 SYNC_REPORT_RECORDS_REJECTED = Counter(
     "edgeguard_sync_report_records_rejected_total",
     "Report rows the MISP->Neo4j sync did not take into the graph because they failed binding (rejected) or could "

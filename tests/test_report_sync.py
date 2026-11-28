@@ -810,9 +810,36 @@ class TestBindingOutcomes:
             sync = _phase(events, graph, "full")
         moved = _ref_of(events["250"]["EventReport"][0])
         assert graph.nodes[moved]["misp_event_ids"] == ["250"], "the newer report timestamp wins"
-        assert "[REPORT-SYNC-DUPLICATE]" in caplog.text
-        assert sync.stats["report_records"]["cisa_ics"]["listed"] == 6
-        assert sync.stats["report_records"]["cisa_ics"]["written"] == 5
+        assert (
+            f"[REPORT-SYNC-DUPLICATE] {moved} is listed in events 201 and 250; the row of event 250 is kept, the other "
+            "counts duplicate"
+        ) in caplog.text
+        counts = sync.stats["report_records"]["cisa_ics"]
+        assert (counts["listed"], counts["written"], counts["unchanged"], counts["duplicate"]) == (6, 5, 0, 1)
+        assert counts["listed"] == sum(v for k, v in counts.items() if k != "listed")
+
+    @pytest.mark.parametrize("mode", ["full", "incremental"])
+    def test_a_record_listed_twice_counts_one_row_duplicate_and_its_node_once(self, caplog, mode):
+        """INV-7 compares written + unchanged with the nodes: the row not bound is no node, so it counts
+        ``duplicate``, never ``unchanged``. On a full run the one node is written; on an incremental run over a graph
+        that holds it with the same state it is unchanged. One ``[REPORT-SYNC-DUPLICATE]`` line per duplicate row."""
+        events = _events(201)
+        _move_row(events, 0, "250")
+        events[ICS_EVENT]["EventReport"].insert(
+            0, dict(events["250"]["EventReport"][0], event_id=ICS_EVENT, timestamp="1")
+        )
+        graph = ReportGraph()
+        if mode == "incremental":
+            _phase(copy.deepcopy(events), graph, "full")
+            caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(events, graph, mode)
+        counts = sync.stats["report_records"]["cisa_ics"]
+        assert counts["written"] + counts["unchanged"] == len(graph.nodes) == 5
+        assert counts["duplicate"] == 1
+        assert counts["listed"] == sum(v for k, v in counts.items() if k != "listed") == 6
+        lines = [r for r in caplog.records if r.getMessage().startswith("[REPORT-SYNC-DUPLICATE]")]
+        assert len(lines) == counts["duplicate"]
 
 
 # --------------------------------------------------------------------------- T4-24: order
@@ -970,9 +997,33 @@ def test_the_summary_line_counts_every_outcome(monkeypatch, caplog):
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
     assert lines[0].getMessage() == (
         "[REPORT-SYNC] mode=full: 8 report rows in 2 events (alienvault_otx 3, cisa_ics 5); 7 written, 0 unchanged, "
-        "0 deleted in MISP, 0 rejected, 1 invalid, 0 not records, 0 failed; 0 deletions refused; links: 0 created, "
-        "0 deleted, 0 unresolved; 0 re-links deferred"
+        "0 duplicates, 0 deleted in MISP, 0 rejected, 1 invalid, 0 not records, 0 failed; 0 unreadable items; "
+        "0 deletions refused; links: 0 created, 0 deleted, 0 unresolved; 0 re-links deferred"
     )
+
+
+def test_the_summary_line_counts_a_duplicate_row_and_an_unreadable_item_apart(monkeypatch, caplog):
+    """A record listed in two events and an item that is no report row: the rows still sum (6 CISA ICS rows: 5
+    written, 1 duplicate), the item is no row, and either makes the line a WARNING."""
+    events = _events(201)
+    _move_row(events, 0, "250")
+    events[ICS_EVENT]["EventReport"].insert(0, dict(events["250"]["EventReport"][0], event_id=ICS_EVENT, timestamp="1"))
+    events[ICS_EVENT]["EventReport"].append(None)
+    rows = [index_row(201), dict(index_row(201), id="250", info="EdgeGuard-cisa_ics-2026-11-14")]
+    sync = _runner(monkeypatch, ReportMisp(events), ReportGraph(), rows)
+    with caplog.at_level(logging.INFO):
+        assert sync.run(incremental=False) is True
+    lines = [r for r in caplog.records if r.getMessage().startswith("[REPORT-SYNC] mode=")]
+    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    assert (
+        lines[0]
+        .getMessage()
+        .startswith(
+            "[REPORT-SYNC] mode=full: 6 report rows in 2 events (alienvault_otx 0, cisa_ics 6); 5 written, 0 unchanged, "
+            "1 duplicates, 0 deleted in MISP, 0 rejected, 0 invalid, 0 not records, 0 failed; 1 unreadable items; "
+        )
+    )
+    assert sync.stats["report_items_unreadable"] == {"alienvault_otx": 0, "cisa_ics": 1, "other": 0}
 
 
 # --------------------------------------------------------------------------- T4-6: what the logs may hold
@@ -1137,6 +1188,8 @@ class TestRuleTables:
 
 class TestReconcileGuards:
     def test_an_item_that_is_no_row_keeps_every_node_of_its_event(self, caplog):
+        """The item is no row: it is in no row outcome (they sum to the 4 rows), counted apart and as
+        ``invalid/item``, and logged under its own tag, so ``[REPORT-SYNC-INVALID]`` lines count invalid rows only."""
         graph = _seeded_graph(201)
         events = _events(201)
         ref = _ref_of(events[ICS_EVENT]["EventReport"][2])
@@ -1145,13 +1198,19 @@ class TestReconcileGuards:
             sync = _phase(events, graph, "incremental")
         assert ref in graph.nodes and graph.deletes == []
         counts = sync.stats["report_records"]["cisa_ics"]
-        assert (counts["listed"], counts["invalid"]) == (5, 1)
+        assert (counts["listed"], counts["unchanged"], counts["invalid"]) == (4, 4, 0)
         assert counts["listed"] == sum(v for k, v in counts.items() if k != "listed")
+        assert sync.stats["report_items_unreadable"]["cisa_ics"] == 1
         assert sync.stats["report_records_rejected"]["cisa_ics"] == {"invalid/item": 1}
         assert (
-            "[REPORT-SYNC-INVALID] event=201: 1 unreadable item(s); no report node of this event deleted as absent "
-            "(1 kept)"
+            "[REPORT-SYNC-ITEM] event=201: 1 item(s) of the report answer are no report rows (not read, no row "
+            "outcome; counted invalid/item)"
         ) in caplog.text
+        assert (
+            "[REPORT-SYNC-RECONCILE] event=201: 1 item(s) that are no report rows and 0 row(s) without a canonical "
+            "uuid; no report node of this event deleted as absent (1 kept)"
+        ) in caplog.text
+        assert "[REPORT-SYNC-INVALID]" not in caplog.text
         assert sync.stats["report_errors"] == 0
 
     def test_a_garbled_index_item_keeps_every_node_of_its_event(self):
@@ -1165,16 +1224,25 @@ class TestReconcileGuards:
         sync = _phase(events, graph, "incremental", via_index={ICS_EVENT}, misp=misp)
         assert sync._report_inbox[ICS_EVENT].skipped == 1
         assert ref in graph.nodes and graph.deletes == []
-        assert sync.stats["report_records"]["cisa_ics"]["invalid"] == 1
+        assert sync.stats["report_records"]["cisa_ics"]["invalid"] == 0
+        assert sync.stats["report_records"]["cisa_ics"]["listed"] == 4
+        assert sync.stats["report_items_unreadable"]["cisa_ics"] == 1
 
-    def test_a_row_without_a_uuid_keeps_every_node_of_its_event(self):
+    def test_a_row_without_a_uuid_keeps_every_node_of_its_event(self, caplog):
         graph = _seeded_graph(201)
         events = _events(201)
         ref = _ref_of(events[ICS_EVENT]["EventReport"][0])
         del events[ICS_EVENT]["EventReport"][0]["uuid"]
-        sync = _phase(events, graph, "incremental")
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(events, graph, "incremental")
         assert ref in graph.nodes and graph.deletes == []
         assert sync.stats["report_records_rejected"]["cisa_ics"] == {"invalid/uuid": 1}
+        assert sync.stats["report_records"]["cisa_ics"]["invalid"] == 1
+        assert sync.stats["report_items_unreadable"]["cisa_ics"] == 0
+        assert (
+            "[REPORT-SYNC-RECONCILE] event=201: 0 item(s) that are no report rows and 1 row(s) without a canonical "
+            "uuid; no report node of this event deleted as absent (1 kept)"
+        ) in caplog.text
 
     def test_control_a_row_gone_from_a_readable_listing_still_deletes_its_node(self):
         graph = _seeded_graph(201)

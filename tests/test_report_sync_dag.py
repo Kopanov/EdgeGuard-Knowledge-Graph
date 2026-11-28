@@ -1,7 +1,7 @@
 """The sync tasks' XCom carries the run's report records (2026-11-28; build spec PR4-10 item 5, §3.7, §3.8; T4-22).
 
 ``run_neo4j_sync`` and the baseline's ``run_baseline_full_sync`` return ``{"synced": True, "report_records": ...,
-"report_members_unresolved": ...}`` from the run's stats: truthy for the baseline chain check, and logged by
+"report_items_unreadable": ..., "report_members_unresolved": ...}`` from the run's stats: truthy for the baseline chain check, and logged by
 ``check_neo4j_quality``. A run with rejected or invalid rows that returns True stamps ``last_sync``; a run whose report
 steps failed returns False, so the task fails and keeps ``last_sync``. The baseline's full sync creates the counter
 series at 0 before it runs (``ensure_metrics_server``).
@@ -31,6 +31,7 @@ RECORDS = {
         "listed": 3,
         "written": 2,
         "unchanged": 0,
+        "duplicate": 0,
         "deleted_in_misp": 0,
         "rejected": 1,
         "invalid": 0,
@@ -41,6 +42,7 @@ RECORDS = {
         "listed": 5,
         "written": 4,
         "unchanged": 0,
+        "duplicate": 0,
         "deleted_in_misp": 0,
         "rejected": 0,
         "invalid": 1,
@@ -49,6 +51,7 @@ RECORDS = {
     },
 }
 UNRESOLVED = {"alienvault_otx": {"indicators": 0, "cves": 0}, "cisa_ics": {"cves": 0, "sectors": 0}}
+ITEMS = {"alienvault_otx": 0, "cisa_ics": 1, "other": 0}
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +71,12 @@ class _Sync:
     order: list = []
 
     def __init__(self):
-        self.stats = {"report_records": RECORDS, "report_members_unresolved": UNRESOLVED, "report_errors": 0}
+        self.stats = {
+            "report_records": RECORDS,
+            "report_items_unreadable": ITEMS,
+            "report_members_unresolved": UNRESOLVED,
+            "report_errors": 0,
+        }
         self._last_sync_failure_reason = "1 report record step(s) failed (listing, org, ...)"
 
     def run(self, incremental=True, since=None, sector=None):
@@ -104,7 +112,12 @@ def _stamp(state_file):
 
 def test_the_scheduled_sync_returns_the_report_records_and_stamps_last_sync(dag_module, env):
     xcom = dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
-    assert xcom == {"synced": True, "report_records": RECORDS, "report_members_unresolved": UNRESOLVED}
+    assert xcom == {
+        "synced": True,
+        "report_records": RECORDS,
+        "report_items_unreadable": ITEMS,
+        "report_members_unresolved": UNRESOLVED,
+    }
     assert json.loads(json.dumps(xcom)) == xcom, "an XCom Airflow can store"
     assert _stamp(env.state_file) > env.previous, "rejected and invalid rows do not keep last_sync"
 
@@ -120,13 +133,23 @@ def test_the_baseline_full_sync_marker_carries_them_and_stays_truthy(dag_module,
     monkeypatch.setattr(dag_module, "_require_baseline_start", lambda *a, **k: None)
     monkeypatch.setattr(dag_module, "_require_baseline_lock", lambda *a, **k: None)
     marker = dag_module.run_baseline_full_sync()
-    assert marker == {"synced": True, "report_records": RECORDS, "report_members_unresolved": UNRESOLVED}
+    assert marker == {
+        "synced": True,
+        "report_records": RECORDS,
+        "report_items_unreadable": ITEMS,
+        "report_members_unresolved": UNRESOLVED,
+    }
     assert bool(marker)
     assert _Sync.order == ["ensure_metrics_server", "run"], "the counter series exist before the sync runs"
 
 
 def test_a_stand_in_without_stats_gives_empty_records(dag_module):
-    assert dag_module._sync_xcom(object()) == {"synced": True, "report_records": {}, "report_members_unresolved": {}}
+    assert dag_module._sync_xcom(object()) == {
+        "synced": True,
+        "report_records": {},
+        "report_items_unreadable": {},
+        "report_members_unresolved": {},
+    }
 
 
 def test_check_neo4j_quality_logs_the_report_records(dag_module, monkeypatch, caplog):

@@ -1678,7 +1678,8 @@ def _sync_window_overlap() -> timedelta:
 
 def _sync_xcom(sync) -> dict:
     """The XCom of a successful MISP -> Neo4j sync task (2026-11-28): ``synced`` (True: the chain checks read the
-    XCom as the task's marker, so it stays truthy), ``report_records`` (the report rows by source and outcome) and
+    XCom as the task's marker, so it stays truthy), ``report_records`` (the report rows by source and outcome),
+    ``report_items_unreadable`` (items of MISP's report answers that are no report rows, by source) and
     ``report_members_unresolved`` (members the report records name that the graph does not hold, by source and kind),
     copied from the run's stats; empty when the stats hold none."""
     stats = getattr(sync, "stats", None)
@@ -1693,9 +1694,13 @@ def _sync_xcom(sync) -> dict:
             if isinstance(inner, dict)
         }
 
+    items = stats.get("report_items_unreadable")
     return {
         "synced": True,
         "report_records": _counts(stats.get("report_records")),
+        "report_items_unreadable": (
+            {str(source): int(n or 0) for source, n in items.items()} if isinstance(items, dict) else {}
+        ),
         "report_members_unresolved": _counts(stats.get("report_members_unresolved")),
     }
 
@@ -3627,7 +3632,10 @@ def _report_record_violations(session, context, outcomes: dict[str, dict]) -> tu
     (a) the XCom holds no ``report_records`` (the sync did not read the reports): a violation;
     (b) the label's nodes are not the records the sync wrote or found unchanged: a violation on a fresh baseline,
         a WARNING on an additive one (the graph keeps what earlier runs wrote);
-    (c) rejected or invalid report rows on a fresh baseline: a violation (EdgeGuard wrote every record itself);
+    (c) rejected or invalid report rows on a fresh baseline: a violation (EdgeGuard wrote every record itself). An
+        item of MISP's report answer that is no report row (``report_items_unreadable``) is no row EdgeGuard wrote:
+        a WARNING, as is a row whose record another listed row also holds (``duplicate``: one node, never written
+        or unchanged twice); a record either hides is judged by (d) and (g);
     (d) fewer nodes than the records the collector settled in MISP (added + updated + unchanged) less the rejected
         rows: a violation; more nodes are legitimate after a resumed collector;
     (g) record references cited by the source's items that resolve to no report node and are on neither of the
@@ -3663,6 +3671,8 @@ def _report_record_violations(session, context, outcomes: dict[str, dict]) -> tu
         logger.warning("[BASELINE-POSTCHECK] XCom pull for full_neo4j_sync failed: %s", type(e).__name__)
         sync_xcom = None
     synced_records = sync_xcom.get("report_records") if isinstance(sync_xcom, dict) else None
+    unreadable_items = sync_xcom.get("report_items_unreadable") if isinstance(sync_xcom, dict) else None
+    unreadable_items = unreadable_items if isinstance(unreadable_items, dict) else {}
     try:
         from baseline_checkpoint import load_checkpoint
 
@@ -3727,6 +3737,20 @@ def _report_record_violations(session, context, outcomes: dict[str, dict]) -> tu
                 f"[INV-7] {source}: {rejected:,} rejected and {invalid:,} invalid report rows in the sync of a fresh "
                 "baseline, whose records EdgeGuard wrote itself: grep -F '[REPORT-SYNC-REJECTED]' and "
                 f"grep -F '[REPORT-SYNC-INVALID]' in the full_neo4j_sync log ({_POSTCHECK_RUNBOOK})."
+            )
+        duplicate = _whole(rows.get("duplicate")) or 0
+        if duplicate:
+            warnings.append(
+                f"[INV-7] {source}: {duplicate:,} report row(s) whose record another listed row also holds (one node "
+                "each, not counted as written or unchanged): grep -F '[REPORT-SYNC-DUPLICATE]' in the "
+                "full_neo4j_sync log names the records and their events."
+            )
+        items = _whole(unreadable_items.get(source)) or 0
+        if items:
+            warnings.append(
+                f"[INV-7] {source}: {items:,} item(s) of MISP's report answers are no report rows and were not read "
+                "(no row EdgeGuard wrote; a record one hides counts against the settled records and the cited refs): "
+                f"grep -F '[REPORT-SYNC-ITEM]' in the full_neo4j_sync log names the events ({_POSTCHECK_RUNBOOK})."
             )
         if nodes < settled - rejected:
             violations.append(

@@ -420,6 +420,7 @@ def test_the_collectors_and_full_sync_refuse_while_no_baseline_holds_the_lock(
     assert dag.run_baseline_full_sync(**context) == {
         "synced": True,
         "report_records": {},
+        "report_items_unreadable": {},
         "report_members_unresolved": {},
     }
     dag.run_baseline_collector("urlhaus", object, context=context)
@@ -485,6 +486,7 @@ def test_the_writers_run_under_this_runs_own_lock(dag, lock, sync_tasks):
     assert _baseline_task(dag, "full_neo4j_sync")(**context) == {
         "synced": True,
         "report_records": {},
+        "report_items_unreadable": {},
         "report_members_unresolved": {},
     }
     assert _baseline_task(dag, "build_relationships")(**context) == {"built": True, "returncode": 0}

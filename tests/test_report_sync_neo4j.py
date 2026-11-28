@@ -145,3 +145,25 @@ def test_full_incremental_delete_and_restore(raw_driver, database, monkeypatch):
 
     sync = _run(raw_driver, _events(), monkeypatch, incremental=True, since=SINCE)
     assert ref in _nodes(raw_driver) and _written(sync) == 1 and _written(sync, "unchanged") == 6
+
+
+def test_a_record_listed_twice_counts_its_node_once(raw_driver, database, monkeypatch):
+    """The baseline postcheck (INV-7) compares written + unchanged with the nodes Neo4j holds. A record whose row
+    event 201 lists twice (an older copy first) is one node: a full sync counts it written once and the other row
+    ``duplicate``; an incremental sync over the stored states counts it unchanged once. Every row has one outcome."""
+    events = _events()
+    rows = events["201"]["EventReport"]
+    rows.insert(0, dict(copy.deepcopy(rows[0]), timestamp="1"))
+
+    for run_args in ({"incremental": False}, {"incremental": True, "since": SINCE}):
+        sync = _run(raw_driver, copy.deepcopy(events), monkeypatch, **run_args)
+        nodes = _nodes(raw_driver)
+        assert len(nodes) == 7 and sync.stats["report_errors"] == 0
+        assert _written(sync) + _written(sync, "unchanged") == len(nodes), run_args
+        assert _written(sync, "duplicate") == 1
+        assert (
+            _written(sync, "listed")
+            == 8
+            == sum(v for counts in sync.stats["report_records"].values() for k, v in counts.items() if k != "listed")
+        )
+    assert _written(sync) == 0, "the incremental run found every stored state equal"
