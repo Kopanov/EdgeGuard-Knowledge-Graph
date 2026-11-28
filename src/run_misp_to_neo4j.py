@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 import urllib3
 
+import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
 from actor_name_hygiene import clean_actor_names
 from attack_platforms import canonical_attack_platforms
 from attack_revoked import load_revoked_ids
@@ -2027,6 +2028,10 @@ class MISPToNeo4jSync:
             # ([CVE-BATCH-FALLBACK]), and the CVEs they held; reported in the run summary, not errors.
             "cve_batch_fallbacks": 0,
             "cve_batch_fallback_cves": 0,
+            # 2026-11-28: CVE records the batched write could not take, written alone (``_count_cve_unbatched``;
+            # 0 expected), and the CVE source facts left out by a bound per field (``_count_cve_source_skips``).
+            "cve_unbatched_records": 0,
+            "cve_source_values_skipped": {},
             "errors": 0,
             "start_time": None,
             "end_time": None,
@@ -4365,6 +4370,19 @@ class MISPToNeo4jSync:
                 attr, source_id, nvd_meta=nvd_meta, event_info=event_info
             )
 
+            # 2026-11-28: the record's own ``cwe`` as the node write writes it (``_cve_node_props``), which the CWE
+            # names follow (B50), and the KEV record flag beside ``nvd_record``.
+            record_cwe = cve_source_facts.clean_cwe(nvd_meta.get("cwe"))
+            nvd_record = source_id == "nvd" and bool(nvd_meta)
+            kev_record = canonical_source_id(source_id) == "cisa_kev" and bool(nvd_meta)
+            skipped: Dict[str, int] = {}
+            reference_urls = nvd_meta.get("reference_urls", [])
+            if nvd_record:
+                nvd_facts, reference_urls, _skipped = cve_source_facts.nvd_facts(nvd_meta)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+            record_cwe_names, _skipped = cve_source_facts.record_cwe_names(nvd_meta, record_cwe, nvd_record)
+            cve_source_facts.merge_skipped(skipped, _skipped)
+
             # Single entry with zone as array for cross-zone queries
             item = {
                 "type": "vulnerability",
@@ -4389,7 +4407,9 @@ class MISPToNeo4jSync:
                 "last_seen_at_source": _ls_at_source,
                 # 2026-10: NVD's own record (an NVD attribute with NVD_META): merge_cve then sets the
                 # data only NVD supplies from it even where it is now empty (``_replace_nvd_owned_cve_data``).
-                "nvd_record": source_id == "nvd" and bool(nvd_meta),
+                "nvd_record": nvd_record,
+                # 2026-11-28: KEV's own record: merge_cve sets the facts only KEV gives (``_replace_kev_only_cve_data``).
+                "kev_record": kev_record,
                 "published": nvd_meta.get("published", ""),
                 "last_modified": nvd_meta.get("last_modified", ""),
                 "confidence_score": confidence,
@@ -4402,10 +4422,14 @@ class MISPToNeo4jSync:
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
                 "relationships": relationships,
-                # ResilMesh-compatible fields — populated when NVD_META is present
-                "cwe": nvd_meta.get("cwe", []),
+                # ResilMesh-compatible fields — populated when NVD_META is present. 2026-11-28: NVD's
+                # ``reference_urls`` are its references ranked by their tags (``cve_source_facts``); another
+                # record's are its own (a CISA ICS record's advisory URL).
+                "cwe": record_cwe,
+                # 2026-11-28: the names of the record's ``cwe`` ids (B50): NVD_META's, else the pinned list
+                "cwe_names": record_cwe_names,
                 "ref_tags": nvd_meta.get("ref_tags", []),
-                "reference_urls": nvd_meta.get("reference_urls", []),
+                "reference_urls": reference_urls,
                 "cpe_type": nvd_meta.get("cpe_type", []),
                 "result_impacts": nvd_meta.get("result_impacts", []),
                 "affected_products": nvd_meta.get("affected_products", []),
@@ -4419,11 +4443,8 @@ class MISPToNeo4jSync:
                 "cisa_action_due": nvd_meta.get("cisa_action_due", ""),
                 "cisa_required_action": nvd_meta.get("cisa_required_action", ""),
                 "cisa_vulnerability_name": nvd_meta.get("cisa_vulnerability_name", ""),
-                # PR-N13 Fix #3 rehydration: ``version_constraints`` + ``status``
-                # mirror of the NVD_META extension in ``misp_writer.py``.
-                # ``merge_cve`` in neo4j_client.py already consumes both
-                # fields when present (JSON-serialize logic at ~L2389-2431).
-                "version_constraints": nvd_meta.get("version_constraints", []),
+                # NVD's record status (``["rejected"]`` / ``["active"]``). 2026-11-28: ``version_constraints``
+                # is not read: no writer of the graph uses it, and MISP keeps the version ranges.
                 "status": nvd_meta.get("status", []),
                 # 2026-10: CISA's SSVC decision points from NVD's record; merge_cve sets them from an
                 # NVD record only (``nvd_record``), and validates them there.
@@ -4435,6 +4456,20 @@ class MISPToNeo4jSync:
             # references ``cisa_ics:<advisory id>`` (``_item_source_refs``), per sector only those of
             # the advisories that name it (``_item_zone_refs``). Only when the record carries them: NVD
             # and KEV items have none.
+            # 2026-11-28: the source facts only NVD's or KEV's record gives (``cve_source_facts``; B51, B52): never
+            # from OTX_META or a CISA ICS record (an ICS record's NVD_META vendor and product are not read).
+            if nvd_record:
+                item.update(nvd_facts)
+                payload_keys = [v.payload_key for v in CVSS_VERSIONS if item.get(v.payload_key)]
+                scorers, _skipped = cve_source_facts.cvss_scorers(nvd_meta, payload_keys)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+                item["cvss_scorers"] = scorers
+            if kev_record:
+                kev_facts, _skipped = cve_source_facts.kev_facts(nvd_meta)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+                item.update(kev_facts)
+            if skipped:
+                self._count_cve_source_skips(cve_id, skipped)
             for _meta_key in ("advisory_ids", "ics_sectors"):
                 _values = _meta_list(nvd_meta, _meta_key)
                 if _values:
@@ -5181,7 +5216,11 @@ class MISPToNeo4jSync:
         """
         records = [(v, v.get("tag", "misp")) for v in vulns]
         try:
-            results = list(self.neo4j.merge_cves_batch(records, on_fallback=self._count_cve_batch_fallback))
+            results = list(
+                self.neo4j.merge_cves_batch(
+                    records, on_fallback=self._count_cve_batch_fallback, on_unbatched=self._count_cve_unbatched
+                )
+            )
         except Exception as exc:
             logger.warning(
                 "[CVE-BATCH-FALLBACK] merge_cves_batch raised %s: %s — writing the %d CVEs one at a time",
@@ -5200,6 +5239,29 @@ class MISPToNeo4jSync:
         if len(results) != len(vulns):
             raise RuntimeError(f"merge_cves_batch returned {len(results)} results for {len(vulns)} CVEs")
         return results
+
+    def _count_cve_source_skips(self, cve_id: str, skipped: Dict[str, int]) -> None:
+        """Count the source facts of one CVE record left out by a bound (2026-11-28, ``cve_source_facts``; B52):
+        ``stats["cve_source_values_skipped"][field]``, with the first CVE id per field for the run's one summary
+        line. Ids and counts only (C10)."""
+        stats = getattr(self, "stats", None)
+        if not isinstance(stats, dict):
+            return
+        counts = stats.setdefault("cve_source_values_skipped", {})
+        first = stats.setdefault("cve_source_values_skipped_first", {})
+        for field, n in skipped.items():
+            counts[field] = int(counts.get(field, 0)) + int(n)
+            first.setdefault(field, cve_id)
+
+    def _count_cve_unbatched(self, cve_id: str) -> None:
+        """Count one CVE record the batched write could not take (2026-11-28, ``merge_cves_batch``'s
+        ``on_unbatched``): written alone, at the per-record rate; a record the sync built is a code defect. The run
+        summary reports the count and the first CVE id at WARNING."""
+        stats = getattr(self, "stats", None)
+        if not isinstance(stats, dict):
+            return
+        stats["cve_unbatched_records"] = int(stats.get("cve_unbatched_records", 0) or 0) + 1
+        stats.setdefault("cve_unbatched_first", cve_id)
 
     def _count_cve_batch_fallback(self, cves: int) -> None:
         """Count one batch of ``cves`` CVEs written one at a time after its batched write failed (2026-11).
@@ -6752,6 +6814,23 @@ class MISPToNeo4jSync:
                 cve_batch_fallbacks,
                 int(self.stats.get("cve_batch_fallback_cves", 0) or 0),
             )
+            # 2026-11-28: CVE records the batch could not take (a code defect; ``_count_cve_unbatched``).
+            cve_unbatched = int(self.stats.get("cve_unbatched_records", 0) or 0)
+            if cve_unbatched:
+                logger.warning(
+                    "[CVE-UNBATCHED] %d CVE record(s) the batched write could not take were written one at a time "
+                    "(first: %s); a record the sync built should always batch",
+                    cve_unbatched,
+                    self.stats.get("cve_unbatched_first"),
+                )
+            # 2026-11-28: CVE source facts left out by a bound (never cut; ``cve_source_facts``), one line per run.
+            cve_skips = self.stats.get("cve_source_values_skipped") or {}
+            if cve_skips:
+                first = self.stats.get("cve_source_values_skipped_first") or {}
+                logger.info(
+                    "[CVE-SOURCE-FACTS] values left out by a bound (field: count, first CVE): %s",
+                    ", ".join(f"{field}: {cve_skips[field]} ({first.get(field)})" for field in sorted(cve_skips)),
+                )
             logger.info(f"Malware synced: {self.stats['malware_synced']}")
             logger.info(f"Actors synced: {self.stats['actors_synced']}")
             logger.info(f"Techniques synced: {self.stats['techniques_synced']}")

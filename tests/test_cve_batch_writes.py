@@ -94,9 +94,42 @@ def _hosted_items() -> List[Dict[str, Any]]:
     return items
 
 
+def _source_text_items() -> List[Dict[str, Any]]:
+    """2026-11-28: the sync's items of the NVD and KEV records with the source facts of 2026-11-07
+    (``cve_source_text_2026_11_07.json``, ``nvd_cve_2023_44487_2026_11_07.json``: NVDCollector or CISACollector ->
+    MISPWriter -> parse_attribute) and of the real attributes of the test MISP (NVD, KEV, CISA ICS and OTX, read on
+    2026-11-28, ``misp_cve_attack_attributes_2026_11_28.json``)."""
+    from collectors.cisa_collector import CISACollector
+
+    fixture = json.loads((TESTS / "fixtures" / "cve_source_text_2026_11_07.json").read_text(encoding="utf-8"))
+    largest = json.loads((TESTS / "fixtures" / "nvd_cve_2023_44487_2026_11_07.json").read_text(encoding="utf-8"))
+    live = json.loads((TESTS / "fixtures" / "misp_cve_attack_attributes_2026_11_28.json").read_text(encoding="utf-8"))
+    writer, syncer = MISPWriter.__new__(MISPWriter), MISPToNeo4jSync(neo4j_client=MagicMock())
+    nvd = NVDCollector.__new__(NVDCollector)
+    nvd.tag = nvd.source_name = "nvd"
+    kev = CISACollector.__new__(CISACollector)
+    kev.tag = "cisa_kev"
+    items = []
+    for item, event in [
+        (nvd._vulnerability_item(r), {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []})
+        for r in fixture["nvd"] + largest["nvd"]
+    ] + [(kev._kev_item(e), {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "Tag": []}) for e in fixture["kev"]]:
+        attribute = writer.create_vulnerability_attribute(dict(item))
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, event["id"] + item["cve_id"])), event_id=event["id"])
+        attribute["timestamp"] = "1"
+        items.append(syncer.parse_attribute(attribute, event)[0])
+    for row in live["attributes"]:
+        attribute = dict(row["attribute"])
+        if attribute.get("type") != "vulnerability":
+            continue
+        event = attribute.pop("Event")
+        items.append(syncer.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})[0])
+    return items
+
+
 @pytest.fixture(scope="module")
 def real_items() -> List[Dict[str, Any]]:
-    items = _nvd_items() + _hosted_items()
+    items = _nvd_items() + _hosted_items() + _source_text_items()
     # A caller other than the sync may pass a source list and a tag of its own (the sync's are the source id).
     return items + [dict(items[0], source=["alienvault_otx", "nvd"], tag="otx")]
 
@@ -146,6 +179,10 @@ def _merge_cve_parameters(data: Dict[str, Any], source_id: str) -> Dict[str, Any
             found["edge"] = params
         elif "AS nvd_only" in query:
             found["nvd"] = params
+        elif "AS kev_only" in query:
+            found["kev"] = params
+        elif "AS cwe_names_follow" in query:
+            found["cwe_names"] = params
         elif "MERGE (n:CVSSv" in query:
             label = query.split("MERGE (n:", 1)[1].split(" ", 1)[0]
             found["cvss"][label] = params
@@ -222,6 +259,11 @@ class TestRowsAreMergeCveParameters:
             assert row["edge"] == single["edge"], item["cve_id"]
             assert {label: {**r["cvss"], **{k: v for k, v in r.items() if k != "cvss"}} for label, r in row["cvss"].items()} == single["cvss"]  # fmt: skip
             assert row["nvd"] == single.get("nvd"), item["cve_id"]
+            # 2026-11-28: KEV's own facts and the CWE names, each the parameters of the single write's statement.
+            assert row["kev"] == single.get("kev"), item["cve_id"]
+            assert row["cwe_names"] == single.get("cwe_names"), item["cve_id"]
+            if row["nvd"] is not None:
+                assert set(nc._NVD_ONLY_CVE_PROPS) | {"cwe_names"} <= set(row["nvd"]), item["cve_id"]
 
     def test_the_records_cover_what_a_row_can_carry(self, real_items):
         """Not vacuous: the records set and fill properties, carry TLP, descriptions of several sources, every
@@ -233,6 +275,50 @@ class TestRowsAreMergeCveParameters:
         assert {label for r in rows for label in r["cvss"]} == {"CVSSv40", "CVSSv31", "CVSSv30", "CVSSv2"}
         assert any(r["nvd"] and r["nvd"]["ssvc_exploitation"] for r in rows)
         assert any("status" in r["node"]["set_props"] for r in rows)
+
+    def test_the_records_cover_the_source_facts(self, real_items):
+        """2026-11-28: not vacuous for the source facts either: rows with each tagged list and a list cut at its cap
+        (CVE-2014-6271's 15 Exploit URLs, CVE-2023-44487's 22 Patch URLs), ranked reference URLs cut at 10, CWE names,
+        KEV's notes, a KEV short description cut at 500, a cut description and a scorer; and every real record of
+        NVD, KEV, CISA ICS and OTX batches."""
+        rows = {i["cve_id"] + "|" + i["tag"]: nc._prepare_cve_write(copy.deepcopy(i), i["tag"]) for i in real_items}
+        assert all(row is not None for row in rows.values())
+        assert {key.split("|")[1] for key in rows} >= {"nvd", "cisa_kev", "cisa_ics", "alienvault_otx"}
+        nvd = [r["nvd"] for r in rows.values() if r["nvd"]]
+        kev = [r["kev"] for r in rows.values() if r["kev"]]
+        assert any(r["exploit_urls"] for r in nvd) and any(r["advisory_urls"] for r in nvd)
+        assert rows["CVE-2014-6271|nvd"]["nvd"]["exploit_urls_truncated"] is True
+        assert rows["CVE-2023-44487|nvd"]["nvd"]["patch_urls_truncated"] is True
+        assert any(r["reference_urls_truncated"] for r in nvd) and any(r["cna_products"] for r in nvd)
+        assert any(r["cwe_names"] for r in nvd) and any(
+            r["cwe_names"]["cwe_names"] for r in rows.values() if r["cwe_names"]
+        )
+        assert any(r["cisa_notes"] for r in kev) and any(r["cisa_short_description_truncated"] for r in kev)
+        assert any(r["node"]["description_truncated"] for r in rows.values())
+        assert any(c["scored_by"] for r in rows.values() for c in r["cvss"].values())
+        # ICS and OTX records carry no NVD-only or KEV-only fact; KEV records no NVD-only one.
+        for key, row in rows.items():
+            source = key.split("|")[1]
+            if source in ("cisa_ics", "alienvault_otx", "cisa_kev"):
+                assert row["nvd"] is None, key
+            assert (row["kev"] is not None) is (source == "cisa_kev"), key
+
+    def test_raw_data_holds_no_derived_source_fact(self, real_items):
+        """2026-11-28 (B59): both paths build the same ``SOURCED_FROM.raw_data`` (``test_every_record``), the record
+        without ``cve_source_facts.CVE_SOURCE_FACT_KEYS``: the node holds those facts, MISP the source. One constant
+        serves both writers, and the records carry the facts it names."""
+        import inspect as _inspect
+
+        carried = set()
+        for item in real_items:
+            carried |= set(item) & set(nc.CVE_SOURCE_FACT_KEYS)
+            row = nc._prepare_cve_write(copy.deepcopy(item), item.get("tag", "misp"))
+            raw = json.loads(row["edge"]["raw_data"])
+            assert not set(raw) & set(nc.CVE_SOURCE_FACT_KEYS), item["cve_id"]
+            assert "version_constraints" not in raw and "reference_urls" in raw
+        assert carried >= {"nvd_vuln_status", "exploit_urls", "cwe_names", "kev_record", "cvss_scorers", "cisa_notes"}
+        for writer in (nc.Neo4jClient.merge_cve, nc._prepare_cve_write):
+            assert "CVE_SOURCE_FACT_KEYS" in _inspect.getsource(writer), writer.__name__
 
     def test_cve_node_props_lists_every_property_the_records_give(self, real_items):
         for item in real_items:
@@ -390,8 +476,17 @@ class TestOneTransactionPerBatch:
         ((begin, statements, end),) = transactions
         assert end == "COMMIT"
         assert begin.get("tx_timeout") == nc.NEO4J_READ_TIMEOUT * 1000  # milliseconds
-        # The read, the node, SOURCED_FROM, CVSS v3.1, NVD's data and the score, in merge_cve's order.
-        heads = [BATCH_AUDIT, BATCH_NODE, BATCH_SOURCED_FROM, "MERGE (n:CVSSv31", "AS nvd_only", BATCH_SCORE]
+        # The read, the node, SOURCED_FROM, the CWE names (``_cve()`` carries ``cwe``), CVSS v3.1, NVD's data and the
+        # score, in merge_cve's order (2026-11-28: the names follow ``cwe`` after the node write).
+        heads = [
+            BATCH_AUDIT,
+            BATCH_NODE,
+            BATCH_SOURCED_FROM,
+            "AS cwe_names_follow",
+            "MERGE (n:CVSSv31",
+            "AS nvd_only",
+            BATCH_SCORE,
+        ]
         assert [next(h for h in heads if h in s) for s in statements] == heads
 
     def test_batches_hold_at_most_cve_batch_size(self, bolt, monkeypatch):
@@ -439,6 +534,49 @@ class TestOneTransactionPerBatch:
         arguments = {p.name for p in named if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)}
         assert arguments == {"self", "query", "parameters", "timeout"}
         assert arguments <= nc.CVSS_PAYLOAD_RESERVED_NAMES
+
+
+class TestUnbatchedRecords:
+    """2026-11-28: a record the batch cannot take (``_prepare_cve_write`` returns None or raises) is written alone by
+    ``merge_cve``, at the per-record rate; ``on_unbatched`` names it, and the sync counts it (a code defect for a record
+    it built). A record without a resolvable CVE id is not counted: ``merge_cve`` refuses it as before."""
+
+    def test_on_unbatched_names_each_record_the_batch_cannot_take(self, bolt, monkeypatch):
+        server, client = bolt()
+        named: List[str] = []
+        bad_payload = _cve(2, cvss_v31_data="9.8")  # a payload that is no object: refused
+        reserved = _cve(3, cvss_v31_data={"base_score": 9.8, "scored_by": "x@example.org"})  # a reserved name
+        no_id = {"type": "vulnerability", "tag": "nvd"}
+        real_prepare = nc._prepare_cve_write
+
+        def prepare(data, source_id):
+            if data.get("cve_id") == "CVE-2026-1004":
+                raise ValueError("constructed")
+            return real_prepare(data, source_id)
+
+        monkeypatch.setattr(nc, "_prepare_cve_write", prepare)
+        results = client.merge_cves_batch(
+            _records(_cve(1), bad_payload, reserved, _cve(4), no_id, _cve(5)), on_unbatched=named.append
+        )
+        assert named == ["CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"]
+        # merge_cve answers for each as it always did: its CVSS write fails on the payload that is no object.
+        assert results == [True, False, True, True, False, True]
+        assert count(server.runs, SINGLE_NODE) == 3, "the three written alone"
+
+    def test_no_real_record_is_unbatched(self, bolt, real_items):
+        _server, client = bolt()
+        named: List[str] = []
+        client.merge_cves_batch(_records(*real_items[:40]), on_unbatched=named.append)
+        assert named == []
+
+    def test_the_sync_counts_them(self, bolt):
+        _server, client = bolt()
+        sync = MISPToNeo4jSync(neo4j_client=client)
+        reserved = {"base_score": 9.8, "score_type": "Primary"}  # a payload naming a reserved name
+        assert (
+            sync._merge_cves([_cve(1), _cve(2, cvss_v31_data=reserved), _cve(3, cvss_v31_data=reserved)]) == [True] * 3
+        )
+        assert sync.stats["cve_unbatched_records"] == 2 and sync.stats["cve_unbatched_first"] == "CVE-2026-1002"
 
 
 class TestRetryAndFallback:
@@ -721,6 +859,20 @@ class TestTheRunSummaryReportsFallbacks:
             "CVE batches written one CVE at a time after a failed batched write: 1 (5 CVEs; grep -F '[CVE-BATCH-FALLBACK]'"
         )
         assert line.levelno == logging.WARNING
+
+    def test_unbatched_records_are_a_warning_in_the_run_summary(self, run_sync, caplog):
+        """2026-11-28: a record the batch could not take is a code defect; the summary names the count and the first
+        CVE (here as if the run had met two), and a run without one prints no such line."""
+        with caplog.at_level(logging.INFO):
+            run_sync(stats={"cve_unbatched_records": 2, "cve_unbatched_first": "CVE-2026-1002"})
+        (line,) = [r for r in caplog.records if r.getMessage().startswith("[CVE-UNBATCHED]")]
+        assert line.levelno == logging.WARNING and "2 CVE record(s)" in line.getMessage()
+        assert "first: CVE-2026-1002" in line.getMessage()
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            sync, ok, _outcomes = run_sync()
+        assert ok is True and sync.stats["cve_unbatched_records"] == 0
+        assert not [r for r in caplog.records if r.getMessage().startswith("[CVE-UNBATCHED]")]
 
     def test_a_run_without_fallbacks_reports_zero(self, run_sync, caplog):
         with caplog.at_level(logging.INFO):

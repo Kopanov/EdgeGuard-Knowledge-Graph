@@ -191,3 +191,79 @@ def test_an_indicator_edge_keeps_the_record_that_created_it(client, raw_driver):
             )
         )
     assert json.loads(row["raw"])["reference"] == "https://otx.example/pulse/1"
+
+
+# ---------------------------------------------------------------------------------------------- KEV's own facts
+# 2026-11-28 (B51): the facts only KEV gives (``cisa_short_description``, ``cisa_notes`` and their flags,
+# ``cisa_cwes``, ``cisa_forensic_triage``, ``cisa_vendor_project``, ``cisa_product``) are set from KEV's record on
+# any node and removed when the record has none, by the KEV statement of either write path. Revisions of the real
+# 2026-10-16 entry of CVE-2022-0995 that CISA did not publish are marked "constructed".
+def _write(client, parsed: Dict[str, Any], path: str) -> None:
+    if path == "single":
+        assert client.merge_cve(parsed, source_id=parsed["tag"]) is True
+    else:
+        assert client.merge_cves_batch([(parsed, parsed["tag"])]) == [True]
+
+
+def _parsed(item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
+    parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_attribute(item), event)
+    assert parsed is not None
+    return parsed
+
+
+KEV_FACTS = (
+    "cisa_short_description",
+    "cisa_short_description_truncated",
+    "cisa_notes",
+    "cisa_notes_truncated",
+    "cisa_cwes",
+    "cisa_forensic_triage",
+    "cisa_vendor_project",
+    "cisa_product",
+)
+
+
+@pytest.mark.parametrize("path", ["single", "batch"])
+def test_kev_facts_are_set_and_a_revision_without_notes_removes_them(client, raw_driver, path):
+    _cve_node(raw_driver, DUE)
+    kev = _kev_item("2026-10-16", DUE)
+    _write(client, _parsed(kev, KEV_EVENT), path)
+    node = _node(raw_driver, DUE)
+    entry = next(e for e in FIXTURES["catalogues"]["2026-10-16"]["vulnerabilities"] if e["cveID"] == DUE)
+    assert node["cisa_notes"] == entry["notes"] and node["cisa_notes_truncated"] is False
+    assert node["cisa_cwes"] == ["CWE-787"] and node["cisa_forensic_triage"] == "Yes"
+    assert (node["cisa_vendor_project"], node["cisa_product"]) == (entry["vendorProject"], entry["product"])
+    assert node["cisa_short_description"] == entry["shortDescription"]
+    assert node["cisa_short_description_truncated"] is False
+
+    revised = dict(kev, cisa_notes="", cisa_cwes=[])  # constructed: CISA drops the notes and the CWE ids
+    _write(client, _parsed(revised, KEV_EVENT), path)
+    node = _node(raw_driver, DUE)
+    assert not {"cisa_notes", "cisa_notes_truncated", "cisa_cwes"} & set(node), "withdrawn facts leave the node"
+    assert node["cisa_forensic_triage"] == "Yes" and node["cisa_action_due"] == entry["dueDate"]
+
+
+@pytest.mark.parametrize("path", ["single", "batch"])
+def test_a_short_description_shrunk_below_the_cap_clears_its_flag(client, raw_driver, path):
+    _cve_node(raw_driver, DUE)
+    kev = _kev_item("2026-10-16", DUE)
+    long_text = (kev["description"] + " ") * 4  # constructed: a short description over 500 characters
+    assert len(long_text) > 500
+    _write(client, _parsed(dict(kev, description=long_text), KEV_EVENT), path)
+    node = _node(raw_driver, DUE)
+    assert node["cisa_short_description_truncated"] is True and len(node["cisa_short_description"]) <= 500
+    _write(client, _parsed(kev, KEV_EVENT), path)
+    node = _node(raw_driver, DUE)
+    assert node["cisa_short_description_truncated"] is False
+    assert node["cisa_short_description"] == kev["description"]
+
+
+def test_nvd_and_otx_records_never_set_a_kev_fact(client, raw_driver):
+    _cve_node(raw_driver, DUE)
+    _sync(client, _nvd_item(), NVD_EVENT)
+    assert not set(KEV_FACTS) & set(_node(raw_driver, DUE))
+    _sync(client, _kev_item("2026-10-16", DUE), KEV_EVENT)
+    kept = {k: _node(raw_driver, DUE).get(k) for k in KEV_FACTS}
+    _sync(client, _nvd_item(), NVD_EVENT)  # NVD's record again: KEV's facts stay
+    assert {k: _node(raw_driver, DUE).get(k) for k in KEV_FACTS} == kept
+    assert "cisa_notes" not in _raw_data(raw_driver, DUE, "cisa_kev"), "the node holds them, not the copy"

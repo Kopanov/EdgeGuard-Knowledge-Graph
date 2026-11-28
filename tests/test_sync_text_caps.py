@@ -469,7 +469,8 @@ class TestTodaysTexts:
         item = _synced_cve("CVE-2026-69245")
         row = nc._prepare_cve_write(copy.deepcopy(item), "nvd")
         raw = json.loads(row["edge"]["raw_data"])
-        expected = {k: v for k, v in item.items() if k != "cve_id"}
+        # 2026-11-28: the derived source facts go on the node, not into the copy (B59).
+        expected = {k: v for k, v in item.items() if k != "cve_id" and k not in nc.CVE_SOURCE_FACT_KEYS}
         expected["description"] = _capped_cve("CVE-2026-69245")
         assert raw == json.loads(json.dumps(expected, default=str))
 

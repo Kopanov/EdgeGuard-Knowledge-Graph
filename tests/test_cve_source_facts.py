@@ -404,3 +404,83 @@ def test_the_fixture_attributes_are_real_misp_rows():
     assert {r["source"] for r in LIVE["attributes"]} >= {"nvd", "cisa_kev", "cisa_ics", "mitre_attck", "alienvault_otx"}
     for row in LIVE["attributes"]:
         uuid.UUID(row["attribute"]["uuid"])
+
+
+# ------------------------------------------------------------------------------------------ the sync's parse (T13-3)
+class TestSyncParse:
+    """``parse_attribute`` on attributes MISPWriter builds from the records above and on the real attributes of the
+    test MISP: the item carries the facts the derivation gives, and only for the record that owns them."""
+
+    NVD_ONLY = set(facts.NVD_FACT_KEYS) | {"cvss_scorers"}
+    KEV_ONLY = set(facts.KEV_FACT_KEYS)
+
+    @staticmethod
+    def _parse(attribute: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
+        from unittest.mock import MagicMock
+
+        from run_misp_to_neo4j import MISPToNeo4jSync
+
+        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(dict(attribute), event)
+        assert item is not None
+        return item
+
+    def _live(self, source: str, value: str) -> Dict[str, Any]:
+        row = next(r for r in LIVE["attributes"] if r["source"] == source and r["attribute"]["value"] == value)
+        attribute = dict(row["attribute"])
+        event = attribute.pop("Event")
+        return self._parse(attribute, {"id": event["id"], "info": event["info"], "Tag": []})
+
+    @pytest.mark.parametrize("cve_id", sorted(NVD))
+    def test_an_nvd_item_carries_the_derivation(self, cve_id):
+        collector = NVDCollector.__new__(NVDCollector)
+        collector.tag = collector.source_name = "nvd"
+        attribute = WRITER.create_vulnerability_attribute(dict(collector._vulnerability_item(NVD[cve_id])))
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, cve_id)), event_id="601", timestamp="1")
+        item = self._parse(attribute, {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []})
+        meta = nvd_meta_of_comment(attribute["comment"])
+        expected, urls, _ = facts.nvd_facts(meta)
+        assert {k: item[k] for k in facts.NVD_FACT_KEYS} == expected and item["reference_urls"] == urls
+        assert (item["nvd_record"], item["kev_record"]) == (True, False)
+        assert item["cwe_names"] == (meta.get("cwe_names") or None)
+        assert "version_constraints" not in item and not self.KEV_ONLY & set(item)
+        for key, payload in ((k, item.get(k)) for k in facts.CVSS_PAYLOAD_KEYS):
+            assert not payload or not {"scored_by", "score_type"} & set(payload), key
+            assert (key in item["cvss_scorers"]) is bool(payload), key
+
+    @pytest.mark.parametrize("cve_id", sorted(KEV))
+    def test_a_kev_item_carries_the_kev_facts(self, cve_id):
+        collector = CISACollector.__new__(CISACollector)
+        collector.tag = "cisa_kev"
+        attribute = WRITER.create_vulnerability_attribute(dict(collector._kev_item(KEV[cve_id])))
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, cve_id + "k")), event_id="602", timestamp="1")
+        item = self._parse(attribute, {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "Tag": []})
+        assert (item["nvd_record"], item["kev_record"]) == (False, True)
+        assert {k: item[k] for k in facts.KEV_FACT_KEYS} == facts.kev_facts(nvd_meta_of_comment(attribute["comment"]))[
+            0
+        ]
+        assert item["cwe_names"] is None, "KEV's own ids are cisa_cwes"
+        assert not self.NVD_ONLY & set(item) and "version_constraints" not in item
+        if cve_id == "CVE-2020-11261":
+            assert len(item["cisa_product"]) == 179
+
+    def test_real_ics_items_carry_names_from_the_pinned_list_and_no_owned_fact(self):
+        for cve_id in ("CVE-2026-64370", "CVE-1999-0524"):
+            item = self._live("cisa_ics", cve_id)
+            assert (item["nvd_record"], item["kev_record"]) == (False, False)
+            assert item["cwe_names"] == cwe_names.cwe_names(item["cwe"]) and item["cwe_names"]
+            assert not (self.NVD_ONLY | self.KEV_ONLY) & set(item), "an ICS record's vendor and product are not read"
+        assert self._live("cisa_ics", "CVE-1999-0524")["reference_urls"] == [
+            "https://www.cisa.gov/news-events/ics-advisories/icsa-25-105-08"
+        ]
+
+    def test_a_real_otx_item_carries_no_owned_fact(self):
+        item = self._live("alienvault_otx", "CVE-2026-105133")
+        assert (item["nvd_record"], item["kev_record"], item["cwe_names"]) == (False, False, None)
+        assert not (self.NVD_ONLY | self.KEV_ONLY) & set(item)
+
+    def test_real_nvd_and_kev_items(self):
+        drift = self._live("nvd", "CVE-2026-64370")
+        assert drift["cwe"] == ["NVD-CWE-Other"] and drift["cwe_names"] is None
+        assert drift["nvd_vuln_status"] and drift["cvss_scorers"]
+        kev = self._live("cisa_kev", "CVE-2026-46300")
+        assert kev["kev_record"] is True and kev["cisa_notes_truncated"] is False and len(kev["cisa_notes"]) == 1099

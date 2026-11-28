@@ -63,6 +63,17 @@ HOSTED_ATTRIBUTES = [
     for attribute in json.loads(path.read_text())["misp"].values()
 ]
 NVD_EVENT = {"id": "501", "info": "EdgeGuard-nvd-2026-11-01", "date": "2026-11-01", "Tag": []}
+# 2026-11-28: records with the CVE source facts of 2026-11-07 (NVD and KEV through their collectors and MISPWriter) and
+# real attributes of the test MISP (NVD, KEV, CISA ICS and OTX, read on 2026-11-28), the ICS event before the NVD one
+# so a CVE whose NVD ``cwe`` has no named id meets ICS's names first (the B50 drift case, CVE-2026-64370).
+SOURCE_TEXT = json.loads((TESTS / "fixtures" / "cve_source_text_2026_11_07.json").read_text(encoding="utf-8"))
+LIVE_ATTRIBUTES = json.loads(
+    (TESTS / "fixtures" / "misp_cve_attack_attributes_2026_11_28.json").read_text(encoding="utf-8")
+)["attributes"]
+SOURCE_TEXT_EVENTS = (
+    {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "date": "2026-11-07", "Tag": []},
+    {"id": "602", "info": "EdgeGuard-cisa_kev-2026-11-07", "date": "2026-11-07", "Tag": []},
+)
 WRITE_TIME = {"first_imported_at", "last_updated", "imported_at", "updated_at", "created_at"}
 SYNC_LABELS = ("CVE", "CVSSv40", "CVSSv31", "CVSSv30", "CVSSv2", "Sector")
 # Both in the NVD fixture. The first exists beforehand as another system wrote it (no edgeguard_managed), with
@@ -75,11 +86,11 @@ ODD_CONFIDENCE_CVE = "CVE-2013-0261"
 RETIRED_CVE = "CVE-2026-76418"
 
 
-def _one_cve_at_a_time(self, records, *, refresh_raw_data=True, on_fallback=None):
+def _one_cve_at_a_time(self, records, *, refresh_raw_data=True, on_fallback=None, on_unbatched=None):
     """The sync's CVE write before 2026-11: ``merge_cve`` per record, its result or the exception it raised.
 
-    Takes ``merge_cves_batch``'s arguments, as the sync calls it with them (``on_fallback`` is never called: no batch
-    falls back here). A missing one would make the sync's call raise and send the per-CVE pass down the sync's own
+    Takes ``merge_cves_batch``'s arguments, as the sync calls it with them (``on_fallback`` and ``on_unbatched`` are
+    never called: no batch falls back here, and every record is written alone). A missing one would make the sync's call raise and send the per-CVE pass down the sync's own
     fallback (``tests/test_cve_batch_writes.py`` checks this without a Neo4j)."""
     results: List[Any] = []
     for data, source_id in records:
@@ -126,7 +137,43 @@ def _events() -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
         events.setdefault(event_id, ({"id": event_id, "info": info, "date": "2026-10-14", "Tag": []}, []))[1].append(
             {k: v for k, v in attribute.items() if k != "_event"}
         )
-    return [(NVD_EVENT, _nvd_attributes()), *events.values()]
+    return [(NVD_EVENT, _nvd_attributes()), *events.values(), *_source_fact_events()]
+
+
+def _source_fact_events() -> List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]:
+    """2026-11-28: the events of the records with source facts (``SOURCE_TEXT``, ``LIVE_ATTRIBUTES``)."""
+    from collectors.cisa_collector import CISACollector
+
+    writer = MISPWriter.__new__(MISPWriter)
+    nvd = NVDCollector.__new__(NVDCollector)
+    nvd.tag = nvd.source_name = "nvd"
+    kev = CISACollector.__new__(CISACollector)
+    kev.tag = "cisa_kev"
+    out = []
+    for event, items in (
+        (SOURCE_TEXT_EVENTS[0], [nvd._vulnerability_item(r) for r in SOURCE_TEXT["nvd"]]),
+        (SOURCE_TEXT_EVENTS[1], [kev._kev_item(e) for e in SOURCE_TEXT["kev"]]),
+    ):
+        attributes = []
+        for i, item in enumerate(items):
+            attribute = writer.create_vulnerability_attribute(dict(item))
+            attribute.update(
+                uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{event['id']}")),
+                event_id=event["id"],
+                timestamp=str(1795000000 + i),
+            )
+            attributes.append(attribute)
+        out.append((event, attributes))
+    live: "collections.OrderedDict[str, Tuple[Dict[str, Any], List[Dict[str, Any]]]]" = collections.OrderedDict()
+    for row in sorted(
+        (r for r in LIVE_ATTRIBUTES if r["attribute"]["type"] == "vulnerability"),
+        key=lambda r: r["source"] != "cisa_ics",
+    ):
+        attribute = dict(row["attribute"])
+        summary = attribute.pop("Event")
+        event = {"id": summary["id"], "info": summary["info"], "date": "2026-11-08", "Tag": []}
+        live.setdefault(summary["id"], (event, []))[1].append(attribute)
+    return out + list(live.values())
 
 
 # ---------------------------------------------------------------------------------------------- the database
@@ -276,6 +323,40 @@ def test_the_sync_leaves_the_graph_the_per_cve_write_leaves(client, raw_driver, 
     assert len(cves) >= len(NVD_FIXTURE)
     for prop in ("cwe", "affected_products", "ssvc_exploitation", "cisa_exploit_add", "misp_attribute_ids"):
         assert any(prop in node for node in cves.values()), prop
+    # 2026-11-28: the source facts, the CWE names, the scorer and the description's flags are compared too.
+    for prop in (
+        "nvd_vuln_status",
+        "exploit_urls",
+        "patch_urls",
+        "advisory_urls",
+        "cna_vendors",
+        "cna_products",
+        "cwe_names",
+        "cisa_short_description",
+        "cisa_notes",
+        "cisa_cwes",
+        "cisa_forensic_triage",
+        "cisa_vendor_project",
+        "cisa_product",
+        "cvss_scored_by",
+        "description_truncated",
+        "description_length",
+    ):
+        assert any(node.get(prop) not in (None, []) for node in cves.values()), prop
+    for flag in (
+        "exploit_urls_truncated",
+        "patch_urls_truncated",
+        "reference_urls_truncated",
+        "cisa_short_description_truncated",
+    ):
+        assert {node.get(flag) for node in cves.values()} >= {True, False}, flag
+    assert cves["CVE-2014-6271"]["exploit_urls_truncated"] is True and len(cves["CVE-2014-6271"]["exploit_urls"]) == 5
+    drift = cves["CVE-2026-64370"]
+    assert drift["cwe"] == ["NVD-CWE-Other"] and "cwe_names" not in drift, "the names follow the node's cwe"
+    assert cves["CVE-1999-0524"]["cwe_names"] == ["CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"]
+    assert "cisa_notes" not in cves["CVE-1999-0524"] and "nvd_vuln_status" not in cves["CVE-1999-0524"]
+    subs = [json.loads(n)[1] for n in batched_graph["nodes"] if json.loads(json.loads(n)[0])[0] == ["CVSSv31"]]
+    assert any(sub.get("scored_by") for sub in subs) and any(sub.get("score_type") for sub in subs)
     assert any(node.get("status") == ["rejected"] for node in cves.values())
     assert any(len(node.get("source", [])) > 1 for node in cves.values()), "no CVE with records of two sources"
     assert cves[PARTNER_CVE]["edgeguard_enriched"] is True and "edgeguard_managed" not in cves[PARTNER_CVE]

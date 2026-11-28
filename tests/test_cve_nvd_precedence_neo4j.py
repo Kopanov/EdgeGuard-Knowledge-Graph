@@ -403,3 +403,205 @@ def test_a_non_finite_cvss_number_in_nvd_meta_is_not_written(client, raw_driver,
     assert [k for p in nodes + rels for k in _non_finite(p)] == [], "a number that is not finite was written"
     node = _cve(raw_driver, CVE)
     assert (node["cvss_score"], node["severity"], node["cvss_version"]) == (9.8, "CRITICAL", "3.0")
+
+
+# ---------------------------------------------------------------------------------------------- 2026-11-28
+# The CVE source facts (``cve_source_facts``): NVD's own facts on any node, a null removing them (B51); the CWE names
+# that follow ``cwe`` in any order (B50); the CVSS scorer beside the payload (B56). Each through MISPWriter, the sync's
+# item and both write paths (``merge_cve`` and ``merge_cves_batch``). Values no source gave are "constructed": NVD's
+# references, CNA pair and scorer for this CVE, and a KEV entry for it.
+KEV_EVENT = {"id": 150, "info": "EdgeGuard-cisa_kev-2026-10-16", "date": "2026-10-16", "Tag": []}
+EXPLOIT = "https://github.com/example/n-tron-default-credentials"  # constructed
+ADVISORY = "https://www.redlion.net/support/security-advisories"
+NVD_ONLY = (
+    "nvd_vuln_status",
+    "exploit_urls",
+    "patch_urls",
+    "advisory_urls",
+    "cna_vendors",
+    "cna_products",
+    "exploit_urls_truncated",
+    "patch_urls_truncated",
+    "advisory_urls_truncated",
+    "reference_urls_truncated",
+)
+
+
+@pytest.fixture(params=["single", "batch"])
+def write(request, client):
+    def run(item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
+        attribute = MISPWriter.__new__(MISPWriter).create_vulnerability_attribute(copy.deepcopy(item))
+        attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
+        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, event)
+        assert parsed is not None
+        if request.param == "single":
+            assert client.merge_cve(parsed, source_id=parsed["tag"]) is True
+        else:
+            assert client.merge_cves_batch([(parsed, parsed["tag"])]) == [True]
+        return parsed
+
+    run.path = request.param  # type: ignore[attr-defined]
+    return run
+
+
+def _nvd_facts_item(**changes: Any) -> Dict[str, Any]:
+    import cwe_names
+
+    item = dict(
+        _nvd_item(),
+        nvd_vuln_status="Analyzed",
+        references=[{"url": EXPLOIT, "tags": ["Exploit"]}, {"url": ADVISORY, "tags": ["Vendor Advisory"]}],
+        affected=[{"vendor": "Red Lion", "product": "N-Tron 708M12"}],
+        cvss_scorers={"cvss_v31_data": {"scored_by": "nvd@nist.gov", "score_type": "Primary"}},
+    )
+    item.update(changes)
+    item.pop("cwe_names", None)
+    item.pop("cwe_names_version", None)
+    item.update(cwe_names.item_fields(item.get("cwe") or []))
+    return item
+
+
+def _kev_item_of_cve(**changes: Any) -> Dict[str, Any]:
+    from collectors.cisa_collector import CISACollector
+
+    collector = CISACollector.__new__(CISACollector)
+    collector.tag = "cisa_kev"
+    entry = {
+        "cveID": CVE,
+        "vendorProject": "Red Lion",
+        "product": "N-Tron 700 Series",
+        "vulnerabilityName": "Red Lion N-Tron 700 Series Use of Default Credentials",
+        "dateAdded": "2026-10-15",
+        "shortDescription": "Red Lion N-Tron 700 Series devices keep their default credentials.",
+        "requiredAction": "Apply mitigations per vendor instructions.",
+        "dueDate": "2026-11-05",
+        "knownRansomwareCampaignUse": "Unknown",
+        "notes": "https://www.redlion.net/support/security-advisories ; https://nvd.nist.gov/vuln/detail/" + CVE,
+        "cwes": ["CWE-1392"],
+        "forensicTriage": "No",
+    }  # constructed
+    entry.update(changes)
+    return collector._kev_item(entry)
+
+
+def test_an_nvd_revision_without_the_exploit_tag_removes_exploit_urls(client, raw_driver, write):
+    _nodes(raw_driver, CVE)
+    write(_nvd_facts_item(), NVD_EVENT)
+    write(_ics_item(), ICS_EVENT)
+    write(_kev_item_of_cve(), KEV_EVENT)
+    node = _cve(raw_driver, CVE)
+    assert sorted(node["source"]) == ["cisa_ics", "cisa_kev", "nvd"]
+    assert (node["exploit_urls"], node["exploit_urls_truncated"]) == ([EXPLOIT], False)
+    assert node["advisory_urls"] == [ADVISORY] and node["nvd_vuln_status"] == "Analyzed"
+    assert (node["cna_vendors"], node["cna_products"]) == (["Red Lion"], ["N-Tron 708M12"])
+    assert node["reference_urls"] == [EXPLOIT, ADVISORY] and node["reference_urls_truncated"] is False
+
+    write(_nvd_facts_item(references=[{"url": ADVISORY, "tags": ["Vendor Advisory"]}]), NVD_EVENT)
+    node = _cve(raw_driver, CVE)
+    assert "exploit_urls" not in node and "exploit_urls_truncated" not in node, "a withdrawn Exploit URL leaves"
+    assert node["advisory_urls"] == [ADVISORY] and node["cisa_notes"], "KEV's facts stay"
+
+
+def test_an_ics_record_never_sets_an_nvd_or_kev_fact(client, raw_driver, write):
+    _nodes(raw_driver, CVE)
+    write(_ics_item(), ICS_EVENT)
+    node = _cve(raw_driver, CVE)
+    assert not set(NVD_ONLY) & set(node)
+    assert not {"cisa_notes", "cisa_vendor_project", "cisa_product", "cisa_short_description"} & set(node)
+    assert node["cwe"] == ["CWE-798"] and node["cwe_names"] == ["CWE-798: Use of Hard-coded Credentials"]
+
+
+def _with_cwe(item: Dict[str, Any], cwe: List[str]) -> Dict[str, Any]:
+    return dict(item, cwe=cwe)
+
+
+@pytest.mark.parametrize("order", ["nvd_then_ics", "ics_then_nvd"])
+@pytest.mark.parametrize(
+    ("nvd_cwe", "ics_cwe", "expected"),
+    [
+        (["CWE-79"], ["CWE-20"], ["CWE-79"]),  # NVD's ids win, so do their names
+        (["NVD-CWE-noinfo"], ["CWE-79"], None),  # the B50(a) drift case: no name for NVD's placeholder
+    ],
+)
+def test_cwe_names_follow_cwe_in_either_order(client, raw_driver, write, order, nvd_cwe, ics_cwe, expected):
+    import cwe_names
+
+    _nodes(raw_driver, CVE)
+    steps = [(_nvd_facts_item(cwe=nvd_cwe), NVD_EVENT), (_with_cwe(_ics_item(), ics_cwe), ICS_EVENT)]
+    for item, event in steps if order == "nvd_then_ics" else reversed(steps):
+        write(item, event)
+    node = _cve(raw_driver, CVE)
+    assert node["cwe"] == nvd_cwe
+    assert node.get("cwe_names") == (cwe_names.cwe_names(expected) if expected else None)
+
+
+def test_an_ics_only_cve_gets_the_pinned_names_and_nvd_emptying_cwe_removes_both(client, raw_driver, write):
+    import cwe_names
+
+    _nodes(raw_driver, CVE)
+    write(_with_cwe(_ics_item(), ["CWE-20"]), ICS_EVENT)
+    assert _cve(raw_driver, CVE)["cwe_names"] == cwe_names.cwe_names(["CWE-20"])
+    other = "CVE-2026-32646"  # constructed: a CVE only NVD names
+    _nodes(raw_driver, other)
+    write(dict(_nvd_facts_item(cwe=["CWE-79"]), cve_id=other, cvss_v31_data=None, cvss_scorers={}), NVD_EVENT)
+    assert _cve(raw_driver, other)["cwe_names"] == cwe_names.cwe_names(["CWE-79"])
+    write(dict(_nvd_facts_item(cwe=[]), cve_id=other, cvss_v31_data=None, cvss_scorers={}), NVD_EVENT)
+    node = _cve(raw_driver, other)
+    assert "cwe" not in node and "cwe_names" not in node, "the revision that empties cwe removes the names too"
+
+
+def test_a_partner_write_with_cwe_names_its_list(client, raw_driver):
+    import cwe_names
+
+    _nodes(raw_driver, CVE)
+    _sync(client, _nvd_facts_item(cwe=["CWE-79"]), NVD_EVENT)
+    assert client.merge_resilmesh_cve({"cve_id": CVE, "cwe": ["CWE-20", "CWE-1392"]})
+    node = _cve(raw_driver, CVE)
+    assert node["cwe"] == ["CWE-20", "CWE-1392"] and node["cwe_names"] == cwe_names.cwe_names(["CWE-20", "CWE-1392"])
+    assert client.merge_resilmesh_cve({"cve_id": CVE, "description": "no cwe in this call"})
+    assert _cve(raw_driver, CVE)["cwe_names"] == cwe_names.cwe_names(["CWE-20", "CWE-1392"])
+
+
+def test_the_scorer_follows_whose_payload_the_sub_node_holds(client, raw_driver, write):
+    """B56: NVD's write sets the scorer; CISA ICS's write keeps NVD's on a sub-node NVD asserted; after NVD leaves
+    the shared sub-node the sub-node keeps NVD's payload and scorer (the window until CISA ICS's next record), and
+    that record sets CISA ICS's payload and clears the scorer. ``cvss_scored_by`` always names the sub-node's."""
+    _nodes(raw_driver, CVE)
+    write(_nvd_facts_item(), NVD_EVENT)
+    props, _, _ = _cvss31(raw_driver, CVE)
+    assert (props["scored_by"], props["score_type"]) == ("nvd@nist.gov", "Primary")
+    assert _cve(raw_driver, CVE)["cvss_scored_by"] == "nvd@nist.gov"
+
+    write(_ics_item(), ICS_EVENT)
+    props, sources, _ = _cvss31(raw_driver, CVE)
+    assert props["scored_by"] == "nvd@nist.gov" and sources == ["cisa_ics", "nvd"] and props["base_score"] == 9.8
+
+    withdrawn = _nvd_facts_item(cvss_scorers={})
+    del withdrawn["cvss_v31_data"]
+    write(withdrawn, NVD_EVENT)
+    props, sources, _ = _cvss31(raw_driver, CVE)
+    assert sources == ["cisa_ics"] and props["base_score"] == 9.8 and props["scored_by"] == "nvd@nist.gov", "window"
+    assert _cve(raw_driver, CVE)["cvss_scored_by"] == "nvd@nist.gov"
+
+    write(_ics_item(), ICS_EVENT)
+    props, _, _ = _cvss31(raw_driver, CVE)
+    assert props["base_score"] == 6.0 and "scored_by" not in props and "score_type" not in props
+    node = _cve(raw_driver, CVE)
+    assert node["cvss_score"] == 6.0 and "cvss_scored_by" not in node
+
+
+def test_a_payload_naming_the_scorer_is_dropped_by_the_sync(client, raw_driver, caplog):
+    """The reserved names (``CVSS_PAYLOAD_RESERVED_NAMES``): ``_meta_cvss_payload`` drops ``scored_by`` from a payload
+    (logged with the CVE), and ``_prepare_cve_write`` refuses a record that still carries it."""
+    import logging
+
+    item = _nvd_facts_item()
+    item["cvss_v31_data"] = dict(NVD_V31, scored_by="forged@example.org")  # constructed
+    _nodes(raw_driver, CVE)
+    with caplog.at_level(logging.WARNING):
+        parsed = _sync(client, item, NVD_EVENT)
+    assert "scored_by" not in parsed["cvss_v31_data"]
+    assert any("[META]" in r.getMessage() and CVE in r.getMessage() for r in caplog.records)
+    props, _, _ = _cvss31(raw_driver, CVE)
+    assert props["scored_by"] == "nvd@nist.gov"
+    assert neo4j_client._prepare_cve_write(dict(parsed, cvss_v31_data=dict(NVD_V31, scored_by="x")), "nvd") is None

@@ -33,7 +33,9 @@ except ImportError:
 # Deterministic per-node UUIDs for cross-environment traceability — see
 # src/node_identity.py for the namespace, canonicalization rules, and the
 # per-label natural-key map.
+import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
+from cve_source_facts import CVE_SOURCE_FACT_KEYS  # noqa: E402  — 2026-11-28: kept out of ``raw_data`` (B59)
 from cvss_selection import (  # noqa: E402
     ATTACK_VECTOR_SPELLINGS,
     CVSS_VERSIONS,
@@ -1090,6 +1092,8 @@ def _cve_score_from_cvss_query(cve_id: str) -> str:
         f"MATCH (c:CVE {{cve_id: {cve_id}}})\n"
         f"{_cve_cvss_selection_cypher('c')}\n"
         "SET c.cvss_score = best[0].base_score,\n"
+        # 2026-11-28: who scored the CVSS metric that gives ``cvss_score`` (the sub-node's ``scored_by``), set with it
+        "    c.cvss_scored_by = best[0].scored_by,\n"
         "    c.cvss_version = best[1],\n"
         f"    c.severity = {_cve_severity_from_best_cypher()},\n"
         f"    c.attack_vector = {_cve_attack_vector_from_best_cypher()}"
@@ -1124,6 +1128,39 @@ _KEV_OWNED_CVE_PROPS = ("cisa_exploit_add", "cisa_action_due", "cisa_required_ac
 # (``Neo4jClient.merge_cves_batch``); a record with any other property is written by ``merge_cve``.
 _CVE_NODE_PROPS = (
     _KEV_OWNED_CVE_PROPS + ("known_ransomware_use",) + _CVE_RECORD_DATE_PROPS + _NVD_OWNED_CVE_LISTS + ("status",)
+)
+# 2026-11-28: the facts only NVD's record gives (``cve_source_facts``, B51): set from NVD's record on any CVE node, a
+# null removing the property (the NVD statement, ``_nvd_owned_cve_statement``), as the SSVC decision points are.
+_NVD_ONLY_CVE_LISTS = ("exploit_urls", "patch_urls", "advisory_urls", "cna_vendors", "cna_products")
+_NVD_ONLY_CVE_PROPS = (
+    ("nvd_vuln_status",)
+    + _NVD_ONLY_CVE_LISTS
+    + (
+        "exploit_urls_truncated",
+        "patch_urls_truncated",
+        "advisory_urls_truncated",
+        "reference_urls_truncated",
+    )
+)
+# The list a ``_truncated`` flag of ``_NVD_ONLY_CVE_PROPS`` belongs to (``reference_urls`` is an NVD-owned list).
+_NVD_ONLY_FLAG_LISTS = {
+    "exploit_urls_truncated": "exploit_urls",
+    "patch_urls_truncated": "patch_urls",
+    "advisory_urls_truncated": "advisory_urls",
+    "reference_urls_truncated": "reference_urls",
+}
+# 2026-11-28: the facts only CISA KEV's record gives: set from KEV's record on any CVE node, a null removing the
+# property (the KEV statement, ``_kev_only_cve_statement``). The four ``_KEV_OWNED_CVE_PROPS`` keep their fill rule.
+_KEV_ONLY_CVE_TEXTS = ("cisa_short_description", "cisa_notes")
+_KEV_ONLY_CVE_PROPS = (
+    "cisa_short_description",
+    "cisa_short_description_truncated",
+    "cisa_notes",
+    "cisa_notes_truncated",
+    "cisa_cwes",
+    "cisa_forensic_triage",
+    "cisa_vendor_project",
+    "cisa_product",
 )
 
 
@@ -1533,6 +1570,9 @@ CVSS_PAYLOAD_RESERVED_NAMES = frozenset(
         "query",
         "parameters",
         "timeout",
+        # 2026-11-28: who scored the payload travels beside it (``_cvss_scorer_items``), never inside it.
+        "scored_by",
+        "score_type",
     }
 )
 
@@ -1672,7 +1712,11 @@ def _nvd_owned_cve_statement(p: Callable[[str], str], *, carry: str = "") -> str
     ``_cvss_sub_node_statement``."""
     set_clause = ", ".join(
         [f"c.{prop} = CASE WHEN nvd_only THEN {p(prop)} ELSE c.{prop} END" for prop in _NVD_OWNED_CVE_LISTS]
+        # 2026-11-28: on a node only NVD names, the names of the record's CWE ids go with its ``cwe`` (B50).
+        + [f"c.cwe_names = CASE WHEN nvd_only THEN {p('cwe_names')} ELSE c.cwe_names END"]
         + [f"c.{prop} = {p(prop)}" for prop, _ in _NVD_SSVC_PROPERTIES.values()]
+        # 2026-11-28: the facts only NVD gives, set on any node, a null removing them (B51).
+        + [f"c.{prop} = {p(prop)}" for prop in _NVD_ONLY_CVE_PROPS]
     )
     cve_id, absent = p("cve_id"), p("absent_rel_types")
     return f"""
@@ -1691,6 +1735,97 @@ def _nvd_owned_cve_statement(p: Callable[[str], str], *, carry: str = "") -> str
         SET r.sources = [feed IN r.sources WHERE feed <> 'nvd'],
             r.misp_event_ids = [event IN r.misp_event_ids WHERE event <> {p("nvd_event_id")}]
         """
+
+
+def _clean_string_list(value: Any) -> List[str]:
+    """Every entry of a list but None and ``""`` as a string, in order (the form ``_cve_node_props`` writes a list
+    in); ``[]`` for anything that is not a list."""
+    return [str(x) for x in value if x is not None and str(x) != ""] if isinstance(value, list) else []
+
+
+def _nvd_only_values(data: Dict) -> Dict[str, Any]:
+    """The ``_NVD_ONLY_CVE_PROPS`` of NVD's record (2026-11-28) as the NVD statement's parameters: a list as strings
+    (an empty one None, which removes the property), the analysis state as a string, and each ``_truncated`` flag
+    a boolean when its list is present, else None."""
+    values: Dict[str, Any] = {}
+    for prop in _NVD_ONLY_CVE_LISTS:
+        values[prop] = _clean_string_list(data.get(prop)) or None
+    status = data.get("nvd_vuln_status")
+    values["nvd_vuln_status"] = status.strip() if isinstance(status, str) and status.strip() else None
+    for flag, list_prop in _NVD_ONLY_FLAG_LISTS.items():
+        present = values.get(list_prop) if list_prop in values else (_clean_string_list(data.get(list_prop)) or None)
+        values[flag] = bool(data.get(flag)) if present else None
+    return values
+
+
+def _kev_only_values(data: Dict) -> Dict[str, Any]:
+    """The ``_KEV_ONLY_CVE_PROPS`` of KEV's record (2026-11-28) as the KEV statement's parameters: the texts, names and
+    flag as strings (``""`` None), ``cisa_cwes`` as strings (an empty list None), each text's ``_truncated`` a
+    boolean or None. A null removes the property."""
+    values: Dict[str, Any] = {}
+    for prop in ("cisa_short_description", "cisa_notes", "cisa_forensic_triage", "cisa_vendor_project", "cisa_product"):
+        value = data.get(prop)
+        values[prop] = value if isinstance(value, str) and value.strip() else None
+    for prop in _KEV_ONLY_CVE_TEXTS:
+        flag = data.get(f"{prop}_truncated")
+        values[f"{prop}_truncated"] = flag if isinstance(flag, bool) else None
+    values["cisa_cwes"] = _clean_string_list(data.get("cisa_cwes")) or None
+    return values
+
+
+def _kev_only_cve_statement(p: Callable[[str], str], *, carry: str = "") -> str:
+    """The statement of ``Neo4jClient._replace_kev_only_cve_data`` and of the batched CVE write (2026-11-28): the
+    ``_KEV_ONLY_CVE_PROPS`` from KEV's record on any CVE node, a null removing the property (B51). The marker
+    ``AS kev_only`` names the statement; ``carry`` as for ``_cvss_sub_node_statement``."""
+    set_clause = ",\n            ".join(f"c.{prop} = {p(prop)}" for prop in _KEV_ONLY_CVE_PROPS)
+    return f"""
+        MATCH (c:CVE {{cve_id: {p("cve_id")}}})
+        WITH c{carry}, true AS kev_only
+        SET {set_clause}
+        """
+
+
+def _cve_cwe_names_statement(p: Callable[[str], str], *, carry: str = "") -> str:
+    """The statement that writes a record's CWE names where they name the node's ``cwe`` (2026-11-28, B50): the
+    record's names (null: none) when the node's ``cwe``, after the record's node write, equals the record's
+    ``cwe``, else the names stay. Whatever the order of the records, ``cwe_names`` names ``cwe``. Run for every
+    record with a ``cwe`` (``Neo4jClient._replace_cve_cwe_names``; the batched write). The marker
+    ``AS cwe_names_follow`` names the statement."""
+    return f"""
+        MATCH (c:CVE {{cve_id: {p("cve_id")}}})
+        WITH c{carry}, true AS cwe_names_follow
+        SET c.cwe_names = CASE WHEN c.cwe = {p("cwe")} THEN {p("cwe_names")} ELSE c.cwe_names END
+        """
+
+
+def _cwe_names_row(data: Dict, cve_id: str) -> Optional[Dict[str, Any]]:
+    """The parameters of ``_cve_cwe_names_statement`` for a record (``cve_id``, its ``cwe`` as the node write writes
+    it, its ``cwe_names``), or None for a record without a ``cwe``."""
+    cwe = _clean_string_list(data.get("cwe"))
+    if not cwe:
+        return None
+    return {"cve_id": cve_id, "cwe": cwe, "cwe_names": _clean_string_list(data.get("cwe_names")) or None}
+
+
+def _cvss_scorer_values(scorer: Any) -> Dict[str, Optional[str]]:
+    """``scored_by`` (at most 128 characters) and ``score_type`` (at most 32) of a CVSS payload's scorer
+    (``cvss_scorers``, 2026-11-28, B56), each None when absent or malformed."""
+    scorer = scorer if isinstance(scorer, dict) else {}
+    out: Dict[str, Optional[str]] = {}
+    for name, bound in (("scored_by", 128), ("score_type", 32)):
+        value = scorer.get(name)
+        out[name] = value.strip() if isinstance(value, str) and value.strip() and len(value.strip()) <= bound else None
+    return out
+
+
+def _cvss_scorer_items(scored_by: str, score_type: str) -> List[str]:
+    """The ``SET`` items of a CVSS sub-node's scorer (2026-11-28, B56): set from the writing record, except on a
+    sub-node NVD has asserted when another feed writes (``nvd_owned``), which keeps NVD's scorer. NVD's own write
+    sets or clears it; another feed's write on a sub-node NVD has left clears it."""
+    return [
+        f"n.scored_by = CASE WHEN nvd_owned THEN n.scored_by ELSE {scored_by} END",
+        f"n.score_type = CASE WHEN nvd_owned THEN n.score_type ELSE {score_type} END",
+    ]
 
 
 def _cve_sub_write_failed(exc: Exception, what: str) -> bool:
@@ -1886,12 +2021,17 @@ def _cve_batch_cvss_query(label: str, rel_type: str, rows: Sequence[Dict[str, An
     items = [_cvss_payload_item(prop, f"row.cvss.{prop}", may_be_absent=True) for prop in props]
     if any(not row["cvss"] for row in rows):
         items.append("n.created = CASE WHEN size(keys(row.cvss)) = 0 THEN true ELSE n.created END")
+    # 2026-11-28: the scorer beside the payload, in every row (B56).
+    items += _cvss_scorer_items("row.scored_by", "row.score_type")
     return "UNWIND $rows AS row" + _cvss_sub_node_statement(
         label, rel_type, ", ".join(items), _batch_row_param, carry=", row"
     )
 
 
 _CVE_BATCH_NVD_OWNED_QUERY = "UNWIND $rows AS row" + _nvd_owned_cve_statement(_batch_row_param, carry=", row")
+# 2026-11-28: a record's CWE names where they name the node's ``cwe`` (B50), and KEV's own facts (B51).
+_CVE_BATCH_CWE_NAMES_QUERY = "UNWIND $rows AS row" + _cve_cwe_names_statement(_batch_row_param, carry=", row")
+_CVE_BATCH_KEV_ONLY_QUERY = "UNWIND $rows AS row" + _kev_only_cve_statement(_batch_row_param, carry=", row")
 _CVE_BATCH_SCORE_QUERY = "UNWIND $cve_ids AS cve_id\n" + _cve_score_from_cvss_query("cve_id")
 
 # (label, relationship type, record key) of each CVSS version, in the order ``merge_cve`` writes them.
@@ -1905,8 +2045,10 @@ _CVE_CVSS_SUB_NODES = (
 
 def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
     """The rows of one CVE record for ``Neo4jClient.merge_cves_batch``: the values ``merge_cve``,
-    ``merge_node_with_source``, ``_upsert_sourced_relationship``, ``_merge_cvss_node`` and
-    ``_replace_nvd_owned_cve_data`` compute from the record, as the parameters of the batch statements.
+    ``merge_node_with_source``, ``_upsert_sourced_relationship``, ``_replace_cve_cwe_names``, ``_merge_cvss_node``,
+    ``_replace_nvd_owned_cve_data`` and ``_replace_kev_only_cve_data`` compute from the record, as the parameters of
+    the batch statements (2026-11-28: ``cwe_names`` and ``kev`` are None for a record without ``cwe`` / a record
+    that is not KEV's).
 
     None when ``merge_cve`` would not write the record as the batch does: no resolvable CVE id, a property
     outside ``_CVE_NODE_PROPS``, or a CVSS payload that is not a dict or names a property that is not a
@@ -1923,9 +2065,9 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
     extra_props, fill_props = _cve_node_props(data, source_id)
     description = CVE_DESCRIPTIONS.record(data.get("description"), source_id)
 
-    # merge_node_with_source
+    # merge_node_with_source (2026-11-28: the record without its derived source facts, B59)
     canonical = source_registry.canonical_source_id(source_id) or source_id
-    raw_data = {k: v for k, v in data.items() if k not in key_props}
+    raw_data = {k: v for k, v in data.items() if k not in key_props and k not in CVE_SOURCE_FACT_KEYS}
     if "description" in raw_data:  # 2026-11-07: capped as in merge_node_with_source (``text_caps``)
         raw_data["description"] = CVE_DESCRIPTIONS.capped(raw_data["description"])
     if data.get("original_source"):
@@ -1997,8 +2139,12 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "stated_refs": _zone_param(data.get("stated_refs")) or [],
     }
 
+    # _replace_cve_cwe_names
+    cwe_names_row = _cwe_names_row(data, cve_id)
+
     # _merge_cvss_node, per version
     tag = data.get("tag", "default")
+    scorers = data.get("cvss_scorers") if isinstance(data.get("cvss_scorers"), dict) else {}
     cvss_rows: Dict[str, Dict[str, Any]] = {}
     for label, _rel_type, key in _CVE_CVSS_SUB_NODES:
         payload = data.get(key)
@@ -2019,6 +2165,7 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
             "feed": (source_registry.canonical_source_id(tag) if tag != "default" else None) or "misp",
             "misp_event_id": str(misp_event_id) if misp_event_id else None,
             "cvss": filtered,
+            **_cvss_scorer_values(scorers.get(key)),
         }
 
     # _replace_nvd_owned_cve_data, for NVD's record
@@ -2029,11 +2176,16 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
             "absent_rel_types": [rel_type for rel_type, key in _NVD_CVSS_VERSIONS if not data.get(key)],
             "nvd_event_id": str(data.get("misp_event_id") or ""),
             **_nvd_ssvc_values(data.get("ssvc")),
+            **_nvd_only_values(data),
         }
         for prop in _NVD_OWNED_CVE_LISTS:
             value = data.get(prop)
             clean = [str(x) for x in value if x is not None and str(x) != ""] if isinstance(value, list) else []
             nvd_row[prop] = clean or None
+        nvd_row["cwe_names"] = (_clean_string_list(data.get("cwe_names")) or None) if nvd_row["cwe"] else None
+
+    # _replace_kev_only_cve_data, for KEV's record
+    kev_row = {"cve_id": cve_id, **_kev_only_values(data)} if data.get("kev_record") else None
 
     return {
         "cve_id": cve_id,
@@ -2042,8 +2194,10 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "claimed_confidence": claimed_confidence,
         "node": node_row,
         "edge": edge_row,
+        "cwe_names": cwe_names_row,
         "cvss": cvss_rows,
         "nvd": nvd_row,
+        "kev": kev_row,
     }
 
 
@@ -4016,9 +4170,16 @@ class Neo4jClient:
         the edge holds the source's latest record; ``refresh_raw_data=False`` writes it only when the
         edge is created, for a caller whose record is not the source's (no caller passes it).
 
-        Returns False when the node's MERGE or one of the sub-writes (CVSS sub-nodes, NVD-owned data,
-        score) fails with a terminal error (2026-10); a retryable error that outlasts its retries is
-        raised.
+        2026-11-28: the record's derived source facts (``cve_source_facts.CVE_SOURCE_FACT_KEYS``) go on the node
+        and stay out of ``raw_data`` (B59). After the node write, ``cwe_names`` follows ``cwe``
+        (``_replace_cve_cwe_names``, B50); each CVSS sub-node holds its scorer beside the payload (B56); NVD's record
+        sets the facts only NVD gives (``_replace_nvd_owned_cve_data``) and KEV's those only KEV gives
+        (``_replace_kev_only_cve_data``), a null removing a property (B51). The order: node, ``SOURCED_FROM``, CWE
+        names, CVSS, NVD, KEV, score.
+
+        Returns False when the node's MERGE or one of the sub-writes (CWE names, CVSS sub-nodes, NVD-owned data,
+        KEV-owned data, score) fails with a terminal error (2026-10); a retryable error that outlasts its retries
+        is raised.
         """
         cve_id = resolve_vulnerability_cve_id(data)
         if not cve_id:
@@ -4033,7 +4194,8 @@ class Neo4jClient:
         ok = self.merge_node_with_source(
             "CVE",
             key_props,
-            data,
+            # 2026-11-28: the record without its derived source facts, which go on the node (B59)
+            {k: v for k, v in data.items() if k not in CVE_SOURCE_FACT_KEYS},
             source_id,
             extra_props=extra_props or None,
             fill_props=fill_props or None,
@@ -4049,8 +4211,12 @@ class Neo4jClient:
         # False, so the sync counts the CVE as an error. Before, the three helpers logged every error at
         # WARNING, retryable ones included, and the CVE counted as synced.
         failed_sub_writes = 0
+        # 2026-11-28: the record's CWE names where they name the node's ``cwe`` after the node write (B50).
+        if _cwe_names_row(data, cve_id) is not None and not self._replace_cve_cwe_names(cve_id, data):
+            failed_sub_writes += 1
         # Create CVSS sub-nodes (ResilMesh schema)
         tag = data.get("tag", "default")
+        scorers = data.get("cvss_scorers") if isinstance(data.get("cvss_scorers"), dict) else {}
         for label, rel_type, key in (
             ("CVSSv40", "HAS_CVSS_v40", "cvss_v40_data"),
             ("CVSSv31", "HAS_CVSS_v31", "cvss_v31_data"),
@@ -4058,10 +4224,19 @@ class Neo4jClient:
             ("CVSSv2", "HAS_CVSS_v2", "cvss_v2_data"),
         ):
             if data.get(key) and not self._merge_cvss_node(
-                cve_id, tag, label, rel_type, data[key], misp_event_id=data.get("misp_event_id")
+                cve_id,
+                tag,
+                label,
+                rel_type,
+                data[key],
+                misp_event_id=data.get("misp_event_id"),
+                scorer=scorers.get(key),
             ):
                 failed_sub_writes += 1
         if data.get("nvd_record") and not self._replace_nvd_owned_cve_data(cve_id, data):
+            failed_sub_writes += 1
+        # 2026-11-28: the facts only KEV gives, from KEV's record (B51).
+        if data.get("kev_record") and not self._replace_kev_only_cve_data(cve_id, data):
             failed_sub_writes += 1
         # Last step: any code that adds or removes CVSS sub-nodes of this CVE must run before it,
         # or the node keeps a score derived from sub-nodes that no longer apply.
@@ -4095,7 +4270,13 @@ class Neo4jClient:
         - CISA's SSVC decision points (``ssvc_exploitation``, ``ssvc_automatable``,
           ``ssvc_technical_impact``, with ``ssvc_version`` and ``ssvc_timestamp``; 2026-10) are set
           from the record on any node, and removed when the record has none: no other source supplies
-          them, so a decision CISA changed or withdrew never stays from an earlier record.
+          them, so a decision CISA changed or withdrew never stays from an earlier record;
+        - so are the facts only NVD gives (2026-11-28, ``_NVD_ONLY_CVE_PROPS``): its analysis state
+          (``nvd_vuln_status``), the tagged reference URLs (``exploit_urls``, ``patch_urls``, ``advisory_urls``)
+          with their ``_truncated`` flags and ``reference_urls_truncated``, and the CNA's names (``cna_vendors``,
+          ``cna_products``): an Exploit URL NVD withdrew leaves the node;
+        - on a node whose only source is NVD, ``cwe_names`` goes with ``cwe`` (2026-11-28): a revision that empties
+          ``cwe`` removes the names too.
 
         A retryable error is retried and then raised, a terminal one logged and returned as False, which
         ``merge_cve`` returns (``_cve_sub_write_failed``, 2026-10); either leaves the node as it was.
@@ -4118,12 +4299,54 @@ class Neo4jClient:
                     absent_rel_types=absent,
                     nvd_event_id=str(data.get("misp_event_id") or ""),
                     **lists,
+                    cwe_names=(_clean_string_list(data.get("cwe_names")) or None) if lists["cwe"] else None,
                     **ssvc,
+                    **_nvd_only_values(data),
                     timeout=NEO4J_READ_TIMEOUT,
                 ).consume()
             return True
         except Exception as e:
             return _cve_sub_write_failed(e, f"Failed to replace the NVD data of CVE {cve_id}")
+
+    @retry_with_backoff(max_retries=3)
+    def _replace_kev_only_cve_data(self, cve_id: str, data: Dict) -> bool:
+        """Set the facts only CISA KEV's record gives on the CVE node (2026-11-28, ``_KEV_ONLY_CVE_PROPS``, B51).
+
+        For a KEV record read from MISP (``kev_record``, set by the sync for a CISA KEV attribute with
+        ``NVD_META``): ``cisa_short_description`` (capped at 500) and ``cisa_notes`` (capped at 1,200 after a ``;``)
+        with their ``_truncated`` flags, ``cisa_cwes``, ``cisa_forensic_triage``, ``cisa_vendor_project`` and
+        ``cisa_product`` are set from the record on any node, and removed when the record has none: no other source
+        gives them, and KEV revises its entries in place, so a note CISA withdrew never stays. A retryable error is
+        retried and then raised, a terminal one logged and returned as False (``_cve_sub_write_failed``)."""
+        if not self.driver or not cve_id:
+            return False
+        try:
+            with self.driver.session() as session:
+                session.run(
+                    _kev_only_cve_statement(_statement_param),
+                    cve_id=cve_id,
+                    **_kev_only_values(data),
+                    timeout=NEO4J_READ_TIMEOUT,
+                ).consume()
+            return True
+        except Exception as e:
+            return _cve_sub_write_failed(e, f"Failed to replace the KEV data of CVE {cve_id}")
+
+    @retry_with_backoff(max_retries=3)
+    def _replace_cve_cwe_names(self, cve_id: str, data: Dict) -> bool:
+        """Write the record's CWE names where they name the node's ``cwe`` (2026-11-28, B50,
+        ``_cve_cwe_names_statement``): run right after the node write for every record with a ``cwe``, so
+        ``cwe_names`` holds the names of the ids the node has, whichever record wrote them. A retryable error is
+        retried and then raised, a terminal one logged and returned as False (``_cve_sub_write_failed``)."""
+        row = _cwe_names_row(data, cve_id)
+        if not self.driver or not cve_id or row is None:
+            return False
+        try:
+            with self.driver.session() as session:
+                session.run(_cve_cwe_names_statement(_statement_param), **row, timeout=NEO4J_READ_TIMEOUT).consume()
+            return True
+        except Exception as e:
+            return _cve_sub_write_failed(e, f"Failed to write the CWE names of CVE {cve_id}")
 
     @retry_with_backoff(max_retries=3)
     def _set_cve_score_from_cvss(self, cve_id: str) -> bool:
@@ -4156,6 +4379,7 @@ class Neo4jClient:
         rel_type: str,
         cvss_data: Dict,
         misp_event_id: Optional[str] = None,
+        scorer: Optional[Dict[str, str]] = None,
     ) -> bool:
         """
         MERGE a CVSS sub-node (v2 / v3.0 / v3.1 / v4.0) and link it to its parent CVE.
@@ -4186,6 +4410,11 @@ class Neo4jClient:
         record without the version takes NVD out of ``sources`` (``_replace_nvd_owned_cve_data``), so
         the other feed's next write sets its payload again.
 
+        2026-11-28 (B56): ``scorer`` (``{"scored_by", "score_type"}`` of the record's ``cvss_scorers``) names who
+        scored the payload, beside it on the sub-node (``scored_by``, ``score_type``; ``_cvss_scorer_items``): set by
+        the writing record, except that another feed's write keeps NVD's scorer on a sub-node NVD has asserted, as it
+        keeps NVD's payload. Both are parameters of every write, a missing scorer clearing them.
+
         A retryable error is retried and then raised, a terminal one logged and returned as False,
         which ``merge_cve`` returns (``_cve_sub_write_failed``, 2026-10).
         """
@@ -4196,10 +4425,15 @@ class Neo4jClient:
             _validate_rel_type(rel_type)
 
             # Build SET clause dynamically from the cvss_data dict.
-            # Filter out None/empty values to avoid setting properties to NULL.
-            filtered_cvss = {k: v for k, v in cvss_data.items() if v is not None and v != ""}
+            # Filter out None/empty values to avoid setting properties to NULL. 2026-11-28: the scorer's names are
+            # the scorer's parameters, never the payload's (``CVSS_PAYLOAD_RESERVED_NAMES``).
+            filtered_cvss = {
+                k: v for k, v in cvss_data.items() if v is not None and v != "" and k not in ("scored_by", "score_type")
+            }
             prop_assignments = [_cvss_payload_item(k, f"${k}") for k in filtered_cvss]
-            set_clause = ", ".join(prop_assignments) if prop_assignments else "n.created = true"
+            set_clause = ", ".join(
+                (prop_assignments or ["n.created = true"]) + _cvss_scorer_items("$scored_by", "$score_type")
+            )
 
             cve_uuid = compute_node_uuid("CVE", {"cve_id": cve_id})
             cvss_uuid = compute_node_uuid(label, {"cve_id": cve_id})
@@ -4220,6 +4454,7 @@ class Neo4jClient:
                 # ``tag`` falls back to "default" upstream when an item carries none.
                 "feed": (source_registry.canonical_source_id(tag) if tag != "default" else None) or "misp",
                 "misp_event_id": str(misp_event_id) if misp_event_id else None,
+                **_cvss_scorer_values(scorer),
             }
             dropped = len(cvss_data) - len(filtered_cvss)
             with self.driver.session() as session:
@@ -4241,6 +4476,7 @@ class Neo4jClient:
         *,
         refresh_raw_data: bool = True,
         on_fallback: Optional[Callable[[int], None]] = None,
+        on_unbatched: Optional[Callable[[str], None]] = None,
     ) -> List[Union[bool, Exception]]:
         """Write CVE records as ``merge_cve`` writes each, in batches (2026-11).
 
@@ -4260,6 +4496,11 @@ class Neo4jClient:
         outlasts its retries) has written nothing; its records are then written one by one by
         ``merge_cve``, so each gets the result and the log lines it always got; the batch is logged as
         ``[CVE-BATCH-FALLBACK]`` and counted in ``edgeguard_neo4j_cve_batch_fallback_total``.
+
+        ``on_unbatched`` (2026-11-28) is called with the CVE id of each record ``_prepare_cve_write`` cannot batch
+        (it returns None or raises), which ``merge_cve`` then writes alone at the per-record rate: a code defect for
+        a record the sync built (the sync's ``cve_unbatched_records``). A record without a resolvable CVE id is not
+        reported: ``merge_cve`` refuses it and logs it as before.
         """
         results: List[Union[bool, Exception, None]] = [None] * len(records)
 
@@ -4286,6 +4527,13 @@ class Neo4jClient:
                 logger.debug("CVE record %d not batched (%s: %s); written alone", index, type(exc).__name__, exc)
                 prepared = None
             if prepared is None:
+                if on_unbatched is not None:
+                    try:
+                        unbatched_id = resolve_vulnerability_cve_id(data)
+                    except Exception:  # noqa: BLE001 - merge_cve meets it and answers for it
+                        unbatched_id = None
+                    if unbatched_id:
+                        on_unbatched(str(unbatched_id))
                 flush()
                 write_one(index)
                 continue
@@ -4367,8 +4615,9 @@ class Neo4jClient:
         self, batch: List[Dict[str, Any]], refresh_raw_data: bool
     ) -> Tuple[Dict[str, Dict[str, Any]], set]:
         """One transaction for a batch of ``_prepare_cve_write`` results (different CVEs): the read
-        ``merge_node_with_source`` makes before its write, then the node, ``SOURCED_FROM``, CVSS sub-node,
-        NVD-data and score writes, each one UNWIND statement over the batch, in ``merge_cve``'s order.
+        ``merge_node_with_source`` makes before its write, then the node, ``SOURCED_FROM``, CWE names (2026-11-28),
+        CVSS sub-node, NVD-data, KEV-data (2026-11-28) and score writes, each one UNWIND statement over the batch,
+        in ``merge_cve``'s order.
 
         Returns the existing node values by CVE id (for ``merge_node_with_source``'s audit lines) and the
         CVE ids left out of the writes: a node whose ``confidence_score`` is not a number, on which
@@ -4401,6 +4650,9 @@ class Neo4jClient:
                         tx.run(
                             _cve_batch_sourced_from_query(refresh_raw_data), rows=[p["edge"] for p in written]
                         ).consume()
+                        cwe_names_rows = [p["cwe_names"] for p in written if p.get("cwe_names") is not None]
+                        if cwe_names_rows:
+                            tx.run(_CVE_BATCH_CWE_NAMES_QUERY, rows=cwe_names_rows).consume()
                         for label, rel_type, _key in _CVE_CVSS_SUB_NODES:
                             rows = [p["cvss"][label] for p in written if label in p["cvss"]]
                             if rows:
@@ -4408,14 +4660,17 @@ class Neo4jClient:
                         nvd_rows = [p["nvd"] for p in written if p["nvd"] is not None]
                         if nvd_rows:
                             tx.run(_CVE_BATCH_NVD_OWNED_QUERY, rows=nvd_rows).consume()
+                        kev_rows = [p["kev"] for p in written if p.get("kev") is not None]
+                        if kev_rows:
+                            tx.run(_CVE_BATCH_KEV_ONLY_QUERY, rows=kev_rows).consume()
                         tx.run(_CVE_BATCH_SCORE_QUERY, cve_ids=[p["cve_id"] for p in written]).consume()
                     tx.commit()
         except Exception as exc:
             _log_if_timed_out(
                 exc,
                 float(NEO4J_READ_TIMEOUT),
-                f"[CVE-BATCH] batched write of {len(batch)} CVEs (the read and the node, SOURCED_FROM, CVSS, "
-                "NVD-data and score statements in one transaction)",
+                f"[CVE-BATCH] batched write of {len(batch)} CVEs (the read and the node, SOURCED_FROM, CWE-names, "
+                "CVSS, NVD-data, KEV-data and score statements in one transaction)",
             )
             raise
         return existing, diverted
@@ -5226,9 +5481,7 @@ class Neo4jClient:
                     # ResilMesh requires status (LIST OF STRING)
                     batch_item["status"] = item.get("status", ["active"])
 
-                    # NVD / CISA enrichment fields
-                    if item.get("version_constraints"):
-                        batch_item["version_constraints"] = json.dumps(item["version_constraints"], default=str)
+                    # NVD / CISA enrichment fields (2026-11-28: no ``version_constraints``; MISP keeps the ranges)
                     if item.get("cisa_cwes"):
                         batch_item["cisa_cwes"] = item["cisa_cwes"]
                     if item.get("cisa_notes"):
@@ -5344,7 +5597,6 @@ class Neo4jClient:
                     n.uuid = coalesce(n.uuid, item.node_uuid),
                     n.misp_event_ids = {_dedup_concat_optional_clause("n.misp_event_ids", "item.misp_event_id")},
                     n.misp_attribute_ids = {_dedup_concat_optional_clause("n.misp_attribute_ids", "item.misp_attribute_id")},
-                    n.version_constraints = coalesce(item.version_constraints, n.version_constraints),
                     n.cisa_cwes = {_dedup_concat_clause("n.cisa_cwes", "coalesce(item.cisa_cwes, [])")},
                     n.cisa_notes = coalesce(item.cisa_notes, n.cisa_notes),
                     // PR-N23 BLOCKER #2: promote Vulnerability enrichment
@@ -7394,7 +7646,8 @@ class Neo4jClient:
         ``description_source`` ``resilmesh``, below every registered feed, so a write here never replaces a
         feed's text (NVD's, CISA's, ...) and fills a node without one. ``cpe_type``,
         ``result_impacts``, ``ref_tags`` and ``cwe`` are set when the call carries them and kept when
-        it does not (2026-10; a call without them removed NVD's lists).
+        it does not (2026-10; a call without them removed NVD's lists). A call that sets ``cwe`` sets ``cwe_names``
+        to the names of its ids from the pinned MITRE list, none when no id has one (2026-11-28, B50).
         """
         cve_id = data.get("cve_id")
         cve_uuid = compute_node_uuid("CVE", {"cve_id": cve_id})
@@ -7408,6 +7661,7 @@ class Neo4jClient:
             c.result_impacts = coalesce($result_impacts, c.result_impacts),
             c.ref_tags = coalesce($ref_tags, c.ref_tags),
             c.cwe = coalesce($cwe, c.cwe),
+            c.cwe_names = CASE WHEN $cwe IS NULL THEN c.cwe_names ELSE $cwe_names END,
             c.tags = {_dedup_concat_clause("c.tags", "[$tag]")},
             c.tag = coalesce(c.tag, $tag),
             c.first_seen = CASE WHEN c.first_seen IS NULL THEN datetime() ELSE c.first_seen END,
@@ -7435,6 +7689,10 @@ class Neo4jClient:
                     result_impacts=data.get("result_impacts"),
                     ref_tags=data.get("ref_tags"),
                     cwe=data.get("cwe"),
+                    # 2026-11-28: the names of the call's CWE ids, from the pinned list (B50), or none
+                    cwe_names=(_cwe_names.cwe_names(data["cwe"]) or None)
+                    if isinstance(data.get("cwe"), list)
+                    else None,
                     timeout=NEO4J_READ_TIMEOUT,
                 ).consume()
             logger.info(f"Created/updated ResilMesh CVE: {cve_id}")
