@@ -21,7 +21,7 @@ import os
 import subprocess
 import sys
 from contextlib import redirect_stdout
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -36,6 +36,8 @@ import source_key_check as skc
 
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = "5ecret5ecret5ecret5ecret5ecret5ecret5ecret5ecret5ecret5ecret5ecr"  # 64 characters, never a real key
+# The UTC day, read once at import; the VirusTotal ledger's day is pinned to it (``_ledger_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def _config():
@@ -97,6 +99,13 @@ URLS = {
     "threatfox": skc.THREATFOX_PROBE_URL,
     "abuseipdb": skc.ABUSEIPDB_PROBE_URL,
 }
+
+
+@pytest.fixture(autouse=True)
+def _ledger_day_is_today(monkeypatch):
+    """The VirusTotal budget dates its ledger by ``_today``: pinned to ``TODAY``, so that a test whose key check
+    writes the ledger before midnight UTC and loads it again after compares the same day."""
+    monkeypatch.setattr(importlib.import_module("collectors.virustotal_budget"), "_today", lambda: TODAY)
 
 
 @pytest.fixture

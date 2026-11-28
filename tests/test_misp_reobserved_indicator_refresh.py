@@ -42,6 +42,8 @@ from collectors import misp_writer as mw  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _attribute_changed_since  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
+# The UTC day of NOW; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = NOW.strftime("%Y-%m-%d")
 TAG = "source:Feodo-Tracker"
 OWN_EVENT = "EdgeGuard-feodo_tracker-2026-07-01"
 STORED_FIRST_SEEN = "2024-05-01T10:00:00.000000+00:00"
@@ -153,6 +155,13 @@ class _Misp:
 
 
 @pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer reads the day of each item's event by ``_event_date``: pinned to ``TODAY``, so that a push that
+    runs across midnight UTC keeps all its items in one day's event."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
+
+
+@pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(mw, "MISP_PREFETCH_EXISTING_ATTRS", True)
     monkeypatch.setattr(mw, "MISP_CROSS_EVENT_DEDUP", True)
@@ -247,7 +256,7 @@ def test_a_copy_written_today_is_not_refreshed_when_the_listing_is_checked_first
                 last_seen=None,
                 written=NOW,
                 event="50",
-                info=f"EdgeGuard-feodo_tracker-{NOW.strftime('%Y-%m-%d')}",
+                info=f"EdgeGuard-feodo_tracker-{TODAY}",
             ),
         ]
     )
@@ -334,7 +343,7 @@ def test_a_partial_listing_keeps_the_event_lookup_first_so_todays_copy_is_seen(f
     which failed. The per-event filter finds today's copy first, so nothing is refreshed: checked
     first, the partial keys would skip the indicator and edit the stale copy although MISP wrote
     today's copy today."""
-    today = f"EdgeGuard-feodo_tracker-{NOW.strftime('%Y-%m-%d')}"
+    today = f"EdgeGuard-feodo_tracker-{TODAY}"
     misp = _PartialListingMisp(
         page_one=[_stored("203.0.113.10", "u-old", last_seen=None, written=NOW - timedelta(days=200))],
         today=[_stored("203.0.113.10", "u-today", last_seen=None, written=NOW, event="50", info=today)],
@@ -789,7 +798,7 @@ def test_an_upper_case_hash_is_present_when_the_cross_event_check_runs_last(fail
 def test_an_upper_case_hash_is_present_in_todays_event_without_the_cross_event_check(monkeypatch):
     """Cross-event dedup off: the per-event check reads today's event, which holds the hash in lower case."""
     monkeypatch.setattr(mw, "MISP_CROSS_EVENT_DEDUP", False)
-    today = f"EdgeGuard-alienvault_otx-{NOW.strftime('%Y-%m-%d')}"
+    today = f"EdgeGuard-alienvault_otx-{TODAY}"
     misp = _PartialListingMisp(
         page_one=[],
         today=[_stored_md5("u-today", OTX_TAG, today, last_seen=None, written=NOW, event="50")],

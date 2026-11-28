@@ -9,7 +9,6 @@ directory comes from the shared ``collector_utils.state_dir``, and the suite kee
 import json
 import logging
 import os
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -17,12 +16,21 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from collectors import virustotal_budget
+from collectors import abuseipdb_collector, virustotal_budget
 from collectors.abuseipdb_collector import AbuseIPDBCollector, _blacklist_cache_path
 from collectors.collector_utils import state_dir
 
 API = {"data": [{"ipAddress": "1.2.3.4", "abuseConfidenceScore": 100, "countryCode": "US"}]}
 REPO_STATE_DIR = Path(__file__).resolve().parents[1] / "state"
+# The UTC time, read once at import; the cache's clock is pinned to it (``_cache_clock_is_now``).
+NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _cache_clock_is_now(monkeypatch):
+    """The cache stores its fetch time and compares the UTC day and age by ``_cache_clock``: pinned to ``NOW``,
+    so that a test whose run writes the cache before midnight UTC and reads it after compares the same day."""
+    monkeypatch.setattr(abuseipdb_collector, "_cache_clock", lambda: NOW)
 
 
 def _resp(status, body=None):
@@ -94,7 +102,7 @@ def test_stale_cache_calls_api(col, tmp_path):
         col.collect(baseline=True)
     path = tmp_path / "abuseipdb_blacklist_cache.json"
     cached = json.loads(path.read_text())
-    cached["fetched_at"] = time.time() - 21 * 3600
+    cached["fetched_at"] = NOW.timestamp() - 21 * 3600
     path.write_text(json.dumps(cached))
     with _patch(_resp(200, API)) as req:
         col.collect(baseline=True)
@@ -139,7 +147,7 @@ def _write_cache(tmp_path, fetched_at, params=None, response=None):
 def test_cache_file_written_here_matches_the_collector_request(col, tmp_path):
     """Control for the tests below: a file written by ``_write_cache`` with a current fetch time is
     reused, so their fresh request is caused by the fetch time alone."""
-    _write_cache(tmp_path, time.time())
+    _write_cache(tmp_path, NOW.timestamp())
     with _patch() as req:
         assert col.collect(baseline=True)["count"] == 1
     req.assert_not_called()
@@ -149,7 +157,7 @@ def test_cache_from_an_earlier_utc_day_is_not_reused(col, tmp_path, monkeypatch,
     """AbuseIPDB's quota is counted per UTC day: an answer fetched before 00:00 UTC is not reused
     afterwards, even within the maximum age, because the new day's quota allows a fresh request."""
     monkeypatch.setenv("EDGEGUARD_ABUSEIPDB_BLACKLIST_CACHE_HOURS", "48")
-    midnight = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
     _write_cache(tmp_path, midnight.timestamp() - 60)
     with caplog.at_level(logging.INFO, logger="collectors.abuseipdb_collector"), _patch(_resp(200, API)) as req:
         assert col.collect(baseline=True)["success"] is True
@@ -158,7 +166,7 @@ def test_cache_from_an_earlier_utc_day_is_not_reused(col, tmp_path, monkeypatch,
 
 
 def test_cache_with_a_fetch_time_in_the_future_is_not_reused(col, tmp_path, caplog):
-    _write_cache(tmp_path, time.time() + 600)
+    _write_cache(tmp_path, NOW.timestamp() + 600)
     with caplog.at_level(logging.INFO, logger="collectors.abuseipdb_collector"), _patch(_resp(200, API)) as req:
         col.collect(baseline=True)
     assert req.call_count == 1
@@ -193,7 +201,7 @@ def test_empty_answer_is_not_cached(col, tmp_path):
 
 def test_cached_empty_list_is_not_reused(col, tmp_path):
     """A file written before 2026-10 may hold an empty answer; it is not served."""
-    _write_cache(tmp_path, time.time(), response={"data": []})
+    _write_cache(tmp_path, NOW.timestamp(), response={"data": []})
     with _patch(_resp(200, API)) as req:
         assert col.collect(baseline=True)["count"] == 1
     assert req.call_count == 1

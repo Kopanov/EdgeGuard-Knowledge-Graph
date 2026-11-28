@@ -46,8 +46,11 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -56,6 +59,9 @@ if str(SRC) not in sys.path:
 
 # misp_writer requires NEO4J_PASSWORD via config import
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-pr-n4")
+
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 # ===========================================================================
@@ -518,6 +524,14 @@ class TestAdaptiveBatchSizing:
     """When the target event already has >= LARGE_THRESHOLD existing
     attributes, ``push_items`` must downscale ``batch_size`` to 100
     (large) or 50 (huge)."""
+
+    @pytest.fixture(autouse=True)
+    def _event_day_is_today(self, monkeypatch):
+        """The writer reads the day of each item's event by ``_event_date``: pinned to ``TODAY``, so that a push
+        that runs across midnight UTC keeps all its items in one day's event."""
+        from collectors import misp_writer
+
+        monkeypatch.setattr(misp_writer, "_event_date", lambda: TODAY)
 
     def _make_writer(self):
         from collectors.misp_writer import MISPWriter
