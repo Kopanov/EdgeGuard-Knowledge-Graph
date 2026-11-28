@@ -1,0 +1,88 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, every Event Report of the instance (/eventReports/index/context:all), 2026-11-27 ~23:10 UTC; writer 13ec0ee",
+  "what": "the distinct deployment_sectors values of the 1,030 CISA ICS records, with the number of records"
+ },
+ "values": [
+  [
+   "Critical Manufacturing",
+   674
+  ],
+  [
+   "Energy",
+   423
+  ],
+  [
+   "Transportation Systems",
+   223
+  ],
+  [
+   "Commercial Facilities",
+   181
+  ],
+  [
+   "Healthcare and Public Health",
+   163
+  ],
+  [
+   "Government Services and Facilities",
+   117
+  ],
+  [
+   "Financial Services",
+   91
+  ],
+  [
+   "Information Technology",
+   81
+  ],
+  [
+   "Communications",
+   61
+  ],
+  [
+   "Water and Wastewater",
+   59
+  ],
+  [
+   "Chemical",
+   58
+  ],
+  [
+   "Food and Agriculture",
+   45
+  ],
+  [
+   "Water and Wastewater Systems",
+   40
+  ],
+  [
+   "Defense Industrial Base",
+   16
+  ],
+  [
+   "Multiple",
+   12
+  ],
+  [
+   "Emergency Services",
+   11
+  ],
+  [
+   "Dams",
+   8
+  ],
+  [
+   "Critical manufacturing",
+   6
+  ],
+  [
+   "Government Facilities",
+   4
+  ],
+  [
+   "Commercial Facilities Sector",
+   1
+  ]
+ ]
+}

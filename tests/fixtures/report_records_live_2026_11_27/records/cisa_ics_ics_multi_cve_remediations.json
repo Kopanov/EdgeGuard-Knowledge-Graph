@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_multi_cve_remediations",
+ "why": "6 CVEs, remediation categories mitigation/no_fix_planned/vendor_fix, per-CVE affected_products differ, sector Energy, HQ United States",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSA-26-281-02",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "152",
+  "uuid": "2dc55c76-0b24-4fd2-89fb-8336d224b40f",
+  "info": "EdgeGuard-cisa_ics-2026-11-08",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "4574"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "3946",
+   "uuid": "286d25ec-e99b-5bd4-8e6e-f5d2ec7ae2b4",
+   "event_id": "152",
+   "name": "Grid Protection Alliance openPDC and openHistorian",
+   "content": "```\nSuccessful exploitation of these vulnerabilities could allow an attacker to gain administrative control of the system, execute arbitrary code, access sensitive operational data, or map the internal network.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2026/icsa-26-281-02.json\", \"cve_ids\": [\"CVE-2026-100730\", \"CVE-2026-101022\", \"CVE-2026-104629\", \"CVE-2026-105278\", \"CVE-2026-105281\", \"CVE-2026-85479\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Energy\"], \"digest\": \"72b0d228a97fd58a36362b398cb6ef095521f6d08474c50f1f8b8acd6401a7c1\", \"kind\": \"ICSA\", \"last_modified\": \"2026-10-08T06:00:00+00:00\", \"products\": [\"Grid Protection Alliance openHistorian\", \"Grid Protection Alliance openPDC\", \"Grid Protection Alliance openPDC (Docker image)\"], \"published\": \"2026-10-08T06:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-26-281-02\", \"record_ref\": \"cisa_ics:ICSA-26-281-02\", \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"76465b11d461891373bd36d6a667617d82b933753f78759eb3c9e0676e7473ae\", \"source\": \"cisa_ics\", \"title\": \"Grid Protection Alliance openPDC and openHistorian\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-26-281-02\", \"vendor_headquarters\": \"United States\", \"vendors\": [\"Grid Protection Alliance\"], \"version\": \"1\", \"vulnerabilities\": [{\"affected_products\": [\"Grid Protection Alliance openHistorian <2.8.585\", \"Grid Protection Alliance openPDC (Docker image) <2.9.482\", \"Grid Protection Alliance openPDC <2.9.482\"], \"cve_id\": \"CVE-2026-100730\", \"cwes\": [{\"id\": \"CWE-502\", \"name\": \"Deserialization of Untrusted Data\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Grid Protection Alliance does not recommend production use of published Docker images in any case. The fix for this vulnerability has not been published to the Docker image.\"}, {\"category\": \"vendor_fix\", \"details\": \"Grid Protection Alliance has added additional validation into serialization logic in openPDC version 2.9.482 and later and openHistorian version 2.8.585 and later. Systems using Windows Authentication are additionally protected, as they require the attacker to already be authenticated to reach this function.\"}], \"summary\": \"A service console interface on openPDC and openHistorian deserializes a client-supplied data structure. On systems using Windows Authentication, an attacker must already be authenticated to reach this function; on systems without Windows Authentication, this is reachable by an unauthenticated network attacker. This allows an attacker to trigger deserialization of an arbitrary object graph, which could allow remote code execution under the privileges of the affected service account.\"}, {\"affected_products\": [\"Grid Protection Alliance openHistorian <2.8.585\", \"Grid Protection Alliance openPDC (Docker image) <2.9.482\", \"Grid Protection Alliance openPDC <2.9.482\"], \"cve_id\": \"CVE-2026-101022\", \"cwes\": [{\"id\": \"CWE-918\", \"name\": \"Server-Side Request Forgery (SSRF)\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Grid Protection Alliance recommends restricting network access to modbus using a firewall, and disallowing connections to loopback and private (RFC 1918) address ranges unless explicitly required.\"}], \"summary\": \"A Modbus connection feature on openPDC accepts a caller-specified destination address and port with no restriction on which internal hosts may be targeted. An authenticated user can attempt connections to arbitrary internal network destinations, revealing which destinations are reachable. With repeated attempts, an attacker may be able to map the internal network.\"}, {\"affected_products\": [\"Grid Protection Alliance openHistorian <2.8.580\", \"Grid Protection Alliance openPDC (Docker image) <2.9.477\", \"Grid Protection Alliance openPDC <2.9.477\"], \"cve_id\": \"CVE-2026-104629\", \"cwes\": [{\"id\": \"CWE-470\", \"name\": \"Use of Externally-Controlled Input to Select Classes or Code ('Unsafe Reflection')\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Grid Protection Alliance does not recommend production use of published Docker images in any case. The fix for this vulnerability has not been published to the Docker image.\"}, {\"category\": \"vendor_fix\", \"details\": \"Grid Protection Alliance has added additional verification and integrity checks of adapters in openPDC version 2.9.477 and later and openHistorian version 2.8.580 and later.\"}], \"summary\": \"A component loading mechanism in openPDC and openHistorian will construct and run any specified type, which may be an invalid component to load. An attacker with an authenticated user account and the ability to place a file on the host filesystem can use this to run arbitrary constructor code, and this code runs with the privileges of the affected service account.\"}, {\"affected_products\": [\"Grid Protection Alliance openPDC (Docker image) <2.9.482\"], \"cve_id\": \"CVE-2026-105278\", \"cwes\": [{\"id\": \"CWE-798\", \"name\": \"Use of Hard-coded Credentials\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Grid Protection Alliance does not recommend production use of published Docker images in any case. The fix for this vulnerability has not been published to the Docker image.\"}], \"summary\": \"The published Docker image for openPDC includes a fixed administrative credential with no forced change on first use. An attacker with network access to the management interface can authenticate using this credential and gain full administrative control of the application.\"}, {\"affected_products\": [\"Grid Protection Alliance openHistorian <2.8.585\", \"Grid Protection Alliance openPDC (Docker image) <2.9.482\", \"Grid Protection Alliance openPDC <2.9.482\"], \"cve_id\": \"CVE-2026-105281\", \"cwes\": [{\"id\": \"CWE-306\", \"name\": \"Missing Authentication for Critical Function\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Grid Protection Alliance does not recommend production use of published Docker images in any case. The fix for this vulnerability has not been published to the Docker image.\"}, {\"category\": \"vendor_fix\", \"details\": \"Grid Protection Alliance updated the default configuration to bind this interface to the local loopback address only. This change applies to new installations; existing installations upgraded from an earlier version retain their prior configuration and will not receive the new default automatically. Operators should verify their configuration explicitly and update the interface binding if it is still set to accept connections on all interfaces.\"}], \"summary\": \"The internal data publisher on openPDC accepts network connections without authentication in its default configuration. An unauthenticated network attacker can connect to this interface and retrieve the complete device and measurement topology of the system.\"}, {\"affected_products\": [\"Grid Protection Alliance openHistorian <2.8.585\", \"Grid Protection Alliance openPDC (Docker image) <2.9.482\", \"Grid Protection Alliance openPDC <2.9.482\"], \"cve_id\": \"CVE-2026-85479\", \"cwes\": [{\"id\": \"CWE-306\", \"name\": \"Missing Authentication for Critical Function\"}], \"remediations\": [{\"category\": \"no_fix_planned\", \"details\": \"Grid Protection Alliance does not recommend production use of published Docker images in any case. The fix for this vulnerability has not been published to the Docker image.\"}, {\"category\": \"vendor_fix\", \"details\": \"Grid Protection Alliance updated the default configuration to bind this interface to the local loopback address only. This change applies to new installations; existing installations upgraded from an earlier version retain their prior configuration and will not receive the new default automatically. Operators should verify their configuration explicitly and update the interface binding if it is still set to accept connections on all interfaces.\"}], \"summary\": \"The STTP-based data publisher on openPDC accepts network connections without authentication in its default configuration. An unauthenticated network attacker can connect to this interface and exchange data with it.\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794152025",
+   "deleted": false
+  },
+  "Event": {
+   "id": "152",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-08",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

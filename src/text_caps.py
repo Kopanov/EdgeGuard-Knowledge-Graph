@@ -87,6 +87,12 @@ CISA_SHORT_DESCRIPTION_CAP = SUMMARY_CAP
 # (1,808 entries; 45 over 500, 782 without a ``;``), so the cut does not bind today.
 CISA_NOTES_CAP = 1200
 
+# The version of the rules above (2026-11-28). A text the sync stores is cut by these rules, and the report nodes
+# and links record the version they were cut by (``report_nodes.NODE_RULES_VERSION``, the ADVISES_ON_CVE rule
+# version), so a node or edge cut by older rules is written again. Change it with every change of what
+# ``cap_text`` returns for some text.
+TEXT_CAPS_VERSION = "caps-2026-11-08"
+
 # ------------------------------------------------------------------------------------------------ markup
 # ``(Citation: X)``; the name may hold one level of balanced parentheses ("(Citation: Microsoft (2021))").
 _CITATION_RE = re.compile(r"\(Citation:[^()]*(?:\([^()]*\)[^()]*)*\)")

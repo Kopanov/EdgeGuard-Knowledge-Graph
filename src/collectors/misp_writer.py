@@ -45,6 +45,11 @@ from config import (
 )
 from cvss_selection import cvss_rating_tag, normalize_attack_vector
 from lock_files import exclusive_flock, misp_event_lock_path
+from report_records import (  # noqa: E402  — re-exported (2026-11-28: moved to report_records)
+    PULSE_COPY_KEYS,
+    org_of_user_answer,
+    pulse_copies_allowed,
+)
 from sector_evidence import report_zone_entry, report_zone_pairs
 
 # PR-N4: Prometheus metrics for permanent-failure counter + adaptive-
@@ -217,19 +222,9 @@ def _tlp_level(raw: Any) -> str:
     return level if level in _VALID_TLP else EDGEGUARD_DEFAULT_TLP
 
 
-# The per-pulse copies an OTX item carries into its attribute's ``OTX_META`` block: the pulse's name, tags,
-# references and targeted countries. They repeat the pulse's own text on every indicator of the pulse.
-PULSE_COPY_KEYS = ("pulse_name", "pulse_tags", "pulse_references", "targeted_countries")
-# The TLP levels whose pulse text may be copied onto indicators.
-_PULSE_COPY_LEVELS = frozenset({"white", "clear", "green"})
-
-
-def pulse_copies_allowed(pulse_tlp: Any) -> bool:
-    """Whether an OTX pulse's text may be copied onto its items (``PULSE_COPY_KEYS``): only when the pulse states
-    a known TLP level that is white, clear or green. Amber, amber+strict and red keep the text in the pulse's
-    report record (``report_records``, MISP distribution 0); a pulse that states no known level counts as amber,
-    as its report record does (``report_records.gating_tlp``)."""
-    return report_records.tlp_level(pulse_tlp) in _PULSE_COPY_LEVELS
+# The per-pulse copies an OTX item carries into its attribute's ``OTX_META`` block (``PULSE_COPY_KEYS``) and
+# whether a pulse's text may be copied onto its items (``pulse_copies_allowed``) live in ``report_records``
+# (2026-11-28), which the sync shares; imported above and re-exported here.
 
 
 def tlp_rank(raw: Any) -> int:
@@ -2196,18 +2191,6 @@ def _role_flag(role: Dict[str, Any], key: str) -> Optional[bool]:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true")
     return bool(value)
-
-
-def _writer_org_of(body: Any) -> Optional[str]:
-    """The organisation id in an answer of ``GET /users/view/me`` (``User.org_id``, else ``Organisation.id``)."""
-    if not isinstance(body, dict):
-        return None
-    for holder, key in (("User", "org_id"), ("Organisation", "id")):
-        part = body.get(holder)
-        value = part.get(key) if isinstance(part, dict) else None
-        if value is not None and str(value).strip():
-            return str(value).strip()
-    return None
 
 
 def _report_deleted(report: Dict[str, Any]) -> bool:
@@ -6164,7 +6147,7 @@ class MISPWriter:
         if cached:
             return cached, _ReportAnswer(200, None, "HTTP 200")
         answer = self._report_request("GET", "/users/view/me")
-        org = _writer_org_of(answer.body) if answer.status == 200 else None
+        org = org_of_user_answer(answer.body)[0] if answer.status == 200 else None
         if org:
             self.__dict__["_report_writer_org_id"] = org
         return org, answer
@@ -6338,7 +6321,7 @@ class MISPWriter:
         problems: List[str] = []
         me = self._report_request("GET", "/users/view/me")
         role = me.body.get("Role") if me.status == 200 and isinstance(me.body, dict) else None
-        org = _writer_org_of(me.body) if me.status == 200 else None
+        org = org_of_user_answer(me.body)[0] if me.status == 200 else None
         if isinstance(role, dict):
             tagger = _role_flag(role, "perm_tagger")
             editor = _role_flag(role, "perm_tag_editor")

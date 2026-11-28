@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_sector_variant_suffix",
+ "why": "deployment_sectors ['Commercial Facilities Sector'] (variant of 'Commercial Facilities'), HQ Taiwan, 1 CVE",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSA-25-063-08",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "152",
+  "uuid": "2dc55c76-0b24-4fd2-89fb-8336d224b40f",
+  "info": "EdgeGuard-cisa_ics-2026-11-08",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "4574"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "3160",
+   "uuid": "b62a64a7-c1e3-50eb-b49e-e5f16d6b3796",
+   "event_id": "152",
+   "name": "Edimax IC-7100 IP Camera",
+   "content": "```\nSuccessful exploitation of this vulnerability could allow an attacker to send specially crafted requests to achieve remote code execution on the device.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsa-25-063-08.json\", \"cve_ids\": [\"CVE-2025-1316\"], \"deployment_countries\": [\"Worldwide\"], \"deployment_sectors\": [\"Commercial Facilities Sector\"], \"digest\": \"08a480b40d12a5023c3b2b5fa12fe47d63dcd98d9a66a72359e8ec918825698e\", \"kind\": \"ICSA\", \"last_modified\": \"2025-03-04T07:00:00+00:00\", \"products\": [\"Edimax IC-7100 IP Camera\"], \"published\": \"2025-03-04T07:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-25-063-08\", \"record_ref\": \"cisa_ics:ICSA-25-063-08\", \"revision\": 1, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"5b0efadff37252b4d53ca825fa7160d10539f3d7d1ae9fde255320eb4e476368\", \"source\": \"cisa_ics\", \"title\": \"Edimax IC-7100 IP Camera\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-25-063-08\", \"vendor_headquarters\": \"Taiwan\", \"vendors\": [\"Edimax\"], \"version\": \"1\", \"vulnerabilities\": [{\"affected_products\": [\"Edimax IC-7100 IP Camera: vers:all/*\"], \"cve_id\": \"CVE-2025-1316\", \"cwes\": [{\"id\": \"CWE-78\", \"name\": \"Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"Edimax has not responded to CISA requests to coordinate the vulnerability. Affected users are encouraged to reach out to Edimax customer support.\"}], \"summary\": \"Edimax IC-7100 does not properly neutralize requests. An attacker can create specially crafted requests to achieve remote code execution on the device\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794151716",
+   "deleted": false
+  },
+  "Event": {
+   "id": "152",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-08",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

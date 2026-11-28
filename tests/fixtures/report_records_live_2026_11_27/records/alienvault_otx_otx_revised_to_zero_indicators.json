@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": true,
+  "how": "description replaced with a neutral text through report_records.build_record (new digest, self-digest and content); every other block field, the row's id, uuid, name, timestamp and the event as MISP answered them"
+ },
+ "fixture": "otx_revised_to_zero_indicators",
+ "why": "revision 2 (2026-11-21) lists 0 indicators; the graph still cites the pulse on 9 ipv4 nodes from the baseline (stale source_refs) -> record-authoritative link replacement",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:6ad964720fdac83866db4a7d",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "177",
+   "uuid": "9fcbae9c-ba64-57a2-b7ac-faf3e5e97c3e",
+   "event_id": "137",
+   "name": "Inside a Global AI-Assisted Hacking Campaign",
+   "content": "```\nNeutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": null, \"attack_ids\": [\"T1018\", \"T1046\", \"T1071\", \"T1083\", \"T1087\", \"T1090\", \"T1133\", \"T1135\", \"T1190\", \"T1210\", \"T1213\", \"T1567\", \"T1573\", \"T1589\", \"T1590\", \"T1592\", \"T1593\", \"T1594\", \"T1595\", \"T1596\"], \"author\": \"AlienVault\", \"cve_ids\": [], \"digest\": \"d3c8c7d55f6fbff72d1441f38d0e806dcaf3c8bb31c92585c6b4d5110a67e304\", \"indicator_count\": 0, \"indicators\": [], \"industries\": [\"Education\", \"Finance\", \"Government\", \"Hospitality\", \"Retail\", \"Technology\", \"Telecommunications\"], \"last_modified\": \"2026-11-21T01:03:03.910000+00:00\", \"malware_families\": [\"ARTEX\"], \"published\": \"2026-10-22T01:18:42.723000+00:00\", \"record_id\": \"6ad964720fdac83866db4a7d\", \"record_ref\": \"alienvault_otx:6ad964720fdac83866db4a7d\", \"references\": [\"https://www.zscaler.com/blogs/security-research/inside-global-ai-assisted-hacking-campaign\"], \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"f711567b330d6abf01dcdc29afac085d1e42468bef88c2d16f66821bc9f49982\", \"source\": \"alienvault_otx\", \"tags\": [\"ai-assisted attacks\", \"artex\", \"artex framework\", \"automated reconnaissance\", \"chinese-speaking operator\", \"data theft\", \"financial crime\", \"global targeting\", \"multi-model orchestration\"], \"targeted_countries\": [\"British Indian Ocean Territory\", \"Canada\", \"China\", \"Cuba\", \"Hong Kong\", \"India\", \"Indonesia\", \"Japan\", \"Kazakhstan\", \"Kenya\", \"Malaysia\", \"Nigeria\", \"South Africa\", \"Taiwan\", \"Thailand\", \"United Arab Emirates\", \"United Kingdom of Great Britain and Northern Ireland\", \"United States of America\"], \"title\": \"Inside a Global AI-Assisted Hacking Campaign\", \"tlp\": \"white\", \"url\": \"https://otx.alienvault.com/pulse/6ad964720fdac83866db4a7d\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1795224657",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

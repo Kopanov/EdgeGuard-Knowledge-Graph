@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": false,
+  "note": "CISA ICS advisory (TLP:WHITE, public domain): kept whole"
+ },
+ "fixture": "ics_no_sector_region_country",
+ "why": "deployment_sectors [] , deployment_countries ['South America'] (a region), vendor_headquarters 'Joinville-SC, Brazil' (city, country)",
+ "source": "cisa_ics",
+ "record_ref": "cisa_ics:ICSA-17-075-01",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "259",
+  "uuid": "bdb30363-410f-4761-8361-66bd9e6f757d",
+  "info": "EdgeGuard-cisa_ics-2026-11-19",
+  "date": "2026-11-19",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "53"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "4110",
+   "uuid": "bf978cc4-4122-55fe-89e6-6e07effc0203",
+   "event_id": "259",
+   "name": "LCDS - Leão Consultoria e Desenvolvimento de Sistemas Ltda ME LAquis SCADA",
+   "content": "```\nATTENTION: Low skill level to exploit.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"csaf_url\": \"https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2017/icsa-17-075-01.json\", \"cve_ids\": [\"CVE-2017-6016\"], \"deployment_countries\": [\"South America\"], \"deployment_sectors\": [], \"digest\": \"873f85fbaaf66f1c6ac42e39a949bda911c528a801c0732158d7fe17e3a2181e\", \"kind\": \"ICSA\", \"last_modified\": \"2026-11-18T17:34:22.771385+00:00\", \"products\": [\"LCDS - Le\\u00e3o Consultoria e Desenvolvimento de Sistemas Ltda ME LAquis SCADA software\"], \"published\": \"2017-03-16T00:00:00+00:00\", \"publisher\": \"CISA\", \"record_id\": \"ICSA-17-075-01\", \"record_ref\": \"cisa_ics:ICSA-17-075-01\", \"revision\": 2, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"e7d9ab3e6f5e8aa02cd6f8e851314dee2bf8c8a1d50b20ee78c6d82128c8d741\", \"source\": \"cisa_ics\", \"title\": \"LCDS - Le\\u00e3o Consultoria e Desenvolvimento de Sistemas Ltda ME LAquis SCADA\", \"tlp\": \"white\", \"url\": \"https://www.cisa.gov/news-events/ics-advisories/icsa-17-075-01\", \"vendor_headquarters\": \"Joinville-SC, Brazil\", \"vendors\": [\"LCDS - Le\\u00e3o Consultoria e Desenvolvimento de Sistemas Ltda ME\"], \"version\": \"2\", \"vulnerabilities\": [{\"affected_products\": [\"LAquis SCADA software: Versions 4.1 and prior versions released before January 20 2017\"], \"cve_id\": \"CVE-2017-6016\", \"cwes\": [{\"id\": \"CWE-284\", \"name\": \"Improper Access Control\"}], \"remediations\": [{\"category\": \"mitigation\", \"details\": \"LCDS recommends that users install the update that can be found at this location:\"}], \"summary\": \"An Improper Access Control vulnerability has been identified, which may allow an authenticated user to modify application files to escalate privileges.CVE-2017-6016 has been assigned to this vulnerability. A CVSS v3 base score of 7.3 has been assigned; the CVSS vector string is (AV:L/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H).\"}]}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1795053634",
+   "deleted": false
+  },
+  "Event": {
+   "id": "259",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-cisa_ics-2026-11-19",
+   "user_id": "1",
+   "date": "2026-11-19",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

@@ -828,6 +828,15 @@ def report_pending_max_days() -> int:
     return max(1, _env_int("EDGEGUARD_REPORT_PENDING_MAX_DAYS", 7))
 
 
+def misp_public_url() -> Optional[str]:
+    """``EDGEGUARD_MISP_PUBLIC_URL`` (optional, 2026-11-28): the address MISP's users open it at, without a trailing
+    slash. When set, the API gives each report node its MISP page (``misp_report_url``,
+    ``<url>/eventReports/view/<uuid>``); unset, it gives none. ``MISP_URL`` is not used for it: it is often an
+    address only the pipeline reaches."""
+    value = (os.getenv("EDGEGUARD_MISP_PUBLIC_URL") or "").strip().rstrip("/")
+    return value or None
+
+
 # MITRE: use If-None-Match on the STIX bundle URL when not in baseline mode (304 → skip re-push).
 MITRE_USE_CONDITIONAL_GET = _env_bool("EDGEGUARD_MITRE_CONDITIONAL_GET", "true")
 

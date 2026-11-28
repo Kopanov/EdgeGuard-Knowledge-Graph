@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": true,
+  "how": "description replaced with a neutral text through report_records.build_record (new digest, self-digest and content); every other block field, the row's id, uuid, name, timestamp and the event as MISP answered them"
+ },
+ "fixture": "otx_defanged_url",
+ "why": "lists url 'https://bashupload.com/uCiPm/SENT_Kill[.]zip' (defanged, written by 13ec0ee before #318); MISP and graph hold the refanged value -> no exact or graph-key match",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:6389edf4071ec7c595fc8204",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "2581",
+   "uuid": "5f24dd43-0d43-54ae-bda6-1f537d6efd52",
+   "event_id": "137",
+   "name": "BlackBasta ransomware",
+   "content": "```\nNeutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": null, \"attack_ids\": [\"T1027\", \"T1102\", \"T1140\", \"T1471\"], \"author\": \"AlienVault\", \"cve_ids\": [], \"digest\": \"bb90d249efc132319fff3fd002669968dd67d6825b875177a32a98505e312ca4\", \"indicator_count\": 13, \"indicators\": [[\"domain\", \"bashupload.com\"], [\"domain\", \"temp.sh\"], [\"md5\", \"5748e201ac18944dd2ae67287944a5ee\"], [\"sha1\", \"08274fbe89bbc3fb5da9c463b33f707749bc2cfa\"], [\"sha1\", \"9b43a8b4034deabb35d920053949d79f7d189eb4\"], [\"sha1\", \"f550adb28f966c90fe47605c013587346f074021\"], [\"sha256\", \"07117c02a09410f47a326b52c7f17407e63ba5e6ff97277446efc75b862d2799\"], [\"sha256\", \"350ba7fca67721c74385faff083914ecdd66ef107a765dfb7ac08b38d5c9c0bd\"], [\"sha256\", \"51eb749d6cbd08baf9d43c2f83abd9d4d86eb5206f62ba43b768251a98ce9d3e\"], [\"sha256\", \"c4c8be0c939e4c24e11bad90549e3951b7969e78056d819425ca53e87af8d8ed\"], [\"sha256\", \"e28188e516db1bda9015c30de59a2e91996b67c2e2b44989a6b0f562577fd757\"], [\"url\", \"https://bashupload.com/uCiPm/SENT_Kill[.]zip\"], [\"url\", \"https://downloads.level.io/level.msi\"]], \"industries\": [], \"last_modified\": \"2025-03-23T00:03:10.218000+00:00\", \"malware_families\": [\"BlackBasta\", \"Conti\"], \"published\": \"2022-12-02T12:22:12.999000+00:00\", \"record_id\": \"6389edf4071ec7c595fc8204\", \"record_ref\": \"alienvault_otx:6389edf4071ec7c595fc8204\", \"references\": [\"https://www.zscaler.com/blogs/security-research/back-black-basta\"], \"revision\": 4, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"e92baa6a168c310ef43717bb5eb35730da24a672a7fcf6dae18b1d5daaac656e\", \"source\": \"alienvault_otx\", \"tags\": [\"blackbasta\", \"conti\", \"ransomware\"], \"targeted_countries\": [], \"title\": \"BlackBasta ransomware\", \"tlp\": \"white\", \"url\": \"https://otx.alienvault.com/pulse/6389edf4071ec7c595fc8204\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794146064",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

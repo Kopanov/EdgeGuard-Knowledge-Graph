@@ -1,0 +1,73 @@
+{
+ "_provenance": {
+  "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+  "writer_commit": "13ec0ee",
+  "tlp": "white",
+  "derived": true,
+  "how": "description replaced with a neutral text through report_records.build_record (new digest, self-digest and content); every other block field, the row's id, uuid, name, timestamp and the event as MISP answered them"
+ },
+ "fixture": "otx_cve_revoked_technique",
+ "why": "1 CVE (cve_ids + vulnerability pair), 5 attack_ids incl. revoked T1562.001 (successor T1685 in graph), adversary + 1 family; small (2 KB)",
+ "source": "alienvault_otx",
+ "record_ref": "alienvault_otx:69772b44fe2e1c30ec984e32",
+ "tlp": "white",
+ "taken_from": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 ~23:10 UTC (writer at 13ec0ee); index row exactly as answered",
+ "misp_event": {
+  "id": "137",
+  "uuid": "df07a012-a394-4bbe-8885-6b7057b75212",
+  "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+  "date": "2026-11-08",
+  "distribution": "1",
+  "Orgc": {
+   "id": "1",
+   "name": "ADMIN",
+   "uuid": "fcdb77ee-81ac-4884-864d-c97a6f1a07b7",
+   "local": true
+  },
+  "Tag": [
+   {
+    "id": "75",
+    "name": "EdgeGuard",
+    "colour": "#c31642",
+    "exportable": true,
+    "local": false
+   }
+  ],
+  "attribute_count": "0"
+ },
+ "event_report_index_row": {
+  "EventReport": {
+   "id": "1298",
+   "uuid": "b31b891a-ea6c-5368-b8c9-478c8eaa6dcb",
+   "event_id": "137",
+   "name": "A $6,000 Russian Malware Toolkit with Chrome Web Store Guarantee",
+   "content": "```\nNeutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.\n```\n\n## EdgeGuard record\n\n<!-- edgeguard:report-meta v1 -->\n```json\n{\"adversary\": \"Stanley\", \"attack_ids\": [\"T1008\", \"T1176\", \"T1185\", \"T1539\", \"T1562.001\"], \"author\": \"AlienVault\", \"cve_ids\": [\"CVE-2025-14847\"], \"digest\": \"1332ef986bd964ef364a6f7295f0685ea552f63c9c386c4175d0b1e51cb4a8d6\", \"indicator_count\": 5, \"indicators\": [[\"domain\", \"api.notely.fun\"], [\"domain\", \"notely.fun\"], [\"url\", \"http://api.notely.fun/api\"], [\"url\", \"http://notely.fun/login\"], [\"vulnerability\", \"CVE-2025-14847\"]], \"industries\": [\"Finance\"], \"last_modified\": \"2026-02-25T00:02:29.420000+00:00\", \"malware_families\": [\"Stanley\"], \"published\": \"2026-01-26T08:52:20.218000+00:00\", \"record_id\": \"69772b44fe2e1c30ec984e32\", \"record_ref\": \"alienvault_otx:69772b44fe2e1c30ec984e32\", \"references\": [\"https://www.varonis.com/blog/stanley-malware-kit\"], \"revision\": 3, \"schema\": \"edgeguard.report.v1\", \"self_digest\": \"ecc41c329221d8cee08b60effacc251f07a113d79cb6fc86244436f8536c0508\", \"source\": \"alienvault_otx\", \"tags\": [\"browser extension\", \"chrome web store\", \"credential theft\", \"malware-as-service\", \"phishing\", \"russian cybercrime\", \"stanley\", \"website spoofing\"], \"targeted_countries\": [], \"title\": \"A $6,000 Russian Malware Toolkit with Chrome Web Store Guarantee\", \"tlp\": \"white\", \"url\": \"https://otx.alienvault.com/pulse/69772b44fe2e1c30ec984e32\"}\n```\n",
+   "distribution": "5",
+   "sharing_group_id": "0",
+   "timestamp": "1794145578",
+   "deleted": false
+  },
+  "Event": {
+   "id": "137",
+   "orgc_id": "1",
+   "org_id": "1",
+   "info": "EdgeGuard-alienvault_otx-2026-11-08-reports",
+   "user_id": "1",
+   "date": "2026-11-08",
+   "Org": {
+    "id": "1",
+    "name": "ADMIN"
+   },
+   "Orgc": {
+    "id": "1",
+    "name": "ADMIN"
+   }
+  },
+  "SharingGroup": {
+   "id": null,
+   "name": null,
+   "uuid": null
+  },
+  "RelationshipInbound": []
+ }
+}

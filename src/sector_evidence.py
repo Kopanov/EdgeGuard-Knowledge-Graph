@@ -83,7 +83,7 @@ STATEMENT_LABELS: Dict[str, Dict[str, str]] = {
 
 # Feeds whose every specific zone is their own statement (no keyword detection runs on their records):
 # CISA ICS maps the advisory's "Critical infrastructure sectors" note through a fixed table
-# (``collectors.cisa_ics_collector.ICS_SECTOR_ZONE_MAP``). The references such a feed records for a sector
+# (``ics_sectors.ICS_SECTOR_ZONE_MAP``). The references such a feed records for a sector
 # (``stated_refs``) are all the records that gave the sector.
 STATING_FEEDS = frozenset({"cisa_ics"})
 

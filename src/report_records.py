@@ -3,7 +3,7 @@
 A *report record* holds what one source record says, as the source says it: an AlienVault OTX pulse
 (graph label ``ThreatReport``) or a CISA ICS CSAF advisory (graph label ``VulnerabilityAdvisory``). MISP
 keeps one Event Report per record in the source's day event (``MISPWriter.push_reports``); the
-MISP → Neo4j sync reads it back (later work). This module is the shared, network-free part:
+MISP → Neo4j sync reads it back into report nodes (``report_nodes``). This module is the shared, network-free part:
 
 * the record schema v1 and its normalisation (``build_record``, ``otx_pulse_record``): types, caps on list
   sizes and string lengths, characters MISP cannot store removed, lists de-duplicated and sorted, the
@@ -24,7 +24,16 @@ MISP → Neo4j sync reads it back (later work). This module is the shared, netwo
   (``report_event_info_pattern``);
 * the ``report_pending`` list (``note_report_push``, ``update_report_pending``): per source, the records
   whose push failed, kept in the collector's incremental state on baselines and scheduled runs until a
-  push settles them or they are given up (``EDGEGUARD_REPORT_PENDING_MAX_DAYS``, ``[REPORT-GAVE-UP]``).
+  push settles them or they are given up (``EDGEGUARD_REPORT_PENDING_MAX_DAYS``, ``[REPORT-GAVE-UP]``);
+* what the sync reads back (2026-11-28): the rows of an event's reports as MISP answers them
+  (``report_rows``: the event view's flat ``EventReport`` list or the ``/eventReports/index`` answer), whether a
+  row is soft-deleted (``report_deleted_state``, three-valued), the writer's organisation in a
+  ``/users/view/me`` answer (``org_of_user_answer``), the binding of a row to the event it was listed in
+  (``classify_report``: a record is accepted only when its uuid, event, block, event name, creator organisation
+  and record uuid agree) and the TLP the graph gates it at (``sync_gating_tlp``: the record's level, tightened by
+  ``tlp:`` tags on the event and on the report);
+* the OTX pulse text an indicator may carry (``PULSE_COPY_KEYS``, ``OTX_COPY_TEXT_KEYS``,
+  ``pulse_copies_allowed``): only a white, clear or green pulse's.
 
 docs/MISP_SOURCES.md, "Report records (Event Reports)", describes the format and the writer's flow.
 """
@@ -62,7 +71,12 @@ _STATE_SOURCES: Dict[str, str] = {SOURCE_OTX: "otx", SOURCE_CISA_ICS: "cisa_ics"
 # level counts as amber.
 TLP_LEVELS: Tuple[str, ...] = ("white", "clear", "green", "amber", "amber+strict", "red")
 RESTRICTED_TLP = frozenset({"amber", "amber+strict", "red"})
+# The levels whose text may be shown: in the graph, on an indicator's copy of a pulse, in an API answer.
+PUBLIC_TLP = frozenset({"white", "clear", "green"})
 UNKNOWN_TLP_GATES_AS = "amber"
+# The order of the levels (``neo4j_client._tlp_rank_case``): white and clear 1, green 2, amber 3, amber+strict 4,
+# red 5.
+TLP_RANK: Dict[str, int] = {"white": 1, "clear": 1, "green": 2, "amber": 3, "amber+strict": 4, "red": 5}
 DISTRIBUTION_INHERIT_EVENT = 5
 DISTRIBUTION_OWN_ORGANISATION = 0
 
@@ -603,6 +617,22 @@ def gating_tlp(record: Mapping[str, Any]) -> str:
     return tlp_level(record.get("tlp")) or UNKNOWN_TLP_GATES_AS
 
 
+# The per-pulse copies an OTX item carries into its attribute's ``OTX_META`` block: the pulse's name, tags,
+# references and targeted countries. They repeat the pulse's own text on every indicator of the pulse. The writer
+# keeps them off the indicators of a pulse that is not public (``pulse_copies_allowed``); the sync drops them, with
+# the indicator's own OTX text (``OTX_COPY_TEXT_KEYS``), from an item whose pulse or tags are not public.
+PULSE_COPY_KEYS: Tuple[str, ...] = ("pulse_name", "pulse_tags", "pulse_references", "targeted_countries")
+OTX_COPY_TEXT_KEYS: Tuple[str, ...] = PULSE_COPY_KEYS + ("description", "pulse_author")
+
+
+def pulse_copies_allowed(pulse_tlp: Any) -> bool:
+    """Whether an OTX pulse's text may be copied onto its items (``PULSE_COPY_KEYS``): only when the pulse states
+    a known TLP level that is white, clear or green. Amber, amber+strict and red keep the text in the pulse's
+    report record (MISP distribution 0); a pulse that states no known level counts as amber, as its report record
+    does (``gating_tlp``)."""
+    return tlp_level(pulse_tlp) in PUBLIC_TLP
+
+
 def report_distribution(record: Mapping[str, Any]) -> int:
     """MISP distribution of the report: 0 ("Your organisation only") for amber and red, else 5 ("Inherit
     event"; EdgeGuard's events have distribution 1, "This community only")."""
@@ -864,6 +894,349 @@ def digest_matches(description: str, meta: Mapping[str, Any]) -> bool:
     record = {k: v for k, v in meta.items() if k != "self_digest"}
     record["description"] = description
     return compute_digest(record) == meta.get("digest")
+
+
+# --------------------------------------------------------------------------- #
+# The sync's read: rows, binding, gating TLP
+# --------------------------------------------------------------------------- #
+#
+# The MISP -> Neo4j sync reads every event's reports (the event view's ``EventReport`` list, or the named index
+# ``/eventReports/index/event_id:<id>/context:all``), binds each row to the event it was listed in and gates it at
+# the most restrictive TLP the record, the event's tags and the report's tags state. A row binds only when every
+# step of ``classify_report`` agrees; it never reads the report's ``name`` and never binds by a tag.
+
+# The start of a sentinel line of any schema version: a content holding it is meant as a record.
+SENTINEL_PREFIX = "<!-- edgeguard:report-meta v"
+_CANONICAL_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+# ``classify_report`` kinds and reasons.
+KIND_RECORD = "record"
+KIND_DELETED = "deleted"
+KIND_NOT_RECORD = "not_record"
+KIND_INVALID = "invalid"
+KIND_REJECTED = "rejected"
+READ_KINDS: Tuple[str, ...] = (KIND_RECORD, KIND_DELETED, KIND_NOT_RECORD, KIND_INVALID, KIND_REJECTED)
+INVALID_REASONS: Tuple[str, ...] = ("uuid", "shape", "schema", "block")
+REJECTED_REASONS: Tuple[str, ...] = ("event_id", "event_name", "org", "org_untrusted", "uuid")
+
+
+def report_deleted_state(row: Any) -> Optional[bool]:
+    """Whether MISP holds a report row as soft-deleted, read from the row's ``deleted``: True for ``True``, ``1``,
+    ``"1"`` and ``"true"``; False for ``False``, ``0``, ``"0"`` and ``"false"`` (strings trimmed, case ignored);
+    None for anything else, a missing key and a row that is not a mapping included. The sync reads None as a row
+    it cannot judge: it deletes nothing for it and writes nothing from it. (The writer keeps its own reading,
+    ``misp_writer._report_deleted``, which counts every value but false as deleted.)"""
+    if not isinstance(row, Mapping) or "deleted" not in row:
+        return None
+    value = row["deleted"]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return {1: True, 0: False}.get(value)
+    if isinstance(value, str):
+        return {"1": True, "true": True, "0": False, "false": False}.get(value.strip().lower())
+    return None
+
+
+def _org_value(value: Any) -> Optional[str]:
+    if value is None or isinstance(value, (dict, list, bool)):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _org_uuid(value: Any) -> Optional[str]:
+    """A canonical uuid, lower case, or None (a free-text value never compares equal to a uuid)."""
+    text = _org_value(value)
+    text = text.lower() if text else None
+    return text if text and _CANONICAL_UUID_RE.match(text) else None
+
+
+def org_of_user_answer(body: Any) -> Tuple[Optional[str], Optional[str]]:
+    """``(org_id, org_uuid)`` of the organisation in an answer of ``GET /users/view/me``: the id is
+    ``User.org_id``, else ``Organisation.id``; the uuid is ``Organisation.uuid`` (canonical, lower case). Either
+    is None when the answer does not give it, both for an answer that is not a JSON object. The writer reads the
+    id (``MISPWriter`` preflight and ``push_reports``); the sync binds a report to its event's creator
+    organisation by the uuid, or by the id when a uuid is missing (``classify_report``)."""
+    if not isinstance(body, dict):
+        return None, None
+    org_id: Optional[str] = None
+    for holder, key in (("User", "org_id"), ("Organisation", "id")):
+        part = body.get(holder)
+        org_id = _org_value(part.get(key)) if isinstance(part, dict) else None
+        if org_id is not None:
+            break
+    organisation = body.get("Organisation")
+    org_uuid = _org_uuid(organisation.get("uuid")) if isinstance(organisation, dict) else None
+    return org_id, org_uuid
+
+
+class ReportRow(NamedTuple):
+    """One Event Report row as MISP listed it (``report_rows``)."""
+
+    uuid: str  # lower case; "" when the row has none
+    id: Optional[str]
+    event_id: str  # "" when the row has none
+    timestamp: Optional[int]
+    deleted: Optional[bool]  # ``report_deleted_state``
+    content: Optional[str]
+    tags: Optional[List[str]]  # the report's tag names; None when the row has no ``Tag`` key (the index)
+
+
+class ReportRowList(List[ReportRow]):
+    """The rows of one answer; ``skipped`` counts the items of the answer that were not report rows."""
+
+    skipped: int = 0
+
+
+def _row_tags(value: Any) -> Optional[List[str]]:
+    """The tag names of a row's ``Tag`` value; None when it is not a list (a value the sync cannot read counts as
+    not read, never as no tags)."""
+    if not isinstance(value, list):
+        return None
+    names: List[str] = []
+    for entry in value:
+        if (
+            isinstance(entry, Mapping)
+            and not isinstance(entry.get("name"), str)
+            and isinstance(entry.get("Tag"), Mapping)
+        ):
+            entry = entry["Tag"]
+        name = entry.get("name") if isinstance(entry, Mapping) else None
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _row_timestamp(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def report_rows(payload: Any) -> Optional[ReportRowList]:
+    """The report rows of an answer, or None when *payload* is not a list.
+
+    *payload*: the event view's ``EventReport`` list (flat rows, each with its ``Tag`` list) or the answer of
+    ``/eventReports/index/event_id:<id>/context:all`` (``[{"EventReport": {...}, "Event": {...}, ...}]``, rows
+    without tags). Both give the same rows, except ``tags``, which is None for a row without a ``Tag`` key. An
+    item that is not a row (not an object, or an index item whose ``EventReport`` is not an object) is skipped and
+    counted in ``skipped``."""
+    if not isinstance(payload, list):
+        return None
+    rows = ReportRowList()
+    for item in payload:
+        if isinstance(item, Mapping) and "EventReport" in item:
+            item = item["EventReport"]
+        if not isinstance(item, Mapping):
+            rows.skipped += 1
+            continue
+        uuid = item.get("uuid")
+        report_id = item.get("id")
+        event_id = item.get("event_id")
+        content = item.get("content")
+        rows.append(
+            ReportRow(
+                uuid=uuid.strip().lower() if isinstance(uuid, str) else "",
+                id=_org_value(report_id),
+                event_id=_org_value(event_id) or "",
+                timestamp=_row_timestamp(item.get("timestamp")),
+                deleted=report_deleted_state(item),
+                content=content if isinstance(content, str) else None,
+                tags=_row_tags(item["Tag"]) if "Tag" in item else None,
+            )
+        )
+    return rows
+
+
+class ReportRead(NamedTuple):
+    """How the sync reads one report row (``classify_report``)."""
+
+    kind: str  # READ_KINDS
+    reason: Optional[str]  # INVALID_REASONS / REJECTED_REASONS for those kinds, else None
+    uuid: Optional[str]  # the row's uuid; None when it is not canonical
+    record: Optional[Dict[str, Any]]  # the record, only for kind ``record``
+    description_edited: bool  # the description no longer matches the block's digest (kind ``record`` only)
+    content_chars: int
+    content_sha16: Optional[str]  # the first 16 hex characters of the content's SHA-256, for log lines
+
+
+class WriterOrgUnknown(LookupError):
+    """The writer's organisation could not be read (``classify_report`` fails closed: nothing binds)."""
+
+
+WriterOrg = Tuple[Optional[str], Optional[str]]
+
+
+def _resolve_writer_org(writer_org: Any) -> WriterOrg:
+    resolved = writer_org() if callable(writer_org) else writer_org
+    if not isinstance(resolved, tuple) or len(resolved) != 2:
+        raise WriterOrgUnknown("no writer organisation")
+    org_id, org_uuid = _org_value(resolved[0]), _org_uuid(resolved[1])
+    if org_id is None and org_uuid is None:
+        raise WriterOrgUnknown("no writer organisation")
+    return org_id, org_uuid
+
+
+def _org_matches(event_orgc: Any, writer: WriterOrg) -> bool:
+    """§3.3 of the build spec: the event's creator organisation is the writer's, by uuid when both give one, else
+    by id when both give one; otherwise it is not."""
+    if not isinstance(event_orgc, Mapping):
+        return False
+    orgc_id, orgc_uuid = _org_value(event_orgc.get("id")), _org_uuid(event_orgc.get("uuid"))
+    writer_id, writer_uuid = writer
+    if orgc_uuid and writer_uuid:
+        return orgc_uuid == writer_uuid
+    if orgc_id and writer_id:
+        return orgc_id == writer_id
+    return False
+
+
+def event_source(event_info: Any) -> Optional[str]:
+    """The source whose records an event of this ``info`` may hold (``report_event_info_pattern``), or None."""
+    if not isinstance(event_info, str):
+        return None
+    for source in REPORT_SOURCES:
+        if report_event_info_pattern(source).match(event_info):
+            return source
+    return None
+
+
+def _last_sentinel_line(content: str) -> Optional[str]:
+    at = content.rfind(SENTINEL_PREFIX)
+    if at < 0:
+        return None
+    end = content.find("\n", at)
+    return content[at : end if end >= 0 else len(content)]
+
+
+def classify_report(
+    row: ReportRow,
+    *,
+    event_id: Any,
+    event_info: Any,
+    event_orgc: Any,
+    writer_org: Any,
+    trusted: bool,
+) -> ReportRead:
+    """How the sync reads *row*, listed in the event *event_id* named *event_info* (``Event.info``).
+
+    *event_orgc*: the event's creator organisation (MISP's ``Orgc``: ``id`` and ``uuid``). *writer_org*: the
+    writer's ``(org_id, org_uuid)`` (``org_of_user_answer``), or a function without arguments that returns it; it
+    is called only for a row that reaches the organisation step, and an organisation that cannot be read raises
+    ``WriterOrgUnknown``. *trusted*: whether the event's creator passes ``source_trust.is_attribute_creator_trusted``
+    (True when no allowlist is set).
+
+    The steps, in order; the first that fails decides:
+
+    1. the row's uuid is not canonical: ``invalid/uuid``; its ``deleted`` cannot be read: ``invalid/shape``;
+    2. the row's ``event_id`` is not *event_id*: ``rejected/event_id`` (``/eventReports/index?event_id=`` lists the
+       reports of every event);
+    3. the row is soft-deleted: ``deleted`` (its content is not read);
+    4. the content holds no sentinel line: ``not_record``; its last sentinel line is not schema v1's:
+       ``invalid/schema``;
+    5. the content holds no valid v1 block (``record_from_content``): ``invalid/block``;
+    6. *event_info* is not a name the record's source may live in (``report_event_info_pattern``):
+       ``rejected/event_name``;
+    7. the event's creator organisation is not the writer's: ``rejected/org``; it is not on the allowlist:
+       ``rejected/org_untrusted``;
+    8. the record's uuid (``record_uuid``) is not the row's: ``rejected/uuid``;
+    9. otherwise ``record``, with ``description_edited`` when the description no longer matches the block's digest.
+
+    The report's ``name`` and tags are never read. ``record`` is set for kind ``record`` only."""
+    content = row.content
+    chars = len(content) if isinstance(content, str) else 0
+    sha16 = content_sha256(content)[:16] if isinstance(content, str) else None
+
+    def read(kind: str, reason: Optional[str] = None, *, uuid: Optional[str] = row.uuid) -> ReportRead:
+        return ReportRead(kind, reason, uuid, None, False, chars, sha16)
+
+    if not _CANONICAL_UUID_RE.match(row.uuid or ""):
+        return read(KIND_INVALID, "uuid", uuid=None)
+    if row.deleted is None:
+        return read(KIND_INVALID, "shape")
+    if str(row.event_id) != str(event_id):
+        return read(KIND_REJECTED, "event_id")
+    if row.deleted:
+        return read(KIND_DELETED)
+    if not isinstance(content, str):
+        return read(KIND_NOT_RECORD)
+    sentinel = _last_sentinel_line(content)
+    if sentinel is None:
+        return read(KIND_NOT_RECORD)
+    if sentinel != SENTINEL:
+        return read(KIND_INVALID, "schema")
+    record = record_from_content(content)
+    if record is None:
+        return read(KIND_INVALID, "block")
+    if not isinstance(event_info, str) or not report_event_info_pattern(record["source"]).match(event_info):
+        return read(KIND_REJECTED, "event_name")
+    if not _org_matches(event_orgc, _resolve_writer_org(writer_org)):
+        return read(KIND_REJECTED, "org")
+    if not trusted:
+        return read(KIND_REJECTED, "org_untrusted")
+    if record_uuid(record) != row.uuid:
+        return read(KIND_REJECTED, "uuid")
+    edited = not digest_matches(record["description"], record)
+    return ReportRead(KIND_RECORD, None, row.uuid, record, edited, chars, sha16)
+
+
+def _tag_levels(names: Iterable[Any]) -> List[str]:
+    """The TLP level of every ``tlp:`` tag among *names*, in order; a ``tlp:`` tag of no known level (``tlp:unclear``,
+    ``tlp:ex:chr``) counts as amber."""
+    levels: List[str] = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip().lower().startswith("tlp:"):
+            continue
+        levels.append(tlp_level(name) or UNKNOWN_TLP_GATES_AS)
+    return levels
+
+
+def _most_restrictive(levels: Sequence[str]) -> Optional[str]:
+    """The most restrictive of *levels*; of two of the same rank (white, clear), the first."""
+    best: Optional[str] = None
+    for level in levels:
+        if best is None or TLP_RANK[level] > TLP_RANK[best]:
+            best = level
+    return best
+
+
+def sync_gating_tlp(
+    record_tlp: Any,
+    event_tag_names: Optional[Iterable[Any]],
+    report_tag_names: Optional[Iterable[Any]],
+    carried_report_tag_tlp: Any,
+) -> Tuple[str, Optional[str]]:
+    """``(tlp, report_tag_tlp)``: the TLP the graph gates a record at, and the level the report's own tags state.
+
+    *tlp* is the most restrictive of the record's level (*record_tlp*; none or unknown counts as amber), the
+    ``tlp:`` tags of the event (*event_tag_names*, None when not read) and the report's level. The report's level is
+    the most restrictive of its ``tlp:`` tags when the row carried its tags (*report_tag_names* a list, the event
+    view); without them (None, the index) it is *carried_report_tag_tlp*, the level the node stored from the last
+    read that carried them. A missing tag list never counts as amber; a ``tlp:`` tag of no known level does. White
+    and clear rank alike; of the two, the record's spelling wins. *report_tag_tlp* is None when the report's tags
+    state no level (and nothing is carried)."""
+    block = tlp_level(record_tlp) or UNKNOWN_TLP_GATES_AS
+    event_levels = _tag_levels(event_tag_names) if event_tag_names is not None else []
+    if report_tag_names is not None:
+        report_tag_tlp = _most_restrictive(_tag_levels(report_tag_names))
+    else:
+        report_tag_tlp = tlp_level(carried_report_tag_tlp)
+    levels = [block, *event_levels, *([report_tag_tlp] if report_tag_tlp else [])]
+    return _most_restrictive(levels) or block, report_tag_tlp
+
+
+def report_tlp_tag_mismatch(record_tlp: Any, report_tag_tlp: Optional[str]) -> bool:
+    """Whether the report's own tags state another level than the record (white and clear count as one); never
+    a failure, only counted (``report_tlp_tag_mismatch``)."""
+    if report_tag_tlp is None:
+        return False
+    block = tlp_level(record_tlp) or UNKNOWN_TLP_GATES_AS
+    return TLP_RANK[block] != TLP_RANK.get(report_tag_tlp, TLP_RANK[UNKNOWN_TLP_GATES_AS])
 
 
 # --------------------------------------------------------------------------- #

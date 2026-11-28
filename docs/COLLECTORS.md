@@ -1326,7 +1326,7 @@ In MISP the attribute is `sha256` with the tags `source:MalwareBazaar`, `zone:*`
 | Healthcare | — (HC3 / Health-ISAC not planned) | ⏳ Placeholder | - |
 | Energy | — (EE-ISAC not planned; ICS-CERT via `cisa_ics`) | ⏳ Placeholder | - |
 | MISP | Local MISP | ✅ Active | `detect_sectors()` → list |
-| CISA ICS | cisagov/CSAF (ICS-CERT advisories) | ✅ Active (on by default; `EDGEGUARD_ENABLE_CISA_ICS=false` turns it off) | Source-asserted sector → fixed table (`map_sectors_to_zones()`), no keyword detector |
+| CISA ICS | cisagov/CSAF (ICS-CERT advisories) | ✅ Active (on by default; `EDGEGUARD_ENABLE_CISA_ICS=false` turns it off) | Source-asserted sector → fixed table (`ics_sectors.map_sectors_to_zones()`, shared with the sync), no keyword detector |
 | MalwareBazaar | abuse.ch recent sample export (sha256 + family label) | 🚩 Flag-guarded (`EDGEGUARD_ENABLE_MALWAREBAZAAR`, default off) | `detect_zones_from_text()` on the family label → list |
 
 ---
@@ -1531,6 +1531,7 @@ _Last updated: 2026-11-28_
 
 - 2026-11-28 — NVD, CISA KEV, MITRE ATT&CK: the source facts in `NVD_META` and the ATT&CK tags (platforms, domains, tool aliases) reach the graph; the MITRE technique item no longer carries `detection` or `data_sources`.
 - 2026-11-28 — Feed metadata: the list-source `TF_META` keys reach the graph through one registry (`src/feed_facts.py`): the source's facts on its `SOURCED_FROM` edge (set when present, lists by union, the time-variant values as one group dated by `values_as_of`), the MD5, SHA-1, size and VirusTotal threat category on the hash Indicator, the node's `url_status` following the URLhaus edge, ThreatFox's `source_refs` naming every record of a merged value; a value not lifted is counted (`[FEED-FACT]`), never cut. `raw_data.pulse_name` is OTX's only (on new edges; a rebuild removes earlier copies). Copies of one edge in one write are taken in date order. SSL Blacklist's listing reason and family, the confidence names, the MalwareBazaar file facts and the time-variant values read "as of `values_as_of`" accordingly (the text said the sync did not read these keys).
+- 2026-11-28 — CISA ICS, sector table: the sector → zone table and `map_sectors_to_zones()` live in `src/ics_sectors.py`, beside the 16 canonical CISA sector names of the report nodes; the collector reads them from there.
 - 2026-11-08 — Feodo Tracker, `INDICATES` row: of several nodes whose name equals the family label without separators, the ATT&CK node is linked when every other is OTX-only.
 - 2026-11-08 — MITRE ATT&CK, descriptions: the node's text also loses markdown bold and the inline HTML emphasis tags outside backtick code spans, and a cut inside a bulleted list keeps no lone list marker.
 - 2026-11-08 — Cost in the sync: an event of up to `EDGEGUARD_MISP_PAGED_FETCH_ABOVE` attributes is downloaded as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event`).
