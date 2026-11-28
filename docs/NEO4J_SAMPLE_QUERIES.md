@@ -463,10 +463,14 @@ A `VulnerabilityAdvisory` is one CISA ICS advisory as its report record in MISP 
 
 ### Energy advisories whose CVEs have no vendor fix
 
+Public advisories only, and CVEs the advisory has an entry for: a restricted advisory's links withhold the remediation
+categories, and a CVE the record lists without an entry states none (both would read as "no vendor fix").
+
 ```cypher
 MATCH (a:VulnerabilityAdvisory)-[:STATES_DEPLOYMENT_SECTOR]->(:Sector {name:'energy'})
 MATCH (a)-[r:ADVISES_ON_CVE]->(c:CVE)
-WHERE NOT 'vendor_fix' IN coalesce(r.remediation_categories, [])
+WHERE a.tlp IN ['white', 'clear', 'green'] AND r.affected_product_count IS NOT NULL
+  AND NOT 'vendor_fix' IN coalesce(r.remediation_categories, [])
 RETURN a.record_id, a.title, a.published, c.cve_id, r.remediation_categories, r.affected_product_names
 ORDER BY a.published DESC LIMIT 20
 ```
@@ -497,6 +501,7 @@ _Last updated: 2026-11-28_
 
 - 2026-11-28 — Samples: exploit URLs of KEV CVEs, techniques and software by ATT&CK platform, revoked ids a technique replaces; a platform filter now works, and `detection` is absent.
 - 2026-11-28 — Threat reports: the newest public reports on a sector, a report's members by type, the members beyond a capped report's list and the reports with unresolved members; the ICS link count notes the reports' `REPORTS_TECHNIQUE` rows.
+- 2026-11-28 — CISA ICS advisories, review: the energy advisories without a vendor fix keep to public advisories and to CVEs the advisory has an entry for.
 - 2026-11-28 — CISA ICS advisories: energy advisories without a vendor fix, advisories deployed in a country (or worldwide), an advisory's product names for a CVE against NVD's CPE strings.
 - 2026-11-08 — Technique sample: `detection` is always an empty string; the platforms are in `raw_data` on the `SOURCED_FROM` edge, not on the node.
 - 2026-11-02 — Label note: `:Vulnerability` is empty on a graph the pipeline builds, as no step creates such a node (the note gave the production snapshot of 2026-05-25: 99,757 `:CVE`, 0 `:Vulnerability`).

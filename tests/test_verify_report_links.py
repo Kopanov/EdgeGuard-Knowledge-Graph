@@ -1,14 +1,15 @@
 """``scripts/verify_report_links.py`` on fakes (2026-11-28, build spec PR5-9).
 
 The script reads the report records MISP holds (``misp_report_reader``, faked here with the records of the test MISP)
-and each ThreatReport's links from Neo4j (``_post``, faked by a graph that answers as the sync left it), plans every
+and each report node's links (a ThreatReport's, a VulnerabilityAdvisory's) from Neo4j (``_post``, faked by a graph that answers as the sync left it), plans every
 record again and compares member by member. These tests show which records it compares (the collectors' lists left
 out, ``--record``, ``--sample`` by the sha256 of the ref), what it reports (counts per type, never a member value), the
 case-insensitive duplicate diagnostic, and its exit codes (1 only for a record whose links are written; 2 when MISP or
 the state file cannot be read).
 
-Real data: the OTX records ``alienvault_otx_otx_actor_malware_energy`` and ``alienvault_otx_otx_url_host_case_fold`` of
-``tests/fixtures/report_records_live_2026_11_27`` (TLP:WHITE, the iMac's test MISP of 2026-11-27).
+Real data: the OTX records ``alienvault_otx_otx_actor_malware_energy`` and ``alienvault_otx_otx_url_host_case_fold`` and
+the CISA ICS record ``cisa_ics_ics_multi_cve_remediations`` of ``tests/fixtures/report_records_live_2026_11_27``
+(TLP:WHITE, the iMac's test MISP of 2026-11-27).
 """
 
 from __future__ import annotations
@@ -57,7 +58,7 @@ def _misp(records) -> mrr.MispReports:
     for record in records:
         ref = record["record_ref"]
         out.records[ref] = mrr.MispRecord(
-            ref, rr.SOURCE_OTX, rr.record_uuid(record), "137", ("137",), 1, record["tlp"], record["digest"], record
+            ref, record["source"], rr.record_uuid(record), "137", ("137",), 1, record["tlp"], record["digest"], record
         )
     return out
 
@@ -75,7 +76,7 @@ class FakeGraph:
         for record in records:
             ref = record["record_ref"]
             node = {
-                "label": rgc.THREAT_REPORT,
+                "label": rr.report_label(record["source"]),
                 "record_ref": ref,
                 "managed": True,
                 "tlp": record["tlp"],
@@ -181,10 +182,14 @@ def test_the_lists_the_record_option_and_the_sample_choose_the_records():
     assert chosen == [refs[1]] and left["not_asked"] == 1
     chosen, left = vrl.choose_records(misp, nodes, sample=1)
     assert chosen == [min(refs, key=audit.sample_order)] and left["not_asked"] == 1
-    # a CISA ICS record is no ThreatReport: never compared here
+    # a CISA ICS record with its VulnerabilityAdvisory node is compared too (2026-11-28); a record of another source
+    # never is
     ics = mrr.MispRecord("cisa_ics:ICSA-1", "cisa_ics", "u", "152", ("152",), 1, "white", "d", {})
+    other = mrr.MispRecord("nvd:CVE-1", "nvd", "u2", "153", ("153",), 1, "white", "d", {})
     misp.records[ics.record_ref] = ics
-    assert vrl.choose_records(misp, dict(nodes, **{ics.record_ref: {}}))[0] == refs
+    misp.records[other.record_ref] = other
+    nodes = dict(nodes, **{ics.record_ref: {}, other.record_ref: {}})
+    assert vrl.choose_records(misp, nodes)[0] == sorted([*refs, ics.record_ref])
 
 
 def test_an_unresolved_member_misp_dropped_as_a_case_duplicate_is_diagnosed_never_linked():
@@ -355,3 +360,35 @@ def test_the_script_writes_nothing():
         assert not any(w in upper for w in ("MERGE ", "CREATE ", "SET ", "DELETE ", "REMOVE ")), statement[:80]
     source = (TESTS.parent / "scripts" / "verify_report_links.py").read_text(encoding="utf-8")
     assert '"accessMode": "Read"' in source
+
+
+def _with_advisory() -> List[Dict[str, Any]]:
+    payload = json.loads((LIVE / "cisa_ics_ics_multi_cve_remediations.json").read_text(encoding="utf-8"))
+    record = rr.record_from_content(payload["event_report_index_row"]["EventReport"]["content"])
+    assert record is not None and record["source"] == rr.SOURCE_CISA_ICS
+    return [*_records(), record]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"drop": ("cisa_ics:ICSA-26-281-02", "ADVISES_ON_CVE")},
+        {"extra": ("cisa_ics:ICSA-26-281-02", "ADVISES_ON_CVE", ["CVE-2026-99999"])},
+        {"drop": ("cisa_ics:ICSA-26-281-02", "STATES_DEPLOYMENT_SECTOR")},
+    ],
+)
+def test_an_advisorys_links_are_compared_with_its_record_too(change):
+    """2026-11-28: a CISA ICS record with its VulnerabilityAdvisory node is planned again and compared member by
+    member (``ADVISES_ON_CVE``, ``STATES_DEPLOYMENT_SECTOR``), like an OTX record's links."""
+    records = _with_advisory()
+    ref = "cisa_ics:ICSA-26-281-02"
+    result = _verify(FakeGraph(records), records)
+    assert result["records"] == 3 and result["differing_written"] == [] and result["not_planned"] == 0
+    assert result["by_type"]["ADVISES_ON_CVE"] == {
+        "records": 1, "planned": 6, "linked": 6, "missing": 0, "extra": 0, "unresolved": 0, "stale_versions": 0,
+    }  # fmt: skip
+    assert result["by_type"]["STATES_DEPLOYMENT_SECTOR"]["linked"] == 1
+    result = _verify(FakeGraph(records, **change), records)
+    assert result["differing_written"] == [ref], change
+    assert "CVE-2026-99999" not in json.dumps(result)
+    assert result["by_type"]["REPORTS_INDICATOR"]["missing"] == 0, "the OTX records still match"

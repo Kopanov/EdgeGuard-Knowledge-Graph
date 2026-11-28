@@ -55,7 +55,9 @@ with every fact of the record.
   left out) and their affected products in record order, each once (``affected_product_names``: the first 10, a name
   over 300 characters left out whole; ``affected_product_count`` exact; ``affected_products_truncated``). A CVE the
   record lists without an entry gets a link with provenance only (counted ``cves_without_entry``); a CVE with several
-  entries is counted (``cves_with_several_entries``).
+  entries is counted (``cves_with_several_entries``); an entry whose CVE is not one of ``cve_ids`` gives no link and is
+  counted (the note ``entries_outside_cve_ids``; the collector builds ``cve_ids`` from the entries, so none is
+  expected).
 * ``STATES_DEPLOYMENT_SECTOR`` -> ``Sector {name}``: the zones of the advisory's canonical deployment sectors
   (``ics_sectors.normalise_sectors`` then ``deployment_zones``: the sectors where the product is deployed, never
   targeted; ``global`` never), each with the canonical CISA sector names that map to it (``cited_sectors``).
@@ -897,7 +899,15 @@ def _advisory_cves(record: Mapping[str, Any], restricted: bool) -> _Draft:
             cves[key] = len(cves)
     targets: List[Dict[str, Any]] = []
     inputs: List[List[Any]] = []
-    notes = {"remediation_categories_unknown": 0, "remediation_categories_dropped": 0}
+    # an entry naming no CVE of ``cve_ids`` (or no valid CVE id) gives no link: counted, never dropped silently
+    outside = sum(1 for e in record.get("vulnerabilities") or [] if isinstance(e, Mapping)) - sum(
+        len(group) for key, group in entries.items() if key in cves
+    )
+    notes = {
+        "remediation_categories_unknown": 0,
+        "remediation_categories_dropped": 0,
+        "entries_outside_cve_ids": outside,
+    }
     without = several = 0
     for cve, index in cves.items():
         group = entries.get(cve) or []

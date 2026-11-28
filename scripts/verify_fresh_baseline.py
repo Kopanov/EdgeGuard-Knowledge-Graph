@@ -106,13 +106,13 @@ warning), when a report link points at the ``global`` marker (10a3), when an adv
 each CVE of its record, or (with ``--require-cisa-ics``) a CVE of an advisory is unresolved (17q), when an advisory a
 CVE item cites has no node or does not link that CVE (17r: one direction only; a revised advisory is a warning, the
 links the CVE items do not cite are the CVE-side lag, counted), when an advisory's deployment sectors hold a value
-outside CISA's names that names a tracked sector (17s; another value is a warning) and when an EdgeGuard CVE's
-``affected_products`` holds anything but CPE strings (17t: on a graph kept from before, the one-off cleanup of
+outside CISA's names that names a tracked sector (17s; another value is a warning) and when a CVE EdgeGuard created or
+enriched holds anything but CPE strings in ``affected_products`` (17t: on a graph kept from before, the one-off cleanup of
 ``docs/RUNBOOK.md``); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
 standard library, read-only) and fails when a record MISP holds up to the ``--sync-state`` cutoff has no node or another
 digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in MISP or does not bind (17o), and when a
-sample of the records (every capped and restricted one, 50 others) planned again by the sync's rules differs from its
-links, or an uncapped report's indicator and CVE links differ from its items' citations without an explanation (17p,
+sample of the records (per report label, advisories included: every capped and restricted one, 50 others) planned
+again by the sync's rules differs from its links, or an uncapped report's indicator and CVE links differ from its items' citations without an explanation (17p,
 ``src/report_link_audit.py``).
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
@@ -1854,7 +1854,7 @@ def _report_node_checks(
         mandatory=False,
     )
 
-    # 17t (O9). An EdgeGuard CVE's affected_products holds NVD's CPE strings only.
+    # 17t (O9). A CVE EdgeGuard created or enriched holds NVD's CPE strings only in affected_products.
     rep.add("cve_affected_products_are_cpe", *rgc.cve_affected_products_verdict(_one(rgc.CVE_AFFECTED_PRODUCTS_QUERY)))
 
     # 17o, 17p. MISP's report records against the nodes and a sample of their links (with --misp).
@@ -1899,8 +1899,9 @@ def _report_misp_checks(rep: Report, misp: Any, *, sync_cutoff: Optional[str]) -
 
 
 def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any]], *, cutoff: Optional[int]) -> None:
-    """17p: every capped, every restricted and up to 50 other records planned again against their links, and the
-    oracle: every uncapped report's REPORTS_INDICATOR / REPORTS_CVE against its items' citations."""
+    """17p: per report label (``ThreatReport``, ``VulnerabilityAdvisory``), every capped, every restricted and up to 50
+    other records planned again against their links, and the oracle: every uncapped report's REPORTS_INDICATOR /
+    REPORTS_CVE against its items' citations."""
     # The sync's link rules, with the settings module the sector rule reads (``config``: loaded here only).
     import report_link_audit as audit
     import report_links
@@ -1908,17 +1909,17 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
     node_by_ref = {
         str(n["record_ref"]): n
         for n in nodes
-        if n.get("label") == rgc.THREAT_REPORT and n.get("managed") is True and isinstance(n.get("record_ref"), str)
+        if n.get("label") in rgc.LABEL_SOURCES and n.get("managed") is True and isinstance(n.get("record_ref"), str)
     }
     judged = {
         ref: rec
         for ref, rec in misp.records.items()
-        if rec.source == rgc.LABEL_SOURCES[rgc.THREAT_REPORT]
-        and ref in node_by_ref
+        if ref in node_by_ref
+        and rec.source == rgc.LABEL_SOURCES[node_by_ref[ref]["label"]]
         and node_by_ref[ref].get("links_pending") is False
         and (cutoff is None or (rec.timestamp if isinstance(rec.timestamp, int) else -1) <= cutoff)
     }
-    sample = audit.select_sample(judged, node_by_ref)
+    sample = audit.select_label_samples(judged, node_by_ref)
     sampled = [ref for refs in sample.values() for ref in refs]
     diffs: Dict[str, Dict[str, Any]] = {}
     not_planned = 0

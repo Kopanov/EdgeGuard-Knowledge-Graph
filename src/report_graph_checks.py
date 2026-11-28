@@ -40,7 +40,7 @@ The report links (2026-11-28; ``report_links``, ``Neo4jClient.write_report_links
   (``CVE_SIDE_ADVISORY_REFS_QUERY``; the other direction, the CVE-side lag, is counted:
   ``ADVISORY_LINKS_NOT_CITED_QUERY``);
 * 17s: an advisory's deployment sectors are CISA's names or ``Multiple`` (``ICS_SECTORS_CANONICAL_QUERY``);
-* 17t: an EdgeGuard CVE's ``affected_products`` holds CPE strings only (``CVE_AFFECTED_PRODUCTS_QUERY``, O9);
+* 17t: a CVE EdgeGuard created or enriched holds CPE strings only in ``affected_products`` (``CVE_AFFECTED_PRODUCTS_QUERY``, O9);
 * the graph side of 17o and 17p, which compare with the records MISP holds (``MISP_MATCH_NODES_QUERY``,
   ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, the citation oracle ``ORACLE_*``;
   the comparison is ``report_link_audit``), and the case-duplicate diagnostic of ``verify_report_links.py``.
@@ -1495,6 +1495,9 @@ DEPLOYMENT_SECTORS_DEFECTS: Tuple[str, ...] = ("zones_without_link", "links_with
 # ``NVD_META.advisory_zones``) are its ``deployment_zones``, both ways. Judged per public EdgeGuard advisory with
 # ``cve_count > 0`` that an item cites (``source_refs``); a revised advisory (``revision`` above 1) is counted apart
 # (CISA ICS has no edit path for a CVE MISP already holds: its item keeps the statement of the version that named it).
+# "Revised" is CSAF's own revision count, a superset of "revised after its item was written" (the graph does not keep
+# which version an item came from; 458 of the 1,030 records of 2026-11-27): a revised advisory's difference is a
+# warning, and 17p (with ``--misp``) and ``scripts/verify_report_links.py`` compare its links with its record.
 # ``advisories_with_cves`` counts every public advisory with a CVE: those no item cites are the CVE-side lag (B26).
 ICS_STATED_REFS_QUERY = (
     "MATCH (:Source {source_id: 'cisa_ics'})<-[sf:SOURCED_FROM]-(:CVE) "
@@ -1554,6 +1557,12 @@ def deployment_sectors_verdict(
     ):
         return False, detail, None
     detail["item_statements"]["advisories_no_item_cites"] = max(with_cves - judged_refs, 0)
+    if revised:
+        detail["item_statements"]["note_revised"] = (
+            "a revised advisory's zones that differ from its CVE items' statements are a warning (the items keep the "
+            "version that named them); compare its links with its record (17p with --misp, or "
+            "scripts/verify_report_links.py --record <ref>)"
+        )
     if not judged_nodes and not judged_refs:
         detail["note"] = "not exercised: no public advisory and no CVE item statement"
     revised_verdict: Optional[bool] = False if revised else None
@@ -1639,6 +1648,10 @@ def advisory_cve_links_verdict(
             "'[REPORT-LINK' in the sync log); the re-link pass links them once they do"
         )
     if not judged:
+        if defects:
+            # every advisory whose links are written has a counter that is not a whole number: a defect, not "nothing
+            # to judge" (2026-11-28)
+            return False, detail, None
         detail["note"] = "not exercised: no advisory whose links are written"
         return None, detail, None
     if require_cisa_ics:
@@ -1649,9 +1662,12 @@ def advisory_cve_links_verdict(
 # 17r: every CISA ICS advisory a CVE's cisa_ics SOURCED_FROM cites (``source_refs``) exists and links to that CVE. One
 # direction only: an advisory may link a CVE whose item does not cite it (the CVE-side lag, B26). Per (CVE, advisory):
 # a missing advisory node fails unless the ref is on the collector's lists ($excluded); a missing link fails while the
-# advisory is not revised (the item and the record come from one version) and is a warning once it is (the revised
-# record no longer lists the CVE; the item keeps the version that named it); a missing link of an advisory whose links
-# are pending is counted (17i fails it).
+# advisory is not revised (the item and the record come from one version) and is a warning once it is, read as: the
+# revised record may no longer list the CVE, while the item keeps the version that named it. The graph cannot tell this
+# from a missing link of a CVE the record still lists (the node does not hold its CVE list, and ``revision`` is CSAF's
+# own count, above 1 for 458 of the 1,030 records of 2026-11-27); 17p (with ``--misp``) and
+# ``scripts/verify_report_links.py`` compare such an advisory's links with its record member by member. A missing link
+# of an advisory whose links are pending is counted (17i fails it).
 CVE_SIDE_ADVISORY_REFS_QUERY = (
     "MATCH (:Source {source_id: 'cisa_ics'})<-[sf:SOURCED_FROM]-(c:CVE) "
     f"UNWIND [x IN {_as_list('sf.source_refs')} WHERE valueType(x) STARTS WITH 'STRING' "
@@ -1716,6 +1732,12 @@ def cve_side_refs_verdict(
         )
     if not judged:
         detail["note_judged"] = "not exercised: no CVE item cites a CISA ICS advisory"
+    if revised:
+        detail["note_revised"] = (
+            "a revised advisory's missing link is read as a CVE its revised record no longer lists, which the graph "
+            "cannot tell from a missing link: compare its links with its record (17p with --misp, or "
+            "scripts/verify_report_links.py --record <ref>)"
+        )
     if _count(lag_row, "links_not_cited"):
         detail["note_lag"] = (
             "links whose CVE item does not cite the advisory are the CVE-side lag (CISA ICS has no edit path for a CVE "
@@ -1769,26 +1791,28 @@ def ics_sectors_canonical_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool
     return set_verdict(defects, judged), detail, (other == 0)
 
 
-# 17t (O9): every EdgeGuard CVE's ``affected_products`` holds NVD's CPE strings only (each entry a string starting
-# ``cpe:``). A partner's CVE is counted, not judged.
+# 17t (O9): every CVE EdgeGuard wrote, created (``edgeguard_managed``) or enriched (``edgeguard_enriched``: a partner's
+# CVE an EdgeGuard item wrote onto, which a CISA ICS record could fill with product names before O9), holds NVD's CPE
+# strings only in ``affected_products`` (each entry a string starting ``cpe:``). A CVE EdgeGuard never wrote is counted
+# (``untouched_cves``), not judged.
 CVE_AFFECTED_PRODUCTS_QUERY = (
     "MATCH (c:CVE) WHERE c.affected_products IS NOT NULL "
-    "WITH c, coalesce(c.edgeguard_managed = true, false) AS managed, "
+    "WITH c, coalesce(c.edgeguard_managed = true OR c.edgeguard_enriched = true, false) AS written, "
     f"[x IN {_as_list('c.affected_products')} WHERE NOT (valueType(x) STARTS WITH 'STRING' "
     "AND x STARTS WITH 'cpe:')] AS odd "
-    "RETURN sum(CASE WHEN managed THEN 1 ELSE 0 END) AS judged_cves, "
-    "sum(CASE WHEN managed AND size(odd) > 0 THEN 1 ELSE 0 END) AS cves_with_non_cpe, "
-    "sum(CASE WHEN managed THEN size(odd) ELSE 0 END) AS non_cpe_entries, "
-    "sum(CASE WHEN NOT managed THEN 1 ELSE 0 END) AS partner_cves, "
-    "sum(CASE WHEN NOT managed AND size(odd) > 0 THEN 1 ELSE 0 END) AS partner_cves_with_non_cpe, "
-    "collect(CASE WHEN managed AND size(odd) > 0 THEN c.cve_id END)[..10] AS examples"
+    "RETURN sum(CASE WHEN written THEN 1 ELSE 0 END) AS judged_cves, "
+    "sum(CASE WHEN written AND size(odd) > 0 THEN 1 ELSE 0 END) AS cves_with_non_cpe, "
+    "sum(CASE WHEN written THEN size(odd) ELSE 0 END) AS non_cpe_entries, "
+    "sum(CASE WHEN NOT written THEN 1 ELSE 0 END) AS untouched_cves, "
+    "sum(CASE WHEN NOT written AND size(odd) > 0 THEN 1 ELSE 0 END) AS untouched_cves_with_non_cpe, "
+    "collect(CASE WHEN written AND size(odd) > 0 THEN c.cve_id END)[..10] AS examples"
 )
 
 
 def cve_affected_products_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
-    """17t: fails when an EdgeGuard CVE's ``affected_products`` holds an entry that is not a CPE string, or a count is
-    missing; informational when no EdgeGuard CVE holds the property. The detail of a failure names the one-off
-    cleanup of a kept graph (``AFFECTED_PRODUCTS_CLEANUP_DOC``)."""
+    """17t: fails when the ``affected_products`` of a CVE EdgeGuard created or enriched holds an entry that is not a
+    CPE string, or a count is missing; informational when no such CVE holds the property. The detail of a failure
+    names the one-off cleanup of a kept graph (``AFFECTED_PRODUCTS_CLEANUP_DOC``)."""
     detail = dict(row)
     defects = _count(row, "cves_with_non_cpe")
     judged = _count(row, "judged_cves")
@@ -1801,7 +1825,7 @@ def cve_affected_products_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool
             "rebuild Neo4j"
         )
     if judged == 0:
-        detail["note"] = "not exercised: no EdgeGuard CVE holds affected_products"
+        detail["note"] = "not exercised: no CVE EdgeGuard created or enriched holds affected_products"
     return set_verdict(defects, judged), detail
 
 
@@ -1938,19 +1962,29 @@ def _ts(value: Any) -> int:
 
 
 # 17p, the graph side. The EdgeGuard source_report links of the records in ``$refs`` (one row per link: the type,
-# its target's key and its link version; a record without one gives a row with nulls) and the number of its
-# beyond-list links. A REPORTS_INDICATOR row also carries its Indicator's MISP events (``target_event_ids``, ids
-# only): the events that hold the pulse's attributes, which ``verify_report_links.py``'s case-duplicate diagnostic
-# looks in (an OTX record's own event, a companion "-reports" event, holds no attribute). A REPORTS_MALWARE /
-# REPORTS_ACTOR row carries the link's ``cited_names`` (2026-11-28), which the comparison reads in Python and never
-# returns (``report_link_audit.compare_plan``: counts only).
+# its target's key and its link version; a record without one gives a row with nulls), a ``ThreatReport``'s and a
+# ``VulnerabilityAdvisory``'s alike (every report link type; the key in the order of ``LINK_TARGET_KEYS``). A
+# REPORTS_INDICATOR row also carries its Indicator's MISP events (``target_event_ids``, ids only): the events that
+# hold the pulse's attributes, which ``verify_report_links.py``'s case-duplicate diagnostic looks in (an OTX record's
+# own event, a companion "-reports" event, holds no attribute). Each label is matched through its own index. A
+# REPORTS_MALWARE / REPORTS_ACTOR row carries the link's ``cited_names`` (2026-11-28), which the comparison reads in
+# Python and never returns (``report_link_audit.compare_plan``: counts only); an advisory's link types carry none.
+_TARGET_KEY_CASE = (
+    "CASE type(e) "
+    + " ".join(
+        f"WHEN '{rel_type}' THEN [{', '.join(f't.{prop}' for prop in props)}]"
+        for rel_type, props in LINK_TARGET_KEYS.items()
+    )
+    + " END"
+)
 RECORD_LINKS_QUERY = (
-    "UNWIND $refs AS ref MATCH (r:ThreatReport {record_ref: ref}) "
-    f"OPTIONAL MATCH (r)-[e:{'|'.join(THREAT_REPORT_LINK_TYPES)}]->(t) "
+    "UNWIND $refs AS ref "
+    "OPTIONAL MATCH (tr:ThreatReport {record_ref: ref}) OPTIONAL MATCH (va:VulnerabilityAdvisory {record_ref: ref}) "
+    "WITH ref, coalesce(tr, va) AS r WHERE r IS NOT NULL "
+    f"OPTIONAL MATCH (r)-[e:{'|'.join(REPORT_REL_TYPES)}]->(t) "
     "WHERE e.edgeguard_managed = true AND e.match_type = $source_report "
     "RETURN ref AS record_ref, type(e) AS type, e.link_version AS link_version, "
-    "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN [t.indicator_type, t.value] WHEN 'REPORTS_CVE' THEN [t.cve_id] "
-    "WHEN 'REPORTS_TECHNIQUE' THEN [t.mitre_id] ELSE [t.name] END AS key, "
+    f"{_TARGET_KEY_CASE} AS key, "
     "CASE WHEN type(e) IN ['REPORTS_MALWARE', 'REPORTS_ACTOR'] THEN e.cited_names END AS cited_names, "
     f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_as_list('t.misp_event_ids')} END AS target_event_ids"
 )
@@ -1964,9 +1998,7 @@ def _targets_exist_query(rel_type: str) -> str:
 
 
 # Which of the keys in ``$keys`` (lists, as ``LINK_TARGET_KEYS`` orders them) are a node of the type's target label.
-TARGETS_EXIST_QUERIES: Dict[str, str] = {
-    rel_type: _targets_exist_query(rel_type) for rel_type in THREAT_REPORT_LINK_TYPES
-}
+TARGETS_EXIST_QUERIES: Dict[str, str] = {rel_type: _targets_exist_query(rel_type) for rel_type in REPORT_REL_TYPES}
 
 
 def record_links_params(refs: Iterable[str]) -> Dict[str, Any]:

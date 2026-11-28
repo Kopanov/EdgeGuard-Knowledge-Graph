@@ -218,12 +218,13 @@ def test_the_pair_rows_of_the_node_row_records(record_id):
 
 
 def test_a_summary_over_the_cap_is_cut_at_a_sentence_and_flagged():
-    """ICSA-25-140-04 (T6-4): its CVE summary has 455 characters as the record holds it and more before the record's
-    markup strip: the link holds at most 500 characters, a prefix of the stripped text, flagged when cut."""
+    """ICSA-25-140-04 (T6-4): its CVE-2025-0921 summary has 677 characters as the record holds it (the markup strip
+    removes nothing), over the 500 cap: the link holds a 455-character prefix cut at a sentence, flagged as cut."""
     record, _row = _record("ICSA-25-140-04")
     (pair,) = _plan(record).types[AOC].rows
     stripped = text_caps.strip_markup(_entry(record, "CVE-2025-0921")["summary"], emphasis=True)
     assert pair["summary_truncated"] is True and stripped.startswith(pair["summary"]) and len(pair["summary"]) < 500
+    assert (len(stripped), len(pair["summary"])) == (677, 455)
 
 
 # --------------------------------------------------------------------------- T6-5: pair rows on real records
@@ -517,10 +518,12 @@ def _writer():
     return _client(_Driver())
 
 
-def test_the_writer_sends_the_advisory_types_in_the_same_transaction_after_the_threat_report_types():
+def test_the_writer_sends_the_advisory_types_in_a_transaction_of_their_own_after_the_threat_report_types():
     """PR6b-5: an advisory's plan goes through ``write_report_links`` like a ThreatReport's: per advisory type the
     template, the token delete (VulnerabilityAdvisory start) and the counters (incl. ``cves_without_entry`` and
-    ``cves_with_several_entries``), then the VulnerabilityAdvisory link state; one transaction with the timeout."""
+    ``cves_with_several_entries``), then the VulnerabilityAdvisory link state, with the timeout. A batch holds one
+    label (2026-11-28), so the advisory has a transaction of its own after the ThreatReport's: a failure names its
+    label and source."""
     from test_report_link_writer import _plan as otx_plan
 
     record, row = _record("ICSA-26-281-02")
@@ -528,11 +531,10 @@ def test_the_writer_sends_the_advisory_types_in_the_same_transaction_after_the_t
     client, driver = _writer()
     result = client.write_report_links([otx_plan(), advisory], write_id="w1")
     assert result.failed == {} and advisory.record_ref in result.written
-    ((timeout, tx),) = driver.transactions
-    assert timeout == float(nc.NEO4J_READ_TIMEOUT) and tx.end == "commit"
-    queries = [q for q, _p in tx.runs]
-    first_advisory = next(i for i, q in enumerate(queries) if "VulnerabilityAdvisory" in q)
-    assert all("ThreatReport" in q for q in queries[:first_advisory] if "MATCH (r:" in q and "$rows" in q)
+    ((timeout_tr, tx_tr), (timeout, tx)) = driver.transactions
+    assert timeout_tr == timeout == float(nc.NEO4J_READ_TIMEOUT) and tx_tr.end == tx.end == "commit"
+    assert not any("VulnerabilityAdvisory" in q for q, _p in tx_tr.runs)
+    assert not any("ThreatReport" in q for q, _p in tx.runs if "MATCH (r:" in q and "$rows" in q)
     template = [p for q, p in tx.runs if "MERGE (r)-[e:ADVISES_ON_CVE]->(t)" in q]
     assert len(template) == 1 and [r["cve_id"] for r in template[0]["rows"]] == record["cve_ids"]
     assert template[0]["write_id"] == "w1"
@@ -621,3 +623,135 @@ def test_the_remediation_categories_of_written_links_reach_the_stats(caplog):
     for line in lines:
         assert changed["record_ref"] in line.getMessage()
         assert "future_category" not in line.getMessage() and "Vendor Fix" not in line.getMessage()
+
+
+# --------------------------------------------------------------------------- review findings (2026-11-28)
+
+
+def test_the_summary_is_the_first_entrys_even_when_a_later_entry_has_one():
+    """Constructed (ICSA-24-326-05, as T6-6): the first entry of a CVE has no summary, a second one has: the link holds
+    no summary (the first entry's, build spec PR6b-4 item 1), never the later entry's."""
+    record, _row = _record("ICSA-24-326-05")
+    (entry,) = record["vulnerabilities"]
+    first = dict(entry, summary="")
+    other = {"cve_id": entry["cve_id"], "summary": "Zz a second note on the same flaw.", "remediations": [],
+             "affected_products": [], "cwes": []}  # fmt: skip
+    changed = _changed(record, vulnerabilities=[first, other])
+    assert [e.get("summary") or "" for e in changed["vulnerabilities"]] == ["", "Zz a second note on the same flaw."]
+    (pair,) = _plan(changed).types[AOC].rows
+    assert pair["summary"] is None and pair["summary_truncated"] is False
+
+
+def test_an_entry_whose_cve_is_not_in_cve_ids_gives_no_link_and_is_counted():
+    """Constructed (ICSA-26-281-02: 6 CVEs, 6 entries): its last CVE taken out of ``cve_ids`` only. The entry stays in
+    ``vulnerabilities``, gives no link and is counted (``entries_outside_cve_ids``), never dropped silently."""
+    record, _row = _record("ICSA-26-281-02")
+    changed = _changed(record, cve_ids=record["cve_ids"][:-1])
+    assert len(changed["vulnerabilities"]) == 6 and len(changed["cve_ids"]) == 5
+    advises = _plan(changed).types[AOC]
+    assert [r["cve_id"] for r in advises.rows] == record["cve_ids"][:-1]
+    assert advises.notes["entries_outside_cve_ids"] == 1
+    assert _plan(record).types[AOC].notes["entries_outside_cve_ids"] == 0
+    assert _plan(changed, tlp="amber").types[AOC].notes["entries_outside_cve_ids"] == 1, "a count, also restricted"
+
+
+def test_the_deployment_links_follow_the_normalised_sectors_not_the_records_spellings():
+    """Constructed (ICSA-24-326-05): the record keeps CISA's spellings as given ("Healthcare and Public Health Sector"
+    is the real ICSMA-24-254-01's, ``tests/test_cisa_ics_report_records.py``); the plan maps them through
+    ``ics_sectors.normalise_sectors``: one link per zone with the canonical names, the node row's ``deployment_zones``."""
+    record, row = _record("ICSA-24-326-05")
+    spelled = ["Healthcare and Public Health Sector", "energy", "Financial services", "Water and Wastewater"]
+    changed = _changed(record, deployment_sectors=spelled)
+    assert sorted(changed["deployment_sectors"]) == sorted(spelled), "the record keeps the spellings"
+    assert _sectors(_plan(changed)) == [
+        ("energy", ["Energy"]),
+        ("finance", ["Financial Services"]),
+        ("healthcare", ["Healthcare and Public Health"]),
+    ]
+    assert [z for z, _cited in _sectors(_plan(changed))] == _node(changed, row).props["deployment_zones"]
+
+
+def _phase(event: Dict[str, Any], *, fail_links: Tuple[str, ...] = ()) -> Any:
+    from report_sync_doubles import MISP_URL, ReportGraph, ReportMisp
+
+    import run_misp_to_neo4j as rm
+
+    graph = ReportGraph()
+    graph.fail_links.update(fail_links)
+    sync = rm.MISPToNeo4jSync(neo4j_client=graph)
+    sync.misp_url = MISP_URL
+    sync.session = ReportMisp({"201": event})
+    sync._collect_event_reports("201", event["info"], copy.deepcopy(event), None)
+    sync._run_report_phase("full")
+    return sync
+
+
+def _future_category(record: Dict[str, Any], **fields: Any) -> Dict[str, Any]:
+    vulns = copy.deepcopy(record["vulnerabilities"])
+    vulns[0]["remediations"] = [*vulns[0]["remediations"], {"category": "future_category", "details": "x"}]
+    return _changed(record, vulnerabilities=vulns, **fields)
+
+
+@pytest.mark.report_fetch
+def test_a_restricted_advisorys_unknown_categories_are_counted_and_the_line_says_where_they_are_kept(caplog):
+    """B24 (2026-11-28): an amber advisory's category outside CSAF's list is counted (a change of CSAF's list shows
+    there too), while its links withhold it; the line says the categories are kept on a public advisory's links, never
+    that this one's are stored."""
+    from report_sync_doubles import view_event
+
+    event = copy.deepcopy(view_event(201))
+    row = event["EventReport"][0]
+    record = rr.record_from_content(row["content"])
+    changed = _future_category(record, tlp="amber")
+    row["content"] = rr.render_content(changed)
+    row["Tag"] = [t for t in row.get("Tag") or [] if not str(t.get("name", "")).startswith("tlp:")]
+    row["Tag"].append({"name": "tlp:amber"})
+    with caplog.at_level(logging.INFO):
+        sync = _phase(event)
+    assert sync.stats["report_errors"] == 0 and sync.stats["ics_remediation_categories_unknown"] == 1
+    (plan,) = [p for plans, _rb in sync.neo4j.link_writes for p in plans if p.record_ref == changed["record_ref"]]
+    assert plan.restricted and all(r["remediation_categories"] is None for r in plan.types[AOC].rows)
+    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[ICS-REMEDIATION-CATEGORY]")]
+    assert "(kept on a public advisory's links)" in line and "(stored)" not in line
+    assert changed["record_ref"] in line and "future_category" not in line
+
+
+@pytest.mark.report_fetch
+def test_the_notes_of_an_advisory_whose_link_write_failed_are_not_counted(caplog):
+    """B24 (M9): the categories and outside entries count for the advisories whose links the run wrote only; one whose
+    link write failed adds nothing (it is a report error and is linked again next run)."""
+    from report_sync_doubles import view_event
+
+    event = copy.deepcopy(view_event(201))
+    row = event["EventReport"][0]
+    record = rr.record_from_content(row["content"])
+    changed = _future_category(record)
+    row["content"] = rr.render_content(changed)
+    with caplog.at_level(logging.INFO):
+        sync = _phase(copy.deepcopy(event))
+    assert sync.stats["report_errors"] == 0 and sync.stats["ics_remediation_categories_unknown"] == 1
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        sync = _phase(copy.deepcopy(event), fail_links=(changed["record_ref"],))
+    assert sync.stats["report_errors"] == 1 and sync.stats["ics_remediation_categories_unknown"] == 0
+    assert not [r for r in caplog.records if r.getMessage().startswith("[ICS-REMEDIATION-CATEGORY]")]
+
+
+@pytest.mark.report_fetch
+def test_an_entry_outside_cve_ids_reaches_the_stats_and_a_warning_naming_the_record(caplog):
+    """The report phase counts the entries naming no CVE of ``cve_ids`` of the advisories it linked
+    (``ics_entries_outside_cve_ids``) with one WARNING naming the record refs (never a value)."""
+    from report_sync_doubles import view_event
+
+    event = copy.deepcopy(view_event(201))
+    row = event["EventReport"][0]
+    record = rr.record_from_content(row["content"])
+    assert len(record["cve_ids"]) == 2, "ICSA-26-316-01 names two CVEs"
+    changed = _changed(record, cve_ids=record["cve_ids"][:-1])
+    row["content"] = rr.render_content(changed)
+    with caplog.at_level(logging.INFO):
+        sync = _phase(event)
+    assert sync.stats["report_errors"] == 0 and sync.stats["ics_entries_outside_cve_ids"] == 1
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("[ICS-ENTRY-OUTSIDE-CVES]")]
+    assert line.levelno == logging.WARNING and changed["record_ref"] in line.getMessage()
+    assert record["cve_ids"][-1] not in line.getMessage()

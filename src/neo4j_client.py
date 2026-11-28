@@ -3074,13 +3074,19 @@ def _report_link_batches(work: Sequence[_LinkWork], max_rows: int) -> List[List[
     """*work* in order, in batches of at most *max_rows* rows (``_link_work_rows``: template rows and the capped join's
     members beyond the list, 2026-11-28) and ``REPORT_LINK_BATCH_BYTES`` of template rows; a report counts at least one
     row and is never split (one larger than a bound alone has a batch of its own, so a large capped pulse is never
-    written together with other reports)."""
+    written together with other reports). A batch holds the reports of one label (a ``ThreatReport`` and a
+    ``VulnerabilityAdvisory`` never share a transaction), so a failed batch's line and metric name its label and
+    source."""
     batches: List[List[_LinkWork]] = []
     current: List[_LinkWork] = []
     rows = size = 0
     for item in work:
         n = _link_work_rows(item)
-        if current and (rows + n > max_rows or size + item.size > REPORT_LINK_BATCH_BYTES):
+        if current and (
+            item.plan.label != current[0].plan.label
+            or rows + n > max_rows
+            or size + item.size > REPORT_LINK_BATCH_BYTES
+        ):
             batches.append(current)
             current, rows, size = [], 0, 0
         current.append(item)

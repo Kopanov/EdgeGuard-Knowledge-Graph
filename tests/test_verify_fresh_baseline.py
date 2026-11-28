@@ -692,8 +692,8 @@ _ADVISORY_CHECK_ROWS: Dict[str, Dict[str, Any]] = {
         "judged_cves": 82617,
         "cves_with_non_cpe": 0,
         "non_cpe_entries": 0,
-        "partner_cves": 0,
-        "partner_cves_with_non_cpe": 0,
+        "untouched_cves": 0,
+        "untouched_cves_with_non_cpe": 0,
         "examples": [],
     },
 }
@@ -5456,7 +5456,8 @@ def _misp_reports(records):
 
 
 class _LinkedGraph:
-    """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node)."""
+    """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node), a
+    ThreatReport's and a VulnerabilityAdvisory's alike."""
 
     def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None):
         import report_link_audit as audit
@@ -5484,8 +5485,6 @@ class _LinkedGraph:
                 **((node_changes or {}).get(ref) or {}),
             }
             self.nodes.append(node)
-            if node["label"] != _TR:
-                continue
             plan = audit.plan_record(record, node, ctx)
             rows = [
                 {
@@ -5553,9 +5552,12 @@ class TestReportMispChecks:
         assert _check(rep, "report_records_match_misp")["ok"] is True
         sample = _check(rep, "report_links_match_misp_sample")
         assert sample["ok"] is True
-        assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 2}
-        assert sample["detail"]["plan"]["compared"] == 2 and "links" in graph.calls
-        assert sample["detail"]["citations"]["judged_records"] == 2
+        # 2026-11-28: the advisory is sampled and compared too (its own label's sample)
+        assert sample["detail"]["plan"]["sampled"] == {"capped": 0, "restricted": 0, "others": 3}
+        assert sample["detail"]["plan"]["compared"] == 3 and "links" in graph.calls
+        by_type = sample["detail"]["plan"]["by_type"]
+        assert by_type["ADVISES_ON_CVE"]["records"] == 1 and by_type["ADVISES_ON_CVE"]["linked"] > 0, by_type
+        assert sample["detail"]["citations"]["judged_records"] == 2, "the oracle judges the OTX reports only"
         assert _check(rep, "report_records_match_misp")["detail"]["items_unreadable"] == {}
 
     def test_items_that_are_no_report_rows_are_listed_apart_never_as_rows(self, vfb, monkeypatch):
@@ -5586,10 +5588,16 @@ class TestReportMispChecks:
     def test_a_missing_or_an_extra_link_fails_17p(self, vfb, monkeypatch):
         records = _live_records()
         ref = records[0][0]["record_ref"]
+        ics = records[2][0]["record_ref"]
         for kwargs in (
             {"drop_link": (ref, "REPORTS_INDICATOR")},
             {"extra_link": (ref, "REPORTS_CVE", ["CVE-2026-99999"])},
+            # 2026-11-28: an advisory's links are compared with its record too
+            {"drop_link": (ics, "ADVISES_ON_CVE")},
+            {"extra_link": (ics, "ADVISES_ON_CVE", ["CVE-2026-99999"])},
+            {"extra_link": (ics, "STATES_DEPLOYMENT_SECTOR", ["finance"])},
         ):
+            ref = kwargs.get("drop_link", kwargs.get("extra_link"))[0]
             graph = _LinkedGraph(vfb, records, **kwargs)
             rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
             assert [c["check"] for c in rep.failed] == ["report_links_match_misp_sample"], kwargs
@@ -5623,7 +5631,8 @@ class TestReportMispChecks:
             vfb, records, drop_link=(ref, "REPORTS_INDICATOR"), node_changes={ref: {"links_pending": True}}
         )
         rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
-        assert _check(rep, "report_links_match_misp_sample")["detail"]["plan"]["compared"] == 1
+        # the other OTX report and the advisory (2026-11-28) are compared, the pending report is not
+        assert _check(rep, "report_links_match_misp_sample")["detail"]["plan"]["compared"] == 2
         # 17i judges a pending report (its statement is answered healthy here)
         assert "report_links_match_misp_sample" not in [c["check"] for c in rep.failed]
 

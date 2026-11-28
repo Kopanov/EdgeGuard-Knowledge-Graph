@@ -355,6 +355,31 @@ def test_a_partner_edge_is_never_changed_or_deleted(client, raw_driver):
     assert again is not None and again.deleted == 0 and len(_edges(raw_driver, ref, AOC)) == 2
 
 
+def test_a_partners_deployment_sector_edge_is_never_changed_or_deleted(client, raw_driver):
+    """Review fix 2026-11-28: a partner's STATES_DEPLOYMENT_SECTOR (no ``edgeguard_managed``) to a zone the advisory
+    is deployed in stays exactly as created (the template's partner guard: the zone counts as unresolved, no EdgeGuard
+    edge beside it), and a partner's edge to a zone the record does not state survives the token delete."""
+    record = _record("ICSA-24-326-05")  # energy and healthcare
+    ref = record["record_ref"]
+    _targets(raw_driver, record, sectors=["energy", "healthcare", "finance"])
+    _write_node(client, raw_driver, record)
+    _cypher(
+        raw_driver,
+        "MATCH (r:VulnerabilityAdvisory {record_ref: $ref}), (s:Sector) WHERE s.name IN ['energy', 'finance'] "
+        "CREATE (r)-[:STATES_DEPLOYMENT_SECTOR {sources: ['partner'], cited_sectors: ['Partner sector']}]->(s)",
+        ref=ref,
+    )
+    for full in (False, True):
+        result = _link(client, record, full=full)
+        assert result is not None and result.written == {ref} and result.deleted == 0
+        edges = sorted(((e["target"], e["props"]) for e in _edges(raw_driver, ref, SDS)), key=lambda e: e[0])
+        partner = {"sources": ["partner"], "cited_sectors": ["Partner sector"]}
+        assert [(t, p) for t, p in edges if t in ("energy", "finance")] == [("energy", partner), ("finance", partner)]
+        assert [t for t, p in edges if p.get("edgeguard_managed") is True] == ["healthcare"]
+        node = _node(raw_driver, ref)
+        assert (node["sectors_linked"], node["unresolved_sectors"]) == (1, 1)
+
+
 # --------------------------------------------------------------------------- T6-7 (Neo4j half): white -> amber
 
 

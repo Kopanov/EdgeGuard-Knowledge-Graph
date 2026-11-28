@@ -14,7 +14,9 @@ pass (``ADVISES_ON_CVE``, ``STATES_DEPLOYMENT_SECTOR``). Then:
 * no CVE holds the advisory's product name in ``affected_products`` (O9: NVD's CPE strings only);
 * every check of the advisory links (17i, 17k with the cross-check against the CVE items' ``stated_refs``, 17l, 17q,
   17r, 17s, 17t) passes on the graph, through the statements and through the acceptance script's ``run_checks``;
-* a second full run leaves the same nodes and links.
+* a second full run leaves the same nodes and links;
+* an amber advisory with a marker in every stated text leaves it in no log line, run stat, Prometheus sample, graph
+  property or check result (§3.2, C10), also when a white advisory is restricted later by an event tag.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes
 labelled ``EdgeGuardIT`` (the nodes the sync creates get the label right after each run), refuses a database holding
@@ -25,10 +27,13 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
+import logging
 import os
+import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -323,3 +328,153 @@ def test_t6_12_a_second_full_run_leaves_the_same_graph(synced, raw_driver, monke
         changed = {k for k in set(props) | set(again[key]) if props.get(k) != again[key].get(k)}
         assert changed <= {"updated_at", "links_write_id"}, (key, changed)
     assert misp.events == synced["before"]
+
+
+# --------------------------------------------------------------------------- §3.2 / C10: an amber advisory end to end
+
+MARK = "ZQX"  # in every text an advisory states: no log line, stat, metric, graph property or check result holds it
+
+
+def _marked(record: Dict[str, Any], tlp: str) -> Dict[str, Any]:
+    """Constructed from ICSA-26-316-01 (event 201): a marker in the title, description, vendors, node products, an
+    unknown deployment sector, an unmapped country, the headquarters, an entry's summary, products and remediation
+    categories (one outside CSAF's list, one of another form) and a CVE the graph does not hold."""
+    from report_sync_doubles import rebuilt
+
+    vulns = copy.deepcopy(record["vulnerabilities"])
+    vulns[0]["summary"] = f"{MARK}SUMMARY a stated summary. " + (vulns[0].get("summary") or "")
+    vulns[0]["affected_products"] = [f"{MARK}PRODUCT widget", *(vulns[0].get("affected_products") or [])]
+    vulns[0]["remediations"] = [
+        *(vulns[0].get("remediations") or []),
+        {"category": "zqxcategory", "details": f"{MARK}DETAILS"},
+        {"category": f"{MARK} Bad Cat", "details": f"{MARK}DETAILS2"},
+    ]
+    vulns.append(
+        {
+            "cve_id": "CVE-2026-999999",
+            "summary": f"{MARK}UNRESOLVED summary",
+            "affected_products": [f"{MARK}UNRESPRODUCT"],
+            "remediations": [{"category": "vendor_fix", "details": f"{MARK}FIX"}],
+        }
+    )
+    return rebuilt(
+        record,
+        tlp=tlp,
+        title=f"{MARK}TITLE advisory",
+        description=f"{MARK}DESC the description text.",
+        vendors=[f"{MARK}VENDOR"],
+        products=[f"{MARK}NODEPRODUCT"],
+        deployment_sectors=["Energy", f"{MARK}SECTOR Systems"],
+        deployment_countries=[f"{MARK}COUNTRY Land", "Worldwide"],
+        vendor_headquarters=f"{MARK}HQ",
+        cve_ids=[*record["cve_ids"], "CVE-2026-999999"],
+        vulnerabilities=vulns,
+    )
+
+
+def _marked_event(tlp: str, *, event_tag: Optional[str] = None) -> Tuple[Dict[str, Any], str]:
+    event = view_event(201)
+    row = event["EventReport"][0]
+    changed = _marked(rr.record_from_content(row["content"]), tlp)
+    row["content"] = rr.render_content(changed)
+    row["name"] = f"{MARK}ROWNAME"
+    row["Tag"] = [t for t in row.get("Tag") or [] if not str(t.get("name", "")).startswith("tlp:")]
+    row["Tag"].append({"name": f"tlp:{tlp}"})
+    if event_tag:
+        event.setdefault("Tag", []).append({"name": event_tag})
+    return event, changed["record_ref"]
+
+
+def _graph_text(raw_driver) -> str:
+    nodes = _read(raw_driver, "MATCH (n) RETURN labels(n) AS l, properties(n) AS p")
+    rels = _read(raw_driver, "MATCH ()-[r]->() RETURN type(r) AS t, properties(r) AS p")
+    return json.dumps({"nodes": nodes, "rels": rels}, default=str)
+
+
+def _log_text(caplog) -> str:
+    parts = []
+    for r in caplog.records:
+        parts.append(r.getMessage())
+        if r.exc_text:
+            parts.append(r.exc_text)
+        if r.exc_info and r.exc_info[1] is not None:
+            parts.append(repr(r.exc_info[1]))
+    return "\n".join(parts)
+
+
+def _hits(text: str) -> List[str]:
+    return [text[max(0, m.start() - 80) : m.start() + 40] for m in re.finditer(MARK, text)][:10]
+
+
+@pytest.fixture
+def quiet(raw_driver, monkeypatch, tmp_path):
+    monkeypatch.setenv("EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC", "0")
+    monkeypatch.setenv("EDGEGUARD_DESTRUCTIVE_OPS_AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    for name in ("EDGEGUARD_REPORT_RELINK_MAX", "EDGEGUARD_REPORT_RELINK_VIEW_MAX", "EDGEGUARD_MISP_EVENT_SEARCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(rm, "record_collection_success", lambda *a, **k: None)
+    monkeypatch.setattr(rm, "record_collection_failure", lambda *a, **k: None)
+    rm.INDEX_FETCH_STATE["truncated"] = False
+    _clean(raw_driver)
+    level = logging.getLogger("neo4j").level
+    logging.getLogger("neo4j").setLevel(logging.WARNING)  # the driver's own DEBUG prints parameters (RUNBOOK)
+    yield
+    logging.getLogger("neo4j").setLevel(level)
+
+
+def test_an_amber_advisorys_stated_text_reaches_no_log_line_stat_metric_graph_property_or_check(
+    quiet, raw_driver, monkeypatch, caplog
+):
+    """Review fix 2026-11-28 (§3.2, C10): an amber advisory with a marker in every stated text goes through the whole
+    sync at DEBUG; no log line, run stat, Prometheus sample, graph property or acceptance check result holds the
+    marker. Its links exist, amber; its unknown sector and unmapped country are neither logged nor counted; its
+    category outside CSAF's list is counted (the count only). The test below writes the same record white first,
+    then restricts it by an event tag."""
+    from prometheus_client import REGISTRY, generate_latest
+
+    event, ref = _marked_event("amber")
+    with caplog.at_level(logging.DEBUG):
+        sync = _run(raw_driver, monkeypatch, ReportMisp({EVENT: event}))
+    assert sync.stats["report_errors"] == 0
+    edges = _read(
+        raw_driver,
+        "MATCH (a:VulnerabilityAdvisory {record_ref: $ref})-[e]->() WHERE type(e) IN $types RETURN e.tlp AS tlp",
+        {"ref": ref, "types": list(rl.VULNERABILITY_ADVISORY_LINK_TYPES)},
+    )
+    assert edges and {e["tlp"] for e in edges} == {"amber"}
+    assert sync.stats["ics_sector_values_unknown"] == 0 and sync.stats["report_countries_unmapped"] == 0
+    assert sync.stats["ics_remediation_categories_unknown"] == 1
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _read(raw_driver, statement, params))
+    checks = json.dumps(list(vfb.run_checks(False, True, False, False).checks), default=str)
+    for where, text in (
+        ("logs", _log_text(caplog)),
+        ("stats", json.dumps(sync.stats, default=str)),
+        ("metrics", generate_latest(REGISTRY).decode()),
+        ("graph", _graph_text(raw_driver)),
+        ("checks", checks),
+    ):
+        assert not _hits(text), (where, _hits(text))
+
+
+def test_a_white_advisory_restricted_by_an_event_tag_leaves_no_text_in_the_graph_or_the_logs(
+    quiet, raw_driver, monkeypatch, caplog
+):
+    """The same marked record, white first (its text is in the graph), then the event tagged ``tlp:amber``: the node
+    and its links become amber and no marker is left in the graph; the second run logs none."""
+    event, ref = _marked_event("white")
+    _run(raw_driver, monkeypatch, ReportMisp({EVENT: event}))
+    assert MARK in _graph_text(raw_driver), "white: the advisory's text is in the graph"
+    tagged, _ref = _marked_event("white", event_tag="tlp:amber")
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        _run(raw_driver, monkeypatch, ReportMisp({EVENT: tagged}))
+    node = _one(raw_driver, "MATCH (a:VulnerabilityAdvisory {record_ref: $ref}) RETURN a.tlp AS tlp", {"ref": ref})
+    assert node == {"tlp": "amber"}
+    edges = _read(
+        raw_driver,
+        "MATCH (a:VulnerabilityAdvisory {record_ref: $ref})-[e]->() WHERE type(e) IN $types RETURN e.tlp AS tlp",
+        {"ref": ref, "types": list(rl.VULNERABILITY_ADVISORY_LINK_TYPES)},
+    )
+    assert edges and {e["tlp"] for e in edges} == {"amber"}
+    assert not _hits(_graph_text(raw_driver)) and not _hits(_log_text(caplog))

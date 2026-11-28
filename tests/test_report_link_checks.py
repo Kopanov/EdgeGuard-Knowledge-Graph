@@ -575,6 +575,22 @@ def test_the_sample_takes_every_capped_and_restricted_record_and_fifty_others_by
     assert audit.sample_order(refs[0]) == __import__("hashlib").sha256(refs[0].encode()).hexdigest()
 
 
+def test_the_sample_takes_fifty_others_of_each_label_so_advisories_are_compared_too():
+    """17p (2026-11-28): the advisories get their own 50 others however many OTX records there are; a restricted
+    advisory is taken whole, as a restricted report is."""
+    otx = [f"alienvault_otx:{i:024x}" for i in range(80)]
+    ics = [f"cisa_ics:ICSA-26-{i:03d}-01" for i in range(70)]
+    nodes = {ref: {"label": TR, "indicator_count": 3, "indicators_listed": 3, "tlp": "white"} for ref in otx}
+    nodes.update({ref: {"label": VA, "tlp": "white"} for ref in ics})
+    nodes[ics[7]].update(tlp="amber")
+    sample = audit.select_label_samples([*otx, *ics], nodes)
+    assert sample["restricted"] == [ics[7]] and sample["capped"] == []
+    assert len(sample["others"]) == 100
+    assert set(sample["others"]) & set(ics) == set(sorted(set(ics) - {ics[7]}, key=audit.sample_order)[:50])
+    assert set(sample["others"]) & set(otx) == set(sorted(otx, key=audit.sample_order)[:50])
+    assert audit.select_label_samples(otx, nodes) == audit.select_sample(otx, nodes), "one label: the same sample"
+
+
 # ---------------------------------------------------------------------------------------------------- 17p: the oracle
 
 

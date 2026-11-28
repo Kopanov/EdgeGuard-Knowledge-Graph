@@ -9,7 +9,10 @@ advisories its attribute names, with the zones they state in ``stated_refs``), t
 the acceptance script's checks pass; then one defect at a time is planted and the statement counts it and its check
 fails (or warns). A sentinel test puts marker strings in every advisory text a check could reach and checks that no
 statement returns one. The clean-up test runs the RUNBOOK's own Cypher, read from the document; T6-8 (an advisory
-without a CVE) passes 17q on Neo4j; the advisory sample queries of the docs run on the synced graph.
+without a CVE) passes 17q on Neo4j; the advisory sample queries of the docs run on the synced graph. The review cases
+(2026-11-28): an amber advisory left out of 17k by both TLP gates, a zone without its Sector node, 17q on null
+counters and pending links, 17r on a node without ``links_pending``, 17t on a CVE EdgeGuard enriched, and 17p /
+``scripts/verify_report_links.py`` comparing the advisories' links with their records in MISP.
 
 Real data: ``tests/fixtures/report_records_live_2026_11_27/misp_event_view_201_cisa_ics_excludeGalaxy.json``
 (TLP:WHITE, public domain). Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
@@ -457,10 +460,25 @@ def test_a_product_name_in_a_cves_affected_products_fails_17t(linked, raw_driver
     assert check["ok"] is False and "RUNBOOK" in check["detail"]["hint"]
 
 
-def test_a_partners_cve_is_counted_not_judged_by_17t(linked, raw_driver):
+def test_a_cve_edgeguard_never_wrote_is_counted_not_judged_by_17t(linked, raw_driver):
     _run(raw_driver, f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', affected_products: ['Partner product']}})")
     ok, detail = _cpe(raw_driver)
-    assert ok is None and (detail["partner_cves"], detail["partner_cves_with_non_cpe"]) == (1, 1), detail
+    assert ok is None and (detail["untouched_cves"], detail["untouched_cves_with_non_cpe"]) == (1, 1), detail
+
+
+def test_a_partners_cve_edgeguard_enriched_is_judged_by_17t(linked, raw_driver, monkeypatch):
+    """Review fix 2026-11-28: a partner's CVE an EdgeGuard item wrote onto (``edgeguard_enriched``, no
+    ``edgeguard_managed``) took a CISA ICS record's product names before O9 like a CVE EdgeGuard created: 17t judges
+    it and points at the clean-up."""
+    _run(
+        raw_driver,
+        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', edgeguard_enriched: true, "
+        "affected_products: ['Siemens RUGGEDCOM APE1808']})",
+    )
+    ok, detail = _cpe(raw_driver)
+    assert ok is False and detail["cves_with_non_cpe"] == 1 and detail["examples"] == ["CVE-2026-1"], detail
+    assert detail["untouched_cves"] == 0 and rgc.AFFECTED_PRODUCTS_CLEANUP_DOC in detail["hint"]
+    assert _checks(raw_driver, monkeypatch)["cve_affected_products_are_cpe"]["ok"] is False
 
 
 def test_t6_8_an_advisory_without_a_cve_passes_17q_and_is_not_cross_checked(client, raw_driver):
@@ -511,19 +529,23 @@ def test_the_runbook_cleanup_leaves_the_cpe_strings_and_passes_17t(client, raw_d
         f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-4', edgeguard_managed: true, "
         "affected_products: ['cpe:2.3:a:vendor:other:2.0:*:*:*:*:*:*:*'], cwe: ['CWE-79']}) "
         f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-5', affected_products: ['Partner product']}}) "
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-6', edgeguard_managed: true}})",
+        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-6', edgeguard_managed: true}}) "
+        # a partner's CVE an EdgeGuard item enriched: a CISA ICS record filled its names before O9 (cleaned too)
+        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-7', edgeguard_enriched: true, "
+        "affected_products: ['Vendor X Controller', 'cpe:2.3:h:vendor:x:-:*:*:*:*:*:*:*']})",
     )
     before = {r["id"]: r["p"] for r in _run(raw_driver, "MATCH (c:CVE) RETURN c.cve_id AS id, properties(c) AS p")}
     assert _cpe(raw_driver)[0] is False
-    assert _run(raw_driver, count) == [{"cves": 2}]
-    assert _run(raw_driver, cleanup) == [{"cleaned": 2}]
+    assert _run(raw_driver, count) == [{"cves": 3}]
+    assert _run(raw_driver, cleanup) == [{"cleaned": 3}]
     after = {r["id"]: r["p"] for r in _run(raw_driver, "MATCH (c:CVE) RETURN c.cve_id AS id, properties(c) AS p")}
     assert "affected_products" not in after["CVE-2026-2"]
     assert after["CVE-2026-3"]["affected_products"] == ["cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"]
+    assert after["CVE-2026-7"]["affected_products"] == ["cpe:2.3:h:vendor:x:-:*:*:*:*:*:*:*"]
     for cve in ("CVE-2026-4", "CVE-2026-5", "CVE-2026-6"):
         assert after[cve] == before[cve], cve
     ok, detail = _cpe(raw_driver)
-    assert ok is True and detail["judged_cves"] == 2 and detail["partner_cves_with_non_cpe"] == 1
+    assert ok is True and detail["judged_cves"] == 3 and detail["untouched_cves_with_non_cpe"] == 1
     assert _run(raw_driver, count) == [{"cves": 0}] and _run(raw_driver, cleanup) == [{"cleaned": 0}]
 
 
@@ -567,11 +589,34 @@ def test_no_advisory_check_returns_an_advisorys_text(linked, raw_driver):
 # ---------------------------------------------------------------------------------------------------- the docs' samples
 
 
-def _doc_cypher(path: Path, heading: str) -> List[str]:
+def _doc_cypher(path: Path, heading: str) -> Dict[str, str]:
+    """The cypher samples of the section *heading*, by title: the ``### `` heading above a sample, or the ``// `` comment
+    on its first line (picked by title, so adding or reordering a sample breaks nothing)."""
     text = path.read_text(encoding="utf-8")
     start = text.index(heading)
     end = text.find("\n## ", start + len(heading))
-    return re.findall(r"```cypher\n(.*?)```", text[start : end if end > 0 else len(text)], re.S)
+    section = text[start : end if end > 0 else len(text)]
+    out: Dict[str, str] = {}
+    title = ""
+    for part in re.split(r"(```cypher\n.*?```)", section, flags=re.S):
+        if part.startswith("```cypher"):
+            query = part[len("```cypher\n") : -3]
+            first = query.splitlines()[0]
+            out[first[3:].strip() if first.startswith("// ") else title] = query
+        else:
+            headings = re.findall(r"^### (.+)$", part, re.M)
+            title = headings[-1].strip() if headings else ""
+    return out
+
+
+ENERGY_SAMPLE = "Energy advisories whose CVEs have no vendor fix"
+
+
+def _energy_samples() -> List[str]:
+    graph = _doc_cypher(TESTS.parent / "docs" / "KNOWLEDGE_GRAPH.md", "### Report links")
+    samples = _doc_cypher(TESTS.parent / "docs" / "NEO4J_SAMPLE_QUERIES.md", "## CISA ICS advisories")
+    (in_graph,) = [q for title, q in graph.items() if title.startswith(ENERGY_SAMPLE)]
+    return [samples[ENERGY_SAMPLE], in_graph]
 
 
 def test_the_advisory_samples_of_the_docs_run_on_the_synced_graph(linked, raw_driver):
@@ -584,14 +629,214 @@ def test_the_advisory_samples_of_the_docs_run_on_the_synced_graph(linked, raw_dr
         ref=A02,
     )
     samples = _doc_cypher(TESTS.parent / "docs" / "NEO4J_SAMPLE_QUERIES.md", "## CISA ICS advisories")
-    graph = TESTS.parent / "docs" / "KNOWLEDGE_GRAPH.md"
-    samples += [q for q in _doc_cypher(graph, "### Report links") if "VulnerabilityAdvisory" in q]
-    assert len(samples) == 4
-    answers = [_rows(raw_driver, q, {"cve": "CVE-2026-111497"}) for q in samples]
-    energy = answers[0]
-    assert energy == answers[3] and [(r["a.record_id"], r["c.cve_id"]) for r in energy] == [
-        ("ICSA-26-316-02", "CVE-2026-111497")
+    params = {"cve": "CVE-2026-111497"}
+    for query in samples.values():
+        _rows(raw_driver, query, params)  # every sample of the section parses and runs
+    for energy in (_rows(raw_driver, q, params) for q in _energy_samples()):
+        assert [(r["a.record_id"], r["c.cve_id"]) for r in energy] == [("ICSA-26-316-02", "CVE-2026-111497")]
+    countries = _rows(raw_driver, samples["Advisories deployed in a country (or worldwide)"], params)
+    assert len(countries) == 5, "every advisory of event 201 is deployed worldwide"
+    products = _rows(raw_driver, samples["The products an advisory names for a CVE, against NVD's CPE strings"], params)
+    assert sorted(r["a.record_id"] for r in products) == ["ICSA-26-316-02", "ICSA-26-316-03", "ICSA-26-316-04"]
+    assert all(r["nvd_cpe_strings"] is None for r in products), "no NVD record, no CPE strings (O9)"
+
+
+def test_the_energy_sample_leaves_out_restricted_advisories_and_cves_without_an_entry(linked, raw_driver):
+    """Review fix 2026-11-28: a restricted advisory's links withhold the categories and a CVE listed without an entry
+    states none; neither may read as "no vendor fix". ICSA-26-316-01 (energy; both its CVEs name a vendor fix) made
+    amber in place (its links re-stamped as the node write does: no categories), and a provenance-only link (every
+    pair value null) added to ICSA-26-316-02: the samples still list ICSA-26-316-02's one real case only."""
+    _run(
+        raw_driver,
+        "MATCH (:VulnerabilityAdvisory {record_ref: $ref})-[e:ADVISES_ON_CVE]->(:CVE {cve_id: 'CVE-2026-111497'}) "
+        "SET e.remediation_categories = ['mitigation']",
+        ref=A02,
+    )
+    _advisory(raw_driver, A01, "SET a.tlp = 'amber' WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() "
+              "SET e.tlp = 'amber', e.remediation_categories = null, e.summary = null")  # fmt: skip
+    _advisory(
+        raw_driver,
+        A02,
+        "MATCH (c:CVE {cve_id: 'CVE-2026-109618'}) CREATE (a)-[:ADVISES_ON_CVE {edgeguard_managed: true, "
+        "match_type: 'source_report'}]->(c)",
+    )
+    for query in _energy_samples():
+        rows = _rows(raw_driver, query)
+        assert [(r["a.record_id"], r["c.cve_id"]) for r in rows] == [("ICSA-26-316-02", "CVE-2026-111497")], query
+
+
+# ---------------------------------------------------------------------------------------------------- review findings
+
+
+def _write_with_amber(client, raw_driver, amber_ref: str) -> Dict[str, Dict[str, Any]]:
+    """Event 201 as ``linked`` writes it, with *amber_ref*'s node and links written at TLP amber (node row and plan),
+    as the sync writes a restricted advisory."""
+    for sector in ("energy", "finance", "healthcare", "global"):
+        _run(raw_driver, f"CREATE (:Sector:{LABEL} {{name: $name}})", name=sector)
+    _write_cves(client, raw_driver)
+    records = _records()
+    rows = []
+    for ref, record in records.items():
+        level = "amber" if ref == amber_ref else "white"
+        rows.append(
+            rn.node_row(
+                record,
+                misp_event_id="201",
+                misp_report_timestamp=1794535223,
+                tlp=level,
+                report_tag_tlp=level,
+                description_edited=False,
+            )
+        )
+    try:
+        assert client.merge_reports_batch(VA, rows).written == set(records)
+    finally:
+        _label_everything(raw_driver)
+    plans = [
+        rl.plan_advisory_links(record, CTX, tlp=("amber" if ref == amber_ref else None), misp_event_ids=["201"])
+        for ref, record in records.items()
     ]
-    assert len(answers[1]) == 5, "every advisory of event 201 is deployed worldwide"
-    assert sorted(r["a.record_id"] for r in answers[2]) == ["ICSA-26-316-02", "ICSA-26-316-03", "ICSA-26-316-04"]
-    assert all(r["nvd_cpe_strings"] is None for r in answers[2]), "no NVD record, no CPE strings (O9)"
+    assert client.write_report_links(plans).written == set(records)
+    return records
+
+
+def test_a_restricted_advisory_is_left_out_of_17k_and_passes_every_advisory_check(client, raw_driver, monkeypatch):
+    """§3.2 on the gating path (review fix 2026-11-28): an amber advisory keeps its STATES_DEPLOYMENT_SECTOR link
+    (T6-7) and its CVE items still record the zone it states (``stated_refs``), but its node holds no
+    ``deployment_zones``: 17k judges neither its node nor the items' statement of it (both TLP gates), and 17i, 17q and
+    17r pass. Revision 1, so a judged difference would fail, never warn."""
+    _write_with_amber(client, raw_driver, A01)
+    _advisory(raw_driver, A01, "SET a.revision = 1")
+    state = _row(
+        raw_driver,
+        "MATCH (a:VulnerabilityAdvisory {record_ref: $ref}) RETURN a.tlp AS tlp, a.deployment_zones AS zones, "
+        "[(a)-[e:STATES_DEPLOYMENT_SECTOR]->(s:Sector) WHERE e.edgeguard_managed = true | s.name] AS linked, "
+        "COUNT { (:CVE)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) "
+        "WHERE any(x IN sf.stated_refs WHERE x ENDS WITH '|' + $ref) } AS item_edges_stating",
+        {"ref": A01},
+    )
+    assert state == {"tlp": "amber", "zones": None, "linked": ["energy"], "item_edges_stating": 2}, state
+    ok, detail, revised = _deployment(raw_driver)
+    assert (ok, revised) == (True, None), detail
+    assert detail["advisories"]["nodes"] == 5 and detail["advisories"]["judged_nodes"] == 4, detail
+    assert detail["item_statements"]["judged_advisories"] == 4, detail
+    assert detail["item_statements"]["advisories_with_cves"] == 4, "the restricted advisory is no CVE-side lag either"
+    assert _counters(raw_driver)[0] is True
+    assert _cve_links(raw_driver, True)[0] is True
+    assert _cve_side(raw_driver)[0] is True
+    checks = _checks(raw_driver, monkeypatch)
+    for name in (
+        "report_links_follow_counters",
+        "report_links_state_their_evidence",
+        "report_stated_sectors_follow_zones",
+        "advisories_carry_no_sector_label",
+        "advisory_cve_links_complete",
+        "cve_side_advisory_refs_linked",
+        "ics_deployment_sectors_canonical",
+    ):
+        assert checks[name]["ok"] is True, (name, checks[name]["detail"])
+    assert checks["report_stated_sectors_of_revised_reports"]["ok"] is None
+
+
+def test_a_zone_without_a_sector_node_is_counted_not_judged(linked, raw_driver):
+    """M23 (review fix 2026-11-28): the STATES_DEPLOYMENT_SECTOR link is MATCH-only, so an advisory zone whose Sector
+    node does not exist is counted (``zones_without_sector_node``), never a missing link."""
+    _run(raw_driver, "MATCH (s:Sector {name: 'energy'}) DETACH DELETE s")
+    ok, detail, _ = _deployment(raw_driver)
+    assert ok is True, detail
+    advisories = detail["advisories"]
+    assert (advisories["zones_without_sector_node"], advisories["zones_without_link"]) == (2, 0), advisories
+
+
+@pytest.mark.parametrize("require", [True, False])
+def test_17q_fails_when_every_written_advisory_has_a_null_counter(linked, raw_driver, require):
+    """Review fix 2026-11-28: a null counter is a defect even when it leaves no advisory to judge; 17q fails, it is
+    not "not exercised"."""
+    _run(raw_driver, "MATCH (a:VulnerabilityAdvisory) REMOVE a.cves_linked")
+    ok, detail, unresolved = _cve_links(raw_driver, require)
+    assert (ok, unresolved) == (False, None), detail
+    assert (detail["judged_nodes"], detail["null_counters"]) == (0, 5) and "note" not in detail
+
+
+@pytest.mark.parametrize("require", [True, False])
+def test_17q_leaves_out_an_advisory_whose_links_are_pending(linked, raw_driver, require):
+    """M10: an advisory whose links are pending is not judged by 17q's equation (17i fails it) and is listed."""
+    _advisory(raw_driver, A01, "SET a.links_pending = true, a.cve_count = a.cve_count + 1")
+    ok, detail, _ = _cve_links(raw_driver, require)
+    assert ok is True and detail["cve_count_mismatch"] == 0, detail
+    assert (detail["pending_nodes"], detail["judged_nodes"], detail["pending_refs"]) == (1, 4, [A01])
+    assert _counters(raw_driver)[0] is False, "17i fails the pending advisory"
+
+
+def test_17r_reads_an_advisory_without_links_pending_as_pending(linked, raw_driver):
+    """M11: an advisory node without ``links_pending`` (never linked) counts its missing link as pending, not as a
+    missing link of written links (17i fails it)."""
+    _advisory(
+        raw_driver, A04, "SET a.revision = 1 REMOVE a.links_pending WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() DELETE e"
+    )
+    ok, detail, revised = _cve_side(raw_driver)
+    assert (ok, revised) == (True, None), detail
+    assert (detail["cve_side"]["link_missing_pending"], detail["cve_side"]["link_missing"]) == (1, 0), detail
+
+
+def _misp_advisories(records: Dict[str, Dict[str, Any]]):
+    import misp_report_reader as mrr
+
+    out = mrr.MispReports(unbound={"alienvault_otx": [], "cisa_ics": []}, events={"cisa_ics": ["201"]})
+    for ref, record in records.items():
+        out.records[ref] = mrr.MispRecord(
+            ref, rr.SOURCE_CISA_ICS, rr.record_uuid(record), "201", ("201",), 1794535223, "white", record["digest"],
+            record,
+        )  # fmt: skip
+    return out
+
+
+def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_records(linked, raw_driver, monkeypatch):
+    """Review fix 2026-11-28: with ``--misp``, 17p samples the advisories and plans their links again from the records
+    MISP holds (``ADVISES_ON_CVE``, ``STATES_DEPLOYMENT_SECTOR``), and ``scripts/verify_report_links.py`` compares
+    each member by member; a link lost or added fails both, a revised advisory included (17r only warns on it)."""
+    import importlib.util as ilu
+
+    misp = _misp_advisories(linked["records"])
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(raw_driver, statement, params))
+    spec = ilu.spec_from_file_location(
+        "verify_report_links_advisories", TESTS.parent / "scripts" / "verify_report_links.py"
+    )
+    assert spec is not None and spec.loader is not None
+    vrl = ilu.module_from_spec(spec)
+    spec.loader.exec_module(vrl)
+
+    def run():
+        checks = {c["check"]: c for c in vfb.run_checks(False, True, False, False, misp=misp).checks}
+        result = vrl.verify(misp, post=lambda statement, params=None, timeout=180: _rows(raw_driver, statement, params))
+        return checks, result
+
+    checks, result = run()
+    assert checks["report_records_match_misp"]["ok"] is True, checks["report_records_match_misp"]["detail"]
+    sample = checks["report_links_match_misp_sample"]
+    assert sample["ok"] is True, sample["detail"]
+    plan = sample["detail"]["plan"]
+    assert plan["compared"] == 5 and plan["sampled"] == {"capped": 0, "restricted": 0, "others": 5}
+    assert (
+        plan["by_type"]["ADVISES_ON_CVE"]["linked"] == 7 and plan["by_type"]["STATES_DEPLOYMENT_SECTOR"]["linked"] == 2
+    )
+    assert result["records"] == 5 and result["differing_written"] == [] and result["not_planned"] == 0
+    # A04 revised: its missing link is a warning in 17r, but its record still lists the CVE: 17p fails
+    _advisory(raw_driver, A04, "SET a.revision = 2 WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() DELETE e")
+    assert _cve_side(raw_driver)[0:3:2] == (True, False)
+    checks, result = run()
+    assert checks["report_links_match_misp_sample"]["ok"] is False
+    assert checks["report_links_match_misp_sample"]["detail"]["plan"]["examples"] == [
+        {"record_ref": A04, "ADVISES_ON_CVE": {"missing": 1, "extra": 0}}
+    ]
+    assert result["differing_written"] == [A04]
+    # an extra deployment link
+    _advisory(
+        raw_driver,
+        A03,
+        "MATCH (s:Sector {name: 'finance'}) CREATE (a)-[:STATES_DEPLOYMENT_SECTOR {edgeguard_managed: true, "
+        "match_type: 'source_report'}]->(s)",
+    )
+    checks, result = run()
+    assert result["differing_written"] == [A03, A04]

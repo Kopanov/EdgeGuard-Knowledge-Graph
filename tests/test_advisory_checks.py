@@ -172,8 +172,8 @@ def test_17k_for_advisories():
     for changes in ({"zones_without_link": 1}, {"links_without_zone": 2}, {"global_zones": 1}):
         assert rgc.deployment_sectors_verdict(*_deployment_rows(node=changes))[0] is False, changes
     assert rgc.deployment_sectors_verdict(*_deployment_rows(refs={"zones_differ": 1}))[0] is False
-    ok, _detail, revised = rgc.deployment_sectors_verdict(*_deployment_rows(refs={"zones_differ_revised": 3}))
-    assert (ok, revised) == (True, False)
+    ok, detail, revised = rgc.deployment_sectors_verdict(*_deployment_rows(refs={"zones_differ_revised": 3}))
+    assert (ok, revised) == (True, False) and "17p" in detail["item_statements"]["note_revised"]
     assert rgc.deployment_sectors_verdict(*_deployment_rows(node={"zones_without_sector_node": 5}))[0] is True
     ok, detail, _ = rgc.deployment_sectors_verdict(
         *_deployment_rows(node={"judged_nodes": 0}, refs={"judged_advisories": 0, "advisories_with_cves": 0})
@@ -229,6 +229,11 @@ def test_17q(require):
     ok, detail, _ = rgc.advisory_cve_links_verdict(_cve_links_row(pending_nodes=3), require_cisa_ics=require)
     assert ok is True and "report_links_follow_counters" in detail["hint"]
     assert rgc.advisory_cve_links_verdict(_cve_links_row(judged_nodes=0), require_cisa_ics=require)[0] is None
+    # every advisory whose links are written has a null counter (none judged): a defect, not "not exercised"
+    ok, detail, unresolved = rgc.advisory_cve_links_verdict(
+        _cve_links_row(judged_nodes=0, null_counters=1), require_cisa_ics=require
+    )
+    assert (ok, unresolved) == (False, None) and "note" not in detail
     for column in ("cve_count_mismatch", "judged_nodes", "unresolved_cves"):
         row = {k: v for k, v in _cve_links_row().items() if k != column}
         assert rgc.advisory_cve_links_verdict(row, require_cisa_ics=require)[0] is False, column
@@ -259,8 +264,11 @@ def test_17r():
         assert rgc.cve_side_refs_verdict(*_cve_side_rows(**changes), state_given=True)[0] is False, changes
     for changes in ({"node_missing_excluded": 1}, {"link_missing_pending": 4}):
         assert rgc.cve_side_refs_verdict(*_cve_side_rows(**changes), state_given=True)[0:3:2] == (True, None)
-    ok, _detail, revised = rgc.cve_side_refs_verdict(*_cve_side_rows(link_missing_revised=2), state_given=True)
+    ok, detail, revised = rgc.cve_side_refs_verdict(*_cve_side_rows(link_missing_revised=2), state_given=True)
     assert (ok, revised) == (True, False)
+    # the warning says the graph cannot tell the revised case apart and names the member-by-member comparison
+    assert "17p" in detail["note_revised"] and "verify_report_links" in detail["note_revised"]
+    assert "note_revised" not in rgc.cve_side_refs_verdict(*_cve_side_rows(), state_given=True)[1]
     assert rgc.cve_side_refs_verdict(*_cve_side_rows(pairs=0, linked=0, refs=0), state_given=True)[0] is None
     for column in ("node_missing", "link_missing", "pairs", "link_missing_revised"):
         row, lag = _cve_side_rows()
@@ -301,15 +309,15 @@ def test_17t():
         "judged_cves": 82617,
         "cves_with_non_cpe": 0,
         "non_cpe_entries": 0,
-        "partner_cves": 0,
-        "partner_cves_with_non_cpe": 0,
+        "untouched_cves": 0,
+        "untouched_cves_with_non_cpe": 0,
         "examples": [],
     }
     ok, detail = rgc.cve_affected_products_verdict(row)
     assert ok is True and "hint" not in detail
     ok, detail = rgc.cve_affected_products_verdict(dict(row, cves_with_non_cpe=2637, non_cpe_entries=3001))
     assert ok is False and rgc.AFFECTED_PRODUCTS_CLEANUP_DOC in detail["hint"]
-    assert rgc.cve_affected_products_verdict(dict(row, partner_cves=3, partner_cves_with_non_cpe=3))[0] is True
+    assert rgc.cve_affected_products_verdict(dict(row, untouched_cves=3, untouched_cves_with_non_cpe=3))[0] is True
     assert rgc.cve_affected_products_verdict(dict(row, judged_cves=0))[0] is None
     for column in ("cves_with_non_cpe", "non_cpe_entries", "judged_cves"):
         assert rgc.cve_affected_products_verdict({k: v for k, v in row.items() if k != column})[0] is False, column
@@ -324,7 +332,9 @@ def test_17i_judges_the_advisory_counters():
     assert rgc.links_follow_counters_verdict(_counter_rows())[0] is True
     for column in ("counter_mismatch", "null_counters", "links_pending"):
         assert rgc.links_follow_counters_verdict(_counter_rows(**{column: 1}))[0] is False, column
-    statement = rgc.LINKS_FOLLOW_COUNTERS_QUERIES[VA]
+    # whitespace-insensitive: the behaviour is pinned on Neo4j (tests/test_advisory_checks_neo4j.py), this only names
+    # the four advisory equations in the statement
+    statement = " ".join(rgc.LINKS_FOLLOW_COUNTERS_QUERIES[VA].split())
     for clause in (
         "CASE WHEN cves <> n.cves_linked THEN 'cves' END",
         "CASE WHEN sectors <> n.sectors_linked THEN 'sectors' END",

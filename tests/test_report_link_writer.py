@@ -598,6 +598,31 @@ def test_a_permanent_failure_rolls_back_and_retries_each_record_alone(failures, 
     assert "[REPORT-LINK-FAILED] stage=write REPORTS_CVE" in text and a.record_ref in text
 
 
+def test_a_batch_holds_one_label_so_a_failure_names_its_own_label_and_source(failures, caplog):
+    """Review fix 2026-11-28: a ThreatReport and a VulnerabilityAdvisory never share a link transaction (one label per
+    batch), so the failure line and the permanent-failure metric of an advisory's batch name ``VulnerabilityAdvisory``
+    / ``cisa_ics``, never the first report's label and source; the OTX report's batch commits."""
+    from test_advisory_links import _plan as advisory_plan
+    from test_advisory_links import _record as advisory_record
+
+    record, row = advisory_record("ICSA-26-281-02")
+    otx, advisory = _plans(1)[0], advisory_plan(record, row["event_id"])
+    batches = nc._report_link_batches(nc._report_link_work([otx, advisory], None)[0], 20000)
+    assert [[w.plan.label for w in b] for b in batches] == [["ThreatReport"], ["VulnerabilityAdvisory"]]
+    state = rl.report_link_state_query("VulnerabilityAdvisory")
+
+    def raise_for(query, params):
+        return nc.neo4j_exceptions.ClientError("a value of the record") if query == state else None
+
+    client, driver = _client(_Driver(raise_for=raise_for))
+    with caplog.at_level(logging.INFO, logger="neo4j_client"):
+        result = client.write_report_links([otx, advisory])
+    assert result.written == {otx.record_ref} and set(result.failed) == {advisory.record_ref}
+    assert failures and set(failures) == {("VulnerabilityAdvisory", rr.SOURCE_CISA_ICS, "non_retryable")}
+    assert "[REPORT-LINK-FAILED] stage=write VulnerabilityAdvisory" in caplog.text
+    assert "stage=write ThreatReport" not in caplog.text
+
+
 def test_a_transient_error_retries_the_whole_batch(failures):
     a, b = _plans(2)
     calls = {"n": 0}
