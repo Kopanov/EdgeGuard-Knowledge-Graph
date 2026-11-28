@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
@@ -728,8 +729,10 @@ class TestTheTimeNeverMovesBackwards:
         # the batch (2026-11-28: also merge_indicator's) and merge_node_with_source's Indicator branch
         assert source.count('aging_set_clause("n")') == 2
         assert source.count('aging_set_clause("i")') == 1  # the alert path's second statement
+        # No aging-time parameter reaches the writers (``as_of=``, ``$as_of``, ``as_of_time``, a positional
+        # ``as_of``); the edge property ``values_as_of`` of the list-source facts is not one (2026-11-28).
         for writer in ("neo4j_client.py", "run_misp_to_neo4j.py"):
-            assert "as_of" not in (_SRC / writer).read_text().lower(), writer
+            assert not re.search(r"\bas_of", (_SRC / writer).read_text().lower()), writer
 
     @staticmethod
     def _state(policy: ia.AgingPolicy, age: int) -> tuple:

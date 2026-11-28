@@ -1267,6 +1267,11 @@ _PRE_313_HINT = (
     "a graph synced from MISP attributes written before 2026-11-07 lacks these facts by design (MISP never "
     "re-comments a stored attribute); judge a fresh baseline or a Neo4j rebuild of a MISP written since"
 )
+# 17y(f): a stored ``[]`` stays through a full sync (the batch no longer writes ``[]``, and removes none).
+_EMPTY_RULE_LISTS_HINT = (
+    "an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; rebuild Neo4j, or run the "
+    "one-off cleanup in docs/RUNBOOK.md (Empty rule lists on a graph kept across 2026-11-28)"
+)
 # The Cypher type ``apoc.meta.cypher.type`` gives each kind (17x).
 _KIND_CYPHER_TYPE = {
     feed_facts.KIND_STR: "STRING",
@@ -1398,7 +1403,8 @@ LIST_SOURCE_EMPTY_LISTS_STATEMENT = (
 def list_source_edge_facts_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
     """Check 17v: ``(ok, detail)`` from the 17v/17x row of each list source. Fails when a source with Indicator
     edges carries one of its always-given facts on less than ``LIST_SOURCE_MIN_SHARE`` of them (a missing
-    count fails); informational when no list source has an Indicator edge."""
+    count fails; the share is compared unrounded and reported to four places); informational when no list
+    source has an Indicator edge."""
     detail: Dict[str, Any] = {"min_share": LIST_SOURCE_MIN_SHARE, "by_source": {}, "short": []}
     judged = 0
     for source, row in rows.items():
@@ -1412,9 +1418,9 @@ def list_source_edge_facts_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tup
         shares = {}
         for place, prop in LIST_SOURCE_ALWAYS_GIVEN.get(source, ()):
             count = row.get(f"with_{prop}")
-            share = round(count / edges, 4) if isinstance(count, int) else None
-            shares[f"{place}.{prop}"] = share
-            if share is None or share < LIST_SOURCE_MIN_SHARE:
+            ratio = count / edges if isinstance(count, int) else None
+            shares[f"{place}.{prop}"] = round(ratio, 4) if ratio is not None else None
+            if ratio is None or ratio < LIST_SOURCE_MIN_SHARE:
                 detail["short"].append(f"{source}.{prop}")
         entry["always_given_shares"] = shares
         entry["with"] = {k[len("with_") :]: v for k, v in row.items() if k.startswith("with_")}
@@ -1485,8 +1491,12 @@ def feed_fact_precision_verdict(
         "f_indicators_with_empty_rule_lists": empty_lists_row.get("indicators_with_empty_rule_lists"),
     }
     missing = [k for k, v in defects.items() if not isinstance(v, int)]
-    if any(not isinstance(r.get(k), int) for r in edge_rows.values() for k in ("foreign_fact_edges",)):
-        missing.append("a_foreign_fact_edges")
+    for key, defect in (
+        ("foreign_fact_edges", "a_foreign_fact_edges"),
+        ("non_indicator_fact_edges", "b_non_indicator_fact_edges"),
+    ):
+        if any(not isinstance(r.get(key), int) for r in edge_rows.values()):
+            missing.append(defect)
     judged = {
         "edges_with_facts": sum(int(r.get("edges_with_facts") or 0) for r in edge_rows.values()),
         "nodes_with_file_facts": node_row.get("nodes_with_file_facts") or 0,
@@ -1500,6 +1510,8 @@ def feed_fact_precision_verdict(
     labels = {s: r.get("non_indicator_labels") for s, r in edge_rows.items() if r.get("non_indicator_fact_edges")}
     if labels:
         detail["non_indicator_labels_by_source"] = labels
+    if defects["f_indicators_with_empty_rule_lists"]:
+        detail["hint"] = _EMPTY_RULE_LISTS_HINT
     if missing:
         detail["missing_counts"] = sorted(set(missing))
         return False, detail

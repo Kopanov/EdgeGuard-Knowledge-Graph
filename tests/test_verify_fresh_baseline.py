@@ -4181,7 +4181,7 @@ class TestListSourceFacts:
             None,
         ]
 
-    @pytest.mark.parametrize("share,ok", [(0.995, True), (0.98, False)])
+    @pytest.mark.parametrize("share,ok", [(0.995, True), (0.99, True), (0.98, False)])
     def test_the_share_of_an_always_given_fact_decides(self, vfb, monkeypatch, share, ok):
         def short(statement, rows):
             if "AS list_source_edges" in statement and rows[0]["list_source_edges"] == 7600:  # feodo_tracker
@@ -4196,6 +4196,22 @@ class TestListSourceFacts:
         if not ok:
             assert c["detail"]["short"] == ["feodo_tracker.ports"] and "2026-11-07" in c["detail"]["hint"]
             assert [x["check"] for x in rep.failed] == ["list_source_edge_facts"]
+
+    @pytest.mark.parametrize(
+        "edges,with_fact,ok",
+        [
+            (34000, 33659, False),  # 0.98997: reported as 0.99, still short
+            (100000, 98996, False),  # 0.98996
+            (100000, 98995, False),  # 0.98995, which rounds up to 0.99
+            (100000, 99000, True),  # exactly 0.99
+        ],
+    )
+    def test_the_share_is_compared_unrounded(self, vfb, edges, with_fact, ok):
+        rows = {"urlhaus": {"list_source_edges": edges, "with_url_status": with_fact, "with_values_as_of": edges}}
+        verdict, detail = vfb.list_source_edge_facts_verdict(rows)
+        assert verdict is ok, detail
+        assert detail["short"] == ([] if ok else ["urlhaus.url_status"])
+        assert detail["by_source"]["urlhaus"]["always_given_shares"]["edge.url_status"] == round(with_fact / edges, 4)
 
     def test_a_missing_count_fails(self, vfb, monkeypatch):
         def missing(statement, rows):
@@ -4265,6 +4281,36 @@ class TestListSourceFacts:
         c = _check(rep, "feed_fact_precision")
         assert c["ok"] is False and c["detail"]["defects"][defect] > 0
         assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
+
+    @pytest.mark.parametrize(
+        "dropped,defect",
+        [("foreign_fact_edges", "a_foreign_fact_edges"), ("non_indicator_fact_edges", "b_non_indicator_fact_edges")],
+    )
+    def test_a_missing_precision_count_fails(self, vfb, monkeypatch, dropped, defect):
+        def missing(statement, rows):
+            if "AS scanned_edges" in statement and rows[0]["scanned_edges"] == 7400:  # threatfox
+                return [{k: v for k, v in rows[0].items() if k != dropped}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, missing)
+        c = _check(rep, "feed_fact_precision")
+        assert c["ok"] is False and c["detail"]["missing_counts"] == [defect], c["detail"]
+        assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
+
+    def test_empty_rule_lists_name_the_remedy(self, vfb, monkeypatch):
+        """17y(f) on a graph kept across 2026-11-28: a full sync removes no stored ``[]``, so the hint names a
+        rebuild and the one-off cleanup of the RUNBOOK."""
+
+        def empty_lists(statement, rows):
+            if "AS indicators_with_empty_rule_lists" in statement:
+                return [dict(rows[0], indicators_with_empty_rule_lists=3)]
+            return rows
+
+        assert "hint" not in _check(_run(vfb, monkeypatch), "feed_fact_precision")["detail"]
+        c = _check(_run(vfb, monkeypatch, empty_lists), "feed_fact_precision")
+        assert c["ok"] is False and "full sync keeps them" in c["detail"]["hint"]
+        runbook = (_SRC.parent / "docs" / "RUNBOOK.md").read_text()
+        assert "## Empty rule lists on a graph kept across 2026-11-28" in runbook
 
     def test_the_precision_statement_names_the_allowed_facts_per_source(self, vfb, monkeypatch):
         import feed_facts

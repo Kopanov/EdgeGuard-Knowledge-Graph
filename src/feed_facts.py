@@ -108,7 +108,7 @@ _E, _N = PLACE_EDGE, PLACE_NODE
 _SET, _UNION, _TV = RULE_SET_WHEN_PRESENT, RULE_UNION_WHEN_PRESENT, RULE_TIME_VARIANT
 _TF = ("threatfox",)
 
-# Caps: every live value of the test instance's MISP fits with room (2026-11-28, 254,512 list-source
+# Caps: every live value of the test instance's MISP fits with room (2026-11-28, 248,512 list-source
 # attributes): threat_type 16, threat_types entries 16, malware_family 42, families entries 42,
 # malware_malpedia 74, ports 17 entries, ThreatFox tags 9 entries of up to 34 characters, URLhaus tag
 # strings of up to 70 characters, reference 169, reporter 16, listing_reason 35, listing_family 22,
@@ -199,9 +199,8 @@ FEED_FACTS: Tuple[FeedFact, ...] = (
     FeedFact("threat_category", "threat_category", KIND_STR, _N, _SET, ("virustotal",), max_chars=64),
 )
 
-# The edge property that dates a copy's time-variant group (``DATED_BY`` is its name for the writers).
+# The edge property that dates a copy's time-variant group.
 VALUES_AS_OF = "values_as_of"
-DATED_BY = VALUES_AS_OF
 # Time-variant edge facts the Indicator node follows: after the edge's group decision the node takes the
 # edge's value, so the node and the edge hold one value, dated by the edge's ``values_as_of``.
 NODE_FOLLOWS_EDGE: Tuple[str, ...] = ("url_status",)

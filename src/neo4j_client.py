@@ -1519,14 +1519,17 @@ def _feed_fact_time_variant_clauses(source_id: str) -> str:
     """The time-variant group of ``source_id`` on its ``SOURCED_FROM`` edge (empty for a source without one).
 
     One decision per row, in a ``WITH`` before any value of the group is written (nested CASE: Cypher's
-    AND / OR do not short-circuit): a dated row whose date (``feed_facts.DATED_BY``) is newer than or equal to
-    the edge's, or any dated row on an undated edge, replaces the whole group (a fact the row lacks is removed);
-    an undated row (a copy written before the writer dated its values) fills an undated edge per fact; else the
-    edge keeps its group. Then the node takes the edge's value of each fact in ``feed_facts.NODE_FOLLOWS_EDGE``."""
+    AND / OR do not short-circuit): a dated row whose date (``feed_facts.VALUES_AS_OF``) is newer than or equal
+    to the edge's, or any dated row on an undated edge, replaces the whole group (a fact the row lacks is
+    removed); an undated row (a copy written before the writer dated its values) fills an undated edge per fact;
+    else the edge keeps its group. Then the node takes the edge's value of each fact in
+    ``feed_facts.NODE_FOLLOWS_EDGE``. Neo4j takes every row's decision against the edge as stored before the
+    statement (an Eager between the decision and its writes), so the batch sends its rows in date order
+    (``_time_variant_row_order``)."""
     group = feed_facts.time_variant_props(source_id)
     if not group:
         return ""
-    dated = feed_facts.DATED_BY
+    dated = feed_facts.VALUES_AS_OF
     decision = (
         "WITH n, r, item, CASE\n"
         f"    WHEN item.feed_facts.{dated} IS NULL THEN CASE WHEN r.{dated} IS NULL THEN 'fill' ELSE 'keep' END\n"
@@ -1549,6 +1552,16 @@ def _feed_fact_time_variant_clauses(source_id: str) -> str:
     if follows:
         clauses += "\nSET " + ", ".join(f"n.{p} = r.{p}" for p in follows)
     return clauses
+
+
+def _time_variant_row_order(row: Dict[str, Any]) -> Tuple[int, str]:
+    """Sort key of a batch row of a source with a time-variant group (2026-11-28): undated rows first, then the
+    dated ones by ``values_as_of`` (UTC ISO strings to the second, ``feed_facts.parse``), so two rows of one edge
+    in one statement (an ``ip-src`` and an ``ip-dst`` copy, URLs whose host differs only in case) end as if written
+    one after the other in that order: the newest dated group wins and an undated row fills only an undated edge,
+    whatever their order in the event. The sort is stable, so rows of one date keep their order."""
+    dated = (row.get("feed_facts") or {}).get(feed_facts.VALUES_AS_OF)
+    return (0, "") if dated is None else (1, str(dated))
 
 
 # PR-N15 (2026-04-21 pre-baseline audit Fix #1): Neo4j error codes that
@@ -5336,6 +5349,11 @@ class Neo4jClient:
                             batch_item[_list_field] = _vals
 
                     batch_data.append(batch_item)
+
+                # 2026-11-28: rows of one edge are decided against the stored edge, then written in row order;
+                # in date order the last write is the newest group (``_time_variant_row_order``).
+                if feed_facts.time_variant_props(source_id):
+                    batch_data.sort(key=_time_variant_row_order)
 
                 # PR #34 round 24: zone-accumulation now applies the
                 # specifics-override-global rule on write — see

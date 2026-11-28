@@ -42,6 +42,8 @@ SOURCES = ("threatfox", "urlhaus", "feodo_tracker", "ssl_blacklist", "abuseipdb"
 FIXTURE = "\n".join(f"CREATE (:Source:{LABEL} {{source_id: '{s}', edgeguard_managed: true}})" for s in SOURCES)
 SHA = "6e7d9b33f1e72ea1ede71373a604ecdb060dab7d42055179c1eede9ecd1fd239"
 T1, T2, T3 = "2026-11-08T15:17:28+00:00", "2026-11-09T15:17:28+00:00", "2026-11-10T15:17:28+00:00"
+T4 = "2026-11-11T15:17:28+00:00"
+SSL = "2bd2f03a3b80945764e4f552162c5529447af270"  # the ssl_blacklist_family case of the written graph
 
 
 @pytest.fixture(scope="module")
@@ -202,6 +204,53 @@ def test_undated_copies_fill_only_an_undated_edge(client, raw_driver):
     _write(client, "feodo_tracker", "203.0.113.16", {"c2_status": "offline"})
     r = _edge(raw_driver, "feodo_tracker", "203.0.113.16")["r"]
     assert "c2_status" not in r and _iso(r["values_as_of"]) == T2
+
+
+def _url_row(value: str, facts: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "indicator_type": "url",
+        "value": value,
+        "tag": "urlhaus",
+        "zone": ["global"],
+        "confidence_score": 0.5,
+        "feed_facts": facts,
+    }
+
+
+@pytest.mark.parametrize("stored", [None, "older", "newer"])
+@pytest.mark.parametrize("newer_first", [True, False])
+def test_two_copies_of_one_edge_in_one_batch_end_as_the_newest(client, raw_driver, stored, newer_first):
+    """Two rows of one edge in one statement: URLs whose host differs only in case, one node and one edge
+    (``canonicalize_merge_key``), which the event's dedup keeps apart. Neo4j decides every row against the edge
+    as stored before the statement, so the batch writes them in date order: the newest group wins in either
+    order, against no stored edge, an older one and a newer one; the node follows the edge."""
+    host = f"pb7-batch-{stored}-{newer_first}.example".lower()
+    url = f"http://{host}/Path"
+    if stored:
+        as_of = T1 if stored == "older" else T4
+        _write(client, "urlhaus", url, {"url_status": "unknown", "values_as_of": as_of}, indicator_type="url")
+    older = _url_row(f"http://{host.upper()}/Path", {"url_status": "online", "values_as_of": T2})
+    newer = _url_row(url, {"url_status": "offline", "values_as_of": T3})
+    rows = [newer, older] if newer_first else [older, newer]
+    assert client.merge_indicators_batch(rows, source_id="urlhaus") == (2, 0)
+    got = _edge(raw_driver, "urlhaus", url)
+    expected = ("unknown", T4) if stored == "newer" else ("offline", T3)
+    assert (got["r"]["url_status"], _iso(got["r"]["values_as_of"])) == expected
+    assert got["n"]["url_status"] == expected[0], "the node follows the edge"
+
+
+@pytest.mark.parametrize("dated_first", [True, False])
+def test_an_undated_row_never_fills_the_group_a_dated_row_of_its_batch_replaced(client, raw_driver, dated_first):
+    """A dated copy without ``url_status`` and an undated copy with one, in one statement on an undated edge: as
+    written one after the other, the dated group replaces the fill, so the edge holds no ``url_status``."""
+    url = f"http://198.51.100.40/{dated_first}"
+    dated = _url_row(url, {"values_as_of": T2})
+    undated = _url_row(url, {"url_status": "online"})
+    rows = [dated, undated] if dated_first else [undated, dated]
+    assert client.merge_indicators_batch(rows, source_id="urlhaus") == (2, 0)
+    got = _edge(raw_driver, "urlhaus", url)
+    assert "url_status" not in got["r"] and _iso(got["r"]["values_as_of"]) == T2
+    assert "url_status" not in got["n"]
 
 
 def test_the_node_url_status_follows_the_newest_urlhaus_copy(client, raw_driver):
@@ -463,6 +512,18 @@ def test_17v_fails_when_an_always_given_fact_is_missing(client, raw_driver, vfb,
             "17x",
             "virustotal.file_md5",
         ),
+        (
+            f"MATCH (n:Indicator {{value: '{SSL}'}})-[r:SOURCED_FROM]->() SET r.reference = 'ftp://sslbl.example/x'",
+            {},
+            "17x",
+            "ssl_blacklist.reference",
+        ),
+        (
+            f"MATCH (n:Indicator {{value: '{SSL}'}})-[r:SOURCED_FROM]->() SET r.listing_reason = '{'x' * 101}'",
+            {},
+            "17x",
+            "ssl_blacklist.listing_reason",
+        ),
         # 17y: the places 17y must catch
         (
             "MATCH (n:Indicator {value: '192.255.149.226'})-[r:SOURCED_FROM]->() SET r.listing_reason = 'Vidar C&C'",
@@ -519,6 +580,18 @@ def test_17v_fails_when_an_always_given_fact_is_missing(client, raw_driver, vfb,
             "17y",
             "f_indicators_with_empty_rule_lists",
         ),
+        (
+            f"MATCH (n:Indicator {{value: '{SHA}'}}) SET n.sigma_rules = []",
+            {},
+            "17y",
+            "f_indicators_with_empty_rule_lists",
+        ),
+        (
+            f"MATCH (n:Indicator {{value: '{SHA}'}}) SET n.abuse_categories = []",
+            {},
+            "17y",
+            "f_indicators_with_empty_rule_lists",
+        ),
     ],
 )
 def test_each_defect_is_counted(client, raw_driver, vfb, statement, params, verdict, defect):
@@ -531,3 +604,51 @@ def test_each_defect_is_counted(client, raw_driver, vfb, statement, params, verd
         assert list(detail["defects"]) == [defect], detail
     else:
         assert [k for k, v in detail["defects"].items() if v] == defect.split(","), detail
+
+
+# ---------------------------------------------------------------------------------- a graph kept across 2026-11-28
+def _runbook_cleanup() -> str:
+    """The one-off statement of docs/RUNBOOK.md (Empty rule lists on a graph kept across 2026-11-28), without
+    cypher-shell's ``:auto`` and the closing semicolon."""
+    text = (TESTS.parent / "docs" / "RUNBOOK.md").read_text()
+    section = text.split("## Empty rule lists on a graph kept across 2026-11-28", 1)[1].split("\n## ", 1)[0]
+    block = section.split("```cypher", 1)[1].split("```", 1)[0]
+    statement = " ".join(line.strip() for line in block.strip().splitlines())
+    assert statement.startswith(":auto ") and statement.endswith(";"), statement
+    return statement[len(":auto ") : -1]
+
+
+def test_a_full_sync_keeps_stored_empty_lists_and_the_runbook_cleanup_removes_them(client, raw_driver, vfb):
+    """Before 2026-11-28 the batch wrote ``[]`` for each rule list an Indicator lacked. A rewrite of the same rows
+    (a full sync) keeps them, so 17y(f) still fails; the RUNBOOK's one-off statement removes only the empty lists
+    and 17y passes."""
+    _written_graph(client)
+    with raw_driver.session() as session:
+        session.run(  # what a write of 6959f33 left on every Indicator without the lists
+            "MATCH (n:Indicator) SET n.yara_rules = coalesce(n.yara_rules, []), "
+            "n.sigma_rules = coalesce(n.sigma_rules, []), n.abuse_categories = coalesce(n.abuse_categories, [])"
+        ).consume()
+        session.run(f"MATCH (n:Indicator {{value: '{SHA}'}}) SET n.yara_rules = ['Rule_A']").consume()
+    _written_graph(client)  # the full sync: the same attributes through the same batch
+    ok, detail = _checks(vfb, raw_driver)["17y"]
+    assert ok is False and detail["defects"]["f_indicators_with_empty_rule_lists"] == len(CASES_WRITTEN), detail
+    assert "full sync keeps them" in detail["hint"]
+
+    def rule_lists(session) -> Dict[str, Any]:
+        return {
+            r["v"]: (r["y"], r["s"], r["a"])
+            for r in session.run(
+                "MATCH (n:Indicator) RETURN n.value AS v, n.yara_rules AS y, n.sigma_rules AS s, "
+                "n.abuse_categories AS a"
+            )
+        }
+
+    with raw_driver.session() as session:
+        before = rule_lists(session)
+        session.run(_runbook_cleanup()).consume()
+        after = rule_lists(session)
+    assert before[SHA][:2] == (["Rule_A"], ["Files With System Process Name In Unsuspected Locations"])
+    assert after == {k: tuple(None if x == [] else x for x in v) for k, v in before.items()}, "only [] goes"
+    assert after[SHA] == (*before[SHA][:2], None)
+    for name in ("17v", "17x", "17y"):
+        assert _checks(vfb, raw_driver)[name][0] is True, name

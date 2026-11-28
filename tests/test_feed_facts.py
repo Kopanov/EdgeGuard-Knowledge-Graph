@@ -765,7 +765,11 @@ class TestEmptyRuleLists:
 
     def test_the_apis_return_null_for_a_node_without_them(self):
         """On a rebuilt graph a node without rule lists has no property: GraphQL and the REST graph view give
-        ``null``, not ``[]`` (the fields are Optional). Read from the sources, so no API module is imported."""
+        ``null``, not ``[]`` (the fields are Optional). Read from the sources, so no API module is imported: the
+        REST view's query returns the column and its handler reads it with ``r.get(..., [])``, which gives the
+        null of a returned column and ``[]`` only for a column the query does not return."""
+        from neo4j import Record
+
         graphql = (SRC / "graphql_api.py").read_text()
         schema = (SRC / "graphql_schema.py").read_text()
         view = (SRC / "query_api.py").read_text()
@@ -774,26 +778,59 @@ class TestEmptyRuleLists:
             "yara_rules: Optional[List[str]] = None" in schema
             and "abuse_categories: Optional[List[int]] = None" in schema
         )
-        assert '"abuse_categories": r.get("abuse_categories", [])' in view
-
-        class Record(dict):
-            pass
-
-        record = Record(abuse_categories=None)
-        assert record.get("abuse_categories", []) is None, "a null column is returned as null"
+        block = re.search(r"elif view == GraphView\.indicators:(.*?)elif view == GraphView\.", view, re.S)
+        assert block is not None, "the indicators view of the REST graph"
+        query, handler = block.group(1).split("session.run(", 1)
+        assert re.search(r"\bn\.abuse_categories AS abuse_categories\b", query), "the query returns the column"
+        assert '"abuse_categories": r.get("abuse_categories", [])' in handler
+        # what the handler's get gives on the driver's records
+        assert Record({"value": "203.0.113.5", "abuse_categories": None}).get("abuse_categories", []) is None
+        assert Record({"value": "203.0.113.5"}).get("abuse_categories", []) == [], "a column not returned reads []"
 
 
 # ------------------------------------------------------------------------------------------ T7-14 accounting
+_EVENT_PATHS = ("_process_event_attributes", "_process_large_event_paged")
+
+
+def _dropped_sample(source: str, reason: str) -> float:
+    import metrics_server
+
+    value = metrics_server.REGISTRY.get_sample_value(
+        "edgeguard_sync_feed_fact_values_dropped_total", {"source": source, "reason": reason}
+    )
+    return value or 0.0
+
+
+def _process(sync, monkeypatch, path: str, event_id: str, attrs: List[Dict[str, Any]], context=None) -> List[int]:
+    """Run one event's attributes through ``path``; the paged path with one attribute per page. The batch
+    accepts every row. Returns the number of items of each ``sync_to_neo4j`` call of this event (one call per
+    page on the paged path)."""
+    calls: List[int] = []
+    real = MISPToNeo4jSync.sync_to_neo4j.__get__(sync)
+
+    def counting(items):
+        calls.append(len(items))
+        return real(items)
+
+    monkeypatch.setattr(sync, "sync_to_neo4j", counting)
+    sync.neo4j.merge_indicators_batch.side_effect = lambda items, source_id="misp": (len(items), 0)
+    if path == "_process_large_event_paged":
+        monkeypatch.setattr(sync, "_ATTR_PAGE_SIZE", 1)
+    getattr(sync, path)(event_id, dict(_EVENT, id=event_id, Attribute=attrs), attrs, context)
+    return list(calls)
+
+
+def _feed_fact_lines(caplog) -> List[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("[FEED-FACT]")]
+
+
 class TestValuesNotLifted:
-    def test_drops_are_counted_logged_once_per_event_and_never_errors(self, sync, caplog):
-        import metrics_server
-
-        def sample(source: str, reason: str) -> float:
-            value = metrics_server.REGISTRY.get_sample_value(
-                "edgeguard_sync_feed_fact_values_dropped_total", {"source": source, "reason": reason}
-            )
-            return value or 0.0
-
+    @pytest.mark.parametrize("path", _EVENT_PATHS)
+    def test_drops_are_counted_logged_once_per_event_and_never_errors(self, sync, caplog, monkeypatch, path):
+        """Both event paths: an event over ``_ATTR_PAGE_SIZE`` attributes is written page by page (here one
+        attribute per page, so the two attributes' values are not lifted on two pages) and still gives one
+        line with the event's count."""
+        sample = _dropped_sample
         before = sample("threatfox", "type"), sample("threatfox", "unexpected_source")
         attrs = [
             _attr("ThreatFox", {**_TF_DEFAULTS, "ports": ["443", 8080], "ioc_id": "1"}),
@@ -806,8 +843,10 @@ class TestValuesNotLifted:
         ]
         errors_before = sync.stats["errors"]
         with caplog.at_level(logging.WARNING):
-            sync._process_event_attributes("901", dict(_EVENT, Attribute=attrs), attrs)
-        lines = [r for r in caplog.records if r.getMessage().startswith("[FEED-FACT]")]
+            writes = _process(sync, monkeypatch, path, "901", attrs)
+            _process(sync, monkeypatch, path, "902", [_attr("ThreatFox", {**_TF_DEFAULTS, "ports": [8080]})])
+        assert writes == ([1, 1] if path == "_process_large_event_paged" else [2]), "one write per page"
+        lines = _feed_fact_lines(caplog)
         assert len(lines) == 1 and lines[0].levelno == logging.WARNING
         message = lines[0].getMessage()
         assert message.startswith("[FEED-FACT] event 901: 3 value(s) not lifted (")
@@ -830,3 +869,91 @@ class TestValuesNotLifted:
             sync._process_event_attributes("902", dict(_EVENT, Attribute=attrs), attrs)
         assert not [r for r in caplog.records if r.getMessage().startswith("[FEED-FACT]")]
         assert sync.stats["feed_facts_dropped"] == {}
+
+    @pytest.mark.parametrize("path", _EVENT_PATHS)
+    def test_values_left_by_an_event_that_failed_are_not_the_next_events(self, sync, caplog, monkeypatch, path):
+        """What an event that raised left pending is discarded when the next event starts (its retry counts
+        its own parse)."""
+        sync._note_feed_fact_drops("threatfox", [("ports", "type")], "00000000-0000-4000-8000-00000000000a")
+        before = _dropped_sample("threatfox", "type")
+        attrs = [_attr("ThreatFox", {**_TF_DEFAULTS, "ports": [8080], "ioc_id": "1"})]
+        with caplog.at_level(logging.WARNING):
+            _process(sync, monkeypatch, path, "902", attrs)
+        assert _feed_fact_lines(caplog) == [] and sync.stats["feed_facts_dropped"] == {}
+        assert _dropped_sample("threatfox", "type") == before
+
+    @pytest.mark.parametrize("path", _EVENT_PATHS)
+    def test_the_context_of_an_incremental_run_is_not_counted(self, sync, caplog, monkeypatch, path):
+        """An unchanged attribute of an incremental run is parsed only to join the report-scoped build of a
+        changed item of its report (``_same_report_context``) and is not written: its values are not counted.
+        The changed item carries an OTX pulse id, so the context is parsed."""
+        changed = _attr("AlienVault-OTX", {}, value="203.0.113.30", uuid="00000000-0000-4000-8000-0000000000c1")
+        context = [_attr("ThreatFox", {**_TF_DEFAULTS, "ports": ["443"], "ioc_id": "1"})]
+        real_parse = sync.parse_attribute
+        parsed_context: List[str] = []
+
+        def parse(attr, event):
+            if attr["uuid"] == changed["uuid"]:
+                item = {"type": "indicator", "indicator_type": "ipv4", "value": attr["value"], "tag": "alienvault_otx"}
+                return dict(item, pulse_id="p-1", misp_attribute_id=attr["uuid"]), []
+            parsed_context.append(attr["uuid"])
+            return real_parse(attr, event)
+
+        monkeypatch.setattr(sync, "parse_attribute", parse)
+        before = _dropped_sample("threatfox", "type")
+        with caplog.at_level(logging.WARNING):
+            _process(sync, monkeypatch, path, "905", [changed], context)
+        assert parsed_context == [context[0]["uuid"]], "the context was parsed"
+        assert _feed_fact_lines(caplog) == [] and sync.stats["feed_facts_dropped"] == {}
+        assert _dropped_sample("threatfox", "type") == before
+
+    @pytest.mark.parametrize(
+        "path,failing",
+        [
+            ("_process_event_attributes", "sync_to_neo4j"),
+            ("_process_event_attributes", "_build_cross_item_relationships"),
+            ("_process_large_event_paged", "sync_to_neo4j"),
+            ("_process_large_event_paged", "_build_cross_item_relationships"),
+        ],
+    )
+    def test_an_event_retried_in_the_same_run_counts_once(self, caplog, monkeypatch, path, failing):
+        """``run()`` retries an event that raised; the values of the attempt that raised are not counted, the
+        retry's once (the event's writes raise once, after its parse)."""
+        from test_sync_loss_accounting import _run_sync
+
+        attrs = [
+            _attr("ThreatFox", {**_TF_DEFAULTS, "ports": ["443", 8080], "ioc_id": "1"}),
+            _attr(
+                "ThreatFox",
+                {**_TF_DEFAULTS, "ioc_id": "2"},
+                value="203.0.113.8",
+                uuid="00000000-0000-4000-8000-0000000000d2",
+            ),
+        ]
+        event = dict(_EVENT, Attribute=attrs)
+        sync, fetched, _outcomes = _run_sync(
+            monkeypatch, [{"id": "901", "info": event["info"]}], details={"901": event}
+        )
+        sync.neo4j.merge_indicators_batch.side_effect = lambda items, source_id="misp": (len(items), 0)
+        if path == "_process_large_event_paged":
+            monkeypatch.setattr(sync, "_ATTR_PAGE_SIZE", 1)
+        real = getattr(sync, failing)
+        raised: List[str] = []
+
+        def once(*args, **kwargs):
+            if not raised:
+                raised.append(failing)
+                raise RuntimeError("simulated failure of the event's writes")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(sync, failing, once)
+        monkeypatch.setenv("EDGEGUARD_MISP_RETRY_COOLDOWN_SEC", "0")
+        before = _dropped_sample("threatfox", "type")
+        with caplog.at_level(logging.INFO):
+            sync.run(incremental=False)
+        assert raised == [failing] and fetched == ["901", "901"], "the event raised once and was retried"
+        assert any("recovered on retry" in r.getMessage() for r in caplog.records)
+        lines = _feed_fact_lines(caplog)
+        assert len(lines) == 1 and lines[0].getMessage().startswith("[FEED-FACT] event 901: 1 value(s) not lifted (")
+        assert sync.stats["feed_facts_dropped"] == {"threatfox|ports|type": 1}
+        assert _dropped_sample("threatfox", "type") - before == 1

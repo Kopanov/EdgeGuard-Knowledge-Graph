@@ -691,7 +691,7 @@ Each entry: symptom → detection signal → remediation.
 
 ## Requesting a full MISP → Neo4j sync (`NEO4J_FULL_SYNC`)
 
-- **When.** An incremental sync writes only the attributes whose MISP `timestamp` moved, so a change that touches no attribute (event-level tags), a Neo4j restored from a dump older than MISP, a curated layer removed by hand, or a graph synced before a release that reads more of the attributes (the list-source facts of `TF_META`, § *List-source values not lifted*) needs a full sync.
+- **When.** An incremental sync writes only the attributes whose MISP `timestamp` moved, so a change that touches no attribute (event-level tags), a Neo4j restored from a dump older than MISP, a curated layer removed by hand, or a graph synced before a release that reads more of the attributes (the list-source facts of `TF_META`, § *List-source values not lifted*) needs a full sync. A full sync only adds and updates: it removes nothing an earlier release wrote, such as the empty rule lists (§ *Empty rule lists on a graph kept across 2026-11-28*) or the `raw_data` of an edge, which is the record that created the edge; a Neo4j rebuild (Neo4j cleared, MISP kept) removes them.
 - **How.** Set the Airflow Variable and let the next scheduled run pick it up, or trigger one now:
   ```bash
   docker compose exec airflow airflow variables set NEO4J_FULL_SYNC true
@@ -710,13 +710,28 @@ Each entry: symptom → detection signal → remediation.
 ## List-source values not lifted (`[FEED-FACT]`)
 
 - **Symptom.** The sync's run summary has a WARNING `List-source values not lifted into the graph: N (<source>|<property>|<reason> ×k, …; grep -F '[FEED-FACT]'; MISP keeps them; not counted as errors)`, and the task log one WARNING per event: `[FEED-FACT] event <id>: <n> value(s) not lifted (<source>.<property> <reason> ×k, …; first uuids …); MISP keeps them`. The counter `edgeguard_sync_feed_fact_values_dropped_total{source,reason}` rises (no alert).
-- **What it means.** A value of a list source's `TF_META` comment did not have the kind, range or length its fact declares (`src/feed_facts.py`), or came from a source outside the fact's sources, so the sync left it out of the graph; MISP keeps it whole, and the run's verdict is unchanged. Reasons: `type` (another kind, outside its range, or a pattern miss), `over_cap` (longer than its cap: skipped, never cut), `list_capped` (entries beyond 50), `unexpected_source`, `inconsistent` (VirusTotal: more malicious verdicts than verdicts). The caps sit above every value the sources gave on 2026-11-28, so a drop means the source changed its data or a writer wrote a key the registry does not expect.
+- **What it means.** A value of a list source's `TF_META` comment did not have the kind, range or length its fact declares (`src/feed_facts.py`), or came from a source outside the fact's sources, so the sync left it out of the graph; MISP keeps it whole, and the run's verdict is unchanged. An event counts its values once its writes have returned: an event that fails counts none (it is counted as a failed event), and one retried in the same run counts them once. Reasons: `type` (another kind, outside its range, or a pattern miss), `over_cap` (longer than its cap: skipped, never cut), `list_capped` (entries beyond 50), `unexpected_source`, `inconsistent` (VirusTotal: more malicious verdicts than verdicts). The caps sit above every value the sources gave on 2026-11-28, so a drop means the source changed its data or a writer wrote a key the registry does not expect.
 - **Log probe.**
   ```bash
   docker logs edgeguard_airflow 2>&1 | grep -F '[FEED-FACT]' | tail -20
   ```
   The line names the MISP attribute uuids; read the attribute's comment in MISP to see the value.
 - **Remediation.** None for the run. When a source's data changed for good, change the fact's cap or kind in `src/feed_facts.py` (with a test on the new value) and run a full sync (§ *Requesting a full MISP → Neo4j sync*) to lift the stored values.
+
+## Empty rule lists on a graph kept across 2026-11-28
+
+- **Symptom.** The acceptance check `feed_fact_precision` (17y) fails on `f_indicators_with_empty_rule_lists`, and its hint says a full sync keeps them.
+- **What it means.** Before 2026-11-28 the sync wrote `yara_rules`, `sigma_rules` and `abuse_categories` as `[]` on every Indicator without any. It now writes a rule list only when a copy carries one and never writes `abuse_categories`, and it removes no stored value, so a full sync leaves the `[]` lists in place. A Neo4j rebuild has none. Nothing is lost: an empty list holds no rule.
+- **Remediation.** Rebuild Neo4j, or run this statement once in `cypher-shell` (`docker compose exec neo4j cypher-shell -u neo4j -p $NEO4J_PASSWORD`). `:auto` runs it as an implicit transaction, which `IN TRANSACTIONS` needs; it commits every 10,000 Indicators, so an interrupted run is finished by running it again. It removes only the empty lists:
+  ```cypher
+  :auto MATCH (n:Indicator) WHERE n.yara_rules = [] OR n.sigma_rules = [] OR n.abuse_categories = []
+  CALL (n) {
+    SET n.yara_rules = CASE WHEN n.yara_rules = [] THEN null ELSE n.yara_rules END,
+        n.sigma_rules = CASE WHEN n.sigma_rules = [] THEN null ELSE n.sigma_rules END,
+        n.abuse_categories = CASE WHEN n.abuse_categories = [] THEN null ELSE n.abuse_categories END
+  } IN TRANSACTIONS OF 10000 ROWS;
+  ```
+  Then run the acceptance script again: (f) counts 0. On the same graph (e) `e_url_status_differs` clears on a full sync for every URLhaus Indicator a MISP attribute still writes; one that no attribute writes any more (its attribute deleted, or a URL keyed by an older rule, such as an upper-case host from before 2026-11-02) keeps the node's earlier `url_status` without the edge's until a rebuild.
 
 ## AbuseIPDB daily blacklist quota (429)
 
@@ -1714,7 +1729,7 @@ _Last updated: 2026-11-28_
 ## History
 
 - 2026-11-28 — Revoked map and CWE list: `revoked_ids` follow the map at the next `build_relationships`; the sync names a CISA ICS record's CWE ids from the pinned list.
-- 2026-11-28 — New section *List-source values not lifted (`[FEED-FACT]`)*: the run-summary line, the per-event warning, the counter, the reasons and the grep hint; a full sync also lifts the list-source facts into a graph synced before them.
+- 2026-11-28 — New section *List-source values not lifted (`[FEED-FACT]`)*: the run-summary line, the per-event warning, the counter, the reasons and the grep hint; an event counts its values once its writes have returned; a full sync also lifts the list-source facts into a graph synced before them, and removes nothing an earlier release wrote. New section *Empty rule lists on a graph kept across 2026-11-28*: why 17y(f) fails after a full sync, the one-off statement, and when (e) clears.
 - 2026-11-08 — Descriptions and their MISP text: an entity description also loses markdown bold and the inline HTML emphasis tags outside backtick code spans.
 - 2026-11-08 — Large MISP events: an event fetched whole is read without its galaxy clusters (`/events/view/<id>/excludeGalaxy:1`); what `[MISP-VIEW-FALLBACK]` means.
 - 2026-11-08 — Acceptance: CISA ICS is on by default, so the script runs with `--require-cisa-ics` after every 730-day baseline that kept it on. Before a 730d baseline run: item 9 runs the read-only check of the report writer key (`MISPWriter.report_preflight`) and says what to fix. After the run: check the report records, using the `[REPORTS] OTX` and `[REPORTS] CISA ICS` lines and `edgeguard_report_pending_records`, because a record that fails never fails the task and no alert reads the gauges.

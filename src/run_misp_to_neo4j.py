@@ -4201,20 +4201,37 @@ class MISPToNeo4jSync:
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
         """Keep the list-source values ``feed_facts.parse`` did not lift from one attribute (2026-11-28) until
-        the event's parse is done (``_flush_feed_fact_drops``)."""
+        the event takes them (``_take_feed_fact_drops``) or discards them (``_flush_feed_fact_drops``)."""
         pending: List[Tuple[str, List[Tuple[str, str]], str]] = self.__dict__.setdefault("_feed_fact_pending", [])
         pending.append((source_id, list(drops), attr_uuid))
 
-    def _flush_feed_fact_drops(self, event_id: Any, *, count: bool = True) -> None:
+    def _take_feed_fact_drops(self) -> List[Tuple[str, List[Tuple[str, str]], str]]:
+        """The values noted since the last take or flush, which are no longer pending (2026-11-28): the event
+        takes its own after its parse, so a later parse (the context of an incremental run) cannot mix in, and
+        counts them once its writes have returned (``_flush_feed_fact_drops(drops=...)``)."""
+        taken: List[Tuple[str, List[Tuple[str, str]], str]] = self.__dict__.pop("_feed_fact_pending", [])
+        return taken
+
+    def _flush_feed_fact_drops(
+        self,
+        event_id: Any,
+        *,
+        count: bool = True,
+        drops: Optional[List[Tuple[str, List[Tuple[str, str]], str]]] = None,
+    ) -> None:
         """Count and log the list-source values the event's attributes did not lift (2026-11-28).
 
         ``stats["feed_facts_dropped"]["<source>|<prop>|<reason>"]`` (string keys, JSON-safe), the counter
         ``edgeguard_sync_feed_fact_values_dropped_total{source,reason}`` and one ``[FEED-FACT]`` WARNING per
         event naming the properties, reasons and the first attribute uuids, never a value. Not an error: MISP
-        keeps every value, and the run's verdict is unchanged. ``count=False`` discards what is pending (the
-        parse of unchanged attributes that only join the cross-item build).
+        keeps every value, and the run's verdict is unchanged. ``drops`` (``_take_feed_fact_drops``) are counted
+        in place of what is pending; ``count=False`` discards what is pending (the parse of unchanged attributes
+        that only join the cross-item build, or what an event that failed left).
+
+        The event paths count after the event's writes have returned: an event that raises counts nothing (it
+        is a failed event), and its retry in the same run counts its values once.
         """
-        pending: List[Tuple[str, List[Tuple[str, str]], str]] = self.__dict__.pop("_feed_fact_pending", [])
+        pending = self._take_feed_fact_drops() if drops is None else drops
         if not count or not pending:
             return
         by_key: Dict[str, int] = {}
@@ -6261,8 +6278,8 @@ class MISPToNeo4jSync:
         """
         event_items: List[Dict] = []
         event_embedded_rels: List[Dict] = []
-        # 2026-11-28: values left pending by an event that failed before its flush are its own (its retry
-        # counts them again), never this event's.
+        # 2026-11-28: values left pending by an event that failed before it counted them are that event's (its
+        # retry counts its own parse), never this event's.
         self._flush_feed_fact_drops(event_id, count=False)
 
         for attr in attributes:
@@ -6271,11 +6288,13 @@ class MISPToNeo4jSync:
                 event_items.append(item)
                 if rels:
                     event_embedded_rels.extend(rels)
-        # 2026-11-28: one [FEED-FACT] line for the event's list-source values not lifted.
-        self._flush_feed_fact_drops(event_id)
+        # 2026-11-28: the event's list-source values not lifted, counted (one [FEED-FACT] line) once its writes
+        # have returned, so a retry of an event that raised in them counts them once.
+        feed_fact_drops = self._take_feed_fact_drops()
 
         if not event_items:
             logger.debug("Event %s: no parsed items, skipping Neo4j writes", event_id)
+            self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
             # Count empty-but-valid events so the invariant
             # `events_index_total == events_processed + events_failed`
             # holds for the coverage-gap alert.
@@ -6322,6 +6341,7 @@ class MISPToNeo4jSync:
             # Every row names its own feed and record ids (``source`` / ``source_refs``):
             # report-scoped rows the OTX pulse, zone rows the item's feed.
             self._count_relationship_writes(self._write_cross_item_relationships(cross_rels))
+        self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
         return len(event_items), len(cross_rels), ev_errors
 
@@ -6441,8 +6461,9 @@ class MISPToNeo4jSync:
         del all_attributes
         gc.collect()
 
-        # 2026-11-28: one [FEED-FACT] line for the list-source values the event's pages did not lift.
-        self._flush_feed_fact_drops(event_id)
+        # 2026-11-28: the list-source values the event's pages did not lift, counted (one [FEED-FACT] line) once
+        # the cross-item writes below have returned.
+        feed_fact_drops = self._take_feed_fact_drops()
         # Incremental run: unchanged items of the same reports join the cross-item build only.
         _changed_reports = set().union(*map(_item_report_ids, _rel_items))
         _context = self._same_report_context(context_attrs, full_event, _changed_reports)
@@ -6473,6 +6494,7 @@ class MISPToNeo4jSync:
                 cross_rows_written = int(written)
             del _rel_items
             gc.collect()
+        self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
         self.stats["events_processed"] += 1
         logger.info(

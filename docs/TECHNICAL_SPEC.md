@@ -143,11 +143,14 @@ Auth:    Configured via environment variables
   // Not set by the sync: domain and hostnames (written only from an item that carries them; no MISP record
   // carries them). abuse_categories is not written (no MISP key holds it): absent on a rebuilt graph, where
   // GraphQL and the REST graph view return null for it.
-  // The source's own facts of a list-source record are properties of its SOURCED_FROM edge, not of the node:
-  // threat_type, threat_types, malware_family, malware_families, malware_malpedia, reference, reporter, ports,
-  // feed_tags, confidence_level, listing_reason, listing_family, ip_country_code, file_type, and the time-variant
-  // url_status, c2_status, abuse_confidence_score, detection_malicious, detection_total with values_as_of
-  // (docs/KNOWLEDGE_GRAPH.md, SOURCED_FROM). The lure file names (file_name, meaningful_name) stay in MISP.
+  // The source's own facts of a list-source record are properties of its SOURCED_FROM edge, one value per
+  // source (docs/KNOWLEDGE_GRAPH.md, SOURCED_FROM). Edge only: threat_type, threat_types, malware_families,
+  // ports, feed_tags, confidence_level, listing_reason, listing_family, ip_country_code, file_type, and the
+  // time-variant c2_status, abuse_confidence_score, detection_malicious, detection_total with values_as_of.
+  // Edge and node: malware_family, malware_malpedia, reference and reporter (the node keeps the value of the
+  // last source that gave one; build_relationships step 9 reads the node's malware_family). Edge, with the
+  // node following it: the time-variant url_status (above). The lure file names (file_name, meaningful_name)
+  // stay in MISP.
   // OTX enrichment
   indicator_role: STRING             // Role classification (C2, Dropper, etc.)
 })
@@ -1095,7 +1098,7 @@ _Last updated: 2026-11-28_
 
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
-- 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge (the text listed them as not on the node yet).
+- 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet).
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).
 - 2026-11-07 — Descriptions: at most 1,000 characters on `CVE` and `Vulnerability` and 500 on `Malware`, `ThreatActor`, `Tool`, `Technique` and `Tactic`, markup stripped and cut at a sentence or word end by the sync (`src/text_caps.py`).
