@@ -419,6 +419,21 @@ def test_t9_10_a_missing_tlp_is_marked_amber_even_with_a_white_default(monkeypat
     assert stix_exporter._marking_ref_for({}) == stix2.TLP_WHITE.id
 
 
+@pytest.mark.parametrize(
+    ("tlp", "marking"), [("white", stix2.TLP_WHITE), ("amber", stix2.TLP_AMBER), ("red", stix2.TLP_RED)]
+)
+def test_t9_10_the_report_traces_to_its_misp_events_and_records_its_marking(tlp, marking):
+    """PR9-4 item 4: ``_attach_misp_provenance`` runs on the report SDO with the view, so in both TLP states the SDO
+    names the MISP events the record came from (``misp_event_ids`` is an API field of both); the marking is recorded
+    in ``_marking_by_id``, the map any relationship to the report would take its marking from."""
+    graph = _graph(OTX_FIXTURE, tlp=tlp)
+    exporter, _ = _exporter(_report_answer(graph))
+    report = _report_of(exporter.export_report(graph.props["record_ref"]))
+    assert graph.props["misp_event_ids"], "the stored node names its MISP event"
+    assert report["x_edgeguard_misp_event_ids"] == [str(e) for e in graph.props["misp_event_ids"]]
+    assert exporter._marking_by_id[report["id"]] == marking.id == report["object_marking_refs"][0]
+
+
 def test_t9_10_the_misp_report_page_is_a_reference_only_with_the_public_base(monkeypatch):
     graph = _graph(ICS_FIXTURE)
     exporter, _ = _exporter(_report_answer(graph))

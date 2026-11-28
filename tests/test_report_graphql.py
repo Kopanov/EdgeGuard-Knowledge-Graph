@@ -748,6 +748,32 @@ def test_the_cve_serves_the_pr13_facts_kev_epss_and_ssvc(monkeypatch):
     assert all(data[_camel(f)] is None for f in fields)
 
 
+def test_every_cvss_type_serves_who_scored_it(monkeypatch):
+    """PR9-9: ``scoredBy`` and ``scoreType`` on each of the four CVSS types (each read from its own sub-node), null
+    on a sub-node without them."""
+    sub_nodes = {
+        "cv40": ("cvssV40", "CVSS:4.0/AV:N", "cna@vendor.example", "Primary"),
+        "cv31": ("cvssV31", "CVSS:3.1/AV:N", "nvd@nist.gov", "Secondary"),
+        "cv30": ("cvssV30", "CVSS:3.0/AV:N", "psirt@vendor.example", "Primary"),
+        "cv2": ("cvssV2", "AV:N/AC:L/Au:N/C:P/I:P/A:P", "nvd@nist.gov", "Primary"),
+    }
+    row = {"c": {"cve_id": "CVE-2024-3400"}}
+    row.update(
+        {
+            key: {"vector_string": vector, "scored_by": by, "score_type": kind}
+            for key, (_f, vector, by, kind) in sub_nodes.items()
+        }
+    )
+    selection = " ".join(f"{field} {{ vectorString scoredBy scoreType }}" for field, *_rest in sub_nodes.values())
+    data = _execute(monkeypatch, f'{{ cve(cveId: "CVE-2024-3400") {{ {selection} }} }}', cve_row=row)["cve"]
+    for field, vector, by, kind in sub_nodes.values():
+        assert data[field] == {"vectorString": vector, "scoredBy": by, "scoreType": kind}, field
+    bare = {"c": {"cve_id": "CVE-2024-3400"}, **{key: {"vector_string": v[1]} for key, v in sub_nodes.items()}}
+    data = _execute(monkeypatch, f'{{ cve(cveId: "CVE-2024-3400") {{ {selection} }} }}', cve_row=bare)["cve"]
+    for field, vector, _by, _kind in sub_nodes.values():
+        assert data[field] == {"vectorString": vector, "scoredBy": None, "scoreType": None}, field
+
+
 def test_a_fact_of_another_type_gives_null_not_a_failed_answer(monkeypatch):
     odd = dict(_CVE_FACTS, epss_score="high", description_length="many", exploit_urls_truncated="yes")
     row = {"c": odd, "cv40": None, "cv31": None, "cv30": None, "cv2": None}

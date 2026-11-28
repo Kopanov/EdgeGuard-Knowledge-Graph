@@ -616,6 +616,18 @@ def test_filters_over_stated_values_match_open_reports_only(monkeypatch, query, 
     assert params["open"] == ["clear", "green", "white"]
 
 
+def test_the_actor_and_malware_filters_read_names_and_aliases_lower_cased(monkeypatch):
+    """PR9-2 item 1: ``actor`` (lower-cased, trimmed) matches a linked ThreatActor's name or any of its aliases in
+    any case; ``malware`` (lower-cased, trimmed) a linked Malware's stored (lower-case) name."""
+    client, session = _rest(monkeypatch, _list_answer([]))
+    assert client.get("/reports?actor=%20Fancy%20Bear%20&malware=%20QakBot%20").status_code == 200
+    where, params = _where(session.calls[0][0]), session.calls[0][1]
+    assert "MATCH (r)-[:REPORTS_ACTOR]->(t:ThreatActor)" in where
+    assert "(t.name = $actor OR any(_a IN coalesce(t.aliases, []) WHERE toLower(trim(_a)) = $actor))" in where
+    assert "MATCH (r)-[:REPORTS_MALWARE]->(t:Malware {name: $malware})" in where
+    assert (params["actor"], params["malware"]) == ("fancy bear", "qakbot")
+
+
 def test_filters_over_neither_links_nor_stated_values_add_no_tlp_condition(monkeypatch):
     client, session = _rest(monkeypatch, _list_answer([]))
     client.get("/reports?source=otx&since=2026-01-01&until=2026-02-01&linked=true")
@@ -1066,6 +1078,19 @@ def test_a_text_the_search_refuses_is_422(monkeypatch, q):
     assert session.calls == []
 
 
+def test_the_search_limit_is_1_to_50_default_20_and_kind_is_one_of_three(monkeypatch):
+    """PR9-2 item 4: ``limit`` 1-50 (default 20) hits per list, ``kind`` reports, entities or all; anything else is
+    a 422 before any statement."""
+    client, session = _rest(monkeypatch, _search_answer())
+    for params in ({"limit": 0}, {"limit": 51}, {"kind": "everything"}):
+        assert client.get("/search", params={"q": "x", **params}).status_code == 422, params
+    assert session.calls == []
+    assert client.get("/search", params={"q": "x"}).status_code == 200
+    assert {p["limit"] for _q, p in session.calls} == {20} and len(session.calls) == 2
+    assert client.get("/search", params={"q": "x", "limit": 50, "kind": "entities"}).status_code == 200
+    assert session.calls[-1][1]["limit"] == 50 and session.calls[-1][1]["index"] == text_search.ENTITY_TEXT_INDEX
+
+
 def test_the_log_holds_the_length_and_term_count_never_the_text(monkeypatch, caplog):
     client, _session = _rest(monkeypatch, _search_answer())
     with caplog.at_level(logging.DEBUG, logger="query_api"):
@@ -1410,3 +1435,36 @@ def test_the_stix_report_route_renders_a_restricted_report_without_its_text(monk
         report = tsre._report_of(resp.json())
         assert report["object_marking_refs"] == [marking] and report["object_refs"], tlp
         assert "description" not in report and "labels" not in report
+
+
+# --------------------------------------------------------------------------- PR9-2: every route's guards
+
+
+def test_every_data_route_is_rate_limited_at_the_read_limit():
+    """PR9-2: every route of the T9-1 enumeration (the four report routes among them) carries the read rate limit
+    (``_RATE_LIMIT_READ``), as it carries the API-key dependency."""
+    from limits import parse as parse_limit
+
+    read_limit = parse_limit(query_api._RATE_LIMIT_READ)
+    routes = _enumerated_routes()
+    assert {("GET", "/reports"), ("GET", "/reports/{identifier}"), ("GET", "/vulnerabilities/{cve_id}/advisories"),
+            ("GET", "/search")} <= set(routes)  # fmt: skip
+    for key, route in routes.items():
+        name = f"{route.endpoint.__module__}.{route.endpoint.__name__}"
+        assert [limit.limit for limit in query_api.limiter._route_limits.get(name, [])] == [read_limit], key
+
+
+class _NotConnected(_Client):
+    def is_connected(self):
+        return False
+
+
+@pytest.mark.parametrize("url", _REPORT_ROUTE_URLS + ["/search?q=energy"])
+def test_a_report_route_answers_503_and_runs_nothing_while_neo4j_is_not_connected(monkeypatch, url):
+    """PR9-2: every report route calls ``_require_neo4j()``: 503 with its fixed text, no statement run."""
+    session = _Session(lambda q, p: [])
+    monkeypatch.setattr(query_api, "_API_KEY", None)
+    monkeypatch.setattr(query_api, "neo4j_client", _NotConnected(session))
+    resp = TestClient(query_api.app, raise_server_exceptions=False).get(url)
+    assert resp.status_code == 503 and resp.json() == {"detail": "Neo4j not connected"}, resp.text[:200]
+    assert session.calls == []

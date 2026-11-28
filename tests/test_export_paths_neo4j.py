@@ -834,6 +834,13 @@ def test_the_report_list_filters_on_stored_values(client, raw_driver, rest):
     assert refs("vendor=GRID%20protection%20alliance") == ["v"]
     assert refs("malware=EMOTET") == ["a"]
     assert refs("actor=APT28") == ["a", "b"]
+    # an alias in any case, trimmed (the actor's name is not "fancy bear")
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (ac:ThreatActor:{LABEL} {{name: 'apt28'}}) SET ac.aliases = ['APT28', 'Fancy Bear ']"
+        ).consume()
+    assert refs("actor=%20fancy%20BEAR%20") == ["a", "b"]
+    assert refs("actor=cozy%20bear") == []
     assert refs("cve=cve-2021-44228") == ["v", "w", "a"]
     assert refs("linked=true") == ["v", "x", "w", "c", "a", "b"]
     assert refs("linked=false") == ["d"]
