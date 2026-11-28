@@ -8,7 +8,8 @@ advisories its attribute names, with the zones they state in ``stated_refs``), t
 (``merge_reports_batch``) and their links (``write_report_links``). Every statement of the checks passes on it, and
 the acceptance script's checks pass; then one defect at a time is planted and the statement counts it and its check
 fails (or warns). A sentinel test puts marker strings in every advisory text a check could reach and checks that no
-statement returns one. The clean-up test runs the RUNBOOK's own Cypher, read from the document.
+statement returns one. The clean-up test runs the RUNBOOK's own Cypher, read from the document; T6-8 (an advisory
+without a CVE) passes 17q on Neo4j; the advisory sample queries of the docs run on the synced graph.
 
 Real data: ``tests/fixtures/report_records_live_2026_11_27/misp_event_view_201_cisa_ics_excludeGalaxy.json``
 (TLP:WHITE, public domain). Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
@@ -460,6 +461,29 @@ def test_a_partners_cve_is_counted_not_judged_by_17t(linked, raw_driver):
     _run(raw_driver, f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', affected_products: ['Partner product']}})")
     ok, detail = _cpe(raw_driver)
     assert ok is None and (detail["partner_cves"], detail["partner_cves_with_non_cpe"]) == (1, 1), detail
+
+
+def test_t6_8_an_advisory_without_a_cve_passes_17q_and_is_not_cross_checked(client, raw_driver):
+    """T6-8 on Neo4j (derived: ``cisa_ics_ics_sector_multiple.json``, ICSA-24-319-09, with its vulnerabilities and
+    cve_ids emptied through ``build_record``): ``cve_count`` 0, no ADVISES_ON_CVE, ``cves_linked + unresolved_cves =
+    cve_count`` holds (17q passes), 17i passes, and 17k's cross-check does not judge it (no CVE to cite it)."""
+    from test_advisory_links import _changed, _node, _record
+
+    record, row = _record("ICSA-24-319-09")
+    bare = _changed(record, vulnerabilities=[], cve_ids=[])
+    try:
+        assert client.merge_reports_batch(VA, [_node(bare, row)]).written == {bare["record_ref"]}
+    finally:
+        _label_everything(raw_driver)
+    plan = rl.plan_advisory_links(bare, CTX, misp_event_ids=[row["event_id"]])
+    assert client.write_report_links([plan]).written == {bare["record_ref"]}
+    ok, detail, _ = _cve_links(raw_driver, True)
+    assert ok is True and (detail["judged_nodes"], detail["cve_count"], detail["cves_linked"]) == (1, 0, 0), detail
+    assert _counters(raw_driver)[0] is True
+    ok, detail, _ = _deployment(raw_driver)
+    assert ok is True and detail["item_statements"]["judged_advisories"] == 0
+    assert detail["item_statements"]["advisories_with_cves"] == 0, "an advisory without a CVE is no lag either"
+    assert _row(raw_driver, "MATCH (a:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->() RETURN count(e) AS n") == {"n": 0}
 
 
 # ---------------------------------------------------------------------------------------------------- RUNBOOK clean-up
