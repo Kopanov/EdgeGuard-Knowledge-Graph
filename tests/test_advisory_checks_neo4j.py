@@ -827,8 +827,9 @@ def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_rec
     assert _cve_side(raw_driver)[0:3:2] == (True, False)
     checks, result = run()
     assert checks["report_links_match_misp_sample"]["ok"] is False
+    # every differing type's example carries the cited_names counter; an advisory's link types cite no stated names
     assert checks["report_links_match_misp_sample"]["detail"]["plan"]["examples"] == [
-        {"record_ref": A04, "ADVISES_ON_CVE": {"missing": 1, "extra": 0}}
+        {"record_ref": A04, "ADVISES_ON_CVE": {"missing": 1, "extra": 0, "cited_names": 0}}
     ]
     assert result["differing_written"] == [A04]
     # an extra deployment link

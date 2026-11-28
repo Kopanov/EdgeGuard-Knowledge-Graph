@@ -384,10 +384,16 @@ def test_an_advisorys_links_are_compared_with_its_record_too(change):
     ref = "cisa_ics:ICSA-26-281-02"
     result = _verify(FakeGraph(records), records)
     assert result["records"] == 3 and result["differing_written"] == [] and result["not_planned"] == 0
+    # every type's totals carry the cited_names counter; an advisory's link types cite no stated names, so it is 0
     assert result["by_type"]["ADVISES_ON_CVE"] == {
         "records": 1, "planned": 6, "linked": 6, "missing": 0, "extra": 0, "unresolved": 0, "stale_versions": 0,
+        "cited_names": 0,
     }  # fmt: skip
+    assert result["by_type"]["STATES_DEPLOYMENT_SECTOR"]["cited_names"] == 0
     assert result["by_type"]["STATES_DEPLOYMENT_SECTOR"]["linked"] == 1
+    # only REPORTS_MALWARE / REPORTS_ACTOR links are compared by their cited_names: a value on an advisory link is not
+    stray = {(ref, "ADVISES_ON_CVE"): ["stray"], (ref, "STATES_DEPLOYMENT_SECTOR"): ["stray"]}
+    assert _verify(FakeGraph(records, cited=stray), records)["differing_written"] == []
     result = _verify(FakeGraph(records, **change), records)
     assert result["differing_written"] == [ref], change
     assert "CVE-2026-99999" not in json.dumps(result)
