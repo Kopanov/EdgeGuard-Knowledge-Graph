@@ -22,10 +22,10 @@ leaked ransomware builder) says nothing about which of them an indicator of it b
 the actor to such a malware made every indicator of the family evidence of the actor's campaign
 (30 ATT&CK groups that use Cobalt Strike each had all its 2,238 active indicators as candidates on the
 730-day graph of 2026-11-03). A malware is shared when at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``
-(default 7) distinct actors have either link to it, from any source; names that differ only by spaces,
-hyphens, underscores or dots ("cobalt strike", "cobaltstrike") are one malware for that count, and every
-such name is shared (``SHARED_MALWARE_QUERY``). An indicator that ``INDICATES`` a shared malware (a
-source tagged it with the family, often beside other families) is evidence of an actor's campaign only
+(default 7) distinct actors have either link to it at an open TLP, from any source; names that differ only
+by spaces, hyphens, underscores or dots ("cobalt strike", "cobaltstrike") are one malware for that count,
+and every such name is shared (``SHARED_MALWARE_QUERY``). An indicator that ``INDICATES`` a shared malware
+(a source tagged it with the family, often beside other families) is evidence of an actor's campaign only
 through a link that a record reporting it cites: one of the link's ``source_refs`` is on one of the
 indicator's ``SOURCED_FROM`` edges (an OTX pulse that attributes the malware to the actor and lists the
 indicator). That holds whichever member the indicator reaches, so a family does not come back through a
@@ -39,15 +39,26 @@ indicator that ``INDICATES`` no shared malware. The names of the shared malware 
 ``$shared_malware``; an empty list (setting 0) turns the rule off. The acceptance checks judge each
 campaign with the list the build recorded on it (``recorded_shared_malware``).
 
-Standard library only: the acceptance script imports it without the driver or the configuration.
-The fragments contain no quotes (but ``malware_key``, which only ``SHARED_MALWARE_QUERY`` reads), so
-they also run inside the double-quoted statements of ``apoc.periodic.iterate``; ``evidence_types`` and
-``member_malware`` need APOC.
+Open links only (2026-11-28). A link counts toward sharing only at an open TLP: it has no ``tlp``, or one
+of ``report_records.PUBLIC_TLP`` (white, clear, green; ``open_tlp``). A link at amber, amber+strict or red
+does not count (today only a curated package claim carries ``r.tlp``). The shared list decides the members
+of campaigns that carry no TLP, so a restricted claim must not move it: a reader of the unmarked campaigns
+could tell that such a claim exists. A restricted claim to a malware that is not shared is campaign
+evidence like any other link, and the campaign that rests on it takes its level (``_campaign_tlp`` in
+``enrichment_jobs``); a restricted claim to a shared malware is no campaign evidence, as above.
+
+Standard library only: the acceptance script imports it without the driver or the configuration
+(``report_records``, for the open TLP levels, imports the standard library only).
+The fragments contain no quotes (but ``malware_key`` and ``open_tlp``, which only ``SHARED_MALWARE_QUERY``
+reads), so they also run inside the double-quoted statements of ``apoc.periodic.iterate``; ``evidence_types``
+and ``member_malware`` need APOC.
 """
 
 from __future__ import annotations
 
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
+
+from report_records import PUBLIC_TLP
 
 # The relationship types a campaign rests on, between its actor and a malware.
 CAMPAIGN_EVIDENCE_TYPES: Tuple[str, ...] = ("ATTRIBUTED_TO", "USES_MALWARE")
@@ -191,14 +202,28 @@ def malware_key(name: str) -> str:
     return key
 
 
+def open_tlp(link: str) -> str:
+    """Cypher predicate (2026-11-28): the link ``link`` is at an open TLP: it has no ``tlp``, or one of
+    ``report_records.PUBLIC_TLP`` (white, clear, green), compared without case as ``neo4j_client`` ranks
+    levels. Amber, amber+strict, red and any other value are not open. It holds quotes, so only
+    ``SHARED_MALWARE_QUERY`` reads it, never a statement of ``apoc.periodic.iterate``."""
+    levels = ", ".join(f"'{level}'" for level in sorted(PUBLIC_TLP))
+    return f"({link}.tlp IS NULL OR toLower(toString({link}.tlp)) IN [{levels}])"
+
+
 # 2026-11-06: the shared malware, those with an evidence link from at least ``$min_actors`` distinct
 # actors (both link types and every source together; an actor with both links counts once; the names
 # of one ``malware_key`` together), most shared first, then by name. ``$min_actors`` 0 (the rule off)
 # gives none. One row: ``malware``, a list of ``{name, names, actors}`` (``name`` the first of
 # ``names``); ``shared_malware_names`` gives the ``$shared_malware`` of every other statement here.
+# 2026-11-28: only links at an open TLP count (``open_tlp``), so a restricted claim never changes which
+# malware are shared, and with them the members of the campaigns that carry no TLP. Counted over every
+# link, restricted claims could lift a malware to the threshold, and the new list then changed hundreds
+# of campaigns without a TLP (their members, counts, dates and sector labels).
 SHARED_MALWARE_QUERY = (
     "MATCH (a:ThreatActor) "
-    "UNWIND [(a)<-[:ATTRIBUTED_TO]-(_sm:Malware) | _sm] + [(a)-[:USES_MALWARE]->(_sm:Malware) | _sm] AS m "
+    "UNWIND [(a)<-[_sl:ATTRIBUTED_TO]-(_sm:Malware) WHERE " + open_tlp("_sl") + " | _sm] + "
+    "[(a)-[_sl:USES_MALWARE]->(_sm:Malware) WHERE " + open_tlp("_sl") + " | _sm] AS m "
     "WITH a, m.name AS name WHERE name IS NOT NULL "
     "WITH a, name, " + malware_key("name") + " AS key ORDER BY name "
     "WITH key, collect(DISTINCT name) AS names, count(DISTINCT a) AS actors "

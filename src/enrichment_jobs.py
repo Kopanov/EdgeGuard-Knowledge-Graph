@@ -318,7 +318,8 @@ def _shared_malware_summary(
     """The log line and the counts of the shared-malware rule of one run (2026-11-06,
     ``campaign_evidence``): ``shared`` is the row of ``SHARED_MALWARE_QUERY`` (``{name, names, actors}``,
     most shared first), ``link_rows`` those of ``SHARED_LINKS_QUERY`` (one per link type). Both lines start
-    with ``[CAMPAIGN] shared malware:``."""
+    with ``[CAMPAIGN] shared malware:``. The actors are counted over open-TLP links only (2026-11-28,
+    ``campaign_evidence.open_tlp``); the link counts are over every link."""
     setting = campaign_evidence.SHARED_MALWARE_ACTORS_SETTING
     if min_actors <= 0:
         line = f"[CAMPAIGN] shared malware: rule off ({setting}=0): every linked malware counts for all its indicators"
@@ -339,9 +340,9 @@ def _shared_malware_summary(
         if r.get("shared_links")
     ]
     line = (
-        f"[CAMPAIGN] shared malware: {len(shared)} with {min_actors} or more actors ({setting}; {len(names)} names "
-        f"with their spellings); {shared_links} of {links} actor links are to one and count only for the "
-        f"indicators of their own records"
+        f"[CAMPAIGN] shared malware: {len(shared)} with {min_actors} or more actors on open-TLP links ({setting}; "
+        f"{len(names)} names with their spellings); {shared_links} of {links} actor links are to one and count only "
+        f"for the indicators of their own records"
     )
     if per_type:
         line += f" ({'; '.join(per_type)})"
@@ -399,13 +400,15 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                                                      recently reported by the sources' own dates)
 
     A malware that many actors share (2026-11-06: at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``,
-    default 7, distinct actors with either link, spellings of one name together; ``campaign_evidence``)
+    default 7, distinct actors with either link, spellings of one name together; ``campaign_evidence``;
+    2026-11-28: links at an open TLP only, so a restricted claim never changes the list)
     is not evidence for all its indicators: an indicator a source tagged with it joins a campaign only
     through a link of the actor that a record reporting it cites (an OTX pulse that attributes the
     malware to the actor and lists the indicator), whichever member it reaches, and the shared malware
     is a member only while it has such an indicator. The list is read once per run, before Step 1, every
     step judges by it, and Step 7 records it on the campaigns for the acceptance checks; an ATT&CK
-    ``uses`` or a curated claim of such a malware is no campaign evidence.
+    ``uses`` or a curated claim of such a malware is no campaign evidence. A restricted claim of a malware
+    that is not shared is campaign evidence, and the campaign that rests on it takes its level.
 
     The links follow the evidence (2026-10): a campaign whose actor has no campaign evidence left is
     deleted with its links (Step 1b, 2026-10-16), a malware link that is no evidence is pruned
@@ -481,7 +484,9 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # Cobalt Strike had its 2,238 active indicators as candidates (730-day graph of
             # 2026-11-03), and a curated claim that an actor uses such a malware gives its campaign the
             # family's dates and zones the same way. An indicator of such a malware now counts only
-            # through a link of the actor that a record reporting it cites.
+            # through a link of the actor that a record reporting it cites. 2026-11-28: the actors are
+            # counted over open-TLP links only (``campaign_evidence.open_tlp``): the list decides the members
+            # of the campaigns that carry no TLP, so an amber or red claim must not change it.
             min_actors = config.campaign_shared_malware_actors()
             shared_record = session.run(
                 campaign_evidence.SHARED_MALWARE_QUERY, min_actors=min_actors, timeout=NEO4J_READ_TIMEOUT
