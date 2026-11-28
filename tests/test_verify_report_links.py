@@ -65,7 +65,7 @@ def _misp(records) -> mrr.MispReports:
 class FakeGraph:
     """The graph as the sync left it for *records*: every planned target a node and linked, except the changes."""
 
-    def __init__(self, records, *, drop=None, extra=None, pending=(), unresolved=None, folds=()):
+    def __init__(self, records, *, drop=None, extra=None, pending=(), unresolved=None, folds=(), cited=None):
         ctx = rl.build_link_context(reference=load_canonical_reference(), revoked=load_revoked_ids())
         self.nodes = []
         self.links: Dict[str, List[Dict[str, Any]]] = {}
@@ -92,6 +92,8 @@ class FakeGraph:
                     "type": t,
                     "key": list(audit.target_key(t, row)),
                     "link_version": links.link_version,
+                    # the names the link cites, as the writer sets them (``cited``: (ref, type) -> other names)
+                    "cited_names": (cited or {}).get((ref, t), row.get("cited_names")),
                 }
                 for t, links in plan.types.items()
                 for row in links.rows
@@ -254,6 +256,36 @@ def test_the_diagnostic_looks_in_the_events_of_the_pulse_s_attributes():
         "303",
     }
     assert vrl.attribute_events(None, [{"type": "REPORTS_CVE", "target_event_ids": ["9"]}]) == set()
+
+
+def test_a_link_citing_other_names_than_the_plan_differs_and_fails_without_naming_them(monkeypatch, capsys):
+    """D1 (2026-11-28): a malware family link of a record whose links are written cites a name the plan does not (as a
+    link an enrichment merge moved without its names would): the record differs (exit 1), per type the count only."""
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]})
+    result = _verify(graph, records)
+    assert result["differing_written"] == [ref]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"][rl.REPORTS_MALWARE] == {
+        "planned": 1,
+        "linked": 1,
+        "missing": 0,
+        "extra": 0,
+        "unresolved": 0,
+        "stale_versions": 0,
+        "cited_names": 1,
+    }
+    assert result["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
+    assert "PlantedName" not in json.dumps(result), "counts only"
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main([]) == 1
+    printed = capsys.readouterr().out
+    assert f"[DIFF] {ref}" in printed and '"cited_names": 1' in printed and "PlantedName" not in printed
+    pending = FakeGraph(records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]}, pending={ref})
+    assert _verify(pending, records)["differing_pending"] == [ref], "a pending record is rebuilt by the next sync"
 
 
 def test_the_link_read_returns_the_indicator_events_as_ids_only():

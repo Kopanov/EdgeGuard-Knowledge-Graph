@@ -5284,7 +5284,7 @@ def _misp_reports(records):
 class _LinkedGraph:
     """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node)."""
 
-    def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None):
+    def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None):
         import report_link_audit as audit
         import report_links as rl
         from attack_revoked import load_revoked_ids
@@ -5319,6 +5319,8 @@ class _LinkedGraph:
                     "type": t,
                     "key": list(audit.target_key(t, row)),
                     "link_version": links.link_version,
+                    # as the writer sets them; ``cited``: (ref, type) -> the names the link holds instead
+                    "cited_names": (cited or {}).get((ref, t), row.get("cited_names")),
                 }
                 for t, links in plan.types.items()
                 for row in links.rows
@@ -5420,6 +5422,25 @@ class TestReportMispChecks:
             plan = _check(rep, "report_links_match_misp_sample")["detail"]["plan"]
             assert plan["records_with_differences"] == 1 and plan["examples"][0]["record_ref"] == ref
             assert "CVE-2026-99999" not in json.dumps(plan), "counts only"
+
+    def test_a_link_citing_other_names_than_the_plan_fails_17p(self, vfb, monkeypatch):
+        """D1 (2026-11-28): 17p compares the names a malware family / actor link cites with the plan (a link an
+        enrichment merge moved must cite what the plan cites after the merge); counts only, never a name."""
+        import report_links as rl
+
+        records = _live_records()
+        ref = records[0][0]["record_ref"]
+        graph = _LinkedGraph(vfb, records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]})
+        rep = self._run(vfb, monkeypatch, graph, _misp_reports(records))
+        assert [c["check"] for c in rep.failed] == ["report_links_match_misp_sample"]
+        plan = _check(rep, "report_links_match_misp_sample")["detail"]["plan"]
+        assert plan["records_with_differences"] == 1 and plan["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
+        assert plan["examples"] == [
+            {"record_ref": ref, rl.REPORTS_MALWARE: {"missing": 0, "extra": 0, "cited_names": 1}}
+        ]
+        assert "PlantedName" not in json.dumps(_check(rep, "report_links_match_misp_sample")), "counts only"
+        clean = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
+        assert _check(clean, "report_links_match_misp_sample")["ok"] is True
 
     def test_a_report_with_pending_links_is_not_sampled(self, vfb, monkeypatch):
         records = _live_records()

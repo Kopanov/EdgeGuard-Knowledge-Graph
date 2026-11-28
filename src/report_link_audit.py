@@ -7,7 +7,10 @@ Two independent ways to see whether a ``ThreatReport``'s links are right:
   sync's own rules, with a link context read from the graph and the node's TLP and MISP events, as the sync plans
   it) and compared per link type with the report's EdgeGuard ``source_report`` links: a planned target that is a node
   but has no link is ``missing``, a link to a target the plan does not name is ``extra``, a planned target that is no
-  node is ``unresolved`` (the link is MATCH-only). A link whose ``link_version`` is not the plan's is counted
+  node is ``unresolved`` (the link is MATCH-only), and a planned and linked REPORTS_ACTOR / REPORTS_MALWARE target
+  whose link's ``cited_names`` are not the plan's (the list, its order included; none and an empty list alike) is a
+  ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an enrichment merge that moved the
+  link must cite what the plan cites after it). A link whose ``link_version`` is not the plan's is counted
   (``stale_versions``: the rules or the record moved since the link write; the next sync rebuilds it), not judged.
 * **The citations** (the oracle). An OTX indicator's ``alienvault_otx`` ``SOURCED_FROM`` cites the pulses whose
   attributes MISP stored for it (``source_refs``, from the items' own sync): a different path from the record's lists.
@@ -61,6 +64,14 @@ class TypeDiff(NamedTuple):
     extra: List[Key]
     unresolved: List[Key]
     stale_versions: int
+    # 2026-11-28: the planned and linked targets whose link cites other names than the plan (``CITED_NAME_TYPES``).
+    cited_names: Tuple[Key, ...] = ()
+
+
+# The link types whose ``cited_names`` 17p and ``verify_report_links.py`` compare with the plan: the stated names a
+# link cites depend on the graph the names resolved against (``report_links.MERGED_CITED_TYPES``); the other cited
+# lists (``cited_ids``, ``cited_industries``) are in the type's ``link_version`` already.
+CITED_NAME_TYPES: Tuple[str, ...] = (report_links.REPORTS_MALWARE, report_links.REPORTS_ACTOR)
 
 
 def planned_keys(plan: report_links.ReportLinkPlan) -> Dict[str, Set[Key]]:
@@ -76,6 +87,26 @@ def links_by_type(rows: Iterable[Mapping[str, Any]]) -> Dict[str, List[Tuple[Key
         if isinstance(rel_type, str) and isinstance(key, (list, tuple)):
             out.setdefault(rel_type, []).append((tuple(key), row.get("link_version")))
     return out
+
+
+def cited_names_by_type(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Dict[Key, Any]]:
+    """``RECORD_LINKS_QUERY`` rows of one record -> type -> {key: the link's ``cited_names``}, for
+    ``CITED_NAME_TYPES``."""
+    out: Dict[str, Dict[Key, Any]] = {}
+    for row in rows:
+        rel_type = row.get("type")
+        key = row.get("key")
+        if rel_type in CITED_NAME_TYPES and isinstance(key, (list, tuple)):
+            out.setdefault(str(rel_type), {})[tuple(key)] = row.get("cited_names")
+    return out
+
+
+def _cited(value: Any) -> Any:
+    """A ``cited_names`` value as compared: a list as a list (none and an empty list are both None); any other stored
+    value (a scalar APOC's ``combine`` left) as itself, so it differs from every planned list."""
+    if value is None or (isinstance(value, (list, tuple)) and not value):
+        return None
+    return list(value) if isinstance(value, (list, tuple)) else value
 
 
 def unlinked_planned(
@@ -95,14 +126,23 @@ def compare_plan(
     plan: report_links.ReportLinkPlan,
     links: Mapping[str, List[Tuple[Key, Any]]],
     existing: Mapping[str, Set[Key]],
+    cited: Optional[Mapping[str, Mapping[Key, Any]]] = None,
 ) -> Dict[str, TypeDiff]:
-    """The record's links per type against its plan; *existing*: per type, the planned targets that are nodes."""
+    """The record's links per type against its plan; *existing*: per type, the planned targets that are nodes;
+    *cited*: the links' ``cited_names`` (``cited_names_by_type``), compared for ``CITED_NAME_TYPES`` when given."""
     out: Dict[str, TypeDiff] = {}
     for rel_type, keys in planned_keys(plan).items():
         have = links.get(rel_type) or []
         linked = {k for k, _v in have}
         missing = keys - linked
         missing_nodes = sorted((k for k in missing if k in (existing.get(rel_type) or set())), key=repr)
+        cited_differ: List[Key] = []
+        if cited is not None and rel_type in CITED_NAME_TYPES:
+            stored = cited.get(rel_type) or {}
+            for row in plan.types[rel_type].rows:
+                key = target_key(rel_type, row)
+                if key in linked and _cited(stored.get(key)) != _cited(row.get("cited_names")):
+                    cited_differ.append(key)
         out[rel_type] = TypeDiff(
             planned=len(keys),
             linked=len(linked),
@@ -110,8 +150,14 @@ def compare_plan(
             extra=sorted(linked - keys, key=repr),
             unresolved=sorted((k for k in missing if k not in (existing.get(rel_type) or set())), key=repr),
             stale_versions=sum(1 for _k, v in have if v != plan.version_of(rel_type)),
+            cited_names=tuple(sorted(cited_differ, key=repr)),
         )
     return out
+
+
+def differs(per_type: Mapping[str, TypeDiff]) -> bool:
+    """Whether a record's links differ from its plan: a missing or an extra link, or a ``cited_names`` difference."""
+    return any(d.missing or d.extra or d.cited_names for d in per_type.values())
 
 
 def select_sample(
@@ -160,6 +206,7 @@ def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[s
                     "extra": 0,
                     "unresolved": 0,
                     "stale_versions": 0,
+                    "cited_names": 0,
                 },
             )
             t["records"] += 1
@@ -169,11 +216,12 @@ def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[s
             t["extra"] += len(d.extra)
             t["unresolved"] += len(d.unresolved)
             t["stale_versions"] += d.stale_versions
+            t["cited_names"] += len(d.cited_names)
     return totals
 
 
 def records_with_differences(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> List[str]:
-    return sorted(ref for ref, per_type in diffs.items() if any(d.missing or d.extra for d in per_type.values()))
+    return sorted(ref for ref, per_type in diffs.items() if differs(per_type))
 
 
 def sample_verdict(
@@ -182,8 +230,9 @@ def sample_verdict(
     *,
     not_planned: int = 0,
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
-    """17p, the plan half: fails when a sampled record has a missing or an extra link of a type, or a record could not
-    be planned (*not_planned*); informational when nothing was sampled. Ids and counts only."""
+    """17p, the plan half: fails when a sampled record has a missing or an extra link of a type, or a link citing
+    other names than its plan (``cited_names``), or a record could not be planned (*not_planned*); informational when
+    nothing was sampled. Ids and counts only."""
     differing = records_with_differences(diffs)
     detail: Dict[str, Any] = {
         "sampled": {group: len(refs) for group, refs in sample.items()},
@@ -194,9 +243,9 @@ def sample_verdict(
             {
                 "record_ref": ref,
                 **{
-                    t: {"missing": len(d.missing), "extra": len(d.extra)}
+                    t: {"missing": len(d.missing), "extra": len(d.extra), "cited_names": len(d.cited_names)}
                     for t, d in diffs[ref].items()
-                    if d.missing or d.extra
+                    if d.missing or d.extra or d.cited_names
                 },
             }
             for ref in differing[:10]
@@ -345,6 +394,8 @@ __all__ = [
     "TypeDiff",
     "compare_plan",
     "diff_totals",
+    "cited_names_by_type",
+    "differs",
     "explain_cited_not_linked",
     "explain_linked_not_cited",
     "links_by_type",

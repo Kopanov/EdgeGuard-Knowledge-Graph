@@ -969,3 +969,144 @@ def test_the_module_reads_no_alias_and_no_feed_family_rule():
     assert "aliases" not in names and not [s for s in cypher + writer if "aliases" in s]
     assert not [s for s in reads if re.search(r"\b(CREATE|MERGE|SET|DELETE|REMOVE)\b", s)]
     assert "aliases" not in rl.CYPHER_FOLDED_FAMILIES_READ
+
+
+# --------------------------------------------------------------------------- D1: the links an enrichment merge moves
+
+# A rebuilt graph before the enrichment (D1 of the PR5 trial, 2026-11-28): the ATT&CK actor ``apt38`` (which an earlier
+# merge folded ``bureau 121`` into), two OTX nodes of its aliases, the ATT&CK node ``cobalt strike`` and an OTX twin
+# named with its software id; and the same graph after the actor alias merge and the twin merge.
+D1_BEFORE = rl.build_link_context(
+    reference=None,
+    revoked=RevokedAttackIds(),
+    actor_rows=[
+        {"name": "apt38", "merged_from": ["bureau 121"]},
+        {"name": "bluenoroff"},
+        {"name": "stardust chollima"},
+    ],
+    malware_rows=[{"name": "cobalt strike", "merged_from": None, "mitre": True}],
+)
+D1_AFTER = rl.build_link_context(
+    reference=None,
+    revoked=RevokedAttackIds(),
+    actor_rows=[{"name": "apt38", "merged_from": ["bureau 121", "bluenoroff", "stardust chollima"]}],
+    malware_rows=[{"name": "cobalt strike", "merged_from": ["cobaltstrike - s0154"], "mitre": True}],
+)
+D1_NODES = {RA: ("apt38", {"bluenoroff", "stardust chollima"}), RM: ("cobalt strike", {"cobaltstrike - s0154"})}
+
+
+def _merged(record: Mapping[str, Any], rel_type: str, tlp: str = "white") -> Tuple[Any, Any]:
+    """``merged_cited_names`` over the links the record's plan before the merges writes (to nodes that exist), and the
+    plan after the merges: (the merge's list, the plan's list) for the canonical node."""
+    canonical, duplicates = D1_NODES[rel_type]
+    before = rl.plan_links(record, D1_BEFORE, tlp=tlp, misp_event_ids=["302"])
+    written = [row for row in before.types[rel_type].rows if row["name"] == canonical or row["name"] in duplicates]
+    assert any(row["name"] in duplicates for row in written), "the record links a duplicate"
+    stated = before.types[rel_type].counters[rl.STATED_NAME_LISTS[rel_type]]
+    merged = rl.merged_cited_names(
+        rel_type,
+        report_tlp=before.tlp,
+        stated=stated,
+        duplicates=[row["name"] for row in written if row["name"] in duplicates],
+        edges=[{"tlp": row["tlp"], "cited_names": row["cited_names"]} for row in written],
+    )
+    after = rl.plan_links(record, D1_AFTER, tlp=tlp, misp_event_ids=["302"])
+    (row,) = [row for row in after.types[rel_type].rows if row["name"] == canonical]
+    return merged, row["cited_names"]
+
+
+@pytest.mark.parametrize(
+    "adversary, families, actor_names, malware_names",
+    [
+        # two alias links collapse: the union, sorted
+        ("Stardust Chollima, BlueNoroff", ["CobaltStrike - S0154"], ["BlueNoroff", "Stardust Chollima"], None),
+        # the canonical's link cites a name folded earlier; the alias link joins it
+        ("Bureau 121, BlueNoroff", ["Cobalt Strike", "CobaltStrike - S0154"], ["BlueNoroff", "Bureau 121"], None),
+        # two spellings of one key: the actor hygiene keeps the first; both family spellings are cited, in code
+        # point order (upper case first)
+        ("BlueNoroff, BLUENOROFF", ["CobaltStrike - S0154", "COBALTSTRIKE - S0154"], ["BlueNoroff"], None),
+        # a name of the canonical itself is never cited
+        ("APT38, BlueNoroff", ["cobalt strike", "CobaltStrike - S0154"], ["BlueNoroff"], None),
+    ],
+)
+def test_d1_the_merge_cites_what_the_plan_cites_after_the_merge(adversary, families, actor_names, malware_names):
+    record = _changed(
+        _pr4_record("otx_actor_malware_energy")[0],
+        adversary=adversary,
+        malware_families=families,
+        indicators=[],
+        indicator_count=0,
+        cve_ids=[],
+        attack_ids=[],
+        industries=[],
+    )
+    merged, planned = _merged(record, RA)
+    assert merged == planned == actor_names
+    merged, planned = _merged(record, RM)
+    expected = sorted({f for f in families if f.strip().lower() != "cobalt strike"})
+    assert merged == planned == (malware_names or expected)
+
+
+def test_d1_a_restricted_report_or_link_gets_no_name():
+    record = _changed(
+        _pr4_record("otx_actor_malware_energy")[0],
+        adversary="Stardust Chollima, BlueNoroff",
+        malware_families=["CobaltStrike - S0154"],
+        tlp="amber",
+    )
+    for rel_type in (RA, RM):
+        merged, planned = _merged(record, rel_type, tlp="amber")
+        assert merged is None and planned is None, rel_type
+    stated = ["BlueNoroff"]
+    white = {"tlp": "white", "cited_names": None}
+    for report_tlp, edge_tlp in (
+        ("white", "amber"),
+        ("white", None),
+        ("amber", "white"),
+        (None, "white"),
+        ("red", "red"),
+    ):
+        assert (
+            rl.merged_cited_names(
+                RA,
+                report_tlp=report_tlp,
+                stated=stated,
+                duplicates=["bluenoroff"],
+                edges=[white, {"tlp": edge_tlp, "cited_names": None}],
+            )
+            is None
+        ), (report_tlp, edge_tlp)
+    for level in ("white", "clear", "green", "GREEN", "tlp:white"):
+        assert rl.merged_cited_names(
+            RA, report_tlp=level, stated=stated, duplicates=["bluenoroff"], edges=[{"tlp": level}]
+        ) == ["BlueNoroff"], level
+    assert rl.holds_stated_text() is True and rl.holds_stated_text("white", "unknown") is False
+
+
+def test_d1_the_merged_list_keeps_the_plan_s_rules():
+    """No name: None. A stored scalar (APOC's ``combine`` of one name) counts as its name; a name over
+    ``STATED_NAME_MAX_CHARS`` is left out whole (as ``_stated_names``); a stated name keyed to a node the report does
+    not link through this merge is not added; only REPORTS_ACTOR and REPORTS_MALWARE cite stated names."""
+    long_name = "B" * (rl.STATED_NAME_MAX_CHARS + 1)
+    kw = {"report_tlp": "white"}
+    assert rl.merged_cited_names(RA, stated=None, duplicates=["x"], edges=[{"tlp": "white"}], **kw) is None
+    assert rl.merged_cited_names(RA, stated=["Lazarus"], duplicates=["x"], edges=[{"tlp": "white"}], **kw) is None
+    edges = [{"tlp": "white", "cited_names": "Bureau 121"}, {"tlp": "white", "cited_names": [long_name, "Zeta"]}]
+    assert rl.merged_cited_names(
+        RA, stated=["BlueNoroff", long_name.lower()], duplicates=["bluenoroff"], edges=edges, **kw
+    ) == [
+        "BlueNoroff",
+        "Bureau 121",
+        "Zeta",
+    ]
+    assert rl.stated_name_key(RA, "  Café Group ") == "café group", "NFC, trimmed, lower case"
+    assert rl.stated_name_key(RM, "  CobaltStrike - S0154 ") == "cobaltstrike - s0154"
+    assert rl.stated_name_key(RA, "   ") == "" and rl.stated_name_key(RM, None) == ""
+    for rel_type in (RI, RC, RT, RS):
+        with pytest.raises(ValueError):
+            rl.stated_name_key(rel_type, "x")
+        with pytest.raises(ValueError):
+            rl.merged_cited_names(rel_type, stated=[], duplicates=[], edges=[], **kw)
+    assert rl.MERGED_CITED_TYPES == {"ThreatActor": RA, "Malware": RM}
+    assert set(rl.STATED_NAME_LISTS.values()) <= rn.LINK_PHASE_STATED_LISTS[rn.THREAT_REPORT]
+    assert {rl.CITED_LISTS[t] for t in rl.STATED_NAME_LISTS} == {"cited_names"}

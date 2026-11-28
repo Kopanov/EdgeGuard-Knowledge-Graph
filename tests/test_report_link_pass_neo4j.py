@@ -636,6 +636,215 @@ def test_t5_15_merges_collapse_report_links_into_one_edge_each_and_stamp_the_rep
         client.close()
 
 
+# --------------------------------------------------------------------------- D1: the merges cite what the plan cites
+
+# A rebuilt graph (D1 of the PR5 trial, 2026-11-28): the link pass ran before the enrichment, so the OTX alias nodes of
+# an ATT&CK actor and an ATT&CK software twin still exist and every stated name resolved by its own node. ``apt38``
+# and the alias node ``bluenoroff`` each hold a name folded by an earlier merge (``bureau 121``, ``bluenoroff apt``),
+# which a report cites already.
+D1_FIXTURE = f"""
+MATCH (mitre:Source {{source_id: 'mitre_attck'}})
+CREATE (:ThreatActor:{LABEL} {{name: 'apt38', uuid: 'u-apt38', source: ['mitre_attck'],
+        aliases: ['APT38', 'BlueNoroff', 'Stardust Chollima'], merged_from: ['bureau 121']}})
+CREATE (:ThreatActor:{LABEL} {{name: 'bluenoroff', uuid: 'u-bn', source: ['alienvault_otx'], merged_from: ['bluenoroff apt']}})
+CREATE (:ThreatActor:{LABEL} {{name: 'stardust chollima', uuid: 'u-sc', source: ['alienvault_otx']}})
+CREATE (cs:Malware:{LABEL} {{name: 'cobalt strike', uuid: 'u-cs', source: ['mitre_attck']}})
+CREATE (cs)-[:SOURCED_FROM {{source: 'mitre_attck', raw_data: $cs_raw, src_uuid: 'u-cs'}}]->(mitre)
+CREATE (:Malware:{LABEL} {{name: 'cobaltstrike - s0154', uuid: 'u-twin', source: ['alienvault_otx']}})
+"""
+
+
+def _cited(raw_driver, ref: str, rel_type: str) -> Dict[str, Any]:
+    """The report's links of *rel_type*: target -> ``cited_names``."""
+    return {e["target"]: e["props"].get("cited_names") for e in _links(raw_driver, ref) if e["type"] == rel_type}
+
+
+def _planned_cited(plan: rl.ReportLinkPlan, rel_type: str) -> Dict[str, Any]:
+    return {row["name"]: row["cited_names"] for row in plan.types[rel_type].rows}
+
+
+def _read_rows(raw_driver):
+    """The acceptance script's ``_post`` on the test database (read-only, as its HTTP Query API reads)."""
+    from neo4j import READ_ACCESS
+
+    def post(statement: str, params: Any = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode=READ_ACCESS) as session:
+            return session.execute_read(lambda tx: [r.data() for r in tx.run(statement, params or {})])
+
+    return post
+
+
+def _misp_of(records: Sequence[Dict[str, Any]]):
+    import misp_report_reader as mrr
+
+    out = mrr.MispReports(unbound={"alienvault_otx": [], "cisa_ics": []}, events={"alienvault_otx": ["302"]})
+    for record in records:
+        ref = record["record_ref"]
+        out.records[ref] = mrr.MispRecord(
+            ref,
+            rr.SOURCE_OTX,
+            rr.record_uuid(record),
+            "302",
+            ("302",),
+            1764288000,
+            record["tlp"],
+            record["digest"],
+            record,
+        )
+    return out
+
+
+def _link_checks(raw_driver, monkeypatch, records) -> Dict[str, Any]:
+    """17p's plan half (``verify_fresh_baseline._report_links_sample_check``) and ``verify_report_links.verify`` on the
+    test database, for *records* as MISP holds them."""
+    import importlib.util
+
+    post = _read_rows(raw_driver)
+    spec = importlib.util.spec_from_file_location(
+        "verify_fresh_baseline_d1", TESTS.parent / "scripts" / "verify_fresh_baseline.py"
+    )
+    assert spec is not None and spec.loader is not None
+    vfb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vfb)
+    monkeypatch.setattr(vfb, "_post", post)
+    report = vfb.Report()
+    vfb._report_links_sample_check(report, _misp_of(records), post(rgc.MISP_MATCH_NODES_QUERY), cutoff=None)
+    (check,) = [c for c in report.checks if c["check"] == "report_links_match_misp_sample"]
+    scripts = str(TESTS.parent / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import verify_report_links
+
+    return {"17p": check, "script": verify_report_links.verify(_misp_of(records), post=post)}
+
+
+def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatch, tmp_path):
+    """D1 (trial of 2026-11-28): on a rebuilt graph the link pass runs before the enrichment merges, so a report that
+    states an alias of an ATT&CK actor (``BlueNoroff``) or an ATT&CK software twin (``CobaltStrike - S0154``) links the
+    alias node, citing nothing. ``merge_alias_duplicate_actors`` and ``merge_malware_attack_twins`` move those links to
+    the canonical; afterwards every REPORTS_ACTOR / REPORTS_MALWARE link carries exactly the ``cited_names`` that
+    ``plan_links`` gives with the context after the merges: two alias links collapsing into one keep the sorted union,
+    a canonical or alias link citing an earlier folded name keeps it beside the new one, a restricted report cites
+    nothing, and a partner's link is left as it is.
+    17p and ``verify_report_links.py`` pass on that graph, and both fail (counts only, no name) on a planted
+    ``cited_names`` difference, of a white and of an amber record."""
+    import enrichment_jobs
+
+    raw = database
+    monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(tmp_path / "no_reference.json"))
+    monkeypatch.delenv(enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG, raising=False)
+    monkeypatch.delenv(enrichment_jobs._MALWARE_TWIN_MERGE_ENV_FLAG, raising=False)
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    _cypher(raw, D1_FIXTURE, cs_raw=_attack_raw("Cobalt Strike", "S0154"))
+    two_aliases = _otx_record(
+        "dddddddddddddddddddd0001", adversary="Stardust Chollima, BlueNoroff", malware_families=["CobaltStrike - S0154"]
+    )
+    cited_and_alias = _otx_record(
+        "dddddddddddddddddddd0002",
+        adversary="Bureau 121, BlueNoroff",
+        malware_families=["Cobalt Strike", "CobaltStrike - S0154"],
+    )
+    restricted = _otx_record(
+        "dddddddddddddddddddd0003", adversary="BlueNoroff", malware_families=["CobaltStrike - S0154"], tlp="amber"
+    )
+    alias_cites = _otx_record("dddddddddddddddddddd0004", adversary="APT38, BlueNoroff APT, BlueNoroff")
+    records = (two_aliases, cited_and_alias, restricted, alias_cites)
+    refs = [r["record_ref"] for r in records]
+    # a partner's link of the type from a white report to an alias node (the report states the alias): never matched,
+    # changed or deleted; the link writer leaves the pair to the partner
+    partner = _otx_record("dddddddddddddddddddd0009", adversary="BlueNoroff")
+    client = _client()
+    try:
+        for record in records + (partner,):
+            _write_report(client, raw, record)
+        _cypher(
+            raw,
+            "MATCH (r:ThreatReport {record_ref: $ref}), (a:ThreatActor {name: 'bluenoroff'}) "
+            "CREATE (r)-[:REPORTS_ACTOR {cited_names: ['Partner'], source_refs: ['partner:1'], tlp: 'white'}]->(a)",
+            ref=partner["record_ref"],
+        )
+        before = rl.load_link_context(client, reference=None, revoked=RevokedAttackIds())
+        assert before is not None
+        result = client.write_report_links(
+            [rl.plan_links(r, before, tlp=r["tlp"], misp_event_ids=["302"]) for r in records + (partner,)]
+        )
+        assert result.written == set(refs) | {partner["record_ref"]}
+        assert _node(raw, partner["record_ref"])["actor_names"] == ["BlueNoroff"], "the partner's report states it"
+        # rebuild-shaped: each stated alias resolved by its own node, citing nothing
+        assert _cited(raw, refs[0], RA) == {"bluenoroff": None, "stardust chollima": None}
+        assert _cited(raw, refs[0], RM) == {"cobaltstrike - s0154": None}
+        assert _cited(raw, refs[1], RA) == {"apt38": ["Bureau 121"], "bluenoroff": None}
+        assert _cited(raw, refs[1], RM) == {"cobalt strike": None, "cobaltstrike - s0154": None}
+        assert _cited(raw, refs[2], RA) == {"bluenoroff": None}
+        assert _cited(raw, refs[3], RA) == {"apt38": None, "bluenoroff": ["BlueNoroff APT"]}
+
+        actors = enrichment_jobs.merge_alias_duplicate_actors(client)
+        assert (actors["merged"], actors["errors"]) == (2, 0)
+        twins = enrichment_jobs.merge_malware_attack_twins(client)
+        assert (twins["merged"], twins["errors"]) == (1, 0)
+
+        after = rl.load_link_context(client, reference=None, revoked=RevokedAttackIds())
+        assert after is not None and after.actor_merged_into["bluenoroff"] == "apt38"
+        for record in records:
+            plan = rl.plan_links(record, after, tlp=record["tlp"], misp_event_ids=["302"])
+            for rel_type in (RA, RM):
+                assert _cited(raw, record["record_ref"], rel_type) == _planned_cited(plan, rel_type), (
+                    record["record_ref"],
+                    rel_type,
+                )
+        assert _cited(raw, refs[0], RA) == {"apt38": ["BlueNoroff", "Stardust Chollima"]}, "two alias links: the union"
+        assert _cited(raw, refs[0], RM) == {"cobalt strike": ["CobaltStrike - S0154"]}
+        assert _cited(raw, refs[1], RA) == {"apt38": ["BlueNoroff", "Bureau 121"]}, "the old citation and the new one"
+        assert _cited(raw, refs[1], RM) == {"cobalt strike": ["CobaltStrike - S0154"]}
+        assert _cited(raw, refs[2], RA) == {"apt38": None} and _cited(raw, refs[2], RM) == {"cobalt strike": None}
+        assert _cited(raw, refs[3], RA) == {"apt38": ["BlueNoroff", "BlueNoroff APT"]}, "the alias link's citation too"
+        assert [
+            (e["type"], e["target"], e["props"].get("cited_names"), e["props"].get("edgeguard_managed"))
+            for e in _links(raw, partner["record_ref"])
+        ] == [(RA, "apt38", ["Partner"], None)], "the partner's link moved by the merge, its names untouched"
+        types = _cypher(
+            raw,
+            "MATCH (:ThreatReport)-[e:REPORTS_ACTOR|REPORTS_MALWARE]->() WHERE e.cited_names IS NOT NULL "
+            "RETURN collect(DISTINCT apoc.meta.cypher.type(e.cited_names)) AS types",
+        )[0]["types"]
+        assert types == ["LIST OF STRING"], "a one-name list stays a list"
+
+        checks = _link_checks(raw, monkeypatch, records)
+        plan_half = checks["17p"]["detail"]["plan"]
+        assert plan_half["records_with_differences"] == 0 and plan_half["compared"] == 4, plan_half
+        assert plan_half["by_type"][RA]["cited_names"] == 0 and plan_half["by_type"][RM]["cited_names"] == 0
+        assert checks["script"]["differing_written"] == [] and checks["script"]["not_planned"] == 0
+
+        # planted: a white record's actor link and an amber record's malware link cite other names than the plan
+        _cypher(
+            raw,
+            "MATCH (:ThreatReport {record_ref: $ref})-[e:REPORTS_ACTOR]->() SET e.cited_names = ['BlueNoroff']",
+            ref=refs[0],
+        )
+        _cypher(
+            raw,
+            "MATCH (:ThreatReport {record_ref: $ref})-[e:REPORTS_MALWARE]->() SET e.cited_names = ['CobaltStrike - S0154']",
+            ref=refs[2],
+        )
+        checks = _link_checks(raw, monkeypatch, records)
+        assert checks["17p"]["ok"] is False
+        plan_half = checks["17p"]["detail"]["plan"]
+        assert (plan_half["by_type"][RA]["cited_names"], plan_half["by_type"][RM]["cited_names"]) == (1, 1)
+        assert sorted(plan_half["examples"], key=lambda e: e["record_ref"]) == [
+            {"record_ref": refs[0], RA: {"missing": 0, "extra": 0, "cited_names": 1}},
+            {"record_ref": refs[2], RM: {"missing": 0, "extra": 0, "cited_names": 1}},
+        ]
+        script = checks["script"]
+        assert script["differing_written"] == sorted([refs[0], refs[2]])
+        by_ref = {item["record_ref"]: item["types"] for item in script["results"]}
+        assert by_ref[refs[0]][RA]["cited_names"] == 1 and by_ref[refs[2]][RM]["cited_names"] == 1
+        dumped = json.dumps(checks, default=str)
+        for name in ("BlueNoroff", "Stardust", "Bureau", "CobaltStrike"):
+            assert name not in dumped, f"counts only: {name}"
+    finally:
+        client.close()
+
+
 # --------------------------------------------------------------------------- T5-20: /search/indicator
 
 

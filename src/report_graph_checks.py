@@ -1526,7 +1526,9 @@ def _ts(value: Any) -> int:
 # its target's key and its link version; a record without one gives a row with nulls) and the number of its
 # beyond-list links. A REPORTS_INDICATOR row also carries its Indicator's MISP events (``target_event_ids``, ids
 # only): the events that hold the pulse's attributes, which ``verify_report_links.py``'s case-duplicate diagnostic
-# looks in (an OTX record's own event, a companion "-reports" event, holds no attribute).
+# looks in (an OTX record's own event, a companion "-reports" event, holds no attribute). A REPORTS_MALWARE /
+# REPORTS_ACTOR row carries the link's ``cited_names`` (2026-11-28), which the comparison reads in Python and never
+# returns (``report_link_audit.compare_plan``: counts only).
 RECORD_LINKS_QUERY = (
     "UNWIND $refs AS ref MATCH (r:ThreatReport {record_ref: ref}) "
     f"OPTIONAL MATCH (r)-[e:{'|'.join(THREAT_REPORT_LINK_TYPES)}]->(t) "
@@ -1534,6 +1536,7 @@ RECORD_LINKS_QUERY = (
     "RETURN ref AS record_ref, type(e) AS type, e.link_version AS link_version, "
     "CASE type(e) WHEN 'REPORTS_INDICATOR' THEN [t.indicator_type, t.value] WHEN 'REPORTS_CVE' THEN [t.cve_id] "
     "WHEN 'REPORTS_TECHNIQUE' THEN [t.mitre_id] ELSE [t.name] END AS key, "
+    "CASE WHEN type(e) IN ['REPORTS_MALWARE', 'REPORTS_ACTOR'] THEN e.cited_names END AS cited_names, "
     f"CASE type(e) WHEN 'REPORTS_INDICATOR' THEN {_as_list('t.misp_event_ids')} END AS target_event_ids"
 )
 _TARGET_LABELS: Dict[str, str] = {rel_type: spec.end for rel_type, spec in REPORT_REL_SPEC.items()}

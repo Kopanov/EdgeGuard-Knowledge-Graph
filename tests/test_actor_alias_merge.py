@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -60,6 +61,11 @@ def _is_apply_query(q: str) -> bool:
     return "apoc.refactor.mergeNodes" in q
 
 
+def _is_citation_query(q: str) -> bool:
+    """The read of the report links a batch moves (2026-11-28), first in each batch's transaction."""
+    return "elementId(rep) AS report" in q
+
+
 def _is_restamp_query(q: str) -> bool:
     return "AS restamped" in q
 
@@ -85,6 +91,9 @@ def _fake_client(candidate_rows, *, apply_exc=None, restamped=0, candidate_exc=N
             if candidate_exc is not None:
                 raise candidate_exc
             result.__iter__ = lambda s: iter(candidate_rows)
+            return result
+        if _is_citation_query(query):
+            result.__iter__ = lambda s: iter([])
             return result
         if _is_apply_query(query):
             if apply_exc is not None:
@@ -296,6 +305,8 @@ class TestMergeBehaviour:
         kinds = [
             "cand"
             if _is_candidate_query(q)
+            else "cite"
+            if _is_citation_query(q)
             else "apply"
             if _is_apply_query(q)
             else "normalise"
@@ -305,13 +316,17 @@ class TestMergeBehaviour:
         ]
         # 2026-10: after the uuid re-stamps, every ``combine`` property is wrapped back into a
         # list (APOC stores equal merged values as one string — 11 actors held ``zone`` as a
-        # string on the 730-day graph).
-        assert kinds == ["cand", "apply", "restamp", "restamp", "normalise"]
-        norm_q, norm_kw = calls[4]
+        # string on the 730-day graph). 2026-11-28: the read of the report links the batch moves
+        # comes first, with the merge statement's own groups and guards' parameters.
+        assert kinds == ["cand", "cite", "apply", "restamp", "restamp", "normalise"]
+        cite_q, cite_kw = calls[1]
+        assert cite_kw["groups"] == calls[2][1]["groups"] and cite_kw["mitre_source"] == "mitre_attck"
+        assert calls[2][1]["report_citations"] == {}, "no report link moves: nothing to cite"
+        norm_q, norm_kw = calls[5]
         assert norm_kw["canonicals"] == ["apt29", "mustang panda"]
         assert "ELSE [c.zone] END" in norm_q and "ELSE [r.sources] END" in norm_q
-        out_q, out_kw = calls[2]
-        in_q, in_kw = calls[3]
+        out_q, out_kw = calls[3]
+        in_q, in_kw = calls[4]
         assert "-[r]->()" in out_q and "SET r.src_uuid = c.uuid" in out_q
         assert "<-[r]-()" in in_q and "SET r.trg_uuid = c.uuid" in in_q
         assert out_kw["canonicals"] == ["apt29", "mustang panda"]
@@ -576,6 +591,125 @@ class TestPropertyStrategy:
         assert stamp.startswith("CALL (dups) {") and "RETURN" not in stamp, "a unit subquery"
         assert "MATCH (rep:ThreatReport)-[:REPORTS_ACTOR|REPORTS_MALWARE]->(dup)" in stamp
         assert "SET rep.links_updated_at = datetime()" in stamp
+
+    @pytest.mark.parametrize(
+        "label, rel_type, stated",
+        [("ThreatActor", "REPORTS_ACTOR", "actor_names"), ("Malware", "REPORTS_MALWARE", "malware_names")],
+    )
+    def test_the_merge_sets_the_cited_names_of_the_report_links_it_moves(self, label, rel_type, stated):
+        """2026-11-28 (D1 of the PR5 trial): before ``mergeNodes``, after the stamp, a unit subquery sets on each
+        report link of the label's type the ``cited_names`` of ``$report_citations`` (computed in Python from the
+        batch's citation read): matched by element id, only links to the canonical or a duplicate of the group, only
+        EdgeGuard's. The read uses the merge statement's own groups and guards and reads only EdgeGuard links."""
+        statements = (
+            enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS
+            if label == "ThreatActor"
+            else enrichment_jobs._MALWARE_TWIN_MERGE_STATEMENTS
+        )
+        cite = enrichment_jobs._report_links_of_duplicates_cite(rel_type)
+        query = statements.apply
+        stamp = enrichment_jobs._REPORT_LINKS_OF_DUPLICATES_STAMP
+        assert cite in query and query.index(stamp) < query.index(cite) < query.index("CALL apoc.refactor.mergeNodes(")
+        assert cite.startswith("CALL (c, dups) {") and "RETURN" not in cite, "a unit subquery"
+        assert "UNWIND coalesce($report_citations[c.name], []) AS cite" in cite
+        assert f"MATCH (:ThreatReport)-[e:{rel_type}]->(t)" in cite
+        assert "WHERE elementId(e) = cite.id AND (t = c OR t IN dups) AND e.edgeguard_managed = true" in cite
+        assert "SET e.cited_names = cite.names" in cite
+        assert statements.report_link_type == rel_type
+        read = statements.report_citations
+        groups = query[: query.index("SET c.aliases")]
+        assert read.startswith(groups) and groups.rstrip().endswith("WHERE size(dups) > 0"), "the merge's own groups"
+        assert f"MATCH (rep:ThreatReport)-[x:{rel_type}]->(dup)\nWHERE x.edgeguard_managed = true" in read
+        assert "WHERE (t = c OR t IN dups) AND e.edgeguard_managed = true" in read
+        assert f"rep.{stated} AS stated" in read and "rep.tlp AS report_tlp" in read
+        assert "collect({id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}) AS edges" in read
+        assert not re.search(r"\b(SET|MERGE|CREATE|DELETE|REMOVE)\b", read[len(groups) :]), "a read"
+
+    def test_the_citations_are_computed_in_python_per_canonical(self):
+        """``_report_link_citations``: per (canonical, report) row of the read, the links whose ``cited_names`` differ
+        from ``report_links.merged_cited_names``; a restricted report or link is counted and gets nothing."""
+
+        class _Tx:
+            def __init__(self, rows):
+                self.rows, self.calls = rows, []
+
+            def run(self, query, **params):
+                self.calls.append((query, params))
+                return iter(self.rows)
+
+        def edge(eid, cited=None, tlp="white"):
+            return {"id": eid, "tlp": tlp, "cited_names": cited}
+
+        rows = [
+            # the canonical cites a folded name, the alias link nothing: both get the union
+            {
+                "canonical": "apt38",
+                "report": "r1",
+                "report_tlp": "white",
+                "stated": ["Bureau 121", "BlueNoroff"],
+                "duplicates": ["bluenoroff"],
+                "edges": [edge("e1", ["Bureau 121"]), edge("e2")],
+            },
+            # already as planned: nothing to send
+            {
+                "canonical": "apt38",
+                "report": "r2",
+                "report_tlp": "green",
+                "stated": ["BlueNoroff"],
+                "duplicates": ["bluenoroff"],
+                "edges": [edge("e3", ["BlueNoroff"])],
+            },
+            # restricted report, and a public report with a restricted link: counted, nothing sent
+            {
+                "canonical": "apt38",
+                "report": "r3",
+                "report_tlp": "amber",
+                "stated": None,
+                "duplicates": ["bluenoroff"],
+                "edges": [edge("e4", tlp="amber")],
+            },
+            {
+                "canonical": "apt29",
+                "report": "r4",
+                "report_tlp": "white",
+                "stated": ["Cozy Bear"],
+                "duplicates": ["cozy bear"],
+                "edges": [edge("e5"), edge("e6", tlp="amber")],
+            },
+            # no name to cite (a stated name of another key)
+            {
+                "canonical": "apt29",
+                "report": "r5",
+                "report_tlp": "white",
+                "stated": ["APT29"],
+                "duplicates": ["cozy bear"],
+                "edges": [edge("e7")],
+            },
+        ]
+        tx = _Tx(rows)
+        groups = [
+            {"canonical": "apt29", "duplicates": ["cozy bear"]},
+            {"canonical": "apt38", "duplicates": ["bluenoroff"]},
+        ]
+        params = {"mitre_source": "mitre_attck", "reference_canonicals": []}
+        citations, counts = enrichment_jobs._report_link_citations(
+            tx, enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS, groups, params
+        )
+        assert citations == {
+            "apt38": [
+                {"id": "e1", "names": ["BlueNoroff", "Bureau 121"]},
+                {"id": "e2", "names": ["BlueNoroff", "Bureau 121"]},
+            ]
+        }
+        assert counts == {"links": 2, "reports": 1, "restricted": 2}
+        ((query, sent),) = tx.calls
+        assert query == enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS.report_citations
+        assert sent == {"groups": groups, **params}
+        bare = enrichment_jobs._AliasMergeStatements(apply="a", restamp_out="o", restamp_in="i", normalise="n")
+        assert enrichment_jobs._report_link_citations(_Tx(rows), bare, groups, params) == (
+            {},
+            {"links": 0, "reports": 0, "restricted": 0},
+        ), "statements without the read cite nothing"
 
     @pytest.mark.parametrize("label", ["actor", "malware"])
     def test_the_merged_node_keeps_the_ranked_description_with_its_source(self, label):

@@ -547,7 +547,9 @@ def test_17p_fails_on_a_missing_or_an_extra_link(linked, raw_driver, monkeypatch
     sample = checks["report_links_match_misp_sample"]
     assert sample["ok"] is False and sample["detail"]["plan"]["by_type"]["REPORTS_CVE"]["missing"] == 1
     assert "after a DAG run's enrichment task" in sample["detail"]["hint"]
-    assert sample["detail"]["plan"]["examples"] == [{"record_ref": ref, "REPORTS_CVE": {"missing": 1, "extra": 0}}]
+    assert sample["detail"]["plan"]["examples"] == [
+        {"record_ref": ref, "REPORTS_CVE": {"missing": 1, "extra": 0, "cited_names": 0}}
+    ]
     # the oracle sees it too: the CVE cites the report, which lists it, and has no link
     assert sample["detail"]["citations"]["defects"]["listed_not_linked"] == 1
     _node(raw_driver, "Malware", "name", "unstated")

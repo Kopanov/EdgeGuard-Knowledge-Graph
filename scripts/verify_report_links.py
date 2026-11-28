@@ -9,6 +9,8 @@ the node's TLP and MISP events) and compares them per link type with the report'
 
 - ``missing``: a planned member whose node exists but has no link from the report;
 - ``extra``: a link to a member the record does not state;
+- ``cited_names``: a planned and linked malware family or actor whose link cites other names than the plan (the
+  names a link cites follow the graph they resolved against, enrichment merges included; 2026-11-28);
 - ``unresolved``: a planned member no node stands for (links are MATCH-only; the sync counts them too).
 
 The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
@@ -208,12 +210,14 @@ def verify(
         except Exception:  # noqa: BLE001 — counted, never the record's text
             out["not_planned"] += 1
     links: Dict[str, Dict[str, Any]] = {}
+    cited: Dict[str, Dict[str, Any]] = {}
     events: Dict[str, Set[str]] = {}
     for chunk in _chunks([p.record_ref for p in plans], _REFS_PER_READ):
         by_ref: Dict[str, List[Dict[str, Any]]] = {}
         for row in post(rgc.RECORD_LINKS_QUERY, rgc.record_links_params(chunk)):
             by_ref.setdefault(str(row.get("record_ref")), []).append(row)
         links.update({ref: audit.links_by_type(rows) for ref, rows in by_ref.items()})
+        cited.update({ref: audit.cited_names_by_type(rows) for ref, rows in by_ref.items()})
         events.update({ref: attribute_events(nodes[ref].get("misp_event_ids"), rows) for ref, rows in by_ref.items()})
     existing: Dict[str, Set[Any]] = {}
     for rel_type, keys in audit.unlinked_planned(plans, links).items():
@@ -222,7 +226,10 @@ def verify(
             rows = post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
             found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
         existing[rel_type] = found
-    diffs = {p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing) for p in plans}
+    diffs = {
+        p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing, cited.get(p.record_ref) or {})
+        for p in plans
+    }
     folds = case_fold_matches(
         {ref: d[report_links.REPORTS_INDICATOR].unresolved for ref, d in diffs.items()},
         {ref: sorted(events.get(ref) or attribute_events(nodes[ref].get("misp_event_ids"), ())) for ref in diffs},
@@ -231,9 +238,8 @@ def verify(
     written: List[str] = []
     pending: List[str] = []
     for ref, per_type in sorted(diffs.items()):
-        differs = any(d.missing or d.extra for d in per_type.values())
         is_pending = nodes[ref].get("links_pending") is not False
-        if differs:
+        if audit.differs(per_type):
             (pending if is_pending else written).append(ref)
         out["results"].append(
             {
@@ -247,6 +253,7 @@ def verify(
                         "extra": len(d.extra),
                         "unresolved": len(d.unresolved),
                         "stale_versions": d.stale_versions,
+                        "cited_names": len(d.cited_names),
                     }
                     for t, d in per_type.items()
                 },
@@ -301,7 +308,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(result, indent=2, default=str))
     else:
         for item in result["results"]:
-            differing = {t: c for t, c in item["types"].items() if c["missing"] or c["extra"]}
+            differing = {t: c for t, c in item["types"].items() if c["missing"] or c["extra"] or c["cited_names"]}
             if differing or item["unresolved_case_fold_matches_in_event"]:
                 mark = "PENDING" if item["links_pending"] else "DIFF"
                 print(

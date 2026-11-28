@@ -2,7 +2,8 @@
 
 ``_run_alias_merge_batches`` runs four statements per batch: the merge (``mergeNodes``, which deletes
 the duplicates and moves their relationships), the ``src_uuid`` and ``trg_uuid`` re-stamps of the
-moved relationships, and the list normalisation. Each was an auto-commit transaction of its own, so
+moved relationships, and the list normalisation; since 2026-11-28 a read of the report links the merge
+moves comes first, in the same transaction (the ``cited_names`` the merge statement sets). Each was an auto-commit transaction of its own, so
 the merge was committed before the follow-ups ran. When a follow-up failed, the log reported the
 batch as rolled back while the merge stood, and no later run repaired it: the duplicates were gone,
 so no pair named their canonical again, and its moved relationships kept the deleted duplicate's
@@ -38,6 +39,8 @@ import enrichment_jobs  # noqa: E402
 from neo4j_client import NEO4J_READ_TIMEOUT, _TimeoutSession  # noqa: E402
 
 WRITE_KINDS = ("apply", "restamp_out", "restamp_in", "normalise")
+# The read of the report links a batch moves (2026-11-28), first in the batch's transaction.
+CITATION_READ = "report_citations"
 TRANSIENT = "Neo.TransientError.Transaction.LockClientStopped"
 TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
 
@@ -48,6 +51,13 @@ class _ServerError(Exception):
     def __init__(self, code: str, kind: str):
         super().__init__(f"{code} ({kind})")
         self.code = code
+
+
+def _batch_kind(query: str) -> Optional[str]:
+    """The kind of a statement of a batch's transaction: a write, or the citation read."""
+    if "elementId(rep) AS report" in query:
+        return CITATION_READ
+    return _write_kind(query)
 
 
 def _write_kind(query: str) -> Optional[str]:
@@ -106,6 +116,8 @@ class _Graph:
             raise _ServerError(self.code, kind)
 
     def answer(self, kind: str, params: dict) -> _Result:
+        if kind == CITATION_READ:
+            return _Result(rows=[])  # no report links the duplicates (the report links: the Neo4j tests)
         if kind == "apply":
             return _Result({"merged": sum(len(g["duplicates"]) for g in params["groups"])})
         if kind in ("restamp_out", "restamp_in"):
@@ -120,7 +132,7 @@ class _Graph:
                         self.pending.pop(duplicate, None)
             elif kind == "restamp_in":
                 self.restamped.update(params["canonicals"])
-        self.commits.append([kind for kind, _ in writes])
+        self.commits.append([kind for kind, _ in writes if kind in WRITE_KINDS])
 
     def read(self, query: str) -> _Result:
         """The candidate reads of the two jobs, from the duplicates not folded yet."""
@@ -149,7 +161,7 @@ class _Transaction:
         self.state = "open"
 
     def run(self, query, parameters=None, **kwargs):
-        kind = _write_kind(query)
+        kind = _batch_kind(query)
         assert kind is not None, f"only the merge statements run in the transaction: {query[:120]!r}"
         self.graph.maybe_fail(kind)
         self.statements.append((kind, kwargs))
@@ -272,7 +284,9 @@ def test_a_batch_is_one_transaction_with_a_transaction_timeout(job):
     assert len(graph.transactions) == 1
     tx = graph.transactions[0]
     assert tx.timeout == float(NEO4J_READ_TIMEOUT), "the timeout is the transaction's"
-    assert [kind for kind, _ in tx.statements] == list(WRITE_KINDS)
+    assert [kind for kind, _ in tx.statements] == [CITATION_READ, *WRITE_KINDS], "the citation read comes first"
+    (citations,) = [params for kind, params in tx.statements if kind == "apply"]
+    assert citations["report_citations"] == {}, "no report link moves: nothing to cite"
     assert all("timeout" not in params for _, params in tx.statements), "on tx.run it is only a query parameter"
     assert all(result.read for result in tx.results), "every result is read before the commit"
     assert tx.state == "committed" and graph.commits == [list(WRITE_KINDS)]
@@ -291,7 +305,7 @@ def test_a_failed_batch_does_not_undo_or_add_to_the_counts_of_a_committed_one(jo
 
 
 @pytest.mark.parametrize("job", sorted(JOBS))
-@pytest.mark.parametrize("failing", WRITE_KINDS + ("commit",))
+@pytest.mark.parametrize("failing", (CITATION_READ,) + WRITE_KINDS + ("commit",))
 def test_a_batch_that_reaches_its_transaction_timeout_is_logged_as_a_timeout(job, failing, caplog):
     """The batch's statements share one transaction timeout. ``_TimeoutSession`` logs
     ``[NEO4J-TIMEOUT]`` only for ``session.run``; the statements of an explicit transaction reach the

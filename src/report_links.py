@@ -47,6 +47,10 @@ with every fact of the record.
 
 A ``VulnerabilityAdvisory`` record plans no link here.
 
+The enrichment merges (the actor alias merge, the Malware twin merge) move a folded node's report links to the node it
+was folded into; before they do, they set the links' ``cited_names`` to what the plan gives after the merge
+(``merged_cited_names``): on a rebuilt graph the link pass runs before the merges.
+
 The link context (``build_link_context``, ``load_link_context``) is built once per link pass: the canonical
 threat-actor reference, the revoked ATT&CK id map, the folded malware names (``CYPHER_FOLDED_FAMILIES_READ``) and the
 ``ThreatActor`` names with their ``merged_from`` lists (``CYPHER_LINK_ACTORS_READ``), read in one go by
@@ -860,6 +864,68 @@ def linked_counters(links: TypeLinks, linked_members: Iterable[Any], linked_edge
 
 
 # --------------------------------------------------------------------------- #
+# Report links through the enrichment merges
+# --------------------------------------------------------------------------- #
+
+# 2026-11-28: the enrichment merges (``enrichment_jobs``: the actor alias merge and the Malware twin merge) fold a node
+# into another and move its edges, report links among them. On a rebuilt graph the link pass runs before the merges,
+# so a stated name resolved to its own node (no citation); after the merge it resolves to the node the duplicate was
+# folded into, which ``plan_links`` cites. The merge sets the moved links' ``cited_names`` to that list
+# (``merged_cited_names``) before it moves them: the link version holds no graph state, so no later sync would.
+# The link type each merged label is the target of, and the report node list of the names each type cites
+# (``report_nodes.LINK_PHASE_STATED_LISTS``: None on a restricted report).
+MERGED_CITED_TYPES: Dict[str, str] = {"ThreatActor": REPORTS_ACTOR, "Malware": REPORTS_MALWARE}
+STATED_NAME_LISTS: Dict[str, str] = {REPORTS_ACTOR: "actor_names", REPORTS_MALWARE: "malware_names"}
+
+
+def holds_stated_text(*tlps: Any) -> bool:
+    """Whether a report link may hold stated text: every one of *tlps* (the report's, its links') is white, clear or
+    green (§3.2; a missing or unknown level gates as amber)."""
+    return all(report_records.tlp_level(level) in report_records.PUBLIC_TLP for level in tlps)
+
+
+def stated_name_key(rel_type: str, name: Any) -> str:
+    """The node name a name a report states resolves by first: for REPORTS_ACTOR its key
+    (``canonical_threat_actors.name_key``, ``_actors``), for REPORTS_MALWARE its family (``lower(trim(name))``,
+    ``_malware``); ``""`` for a blank or no string. ``ValueError`` for any other type."""
+    if rel_type not in STATED_NAME_LISTS:
+        raise ValueError(f"{rel_type!r} cites no stated names")
+    if not isinstance(name, str) or not name.strip():
+        return ""
+    return name_key(name) if rel_type == REPORTS_ACTOR else name.strip().lower()
+
+
+def merged_cited_names(
+    rel_type: str,
+    *,
+    report_tlp: Any,
+    stated: Any,
+    duplicates: Iterable[Any],
+    edges: Iterable[Mapping[str, Any]],
+) -> Optional[List[str]]:
+    """The ``cited_names`` of the one *rel_type* link a report keeps to a node once an enrichment merge has folded
+    *duplicates* into it, as ``plan_links`` gives it with the link context after the merge.
+
+    *edges*: the report's EdgeGuard links of the type to that node and to the *duplicates* it links (each a mapping
+    with ``tlp`` and ``cited_names``), which the merge collapses into one. The list holds every name those links cite
+    already (a name that resolved to a node through a citation resolves to the merged node now) and every name of
+    *stated* (the report node's ``actor_names`` / ``malware_names``) whose ``stated_name_key`` is a duplicate's name
+    (it resolved by its own node, which is gone); sorted, de-duplicated, each at most ``STATED_NAME_MAX_CHARS``
+    characters (``_stated_names``). None when no name is cited, and when the report's *report_tlp* or one of the
+    links' ``tlp`` is not white, clear or green (§3.2: a restricted report's links hold no stated text; its node holds
+    no stated list either)."""
+    if rel_type not in STATED_NAME_LISTS:
+        raise ValueError(f"{rel_type!r} cites no stated names")
+    edges = list(edges)
+    if not holds_stated_text(report_tlp, *(edge.get("tlp") for edge in edges)):
+        return None
+    folded = {d for d in duplicates if isinstance(d, str) and d}
+    names: List[Any] = [name for edge in edges for name in _as_list(edge.get("cited_names"))]
+    names.extend(name for name in _as_list(stated) if stated_name_key(rel_type, name) in folded)
+    return _stated_names(sorted({name for name in names if isinstance(name, str)}))
+
+
+# --------------------------------------------------------------------------- #
 # The link writer's statements (build spec PR5-5, PR5-6)
 # --------------------------------------------------------------------------- #
 
@@ -1175,23 +1241,27 @@ __all__ = [
     "LinkTarget",
     "MATCH_TYPE",
     "MEMBER_KINDS",
+    "MERGED_CITED_TYPES",
     "MITRE_SOURCE",
     "NODE_LINK_STATE",
     "REPORT_LINK_TYPES",
     "RULE_VERSION_BASES",
     "ReportLinkPlan",
+    "STATED_NAME_LISTS",
     "STATED_TEXT_LISTS",
     "THREAT_REPORT_LINK_TYPES",
     "TYPE_NODE_COUNTERS",
     "TypeLinks",
     "build_link_context",
     "family_variants",
+    "holds_stated_text",
     "indicators_beyond_cap_unlinked",
     "link_rebuild",
     "link_rules_string",
     "link_version",
     "linked_counters",
     "load_link_context",
+    "merged_cited_names",
     "parse_link_versions",
     "plan_links",
     "reference_version",
@@ -1202,5 +1272,6 @@ __all__ = [
     "report_link_state_query",
     "retry_due",
     "rule_versions",
+    "stated_name_key",
     "unresolved_key",
 ]

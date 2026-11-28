@@ -1861,11 +1861,13 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
             except Exception:  # noqa: BLE001 — a record the rules cannot plan is counted, never its text
                 not_planned += 1
         links: Dict[str, Dict[str, Any]] = {}
+        cited: Dict[str, Dict[str, Any]] = {}
         for chunk in _chunks([p.record_ref for p in plans], 200):
             by_ref: Dict[str, List[Dict[str, Any]]] = {}
             for row in _post(rgc.RECORD_LINKS_QUERY, rgc.record_links_params(chunk)):
                 by_ref.setdefault(str(row.get("record_ref")), []).append(row)
             links.update({ref: audit.links_by_type(rows) for ref, rows in by_ref.items()})
+            cited.update({ref: audit.cited_names_by_type(rows) for ref, rows in by_ref.items()})
         existing: Dict[str, set] = {}
         for rel_type, keys in audit.unlinked_planned(plans, links).items():
             found: set = set()
@@ -1873,7 +1875,10 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
                 rows = _post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
                 found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
             existing[rel_type] = found
-        diffs = {p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing) for p in plans}
+        diffs = {
+            p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing, cited.get(p.record_ref) or {})
+            for p in plans
+        }
     ok, detail = audit.sample_verdict(diffs, sample, not_planned=not_planned)
     oracle_judged = (_one(rgc.ORACLE_REPORTS_QUERY, rgc.oracle_params()).get("refs") or []) if judged else []
     oracle_ok, oracle_detail = audit.oracle_verdict(
@@ -1889,11 +1894,14 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
 
 
 # 17p's hint when a sampled record's links differ from its plan (2026-11-28): the plan resolves actor and family names
-# against the graph as it is now, the links against the graph of their last rebuild.
+# against the graph as it is now, the links against the graph of their last rebuild; the merges set the names of the
+# links they move (``enrichment_jobs._report_link_citations``).
 _REPORT_LINK_SAMPLE_HINT = (
     "run 17p after a DAG run's enrichment task has finished: an actor or family name whose node a source re-created "
     "resolves to that node in the plan while its link points at the node the alias or twin merge folded it into, "
-    "until the merge folds it again; scripts/verify_report_links.py --record <ref> lists the differing members"
+    "until the merge folds it again; a link citing other names than the plan (cited_names) was moved by a merge that "
+    "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild; "
+    "scripts/verify_report_links.py --record <ref> lists the differing members"
 )
 
 

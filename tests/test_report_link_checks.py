@@ -428,13 +428,120 @@ def test_compare_plan_tells_missing_extra_and_unresolved_apart():
     assert diff[rl.REPORTS_MALWARE].unresolved == [("testmal",)] and not diff[rl.REPORTS_MALWARE].missing
     assert audit.records_with_differences({plan.record_ref: diff}) == [plan.record_ref]
     ok, detail = audit.sample_verdict({plan.record_ref: diff}, {"others": [plan.record_ref]})
-    assert ok is False and detail["examples"][0]["REPORTS_INDICATOR"] == {"missing": 1, "extra": 1}
+    assert ok is False and detail["examples"][0]["REPORTS_INDICATOR"] == {"missing": 1, "extra": 1, "cited_names": 0}
     assert "a.test" not in json.dumps(detail) and "c.test" not in json.dumps(detail), "counts only"
     clean = audit.compare_plan(plan, links, {})
     clean[rl.REPORTS_INDICATOR] = clean[rl.REPORTS_INDICATOR]._replace(missing=[], extra=[])
     assert audit.sample_verdict({plan.record_ref: clean}, {"others": [plan.record_ref]})[0] is True
     assert audit.sample_verdict({}, {"capped": [], "restricted": [], "others": []})[0] is None
     assert audit.sample_verdict({}, {"others": ["x"]}, not_planned=1)[0] is False
+
+
+def _cited_plan(tlp: str = "white"):
+    """A record stating an actor by its node's name and two names an earlier alias merge folded into it, and an ATT&CK
+    software twin's spelling (two targets: the twin's own family and its base name, which cites the spelling)."""
+    record = _changed(
+        _fixture_record("alienvault_otx_otx_actor_malware_energy"),
+        indicators=[],
+        indicator_count=0,
+        cve_ids=[],
+        attack_ids=[],
+        industries=[],
+        malware_families=["TestMal - S0154"],
+        adversary="Hidden Cobra, Bureau 121, APT38",
+        tlp=tlp,
+    )
+    ctx = _ctx(actor_rows=[{"name": "apt38", "merged_from": ["hidden cobra", "bureau 121"]}])
+    return rl.plan_links(record, ctx, misp_event_ids=["137"])
+
+
+def _rows_as_written(plan, **cited: Any) -> List[Dict[str, Any]]:
+    """``RECORD_LINKS_QUERY`` rows of every planned link as the writer left it; *cited*: ``"<type>|<key>"`` -> the
+    ``cited_names`` the link holds instead."""
+    rows = []
+    for rel_type, links in plan.types.items():
+        for row in links.rows:
+            key = audit.target_key(rel_type, row)
+            rows.append(
+                {
+                    "type": rel_type,
+                    "key": list(key),
+                    "link_version": links.link_version,
+                    "cited_names": cited.get(f"{rel_type}|{key[0]}", row.get("cited_names")),
+                }
+            )
+    return rows
+
+
+def _cited_diff(plan, rows):
+    links, cited = audit.links_by_type(rows), audit.cited_names_by_type(rows)
+    return audit.compare_plan(plan, links, {}, cited)
+
+
+def test_compare_plan_judges_the_cited_names_of_actor_and_malware_links():
+    """D1 (2026-11-28): the names a REPORTS_ACTOR / REPORTS_MALWARE link cites follow the graph the names resolved
+    against, which the link version does not hold; 17p and ``verify_report_links.py`` compare them with the plan: the
+    list exactly (its order too), none and an empty list alike, a scalar never equal to a list; an extra link's names
+    are not judged; without the links' names (``cited`` None) nothing is compared. Counts only in the verdict."""
+    plan = _cited_plan()
+    assert [row["cited_names"] for row in plan.types[rl.REPORTS_ACTOR].rows] == [["Bureau 121", "Hidden Cobra"]]
+    malware = {row["name"]: row["cited_names"] for row in plan.types[rl.REPORTS_MALWARE].rows}
+    assert malware == {"testmal - s0154": None, "testmal": ["TestMal - S0154"]}
+    ref = plan.record_ref
+
+    as_written = _cited_diff(plan, _rows_as_written(plan))
+    assert not audit.differs(as_written) and all(d.cited_names == () for d in as_written.values())
+    same = _rows_as_written(plan, **{f"{rl.REPORTS_MALWARE}|testmal - s0154": []})
+    assert not audit.differs(_cited_diff(plan, same)), "none and an empty list alike"
+
+    for planted in (
+        None,
+        ["Hidden Cobra", "Bureau 121"],
+        ["Bureau 121"],
+        "Bureau 121",
+        ["Bureau 121", "Hidden Cobra", "X"],
+    ):
+        diff = _cited_diff(plan, _rows_as_written(plan, **{f"{rl.REPORTS_ACTOR}|apt38": planted}))
+        assert diff[rl.REPORTS_ACTOR].cited_names == (("apt38",),), planted
+        assert not diff[rl.REPORTS_ACTOR].missing and not diff[rl.REPORTS_ACTOR].extra
+        assert audit.differs(diff) and audit.records_with_differences({ref: diff}) == [ref]
+    diff = _cited_diff(plan, _rows_as_written(plan, **{f"{rl.REPORTS_MALWARE}|testmal": None}))
+    assert diff[rl.REPORTS_MALWARE].cited_names == (("testmal",),)
+    assert audit.diff_totals({ref: diff})[rl.REPORTS_MALWARE]["cited_names"] == 1
+    ok, detail = audit.sample_verdict({ref: diff}, {"others": [ref]})
+    assert ok is False and detail["examples"] == [
+        {"record_ref": ref, rl.REPORTS_MALWARE: {"missing": 0, "extra": 0, "cited_names": 1}}
+    ]
+    assert "TestMal" not in json.dumps(detail) and "Cobra" not in json.dumps(detail), "counts only"
+
+    extra = _rows_as_written(plan) + [
+        {"type": rl.REPORTS_ACTOR, "key": ["lazarus group"], "link_version": "v", "cited_names": ["Lazarus"]}
+    ]
+    diff = _cited_diff(plan, extra)
+    assert diff[rl.REPORTS_ACTOR].extra == [("lazarus group",)] and diff[rl.REPORTS_ACTOR].cited_names == ()
+    no_names = _rows_as_written(plan, **{f"{rl.REPORTS_ACTOR}|apt38": None})
+    unjudged = audit.compare_plan(plan, audit.links_by_type(no_names), {})
+    assert not audit.differs(unjudged), "without the links' names nothing is compared"
+    assert set(audit.cited_names_by_type(no_names)) == set(audit.CITED_NAME_TYPES)
+    assert set(audit.CITED_NAME_TYPES) == set(rl.MERGED_CITED_TYPES.values())
+
+
+def test_a_restricted_records_links_must_cite_nothing():
+    """The plan of an amber record cites nothing (§3.2); a link of it that holds names is a difference, and the verdict
+    names none of them."""
+    plan = _cited_plan("amber")
+    assert plan.restricted and all(row["cited_names"] is None for row in plan.types[rl.REPORTS_ACTOR].rows)
+    assert not audit.differs(_cited_diff(plan, _rows_as_written(plan)))
+    diff = _cited_diff(plan, _rows_as_written(plan, **{f"{rl.REPORTS_ACTOR}|apt38": ["Hidden Cobra"]}))
+    assert diff[rl.REPORTS_ACTOR].cited_names == (("apt38",),)
+    ok, detail = audit.sample_verdict({plan.record_ref: diff}, {"restricted": [plan.record_ref]})
+    assert ok is False and "Cobra" not in json.dumps(detail)
+
+
+def test_the_link_read_returns_the_cited_names_of_actor_and_malware_links_only():
+    query = rgc.RECORD_LINKS_QUERY
+    assert "CASE WHEN type(e) IN ['REPORTS_MALWARE', 'REPORTS_ACTOR'] THEN e.cited_names END AS cited_names" in query
+    assert set(audit.CITED_NAME_TYPES) == {"REPORTS_MALWARE", "REPORTS_ACTOR"}
 
 
 def test_the_sample_takes_every_capped_and_restricted_record_and_fifty_others_by_sha256():
