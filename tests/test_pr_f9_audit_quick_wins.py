@@ -173,7 +173,8 @@ class TestAirflowDagsUniqueConstraintTable:
         created = re.findall(
             r"CREATE CONSTRAINT \w+ IF NOT EXISTS FOR \(\w+:(\w+)\) REQUIRE \(([^)]*)\) IS UNIQUE", code
         )
-        assert len(created) >= 21, created
+        # 2026-11-28: 20 (none on Vulnerability, the ResilMesh finding label)
+        assert len(created) >= 20, created
         with open("docs/AIRFLOW_DAGS.md", encoding="utf-8") as fh:
             content = fh.read()
         dedup_idx = content.find("### Deduplication")

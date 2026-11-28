@@ -1394,9 +1394,9 @@ def cmd_validate(args):
             result = client.run("CALL db.labels() YIELD label RETURN collect(label) AS labels")
             if result:
                 labels = result[0].get("labels", [])
+                # 2026-11-28: not ``Vulnerability``, ResilMesh's scanner finding, which EdgeGuard creates none of.
                 required = {
                     "Indicator",
-                    "Vulnerability",
                     "CVE",
                     "Malware",
                     "ThreatActor",
@@ -1423,7 +1423,7 @@ def cmd_validate(args):
             try:
                 unmanaged = client.run(
                     "MATCH (n) "
-                    "WHERE (n:Indicator OR n:Vulnerability OR n:CVE OR n:Malware "
+                    "WHERE (n:Indicator OR n:CVE OR n:Malware "
                     "OR n:ThreatActor OR n:Technique OR n:Tactic OR n:Tool OR n:Campaign) "
                     "AND (n.edgeguard_managed IS NULL OR n.edgeguard_managed <> true) "
                     "RETURN labels(n)[0] as label, count(n) as count"

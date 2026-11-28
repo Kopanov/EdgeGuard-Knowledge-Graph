@@ -491,21 +491,25 @@ RETURN i.value, i.zone
 
 ```cypher
 // Single-key UNIQUE — zone is metadata, not part of deduplication key
-CREATE CONSTRAINT vulnerability_key IF NOT EXISTS
-FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE;
+CREATE CONSTRAINT cve_key IF NOT EXISTS
+FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE;
 
 // Composite UNIQUE on (indicator_type, value) — same IOC merges across sources
 CREATE CONSTRAINT indicator_key IF NOT EXISTS
 FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE;
 
-// Also created by Neo4jClient.create_constraints: cve_key, source_key,
+// Also created by Neo4jClient.create_constraints: source_key,
 // malware_key / actor_key (name), technique_key / tactic_key / tool_key (mitre_id),
 // sector_key, cvssv2/30/31/40_key (cve_id), campaign_key, ip_key (IP.address),
 // host_key (Host.hostname), subnet_key (Subnet.range), alert_key, and
 // threatreport_key / vulnerabilityadvisory_key (record_ref) for the report labels
 // (one node per report record, see Report nodes).
-// Device, NetworkService, SoftwareVersion, Application, Role and User get no
-// constraint (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT).
+// Device, NetworkService, SoftwareVersion, Application, Role, User and Vulnerability
+// get no constraint (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT). Vulnerability is
+// ResilMesh's scanner finding: several findings share one cve_id (one per host or
+// software version), and ResilMesh sets the key of its findings. The schema setup
+// drops EdgeGuard's old key vulnerability_key only in a shape EdgeGuard declared
+// (UNIQUE on cve_id, or on (cve_id, tag)).
 ```
 
 **Note:** Zone is treated as metadata, not as part of the deduplication key. This allows the same indicator/vulnerability to exist in multiple zones while being stored as a single node in Neo4j.
@@ -513,7 +517,8 @@ FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE;
 ### Indexes
 
 ```cypher
-// Core lookups
+// Core lookups. vulnerability_cve: the findings' cve_id, read by the REFERS_TO job; a plain
+// index, since several findings share one cve_id (an index of ResilMesh's own on it serves too)
 CREATE INDEX vulnerability_cve IF NOT EXISTS FOR (v:Vulnerability) ON (v.cve_id);
 CREATE INDEX indicator_value IF NOT EXISTS FOR (i:Indicator) ON (i.value);
 CREATE INDEX indicator_type IF NOT EXISTS FOR (i:Indicator) ON (i.indicator_type);
@@ -771,6 +776,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Vulnerability key: no constraint on `Vulnerability` (ResilMesh's finding, several per `cve_id`); `vulnerability_cve` indexes `cve_id`; the old key `vulnerability_key` is dropped only in a shape EdgeGuard declared.
 - 2026-11-28 — Report links, partner's edges: 17p and `verify_report_links.py` count a target a partner's edge joins as `partner_edge`, not as a missing link.
 - 2026-11-28 — Report links, unresolved members: how a member is counted (per stated member, whatever names it is looked up by); 17p and `verify_report_links.py` count the same way.
 - 2026-11-28 — Campaigns and shared malware: only open links count toward sharing (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim), and every malware of a shared name's spellings is shared. A restricted claim no longer changes which malware are shared, so it no longer changes campaigns that carry no TLP; a restricted claim of a malware that is not shared is campaign evidence and marks its campaign as before. A campaign whose `tlp` falls from a restricted level takes the dates of the indicators it counts now.

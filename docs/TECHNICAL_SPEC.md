@@ -769,7 +769,7 @@ These three bridges are planned; no pipeline path writes them today. The Vulnera
 
 ## Constraints
 
-### UNIQUE Constraints (21 — see `Neo4jClient.create_constraints` in `src/neo4j_client.py` for the canonical list)
+### UNIQUE Constraints (20 — see `Neo4jClient.create_constraints` in `src/neo4j_client.py` for the canonical list)
 
 > **Note:** no constraint includes `tag`: provenance lives on `SOURCED_FROM`
 > edges, so an entity merges across sources on its natural key alone. The
@@ -781,7 +781,6 @@ These three bridges are planned; no pipeline path writes them today. The Vulnera
 // EdgeGuard constraints — single-key (no tag); entities merge across sources
 CREATE CONSTRAINT source_key FOR (s:Source) REQUIRE (s.source_id) IS UNIQUE;
 CREATE CONSTRAINT cve_key FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE;
-CREATE CONSTRAINT vulnerability_key FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE;
 CREATE CONSTRAINT indicator_key FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE;
 CREATE CONSTRAINT malware_key FOR (m:Malware) REQUIRE (m.name) IS UNIQUE;
 CREATE CONSTRAINT actor_key FOR (a:ThreatActor) REQUIRE (a.name) IS UNIQUE;
@@ -797,9 +796,12 @@ CREATE CONSTRAINT cvssv31_key FOR (n:CVSSv31) REQUIRE (n.cve_id) IS UNIQUE;
 CREATE CONSTRAINT cvssv40_key FOR (n:CVSSv40) REQUIRE (n.cve_id) IS UNIQUE;
 
 // ResilMesh topology — only the keys that are unique in CRUSOE's own model as well.
-// Device, NetworkService, SoftwareVersion, Application, Role and User are deliberately NOT
-// constrained: their keys recur legitimately in the partner's data (the same software version
-// per product, the same port/protocol per host), so DDL on those labels belongs to ResilMesh.
+// Device, NetworkService, SoftwareVersion, Application, Role, User and Vulnerability are
+// deliberately NOT constrained: their keys recur legitimately in the partner's data (the same
+// software version per product, the same port/protocol per host, the same cve_id on the findings
+// of several hosts), so DDL on those labels belongs to ResilMesh. EdgeGuard indexes
+// Vulnerability.cve_id (vulnerability_cve) and drops its old key vulnerability_key only in a
+// shape it declared (UNIQUE on cve_id, or on (cve_id, tag)).
 CREATE CONSTRAINT ip_key FOR (n:IP) REQUIRE (n.address) IS UNIQUE;
 CREATE CONSTRAINT host_key FOR (n:Host) REQUIRE (n.hostname) IS UNIQUE;
 CREATE CONSTRAINT subnet_key FOR (n:Subnet) REQUIRE (n.range) IS UNIQUE;
@@ -1168,6 +1170,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Constraints: 20, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`); the old key `vulnerability_key` is dropped only in a shape EdgeGuard declared.
 - 2026-11-28 — Report routes: each linked node counted and listed once, edge facts from EdgeGuard's own link only; `/vulnerabilities/{cve_id}/advisories` and the actor summary count open reports only (`restricted_total` removed); the stated-value filters of `/reports` match open reports only; an identifier over 300 characters is the fixed 404; the access log keeps paths without query strings; the report view fields are typed in the OpenAPI document.
 - 2026-11-28 — STIX: the `report` export type (`report_object_refs` in `/stix/types`), CISA ICS advisories in `cve` bundles and extension definition 1.8.0 with the report properties and the NVD, KEV, ATT&CK and file node facts.
 - 2026-11-28 — `/actors/{name}/summary`: `sophistication` and `motivation` are deprecated and always null (no source gives them).

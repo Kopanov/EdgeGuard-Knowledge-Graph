@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 # Another test module installs a MagicMock under sys.modules["neo4j_client"]; this module needs the real one.
 if "neo4j_client" in sys.modules and not hasattr(sys.modules["neo4j_client"], "__file__"):
     del sys.modules["neo4j_client"]
+import constraint_shapes  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 import node_identity  # noqa: E402
 
@@ -184,10 +185,20 @@ class TestMarkerOnCreatePathOnly:
 
 
 class TestSharedSchema:
-    def test_six_partner_labels_are_not_constrained_and_old_ones_are_dropped(self):
+    def test_partner_labels_are_not_constrained_and_old_ones_are_dropped(self):
         src = inspect.getsource(nc.Neo4jClient.create_constraints)
         created = dict(re.findall(r"CREATE CONSTRAINT (\w+) IF NOT EXISTS FOR \(\w+:(\w+)\)", src))
         dropped = set(re.findall(r"DROP CONSTRAINT (\w+) IF EXISTS", src))
+        # 2026-11-28: seven labels, Vulnerability (the ResilMesh finding) the seventh
+        assert nc.SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT == {
+            "Device",
+            "NetworkService",
+            "SoftwareVersion",
+            "Application",
+            "Role",
+            "User",
+            "Vulnerability",
+        }
         for label in nc.SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT:
             assert label not in created.values(), f"{label} must not get a UNIQUE constraint from EdgeGuard"
         for name in (
@@ -202,8 +213,22 @@ class TestSharedSchema:
             assert name in dropped, (
                 f"{name} must be dropped so a database created by an older build converges without manual DDL"
             )
+        # vulnerability_key: never created, and dropped only by shape (``constraint_shapes``), never by name alone,
+        # so a constraint ResilMesh names so for its own finding key stays
+        assert "vulnerability_key" not in created
+        assert "vulnerability_key" not in dropped, "vulnerability_key must be dropped by shape, not by name"
+        assert set(constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES["vulnerability_key"]) == {
+            ("Vulnerability", ("cve_id",)),
+            ("Vulnerability", ("cve_id", "tag")),
+        }
+        assert "self._drop_obsolete_constraints(session)" in src
+        assert src.index("self._drop_obsolete_constraints(session)") < src.index("CREATE CONSTRAINT")
         # the keys unique in CRUSOE's model too are still declared
         assert {"IP", "Host", "Subnet", "Alert"} <= set(created.values())
+
+    def test_vulnerability_cve_id_keeps_a_plain_index(self):
+        src = inspect.getsource(nc.Neo4jClient.create_indexes)
+        assert '"CREATE INDEX vulnerability_cve IF NOT EXISTS FOR (v:Vulnerability) ON (v.cve_id)"' in src
 
     def test_shared_labels_still_have_deterministic_uuid_keys(self):
         assert nc.SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT <= set(node_identity._NATURAL_KEYS)
@@ -264,5 +289,7 @@ class TestAcceptanceScriptContract:
         labels = text.split("EDGEGUARD_LABELS = (", 1)[1].split("\n)\n", 1)[0]
         rel_types = text.split("EDGEGUARD_REL_TYPES = (", 1)[1].split("\n)\n", 1)[0]
         assert '"Alert",' in labels and '"Host"' not in labels
+        # 2026-11-28: Vulnerability is ResilMesh's finding, judged by check 8b, not by the ownership checks
+        assert '"Vulnerability"' not in labels
         assert '"INVOLVES",' in rel_types
         assert "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" in text

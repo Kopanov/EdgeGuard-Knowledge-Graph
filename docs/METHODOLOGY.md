@@ -460,7 +460,7 @@ def enrich_alert_with_rag(ip_address):
 
 ```cypher
 // Constraints (unique)
-CREATE CONSTRAINT vulnerability_key IF NOT EXISTS FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE
+CREATE CONSTRAINT cve_key IF NOT EXISTS FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE
 
 // Indexes (for speed)
 CREATE INDEX indicator_value IF NOT EXISTS FOR (i:Indicator) ON (i.value)
@@ -500,6 +500,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — §8.2: the constraint example is `cve_key`; EdgeGuard declares none on `Vulnerability`.
 - 2026-11-28 — Report nodes: the sync makes each report record bound to EdgeGuard one `ThreatReport` (OTX pulse) or `VulnerabilityAdvisory` (CISA ICS advisory) node, with its text only when the record is white, clear or green, and deletes the node when the record leaves MISP; it read none of the records before.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off). Collection: MISP also keeps one report record per OTX pulse and CISA ICS advisory as a MISP Event Report; the sync does not read the records yet.
 - 2026-11-02 — `ATTRIBUTED_TO`: no collector, sync path or merge writes `Malware.attributed_to`, so `build_relationships.py` step 2 runs no query and no link carries this label.

@@ -34,6 +34,7 @@ except ImportError:
 # Deterministic per-node UUIDs for cross-environment traceability — see
 # src/node_identity.py for the namespace, canonicalization rules, and the
 # per-label natural-key map.
+import constraint_shapes  # noqa: E402  — 2026-11-28: the constraints EdgeGuard no longer declares (stdlib)
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
@@ -2140,10 +2141,14 @@ def _enriched_on_match_clause(var: str) -> str:
 # legitimately there (the same SoftwareVersion.version per product, the same NetworkService
 # port/protocol per host, …); CRUSOE's own client refuses a UNIQUE on SoftwareVersion.version.
 # A constraint created by EdgeGuard made the partner's scanner writes fail with
-# ConstraintValidationFailed. ``node_identity._NATURAL_KEYS`` still defines their deterministic
-# uuid; ``create_constraints`` drops any instance an older EdgeGuard build created.
+# ConstraintValidationFailed. ``node_identity._NATURAL_KEYS`` keeps an entry for each;
+# ``create_constraints`` drops any instance an older EdgeGuard build created.
+# 2026-11-28: ``Vulnerability`` is the ResilMesh scanner finding. A scanner reports the same CVE on
+# several hosts or software versions, each a finding of its own, so ``cve_id`` recurs; ResilMesh
+# sets and declares the key of its findings. EdgeGuard indexes ``cve_id`` (``vulnerability_cve``);
+# its old key ``vulnerability_key`` is dropped by shape (``constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES``).
 SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT = frozenset(
-    {"Device", "NetworkService", "SoftwareVersion", "Application", "Role", "User"}
+    {"Device", "NetworkService", "SoftwareVersion", "Application", "Role", "User", "Vulnerability"}
 )
 
 
@@ -3624,11 +3629,20 @@ class Neo4jClient:
             logger.error("Cannot create constraints: no connection")
             return 0, 0
 
+        success_count = 0
+        error_count = 0
+
+        # 2026-11-28: the constraints EdgeGuard declared and no longer declares, dropped only in a shape EdgeGuard
+        # declared under that name (``constraint_shapes``): one SHOW read, then a drop per match. A constraint
+        # another system created under such a name in another shape stays. A failed read leaves every
+        # constraint as it is and counts one error; the next schema setup tries again.
+        with self.driver.session() as session:
+            error_count += self._drop_obsolete_constraints(session)
+
         # Migration: drop old compound (name/cve_id, tag) constraints before creating
         # single-key ones. Harmless if they don't exist (IF EXISTS).
         old_constraints = [
             "DROP CONSTRAINT cve_key IF EXISTS",
-            "DROP CONSTRAINT vulnerability_key IF EXISTS",
             "DROP CONSTRAINT malware_key IF EXISTS",
             "DROP CONSTRAINT actor_key IF EXISTS",
             "DROP CONSTRAINT technique_key IF EXISTS",
@@ -3644,6 +3658,8 @@ class Neo4jClient:
             # 2026-10 shared-database contract: UNIQUE constraints EdgeGuard used to declare on
             # partner-owned labels (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT). Dropped on every run
             # so a database created by an older build converges without manual DDL; a no-op once absent.
+            # Deliberately by name, unlike the drops by shape above (2026-11-28): these six have been dropped
+            # by name on every schema setup since 2026-10.
             "DROP CONSTRAINT device_key IF EXISTS",
             "DROP CONSTRAINT networkservice_key IF EXISTS",
             "DROP CONSTRAINT softwareversion_key IF EXISTS",
@@ -3699,10 +3715,9 @@ class Neo4jClient:
         constraints = [
             # Source nodes
             "CREATE CONSTRAINT source_key IF NOT EXISTS FOR (s:Source) REQUIRE (s.source_id) IS UNIQUE",
-            # CVE / Vulnerability — separate labels kept for backward compat
             "CREATE CONSTRAINT cve_key IF NOT EXISTS FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE",
-            # Vulnerability: match the 2-field MERGE key used in merge_vulnerabilities_batch
-            "CREATE CONSTRAINT vulnerability_key IF NOT EXISTS FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE",
+            # 2026-11-28: none on the ResilMesh finding label, whose cve_id recurs (one finding per host or
+            # software version; SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT); create_indexes indexes its cve_id.
             # Indicator: match the 2-field MERGE key used in merge_indicators_batch
             "CREATE CONSTRAINT indicator_key IF NOT EXISTS FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE",
             # Threat-graph node types
@@ -3745,9 +3760,6 @@ class Neo4jClient:
             "CREATE CONSTRAINT vulnerabilityadvisory_key IF NOT EXISTS FOR (r:VulnerabilityAdvisory) REQUIRE (r.record_ref) IS UNIQUE",
         ]
 
-        success_count = 0
-        error_count = 0
-
         with self.driver.session() as session:
             for constraint in constraints:
                 try:
@@ -3765,6 +3777,48 @@ class Neo4jClient:
         logger.info(f"Constraints: {success_count} succeeded, {error_count} failed")
         return success_count, error_count
 
+    @staticmethod
+    def _drop_obsolete_constraints(session: Any) -> int:
+        """Drop each constraint ``SHOW CONSTRAINTS`` shows in a shape of
+        ``constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES``; returns the number of errors (2026-11-28).
+
+        A constraint of such a name in another shape is logged at INFO and left. A failed read logs a
+        WARNING and drops nothing; a failed drop logs a WARNING. Each counts one error."""
+        try:
+            rows = [
+                dict(record)
+                for record in session.run(
+                    constraint_shapes.OBSOLETE_CONSTRAINTS_QUERY,
+                    constraint_shapes.obsolete_constraints_params(),
+                    timeout=NEO4J_READ_TIMEOUT,
+                )
+            ]
+        except Exception as e:  # noqa: BLE001 - every constraint stays; the next schema setup tries again
+            logger.warning(
+                "[SCHEMA] could not read the constraints to drop (%s: %s); none dropped", type(e).__name__, e
+            )
+            return 1
+        drop, kept = constraint_shapes.obsolete_constraints(rows)
+        for row in kept:
+            logger.info(
+                "[SCHEMA] constraint %s kept: %s on %s %s is not a shape EdgeGuard declared under that name",
+                row.get("name"),
+                row.get("type"),
+                row.get("labels"),
+                row.get("properties"),
+            )
+        errors = 0
+        for name in drop:
+            if name not in constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES:  # only names of the table reach Cypher
+                continue
+            try:
+                session.run(f"DROP CONSTRAINT {name} IF EXISTS", timeout=NEO4J_READ_TIMEOUT).consume()
+                logger.info("[SCHEMA] dropped constraint %s: a shape EdgeGuard no longer declares", name)
+            except Exception as e:  # noqa: BLE001 - counted; the next schema setup tries again
+                logger.warning("[SCHEMA] could not drop constraint %s (%s: %s)", name, type(e).__name__, e)
+                errors += 1
+        return errors
+
     @retry_with_backoff(max_retries=3)
     def create_indexes(self) -> Tuple[int, int]:
         """
@@ -3779,6 +3833,10 @@ class Neo4jClient:
 
         indexes = [
             "CREATE INDEX source_id_idx IF NOT EXISTS FOR (s:Source) ON (s.source_id)",
+            # 2026-11-28: the ResilMesh findings' cve_id, read by the REFERS_TO bridge (bridge_vulnerability_cve)
+            # and every lookup of a CVE's findings; a plain index, since several findings share one cve_id. While
+            # an index of the same schema exists under another name (a partner's, or a constraint's own), IF NOT
+            # EXISTS creates nothing; create_constraints drops EdgeGuard's old key on that schema first.
             "CREATE INDEX vulnerability_cve IF NOT EXISTS FOR (v:Vulnerability) ON (v.cve_id)",
             "CREATE INDEX indicator_value IF NOT EXISTS FOR (i:Indicator) ON (i.value)",
             "CREATE INDEX indicator_type IF NOT EXISTS FOR (i:Indicator) ON (i.indicator_type)",

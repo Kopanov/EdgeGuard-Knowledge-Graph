@@ -309,7 +309,7 @@ MISP search/index responses are normalized in code (see **`normalize_misp_event_
 | Node Label | Count (approx) | Key Properties |
 |------------|----------------|----------------|
 | Indicator | ~8,000 | value, type, source, zone |
-| Vulnerability | ~500 | cve_id, severity, cvss_score |
+| CVE | ~167,000 | cve_id, severity, cvss_score |
 | ThreatActor | ~100 | name, aliases, description |
 | Technique | ~300 | mitre_id, name, description |
 | Malware | ~100 | name, family, type |
@@ -319,7 +319,7 @@ MISP search/index responses are normalized in code (see **`normalize_misp_event_
 Neo4j uses UNIQUE constraints on the **natural key** per node label —
 source / provenance lives on the `SOURCED_FROM` edge, NOT in the node key.
 This is the source-truthful architecture: a CVE reported by both
-NVD and MISP merges to ONE `Vulnerability` node, with separate edges
+NVD and MISP merges to ONE `CVE` node, with separate edges
 carrying per-source attribution + `source_reported_first_at` timestamps.
 
 Constraints (from `Neo4jClient.create_constraints` in `src/neo4j_client.py`):
@@ -327,7 +327,7 @@ Constraints (from `Neo4jClient.create_constraints` in `src/neo4j_client.py`):
 | Label | UNIQUE on |
 |---|---|
 | `Indicator` | `(indicator_type, value)` |
-| `Vulnerability` / `CVE` / `CVSSv2` / `CVSSv30` / `CVSSv31` / `CVSSv40` | `cve_id` |
+| `CVE` / `CVSSv2` / `CVSSv30` / `CVSSv31` / `CVSSv40` | `cve_id` |
 | `Malware` / `ThreatActor` / `Campaign` | `name` |
 | `Technique` / `Tactic` / `Tool` | `mitre_id` |
 | `Sector` | `name` |
@@ -338,7 +338,7 @@ Constraints (from `Neo4jClient.create_constraints` in `src/neo4j_client.py`):
 | `Alert` | `alert_id` |
 | `ThreatReport` / `VulnerabilityAdvisory` | `record_ref` (created ahead of the sync that writes these nodes) |
 
-Device, NetworkService, SoftwareVersion, Application, Role and User carry **no** UNIQUE constraint, because their keys recur in ResilMesh's own data.
+Device, NetworkService, SoftwareVersion, Application, Role, User and Vulnerability carry **no** UNIQUE constraint, because their keys recur in ResilMesh's own data: `Vulnerability` is the scanner's finding, one per host or software version, so several share one `cve_id` (EdgeGuard indexes it, `vulnerability_cve`).
 
 **Running again does NOT create duplicates** — MERGE on the natural key updates existing nodes, attaches a new `SOURCED_FROM` edge when a new source reports the same entity.
 
@@ -745,6 +745,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Deduplication: `Vulnerability` carries no UNIQUE constraint (ResilMesh's finding, several per `cve_id`); the node table and the CVE example name `CVE`, the label EdgeGuard writes.
 - 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC, one hour after `edgeguard_daily` (was every 72 h, a timedelta schedule that ran at the minute of the first unpause). `check_sync_needed` skips a run only when the last sync started at or after the latest 02:00 UTC (was within 24 h of the last sync start, which with a daily schedule skipped the run after a forced sync in the afternoon); a `last_sync` later than now is treated as an unreadable state file by the guard and the window. `EdgeGuardNeo4jSyncStale` 57 h (was 122 h), `misp_to_neo4j` staleness 33 h (was 98 h), and the new `EdgeGuardNeo4jSyncRunFailed` reports a failed task of a run.
 - 2026-11-28 — Baseline DAG: `baseline_postcheck` fails the run on INV-7 (the report records the collectors pushed reached the graph as report nodes); INV-6 counts the `SOURCED_FROM` edges of a source's items, not those of its report nodes.
 - 2026-11-28 — MISP push accounting: the types whose case MISP changes on save are listed in `src/misp_value_rules.py`.

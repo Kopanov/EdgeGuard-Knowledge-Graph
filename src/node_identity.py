@@ -108,7 +108,9 @@ EDGEGUARD_NODE_UUID_NAMESPACE = _uuid_mod.UUID("5f2e1f9a-6a1b-5e0f-9b25-ed9ea2d5
 #
 # Maps Neo4j node label → tuple of property names that uniquely identify a
 # node under that label. Mirrors the UNIQUE constraints declared in
-# Neo4jClient.create_constraints. If you add a new node label there, add it
+# Neo4jClient.create_constraints, except for the partner-owned labels of
+# neo4j_client.SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT, whose keys recur in the
+# partner's data. If you add a new node label there, add it
 # here too — otherwise compute_node_uuid_for_label() will raise KeyError on
 # the first MERGE for that label.
 _NATURAL_KEYS: Dict[str, Tuple[str, ...]] = {
@@ -120,6 +122,10 @@ _NATURAL_KEYS: Dict[str, Tuple[str, ...]] = {
     "Tactic": ("mitre_id",),
     "Tool": ("mitre_id",),
     "CVE": ("cve_id",),
+    # 2026-11-28: ``Vulnerability`` is the ResilMesh scanner finding; several findings share one cve_id and
+    # EdgeGuard declares no constraint on the label. The entry is the identity of a CVE record's STIX
+    # ``vulnerability`` object (one per CVE): ``stix_exporter`` builds CVE records under this label and reads
+    # their source dates by this key (``_aggregate_cache_key``), so without it the dates would drop silently.
     "Vulnerability": ("cve_id",),
     "Sector": ("name",),
     "Source": ("source_id",),

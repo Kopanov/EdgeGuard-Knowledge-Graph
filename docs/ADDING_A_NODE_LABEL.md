@@ -121,11 +121,15 @@ CRUSOE data model whose key recurs legitimately in partner data gets no
 constraint, because a UNIQUE constraint would make the partner's own writes
 fail. Add it to `SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT` in
 `src/neo4j_client.py` (`Device`, `NetworkService`, `SoftwareVersion`,
-`Application`, `Role`, `User`) instead of writing a `CREATE CONSTRAINT`.
-It keeps its `_NATURAL_KEYS` entry and uuid; `create_constraints` drops such
-a constraint on every run (`DROP CONSTRAINT <name> IF EXISTS`), so a database
-that holds one converges without manual DDL, and the invariant test skips the
-label and fails if a constraint is declared for it.
+`Application`, `Role`, `User`, `Vulnerability`) instead of writing a
+`CREATE CONSTRAINT`. It keeps its `_NATURAL_KEYS` entry; `create_constraints`
+drops a constraint an older build declared on it, so a database that holds one
+converges without manual DDL, and the invariant test skips the label and fails
+if a constraint is declared for it. The six partner names are dropped by name
+(`DROP CONSTRAINT <name> IF EXISTS`); a constraint name another system may
+reuse is dropped only in a shape EdgeGuard declared under it
+(`src/constraint_shapes.py`, `OBSOLETE_CONSTRAINT_SHAPES`), as
+`vulnerability_key` is.
 
 ### 5. Add a uuid index
 
@@ -387,6 +391,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Shared labels: `Vulnerability` joins them; an old constraint whose name another system may reuse is dropped by shape (`src/constraint_shapes.py`).
 - 2026-11-28 — The checklist names 16 touchpoints (the report labels `ThreatReport` and `VulnerabilityAdvisory` showed nine more than the seven listed): the stats labels after `_ALLOWED_NODE_LABELS`, the per-source and per-zone counts, the CLI, health check and DAG quality-check lists, the never-aging list, the guard test and the acceptance lists; plus the removal of stale sector labels by a label that sets its own, and the delivery counts a label with one `SOURCED_FROM` edge per source record must stay out of.
 - 2026-11-02 — A label with a `zone` list is added to `SECTOR_LABELLED_NODE_LABELS` (touchpoint 7, no test catches its omission), so that `apply_sector_labels` gives its nodes their sector labels and `sector_labels_follow_zones` checks them; the checklist named six touchpoints.
 - 2026-10-17 — Main text restated as a guide to current behaviour; change history moved to this section.

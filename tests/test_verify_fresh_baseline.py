@@ -907,6 +907,15 @@ def _feed_fact_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, A
     return None
 
 
+_VULNERABILITY_INDEX_ROW = {
+    "name": "vulnerability_cve",
+    "type": "RANGE",
+    "state": "ONLINE",
+    "labels": ["Vulnerability"],
+    "properties": ["cve_id"],
+}
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
@@ -915,6 +924,15 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     report_rows = _report_rows(s, params)
     if report_rows is not None:
         return report_rows
+    # 2026-11-28: check 8b, the Vulnerability label: the plain index of the new build, no constraint, no finding.
+    if "WHERE entityType = 'NODE' AND $label IN labelsOrTypes" in s:
+        assert params == {"label": "Vulnerability"}
+        return [dict(_VULNERABILITY_INDEX_ROW)]
+    if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in s:
+        assert params == {"label": "Vulnerability"}
+        return []
+    if "AS edgeguard_created" in s:
+        return [{"nodes": 0, "edgeguard_created": 0, "edgeguard_enriched": 0}]
     source_fact_rows = _source_fact_rows_of(s, params)
     if source_fact_rows is not None:
         return source_fact_rows
@@ -1203,7 +1221,6 @@ class TestNoFalsePositives:
         assert set(vfb._TLP_LABELS) == {
             "Indicator",
             "CVE",
-            "Vulnerability",
             "Malware",
             "ThreatActor",
             "Technique",
@@ -1213,8 +1230,80 @@ class TestNoFalsePositives:
             "ThreatReport",
             "VulnerabilityAdvisory",
         }
-        for not_required in ("Source", "Sector", "Campaign", "CVSSv31", "Host", "Alert", "IP"):
+        # 2026-11-28: nor Vulnerability, ResilMesh's scanner finding (check 8b judges the label)
+        for not_required in ("Source", "Sector", "Campaign", "CVSSv31", "Host", "Alert", "IP", "Vulnerability"):
             assert not_required not in vfb._TLP_LABELS
+
+
+class TestVulnerabilitySchemaCheck:
+    """Check 8b (2026-11-28): ``Vulnerability`` is ResilMesh's scanner finding. EdgeGuard's old key on its cve_id is
+    gone, a RANGE index on cve_id is ONLINE (any name) and no node is EdgeGuard's. Always judged, mandatory."""
+
+    def test_passes_on_the_new_schema(self, vfb, monkeypatch):
+        check = _check(_run(vfb, monkeypatch), "vulnerability_schema")
+        assert check["ok"] is True and check["mandatory"] is True
+        assert check["detail"]["cve_id_indexes"] == ["vulnerability_cve"]
+        assert check["detail"]["judged_nodes"] == 0
+
+    def test_fails_on_the_old_key(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in st:
+                return [
+                    {
+                        "name": "vulnerability_key",
+                        "type": "NODE_PROPERTY_UNIQUENESS",
+                        "labels": ["Vulnerability"],
+                        "properties": ["cve_id"],
+                    }
+                ]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+        assert "create_constraints" in _check(rep, "vulnerability_schema")["detail"]["hint"]
+
+    def test_fails_without_the_index(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, override=lambda st, rows: [] if "entityType = 'NODE'" in st else rows)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+
+    def test_fails_on_a_vulnerability_node_edgeguard_created(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "AS edgeguard_created" in st:
+                return [{"nodes": 3, "edgeguard_created": 3, "edgeguard_enriched": 0}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+
+    def test_partner_findings_and_their_constraint_pass(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in st:
+                return [
+                    {
+                        "name": "finding_key",
+                        "type": "NODE_PROPERTY_UNIQUENESS",
+                        "labels": ["Vulnerability"],
+                        "properties": ["cve_id", "host"],
+                    }
+                ]
+            if "AS edgeguard_created" in st:
+                return [{"nodes": 12, "edgeguard_created": 0, "edgeguard_enriched": 0}]
+            return rows
+
+        check = _check(_run(vfb, monkeypatch, override=override), "vulnerability_schema")
+        assert check["ok"] is True and len(check["detail"]["other_constraints"]) == 1
+
+    def test_the_ownership_checks_no_longer_judge_the_label(self, vfb, monkeypatch):
+        """A partner finding has neither marker: check 8 reports it and fails on none of it."""
+
+        def override(st, rows):
+            if "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" in st:
+                return rows + [{"label": "Vulnerability", "c": 4}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert rep.failed == []
+        assert "Vulnerability" not in vfb.EDGEGUARD_LABELS
 
 
 class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
@@ -3428,7 +3517,6 @@ class TestRankedDescriptionsAndAging:
 
         assert set(vfb._RANKED_DESCRIPTION_LABELS) == {
             "CVE",
-            "Vulnerability",
             "Malware",
             "ThreatActor",
             "Tool",
