@@ -419,6 +419,25 @@ def test_the_counters_and_link_state_follow_what_the_statements_returned():
     assert result.deleted == len(TYPES), "the double deletes one link per type"
 
 
+def test_the_result_counts_the_names_and_attack_values_set_aside_of_the_types_rebuilt():
+    """PR5-7 item 4: ``actor_names_dropped`` sums the adversary names the plans set aside and ``attack_ids_invalid``
+    their ATT&CK values that are no id, over the records whose REPORTS_ACTOR / REPORTS_TECHNIQUE the write rebuilt
+    (constructed: ``Iran`` is a country, not an actor; ``Initial Access``, ``T12345`` and ``Execution`` are no ids)."""
+    a = _plan(
+        _record("0" * 23 + "5", adversary="CyberAv3ngers, Iran", attack_ids=["T1059", "Initial Access", "T12345"])
+    )
+    b = _plan(_record("0" * 23 + "6", adversary="Iran", attack_ids=["T1059", "Execution"]))
+    assert [p.types[RA].counters["actor_names_dropped"] for p in (a, b)] == [1, 1]
+    assert [p.types[RT].notes["invalid_ids"] for p in (a, b)] == [2, 1]
+    client, _driver = _client()
+    result = client.write_report_links([a, b])
+    assert (result.actor_names_dropped, result.attack_ids_invalid) == (2, 3)
+    result = client.write_report_links([a, b], rebuild={b.record_ref: [RC]})
+    assert (result.actor_names_dropped, result.attack_ids_invalid) == (1, 2), "only the types rebuilt count"
+    result = client.write_report_links([a, b], rebuild={a.record_ref: [RA], b.record_ref: [RT]})
+    assert (result.actor_names_dropped, result.attack_ids_invalid) == (1, 1)
+
+
 def test_a_restricted_plan_sends_no_stated_text():
     plan = _plan(tlp="amber")
     client, driver = _client()

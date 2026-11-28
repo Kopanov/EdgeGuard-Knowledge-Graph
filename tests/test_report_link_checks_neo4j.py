@@ -276,6 +276,21 @@ def test_the_written_links_pass_every_link_check(linked, raw_driver, monkeypatch
         "no_global_sector_edges",
     ):
         assert checks[name]["ok"] is True, (name, checks[name]["detail"])
+    # §3.4 / §3.5 / §3.10 contract: what the link writer stored passes the schema, text and provenance checks too
+    for name in ("report_closed_schema", "provenance_lists_are_lists", "no_legacy_relationship_properties"):
+        assert checks[name]["ok"] is True, (name, checks[name]["detail"])
+    assert checks["report_text_within_cap"]["ok"] is not False, checks["report_text_within_cap"]["detail"]
+    # 12b, the provenance contract of the six types: every link of each type is judged and carries every contract
+    # property (the fixture's hand-made item SOURCED_FROM edges are not the writer's and are not judged here)
+    vfb = _script()
+    scan = {row["type"]: row for row in _rows(raw_driver, vfb._REL_PROVENANCE_SCAN)}
+    for rel_type in rl.REPORT_LINK_TYPES:
+        assert scan[rel_type]["managed"] > 0 and rel_type in vfb.REL_PROVENANCE_CONTRACT, rel_type
+        for prop in ("confidence_score", "tlp", "link_version"):
+            assert prop in vfb.REL_PROVENANCE_CONTRACT[rel_type], (rel_type, prop)
+    provenance = checks["relationship_provenance_complete"]["detail"]
+    flagged = {row["type"] for row in provenance["missing_by_type"] + provenance["empty_misp_event_ids_by_type"]}
+    assert not flagged & set(rl.REPORT_LINK_TYPES), provenance
     plan = checks["report_links_match_misp_sample"]["detail"]["plan"]
     assert plan["sampled"] == {"capped": 1, "restricted": 0, "others": 1} and plan["records_with_differences"] == 0
     assert plan["by_type"]["REPORTS_INDICATOR"]["linked"] == 3, "the source_report links only"
@@ -495,7 +510,12 @@ def test_a_report_link_to_the_global_marker_fails_10a3(linked, raw_driver, monke
     assert _row(raw_driver, rgc.STATED_GLOBAL_SECTOR_QUERY) == {"stated_links_to_global": 1}
     checks = _checks(raw_driver, monkeypatch)
     assert checks["no_global_sector_edges"]["ok"] is False
-    assert checks["no_global_sector_edges"]["detail"]["stated_links_to_global"] == 1
+    detail = checks["no_global_sector_edges"]["detail"]
+    assert detail["stated_links_to_global"] == 1 and detail["c"] == 0
+    # §3.10: the count of report statements is separate; the judged set stays the TARGETS / AFFECTS links
+    stated = _row(raw_driver, "MATCH ()-[r:STATES_TARGETED_SECTOR]->(:Sector) RETURN count(r) AS n")["n"]
+    items = _row(raw_driver, "MATCH ()-[r:TARGETS|AFFECTS]->(:Sector) RETURN count(r) AS n")["n"]
+    assert stated >= 2 and detail["judged_edges"] == items
 
 
 # ---------------------------------------------------------------------------------------------------- 17o, 17p

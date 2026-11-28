@@ -19,6 +19,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import pytest
+
 TESTS = Path(__file__).resolve().parent
 for _p in (TESTS.parent / "src", TESTS.parent / "scripts"):
     if str(_p) not in sys.path:
@@ -286,6 +288,29 @@ def test_the_report_state_leaves_the_listed_records_out(monkeypatch, tmp_path, c
     assert vrl.main(["--report-state", str(state), "--json"]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["left_out"]["excluded"] == 1 and printed["records"] == 1
+
+
+@pytest.mark.parametrize("state_key", [rgc.PENDING_STATE_KEY, rgc.NOT_IN_MISP_STATE_KEY])
+def test_a_record_on_either_collector_list_is_left_out_and_its_difference_does_not_fail(
+    state_key, monkeypatch, tmp_path, capsys
+):
+    """PR5-9: a record on ``report_pending`` or on ``report_not_in_misp`` (here the second record, whose links differ
+    from its plan) is left out with ``--report-state``; without the flag the same graph exits 1."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main(["--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["differing_written"] == [ref]
+    entry = {"record_ref": ref, "reason": "given_up", "at": "2026-11-27T00:00:00Z"}
+    state = tmp_path / "checkpoint.json"
+    state.write_text(json.dumps({"otx": {"incremental": {state_key: [entry]}}}))
+    assert vrl.main(["--report-state", str(state), "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["left_out"]["excluded"] == 1 and printed["records"] == 1
+    assert [r["record_ref"] for r in printed["results"]] == [records[0]["record_ref"]]
 
 
 def test_the_script_writes_nothing():

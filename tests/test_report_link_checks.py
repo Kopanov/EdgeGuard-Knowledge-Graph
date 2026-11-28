@@ -140,6 +140,9 @@ def test_every_link_type_has_its_evidence_statement():
         assert statement.startswith(f"MATCH (a)-[e:{rel_type}]->(b) ")
         assert f"NOT (a:{spec.start} AND b:{spec.end})" in statement
         assert rgc.link_evidence_params(rel_type)["confidence"] == dict(spec.match_types)
+        # 17j / check 12c: each of the three keys dropped in 2026-10 is a defect on a report link
+        for key in ("source_id", "source_ids", "report_ids"):
+            assert f"e.{key} IS NOT NULL" in statement, (rel_type, key)
 
 
 # ---------------------------------------------------------------------------------------------------- 17i

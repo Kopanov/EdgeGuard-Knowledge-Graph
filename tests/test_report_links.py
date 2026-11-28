@@ -831,6 +831,29 @@ def test_the_link_types_are_those_the_checks_judge():
     assert rl.STATED_TEXT_LISTS <= set(rgc.EDGE_TEXT_KEYS) and "cited_ids" not in rgc.EDGE_TEXT_KEYS
 
 
+def test_report_links_are_no_sector_evidence():
+    """§3.5 / B1: neither the report link types nor their evidence labels enter the sector-evidence tables
+    (``sector_evidence.LABEL_CONFIDENCE`` / ``STATEMENT_LABELS``, ``graph_shape_checks.SECTOR_LINK_TYPES``), and no
+    link statement takes its provenance from the items' per-sector feeds (``relationship_provenance.zone_prov_with``):
+    ``STATES_TARGETED_SECTOR`` is the report's statement, never a ``TARGETS`` label."""
+    from graph_shape_checks import SECTOR_LINK_TYPES
+    from relationship_provenance import zone_prov_with
+    from sector_evidence import LABEL_CONFIDENCE, STATEMENT_LABELS
+
+    labels = {rl.MATCH_TYPE, rl.BEYOND_LIST_MATCH_TYPE}
+    assert not labels & set(LABEL_CONFIDENCE)
+    assert not labels & {label for by_feed in STATEMENT_LABELS.values() for label in by_feed.values()}
+    assert not set(rl.REPORT_LINK_TYPES) & (set(STATEMENT_LABELS) | set(SECTOR_LINK_TYPES.values()))
+    tree_names = re.findall(r"\b\w+\b", (SRC / "report_links.py").read_text(encoding="utf-8"))
+    assert "zone_prov_with" not in tree_names and "sector_evidence" not in tree_names
+    # the names zone_prov_with binds per sector (the feeds that gave it, their references and events, the feeds that
+    # stated it) appear in no link statement
+    per_sector = {"_feeds", "_prov_refs", "_prov_events", "_stated_by", "zone_name"}
+    assert per_sector <= set(re.findall(r"\b(_?[a-z_]+)\b", zone_prov_with("n", "['energy']")))
+    for name, statement in rl.REPORT_LINK_STATEMENTS.items():
+        assert not per_sector & set(re.findall(r"\b(_?[a-z_]+)\b", statement)), name
+
+
 def test_linked_counters_count_a_member_once_whatever_its_targets():
     record, _event = _pr4_record("otx_actor_malware_industries")
     malware = _plan(record).types[RM]

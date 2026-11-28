@@ -349,6 +349,46 @@ class TestLinkPass:
         warn, line = sync._report_summary_line()
         assert "links: 3 created, 0 deleted," in line
 
+    def test_every_count_of_the_link_write_reaches_its_own_stat_and_the_summary(self, monkeypatch):
+        """PR5-7 item 4: each count the link write returns lands in its own stat and summary field (distinct values,
+        so a stat fed from another count, or left at 0, fails); records whose node the write did not find are counted,
+        and are no report error."""
+        graph = ReportGraph()
+        real = graph.write_report_links
+        gone = frozenset({"alienvault_otx:000000000000000000000a01", "alienvault_otx:000000000000000000000a02"})
+
+        def counted(plans, *, rebuild=None, write_id=None):
+            result = real(plans, rebuild=rebuild, write_id=write_id)
+            return result._replace(
+                rows_written=11,
+                created=13,
+                deleted=17,
+                beyond_list=19,
+                actor_names_dropped=23,
+                attack_ids_invalid=29,
+                missing=gone,
+            )
+
+        monkeypatch.setattr(graph, "write_report_links", counted)
+        sync = _phase(_events(201, 302), graph, "full")
+        stats = sync.stats
+        assert graph.joins == [], "no capped report: the counts are the link write's alone"
+        assert (
+            stats["report_link_rows_written"],
+            stats["report_links_created"],
+            stats["report_links_deleted"],
+            stats["report_links_beyond_list"],
+            stats["report_actor_names_dropped"],
+            stats["report_attack_ids_invalid"],
+            stats["report_links_missing_nodes"],
+        ) == (11, 13, 17, 19, 23, 29, 2)
+        assert stats["report_errors"] == 0, "a node the write did not find is no report error"
+        _warn, line = sync._report_summary_line()
+        assert "links: 13 created, 17 deleted," in line
+        (link_line,) = [text for _w, text in sync._report_link_summary_lines() if text.startswith("[REPORT-LINK] ")]
+        assert link_line.startswith("[REPORT-LINK] 11 link rows written, 19 links beyond a capped list;")
+        assert link_line.endswith("; 23 stated adversary names set aside, 29 ATT&CK values that are no id")
+
     def test_the_capped_join_outside_a_rebuild_runs_for_a_capped_report_linked_before(self):
         graph = _linked_graph()
         assert graph.joins == [], "no capped report: no statement"
