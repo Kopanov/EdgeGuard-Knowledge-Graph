@@ -1011,3 +1011,37 @@ def test_t9_12_the_exporter_clamps_limit_itself(given, bound):
     exporter.export_report(graph.props["record_ref"], limit=given)
     (params,) = [p for c, p in session.calls if "_nodes" in c]
     assert params["limit"] == bound
+
+
+def test_t9_10_pair_facts_of_a_restricted_advisory_never_leave_even_when_read():
+    """Defence in depth behind the statement's open gate: ``_report_sdo`` emits ``x_edgeguard_advises_on_cve`` only
+    for an open advisory, whatever refs it is given."""
+    graph = _graph(ICS_FIXTURE)
+    graph.props = {**graph.props, "tlp": "amber"}
+    row = _refs_row(_graph(ICS_FIXTURE))  # read as if open: every link carries its pair facts
+    refs = stix_exporter._report_refs(VA, row)
+    assert refs.advises_on_cve, "premise: the refs hold pair facts"
+    exporter, _ = _exporter(lambda c, p: [])
+    sdo = exporter._report_sdo(VA, graph.props, refs)
+    assert sdo is not None and "x_edgeguard_advises_on_cve" not in sdo
+    assert sdo["object_marking_refs"] == [stix2.TLP_AMBER.id]
+
+
+@pytest.mark.parametrize(
+    ("label", "key_props"),
+    [
+        ("Indicator", {"indicator_type": "ipv4|x", "value": "y"}),
+        ("Indicator", {"indicator_type": "ipv4", "value": "x|y"}),
+        ("Indicator", {"indicator_type": "domain", "value": "api.notely.fun"}),
+        ("Malware", {"name": "stanley"}),
+        ("ThreatActor", {"name": "stanley"}),
+        ("Technique", {"mitre_id": "T1685"}),
+        ("CVE", {"cve_id": "CVE-2025-14847"}),
+        ("Sector", {"name": "finance"}),
+    ],
+)
+def test_t9_11_a_targets_id_carries_its_node_uuid(label, key_props):
+    """The id a report's ``object_refs`` name is ``<type>--<n.uuid>`` of the target (each key field escaped before
+    the join, so ``ipv4|x`` / ``y`` and ``ipv4`` / ``x|y`` are two ids)."""
+    ref = stix_exporter._stix_ref_for(label, key_props)
+    assert ref.split("--", 1)[1] == compute_node_uuid(label, key_props)

@@ -1213,6 +1213,19 @@ def test_stix_report_exports_on_stored_nodes(client, raw_driver, rest):
     (only,) = [o for o in capped["objects"] if o["type"] == "report"]
     assert only["id"] == stix_exporter._report_stix_id(first), "the first advisory by record_ref"
 
+    # A partner's ADVISES_ON_CVE edge links an EdgeGuard CVE (the writer then writes none of its own): the CVE is
+    # referenced, but the partner edge's facts are not the advisory's statement and do not leave.
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (v:VulnerabilityAdvisory {{record_ref: $v}}) "
+            f"CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2020-0001', uuid: 'u-c2', edgeguard_managed: true}}) "
+            "CREATE (v)-[:ADVISES_ON_CVE {remediation_categories: ['partner_fix'], affected_product_count: 9}]->(c)",
+            v=recs["v"]["record_ref"],
+        ).consume()
+    v_again = _report_sdo(rest.get(f"/stix/export/report/{recs['v']['record_ref']}").json())
+    assert {"cve_id": "CVE-2020-0001"} in v_again["x_edgeguard_advises_on_cve"]
+    assert v_again["x_edgeguard_object_ref_counts"]["ADVISES_ON_CVE"] == 2
+
 
 def test_object_refs_keep_the_records_own_list_ahead_of_the_join_members(client, raw_driver):
     """T9-12 on Neo4j: a pulse with 2,000 listed (``source_report``) and 1,000 join (``otx_pulse_attribute``) indicator

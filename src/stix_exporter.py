@@ -1,7 +1,7 @@
 """Graph → STIX 2.1 exporter.
 
 Builds STIX 2.1 bundles centred on a single seed object (indicator /
-threat actor / technique / CVE) plus the immediate threat-intel
+threat actor / technique / CVE / report record) plus the immediate threat-intel
 neighbourhood, so a STIX consumer (a threat-intelligence platform, a
 SIEM, ResilMesh) can enrich an asset with "what do we know about this
 indicator/actor/etc." without pulling the whole graph. The consumer
@@ -109,6 +109,17 @@ Export hardening (2026-10):
   latest ``modified``. Only an object without any such time takes the
   fixed ``_PROVENANCE_OBJECTS_CREATED``. No value comes from the clock, so
   ``stix2`` never stamps one.
+- **Report records (2026-11-28).** A ``ThreatReport`` (OTX pulse) or
+  ``VulnerabilityAdvisory`` (CISA ICS advisory) node is a STIX ``report``
+  (``_report_sdo``, ``export_report``) whose ``object_refs`` name the
+  EdgeGuard targets of its links, read from the graph with the fixed caps
+  of ``_REPORT_LINKS`` (never bounded by ``limit`` or ``depth``), so one
+  version (id, ``modified``) has one list; its links never become SROs.
+  Text leaves only through ``report_nodes.api_projection`` (none below
+  green), the marking is the report's level with a missing one AMBER, and
+  ``modified`` follows ``links_updated_at``. A report without a linked
+  object is not exported (empty bundle, ``ReportExport.unlinked``); a CVE
+  bundle holds the advisories on the CVE at depth 2.
 - **Indicator confidence and expiry.** ``confidence`` is the aged
   ``confidence_score`` on the 0–100 scale (else ``source_confidence``);
   ``valid_until`` is ``retired_at``, else the time the aging rule retires
@@ -1213,9 +1224,12 @@ def _report_refs(label: str, row: Mapping[str, Any]) -> _ReportRefs:
                 for cited_ids in item.get("cited") or []:
                     cited.update(c for c in (cited_ids or []) if isinstance(c, str) and c)
             elif link.relationship == report_links.ADVISES_ON_CVE:
+                # Every referenced CVE has an entry; its facts come from EdgeGuard's own link of an open advisory only
+                # (Query A reads no other), so a CVE linked by a partner's edge alone, or by a provenance-only link,
+                # has the cve_id alone.
                 cve_id = item.get("cve_id")
-                pair = next((p for p in item.get("pairs") or [] if isinstance(p, dict)), None)
-                if isinstance(cve_id, str) and cve_id and pair is not None:
+                pair = next((p for p in item.get("pairs") or [] if isinstance(p, dict)), {})
+                if isinstance(cve_id, str) and cve_id:
                     facts = {k: pair.get(k) for k in _ADVISES_ON_CVE_FACTS if pair.get(k) is not None}
                     pairs[cve_id] = {"cve_id": cve_id, **facts}
     return _ReportRefs(
