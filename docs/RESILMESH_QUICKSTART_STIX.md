@@ -36,7 +36,11 @@ relationship becomes (in graph direction: `graph_relationship`,
 `graph_source`, `graph_target`; the SRO: `source`, `relationship_type`,
 `target`, reversed where STIX 2.1 models the pair the other way round),
 taken from the exporter's own table; a pair not listed is exported as
-`related-to`. Hit this first — every other endpoint in the exporter is
+`related-to`. `report_object_refs` lists the report links a `report`'s
+`object_refs` name (`report_label`, `graph_relationship`, `target_label`,
+`target_type`, the `depth` at which an export includes the targets, and
+the fixed `cap` per report); they are references, never relationship
+objects. Hit this first — every other endpoint in the exporter is
 discoverable from it.
 
 Abbreviated response:
@@ -52,13 +56,22 @@ Abbreviated response:
     {"name": "indicator", "example": "1.2.3.4", "primary_relation": "indicates→malware"},
     {"name": "actor",     "example": "APT28",   "primary_relation": "intrusion-set uses malware"},
     {"name": "technique", "example": "T1059",   "primary_relation": "actors uses technique"},
-    {"name": "cve",       "example": "CVE-2021-44228", "primary_relation": "indicators related-to CVE"}
+    {"name": "cve",       "example": "CVE-2021-44228", "primary_relation": "indicators related-to CVE"},
+    {"name": "report",    "example": "cisa_ics:ICSA-26-281-02",
+     "identifier": "report record reference (alienvault_otx:<pulse id>, cisa_ics:<advisory id>) or report uuid",
+     "primary_relation": "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)"}
   ],
   "relationship_mappings": [
     {"graph_relationship": "ATTRIBUTED_TO", "graph_source": "malware", "graph_target": "intrusion-set",
      "relationship_type": "uses", "source": "intrusion-set", "target": "malware"},
     {"graph_relationship": "INDICATES", "graph_source": "indicator", "graph_target": "malware",
      "relationship_type": "indicates", "source": "indicator", "target": "malware"}
+  ],
+  "report_object_refs": [
+    {"report_label": "ThreatReport", "graph_relationship": "REPORTS_INDICATOR", "target_label": "Indicator",
+     "target_type": "indicator", "depth": 2, "cap": 2000},
+    {"report_label": "VulnerabilityAdvisory", "graph_relationship": "ADVISES_ON_CVE", "target_label": "CVE",
+     "target_type": "vulnerability", "depth": 1, "cap": 1000}
   ]
 }
 ```
@@ -82,7 +95,15 @@ curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
 # CVE
 curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
     "$EDGEGUARD_API_BASE/stix/export/cve/CVE-2021-44228" | jq .
+
+# Report record: an OTX pulse (alienvault_otx:<pulse id>) or a CISA ICS advisory
+# (cisa_ics:<advisory id>), by record reference, report uuid or report--<uuid>
+curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
+    "$EDGEGUARD_API_BASE/stix/export/report/cisa_ics:ICSA-26-281-02" | jq .
 ```
+
+`GET /reports?linked=true` (REST) lists the report records newest first;
+each `record_ref` there is a `report` identifier.
 
 The response is always a STIX 2.1 `bundle` with
 `Content-Type: application/stix+json;version=2.1`. When the server sets
@@ -123,7 +144,10 @@ Every bundle carries:
   earlier time than the indicator's latest report (it can add
   provenance or raise `confidence`), a change of
   `EDGEGUARD_AGING_RETIRE_DAYS` (the projected `valid_until`), and a
-  change of an endpoint's TLP (a relationship's `object_marking_refs`).
+  change of an endpoint's TLP (a relationship's `object_marking_refs`),
+  and an operator's `clear --label` of a label a report links to: it
+  deletes the report's links to those nodes without moving the report's
+  `modified` until the next full sync rebuilds every link.
   A consumer that must see those compares objects rather than keying on
   (`id`, `modified`) alone
 - `objects: [...]` — SDOs + SROs for the seed and its neighborhood,
@@ -143,7 +167,8 @@ the four STIX 2.1 TLP marking ids, derived from the node's `tlp`
 property (`white`/`clear` → TLP:WHITE, `green`, `amber`, `red`;
 `amber+strict` has no STIX 2.1 built-in and is exported as TLP:RED;
 an unrecognised level is exported as TLP:AMBER; a node without `tlp`
-receives the deployment default `EDGEGUARD_DEFAULT_TLP`). Relationship
+receives the deployment default `EDGEGUARD_DEFAULT_TLP`, except a
+`report`, which is then marked TLP:AMBER, below). Relationship
 objects carry the most restrictive marking of their two endpoints and of
 the relationship's own `tlp`: a curated-package link carries the
 package's level, so it is never exported less restricted than the
@@ -264,7 +289,7 @@ no `valid_until`. `revoked` is never set: a retired indicator expires, it is not
   "target_ref": "attack-pattern--…",
   "confidence": 95,
   "external_references": [
-    {"source_name": "mitre_attck", "external_id": "G0016", "url": "https://attack.mitre.org/groups/G0016/"},
+    {"source_name": "mitre_attck", "external_id": "G0016", "url": "https://attack.mitre.org/groups/G0016"},
     {"source_name": "alienvault_otx", "external_id": "5f3c…", "url": "https://otx.alienvault.com/pulse/5f3c…"}
   ],
   "x_edgeguard_match_type": "mitre_explicit",
@@ -273,6 +298,139 @@ no `valid_until`. `revoked` is never set: a retired indicator expires, it is not
   "x_edgeguard_misp_event_ids": ["135", "140"]
 }
 ```
+
+### Report records — the `report` SDO
+
+A report record EdgeGuard holds (an OTX pulse, a CISA ICS advisory) is
+exported as a STIX `report` by `/stix/export/report/{identifier}`; at
+`depth=2` a `cve` bundle also holds the CISA ICS advisories on that CVE
+(the first `limit` by record reference), each the same object as its own
+`report` export. An OTX pulse joins no other bundle: it can name 2,000
+indicators, and one indicator sits in up to 33 pulses; `GET /reports`
+and `/search/indicator` (REST) find the pulses of an indicator.
+
+- `id` is `report--` + the report node's `uuid`, which is also the uuid of
+  its MISP Event Report.
+- `name` is the record's title; a restricted report, or one without a
+  title, is named after the record: `AlienVault OTX pulse <pulse id>`,
+  `CISA ICS advisory <advisory id>`.
+- `description` is the record's summary (at most 500 characters,
+  `x_edgeguard_truncated_fields` names `summary` when it was cut, and
+  `x_edgeguard_description_length` gives the length of the whole text).
+- `report_types` is `["threat-report"]` for a pulse and
+  `["vulnerability"]` for an advisory.
+- `published` is the record's date; without one, its last modification,
+  else `created`, both marked `x_edgeguard_published_estimated: true`.
+- `object_refs` name what the record links to in the graph (§ 2,
+  `report_object_refs`): for a pulse the malware, intrusion-sets,
+  indicators, vulnerabilities, attack-patterns and sector identities, for
+  an advisory its vulnerabilities and deployment-sector identities. They
+  come from the graph only, never from `depth` or `limit`, so one version
+  of a report (`id`, `modified`) has one list; they are sorted by id and
+  may name objects that are not in the bundle. Each link type has a fixed
+  cap per report (2,000 indicators, 1,000 vulnerabilities, 500 of each
+  other type); a type over its cap keeps its first targets and sets
+  `x_edgeguard_object_refs_truncated: true`. For indicators the
+  record's own list comes first (a pulse lists at most 2,000 of its
+  indicators; the others are joined from the indicators' own OTX
+  records), each part by type and value. `x_edgeguard_object_ref_counts`
+  gives the number of linked objects per link type. Only nodes EdgeGuard
+  created or enriched are named, never a partner's node.
+- No relationship object is emitted for a report's links: the links are
+  its `object_refs` (STIX 2.1 has no relationship from a `report`).
+- A report that links to no exported object is not exported: the answer
+  is the empty bundle (the producer identity, the extension definition
+  and its marking) with the header `X-EdgeGuard-Report-Unlinked: true`
+  (STIX 2.1 requires at least one `object_refs` entry). An unknown
+  identifier gives the same empty bundle without the header.
+- **TLP.** The marking is the record's level; a record without a known
+  level is marked TLP:AMBER, not the deployment default. A restricted
+  report (TLP:AMBER, TLP:RED, `amber+strict` as TLP:RED, or no level)
+  carries no text: no `description`, `labels`, stated lists or reference
+  URLs, and the record's name. Its counts, dates and `object_refs` stay,
+  under the marking.
+- `external_references`: the record's page (OTX or cisa.gov); the MISP
+  Event Report page (`source_name` `misp`) when the server sets
+  `EDGEGUARD_MISP_PUBLIC_URL` (opening it needs an account on that MISP);
+  for an open advisory its CSAF document; for an open pulse its reference
+  URLs (`source_name` `reference`); at most 20.
+- `labels` are an open pulse's tags.
+- Extension properties of every report: `x_edgeguard_revision`,
+  `x_edgeguard_last_modified`, `x_edgeguard_object_ref_counts`,
+  `x_edgeguard_cited_ids` (the ATT&CK ids the pulse cited that ATT&CK
+  revoked into a referenced technique), for a pulse
+  `x_edgeguard_indicator_count` and `x_edgeguard_indicators_listed`, for
+  an advisory `x_edgeguard_advisory_kind` (`ICSA`, `ICSMA`),
+  `x_edgeguard_cve_count` and `x_edgeguard_product_count`; of an open
+  report also its stated lists: `x_edgeguard_industries`,
+  `x_edgeguard_targeted_countries`, `x_edgeguard_targeted_country_codes`,
+  `x_edgeguard_adversary` (pulse), `x_edgeguard_csaf_version`,
+  `x_edgeguard_vendors`, `x_edgeguard_products`,
+  `x_edgeguard_deployment_sectors`, `x_edgeguard_deployment_zones`,
+  `x_edgeguard_deployment_countries`,
+  `x_edgeguard_deployment_country_codes`,
+  `x_edgeguard_vendor_headquarters`, `x_edgeguard_vendor_headquarters_codes`
+  (advisory), and `x_edgeguard_zones` for a pulse's sectors.
+- `x_edgeguard_advises_on_cve` (an open advisory): per referenced CVE,
+  sorted by `cve_id`, what the advisory states of it:
+  `remediation_categories` (CSAF's categories such as `vendor_fix`),
+  `affected_product_names` (the first 10), `affected_product_count`,
+  `affected_products_truncated` and `summary_truncated`. The advisory's
+  own text per CVE stays in REST and GraphQL.
+- `created` is when EdgeGuard first stored the record, `modified` the
+  latest of `created`, the node's last write and the last change of its
+  links (`links_updated_at`, which every writer of a report's links
+  stamps, the merges of actor and malware duplicates included).
+
+```json
+{
+  "type": "report",
+  "id": "report--286d25ec-e99b-5bd4-8e6e-f5d2ec7ae2b4",
+  "name": "Grid Protection Alliance openPDC and openHistorian",
+  "report_types": ["vulnerability"],
+  "published": "2026-10-08T06:00:00Z",
+  "object_refs": ["identity--…", "vulnerability--…", "vulnerability--…"],
+  "object_marking_refs": ["marking-definition--613f2e26-407d-48c7-9eca-b8e91df99dc9"],
+  "external_references": [
+    {"source_name": "cisa_ics", "external_id": "ICSA-26-281-02",
+     "url": "https://www.cisa.gov/news-events/ics-advisories/icsa-26-281-02"},
+    {"source_name": "cisa_ics", "description": "CSAF document", "url": "https://raw.githubusercontent.com/…/icsa-26-281-02.json"}
+  ],
+  "x_edgeguard_object_ref_counts": {"ADVISES_ON_CVE": 6, "STATES_DEPLOYMENT_SECTOR": 1},
+  "x_edgeguard_advises_on_cve": [
+    {"cve_id": "CVE-…", "remediation_categories": ["vendor_fix"], "affected_product_names": ["…"],
+     "affected_product_count": 2, "affected_products_truncated": false, "summary_truncated": false}
+  ],
+  "x_edgeguard_deployment_zones": ["energy"]
+}
+```
+
+### Node facts (version 1.8.0)
+
+Besides the report properties, version 1.8.0 declares the facts of the
+source records on the other objects, each present when the node holds it:
+on a `vulnerability` NVD's `x_edgeguard_nvd_vuln_status`, the reference
+URLs by tag (`x_edgeguard_exploit_urls`, `x_edgeguard_patch_urls`,
+`x_edgeguard_advisory_urls`, each with its `_truncated` flag, and
+`x_edgeguard_reference_urls_truncated`), the CNA's
+`x_edgeguard_cna_vendors` and `x_edgeguard_cna_products`, the names of
+the CWE ids (`x_edgeguard_cwe_names`), CISA KEV's
+`x_edgeguard_cisa_short_description` (with its flag),
+`x_edgeguard_cisa_notes` (with its flag), `x_edgeguard_cisa_forensic_triage`,
+`x_edgeguard_cisa_vendor_project` and `x_edgeguard_cisa_product`, and the
+CVSS record that gives `x_edgeguard_cvss_score`
+(`x_edgeguard_cvss_scored_by`). `x_edgeguard_affected_products` holds CPE
+strings only; the product names a CISA ICS advisory states stay on the
+advisory (`x_edgeguard_advises_on_cve`). On `vulnerability`, `malware`,
+`intrusion-set`, `attack-pattern`, `x-mitre-tactic` and `tool`:
+`x_edgeguard_description_truncated` and `x_edgeguard_description_length`
+(whether the description was cut, and the length of the whole source
+text). On the ATT&CK objects: `x_edgeguard_platforms` (attack-pattern,
+malware, tool), `x_edgeguard_attack_domains` (intrusion-set, malware,
+tool), `x_edgeguard_attack_url` (the object's ATT&CK page) and
+`x_edgeguard_revoked_ids` (the ATT&CK ids revoked into the object). On an
+`indicator` of a file hash: `x_edgeguard_file_md5`,
+`x_edgeguard_file_sha1` and `x_edgeguard_file_size`.
 
 ### Provenance — the producer `identity`
 
@@ -319,7 +477,8 @@ extension properties** of the STIX 2.1 extension
 definition version: 1.1.0 the relationship provenance properties, 1.2.0 the record status, 1.3.0
 `x_edgeguard_cited_ids` and `x_edgeguard_merged_from`, 1.4.0 EPSS and SSVC, 1.5.0
 `x_edgeguard_evidence_types`, 1.6.0 `x_edgeguard_description_source`, 1.7.0 the aging
-properties of an indicator). The definition
+properties of an indicator, 1.8.0 the `report` properties and the node facts above). The
+definition
 object is included in every bundle; its `extension_properties` lists
 every property name EdgeGuard can emit, and two it does not emit:
 `x_edgeguard_git_sha` and `x_edgeguard_generated_at` (declaring a property
@@ -350,7 +509,8 @@ for enrichment and analyst UIs.
 | `indicator` | seed + `INDICATES→Malware`                     | CVE, technique, sector, campaign edges    |
 | `actor`     | seed + attributed Malware                      | actor techniques, mal→tech chain, campaigns, `USES_MALWARE` / `USES_TOOL` software, exploited CVEs, targeted sectors |
 | `technique` | seed + ThreatActors that employ it             | Malware, Tools, Indicators, parent and sub-techniques |
-| `cve`       | seed + its Indicators (both links below)       | exploiting ThreatActors and Malware, affected Sectors |
+| `cve`       | seed + its Indicators (both links below)       | exploiting ThreatActors and Malware, affected Sectors, the CISA ICS advisories on it (`report`) |
+| `report`    | the `report` + its malware and intrusion-sets (pulse) or vulnerabilities (advisory) | indicators, vulnerabilities, attack-patterns, sector identities (pulse); deployment-sector identities (advisory) |
 
 An indicator is linked to a CVE in two ways, both exported as `indicator related-to vulnerability`:
 the CVEs named in the same OTX report as the indicator (`INDICATES`, `x_edgeguard_match_type`
@@ -386,6 +546,11 @@ natural key before the bound is applied, so truncation is
 deterministic. Values outside `[1, 500]` are rejected with `422`; the
 bounds are advertised by `/stix/types` (`default_limit`, `max_limit`).
 
+For a `report`, `depth` and `limit` bound only the objects the bundle
+includes (per link type, the first `limit` in the order of its
+`object_refs`, the record's own indicators first); the `report` itself
+and its `object_refs` are the same at every `depth` and `limit`.
+
 Relationship types follow the STIX 2.1 relationship summary table for
 each (source, target) pair: `indicator indicates malware /
 attack-pattern`, `intrusion-set uses malware` (the graph's
@@ -413,14 +578,19 @@ scripts/resilmesh_stix_smoke.sh               # depth=2, pretty
 scripts/resilmesh_stix_smoke.sh --depth 1     # depth=1, minimal
 scripts/resilmesh_stix_smoke.sh --no-pretty   # raw JSON on stdout
 scripts/resilmesh_stix_smoke.sh --actor "Lazarus Group" --cve CVE-2017-0144
+scripts/resilmesh_stix_smoke.sh --report cisa_ics:ICSA-26-281-02
 ```
 
 The script reads `/stix/types` first, then exports one object of every
 listed type: the actor `APT28`, the technique `T1059`, the CVE
 `CVE-2021-44228` (all three are in a baseline graph) and the newest
-indicator `GET /indicators?limit=1` returns; `--actor`, `--technique`,
-`--cve` and `--indicator` name others. A type without one of these
-identifiers is exported at its `/stix/types` example. Each export must
+indicator `GET /indicators?limit=1` returns, and the newest report with
+at least one link `GET /reports?linked=true&limit=1` returns; `--actor`,
+`--technique`, `--cve`, `--indicator` and `--report` name others. A
+failed report lookup, or a graph without a linked report, fails the
+check ("no linked report"); the `report` example of `/stix/types` is
+never used. Another type without one of these identifiers is exported at
+its `/stix/types` example. Each export must
 answer HTTP 200 with a STIX bundle that holds at least one object besides
 the producer identity, the extension definition and the TLP marking
 definitions: a bundle holding only those means the identifier is not in
@@ -488,6 +658,7 @@ Notes:
   | `malware`, `intrusion-set`, `tool`, `campaign`, `identity` (sector) | `{name}` |
   | `attack-pattern` | `{mitre_id}` |
   | `vulnerability` | `{cve_id}` |
+  | `report` | `{record_ref}` (the report node's `uuid`) |
   | `relationship` | `{source_ref}\|{relationship_type}\|{target_ref}` |
 
 - **External references.** A relationship cites EdgeGuard's own source
@@ -496,7 +667,14 @@ Notes:
   `attack-pattern` carries a `mitre-attack` reference (the ATT&CK id
   and its page), and so does a `tool` whose ATT&CK software id (S
   followed by four digits) is known; a `vulnerability` carries a `cve`
-  reference (the CVE id and its NVD page).
+  reference (the CVE id and its NVD page). An ATT&CK page takes ATT&CK's
+  own form, without a trailing slash (`https://attack.mitre.org/techniques/T1566/001`).
+  A `report` cites its record's page (§ 4).
+- **A report's links are `object_refs`.** STIX 2.1 defines no
+  relationship from a `report`, and a report is a version of one record,
+  so its links are its `object_refs`, read from the graph with fixed caps
+  (§ 4). EdgeGuard has no STIX importer, and its ATT&CK collector ignores
+  the `report` objects of ATT&CK's own bundles.
 - **One top-level property extension.** Every `x_edgeguard_*` property
   sits at the top level of its object and is declared by one
   `extension-definition` of type `toplevel-property-extension` (§ 4), so
@@ -513,6 +691,8 @@ Notes:
   |-------|--------|
   | SDO `created` | the node's `first_imported_at`, else its `created_at` (a campaign, or a sector created by the sync) |
   | SDO `modified` | the later of `created` and the node's `last_updated` |
+  | `report` `modified` | the latest of `created`, the node's `last_updated` and `links_updated_at` (the last change of its links) |
+  | `report` `published` | the record's date, else its last modification, else `created` (the latter two marked `x_edgeguard_published_estimated`) |
   | `indicator` `modified` | the latest of `created`, `last_recorded_at` (the latest MISP record of a report) and `aging_since` (the latest change of its aging state) |
   | SRO `created` | the relationship's `created_at`, else its `imported_at` |
   | SRO `modified` | the later of `created` and the relationship's `updated_at` |
@@ -540,11 +720,15 @@ Notes:
   exactly `limit` objects may have been cut; the response does not say
   so.
 - **ATT&CK ids on groups and malware.** Intrusion-sets and malware carry
-  no `mitre-attack` reference: the exporter writes one for an
-  `attack-pattern`, an `x-mitre-tactic` and a `tool` only, although the
-  graph's ThreatActor and Malware nodes from ATT&CK hold their group or
-  software id (`mitre_id`, `G…` / `S…`); adding the reference is a change
-  in the exporter.
+  their ATT&CK page as `x_edgeguard_attack_url` but no `mitre-attack`
+  reference: the exporter writes one for an `attack-pattern`, an
+  `x-mitre-tactic` and a `tool` only, although the graph's ThreatActor
+  and Malware nodes from ATT&CK hold their group or software id
+  (`mitre_id`, `G…` / `S…`); adding the reference is a change in the
+  exporter.
+- **Pulses in other bundles.** An OTX pulse (`ThreatReport`) is exported
+  only by its own `report` export, never inside an indicator, actor or
+  CVE bundle (§ 4).
 - **Bitcoin addresses.** STIX 2.1 has no Cyber-observable type for a
   bitcoin address, so such an indicator uses the custom pattern
   `[x-edgeguard-observable:value = '…']`: valid under the patterning
@@ -556,7 +740,7 @@ For anything surprising, file an issue with `stix-exporter` in the title.
 
 | Concern                                      | Owner     |
 |-----------------------------------------------|-----------|
-| Threat-intel graph (Indicator, Actor, Malware, Technique, Tool, Campaign) and the CVE + CVSS nodes EdgeGuard writes from NVD, CISA KEV and CISA ICS (shared labels: `edgeguard_managed` when EdgeGuard created them, `edgeguard_enriched` when a partner did) | EdgeGuard |
+| Threat-intel graph (Indicator, Actor, Malware, Technique, Tool, Campaign), the report records (ThreatReport: OTX pulses; VulnerabilityAdvisory: CISA ICS advisories) and the CVE + CVSS nodes EdgeGuard writes from NVD, CISA KEV and CISA ICS (shared labels: `edgeguard_managed` when EdgeGuard created them, `edgeguard_enriched` when a partner did) | EdgeGuard |
 | Asset layer and scanner findings (Host, Device, IP, SoftwareVersion, Vulnerability) | ResilMesh |
 | The STIX exporter itself                      | EdgeGuard |
 | Downstream scoring / alerting on received bundles | ResilMesh |
@@ -571,6 +755,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Report records: the `report` type (`/stix/export/report/`, `report_object_refs` in `/stix/types`), its `report` SDO (name and published fallbacks, graph-only `object_refs` with fixed caps and the record's own indicators first, no relationship objects, the unlinked header, TLP:AMBER without a level and no text below green, `x_edgeguard_advises_on_cve`), CISA ICS advisories in `cve` bundles, extension definition 1.8.0 with the node facts of the NVD, KEV and ATT&CK records, ATT&CK page URLs without a trailing slash, and the smoke script's `--report`.
 - 2026-11-28 — Wording: the SSVC extension properties are CISA's SSVC decision points.
 - 2026-11-02 — ATT&CK ids on groups and malware: the graph's ThreatActor and Malware nodes from ATT&CK hold their id (`mitre_id`), and the missing `mitre-attack` reference is a gap of the exporter (the text said the nodes hold no id). `valid_until`: an indicator the aging rule has not evaluated carries none (the text named indicators written before the rule existed).
 - 2026-10-25 — `x_edgeguard_sources` named as canonical source ids, with a pointer to the list of sources and their variants.

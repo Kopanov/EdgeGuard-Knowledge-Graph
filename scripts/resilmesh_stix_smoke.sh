@@ -19,12 +19,16 @@
 #   scripts/resilmesh_stix_smoke.sh --depth 1        # minimal bundles
 #   scripts/resilmesh_stix_smoke.sh --no-pretty      # raw JSON (pipe-friendly)
 #   scripts/resilmesh_stix_smoke.sh --actor "Lazarus Group" --cve CVE-2017-0144
+#   scripts/resilmesh_stix_smoke.sh --report cisa_ics:ICSA-26-281-02
 #
 # Identifiers (each exists in a baseline graph; override with a flag):
 #   --actor NAME        default APT28
 #   --technique ID      default T1059
 #   --cve ID            default CVE-2021-44228
 #   --indicator VALUE   default: the newest indicator GET /indicators?limit=1 returns
+#   --report REF        default: the newest linked report GET /reports?linked=true&limit=1
+#                       returns (a record reference, e.g. cisa_ics:ICSA-26-281-02); a failed
+#                       lookup or none fails the check, never the /stix/types example
 # A type /stix/types lists without an identifier here is exported at its
 # /stix/types example.
 #
@@ -51,6 +55,7 @@ ACTOR="APT28"
 TECHNIQUE="T1059"
 CVE="CVE-2021-44228"
 INDICATOR=""
+REPORT=""
 
 usage() {
     # The header comment above, without the leading "# ".
@@ -72,6 +77,7 @@ while [[ $# -gt 0 ]]; do
         --technique) need_value "$@"; TECHNIQUE="$2"; shift 2 ;;
         --cve)       need_value "$@"; CVE="$2"; shift 2 ;;
         --indicator) need_value "$@"; INDICATOR="$2"; shift 2 ;;
+        --report)    need_value "$@"; REPORT="$2"; shift 2 ;;
         --no-pretty) PRETTY=0; shift ;;
         -h|--help)   usage ;;
         *)           echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -144,6 +150,18 @@ lookup_indicator() {
     echo "$body" | jq -r '.indicators[0].value // empty'
 }
 
+# The newest report with at least one link, unless --report names one. An unlinked report
+# exports an empty bundle (X-EdgeGuard-Report-Unlinked), so only a linked one is picked.
+lookup_report() {
+    local body
+    if ! body=$(curl --silent --show-error --fail \
+        -H "X-API-Key: $API_KEY" \
+        "$API_BASE/reports?linked=true&limit=1"); then
+        return 1
+    fi
+    echo "$body" | jq -r '.reports[0].record_ref // empty'
+}
+
 # ---------------------------------------------------------------------------
 # 2. One export per type
 # ---------------------------------------------------------------------------
@@ -165,6 +183,25 @@ for ot in "${OBJECT_TYPES[@]}"; do
             if [[ -z "$identifier" ]]; then
                 echo "▶ GET /stix/export/indicator/..."
                 echo "  ✗ no indicator to export: $reason (pass --indicator VALUE)"
+                FAILED=$((FAILED + 1))
+                echo
+                continue
+            fi
+            ;;
+        report)
+            # Never the /stix/types example: a report the graph does not hold, or one without
+            # links, exports an empty bundle.
+            identifier="$REPORT"
+            reason="GET /reports?linked=true&limit=1 returned none"
+            if [[ -z "$identifier" ]] && ! identifier=$(lookup_report); then
+                # An unreachable API, an HTTP error or a body that is not JSON is a failed lookup,
+                # not an empty graph.
+                identifier=""
+                reason="GET /reports?linked=true&limit=1 failed (unreachable, HTTP error or not JSON)"
+            fi
+            if [[ -z "$identifier" ]]; then
+                echo "▶ GET /stix/export/report/..."
+                echo "  ✗ no linked report to export: $reason (pass --report REF)"
                 FAILED=$((FAILED + 1))
                 echo
                 continue

@@ -1095,9 +1095,43 @@ class TestStixTypes:
             assert rel in returns["actor"], rel
         assert "SUBTECHNIQUE_OF" in returns["technique"]
         assert "threat actors and malware (EXPLOITS)" in returns["cve"]
-        # Every graph relationship an export walks is in the table (IN_TACTIC is a kill-chain phase).
+        assert "ADVISES_ON_CVE" in returns["cve"]
+        # Every graph relationship an export walks is in the SRO table (IN_TACTIC is a kill-chain phase) or, for the
+        # report links (2026-11-28), in ``report_object_refs``: a report's links are its object_refs, never SROs.
         walked = set(re.findall(r"\b[A-Z][A-Z_]{4,}\b", " ".join(returns.values())))
-        assert walked <= {r["graph_relationship"] for r in data["relationship_mappings"]}, walked
+        known = {r["graph_relationship"] for r in data["relationship_mappings"]} | {
+            r["graph_relationship"] for r in data["report_object_refs"]
+        }
+        assert walked <= known, walked - known
+        assert set(stix_exporter.report_links.REPORT_LINK_TYPES) <= walked, "the report entry names all 8 types"
+
+    def test_the_report_type_and_its_object_refs(self, monkeypatch):
+        """T9-18: the object types, ``report_object_refs`` == ``_REPORT_LINKS``, the example and the primary
+        relation of the report entry."""
+        data = _rest(monkeypatch, _Session()).get("/stix/types").json()
+        assert {t["name"] for t in data["object_types"]} == {"indicator", "actor", "technique", "cve", "report"}
+        report = next(t for t in data["object_types"] if t["name"] == "report")
+        assert report["example"] == "cisa_ics:ICSA-26-281-02"
+        assert "alienvault_otx:<pulse id>" in report["identifier"] and "report uuid" in report["identifier"]
+        assert report["primary_relation"] == (
+            "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)"
+        )
+        rows = data["report_object_refs"]
+        assert [
+            (r["report_label"], r["graph_relationship"], r["target_label"], r["target_type"], r["depth"], r["cap"])
+            for r in rows
+        ] == [
+            (link.label, link.relationship, link.target_label, link.stix_type, link.depth, link.cap)
+            for link in stix_exporter._REPORT_LINKS
+        ]
+        sro_types = {r["graph_relationship"] for r in data["relationship_mappings"]}
+        assert not sro_types & {r["graph_relationship"] for r in rows}, "a report link is never an SRO"
+
+    @pytest.mark.parametrize("object_type", ["campaign", "reports"])
+    def test_an_unsupported_type_names_report_in_the_fixed_text(self, monkeypatch, object_type):
+        resp = _rest(monkeypatch, _Session()).get(f"/stix/export/{object_type}/x")
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == "Unsupported object_type. Use one of: indicator, actor, technique, cve, report."
 
 
 # ---------------------------------------------------------------------------

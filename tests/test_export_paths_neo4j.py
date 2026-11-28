@@ -1100,3 +1100,164 @@ def test_full_text_search_on_the_real_indexes(client, raw_driver, rest):
             for name in sorted(_index_names(raw_driver) - before):
                 session.run(f"DROP INDEX `{name}` IF EXISTS").consume()
     assert _index_names(raw_driver) == before
+
+
+# ---------------------------------------------------------------------------
+# STIX report SDOs on stored nodes (2026-11-28; build spec PR9-4, T9-12, T9-20)
+# ---------------------------------------------------------------------------
+
+
+def _strict_stix(body):
+    import copy
+
+    import stix2
+
+    stix2.parse(copy.deepcopy(body), allow_custom=False)
+
+
+def _report_sdo(body):
+    (report,) = [o for o in body["objects"] if o["type"] == "report"]
+    return report
+
+
+def test_stix_report_exports_on_stored_nodes(client, raw_driver, rest):
+    """T9-20 (STIX part): ``/stix/export/report/`` on the stored report graph. Twice byte-identical and strictly
+    parseable; the report SDO is the same at depth 1 / limit 1; ``object_refs`` name EdgeGuard targets only (the
+    partner malware is neither referenced nor counted) and every included SDO; the amber copy has no text and is
+    marked AMBER; the undated pulse without links answers the empty bundle with the unlinked header; the advisory
+    carries its pair facts without the summary; a CVE bundle holds the three advisories on it, each as its own export,
+    and no ThreatReport."""
+    import stix2
+
+    import stix_exporter
+
+    recs = _write_report_graph(client, raw_driver)
+    a_ref = recs["a"]["record_ref"]
+    first = rest.get(f"/stix/export/report/{a_ref}")
+    second = rest.get(f"/stix/export/report/{a_ref}")
+    assert first.status_code == 200 and first.content == second.content
+    assert "X-EdgeGuard-Report-Unlinked" not in first.headers
+    body = first.json()
+    _strict_stix(body)
+    report = _report_sdo(body)
+    assert report["name"] == recs["a"]["title"] and report["report_types"] == ["threat-report"]
+    partner = stix_exporter._stix_ref_for("Malware", {"name": "partner-family"})
+    assert partner not in report["object_refs"]
+    assert report["x_edgeguard_object_ref_counts"] == {
+        "REPORTS_MALWARE": 1,
+        "REPORTS_ACTOR": 1,
+        "REPORTS_INDICATOR": 1,
+        "REPORTS_CVE": 1,
+        "REPORTS_TECHNIQUE": 13,
+        "STATES_TARGETED_SECTOR": 1,
+    }
+    assert len(report["object_refs"]) == 18 and report["object_refs"] == sorted(report["object_refs"])
+    assert report["x_edgeguard_cited_ids"] == ["T1059"]
+    included = {
+        o["id"]
+        for o in body["objects"]
+        if o["type"] not in ("report", "marking-definition", "extension-definition")
+        and o["id"] != stix_exporter.EDGEGUARD_IDENTITY_ID
+    }
+    assert included == set(report["object_refs"]), "limit 100 includes every referenced object here"
+    small = rest.get(f"/stix/export/report/{a_ref}?depth=1&limit=1").json()
+    _strict_stix(small)
+    assert _report_sdo(small) == report, "object_refs come from the graph only"
+    assert {o["type"] for o in small["objects"]} == {
+        "report",
+        "malware",
+        "intrusion-set",
+        "identity",
+        "extension-definition",
+        "marking-definition",
+    }
+
+    amber = rest.get(f"/stix/export/report/{recs['c']['record_ref']}").json()
+    _strict_stix(amber)
+    amber_report = _report_sdo(amber)
+    assert amber_report["object_marking_refs"] == [stix2.TLP_AMBER.id]
+    assert "description" not in amber_report and "labels" not in amber_report
+    assert amber_report["name"] == f"AlienVault OTX pulse {recs['c']['record_id']}"
+    assert recs["a"]["title"] not in str(amber)
+
+    unlinked = rest.get(f"/stix/export/report/{recs['d']['record_ref']}")
+    assert unlinked.status_code == 200 and unlinked.headers["X-EdgeGuard-Report-Unlinked"] == "true"
+    assert not [o for o in unlinked.json()["objects"] if o["type"] == "report"]
+
+    v = rest.get(f"/stix/export/report/{recs['v']['record_ref']}").json()
+    _strict_stix(v)
+    v_report = _report_sdo(v)
+    assert v_report["x_edgeguard_advises_on_cve"] == [
+        {
+            "cve_id": "CVE-2021-44228",
+            "summary_truncated": False,
+            "remediation_categories": ["vendor_fix"],
+            "affected_product_names": ["openPDC"],
+            "affected_product_count": 1,
+            "affected_products_truncated": False,
+        }
+    ]
+
+    cve = rest.get("/stix/export/cve/CVE-2021-44228").json()
+    _strict_stix(cve)
+    advisories = {o["id"]: o for o in cve["objects"] if o["type"] == "report"}
+    assert len(advisories) == 3
+    for key in ("v", "w", "x"):
+        own = _report_sdo(rest.get(f"/stix/export/report/{recs[key]['record_ref']}").json())
+        assert advisories[own["id"]] == own, key
+    assert all(o["report_types"] == ["vulnerability"] for o in advisories.values())
+    shallow = rest.get("/stix/export/cve/CVE-2021-44228?depth=1").json()
+    assert not [o for o in shallow["objects"] if o["type"] == "report"]
+
+
+def test_object_refs_keep_the_records_own_list_ahead_of_the_join_members(client, raw_driver):
+    """T9-12 on Neo4j: a pulse with 2,000 listed (``source_report``) and 1,000 join (``otx_pulse_attribute``) indicator
+    links whose join members sort first by key: the 2,000 listed ones are referenced, the flag is set and the count is
+    3,000; Query B includes the first ``limit`` listed ones by ``(indicator_type, value)``; a partner indicator is
+    neither referenced nor counted."""
+    import report_records as rr
+    from stix_exporter import StixExporter, _stix_ref_for
+
+    ref = "alienvault_otx:" + "c" * 24
+    with raw_driver.session() as session:
+        session.run(
+            f"""
+            CREATE (r:ThreatReport:{LABEL} {{record_ref: $ref, record_id: $rid, uuid: $uuid, tlp: 'white',
+                    edgeguard_managed: true, title: 'capped pulse', source: ['alienvault_otx'],
+                    published: datetime('2026-11-01T00:00:00Z'), first_imported_at: datetime('2026-11-02T00:00:00Z'),
+                    last_updated: datetime('2026-11-03T00:00:00Z'), links_updated_at: datetime('2026-11-04T00:00:00Z'),
+                    indicator_count: 3001, indicators_listed: 2000}})
+            WITH r
+            UNWIND range(0, 2999) AS k
+            CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain',
+                    value: CASE WHEN k < 2000 THEN 'z' ELSE 'a' END + right('0000' + toString(k), 5) + '.example',
+                    uuid: 'u-cap-' + toString(k), edgeguard_managed: true}})
+            CREATE (r)-[:REPORTS_INDICATOR {{edgeguard_managed: true,
+                    match_type: CASE WHEN k < 2000 THEN 'source_report' ELSE 'otx_pulse_attribute' END}}]->(i)
+            WITH r LIMIT 1
+            CREATE (p:Indicator:{LABEL} {{indicator_type: 'domain', value: '0-partner.example', uuid: 'u-cap-partner'}})
+            CREATE (r)-[:REPORTS_INDICATOR {{match_type: 'source_report'}}]->(p)
+            """,
+            ref=ref,
+            rid="c" * 24,
+            uuid=rr.report_uuid(ref, "ThreatReport"),
+        ).consume()
+    exporter = StixExporter(client)
+    bundle = exporter.export_report(ref, limit=500)
+    _strict_stix(bundle)
+    report = _report_sdo(bundle)
+    listed = {
+        _stix_ref_for("Indicator", {"indicator_type": "domain", "value": f"z{k:05d}.example"}) for k in range(2000)
+    }
+    joined = {
+        _stix_ref_for("Indicator", {"indicator_type": "domain", "value": f"a{k:05d}.example"})
+        for k in range(2000, 3000)
+    }
+    assert set(report["object_refs"]) == listed and not joined & set(report["object_refs"])
+    assert _stix_ref_for("Indicator", {"indicator_type": "domain", "value": "0-partner.example"}) not in listed
+    assert report["x_edgeguard_object_refs_truncated"] is True
+    assert report["x_edgeguard_object_ref_counts"]["REPORTS_INDICATOR"] == 3000
+    included = {o["id"] for o in bundle["objects"] if o["type"] == "indicator"}
+    assert included == {
+        _stix_ref_for("Indicator", {"indicator_type": "domain", "value": f"z{k:05d}.example"}) for k in range(500)
+    }

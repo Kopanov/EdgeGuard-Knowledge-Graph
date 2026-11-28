@@ -96,8 +96,12 @@ def test_ids_and_non_ids(value, expected):
     assert attack_page_url(value) == expected
 
 
-def test_the_stix_export_reads_the_same_table_and_keeps_its_form():
+def test_the_stix_export_takes_the_same_form():
+    """2026-11-28: the STIX export's ATT&CK pages (a relationship's ``mitre_attck`` records, a tool's reference) are
+    ``attack_page_url``, ATT&CK's own form without a trailing slash, the value of the ``attack_url`` node property."""
     import stix_exporter
 
-    assert stix_exporter._ATTACK_URL_PATHS is attack_urls.ATTACK_URL_PATHS
-    assert stix_exporter._record_url("mitre_attck", "T1566.001") == "https://attack.mitre.org/techniques/T1566/001/"
+    for record_id in ("T1566.001", "T1059", "TA0001", "G0016", "S0002", "M1032", "C0047", "not-an-id", "T1234.567x"):
+        assert stix_exporter._record_url("mitre_attck", record_id) == attack_urls.attack_page_url(record_id)
+    assert stix_exporter._record_url("mitre_attck", "T1566.001") == "https://attack.mitre.org/techniques/T1566/001"
+    assert not hasattr(stix_exporter, "_ATTACK_URL_PATHS")

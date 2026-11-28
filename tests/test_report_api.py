@@ -263,7 +263,13 @@ _ROUTE_REQUESTS: Dict[tuple, List[tuple]] = {
     ],
     ("GET", "/stix/export/{object_type}/{identifier:path}"): [
         ("get", f"/stix/export/{path}", {})
-        for path in ("indicator/203.0.113.5", "actor/APT28", "technique/T1059", "cve/CVE-2021-44228")
+        for path in (
+            "indicator/203.0.113.5",
+            "actor/APT28",
+            "technique/T1059",
+            "cve/CVE-2021-44228",
+            "report/alienvault_otx:6759e5dfca3e1d4cf399f586",
+        )
     ],
     ("GET", "/actors/{name}/summary"): [("get", "/actors/APT28/summary", {})],
 }
@@ -292,7 +298,8 @@ _MUST_ANSWER = {
 # Routes that may answer otherwise to rows of nothing but report nodes:
 _MAY_FAIL = {
     # The STIX exporter reads typed columns of its own statements; a report node in every column makes it fail
-    # (500, a fixed text). Its report path is PR9-4's (its own tests); here only "no marker in the body" counts.
+    # (500, a fixed text). Its report path has its own tests (tests/test_stix_report_export.py); here only "no marker
+    # in the body" counts, for every object type including report.
     ("GET", "/stix/export/{object_type}/{identifier:path}"),
 }
 

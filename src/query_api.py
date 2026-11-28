@@ -2178,8 +2178,13 @@ async def stix_types(request: Request):
     ``relationship_mappings`` lists the STIX relationship each graph
     relationship becomes — derived from the exporter's own table
     (``stix_exporter.stix_relationship_mappings``).
+
+    2026-11-28: the ``report`` type (an OTX pulse, a CISA ICS advisory) and
+    ``report_object_refs``, the report links a report SDO's ``object_refs``
+    name (``stix_exporter.report_object_ref_mappings``): references, never
+    relationship objects.
     """
-    from stix_exporter import stix_relationship_mappings
+    from stix_exporter import report_object_ref_mappings, stix_relationship_mappings
 
     return {
         "media_type": "application/stix+json;version=2.1",
@@ -2229,14 +2234,33 @@ async def stix_types(request: Request):
                 "returns": (
                     "CVE + its indicators (EXPLOITS, only an indicator whose own MISP record tags the CVE, "
                     "which EdgeGuard's collectors do not write; INDICATES, an indicator named in the same OTX "
-                    "report), threat actors and malware (EXPLOITS) + affected sectors (AFFECTS)"
+                    "report), threat actors and malware (EXPLOITS) + affected sectors (AFFECTS) + the CISA ICS "
+                    "advisories on it (ADVISES_ON_CVE, report SDOs, depth 2)"
                 ),
                 "primary_relation": "indicators related-to CVE",
+            },
+            {
+                "name": "report",
+                "identifier": (
+                    "report record reference (alienvault_otx:<pulse id>, cisa_ics:<advisory id>) or report uuid"
+                ),
+                "example": "cisa_ics:ICSA-26-281-02",
+                "returns": (
+                    "report SDO whose object_refs name, for an OTX pulse (ThreatReport), REPORTS_MALWARE malware, "
+                    "REPORTS_ACTOR intrusion-sets, REPORTS_INDICATOR indicators, REPORTS_CVE vulnerabilities, "
+                    "REPORTS_TECHNIQUE attack-patterns and STATES_TARGETED_SECTOR identities, and for a CISA ICS "
+                    "advisory (VulnerabilityAdvisory) ADVISES_ON_CVE vulnerabilities and STATES_DEPLOYMENT_SECTOR "
+                    "identities; the referenced objects up to limit per type (malware, intrusion-sets and an "
+                    "advisory's vulnerabilities at depth 1), no relationship objects"
+                ),
+                "primary_relation": "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)",
             },
         ],
         # Graph relationship → STIX relationship, in graph direction; pairs not listed are
         # exported as ``related-to``.
         "relationship_mappings": stix_relationship_mappings(),
+        # Report link → the STIX type a report's ``object_refs`` name (2026-11-28); never an SRO.
+        "report_object_refs": report_object_ref_mappings(),
     }
 
 
@@ -2286,7 +2310,25 @@ async def stix_export(
       own MISP record tags the CVE, which EdgeGuard's collectors do not
       write; INDICATES, an indicator named in the same OTX report,
       2026-10-18), threat actors and malware (EXPLOITS) + affected sectors
-      (AFFECTS).
+      (AFFECTS) + at ``depth=2`` the CISA ICS advisories on it
+      (ADVISES_ON_CVE, report SDOs, the first ``limit`` by record reference).
+    - ``report`` — ``identifier`` is a report record reference
+      (``alienvault_otx:<pulse id>``, ``cisa_ics:<advisory id>``), a report
+      uuid or ``report--<uuid>`` (2026-11-28). Returns the ``report`` SDO,
+      whose ``object_refs`` name what the record links to (from the graph
+      only, with fixed caps; they may name objects outside the bundle):
+      for an OTX pulse REPORTS_MALWARE malware, REPORTS_ACTOR
+      intrusion-sets, REPORTS_INDICATOR indicators (the record's own list
+      first), REPORTS_CVE vulnerabilities, REPORTS_TECHNIQUE
+      attack-patterns, STATES_TARGETED_SECTOR identities; for a CISA ICS
+      advisory ADVISES_ON_CVE vulnerabilities and STATES_DEPLOYMENT_SECTOR
+      identities. The referenced objects are included up to ``limit`` per
+      type (``depth=1``: malware, intrusion-sets and an advisory's
+      vulnerabilities only); no relationship object is emitted. A report
+      that refers to no exported object answers the empty bundle with the
+      header ``X-EdgeGuard-Report-Unlinked: true``. A restricted report
+      (amber, red or no TLP) carries no title, summary or tags and is
+      marked TLP:AMBER (TLP:RED for amber+strict and red).
 
     The same neighbourhoods are listed by ``GET /stix/types`` (``returns``),
     with the STIX relationship each graph relationship becomes
@@ -2328,6 +2370,7 @@ async def stix_export(
     _require_neo4j()
 
     exporter = StixExporter(neo4j_client)
+    report_unlinked = False
     try:
         ot = object_type.lower()
         if ot == "indicator":
@@ -2360,6 +2403,10 @@ async def stix_export(
             # READ-side canonicalization: 'cve 2021 44228' / en-dash paste
             # variants → 'CVE-2021-44228' (graph stores uppercase CVE ids).
             bundle = exporter.export_cve(normalize_cve_id(identifier) or identifier, depth=depth, limit=limit)
+        elif ot == "report":
+            # 2026-11-28: a record_ref (exact), a uuid or report--<uuid> (report_queries.report_identifier).
+            report = exporter.report_export(identifier, depth=depth, limit=limit)
+            bundle, report_unlinked = report.bundle, report.unlinked
         else:
             # Static error string (no f-string interpolation of the URL
             # path parameter). Every other HTTPException in this file uses
@@ -2368,7 +2415,7 @@ async def stix_export(
             # project convention.
             raise HTTPException(
                 status_code=400,
-                detail="Unsupported object_type. Use one of: indicator, actor, technique, cve.",
+                detail="Unsupported object_type. Use one of: indicator, actor, technique, cve, report.",
             )
     except HTTPException:
         raise
@@ -2376,12 +2423,18 @@ async def stix_export(
         _raise_api_error(exc, "STIX export failed")
 
     # The build that served the bundle travels as a header, not in the bundle: an object in it
-    # changes only when the graph changes.
+    # changes only when the graph changes. A report that refers to no exported object answers the
+    # empty bundle with ``X-EdgeGuard-Report-Unlinked: true`` (2026-11-28); an unknown one without it.
+    headers: Dict[str, str] = {}
     git_sha = deployed_git_sha()
+    if git_sha:
+        headers["X-EdgeGuard-Git-Sha"] = git_sha
+    if report_unlinked:
+        headers["X-EdgeGuard-Report-Unlinked"] = "true"
     return _JSON(
         content=bundle,
         media_type=StixExporter.MEDIA_TYPE,
-        headers={"X-EdgeGuard-Git-Sha": git_sha} if git_sha else None,
+        headers=headers or None,
     )
 
 

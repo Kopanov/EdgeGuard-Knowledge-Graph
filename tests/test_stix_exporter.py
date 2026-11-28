@@ -1355,7 +1355,7 @@ def test_a_rejected_cve_exports_its_status_and_parses_strictly():
     assert vulnerability["extensions"] == {EDGEGUARD_EXTENSION_ID: {"extension_type": "toplevel-property-extension"}}
     definition = next(o for o in bundle["objects"] if o["type"] == "extension-definition")
     assert "x_edgeguard_status" in definition["extension_properties"]
-    assert (definition["version"], definition["modified"][:10]) == ("1.7.0", "2026-10-16")
+    assert (definition["version"], definition["modified"][:10]) == ("1.8.0", "2026-11-28")
     parsed = stix2.parse(bundle)  # strict: allow_custom defaults to False
     assert next(o for o in parsed.objects if o.type == "vulnerability")["x_edgeguard_status"] == ["rejected"]
 
@@ -2067,7 +2067,7 @@ def test_tool_carries_its_attack_reference_and_keeps_its_id():
     sdo = StixExporter(object())._tool_sdo(dict(_TOOL))
     assert sdo["id"] == _deterministic_id("tool", "net"), "the documented id exception stays"
     assert sdo["external_references"] == [
-        {"source_name": "mitre-attack", "external_id": "S0039", "url": "https://attack.mitre.org/software/S0039/"}
+        {"source_name": "mitre-attack", "external_id": "S0039", "url": "https://attack.mitre.org/software/S0039"}
     ]
     for mitre_id in (None, "", "T1059", "S39", "S00390", "G0007"):
         sdo = StixExporter(object())._tool_sdo({"name": "net", "mitre_id": mitre_id})
