@@ -1123,7 +1123,7 @@ other type is compared as given.
 | `EDGEGUARD_MITRE_CONDITIONAL_GET` | `true` | **MITRE** scheduled runs: **`If-None-Match`** / **ETag**; **304** skips download. Baseline still fetches full bundle. |
 | `EDGEGUARD_MISP_BATCH_THROTTLE_SEC` | `5.0` | Pause (seconds) between each batch of 500 attributes pushed to MISP, and after every 50 attribute edits (NVD incremental updates, CISA KEV in-place edits, re-reported-indicator refreshes). Prevents memory exhaustion on large events. |
 | `EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC` | `2.0` | Pause (seconds) between fetching consecutive MISP events during sync. |
-| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Events exceeding this attribute count are deferred to end of sync (small events first). `0` = disable. |
+| `EDGEGUARD_MAX_EVENT_ATTRIBUTES` | `50000` | Events exceeding this attribute count are deferred until the smaller events are done (small events first; curated package events after all others). `0` = disable. |
 | `EDGEGUARD_MISP_PAGE_SIZE` | `500` | MISP `/events/index` page size used by the **primary** index path in `run_misp_to_neo4j._fetch_edgeguard_events_via_requests_index`. |
 | `EDGEGUARD_MISP_MAX_PAGES` | `100` | MISP `/events/index` page cap on the primary index path. A listing that reaches the cap with a full last page fails the sync run (events beyond the cap were not listed; the DAG keeps its cursor), also when no EdgeGuard event was listed; raise it when the index for the window can exceed `EDGEGUARD_MISP_MAX_PAGES` × `EDGEGUARD_MISP_PAGE_SIZE` rows (50,000 by default). A page that fails after the first raises `_MispFallbackHardError`. |
 | `EDGEGUARD_BASELINE_LOCK_MAX_AGE_SEC` | `172800` (48h) | Age after which the `baseline_lock` sentinel is pruned when no run state decides: a failed `edgeguard_baseline` run (kept so that it can be resumed), a run whose state the Airflow REST API does not give, or a legacy process sentinel written on another host. 48h gives a 16h buffer above the baseline's 32h `dagrun_timeout`. See `src/baseline_lock.py`. |
@@ -1159,6 +1159,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events.
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
 - 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.

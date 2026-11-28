@@ -1357,7 +1357,7 @@ the links into `Technique {attack_domain: 'ics'}` (actors and software carry no 
 
 ## Importing a curated package
 
-A curated package (JSON, e.g. `YYYY-MM-DD_EdgeGuard_curated_package.json`) adds claims about existing actors and malware as one MISP event; the next MISP→Neo4j sync turns them into relationships (see `docs/KNOWLEDGE_GRAPH.md`, "Curated packages"). Import it after the baseline, since its claims attach only to nodes that exist.
+A curated package (JSON, e.g. `YYYY-MM-DD_EdgeGuard_curated_package.json`) adds claims about existing actors and malware as one MISP event; the next MISP→Neo4j sync turns them into relationships (see `docs/KNOWLEDGE_GRAPH.md`, "Curated packages"). Import it after the baseline, whose wipe deletes the EdgeGuard events. Its claims attach only to nodes that exist; the sync writes them after every other event of its run, so a full sync into an empty graph (Neo4j rebuilt from MISP) attaches them to the nodes that run creates.
 
 ```bash
 python scripts/import_curated_package.py PACKAGE.json                 # validate: summary, warnings, errors
@@ -1371,7 +1371,7 @@ The validation refuses the package (errors block `--push`) when its `source` is 
 
 The event is unpublished and visible to the creating organisation only. A fresh baseline removes it with the other EdgeGuard events: import it again afterwards.
 
-**After the sync.** A claim attaches only when both its subject and its object exist by exact canonical name or id. A link the claim creates gets the package's curated label (`curated_other` for a source without one) at 0.85; a link that already exists keeps its label and confidence and gains the claim's provenance. Each write logs `[CURATED] <attached> of <sent> curated claim(s) attached` (WARNING, with a sample of the missing names, when some did not attach), and the run summary adds `Curated package claims: <n> attached, <m> not attached`. Claims that did not attach are not errors and are not counted as relationships created.
+**After the sync.** A claim attaches only when both its subject and its object exist by exact canonical name or id. A link the claim creates gets the package's curated label (`curated_other` for a source without one) at 0.85; a link that already exists keeps its label and confidence and gains the claim's provenance. Each write logs `[CURATED] <attached> of <sent> curated claim(s) attached` (WARNING, with a sample of the missing names, when some did not attach), and the run summary adds `Curated package claims: <n> attached, <m> not attached`. Claims that did not attach are not errors and are not counted as relationships created. A run that lists a package event logs `[EVENT-ORDER] <n> curated package event(s) (<event ids>) are synced after the run's <m> other event(s), whose nodes their claims link`. A package event whose row in the MISP event listing carries no registered curated source tag is synced among the other events instead: it logs `[CURATED-ORDER] event <id> sent <n> curated claim(s) before the run's other events were synced: …` (WARNING) and the run summary adds `Curated package claims sent before the run's other events were synced: <n>`. Check the event's tags in MISP (the importer tags the event with the package source's `source:*` tag), then request a full sync, which attaches the claims whose ends now exist.
 
 **Removing the layer without a re-feed.** Delete the package's event in MISP, then run on Neo4j (replace `<event id>` with the package's MISP event id, printed by `--push`):
 
@@ -1773,6 +1773,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Importing a curated package: the sync writes a package's claims after every other event of its run, so a Neo4j rebuild from MISP attaches them; the `[EVENT-ORDER]` line, and `[CURATED-ORDER]` with its run-summary line for a package event without its source tag.
 - 2026-11-28 — Merge batch lines: the actor alias and Malware twin merge batch lines with their report link counts (links, distinct reports, distinct restricted reports); the batch transaction holds five statements; a `cited_names` difference can be a partner's link the merge collapsed with EdgeGuard's.
 - 2026-11-28 — Report links through the merges: the actor alias merge and the Malware twin merge set the `cited_names` of the report links they move; what a `cited_names` difference in 17p or `verify_report_links.py` means.
 - 2026-11-28 — Report rows, review: of a record two listed rows hold, the row not bound counts `duplicate` (it counted `unchanged`, so the written and unchanged rows exceeded the nodes and a fresh baseline failed INV-7); an item of MISP's answer that is no report row is no row (`unreadable items`, `[REPORT-SYNC-ITEM]`, still `invalid/item` in the counter; it counted listed and invalid, so a fresh baseline failed INV-7 as if EdgeGuard had written a bad record); INV-7 gives both a WARNING; the reconcile guard line is `[REPORT-SYNC-RECONCILE]`.

@@ -1338,6 +1338,30 @@ _REPORT_SCOPED_SOURCE_ID = "alienvault_otx"
 _MAX_RETRY_FAILED_EVENTS = 20
 
 
+def _event_sort_key(ev: Dict) -> int:
+    """Estimate event size from index metadata (attribute_count or 0); ``run()`` syncs the smallest first."""
+    for key in ("attribute_count", "Attribute_count", "num_attributes"):
+        val = ev.get(key)
+        if val is not None:
+            try:
+                return int(val)
+            except (ValueError, TypeError):
+                pass
+    return 0  # unknown size → process first (safe default)
+
+
+def _event_tag_names(ev: Dict[str, Any]) -> List[str]:
+    """The tag names of an event listing row (2026-11-28): ``EventTag[].Tag`` as ``/events/index`` answers them,
+    ``Tag`` as a restSearch metadata row and the event view do."""
+    names = [str(tag.get("name") or "").strip() for tag in normalize_misp_tag_list(ev.get("Tag"))]
+    event_tags = ev.get("EventTag")
+    for row in event_tags if isinstance(event_tags, list) else []:
+        tag = row.get("Tag") if isinstance(row, dict) else None
+        if isinstance(tag, dict):
+            names.append(str(tag.get("name") or "").strip())
+    return [name for name in names if name]
+
+
 def _read_max_attr_value_bytes() -> int:
     """Resolve ``EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES`` once at module load.
 
@@ -2196,6 +2220,9 @@ class MISPToNeo4jSync:
             # subject or object is not in it (nothing is written for those; see [CURATED]).
             "curated_claims_attached": 0,
             "curated_claims_unattached": 0,
+            # 2026-11-28: of those, the claims an event sent before the run's other events were synced (its
+            # listing row named no registered curated source, so ``run()`` did not hold it back; [CURATED-ORDER]).
+            "curated_claims_sent_early": 0,
             # Items no merge path accepts (unknown type, indicator without a value); reported in
             # the run summary, counted neither as successes nor as errors.
             "items_unroutable": 0,
@@ -8218,6 +8245,361 @@ class MISPToNeo4jSync:
         except Exception:
             logger.debug("Report metrics export failed", exc_info=True)
 
+    def _is_curated_package_event(self, event: Dict[str, Any]) -> bool:
+        """True when a row of the event listing is a curated package's event (2026-11-28).
+
+        One of its event tags names a registered curated source (``is_curated_source``: ``source_type="curated"``),
+        read through the same tag map as an attribute's source (``SOURCE_MAPPING``, ``extract_source_from_tags``)
+        but without its unmapped-tag log and counter, which are about attributes. The importer
+        (``scripts/import_curated_package.py``) tags every package event with the package source's ``source:*``
+        tag; a collector's event carries only ``EdgeGuard``. The event title is not read.
+        """
+        for name in _event_tag_names(event):
+            mapped = self.SOURCE_MAPPING.get(name[len("source:") :] if name.startswith("source:") else name)
+            if mapped and is_curated_source(mapped):
+                return True
+        return False
+
+    def _process_listed_event(self, event: Dict[str, Any], held_back: bool) -> Tuple[int, int, int]:
+        """``_process_single_event`` for a row of the run's listing (2026-11-28).
+
+        Curated claims sent by an event that ``run()`` did not hold back to the end (its listing row names no
+        registered curated source) are counted in ``curated_claims_sent_early`` and logged as
+        ``[CURATED-ORDER]``: a claim whose end a later event of the run creates did not attach.
+        """
+        before = self._curated_claims_sent()
+        result = self._process_single_event(str(event.get("id")), event.get("info", ""), _event_sort_key(event))
+        early = self._curated_claims_sent() - before
+        if early > 0 and not held_back:
+            self.stats["curated_claims_sent_early"] = int(self.stats.get("curated_claims_sent_early", 0) or 0) + early
+            logger.warning(
+                "[CURATED-ORDER] event %s sent %d curated claim(s) before the run's other events were synced: its "
+                "listing row names no registered curated source tag, so it was not held back to the end; a claim "
+                "whose subject or object a later event of this run creates did not attach (the next full sync "
+                "attaches it)",
+                event.get("id"),
+                early,
+            )
+        return result
+
+    def _curated_claims_sent(self) -> int:
+        """Curated claims the run has sent so far, attached or not (2026-11-28)."""
+        return int(self.stats.get("curated_claims_attached", 0) or 0) + int(
+            self.stats.get("curated_claims_unattached", 0) or 0
+        )
+
+    def _sync_event_group(
+        self,
+        events: List[Dict],
+        *,
+        max_event_attrs: int,
+        event_fetch_throttle: float,
+        pace_first: bool,
+        held_back: bool,
+    ) -> Tuple[int, int, int]:
+        """Sync one group of the run's events, already sorted (2026-11-28; the loops ``run()`` held until then).
+
+        The first pass in the given order; the events over ``EDGEGUARD_MAX_EVENT_ATTRIBUTES`` (``max_event_attrs``)
+        deferred to after it; then one retry, after a cooldown, of the events that raised (at most
+        ``_MAX_RETRY_FAILED_EVENTS`` per group). ``run()`` calls it for the other events first and then for the
+        curated package events it holds back (``held_back``), so a package's claims MATCH the nodes every other event
+        of the run created, the deferred and retried ones included. ``pace_first`` pauses before the first fetch too
+        (an earlier group fetched events). Every event ends as processed or as exactly one failure
+        (``events_index_total == events_processed + events_failed``).
+
+        Returns:
+            (parsed_items, cross_item_rel_defs, errors) of the group.
+        """
+        total_errors = 0
+        total_parsed_items = 0
+        total_cross_rels_built = 0
+        skipped_large: List[Dict] = []
+        # Events that raised a transient error on the first pass. They get
+        # one retry after the initial sweep finishes — gives MISP time to
+        # recover from memory pressure / transient 5xx without losing the
+        # entire feed (see event-4 regression: 99K NVD CVEs lost because a
+        # single 500 skipped the event permanently).
+        failed_events: List[Dict] = []
+
+        for ev_idx, event in enumerate(events):
+            event_id = event.get("id")
+            event_info = event.get("info", "")
+
+            if event_id is None:
+                # Count as failed so the coverage-gap invariant holds:
+                # events_index_total == events_processed + events_failed.
+                # Otherwise the EdgeGuardSyncCoverageGap Prometheus alert
+                # fires false positives on every baseline run that hits
+                # a malformed MISP index row.
+                logger.warning(
+                    "Skipping MISP row with no event id (info=%r) — check index/search response shape",
+                    (event_info or "")[:120],
+                )
+                total_errors += 1
+                self.stats["events_failed"] += 1
+                continue
+
+            # Check attribute count from index metadata before fetching
+            est_attrs = _event_sort_key(event)
+            if max_event_attrs > 0 and est_attrs > max_event_attrs:
+                logger.warning(
+                    "Deferring event %s (%s, ~%s attributes) — exceeds "
+                    "EDGEGUARD_MAX_EVENT_ATTRIBUTES=%s. Will retry after smaller events.",
+                    event_id,
+                    (event_info or "")[:60],
+                    est_attrs,
+                    max_event_attrs,
+                )
+                skipped_large.append(event)
+                continue
+
+            # Pace event fetches (skip before first)
+            if (ev_idx > 0 or pace_first) and event_fetch_throttle > 0:
+                time.sleep(event_fetch_throttle)
+
+            try:
+                ep, ecr, ee = self._process_listed_event(event, held_back)
+                total_parsed_items += ep
+                total_cross_rels_built += ecr
+                total_errors += ee
+                self._consecutive_conn_failures = 0  # Reset on successful processing
+            except Exception as exc:
+                logger.error(
+                    "Event %s failed on first pass (%s: %s) — deferring for retry",
+                    event_id,
+                    type(exc).__name__,
+                    str(exc)[:200],
+                )
+
+                # Queue for retry pass unconditionally. Accounting (total_errors
+                # / events_failed) happens in the retry loop below so we don't
+                # double-count recoveries. If the cap is exceeded, count as
+                # failed immediately — retrying 50+ events against a broken
+                # MISP will blow the Airflow execution_timeout.
+                if len(failed_events) < _MAX_RETRY_FAILED_EVENTS:
+                    failed_events.append(event)
+                else:
+                    logger.error(
+                        "failed_events cap (%s) reached — counting event %s as permanent failure",
+                        _MAX_RETRY_FAILED_EVENTS,
+                        event_id,
+                    )
+                    total_errors += 1
+                    self.stats["events_failed"] += 1
+
+                # If this looks like a connection failure, try to reconnect
+                _exc_str = str(exc).lower()
+                if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
+                    consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
+                    self._consecutive_conn_failures = consecutive_conn_failures
+                    if consecutive_conn_failures >= 3:
+                        logger.error(
+                            "3+ consecutive Neo4j connection failures — aborting sync. "
+                            "Check: docker compose ps neo4j / docker compose logs neo4j"
+                        )
+                        # The retry-pass bail-out below will count everything
+                        # in failed_events once and only once. 2026-10: the events
+                        # this loop never reached are counted here, so the coverage-gap
+                        # invariant (index_total == processed + failed) holds; each of
+                        # them would have ended as exactly one failure.
+                        for _rem in events[ev_idx + 1 :]:
+                            total_errors += 1
+                            self.stats["events_failed"] += 1
+                        break  # Stop burning through events with a dead Neo4j
+                    logger.warning("Attempting Neo4j reconnect after connection failure...")
+                    try:
+                        self.neo4j.connect()
+                        logger.info("Neo4j reconnected successfully")
+                    except Exception:
+                        logger.error("Neo4j reconnect failed")
+                else:
+                    self._consecutive_conn_failures = 0  # Reset on non-connection errors
+
+                # Free memory after failed event (OOM recovery)
+                import gc
+
+                gc.collect()
+                continue
+
+        # Retry deferred large events (only if Neo4j is still alive)
+        _conn_failures = getattr(self, "_consecutive_conn_failures", 0)
+        if skipped_large and _conn_failures >= 3:
+            logger.error(
+                "Skipping %s deferred large event(s) — Neo4j connection failed (%s consecutive errors)",
+                len(skipped_large),
+                _conn_failures,
+            )
+            # Count the abandoned events as failures so operators (and
+            # the Prometheus coverage-gap alert) see the real damage.
+            # Every other bail-out path in this function increments
+            # total_errors + events_failed; this pre-loop one was the
+            # outlier that silently dropped the events from accounting.
+            for _rem in skipped_large:
+                total_errors += 1
+                self.stats["events_failed"] += 1
+            skipped_large = []  # Don't retry with a dead Neo4j
+
+        if skipped_large:
+            logger.info(
+                "Retrying %s deferred large event(s) (>%s attributes)...",
+                len(skipped_large),
+                max_event_attrs,
+            )
+            for retry_idx, event in enumerate(skipped_large):
+                # Mid-loop bail-out: if Neo4j died while we were processing
+                # earlier events, stop burning through remaining ones.
+                # Uses enumerate rather than list.index(event) because
+                # list.index() returns the FIRST equal element — if two
+                # event dicts ever shared identical content (e.g. a MISP
+                # API quirk returning duplicate rows) the slice would
+                # include already-processed events and double-count them.
+                if getattr(self, "_consecutive_conn_failures", 0) >= 3:
+                    remaining = len(skipped_large) - retry_idx
+                    logger.error(
+                        "Neo4j dead mid-retry — counting remaining %s deferred event(s) as failed",
+                        remaining,
+                    )
+                    for _rem in skipped_large[retry_idx:]:
+                        total_errors += 1
+                        self.stats["events_failed"] += 1
+                    break
+                event_id = event.get("id")
+                event_info = event.get("info", "")
+                if event_fetch_throttle > 0:
+                    time.sleep(event_fetch_throttle)
+                try:
+                    ep, ecr, ee = self._process_listed_event(event, held_back)
+                    total_parsed_items += ep
+                    total_cross_rels_built += ecr
+                    total_errors += ee
+                    self._consecutive_conn_failures = 0
+                except Exception as exc:
+                    # Defer to the failed_events retry pass below (with
+                    # cooldown) instead of burying it here. NVD lives in
+                    # skipped_large because it's the largest event — the
+                    # whole regression was its single-shot retry, so we
+                    # give it the same cooldown+retry as exception-failed
+                    # events, subject to the same cap.
+                    logger.warning(
+                        "Deferred event %s failed on first retry (%s: %s) — re-queueing with cooldown",
+                        event_id,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+                    if len(failed_events) < _MAX_RETRY_FAILED_EVENTS:
+                        failed_events.append(event)
+                    else:
+                        logger.error(
+                            "failed_events cap (%s) reached — counting deferred event %s as permanent failure",
+                            _MAX_RETRY_FAILED_EVENTS,
+                            event_id,
+                        )
+                        total_errors += 1
+                        self.stats["events_failed"] += 1
+                    # Track Neo4j connection failures across this loop
+                    # too. The main event loop above resets the counter
+                    # on non-connection errors via an `else:` branch;
+                    # mirror that here so a transient MISP 5xx followed
+                    # by an unrelated error doesn't leave the counter
+                    # stuck and prematurely trigger the 3-strike
+                    # Neo4j-dead bail-out.
+                    _exc_str = str(exc).lower()
+                    if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
+                        self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
+                    else:
+                        self._consecutive_conn_failures = 0
+                    # Free memory after failed large-event fetch (OOM recovery)
+                    import gc
+
+                    gc.collect()
+
+        # ── Retry events that raised on the first pass ──────────────
+        # Separate from skipped_large: those were deferred *proactively*
+        # by size; these are events that hit a transient error (MISP 5xx,
+        # timeout, OOM, …). Give each a single second chance before
+        # counting it as a permanent failure. Fixes the regression where
+        # a single MISP 500 on a large NVD event caused 99K CVEs to be
+        # silently dropped from the graph.
+        _conn_failures = getattr(self, "_consecutive_conn_failures", 0)
+        if failed_events and _conn_failures >= 3:
+            logger.error(
+                "Skipping %s event retry(s) — Neo4j connection failed (%s consecutive errors)",
+                len(failed_events),
+                _conn_failures,
+            )
+            for _ev in failed_events:
+                total_errors += 1
+                self.stats["events_failed"] += 1
+            failed_events = []
+
+        if failed_events:
+            # Short cooldown before retrying: lets MISP memory settle and
+            # any broken connection pools recycle. Reuses the existing
+            # batch-throttle knob so ops can tune both together.
+            try:
+                retry_cooldown = float(os.environ.get("EDGEGUARD_MISP_RETRY_COOLDOWN_SEC", "15.0"))
+            except (ValueError, TypeError):
+                retry_cooldown = 15.0
+            if retry_cooldown > 0:
+                logger.info(
+                    "Cooling down %.1fs before retrying %s failed event(s)...",
+                    retry_cooldown,
+                    len(failed_events),
+                )
+                time.sleep(retry_cooldown)
+
+            logger.info(
+                "Retrying %s event(s) that failed on the first pass...",
+                len(failed_events),
+            )
+            for retry_idx, event in enumerate(failed_events):
+                # Mid-loop bail-out: if a prior retry just killed Neo4j,
+                # stop and count the remaining events without thrashing.
+                if getattr(self, "_consecutive_conn_failures", 0) >= 3:
+                    remaining = len(failed_events) - retry_idx
+                    logger.error(
+                        "Neo4j dead mid-retry — counting remaining %s event(s) as failed",
+                        remaining,
+                    )
+                    for _rem in failed_events[retry_idx:]:
+                        total_errors += 1
+                        self.stats["events_failed"] += 1
+                    break
+                event_id = event.get("id")
+                event_info = event.get("info", "")
+                if event_fetch_throttle > 0:
+                    time.sleep(event_fetch_throttle)
+                try:
+                    ep, ecr, ee = self._process_listed_event(event, held_back)
+                    total_parsed_items += ep
+                    total_cross_rels_built += ecr
+                    total_errors += ee
+                    self._consecutive_conn_failures = 0
+                    logger.info("Event %s recovered on retry", event_id)
+                except Exception as exc:
+                    logger.error(
+                        "Event %s still failed on retry (%s: %s) — skipping until next sync run",
+                        event_id,
+                        type(exc).__name__,
+                        str(exc)[:200],
+                    )
+                    total_errors += 1
+                    self.stats["events_failed"] += 1
+                    # Same symmetry as the main and skipped_large loops:
+                    # increment on connection errors, reset on everything
+                    # else so non-consecutive connection errors don't
+                    # accumulate and trigger the 3-strike bail-out.
+                    _exc_str = str(exc).lower()
+                    if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
+                        self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
+                    else:
+                        self._consecutive_conn_failures = 0
+                    import gc
+
+                    gc.collect()
+
+        return total_parsed_items, total_cross_rels_built, total_errors
+
     def run(self, incremental: bool = True, since: datetime = None, sector: str = None) -> bool:
         """
         Run the full MISP to Neo4j sync with circuit breaker protection.
@@ -8395,309 +8777,56 @@ class MISPToNeo4jSync:
                 max_event_attrs = int(os.environ.get("EDGEGUARD_MAX_EVENT_ATTRIBUTES", "50000"))
             except (ValueError, TypeError):
                 max_event_attrs = 50000
-            skipped_large: List[Dict] = []
-            # Events that raised a transient error on the first pass. They get
-            # one retry after the initial sweep finishes — gives MISP time to
-            # recover from memory pressure / transient 5xx without losing the
-            # entire feed (see event-4 regression: 99K NVD CVEs lost because a
-            # single 500 skipped the event permanently).
-            failed_events: List[Dict] = []
 
-            # ── Sort events: smallest first ──────────────────────────
-            # Process small events (MITRE, CISA) before large ones (NVD, OTX)
-            # so critical data always lands even if a large event later fails.
-            def _event_sort_key(ev: Dict) -> int:
-                """Estimate event size from index metadata (attribute_count or 0)."""
-                for key in ("attribute_count", "Attribute_count", "num_attributes"):
-                    val = ev.get(key)
-                    if val is not None:
-                        try:
-                            return int(val)
-                        except (ValueError, TypeError):
-                            pass
-                return 0  # unknown size → process first (safe default)
-
-            sorted_events = sorted(events, key=_event_sort_key)
+            # ── Order: smallest first, curated packages last ─────────
+            # Small events (MITRE, CISA) go before large ones (NVD, OTX) so critical data lands even if a large
+            # event later fails. 2026-11-28: the events of curated packages go after every other event of the run,
+            # its deferred large events and its retries included: a package's claims MATCH both ends and create
+            # nothing, so on a full sync into an empty graph (smallest first) they found none of the nodes the
+            # MITRE, NVD and OTX events create, and were never retried.
+            ordinary: List[Dict] = []
+            held_back: List[Dict] = []
+            for event in events:
+                (held_back if self._is_curated_package_event(event) else ordinary).append(event)
+            sorted_events = sorted(ordinary, key=_event_sort_key)
+            held_back.sort(key=_event_sort_key)
+            if held_back:
+                logger.info(
+                    "[EVENT-ORDER] %d curated package event(s) (%s) are synced after the run's %d other event(s), "
+                    "whose nodes their claims link",
+                    len(held_back),
+                    ", ".join(str(ev.get("id")) for ev in held_back),
+                    len(sorted_events),
+                )
             # ``events_index_total`` (set right after the fetch above) is the total input
             # size used by the coverage-gap alert to catch silently-skipped events (the
             # exact failure mode of the 2026-04-14 NVD regression).
 
-            for ev_idx, event in enumerate(sorted_events):
-                event_id = event.get("id")
-                event_info = event.get("info", "")
-
-                if event_id is None:
-                    # Count as failed so the coverage-gap invariant holds:
-                    # events_index_total == events_processed + events_failed.
-                    # Otherwise the EdgeGuardSyncCoverageGap Prometheus alert
-                    # fires false positives on every baseline run that hits
-                    # a malformed MISP index row.
-                    logger.warning(
-                        "Skipping MISP row with no event id (info=%r) — check index/search response shape",
-                        (event_info or "")[:120],
-                    )
-                    total_errors += 1
-                    self.stats["events_failed"] += 1
+            for group, group_held_back in ((sorted_events, False), (held_back, True)):
+                if not group:
                     continue
-
-                # Check attribute count from index metadata before fetching
-                est_attrs = _event_sort_key(event)
-                if max_event_attrs > 0 and est_attrs > max_event_attrs:
-                    logger.warning(
-                        "Deferring event %s (%s, ~%s attributes) — exceeds "
-                        "EDGEGUARD_MAX_EVENT_ATTRIBUTES=%s. Will retry after smaller events.",
-                        event_id,
-                        (event_info or "")[:60],
-                        est_attrs,
-                        max_event_attrs,
-                    )
-                    skipped_large.append(event)
-                    continue
-
-                # Pace event fetches (skip before first)
-                if ev_idx > 0 and event_fetch_throttle > 0:
-                    time.sleep(event_fetch_throttle)
-
-                try:
-                    ep, ecr, ee = self._process_single_event(str(event_id), event_info, _event_sort_key(event))
-                    total_parsed_items += ep
-                    total_cross_rels_built += ecr
-                    total_errors += ee
-                    self._consecutive_conn_failures = 0  # Reset on successful processing
-                except Exception as exc:
+                _conn_failures = getattr(self, "_consecutive_conn_failures", 0)
+                if group_held_back and _conn_failures >= 3:
+                    # Neo4j died during the other events: each held-back event is one failure, as in the loops.
                     logger.error(
-                        "Event %s failed on first pass (%s: %s) — deferring for retry",
-                        event_id,
-                        type(exc).__name__,
-                        str(exc)[:200],
+                        "Skipping %s curated package event(s) — Neo4j connection failed (%s consecutive errors)",
+                        len(group),
+                        _conn_failures,
                     )
-
-                    # Queue for retry pass unconditionally. Accounting (total_errors
-                    # / events_failed) happens in the retry loop below so we don't
-                    # double-count recoveries. If the cap is exceeded, count as
-                    # failed immediately — retrying 50+ events against a broken
-                    # MISP will blow the Airflow execution_timeout.
-                    if len(failed_events) < _MAX_RETRY_FAILED_EVENTS:
-                        failed_events.append(event)
-                    else:
-                        logger.error(
-                            "failed_events cap (%s) reached — counting event %s as permanent failure",
-                            _MAX_RETRY_FAILED_EVENTS,
-                            event_id,
-                        )
+                    for _rem in group:
                         total_errors += 1
                         self.stats["events_failed"] += 1
-
-                    # If this looks like a connection failure, try to reconnect
-                    _exc_str = str(exc).lower()
-                    if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
-                        consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
-                        self._consecutive_conn_failures = consecutive_conn_failures
-                        if consecutive_conn_failures >= 3:
-                            logger.error(
-                                "3+ consecutive Neo4j connection failures — aborting sync. "
-                                "Check: docker compose ps neo4j / docker compose logs neo4j"
-                            )
-                            # The retry-pass bail-out below will count everything
-                            # in failed_events once and only once. 2026-10: the events
-                            # this loop never reached are counted here, so the coverage-gap
-                            # invariant (index_total == processed + failed) holds; each of
-                            # them would have ended as exactly one failure.
-                            for _rem in sorted_events[ev_idx + 1 :]:
-                                total_errors += 1
-                                self.stats["events_failed"] += 1
-                            break  # Stop burning through events with a dead Neo4j
-                        logger.warning("Attempting Neo4j reconnect after connection failure...")
-                        try:
-                            self.neo4j.connect()
-                            logger.info("Neo4j reconnected successfully")
-                        except Exception:
-                            logger.error("Neo4j reconnect failed")
-                    else:
-                        self._consecutive_conn_failures = 0  # Reset on non-connection errors
-
-                    # Free memory after failed event (OOM recovery)
-                    import gc
-
-                    gc.collect()
                     continue
-
-            # Retry deferred large events (only if Neo4j is still alive)
-            _conn_failures = getattr(self, "_consecutive_conn_failures", 0)
-            if skipped_large and _conn_failures >= 3:
-                logger.error(
-                    "Skipping %s deferred large event(s) — Neo4j connection failed (%s consecutive errors)",
-                    len(skipped_large),
-                    _conn_failures,
+                ep, ecr, ee = self._sync_event_group(
+                    group,
+                    max_event_attrs=max_event_attrs,
+                    event_fetch_throttle=event_fetch_throttle,
+                    pace_first=group_held_back and bool(sorted_events),
+                    held_back=group_held_back,
                 )
-                # Count the abandoned events as failures so operators (and
-                # the Prometheus coverage-gap alert) see the real damage.
-                # Every other bail-out path in this function increments
-                # total_errors + events_failed; this pre-loop one was the
-                # outlier that silently dropped the events from accounting.
-                for _rem in skipped_large:
-                    total_errors += 1
-                    self.stats["events_failed"] += 1
-                skipped_large = []  # Don't retry with a dead Neo4j
-
-            if skipped_large:
-                logger.info(
-                    "Retrying %s deferred large event(s) (>%s attributes)...",
-                    len(skipped_large),
-                    max_event_attrs,
-                )
-                for retry_idx, event in enumerate(skipped_large):
-                    # Mid-loop bail-out: if Neo4j died while we were processing
-                    # earlier events, stop burning through remaining ones.
-                    # Uses enumerate rather than list.index(event) because
-                    # list.index() returns the FIRST equal element — if two
-                    # event dicts ever shared identical content (e.g. a MISP
-                    # API quirk returning duplicate rows) the slice would
-                    # include already-processed events and double-count them.
-                    if getattr(self, "_consecutive_conn_failures", 0) >= 3:
-                        remaining = len(skipped_large) - retry_idx
-                        logger.error(
-                            "Neo4j dead mid-retry — counting remaining %s deferred event(s) as failed",
-                            remaining,
-                        )
-                        for _rem in skipped_large[retry_idx:]:
-                            total_errors += 1
-                            self.stats["events_failed"] += 1
-                        break
-                    event_id = event.get("id")
-                    event_info = event.get("info", "")
-                    if event_fetch_throttle > 0:
-                        time.sleep(event_fetch_throttle)
-                    try:
-                        ep, ecr, ee = self._process_single_event(str(event_id), event_info, _event_sort_key(event))
-                        total_parsed_items += ep
-                        total_cross_rels_built += ecr
-                        total_errors += ee
-                        self._consecutive_conn_failures = 0
-                    except Exception as exc:
-                        # Defer to the failed_events retry pass below (with
-                        # cooldown) instead of burying it here. NVD lives in
-                        # skipped_large because it's the largest event — the
-                        # whole regression was its single-shot retry, so we
-                        # give it the same cooldown+retry as exception-failed
-                        # events, subject to the same cap.
-                        logger.warning(
-                            "Deferred event %s failed on first retry (%s: %s) — re-queueing with cooldown",
-                            event_id,
-                            type(exc).__name__,
-                            str(exc)[:200],
-                        )
-                        if len(failed_events) < _MAX_RETRY_FAILED_EVENTS:
-                            failed_events.append(event)
-                        else:
-                            logger.error(
-                                "failed_events cap (%s) reached — counting deferred event %s as permanent failure",
-                                _MAX_RETRY_FAILED_EVENTS,
-                                event_id,
-                            )
-                            total_errors += 1
-                            self.stats["events_failed"] += 1
-                        # Track Neo4j connection failures across this loop
-                        # too. The main event loop above resets the counter
-                        # on non-connection errors via an `else:` branch;
-                        # mirror that here so a transient MISP 5xx followed
-                        # by an unrelated error doesn't leave the counter
-                        # stuck and prematurely trigger the 3-strike
-                        # Neo4j-dead bail-out.
-                        _exc_str = str(exc).lower()
-                        if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
-                            self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
-                        else:
-                            self._consecutive_conn_failures = 0
-                        # Free memory after failed large-event fetch (OOM recovery)
-                        import gc
-
-                        gc.collect()
-
-            # ── Retry events that raised on the first pass ──────────────
-            # Separate from skipped_large: those were deferred *proactively*
-            # by size; these are events that hit a transient error (MISP 5xx,
-            # timeout, OOM, …). Give each a single second chance before
-            # counting it as a permanent failure. Fixes the regression where
-            # a single MISP 500 on a large NVD event caused 99K CVEs to be
-            # silently dropped from the graph.
-            _conn_failures = getattr(self, "_consecutive_conn_failures", 0)
-            if failed_events and _conn_failures >= 3:
-                logger.error(
-                    "Skipping %s event retry(s) — Neo4j connection failed (%s consecutive errors)",
-                    len(failed_events),
-                    _conn_failures,
-                )
-                for _ev in failed_events:
-                    total_errors += 1
-                    self.stats["events_failed"] += 1
-                failed_events = []
-
-            if failed_events:
-                # Short cooldown before retrying: lets MISP memory settle and
-                # any broken connection pools recycle. Reuses the existing
-                # batch-throttle knob so ops can tune both together.
-                try:
-                    retry_cooldown = float(os.environ.get("EDGEGUARD_MISP_RETRY_COOLDOWN_SEC", "15.0"))
-                except (ValueError, TypeError):
-                    retry_cooldown = 15.0
-                if retry_cooldown > 0:
-                    logger.info(
-                        "Cooling down %.1fs before retrying %s failed event(s)...",
-                        retry_cooldown,
-                        len(failed_events),
-                    )
-                    time.sleep(retry_cooldown)
-
-                logger.info(
-                    "Retrying %s event(s) that failed on the first pass...",
-                    len(failed_events),
-                )
-                for retry_idx, event in enumerate(failed_events):
-                    # Mid-loop bail-out: if a prior retry just killed Neo4j,
-                    # stop and count the remaining events without thrashing.
-                    if getattr(self, "_consecutive_conn_failures", 0) >= 3:
-                        remaining = len(failed_events) - retry_idx
-                        logger.error(
-                            "Neo4j dead mid-retry — counting remaining %s event(s) as failed",
-                            remaining,
-                        )
-                        for _rem in failed_events[retry_idx:]:
-                            total_errors += 1
-                            self.stats["events_failed"] += 1
-                        break
-                    event_id = event.get("id")
-                    event_info = event.get("info", "")
-                    if event_fetch_throttle > 0:
-                        time.sleep(event_fetch_throttle)
-                    try:
-                        ep, ecr, ee = self._process_single_event(str(event_id), event_info, _event_sort_key(event))
-                        total_parsed_items += ep
-                        total_cross_rels_built += ecr
-                        total_errors += ee
-                        self._consecutive_conn_failures = 0
-                        logger.info("Event %s recovered on retry", event_id)
-                    except Exception as exc:
-                        logger.error(
-                            "Event %s still failed on retry (%s: %s) — skipping until next sync run",
-                            event_id,
-                            type(exc).__name__,
-                            str(exc)[:200],
-                        )
-                        total_errors += 1
-                        self.stats["events_failed"] += 1
-                        # Same symmetry as the main and skipped_large loops:
-                        # increment on connection errors, reset on everything
-                        # else so non-consecutive connection errors don't
-                        # accumulate and trigger the 3-strike bail-out.
-                        _exc_str = str(exc).lower()
-                        if "connection" in _exc_str or "refused" in _exc_str or "unavailable" in _exc_str:
-                            self._consecutive_conn_failures = getattr(self, "_consecutive_conn_failures", 0) + 1
-                        else:
-                            self._consecutive_conn_failures = 0
-                        import gc
-
-                        gc.collect()
+                total_parsed_items += ep
+                total_cross_rels_built += ecr
+                total_errors += ee
 
             # 2026-11-28: the report phase, after every event loop (the first pass, the deferred large events, the
             # retry pass) and before the sector labels: the report nodes of the records the events listed, their
@@ -8823,6 +8952,13 @@ class MISPToNeo4jSync:
                     "grep -F '[CURATED]' for the missing names)",
                     curated_attached,
                     curated_unattached,
+                )
+            curated_early = int(self.stats.get("curated_claims_sent_early", 0) or 0)
+            if curated_early:
+                logger.warning(
+                    "Curated package claims sent before the run's other events were synced: %d (an event's listing "
+                    "row named no registered curated source; grep -F '[CURATED-ORDER]')",
+                    curated_early,
                 )
             relationships_failed = int(self.stats.get("relationships_failed", 0) or 0)
             if relationships_failed:

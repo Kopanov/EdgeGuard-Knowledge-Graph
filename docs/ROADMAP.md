@@ -130,7 +130,7 @@ These items need the graph of the next fresh baseline to be checked or changed. 
 - **Campaign stamps.** Step 2c of the campaign builder stamps `updated_at` on `RUNS` and `last_updated` on the campaign only when the TLP level changes, so a change of the provenance alone is not selected by an export filtered on those times.
 - **DragonForce.** The `dragonforce` entry of the canonical threat-actor reference is the hacktivist group based in Malaysia; the operators of the DragonForce ransomware have no actor of their own in the reference.
 - **Curated packages.**
-  - A fresh-baseline wipe deletes the package's MISP event, whose title contains `EdgeGuard`, and a full sync on an empty graph processes the package before the events that create its ends (the sync takes the smallest events first), so its claims attach to nothing and are not retried. A package is therefore imported after the baseline, and again after every wipe ([RUNBOOK.md § Importing a curated package](RUNBOOK.md#importing-a-curated-package)).
+  - A fresh-baseline wipe deletes the package's MISP event, whose title contains `EdgeGuard`, so a package is imported after the baseline, and again after every wipe ([RUNBOOK.md § Importing a curated package](RUNBOOK.md#importing-a-curated-package)).
   - The sync takes the first `tlp:` tag of an attribute and its event (`_extract_tlp_tag`), not the most restrictive one.
   - Withdrawing a claim from a package and importing the package again does not remove the link the claim created; the removal is the manual procedure of the RUNBOOK section above.
 - **Acceptance check.** The co-occurrence check of `scripts/verify_fresh_baseline.py` rejects links labelled `misp_cooccurrence`; it should also reject `misp_correlation`. Nothing writes either label.
@@ -225,6 +225,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Curated packages: a full sync on an empty graph attaches a package's claims (the sync writes them after every other event of its run); the item keeps the import after every wipe.
 - 2026-11-28 — SoftwareVersion bridge: the version ranges are in MISP only, not on the CVE node.
 - 2026-11-08 — Energy and healthcare placeholders: the `cisa_ics` collector they point to is on by default.
 - 2026-11-02 — Live graph invariants: `baseline_postcheck` runs the acceptance script's ATT&CK link, CVE score coverage and per-source delivery statements after each baseline, and the `neo4j-integration` CI job runs the acceptance queries and part of the relationship-build statements (the items said the checks run by hand only and none of these statements in CI). Baseline safety: the planned naming of the collectors that delivered nothing exists in `baseline_postcheck`; the item now states the remaining gap, a source that delivered nothing and is not required, and plans a postcheck failure for a default source that delivered nothing.
