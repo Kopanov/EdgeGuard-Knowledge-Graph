@@ -64,19 +64,36 @@ def test_a_line_without_a_query_string_or_of_another_shape_is_unchanged():
     assert access_log.StripQueryString().filter(other) is True and other.args == ("x?y",)
 
 
-def test_the_filter_on_the_access_logger_cuts_what_uvicorn_logs(caplog):
+class _Lines(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: list = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+def test_the_filter_on_the_access_logger_cuts_what_uvicorn_logs():
     """End to end on the logger uvicorn writes to: a line logged on ``uvicorn.access`` after ``install()`` reaches a
-    handler without its query string; installing twice adds one filter."""
+    handler without its query string; installing twice adds one filter.
+
+    The handler sits on ``uvicorn.access`` itself, as uvicorn's own ``access`` handler does (its logging config
+    sets ``propagate: False`` there, and importing ``airflow`` does the same in a full test run),
+    so the line is read where uvicorn writes it and not through the root logger."""
     logger = logging.getLogger(access_log.ACCESS_LOGGER)
-    before = list(logger.filters)
+    before, level = list(logger.filters), logger.level
+    handler = _Lines()
     try:
         access_log.install()
         access_log.install()
         assert access_log.installed() == 1
-        with caplog.at_level(logging.INFO, logger=access_log.ACCESS_LOGGER):
-            logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/search?q=secretword", "1.1", 200)
-        assert "secretword" not in caplog.text and '"GET /search HTTP/1.1" 200' in caplog.text
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        logger.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/search?q=secretword", "1.1", 200)
+        assert handler.lines == ['127.0.0.1:1 - "GET /search HTTP/1.1" 200']
     finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
         logger.filters[:] = before
     if before:
         assert access_log.installed() == 1
