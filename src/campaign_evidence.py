@@ -22,9 +22,10 @@ leaked ransomware builder) says nothing about which of them an indicator of it b
 the actor to such a malware made every indicator of the family evidence of the actor's campaign
 (30 ATT&CK groups that use Cobalt Strike each had all its 2,238 active indicators as candidates on the
 730-day graph of 2026-11-03). A malware is shared when at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``
-(default 7) distinct actors have either link to it at an open TLP, from any source; names that differ only
-by spaces, hyphens, underscores or dots ("cobalt strike", "cobaltstrike") are one malware for that count,
-and every such name is shared (``SHARED_MALWARE_QUERY``). An indicator that ``INDICATES`` a shared malware
+(default 7) distinct actors have either link to it, from any source, counting only links an open source
+asserts (since 2026-11-28, ``open_link``, below); names that differ only by spaces, hyphens, underscores or
+dots ("cobalt strike", "cobaltstrike") are one malware for that count, and every Malware node of such a name
+is shared, whatever links it has (``SHARED_MALWARE_QUERY``). An indicator that ``INDICATES`` a shared malware
 (a source tagged it with the family, often beside other families) is evidence of an actor's campaign only
 through a link that a record reporting it cites: one of the link's ``source_refs`` is on one of the
 indicator's ``SOURCED_FROM`` edges (an OTX pulse that attributes the malware to the actor and lists the
@@ -39,19 +40,31 @@ indicator that ``INDICATES`` no shared malware. The names of the shared malware 
 ``$shared_malware``; an empty list (setting 0) turns the rule off. The acceptance checks judge each
 campaign with the list the build recorded on it (``recorded_shared_malware``).
 
-Open links only (2026-11-28). A link counts toward sharing only at an open TLP: it has no ``tlp``, or one
-of ``report_records.PUBLIC_TLP`` (white, clear, green; ``open_tlp``). A link at amber, amber+strict or red
-does not count (today only a curated package claim carries ``r.tlp``). The shared list decides the members
-of campaigns that carry no TLP, so a restricted claim must not move it: a reader of the unmarked campaigns
-could tell that such a claim exists. A restricted claim to a malware that is not shared is campaign
-evidence like any other link, and the campaign that rests on it takes its level (``_campaign_tlp`` in
-``enrichment_jobs``); a restricted claim to a shared malware is no campaign evidence, as above.
+Open links only (2026-11-28). The shared list decides the members of campaigns that carry no TLP, so a
+restricted claim must not move it: a reader of the unmarked campaigns could tell that such a claim exists. A
+link counts toward sharing only when an open source asserts it (``open_link``): it is at an open TLP (no
+``tlp``, or one of ``report_records.PUBLIC_TLP``: white, clear, green; ``open_tlp``), or a source that is not
+a curated source is among its ``sources`` beside a curated one (``open_source``). Only the curated layer
+writes ``r.tlp`` (``neo4j_client``, most restrictive of the claims on the link), and a curated claim on a link
+that ATT&CK or a feed already asserts is the same link (one unkeyed ``MERGE``): the claim raises the link's
+``tlp``, and the feed's assertion still counts. A link that only restricted curated claims assert (amber,
+amber+strict, red) does not count. Every Malware node of a shared name's spellings is shared, read from the
+nodes, not from the links: a spelling that only a restricted claim reaches is shared with its family, so the
+claim is no campaign evidence for the family's indicators, and the list does not depend on that claim. A
+restricted claim to a malware that is not shared is campaign evidence like any other link, and the campaign
+that rests on it takes its level (``_campaign_tlp`` in ``enrichment_jobs``); a restricted claim to a shared
+malware is no campaign evidence, as above. Two cases are not judged by the level of their own assertion (open
+points of 2026-11-28): a link that an open curated claim (white, clear, green) and a restricted one both
+assert does not count, because the link holds one level; a link from an amber or red OTX pulse or MISP
+attribute counts, because the sync writes no ``tlp`` on such links (nor does a campaign that rests on it take
+one).
 
 Standard library only: the acceptance script imports it without the driver or the configuration
-(``report_records``, for the open TLP levels, imports the standard library only).
-The fragments contain no quotes (but ``malware_key`` and ``open_tlp``, which only ``SHARED_MALWARE_QUERY``
-reads), so they also run inside the double-quoted statements of ``apoc.periodic.iterate``; ``evidence_types``
-and ``member_malware`` need APOC.
+(``report_records``, for the open TLP levels, and ``source_registry``, for the curated sources, import the
+standard library only).
+The fragments contain no quotes (but ``malware_key``, ``open_tlp``, ``open_source`` and ``open_link``, which
+only ``SHARED_MALWARE_QUERY`` reads), so they also run inside the double-quoted statements of
+``apoc.periodic.iterate``; ``evidence_types`` and ``member_malware`` need APOC.
 """
 
 from __future__ import annotations
@@ -59,6 +72,7 @@ from __future__ import annotations
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
 from report_records import PUBLIC_TLP
+from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
 # The relationship types a campaign rests on, between its actor and a malware.
 CAMPAIGN_EVIDENCE_TYPES: Tuple[str, ...] = ("ATTRIBUTED_TO", "USES_MALWARE")
@@ -211,23 +225,58 @@ def open_tlp(link: str) -> str:
     return f"({link}.tlp IS NULL OR toLower(toString({link}.tlp)) IN [{levels}])"
 
 
+# 2026-11-28: the names under which the sync records a curated claim in ``r.sources``: the registered curated
+# sources and ``CURATED_OTHER_LABEL`` (a claim from a source that is not registered). Only these write
+# ``r.tlp``; every other source of a link is a feed or ATT&CK, whose assertion has no level of its own.
+CURATED_SOURCES: Tuple[str, ...] = tuple(sorted(set(curated_source_ids()) | {CURATED_OTHER_LABEL}))
+
+
+def open_source(link: str) -> str:
+    """Cypher predicate (2026-11-28): a source that is not a curated source (``CURATED_SOURCES``) asserts the
+    link ``link`` beside a curated claim: its ``sources``, compared without case, hold both. A curated claim on a
+    link ATT&CK or a feed wrote raises the link's ``tlp`` (``neo4j_client``, curated SET; only curated claims
+    write it), so the level is the claim's and the feed's assertion is still open. A link at a restricted level
+    with no curated source did not get it from a claim, and does not count. It holds quotes, so only
+    ``SHARED_MALWARE_QUERY`` reads it."""
+    curated = ", ".join(f"'{source}'" for source in CURATED_SOURCES)
+    sources = f"coalesce({link}.sources, [])"
+    return (
+        f"(any(_os IN {sources} WHERE NOT toLower(toString(_os)) IN [{curated}]) AND "
+        f"any(_os IN {sources} WHERE toLower(toString(_os)) IN [{curated}]))"
+    )
+
+
+def open_link(link: str) -> str:
+    """Cypher predicate (2026-11-28): an open source asserts the link ``link``: it is at an open TLP
+    (``open_tlp``) or a source that is not curated asserts it beside a curated claim (``open_source``). Only
+    such links count toward sharing."""
+    return f"({open_tlp(link)} OR {open_source(link)})"
+
+
 # 2026-11-06: the shared malware, those with an evidence link from at least ``$min_actors`` distinct
 # actors (both link types and every source together; an actor with both links counts once; the names
 # of one ``malware_key`` together), most shared first, then by name. ``$min_actors`` 0 (the rule off)
 # gives none. One row: ``malware``, a list of ``{name, names, actors}`` (``name`` the first of
 # ``names``); ``shared_malware_names`` gives the ``$shared_malware`` of every other statement here.
-# 2026-11-28: only links at an open TLP count (``open_tlp``), so a restricted claim never changes which
-# malware are shared, and with them the members of the campaigns that carry no TLP. Counted over every
+# 2026-11-28: only links an open source asserts count (``open_link``), so a restricted claim does not change
+# which malware are shared (but the open points of the module docstring), and with them the members of the
+# campaigns that carry no TLP. Counted over every
 # link, restricted claims could lift a malware to the threshold, and the new list then changed hundreds
-# of campaigns without a TLP (their members, counts, dates and sector labels).
+# of campaigns without a TLP (their members, counts, dates and sector labels). The ``names`` of a shared
+# key are those of every Malware node with that key, read after the count and without its links, so a
+# spelling that only a restricted claim reaches is shared with its family and the list still depends on
+# open links only (a claim names nodes that exist; it creates none).
 SHARED_MALWARE_QUERY = (
     "MATCH (a:ThreatActor) "
-    "UNWIND [(a)<-[_sl:ATTRIBUTED_TO]-(_sm:Malware) WHERE " + open_tlp("_sl") + " | _sm] + "
-    "[(a)-[_sl:USES_MALWARE]->(_sm:Malware) WHERE " + open_tlp("_sl") + " | _sm] AS m "
+    "UNWIND [(a)<-[_sl:ATTRIBUTED_TO]-(_sm:Malware) WHERE " + open_link("_sl") + " | _sm] + "
+    "[(a)-[_sl:USES_MALWARE]->(_sm:Malware) WHERE " + open_link("_sl") + " | _sm] AS m "
     "WITH a, m.name AS name WHERE name IS NOT NULL "
-    "WITH a, name, " + malware_key("name") + " AS key ORDER BY name "
-    "WITH key, collect(DISTINCT name) AS names, count(DISTINCT a) AS actors "
+    "WITH a, " + malware_key("name") + " AS key "
+    "WITH key, count(DISTINCT a) AS actors "
     "WHERE $min_actors > 0 AND actors >= $min_actors "
+    "MATCH (_sn:Malware) WHERE _sn.name IS NOT NULL AND " + malware_key("_sn.name") + " = key "
+    "WITH key, actors, _sn.name AS name ORDER BY name "
+    "WITH key, actors, collect(DISTINCT name) AS names "
     "WITH names, actors ORDER BY actors DESC, names[0] "
     "RETURN collect({name: names[0], names: names, actors: actors}) AS malware"
 )

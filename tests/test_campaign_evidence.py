@@ -4,9 +4,10 @@
 the acceptance checks. The fragments must read each link in the direction its claim is made, carry no
 quotes (they run inside double-quoted ``apoc.periodic.iterate`` statements) and need nothing but the
 standard library (the acceptance script imports the module without the driver or the configuration;
-since 2026-11-28 it reads the open TLP levels from ``report_records``, which imports the standard library
-only). Behaviour on a real graph: ``tests/test_explainability_neo4j.py``; the shared-malware rule (2026-11-06):
-``tests/test_campaign_shared_malware.py`` and ``tests/test_campaign_shared_malware_neo4j.py``.
+since 2026-11-28 it reads the open TLP levels from ``report_records`` and the curated sources from
+``source_registry``, which import the standard library only). Behaviour on a real graph:
+``tests/test_explainability_neo4j.py``; the shared-malware rule (2026-11-06): ``tests/test_campaign_shared_malware.py``
+and ``tests/test_campaign_shared_malware_neo4j.py``.
 """
 
 from __future__ import annotations
@@ -67,11 +68,12 @@ def test_fragments_carry_no_quotes():
     ):
         assert '"' not in fragment and "'" not in fragment, fragment
     # 2026-11-06: the name key of the shared-malware count holds quotes; only that query, which never runs
-    # inside apoc.periodic.iterate, reads it. 2026-11-28: so does the open-TLP predicate.
+    # inside apoc.periodic.iterate, reads it. 2026-11-28: so does the open-link predicate.
     assert ce.malware_key("name") in ce.SHARED_MALWARE_QUERY and '"' not in ce.SHARED_MALWARE_QUERY
-    assert ce.open_tlp("_sl") in ce.SHARED_MALWARE_QUERY and '"' not in ce.open_tlp("_sl")
+    assert ce.open_link("_sl") in ce.SHARED_MALWARE_QUERY and '"' not in ce.open_link("_sl")
     for fragment in (ce.SHARED_LINKS_QUERY, ce.QUALIFYING_ACTORS_QUERY, ce.has_evidence("a"), ce.member_malware("a")):
         assert ".tlp" not in fragment, "only the shared-malware count reads a link's TLP"
+        assert ".sources" not in fragment, "only the shared-malware count reads a link's sources"
 
 
 def test_the_checks_and_the_postcheck_read_the_same_definition():
@@ -108,7 +110,8 @@ def _module_imports(name: str, top_level_only: bool = False) -> set:
 
 
 def test_standard_library_only():
-    # 2026-11-28: the open TLP levels come from ``report_records`` (one list), which imports the standard
-    # library only when it is loaded.
-    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records"}
+    # 2026-11-28: the open TLP levels come from ``report_records`` (one list) and the curated sources from
+    # ``source_registry`` (the registry), which import the standard library only when they are loaded.
+    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records", "source_registry"}
     assert _module_imports("report_records", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}
+    assert _module_imports("source_registry", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}

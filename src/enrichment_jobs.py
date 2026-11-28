@@ -69,6 +69,7 @@ from neo4j_client import (  # noqa: E402
     _dedup_concat_clause,
     _log_if_timed_out,
     _tlp_most_restrictive_clause,
+    _tlp_rank_case,
     apoc_iterate_failures,
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES, compute_node_uuid  # noqa: E402
@@ -295,6 +296,19 @@ def _campaign_tlp(campaign: str, links: str) -> str:
     return f"{campaign}.tlp = {_links_tlp(links)}"
 
 
+def _campaign_tlp_lowered(campaign: str, links: str) -> str:
+    """Cypher predicate (2026-11-28): the campaign ``campaign`` is at a restricted level (not open,
+    ``campaign_evidence.open_tlp``) and the links ``links`` it rests on now give a lower one (``_links_tlp``;
+    ranked as ``neo4j_client._tlp_rank_case``). Its dates only widen, so without a reset an amber claim that
+    stops being evidence (its malware became shared, or it was withdrawn) left the dates of its indicators on
+    a campaign that then carries no TLP. Read before ``_campaign_tlp`` replaces the level. It holds quotes, so
+    no statement of ``apoc.periodic.iterate`` reads it."""
+    return (
+        f"(NOT {campaign_evidence.open_tlp(campaign)} AND "
+        f"{_tlp_rank_case(f'{campaign}.tlp')} > {_tlp_rank_case(_links_tlp(links))})"
+    )
+
+
 def _links_evidence(rel_var: str, links: str, quote: str = '"') -> str:
     """``SET`` items for a campaign link resting on the list of links ``links`` (RUNS, a malware
     member): the strongest link's confidence, their types, their provenance and (2026-10) their most
@@ -318,8 +332,8 @@ def _shared_malware_summary(
     """The log line and the counts of the shared-malware rule of one run (2026-11-06,
     ``campaign_evidence``): ``shared`` is the row of ``SHARED_MALWARE_QUERY`` (``{name, names, actors}``,
     most shared first), ``link_rows`` those of ``SHARED_LINKS_QUERY`` (one per link type). Both lines start
-    with ``[CAMPAIGN] shared malware:``. The actors are counted over open-TLP links only (2026-11-28,
-    ``campaign_evidence.open_tlp``); the link counts are over every link."""
+    with ``[CAMPAIGN] shared malware:``. The actors are counted over links an open source asserts only
+    (2026-11-28, ``campaign_evidence.open_link``); the link counts are over every link."""
     setting = campaign_evidence.SHARED_MALWARE_ACTORS_SETTING
     if min_actors <= 0:
         line = f"[CAMPAIGN] shared malware: rule off ({setting}=0): every linked malware counts for all its indicators"
@@ -340,7 +354,7 @@ def _shared_malware_summary(
         if r.get("shared_links")
     ]
     line = (
-        f"[CAMPAIGN] shared malware: {len(shared)} with {min_actors} or more actors on open-TLP links ({setting}; "
+        f"[CAMPAIGN] shared malware: {len(shared)} with {min_actors} or more actors on open links ({setting}; "
         f"{len(names)} names with their spellings); {shared_links} of {links} actor links are to one and count only "
         f"for the indicators of their own records"
     )
@@ -401,7 +415,9 @@ def build_campaign_nodes(neo4j_client) -> Dict:
 
     A malware that many actors share (2026-11-06: at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``,
     default 7, distinct actors with either link, spellings of one name together; ``campaign_evidence``;
-    2026-11-28: links at an open TLP only, so a restricted claim never changes the list)
+    2026-11-28: only links an open source asserts, at an open TLP or from a source that is not curated beside
+    a curated claim, so a restricted claim does not change the list; every node of a shared name's spellings
+    is shared)
     is not evidence for all its indicators: an indicator a source tagged with it joins a campaign only
     through a link of the actor that a record reporting it cites (an OTX pulse that attributes the
     malware to the actor and lists the indicator), whichever member it reaches, and the shared malware
@@ -441,6 +457,11 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                         claim, else the latest report when the source dated
                         it, else the first-seen claim, else the MISP record
                         time); only moves later
+                        (2026-11-28: both are taken from the indicators it
+                        counts now, not widened, when its ``tlp`` falls from a
+                        restricted level, and removed when no active indicator
+                        counts then: dates a restricted claim gave do not stay
+                        on a campaign of a lower level, Step 1 and Step 2c)
       zone            — union of all indicator zones; each sector zone is also a label
                         (``:Finance`` …, Step 6, ``sector_labels``)
       tag             — actor tag (for UNIQUE constraint key)
@@ -485,8 +506,8 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # 2026-11-03), and a curated claim that an actor uses such a malware gives its campaign the
             # family's dates and zones the same way. An indicator of such a malware now counts only
             # through a link of the actor that a record reporting it cites. 2026-11-28: the actors are
-            # counted over open-TLP links only (``campaign_evidence.open_tlp``): the list decides the members
-            # of the campaigns that carry no TLP, so an amber or red claim must not change it.
+            # counted over links an open source asserts only (``campaign_evidence.open_link``): the list
+            # decides the members of the campaigns that carry no TLP, so an amber or red claim must not change it.
             min_actors = config.campaign_shared_malware_actors()
             shared_record = session.run(
                 campaign_evidence.SHARED_MALWARE_QUERY, min_actors=min_actors, timeout=NEO4J_READ_TIMEOUT
@@ -624,13 +645,18 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                      apoc.coll.toSet(
                          reduce(z=[], ind IN all_indicators | z + coalesce(ind.zone, []))
                      )
-                 ) AS all_zones
+                 ) AS all_zones,
+                 {campaign_evidence.evidence_links("a")} AS actor_evidence
             MERGE (c:Campaign {{name: a.name + ' Campaign'}})
             ON CREATE SET c.created_at = datetime(),
                           c.actor_name = a.name,
                           c.uuid = $campaign_uuids[a.name],
                           c.edgeguard_managed = true
             ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END
+            // 2026-11-28: the campaign was at a restricted level and its links now give a lower one
+            // (``_campaign_tlp_lowered``): its dates are those of the indicators it counts now, not widened.
+            WITH a, c, malware_list, indicator_total, first_seen, last_seen, all_zones, actor_evidence,
+                 {_campaign_tlp_lowered("c", "actor_evidence")} AS lowered
             SET c.tags = {_dedup_concat_clause("c.tags", "coalesce(a.tags, [])")},
                 c.aliases          = apoc.coll.toSet(coalesce(a.aliases, [])),
                 c.active           = CASE WHEN indicator_total > 0 THEN true ELSE c.active END,
@@ -642,7 +668,10 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                 // (e.g. brand-new campaign with zero active indicators)
                 // from overwriting an existing non-NULL c.first_seen.
                 // Same defensive shape on c.last_seen below.
-                c.first_seen       = CASE WHEN first_seen IS NOT NULL
+                // 2026-11-28: no widening when the level fell from a restricted one (``lowered``): the
+                // dates the restricted evidence gave go with it.
+                c.first_seen       = CASE WHEN lowered THEN first_seen
+                                       WHEN first_seen IS NOT NULL
                                        AND (c.first_seen IS NULL OR first_seen < c.first_seen)
                                        THEN first_seen ELSE c.first_seen END,
                 // PR (S5) (bugbot MED): MAX-guard c.last_seen
@@ -659,12 +688,13 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                 // for indicators without a claim before the seen dates read
                 // the reports) stays; a rebuilt graph does not have it.
                 // bugbot LOW: same NULL-aggregate defensive guard.
-                c.last_seen        = CASE WHEN last_seen IS NOT NULL
+                c.last_seen        = CASE WHEN lowered THEN last_seen
+                                       WHEN last_seen IS NOT NULL
                                        AND (c.last_seen IS NULL OR last_seen > c.last_seen)
                                        THEN last_seen ELSE c.last_seen END,
                 c.zone             = all_zones,
                 c.uuid             = coalesce(c.uuid, $campaign_uuids[a.name])
-            WITH a, c, {campaign_evidence.evidence_links("a")} AS actor_evidence
+            WITH a, c, actor_evidence
             // 2026-10: the campaign is as restricted as the links it rests on (``_campaign_tlp``).
             SET {_campaign_tlp("c", "actor_evidence")}
             MERGE (a)-[r_runs:RUNS]->(c)
@@ -831,6 +861,12 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             WITH a, c, r_runs, {campaign_evidence.evidence_links("a")} AS actor_evidence
             WITH a, c, r_runs, actor_evidence,
                  coalesce(a.name = c.actor_name, false) AND size(actor_evidence) > 0 AS evidenced
+            // 2026-11-28: a campaign EdgeGuard created whose level falls from a restricted one here was not
+            // reached by Step 1 (no active indicator counts for it; Step 1 already settled the level of the
+            // others): no indicator dates it now, so it keeps no date its restricted evidence gave.
+            WITH a, c, r_runs, actor_evidence, evidenced,
+                 evidenced AND coalesce(c.edgeguard_managed = true, false)
+                     AND {_campaign_tlp_lowered("c", "actor_evidence")} AS undated
             FOREACH (_ IN CASE WHEN evidenced THEN [] ELSE [1] END | DELETE r_runs)
             // 2026-10: a level that changes here is stamped (``updated_at`` / ``last_updated``), because
             // Step 1 does not reach a campaign without an active indicator and the delta exports select
@@ -842,6 +878,8 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                     c.last_updated = CASE WHEN coalesce(c.tlp, '') <>
                                          coalesce({_links_tlp("actor_evidence")}, '')
                                      THEN datetime() ELSE c.last_updated END,
+                    c.first_seen = CASE WHEN undated THEN null ELSE c.first_seen END,
+                    c.last_seen = CASE WHEN undated THEN null ELSE c.last_seen END,
                     {_links_evidence("r_runs", "actor_evidence")}, {_campaign_tlp("c", "actor_evidence")})
             RETURN sum(CASE WHEN evidenced THEN 0 ELSE 1 END) AS removed
             """

@@ -55,10 +55,10 @@ campaign is first seen later than the first date of one of its indicator members
 claim, else its latest report, never after the member's first import) or last seen earlier than a
 member's latest dated report. Since the shared-malware rule of 2026-11-06 the campaign evidence checks
 take an indicator of a malware that at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS`` (default 7)
-actors share (since 2026-11-28 counted over links at an open TLP only) as evidence only through a link a
-record reporting it cites, each campaign judged with the list of shared malware its build recorded, and
-the script fails when an indicator member of a campaign has no path to the campaign's actor through such
-evidence. Since 2026-11-02 it fails when an EdgeGuard
+actors share (since 2026-11-28 counted over open links only, ``campaign_evidence.open_link``) as evidence
+only through a link a record reporting it cites, each campaign judged with the list of shared malware its
+build recorded, and the script fails when an indicator member of a campaign has no path to the campaign's
+actor through such evidence. Since 2026-11-02 it fails when an EdgeGuard
 node lacks the sector label of one of its zones (``:Finance`` for ``finance``) or carries a sector label its
 zones do not give (``src/sector_labels.py``). Since 2026-11-02 it also judges the shape of the graph against
 the claims stored on the nodes (``src/graph_shape_checks.py``): it fails when a technique's kill-chain
@@ -141,7 +141,7 @@ for the OTX industry table, which needs ``NEO4J_PASSWORD`` and ``MISP_API_KEY``)
   EDGEGUARD_SSL_VERIFY / SSL_VERIFY  TLS verification (default: verify)
 
 Env of the deployment the checks follow (``src/campaign_evidence.py``):
-  EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS  actors on open-TLP links from which a malware is shared
+  EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS  actors on open links from which a malware is shared
                    (default 7; 0 = off):
                    the list for a campaign without the one its build recorded (a partner's, or one
                    built before 2026-11-06), and the list the recorded ones are compared with
