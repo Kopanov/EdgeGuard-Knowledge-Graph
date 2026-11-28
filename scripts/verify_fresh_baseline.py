@@ -2934,7 +2934,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true", help="print the full report as JSON")
     ap.add_argument("--require-ics", action="store_true", help="fail if no ATT&CK for ICS techniques are present")
-    ap.add_argument("--require-cisa-ics", action="store_true", help="fail if the cisa_ics source has no data")
+    ap.add_argument(
+        "--require-cisa-ics",
+        action="store_true",
+        help="fail if the cisa_ics source has no data or the graph holds no VulnerabilityAdvisory node (17c), and on "
+        "an advisory CVE without a CVE node (17q; without the flag a warning)",
+    )
     ap.add_argument(
         "--require-malwarebazaar",
         action="store_true",
@@ -2960,7 +2965,8 @@ def main() -> int:
         "--report-state",
         metavar="PATH",
         help="the checkpoint JSON (checkpoints/baseline_checkpoint.json): check 17h excludes and lists the records "
-        "on the collectors' report_pending and report_not_in_misp lists",
+        "on the collectors' report_pending and report_not_in_misp lists, 17r excludes the advisories among them, and "
+        "17m's indicator share leaves out the pulses on the OTX item retry list",
     )
     ap.add_argument(
         "--sync-state",

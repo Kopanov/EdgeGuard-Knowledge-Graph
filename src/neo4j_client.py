@@ -5006,9 +5006,10 @@ class Neo4jClient:
         - the lists ``cwe``, ``ref_tags``, ``cpe_type``, ``result_impacts``, ``reference_urls`` and
           ``affected_products`` are set from the record even when empty (an empty list removes the
           property), but only on a node EdgeGuard manages whose only source is NVD. CISA ICS, the KEV
-          and OTX records and partner writes supply these lists as well, and on such a node an empty
-          NVD list leaves them as they are (on the hosted graph of 2026-10-14, 126,669 of the CVE
-          nodes with ``cwe`` had NVD as their only source);
+          and OTX records and partner writes supply these lists as well (since 2026-11-28, O9, no record
+          but NVD's writes ``affected_products``; a partner write or a graph kept from before can still
+          leave one), and on such a node an empty NVD list leaves them as they are (on the hosted graph
+          of 2026-10-14, 126,669 of the CVE nodes with ``cwe`` had NVD as their only source);
         - a CVSS sub-node of a version the record no longer has is removed when EdgeGuard manages it
           and NVD is the only feed that asserted it (``sources`` of its ``HAS_CVSS_*`` edge, or the
           node's ``tag`` where the edge predates ``sources``): CISA ICS writes CVSS sub-nodes too. On
