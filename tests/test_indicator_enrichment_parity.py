@@ -15,11 +15,12 @@ only a subset of enrichment fields and silently dropped the rest. As a result:
     (INDICATES via malware-family name match) could never fire for
     batch-ingested indicators.
 
-The single-item ``merge_indicator`` (neo4j_client.py ~L2329) promoted these all
-along, so the two ingest paths had drifted. This test pins parity WITHOUT a live
-Neo4j: it captures the Cypher ``merge_indicators_batch`` generates (by
-monkeypatching the batch executor) and asserts every promoted field is SET on
-the node.
+The single-item ``merge_indicator`` promoted these all along, so the two ingest
+paths had drifted. Since 2026-11-28 ``merge_indicator`` writes through
+``merge_indicators_batch`` (one statement, one row), so the two cannot drift
+again; this test still pins the batch's promoted fields WITHOUT a live Neo4j: it
+captures the Cypher ``merge_indicators_batch`` generates (by monkeypatching the
+batch executor) and asserts every promoted field is SET on the node.
 """
 
 import os
@@ -32,8 +33,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import neo4j_client as nc  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
 
-# Enrichment fields the single-item merge_indicator promotes (neo4j_client.py
-# ~L2329). The batch path must keep parity with this list.
+# Enrichment fields the single-item merge_indicator promoted before 2026-11-28, when it
+# began to write through the batch. The batch path keeps this list.
 _PROMOTED_FIELDS = [
     "attack_ids",
     "targeted_countries",

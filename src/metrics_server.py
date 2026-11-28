@@ -191,6 +191,16 @@ MISP_ATTRIBUTES_DROPPED = Counter(
     ["reason"],
 )
 
+# 2026-11-28: list-source values of a MISP attribute's ``TF_META`` the sync did not lift into the graph
+# (``feed_facts.parse``: a value of the wrong kind, over its cap, beyond a list's cap, from a source outside
+# the fact's sources, or VirusTotal counts that contradict each other). MISP keeps every value; the sync logs
+# ``[FEED-FACT]`` per event. No alert reads it, so it gets no zero start.
+SYNC_FEED_FACT_VALUES_DROPPED = Counter(
+    "edgeguard_sync_feed_fact_values_dropped_total",
+    "List-source TF_META values the MISP->Neo4j sync did not lift into the graph — by source and reason",
+    ["source", "reason"],
+)
+
 # PR #34 round 18: counter for unmapped MISP attribute types. Each MISP
 # attribute type that EdgeGuard's mapping doesn't recognize falls into the
 # "unknown" bucket; this counter surfaces the type-name distribution so an
@@ -973,6 +983,13 @@ def record_misp_attribute_dropped(reason: str, count: int = 1):
     """Record an attribute dropped during dedup/parse — see MISP_ATTRIBUTES_DROPPED."""
     safe = (reason or "unknown").replace('"', "")[:80]
     MISP_ATTRIBUTES_DROPPED.labels(reason=safe).inc(count)
+
+
+def record_sync_feed_fact_values_dropped(source: str, reason: str, count: int = 1):
+    """Record list-source values the sync did not lift — see SYNC_FEED_FACT_VALUES_DROPPED (2026-11-28)."""
+    safe_source = (source or "unknown").replace('"', "")[:80]
+    safe_reason = (reason or "unknown").replace('"', "")[:80]
+    SYNC_FEED_FACT_VALUES_DROPPED.labels(source=safe_source, reason=safe_reason).inc(count)
 
 
 # ----------------------------------------------------------------------------

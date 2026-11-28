@@ -542,12 +542,74 @@ def _source_fact_rows_of(statement: str, params: Dict[str, Any]) -> Optional[Lis
     return None
 
 
+# Checks 17v / 17x / 17y (2026-11-28): the Indicator SOURCED_FROM edges of each list source on a correct graph (the
+# delivering sources of ``_SOURCE_ROWS``); every edge carries every fact of its source, none of a wrong shape.
+_LIST_SOURCE_EDGES = {
+    "abuseipdb": 10000,
+    "feodo_tracker": 7600,
+    "ssl_blacklist": 11000,
+    "threatfox": 7400,
+    "urlhaus": 34000,
+}
+
+
+def _list_source_row(source: str, edges: Optional[int] = None, share: float = 1.0) -> Dict[str, Any]:
+    """The 17v / 17x row of ``source``: ``edges`` Indicator edges, each fact on ``share`` of them, no defect."""
+    import feed_facts
+
+    edges = _LIST_SOURCE_EDGES.get(source, 0) if edges is None else edges
+    row: Dict[str, Any] = {"list_source_edges": edges}
+    for fact in feed_facts.facts_for(source):
+        row[f"with_{fact.prop}"] = round(edges * share)
+        row[f"bad_{fact.prop}"] = 0
+        if fact.kind in feed_facts.LIST_KINDS:
+            row[f"largest_{fact.prop}"] = 2 if edges else None
+    if source == "virustotal":
+        row["bad_detection_counts"] = 0
+    if feed_facts.VALUES_AS_OF in {f.prop for f in feed_facts.facts_for(source)}:
+        row["values_as_of_min"] = "2026-11-08T15:17:27Z" if edges else None
+        row["values_as_of_max"] = "2026-11-27T02:00:29Z" if edges else None
+    if source == "threatfox":
+        row["edges_citing_several_records"] = 300 if edges else 0
+    return row
+
+
+def _feed_fact_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    if "AS list_source_edges" in s:
+        return [_list_source_row(params["source"])]
+    if "AS scanned_edges" in s:
+        edges = next((x["sourced_from"] for x in _SOURCE_ROWS if x["source_id"] == params["source"]), 0)
+        with_facts = edges if params["allowed"] else 0
+        return [
+            {
+                "scanned_edges": edges,
+                "edges_with_facts": with_facts,
+                "foreign_fact_edges": 0,
+                "non_indicator_fact_edges": 0,
+                "foreign_facts": [],
+                "non_indicator_labels": [],
+            }
+        ]
+    if "AS nodes_with_ip_country_code" in s:
+        return [{"nodes_with_ip_country_code": 0, "nodes_with_file_facts": 0, "file_facts_off_hash": 0}]
+    if "AS abuseipdb_indicators" in s:
+        return [{"abuseipdb_indicators": 10000, "abuseipdb_only_with_targeted_countries": 0}]
+    if "AS urlhaus_edges" in s:
+        return [{"urlhaus_edges": 34000, "url_status_differs": 0}]
+    if "AS indicators_with_empty_rule_lists" in s:
+        return [{"indicators": 150000, "indicators_with_empty_rule_lists": 0}]
+    return None
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
     source_fact_rows = _source_fact_rows_of(s, params)
     if source_fact_rows is not None:
         return source_fact_rows
+    feed_fact_rows = _feed_fact_rows(s, params)
+    if feed_fact_rows is not None:
+        return feed_fact_rows
     shape_rows = _shape_rows(s, params)
     if shape_rows is not None:
         return shape_rows
@@ -4049,3 +4111,219 @@ class TestCveAttackSourceFacts:
         (written,) = [c.kwargs["aliases"] for c in session.run.call_args_list if "aliases" in c.kwargs]
         items, chars = vfb._TOOL_ALIASES_BOUND
         assert len(written) == items and max(len(a) for a in written) == chars
+
+
+class TestListSourceFacts:
+    """Checks 17v ``list_source_edge_facts``, 17x ``feed_fact_shapes`` and 17y ``feed_fact_precision``
+    (2026-11-28, mandatory), on mocked answers. Each verdict is also run on a passing set whose judged count is
+    above 0. What the statements count on a real graph: ``tests/test_feed_facts_neo4j.py``."""
+
+    @staticmethod
+    def _run(vfb, monkeypatch, override=None):
+        return _run(vfb, monkeypatch, override)
+
+    def test_a_correct_graph_passes_and_judges_something(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch)
+        for name in ("list_source_edge_facts", "feed_fact_shapes", "feed_fact_precision"):
+            c = _check(rep, name)
+            assert c["ok"] is True and c["mandatory"] is True, name
+        detail = _check(rep, "list_source_edge_facts")["detail"]
+        assert detail["judged_edges"] == sum(_LIST_SOURCE_EDGES.values())
+        assert detail["by_source"]["virustotal"] == {"edges": 0, "exercised": False}
+        assert detail["by_source"]["threatfox"]["edges_citing_several_records"] == 300
+        assert detail["by_source"]["feodo_tracker"]["always_given_shares"] == {
+            "edge.ports": 1.0,
+            "edge.values_as_of": 1.0,
+        }
+        assert _check(rep, "feed_fact_precision")["detail"]["judged"]["edges_with_facts"] > 0
+
+    def test_the_always_given_facts_are_the_confirmed_list(self, vfb):
+        """The facts 17v requires per source: the spec's list, VirusTotal's two candidates kept mandatory
+        (every VirusTotal attribute of the test instance's MISP carried both on 2026-11-28), each a registry
+        fact of its source at its place."""
+        import feed_facts
+
+        assert vfb.LIST_SOURCE_ALWAYS_GIVEN == {
+            "threatfox": (("edge", "threat_type"),),
+            "ssl_blacklist": (("edge", "listing_reason"), ("edge", "reference")),
+            "feodo_tracker": (("edge", "ports"), ("edge", "values_as_of")),
+            "urlhaus": (("edge", "url_status"), ("edge", "values_as_of")),
+            "abuseipdb": (("edge", "abuse_confidence_score"), ("edge", "values_as_of")),
+            "malwarebazaar": (("edge", "reference"), ("node", "file_sha1")),
+            "virustotal": (("edge", "values_as_of"), ("node", "file_sha1")),
+        }
+        assert vfb.LIST_SOURCE_MIN_SHARE == 0.99
+        for source, facts in vfb.LIST_SOURCE_ALWAYS_GIVEN.items():
+            for place, prop in facts:
+                assert prop in {f.prop for f in feed_facts.facts_for(source, place)}, (source, place, prop)
+        assert set(vfb.LIST_SOURCE_ALWAYS_GIVEN) == set(feed_facts.LIST_SOURCES)
+
+    def test_not_exercised_without_list_source_edges(self, vfb, monkeypatch):
+        def empty(statement, rows):
+            if "AS list_source_edges" in statement:
+                return [{"list_source_edges": 0}]
+            if "AS scanned_edges" in statement:
+                return [dict(rows[0], edges_with_facts=0)]
+            if "AS abuseipdb_indicators" in statement:
+                return [{"abuseipdb_indicators": 0, "abuseipdb_only_with_targeted_countries": 0}]
+            if "AS urlhaus_edges" in statement:
+                return [{"urlhaus_edges": 0, "url_status_differs": 0}]
+            if "AS indicators_with_empty_rule_lists" in statement:
+                return [{"indicators": 0, "indicators_with_empty_rule_lists": 0}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, empty)
+        assert [
+            _check(rep, n)["ok"] for n in ("list_source_edge_facts", "feed_fact_shapes", "feed_fact_precision")
+        ] == [
+            None,
+            None,
+            None,
+        ]
+
+    @pytest.mark.parametrize("share,ok", [(0.995, True), (0.99, True), (0.98, False)])
+    def test_the_share_of_an_always_given_fact_decides(self, vfb, monkeypatch, share, ok):
+        def short(statement, rows):
+            if "AS list_source_edges" in statement and rows[0]["list_source_edges"] == 7600:  # feodo_tracker
+                row = dict(rows[0])
+                row["with_ports"] = round(7600 * share)
+                return [row]
+            return rows
+
+        rep = _run(vfb, monkeypatch, short)
+        c = _check(rep, "list_source_edge_facts")
+        assert c["ok"] is ok
+        if not ok:
+            assert c["detail"]["short"] == ["feodo_tracker.ports"] and "2026-11-07" in c["detail"]["hint"]
+            assert [x["check"] for x in rep.failed] == ["list_source_edge_facts"]
+
+    @pytest.mark.parametrize(
+        "edges,with_fact,ok",
+        [
+            (34000, 33659, False),  # 0.98997: reported as 0.99, still short
+            (100000, 98996, False),  # 0.98996
+            (100000, 98995, False),  # 0.98995, which rounds up to 0.99
+            (100000, 99000, True),  # exactly 0.99
+        ],
+    )
+    def test_the_share_is_compared_unrounded(self, vfb, edges, with_fact, ok):
+        rows = {"urlhaus": {"list_source_edges": edges, "with_url_status": with_fact, "with_values_as_of": edges}}
+        verdict, detail = vfb.list_source_edge_facts_verdict(rows)
+        assert verdict is ok, detail
+        assert detail["short"] == ([] if ok else ["urlhaus.url_status"])
+        assert detail["by_source"]["urlhaus"]["always_given_shares"]["edge.url_status"] == round(with_fact / edges, 4)
+
+    def test_a_missing_count_fails(self, vfb, monkeypatch):
+        def missing(statement, rows):
+            if "AS list_source_edges" in statement and rows[0]["list_source_edges"] == 34000:  # urlhaus
+                return [{k: v for k, v in rows[0].items() if k not in ("with_url_status", "bad_feed_tags")}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, missing)
+        assert _check(rep, "list_source_edge_facts")["ok"] is False
+        assert _check(rep, "feed_fact_shapes")["detail"]["missing_counts"] == ["urlhaus.bad_feed_tags"]
+
+    @pytest.mark.parametrize(
+        "source,bad",
+        [
+            ("threatfox", "bad_ports"),  # [] or '443' or LIST OF STRING ports (counted by the statement)
+            ("urlhaus", "bad_values_as_of"),  # not a DATE_TIME
+            ("abuseipdb", "bad_ip_country_code"),
+            ("feodo_tracker", "bad_malware_families"),
+        ],
+    )
+    def test_a_value_of_a_wrong_shape_fails(self, vfb, monkeypatch, source, bad):
+        def wrong(statement, rows):
+            if "AS list_source_edges" in statement and rows[0]["list_source_edges"] == _LIST_SOURCE_EDGES[source]:
+                return [dict(rows[0], **{bad: 3})]
+            return rows
+
+        rep = _run(vfb, monkeypatch, wrong)
+        c = _check(rep, "feed_fact_shapes")
+        assert c["ok"] is False and c["detail"]["defects"] == {f"{source}.{bad[len('bad_') :]}": 3}
+
+    @pytest.mark.parametrize(
+        "fragment,patch,defect",
+        [
+            (
+                "AS scanned_edges",
+                {"foreign_fact_edges": 2, "foreign_facts": ["listing_reason"]},
+                "a_foreign_fact_edges",
+            ),
+            (
+                "AS scanned_edges",
+                {"non_indicator_fact_edges": 1, "non_indicator_labels": ["CVE"]},
+                "b_non_indicator_fact_edges",
+            ),
+            ("AS nodes_with_ip_country_code", {"file_facts_off_hash": 1}, "d_file_facts_off_hash"),
+            ("AS nodes_with_ip_country_code", {"nodes_with_ip_country_code": 1}, "c_nodes_with_ip_country_code"),
+            ("AS urlhaus_edges", {"url_status_differs": 4}, "e_url_status_differs"),
+            (
+                "AS indicators_with_empty_rule_lists",
+                {"indicators_with_empty_rule_lists": 7},
+                "f_indicators_with_empty_rule_lists",
+            ),
+            (
+                "AS abuseipdb_indicators",
+                {"abuseipdb_only_with_targeted_countries": 1},
+                "c_abuseipdb_only_with_targeted_countries",
+            ),
+        ],
+    )
+    def test_a_fact_in_the_wrong_place_fails(self, vfb, monkeypatch, fragment, patch, defect):
+        def misplaced(statement, rows):
+            # the edge statement: on the threatfox edges (7,400 on this graph) only
+            if fragment in statement and (fragment != "AS scanned_edges" or rows[0]["scanned_edges"] == 7400):
+                return [dict(rows[0], **patch)]
+            return rows
+
+        rep = _run(vfb, monkeypatch, misplaced)
+        c = _check(rep, "feed_fact_precision")
+        assert c["ok"] is False and c["detail"]["defects"][defect] > 0
+        assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
+
+    @pytest.mark.parametrize(
+        "dropped,defect",
+        [("foreign_fact_edges", "a_foreign_fact_edges"), ("non_indicator_fact_edges", "b_non_indicator_fact_edges")],
+    )
+    def test_a_missing_precision_count_fails(self, vfb, monkeypatch, dropped, defect):
+        def missing(statement, rows):
+            if "AS scanned_edges" in statement and rows[0]["scanned_edges"] == 7400:  # threatfox
+                return [{k: v for k, v in rows[0].items() if k != dropped}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, missing)
+        c = _check(rep, "feed_fact_precision")
+        assert c["ok"] is False and c["detail"]["missing_counts"] == [defect], c["detail"]
+        assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
+
+    def test_empty_rule_lists_name_the_remedy(self, vfb, monkeypatch):
+        """17y(f) on a graph kept across 2026-11-28: a full sync removes no stored ``[]``, so the hint names a
+        rebuild and the one-off cleanup of the RUNBOOK."""
+
+        def empty_lists(statement, rows):
+            if "AS indicators_with_empty_rule_lists" in statement:
+                return [dict(rows[0], indicators_with_empty_rule_lists=3)]
+            return rows
+
+        assert "hint" not in _check(_run(vfb, monkeypatch), "feed_fact_precision")["detail"]
+        c = _check(_run(vfb, monkeypatch, empty_lists), "feed_fact_precision")
+        assert c["ok"] is False and "full sync keeps them" in c["detail"]["hint"]
+        runbook = (_SRC.parent / "docs" / "RUNBOOK.md").read_text()
+        assert "## Empty rule lists on a graph kept across 2026-11-28" in runbook
+
+    def test_the_precision_statement_names_the_allowed_facts_per_source(self, vfb, monkeypatch):
+        import feed_facts
+
+        seen: Dict[str, Dict[str, Any]] = {}
+
+        def fake_post(statement, params=None, timeout=180):
+            if "AS scanned_edges" in statement:
+                seen[params["source"]] = params
+            return _healthy_rows(statement, params or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        vfb.run_checks(False, False)
+        assert set(seen) == {x["source_id"] for x in _SOURCE_ROWS if x["sourced_from"]}
+        assert seen["nvd"]["allowed"] == [] and seen["threatfox"]["edge_props"] == list(feed_facts.edge_props())
+        assert "listing_reason" not in seen["threatfox"]["allowed"] and "ports" in seen["threatfox"]["allowed"]

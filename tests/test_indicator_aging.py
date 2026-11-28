@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import random
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from itertools import pairwise
@@ -551,14 +552,15 @@ class TestWriters:
     @pytest.mark.parametrize("source_id", ["stix_import", "virustotal"])
     def test_a_single_write_without_a_report_records_none(self, source_id):
         """A ``merge_indicator`` write without a MISP report applies the same rule with no report time
-        (a new node ages from first_imported_at)."""
+        (a new node ages from first_imported_at); 2026-11-28: its one row of the batch statement."""
         client, session = _capturing_client()
         client.merge_indicator(
             {"indicator_type": "ipv4", "value": "203.0.113.41", "zone": ["global"], "tag": source_id},
             source_id=source_id,
         )
         merge = next(c for c in session.run.call_args_list if c.args and "MERGE (n:Indicator" in c.args[0])
-        assert merge.kwargs["report"] == dict.fromkeys(ia.REPORT_KEYS)
+        (row,) = merge.kwargs["batch"]
+        assert row["report"] == dict.fromkeys(ia.REPORT_KEYS)
         assert ia.aging_set_clause("n") in merge.args[0]
 
 
@@ -724,10 +726,13 @@ class TestTheTimeNeverMovesBackwards:
         assert ia.evaluated_at_expr("n", ia.DATABASE_TIME) in clause
         assert "$" not in clause, "no parameter in the rule of a write"
         source = (_SRC / "neo4j_client.py").read_text()
-        assert source.count('aging_set_clause("n")') == 2  # the batch and the single-item path
+        # the batch (2026-11-28: also merge_indicator's) and merge_node_with_source's Indicator branch
+        assert source.count('aging_set_clause("n")') == 2
         assert source.count('aging_set_clause("i")') == 1  # the alert path's second statement
+        # No aging-time parameter reaches the writers (``as_of=``, ``$as_of``, ``as_of_time``, a positional
+        # ``as_of``); the edge property ``values_as_of`` of the list-source facts is not one (2026-11-28).
         for writer in ("neo4j_client.py", "run_misp_to_neo4j.py"):
-            assert "as_of" not in (_SRC / writer).read_text().lower(), writer
+            assert not re.search(r"\bas_of", (_SRC / writer).read_text().lower()), writer
 
     @staticmethod
     def _state(policy: ia.AgingPolicy, age: int) -> tuple:

@@ -272,32 +272,36 @@ class TestWritersResolveAliases:
         assert params["trg_uuid"] == _source_uuid("feodo_tracker")
 
     def test_merge_indicator_reaches_the_canonical_node(self):
-        """The single-item path end to end: ``merge_indicator`` → ``merge_node_with_source`` →
-        ``_upsert_sourced_relationship``."""
+        """The single-item path end to end: ``merge_indicator`` → (2026-11-28) ``merge_indicators_batch``, whose
+        row names the canonical id the statement's ``MATCH (s:Source ...)`` reaches."""
         client = _client()
         assert client.merge_indicator(
             {"indicator_type": "domain", "value": "example.test", "zone": ["global"], "tag": "sslbl"},
             source_id="sslbl",
         )
-        upserts = [p for q, p in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
-        assert [p["source_id"] for p in upserts] == ["ssl_blacklist"]
+        ((query, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        assert "MATCH (s:Source {source_id: item.source_id})" in query
+        assert [row["source_id"] for row in params["batch"]] == ["ssl_blacklist"]
+        assert params["source_node_uuid"] == _source_uuid("ssl_blacklist")
 
     def test_single_item_node_provenance_names_the_canonical_source(self):
         """The node's own provenance (``n.source`` default, ``n.last_imported_from``, the report
-        source) names the ``Source`` node its edge reaches, as the batch writer's does."""
+        source) names the ``Source`` node its edge reaches, as the batch writer's does (2026-11-28: the single
+        write is the batch's statement and one row)."""
         record = {"indicator_type": "domain", "value": "example.test", "zone": ["global"], "tag": "sslbl"}
         single = _client()
         assert single.merge_indicator(dict(record), source_id="sslbl")
         ((query, params),) = [r for r in single.driver.runs if "MERGE (n:Indicator" in r[0]]
-        assert "n.last_imported_from = $source_id" in query
-        assert params["source_id"] == "ssl_blacklist"
-        assert params["source_array"] == ["ssl_blacklist"]
+        assert "n.last_imported_from = item.source_id" in query
+        (single_row,) = params["batch"]
+        assert (single_row["source_id"], single_row["source_array"]) == ("ssl_blacklist", ["ssl_blacklist"])
 
         batch = _client()
         assert batch.merge_indicators_batch([dict(record)], source_id="sslbl") == (1, 0)
-        ((_, batch_params),) = [r for r in batch.driver.runs if "UNWIND $batch as item" in r[0]]
+        ((batch_query, batch_params),) = [r for r in batch.driver.runs if "UNWIND $batch as item" in r[0]]
         (row,) = batch_params["batch"]
-        assert (row["source_id"], row["source_array"]) == (params["source_id"], params["source_array"])
+        assert batch_query == query
+        assert (row["source_id"], row["source_array"]) == (single_row["source_id"], single_row["source_array"])
 
     def test_link_to_source(self):
         client = _client()
@@ -364,7 +368,7 @@ class TestNodeSourceListsAreCanonical:
             source_id="otx",
         )
         ((_, params),) = [r for r in client.driver.runs if "MERGE (n:Indicator" in r[0]]
-        assert params["source_array"] == ["alienvault_otx"]
+        assert [row["source_array"] for row in params["batch"]] == [["alienvault_otx"]]  # 2026-11-28: one batch row
 
     def test_indicator_batch_with_an_explicit_source_list(self):
         client = _client()

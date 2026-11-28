@@ -130,10 +130,9 @@ class TestIndicatorNoTag:
             "zone": ["global"],
         }
         client.merge_indicator(data, source_id="alienvault_otx")
-        calls = session.run.call_args_list
-        assert len(calls) >= 2
-        merge_cypher = calls[1][0][0]
-        merge_line = [ln for ln in merge_cypher.split("\n") if "MERGE" in ln][0]
+        # 2026-11-28: ``merge_indicator`` sends the batch statement
+        merge_cypher = next(c[0][0] for c in session.run.call_args_list if c[0] and "MERGE (n:Indicator" in c[0][0])
+        merge_line = [ln for ln in merge_cypher.split("\n") if "MERGE (n:Indicator" in ln][0]
         assert "tag:" not in merge_line, f"Indicator MERGE key should NOT have tag: {merge_line}"
 
 

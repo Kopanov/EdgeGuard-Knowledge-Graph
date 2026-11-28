@@ -124,24 +124,33 @@ Auth:    Configured via environment variables
   reference: STRING,             // Source URL (ThreatFox IOC page, etc.)
   reporter: STRING,              // Who reported the IOC
   // VT enrichment fields
-  yara_rules: LIST,                  // Crowdsourced YARA rule names
-  sigma_rules: LIST,                 // Sigma detection rule titles
+  yara_rules: LIST,                  // Crowdsourced YARA rule names; absent, never [], without any (union over copies)
+  sigma_rules: LIST,                 // Sigma detection rule titles; absent, never [], without any (union over copies)
   threat_label: STRING,              // VirusTotal popular_threat_classification.suggested_threat_label
+  threat_category: STRING,           // VirusTotal popular threat category (trojan, ransomware, ...)
+  // File facts of a hash (MalwareBazaar, VirusTotal; src/feed_facts.py), set when a source gives them
+  file_md5: STRING,                  // MD5 of the file, 32 lower-case hex characters
+  file_sha1: STRING,                 // SHA-1 of the file, 40 lower-case hex characters
+  file_size: INTEGER,                // Size in bytes (VirusTotal)
   // URLhaus / Feodo Tracker fields (carried in the TF_META comment)
-  url_status: STRING,                // URLhaus online / offline status
+  url_status: STRING,                // URLhaus online / offline: the value of the URLhaus SOURCED_FROM edge,
+                                     // dated there by r.values_as_of (the node follows the edge on every URLhaus write)
   last_online: STRING,               // URLhaus and Feodo: last date the source saw it online
   // OTX report-scoped linking (names reported by the same pulse; build_relationships steps 2d and 9b)
   pulse_malware_families: LIST,      // malware families named by the OTX pulse(s) that listed the IOC, without an ATT&CK software id suffix
   pulse_malware_actor_pairs: LIST,   // "family::adversary::pulse" pairs named by the same pulse, the family without the suffix
   several_actor_pulses: LIST,        // The OTX pulses that listed the IOC and that the OTX collector judged, with the canonical threat-actor reference, to name several actors (OTX_META.sap; a judgement by name without it, OTX_META.sapn, is not stored); step 2d links no pair of them and removes the same-pulse links resting only on them
-  // Not set by the sync: domain, hostnames and abuse_categories (written only from an item that carries them;
-  // no MISP record carries them, so the APIs return them empty).
-  // Not on the node yet: the TF_META of a list-source record in MISP also holds ports and families (ThreatFox,
-  // Feodo Tracker), ioc_ids, threat_types and confidence_level (ThreatFox), c2_status (Feodo Tracker),
-  // listing_reason and listing_family (SSL Blacklist), abuse_confidence_score and ip_country_code (AbuseIPDB),
-  // file_name, file_md5, file_sha1 and file_type (MalwareBazaar, VirusTotal), meaningful_name, threat_category,
-  // file_size, detection_malicious and detection_total (VirusTotal), and as_of
-  // (docs/MISP_SOURCES.md, "Metadata Comment Prefixes").
+  // Not set by the sync: domain and hostnames (written only from an item that carries them; no MISP record
+  // carries them). abuse_categories is not written (no MISP key holds it): absent on a rebuilt graph, where
+  // GraphQL and the REST graph view return null for it.
+  // The source's own facts of a list-source record are properties of its SOURCED_FROM edge, one value per
+  // source (docs/KNOWLEDGE_GRAPH.md, SOURCED_FROM). Edge only: threat_type, threat_types, malware_families,
+  // ports, feed_tags, confidence_level, listing_reason, listing_family, ip_country_code, file_type, and the
+  // time-variant c2_status, abuse_confidence_score, detection_malicious, detection_total with values_as_of.
+  // Edge and node: malware_family, malware_malpedia, reference and reporter (the node keeps the value of the
+  // last source that gave one; build_relationships step 9 reads the node's malware_family). Edge, with the
+  // node following it: the time-variant url_status (above). The lure file names (file_name, meaningful_name)
+  // stay in MISP.
   // OTX enrichment
   indicator_role: STRING             // Role classification (C2, Dropper, etc.)
 })
@@ -645,7 +654,7 @@ Auth:    Configured via environment variables
 | `IN_TACTIC` | Technique | Tactic | `match_type='kill_chain_phase'`, 1.0 (Q1; both ends in the same `attack_domain`) |
 | `TARGETS` | Indicator, ThreatActor, Malware | Sector | `match_type='otx_industries'`, 0.6, where an OTX pulse's own industries state the sector (its campaign targets it), else `zone_classification`, 0.5 (sync and Q7a / Q7c / Q7d, one label table, `src/sector_evidence.py`; never to `global`); `r.sources` names only the feeds whose `SOURCED_FROM.zones` give the sector |
 | `AFFECTS` | Vulnerability / CVE | Sector | `match_type='advisory_sector'`, 0.9, where CISA's ICS advisory states the sector (the product is deployed in it), else `zone_classification`, 0.5 (sync and Q7b, one label table, `src/sector_evidence.py`; an OTX pulse's industries never label `AFFECTS`; never to `global`); `r.sources` names only the feeds that gave the sector |
-| `SOURCED_FROM` | any EdgeGuard node | Source | Per-source provenance: `raw_data`, `imported_at`, `updated_at`, `confidence`, `source`, `source_reported_first_at`, `source_reported_last_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`, that source's `misp_event_ids[]` and `source_refs[]`, `zones`, `stated_zones` and `stated_refs` (what a link to a `Sector` reads), and on an Indicator's edge `last_recorded_at`, `last_reported_at`, `last_reported_source` and `last_reported_ref` (indicator aging) — see `docs/KNOWLEDGE_GRAPH.md` "SOURCED_FROM edge schema" |
+| `SOURCED_FROM` | any EdgeGuard node | Source | Per-source provenance: `raw_data`, `imported_at`, `updated_at`, `confidence`, `source`, `source_reported_first_at`, `source_reported_last_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`, that source's `misp_event_ids[]` and `source_refs[]`, `zones`, `stated_zones` and `stated_refs` (what a link to a `Sector` reads), and on an Indicator's edge `last_recorded_at`, `last_reported_at`, `last_reported_source` and `last_reported_ref` (indicator aging), and on a list source's Indicator edge its own facts (`src/feed_facts.py`: `threat_type` to `detection_total`, the time-variant ones dated by `values_as_of`) — see `docs/KNOWLEDGE_GRAPH.md` "SOURCED_FROM edge schema" |
 | `INVOLVES` | Alert | Indicator | `created_at`, `updated_at`, `source` (`'resilmesh'`) (`neo4j_client` alert path) |
 
 Every relationship in this table except `SOURCED_FROM` and `INVOLVES` also carries `sources[]`, `source_refs[]` and `misp_event_ids[]` (who asserts it, the sources' record ids, the MISP events; see `docs/KNOWLEDGE_GRAPH.md` "Relationship provenance"). Relationships carry no `source_id`, `source_ids` or `report_ids` property; `Source.source_id` is the key of the `Source` node.
@@ -1089,6 +1098,7 @@ _Last updated: 2026-11-28_
 
 - 2026-11-28 — CVE: the NVD and KEV source facts are node properties (`nvd_vuln_status`, the tagged URLs with their `_truncated` flags, `cna_vendors` / `cna_products`, the KEV texts, ids and names), with `cwe_names` and `cvss_scored_by`; CVSS sub-nodes carry `scored_by` and `score_type`; `reference_urls` are ranked by tag; ranked descriptions carry `description_truncated` and `description_length`.
 - 2026-11-28 — ATT&CK: `platforms`, `attack_domains`, `attack_url`, tool `aliases` and `revoked_ids` on MITRE's nodes; `Technique.detection` and the actor fields `sophistication`, `primary_motivation`, `resource_level` are no longer written.
+- 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).
 - 2026-11-07 — Descriptions: at most 1,000 characters on `CVE` and `Vulnerability` and 500 on `Malware`, `ThreatActor`, `Tool`, `Technique` and `Tactic`, markup stripped and cut at a sentence or word end by the sync (`src/text_caps.py`).

@@ -201,6 +201,7 @@ So one source can appear as `otx` in one panel and as `alienvault_otx` in anothe
 | `edgeguard_misp_event_attributes_truncated_total` | Counter | `source` | Events `MISPCollector.collect` sliced to 500 attributes (read by `EdgeGuardMispEventAttributesTruncated`). No pipeline path runs `MISPCollector`: `src/run_pipeline.py` leaves it out of its collectors and no DAG uses it, so only a manual `python src/collectors/misp_collector.py` writes the counter (always absent otherwise) |
 | `edgeguard_misp_attributes_dropped_total` | Counter | `reason` | MISP attributes the sync dropped while parsing or de-duplicating them, by reason: `missing_cve_id`, `missing_key`, `attack_id_invalid` (a `text` value that starts like an ATT&CK id but holds no valid one, such as a value a MISP Import Regexp rule rewrote; logged as `[ATTACK-VALUE]`) (no alert) |
 | `edgeguard_misp_unmapped_attribute_types_total` | Counter | `attr_type` | MISP attribute types outside EdgeGuard's mapping (no alert) |
+| `edgeguard_sync_feed_fact_values_dropped_total` | Counter | `source`, `reason` | List-source values of a MISP attribute's `TF_META` comment the MISP → Neo4j sync did not lift into the graph (`src/feed_facts.py`), by source and reason: `type`, `over_cap`, `list_capped`, `unexpected_source`, `inconsistent`; logged as `[FEED-FACT]` per event and in the run summary; MISP keeps the values (no alert, so no zero start) |
 | `edgeguard_misp_unmapped_source_tags_total` | Counter | `source_tag` | MISP `source:*` tags outside EdgeGuard's source mapping (no alert) |
 
 ### Neo4j Metrics
@@ -845,10 +846,11 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — New counter `edgeguard_sync_feed_fact_values_dropped_total{source,reason}` (list-source values the sync did not lift; no alert).
 - 2026-11-08 — Every collector task creates, before its collector runs, the `success` series of `edgeguard_indicators_collected_total` of every collector and the `edgeguard_report_pending_given_up_total` series of both report sources at 0 ([Counter series start at 0](#counter-series-start-at-0)). A series created by its first run's count added nothing to `increase()`: after a first deployment or an emptied multi-process directory, `EdgeGuardNoIndicatorsCollected` fired for every source that had collected, until that source's next run (8 sources after a 730-day baseline), and the given-up counter had no series until its first give-up.
 - 2026-11-08 — The source-label table places the report_pending metrics (`edgeguard_report_pending_records`, `edgeguard_report_pending_oldest_failure_timestamp_seconds`, `edgeguard_report_pending_given_up_total`) with the metrics that carry the canonical source id.
 - 2026-11-07 — The CISA ICS collector writes report records and sets `edgeguard_report_pending_records`, `edgeguard_report_pending_oldest_failure_timestamp_seconds` and `edgeguard_report_pending_given_up_total` for `source="cisa_ics"`.

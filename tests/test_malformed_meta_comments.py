@@ -90,7 +90,8 @@ def test_well_formed_otx_and_tf_comments_parse_as_before():
         '"attributed_to":"","pulse_id":"p1","report_ids":["p2"],"indicator_role":"c2","is_active":true,'
         '"mf":["Emotet"],"pa":["Emotet::apt28"]}'
     )
-    item, _ = _syncer().parse_attribute(_ioc(otx), _OTX_EVENT)
+    # 2026-11-28: the pulse name is OTX's only (the attribute's ``source:`` tag), as every OTX attribute carries it.
+    item, _ = _syncer().parse_attribute({**_ioc(otx), "Tag": [{"name": "source:AlienVault-OTX"}]}, _OTX_EVENT)
     assert item["attack_ids"] == ["T1059"] and item["targeted_countries"] == ["DE"]
     assert item["pulse_tags"] == ["c2"] and item["pulse_references"] == ["https://example.org/r"]
     assert item["otx_industries"] == ["Finance"] and item["pulse_tlp"] == "green"
