@@ -1968,13 +1968,13 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
     )
     sample_detail: Dict[str, Any] = {"plan": detail, "citations": oracle_detail}
     if ok is False:
-        sample_detail["hint"] = _REPORT_LINK_SAMPLE_HINT
+        sample_detail["hint"] = _report_link_sample_hint(diffs)
     rep.add("report_links_match_misp_sample", rgc.combined_verdict((ok, oracle_ok)), sample_detail)
 
 
-# 17p's hint when a sampled record's links differ from its plan (2026-11-28): the plan resolves actor and family names
-# against the graph as it is now, the links against the graph of their last rebuild; the merges set the names of the
-# links they move (``enrichment_jobs._report_link_citations``), but ``apoc.refactor.mergeNodes`` also collapses a
+# 17p's hint when a sampled ThreatReport's links differ from its plan (2026-11-28): the plan resolves actor and family
+# names against the graph as it is now, the links against the graph of their last rebuild; the merges set the names of
+# the links they move (``enrichment_jobs._report_link_citations``), but ``apoc.refactor.mergeNodes`` also collapses a
 # partner's link of the report to the group with EdgeGuard's (its names joined, its level the most restrictive).
 _REPORT_LINK_SAMPLE_HINT = (
     "run 17p after a DAG run's enrichment task has finished: an actor or family name whose node a source re-created "
@@ -1982,9 +1982,37 @@ _REPORT_LINK_SAMPLE_HINT = (
     "until the merge folds it again; a link citing other names than the plan (cited_names) was moved by a merge that "
     "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild, or "
     "the merge collapsed a partner's link of the report with ours (the partner's names joined to ours, and none of "
-    "ours when the partner's link was restricted); "
-    "scripts/verify_report_links.py --record <ref> lists the differing members"
+    "ours when the partner's link was restricted)"
 )
+# 17p's hint when a sampled VulnerabilityAdvisory's links differ from its plan (review fix 2026-11-28): an advisory
+# links CVE and Sector nodes only, which no enrichment merge folds, so none of the ThreatReport causes above applies.
+_ADVISORY_LINK_SAMPLE_HINT = (
+    "an advisory's links (ADVISES_ON_CVE, STATES_DEPLOYMENT_SECTOR) point at CVE and Sector nodes, which no "
+    "enrichment merge folds, so the merges do not explain a difference there: a missing link to a CVE or sector whose "
+    "node appeared after the advisory's last link write is written when its unresolved members are tried again "
+    "(links_retry_after) or at a full sync; a difference on links of another link_version (stale_versions) is a rule "
+    "change that the record's next rebuild applies (the re-link pass, or a full sync); a record MISP changed after "
+    "the last sync differs until the next sync (17o's digest_mismatch; --sync-state leaves it out); any other "
+    "difference is a defect of the link write"
+)
+_REPORT_LINK_SAMPLE_LISTING = "scripts/verify_report_links.py --record <ref> lists the differing members"
+
+
+def _report_link_sample_hint(diffs: Mapping[str, Mapping[str, Any]]) -> str:
+    """17p's hint for the labels whose links differ (review fix 2026-11-28): the ThreatReport causes when a ThreatReport
+    link type differs, the advisory causes when an advisory link type does, then the per-record listing (alone when
+    no type differs: a record the rules could not plan)."""
+    labels = {
+        rgc.REPORT_REL_SPEC[rel_type].start
+        for per_type in diffs.values()
+        for rel_type, d in per_type.items()
+        if rel_type in rgc.REPORT_REL_SPEC and (d.missing or d.extra or d.cited_names)
+    }
+    causes = (
+        (rgc.THREAT_REPORT, _REPORT_LINK_SAMPLE_HINT),
+        (rgc.VULNERABILITY_ADVISORY, _ADVISORY_LINK_SAMPLE_HINT),
+    )
+    return "; ".join([hint for label, hint in causes if label in labels] + [_REPORT_LINK_SAMPLE_LISTING])
 
 
 def _chunks(items: List[Any], size: int) -> List[List[Any]]:

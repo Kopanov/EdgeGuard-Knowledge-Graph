@@ -831,6 +831,10 @@ def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_rec
     assert checks["report_links_match_misp_sample"]["detail"]["plan"]["examples"] == [
         {"record_ref": A04, "ADVISES_ON_CVE": {"missing": 1, "extra": 0, "cited_names": 0}}
     ]
+    # review fix 2026-11-28: the hint gives an advisory's causes, none of the ThreatReport's (the enrichment merges)
+    hint = checks["report_links_match_misp_sample"]["detail"]["hint"]
+    assert "which no enrichment merge folds" in hint and "verify_report_links.py --record" in hint, hint
+    assert "after a DAG run's enrichment task" not in hint and "cited_names" not in hint, hint
     assert result["differing_written"] == [A04]
     # an extra deployment link
     _advisory(
@@ -841,6 +845,8 @@ def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_rec
     )
     checks, result = run()
     assert result["differing_written"] == [A03, A04]
+    hint = checks["report_links_match_misp_sample"]["detail"]["hint"]
+    assert "which no enrichment merge folds" in hint and "after a DAG run's enrichment task" not in hint, hint
 
 
 # ---------------------------------------------------------------------------------------------------- the earlier checks

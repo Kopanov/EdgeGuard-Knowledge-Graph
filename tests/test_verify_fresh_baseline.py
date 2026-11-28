@@ -5624,6 +5624,100 @@ class TestReportMispChecks:
         clean = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
         assert _check(clean, "report_links_match_misp_sample")["ok"] is True
 
+    def test_17ps_hint_names_the_causes_of_the_label_whose_links_differ(self, vfb, monkeypatch):
+        """Review fix 2026-11-28: 17p's hint gives the ThreatReport causes (the enrichment merges, ``cited_names``) only
+        when a ThreatReport link type differs, and the advisory causes when an ``ADVISES_ON_CVE`` or
+        ``STATES_DEPLOYMENT_SECTOR`` link does (no enrichment merge folds a CVE or Sector node); the per-record listing
+        ends every hint, and is all of it when only a record the rules could not plan fails."""
+        import report_link_audit as audit
+
+        records = _live_records()
+        otx, ics = records[0][0]["record_ref"], records[2][0]["record_ref"]
+        merges, advisory = "after a DAG run's enrichment task", "which no enrichment merge folds"
+        listing = "scripts/verify_report_links.py --record <ref> lists the differing members"
+
+        def hint(graph):
+            check = _check(self._run(vfb, monkeypatch, graph, _misp_reports(records)), "report_links_match_misp_sample")
+            assert check["ok"] is False
+            text = check["detail"]["hint"]
+            assert text.endswith(listing) and text.count(listing) == 1, text
+            return text
+
+        for kwargs in (
+            {"drop_link": (ics, "ADVISES_ON_CVE")},
+            {"extra_link": (ics, "ADVISES_ON_CVE", ["CVE-2026-99999"])},
+            {"extra_link": (ics, "STATES_DEPLOYMENT_SECTOR", ["finance"])},
+        ):
+            text = hint(_LinkedGraph(vfb, records, **kwargs))
+            assert advisory in text and "links_retry_after" in text, kwargs
+            assert merges not in text and "cited_names" not in text and "alias or twin merge" not in text, kwargs
+        for kwargs in (
+            {"drop_link": (otx, "REPORTS_INDICATOR")},
+            {"extra_link": (otx, "REPORTS_CVE", ["CVE-2026-99999"])},
+        ):
+            text = hint(_LinkedGraph(vfb, records, **kwargs))
+            assert merges in text and "cited_names" in text and advisory not in text, kwargs
+        import report_links as rl
+
+        text = hint(_LinkedGraph(vfb, records, cited={(otx, rl.REPORTS_MALWARE): ["PlantedName"]}))
+        assert merges in text and advisory not in text and "PlantedName" not in text
+        # both labels differ: both causes, the ThreatReport's first, the listing once at the end
+        text = hint(
+            _LinkedGraph(
+                vfb,
+                records,
+                drop_link=(otx, "REPORTS_INDICATOR"),
+                extra_link=(ics, "ADVISES_ON_CVE", ["CVE-2026-99999"]),
+            )
+        )
+        assert merges in text and advisory in text and text.index(merges) < text.index(advisory)
+        # only a record the rules could not plan: no cause of either label, the listing alone
+        graph = _LinkedGraph(vfb, records)
+        real_plan = audit.plan_record
+
+        def plan_or_fail(record, node, ctx):
+            if record["record_ref"] == ics:
+                raise ValueError("a record the rules cannot plan")
+            return real_plan(record, node, ctx)
+
+        monkeypatch.setattr(audit, "plan_record", plan_or_fail)
+        check = _check(self._run(vfb, monkeypatch, graph, _misp_reports(records)), "report_links_match_misp_sample")
+        assert check["ok"] is False and check["detail"]["plan"]["not_planned"] == 1
+        assert check["detail"]["hint"] == listing
+
+    def test_17p_samples_fifty_others_of_each_label_through_the_checks(self, vfb, monkeypatch):
+        """Review fix 2026-11-28: 17p draws its sample per report label (``report_link_audit.select_label_samples``), so
+        the advisories are compared however many OTX records there are. 60 public, uncapped OTX records and 4 public
+        advisories give 50 OTX others and all 4 advisories; one sample over both labels would give 50 others in all."""
+        base, event, ts = _live_records()[1]
+        assert base["tlp"] == "green" and base["indicator_count"] == len(base["indicators"]), "public and uncapped"
+        fields = {k: v for k, v in base.items() if k not in ("schema", "source", "record_ref", "digest")}
+        otx = [
+            (_rr.build_record(_rr.SOURCE_OTX, {**fields, "record_id": f"{0x5A << 88 | i:024x}"}), event, ts)
+            for i in range(60)
+        ]
+        advisories = []
+        for name in (
+            "cisa_ics_ics_dotted_version",
+            "cisa_ics_ics_medical_kind",
+            "cisa_ics_ics_multi_cve_remediations",
+            "cisa_ics_ics_sector_multiple",
+        ):
+            record, row = _live_record(name)
+            assert record["tlp"] == "white", name
+            advisories.append((record, str(row["event_id"]), int(row["timestamp"])))
+        records = otx + advisories
+        assert len({r["record_ref"] for r, _e, _t in records}) == 64
+        rep = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
+        sample = _check(rep, "report_links_match_misp_sample")
+        assert sample["ok"] is True, sample["detail"]
+        plan = sample["detail"]["plan"]
+        assert plan["sampled"] == {"capped": 0, "restricted": 0, "others": 54}, plan["sampled"]
+        assert plan["compared"] == 54
+        assert (
+            plan["by_type"]["ADVISES_ON_CVE"]["records"] == 4 and plan["by_type"]["REPORTS_INDICATOR"]["records"] == 50
+        )
+
     def test_a_report_with_pending_links_is_not_sampled(self, vfb, monkeypatch):
         records = _live_records()
         ref = records[0][0]["record_ref"]
