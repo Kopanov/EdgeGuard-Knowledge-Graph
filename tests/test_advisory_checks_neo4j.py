@@ -840,3 +840,123 @@ def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_rec
     )
     checks, result = run()
     assert result["differing_written"] == [A03, A04]
+
+
+# ---------------------------------------------------------------------------------------------------- the earlier checks
+# 17c, 17e, 17f, 17j, 17u and 10a3 were built before the advisory links (for the report nodes and the ThreatReport links);
+# they judge the advisory links too now that the link writer writes them (completeness review 2026-11-28).
+
+LONG_SUMMARY = "x" * (rgc.STRING_CAP + 1)
+LONG_PRODUCT = "p" * (rgc.PRODUCT_ITEM_CAP + 1)
+
+
+def test_the_earlier_report_checks_pass_on_the_advisory_links(linked, raw_driver, monkeypatch):
+    """The graph event 201 leaves: the edge part of 17e is exercised by the three ADVISES_ON_CVE summaries the plan cut
+    (ICSA-26-316-02, -03 and -04 state notes over 500 characters) and passes; 17u passes on the advisory nodes the link
+    writer stamped (its counters and state are schema keys); 17c, 17d and 17j pass; no report link points at the global
+    marker (10a3); there is no restricted advisory (17f informational)."""
+    cut = _row(
+        raw_driver,
+        "MATCH (:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->() WHERE e.summary_truncated = true RETURN count(e) AS n",
+    )
+    assert cut == {"n": 3}, cut
+    checks = _checks(raw_driver, monkeypatch)
+    text = checks["report_text_within_cap"]
+    assert text["ok"] is True and text["detail"]["edges_exercised"] is True, text["detail"]
+    # the edges incident to the advisories: 7 ADVISES_ON_CVE, 2 STATES_DEPLOYMENT_SECTOR, 5 SOURCED_FROM
+    assert text["detail"]["edges"][VA]["cut_summaries"] == 3 and text["detail"]["edges"][VA]["edges"] == 14
+    schema = checks["report_closed_schema"]
+    assert schema["ok"] is True and schema["detail"][VA]["nodes"] == 5, schema["detail"]
+    for name in ("report_nodes_complete", "report_uuids_follow_record_ref", "report_links_state_their_evidence"):
+        assert checks[name]["ok"] is True, (name, checks[name]["detail"])
+    evidence = checks["report_links_state_their_evidence"]["detail"]
+    assert (evidence[rl.ADVISES_ON_CVE]["managed"], evidence[rl.STATES_DEPLOYMENT_SECTOR]["managed"]) == (7, 2)
+    assert checks["no_global_sector_edges"]["detail"]["stated_links_to_global"] == 0
+    assert checks["no_global_sector_edges"]["ok"] is True
+    assert checks["restricted_reports_carry_no_text"]["ok"] is None
+
+
+@pytest.mark.parametrize(
+    "cypher, check, where",
+    [
+        # 17e: a link summary over the 600-character string cap, a product name over the 300-character product cap
+        (
+            "WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() SET e.summary = $long_summary",
+            "report_text_within_cap",
+            lambda d: d["edges"][VA]["over_cap"] == 2,
+        ),
+        (
+            "WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() WITH e LIMIT 1 SET e.affected_product_names = [$long_product]",
+            "report_text_within_cap",
+            lambda d: d["edges"][VA]["over_cap"] == 1 and d["edges"][VA]["examples"][0]["type"] == "ADVISES_ON_CVE",
+        ),
+        # 17j: a TLP other than the node's, another evidence label, a ref of another record
+        (
+            "WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() WITH e LIMIT 1 SET e.tlp = 'green'",
+            "report_links_state_their_evidence",
+            lambda d: d[rl.ADVISES_ON_CVE]["wrong_tlp"] == 1,
+        ),
+        (
+            "WITH a MATCH (a)-[e:STATES_DEPLOYMENT_SECTOR]->() SET e.match_type = 'advisory_sector'",
+            "report_links_state_their_evidence",
+            lambda d: d[rl.STATES_DEPLOYMENT_SECTOR]["wrong_match_type"] == 1,
+        ),
+        (
+            "WITH a MATCH (a)-[e:ADVISES_ON_CVE]->() WITH e LIMIT 1 SET e.source_refs = ['cisa_ics:ICSA-26-316-09']",
+            "report_links_state_their_evidence",
+            lambda d: d[rl.ADVISES_ON_CVE]["wrong_source_refs"] == 1,
+        ),
+        # 10a3: a deployment statement to the "no sector" marker
+        (
+            "MATCH (g:Sector {name: 'global'}) CREATE (a)-[:STATES_DEPLOYMENT_SECTOR {edgeguard_managed: true}]->(g)",
+            "no_global_sector_edges",
+            lambda d: d["stated_links_to_global"] == 1,
+        ),
+        # 17u: a key outside the advisory's schema on its node
+        ("SET a.zone_note = 'x'", "report_closed_schema", lambda d: d[VA]["open_schema"] == 1),
+    ],
+)
+def test_a_defect_on_an_advisory_link_fails_the_earlier_check(linked, raw_driver, monkeypatch, cypher, check, where):
+    _advisory(raw_driver, A01, cypher, long_summary=LONG_SUMMARY, long_product=LONG_PRODUCT)
+    result = _checks(raw_driver, monkeypatch)[check]
+    assert result["ok"] is False and where(result["detail"]), (check, result["detail"])
+
+
+def test_a_restricted_advisorys_links_pass_17f(client, raw_driver, monkeypatch):
+    """§3.2 / 17f on the gating path: an amber advisory written by the node write and the link writer keeps its links
+    (two ADVISES_ON_CVE with ``affected_product_count``, one STATES_DEPLOYMENT_SECTOR) without stated text, and its
+    node keeps the restricted keys and the link writer's counters and state: 17f judges it and passes."""
+    _write_with_amber(client, raw_driver, A01)
+    edges = _rows(
+        raw_driver,
+        "MATCH (:VulnerabilityAdvisory {record_ref: $ref})-[e]->() RETURN type(e) AS type, keys(e) AS keys, "
+        "e.affected_product_count AS count ORDER BY type, count",
+        {"ref": A01},
+    )
+    assert [(e["type"], e["count"]) for e in edges] == [
+        (rl.ADVISES_ON_CVE, 11),
+        (rl.ADVISES_ON_CVE, 12),
+        ("SOURCED_FROM", None),
+        (rl.STATES_DEPLOYMENT_SECTOR, None),
+    ], edges
+    for e in edges:
+        assert not set(e["keys"]) & set(rgc.EDGE_TEXT_KEYS), e
+    restricted = _checks(raw_driver, monkeypatch)["restricted_reports_carry_no_text"]
+    assert restricted["ok"] is True, restricted["detail"]
+    assert restricted["detail"][VA]["restricted_nodes"] == 1 and restricted["detail"][VA]["edges_with_text"] == 0
+
+
+@pytest.mark.parametrize(
+    "rel_type, key, value",
+    [(rl.ADVISES_ON_CVE, key, True if key.endswith("_truncated") else (["x"] if key.endswith("s") else "x"))
+     for key in sorted(rl.RESTRICTED_EDGE_TEXT[rl.ADVISES_ON_CVE])]
+    + [(rl.STATES_DEPLOYMENT_SECTOR, "cited_sectors", ["Energy"])],
+)  # fmt: skip
+def test_stated_text_on_a_restricted_advisorys_link_fails_17f(client, raw_driver, monkeypatch, rel_type, key, value):
+    """Each stated text a restricted advisory's links never hold (``report_links.RESTRICTED_EDGE_TEXT``) fails 17f when
+    one of its links holds it."""
+    _write_with_amber(client, raw_driver, A01)
+    _advisory(raw_driver, A01, f"WITH a MATCH (a)-[e:{rel_type}]->() WITH e LIMIT 1 SET e.{key} = $value", value=value)
+    restricted = _checks(raw_driver, monkeypatch)["restricted_reports_carry_no_text"]
+    assert restricted["ok"] is False and restricted["detail"][VA]["edges_with_text"] == 1, restricted["detail"]
+    assert restricted["detail"][VA]["examples"][0]["edge_types"] == [rel_type]

@@ -58,7 +58,7 @@ Auth:    Configured via environment variables
   ref_tags: LIST,           // Reference tags (Vendor Advisory, Patch, etc.)
   cpe_type: LIST,           // CPE types (a=application, o=os, h=hardware)
   result_impacts: LIST,     // CIA impact strings
-  affected_products: LIST,  // CPE URIs (up to 10)
+  affected_products: LIST,  // NVD's CPE URIs only (up to 10; no other record writes it, acceptance check 17t)
   // CISA KEV fields (present when CVE is actively exploited)
   cisa_exploit_add: STRING,        // Date added to CISA KEV
   cisa_action_due: STRING,         // Federal remediation deadline
@@ -1170,6 +1170,7 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.
 - 2026-11-28 — Report node schema, review: a restricted report node holds no stated name list of the link phase; `src/text_search.py` holds the full-text index names and definitions.
 - 2026-11-28 — Node schema: `ThreatReport` and `VulnerabilityAdvisory`, the report nodes the sync writes from MISP's report records, with their `SOURCED_FROM` shape; indexes: their `published` and the full-text indexes `report_text` and `entity_text` (52 EdgeGuard index statements); `/search/indicator` lists report neighbours through the report projection, `/admin/query` returns them raw.
+- 2026-11-28 — CVE schema, review: the NVD-enriched `affected_products` line also says NVD's CPE URIs only.
 - 2026-11-28 — Relationship schema: the advisory links `ADVISES_ON_CVE` and `STATES_DEPLOYMENT_SECTOR` and the common properties of the report links; CVE: `affected_products` holds NVD's CPE URIs only (no other record writes it).
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).

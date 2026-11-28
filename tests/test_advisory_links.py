@@ -671,6 +671,39 @@ def test_the_deployment_links_follow_the_normalised_sectors_not_the_records_spel
     assert [z for z, _cited in _sectors(_plan(changed))] == _node(changed, row).props["deployment_zones"]
 
 
+def test_the_deployment_links_of_the_1030_live_records_are_the_counts_of_the_build_spec():
+    """PR6b-4 item 2 on every live record (build spec §4.2): the deployment sectors of the 1,030 CISA ICS records of
+    2026-11-27 as each record holds them (``tests/fixtures/report_records_live_2026_11_27/ics_record_sectors.json``,
+    the T6-2 fixture), each given to a real record (ICSA-24-326-05) through ``build_record`` and planned: 677
+    STATES_DEPLOYMENT_SECTOR links (energy 423, healthcare 163, finance 91), 543 advisories with none, never
+    ``global``; each link cites the record's canonical CISA names of its zone, and no canonical name of a zone is left
+    uncited."""
+    from collections import Counter
+
+    import ics_sectors
+
+    base, _row = _record("ICSA-24-326-05")
+    live = _load(LIVE / "ics_record_sectors.json")["records"]
+    assert len(live) == 1030
+    links: Counter = Counter()
+    without = 0
+    for record_ref, sectors in live:
+        record = _changed(base, record_id=record_ref.split(":", 1)[1], deployment_sectors=sectors)
+        rows = _plan(record).types[SDS].rows
+        without += not rows
+        canonical, _unknown = ics_sectors.normalise_sectors(record["deployment_sectors"])
+        for row in rows:
+            links[row["sector"]] += 1
+            assert row["cited_sectors"] and row["sector"] != "global", record_ref
+            assert row["cited_sectors"] == [
+                n for n in canonical if ics_sectors.deployment_zones([n]) == [row["sector"]]
+            ]
+        cited = {name for row in rows for name in row["cited_sectors"]}
+        assert cited == {n for n in canonical if ics_sectors.deployment_zones([n])}, record_ref
+    assert dict(links) == {"energy": 423, "healthcare": 163, "finance": 91} and sum(links.values()) == 677
+    assert without == 543
+
+
 def _phase(event: Dict[str, Any], *, fail_links: Tuple[str, ...] = ()) -> Any:
     from report_sync_doubles import MISP_URL, ReportGraph, ReportMisp
 
