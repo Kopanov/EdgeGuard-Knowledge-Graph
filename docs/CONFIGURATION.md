@@ -21,11 +21,13 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `MISP_URL` | `https://localhost:8443` | Base URL of your MISP |
 | `MISP_API_KEY` | required | MISP automation key |
 | `EDGEGUARD_MISP_HTTP_HOST` | unset | `Host` header when MISP's virtual host differs from the URL |
+| `MISP_HTTP_USER_AGENT` | a browser's | User-Agent of the host scripts that read MISP (`verify_fresh_baseline.py --misp`, `verify_report_links.py`) |
 | `EDGEGUARD_MISP_EVENT_SEARCH` | `EdgeGuard` | Text that identifies EdgeGuard events in `Event.info` |
 | `EDGEGUARD_MISP_HEALTH_REQUIRE_WORKERS` | `false` | The DAGs' MISP check also requires MISP's background workers |
 | `EDGEGUARD_SKIP_MISP_PREFLIGHT` | `false` | The DAGs skip their MISP check (emergency use; logged) |
 
 - On the Compose stack an unset `MISP_URL` becomes `https://misp.local`, which usually does not resolve inside the containers: set the address the containers reach ([MISP_SOURCES.md](MISP_SOURCES.md)).
+- `scripts/verify_fresh_baseline.py --misp` and `scripts/verify_report_links.py` read MISP's report records with `src/misp_report_reader.py` (standard library, read-only): `MISP_URL`, `MISP_API_KEY`, `EDGEGUARD_MISP_HTTP_HOST` and the TLS rule of `EDGEGUARD_SSL_VERIFY` / `SSL_VERIFY`, as the services; `MISP_HTTP_USER_AGENT` unset or empty sends a browser's User-Agent, since a Cloudflare proxy in front of MISP rejects urllib's default agent. They list the events by `/events/index` and read only the report events, each by its own report index; any answer other than HTTP 200 with JSON stops them with exit code 2.
 - `EDGEGUARD_MISP_EVENT_SEARCH` filters the event index and the `restSearch` fallback; the fallback sends it as `eventinfo` (MISP 2.4.177 or later). It must match the event titles (`EdgeGuard-<source>-<date>`).
 
 ---
@@ -56,7 +58,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 - The five memory variables are set in the `neo4j` service of `docker-compose.yml`; the values above are the Compose defaults. `NEO4J_TX_MEMORY_MAX` limits transaction memory inside the heap and off-heap budget and is not added to it; the 8g container default covers the default heap, page cache and off-heap overhead.
 - A 730-day baseline needs the baseline-capable profile: heap 12g (initial = maximum), page cache 8g, transaction memory 8g, container 32g ([MEMORY_TUNING.md](MEMORY_TUNING.md), [DOCKER_SETUP_GUIDE.md](DOCKER_SETUP_GUIDE.md#recommended-neo4j-memory-profiles)). `edgeguard doctor --memory`, run on the Compose host, compares the values in effect with the recommended ones ([CLI.md](CLI.md#readiness-and-diagnosis)).
 - `scripts/verify_fresh_baseline.py`, `scripts/run_cypher_catalog_http.py` and `scripts/build_canonical_threat_actors.py` build their requests with `src/neo4j_http_endpoint.py`: they read `NEO4J_HTTP_URL`, then `NEO4J_HTTP`, and with neither set (or both empty) use `http://127.0.0.1:7474`, the HTTP port the `neo4j` service of `docker-compose.yml` publishes on host loopback. They send `NEO4J_USER` and `NEO4J_PASSWORD` to that address only; there is no remote default. A set value must be an `http://` or `https://` URL with a host, a numeric port from 0 to 65535 when it names one, and no space or control character: another value stops the script with exit code 2 before any request. `NEO4J_DATABASE` unset or empty is `neo4j` in their request path. `.env.example` lists `NEO4J_HTTP` commented out.
-- `NEO4J_HTTP_USER_AGENT` unset or empty, the three scripts send a browser's User-Agent: a Cloudflare proxy in front of a hosted instance rejects urllib's default agent (HTTP 403, error 1010).
+- `NEO4J_HTTP_USER_AGENT` unset or empty, the scripts send a browser's User-Agent (`scripts/verify_report_links.py` builds its requests with the same helper): a Cloudflare proxy in front of a hosted instance rejects urllib's default agent (HTTP 403, error 1010).
 - `scripts/neo4j_wss_bridge.py` run on its own sends `NEO4J_USER` and `NEO4J_PASSWORD` to `wss://<NEO4J_WSS_HOST>`; unset or empty, it exits with code 2 before it connects.
 
 ---
@@ -483,6 +485,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — `MISP_HTTP_USER_AGENT` (a browser's): the User-Agent of the host scripts that read MISP's report records (`verify_fresh_baseline.py --misp`, `verify_report_links.py`), which also read `MISP_URL`, `MISP_API_KEY`, `EDGEGUARD_MISP_HTTP_HOST` and `EDGEGUARD_SSL_VERIFY`.
 - 2026-11-28 — `EDGEGUARD_REPORT_RELINK_MAX` (500) and `EDGEGUARD_REPORT_RELINK_VIEW_MAX` (200): the report records one MISP → Neo4j sync reads again to link them when no event of the run holds them, and up to how many of those it reads one by one; `docker-compose.yml` forwards both. The three report link settings are read in `src/config.py`.
 - 2026-11-28 — `EDGEGUARD_REPORT_LINK_BATCH_ROWS` (20000): the link rows one transaction of the report link writer holds at most; `docker-compose.yml` forwards it.
 - 2026-11-28 — `EDGEGUARD_MISP_PUBLIC_URL` (optional, `api` and `graphql` only): MISP's public address, from which the REST API links each report node to its MISP page (`misp_report_url`).
