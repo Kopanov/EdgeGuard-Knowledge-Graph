@@ -43,6 +43,7 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 from test_advisory_links import ROWS  # noqa: E402  (the fixture rows by record_id)
 
 import neo4j_client  # noqa: E402
+import report_graph_checks as rgc  # noqa: E402
 import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
@@ -425,7 +426,7 @@ def test_t6_7_white_then_amber_removes_the_text_from_the_node_and_its_links(clie
 def test_the_restrict_path_takes_the_text_off_an_advisorys_links(client, raw_driver):
     """2026-11-28: ``restrict_report_nodes`` (a node whose record no longer binds while MISP gives it a stricter TLP)
     re-stamps the advisory's EdgeGuard links in the same statement: ``tlp`` amber, no stated text, the count kept; a
-    partner's edge is not touched."""
+    partner's edge is not touched. The node keeps its re-link hold (``relink_held_at``), a key 17f allows."""
     record = _record("ICSA-24-326-05")
     ref = record["record_ref"]
     _targets(raw_driver, record, sectors=["energy", "healthcare"])
@@ -438,8 +439,15 @@ def test_the_restrict_path_takes_the_text_off_an_advisorys_links(client, raw_dri
         "CREATE (r)-[:ADVISES_ON_CVE {summary: 'Partner text.', tlp: 'white'}]->(c)",
         ref=ref,
     )
+    # 2026-11-28: the sync holds such a node out of the re-link pass before it restricts it; the restrict keeps it
+    _cypher(raw_driver, "MATCH (r:VulnerabilityAdvisory {record_ref: $ref}) SET r.relink_held_at = datetime()", ref=ref)
     result = client.restrict_report_nodes(VA, [{"record_ref": ref, "tlp": "amber", "report_tag_tlp": "amber"}])
     assert result.written == {ref}
+    assert _node(raw_driver, ref).get(rn.RELINK_HELD_AT) is not None, "a restricted node keeps the hold"
+    (restricted,) = _cypher(raw_driver, rgc.RESTRICTED_QUERIES[VA], **rgc.node_params(VA))
+    # 17f's node half: the hold is among the keys a restricted node may hold (the partner's edge below states text,
+    # which 17f counts apart in ``edges_with_text``)
+    assert (restricted["restricted_nodes"], restricted["with_other_keys"]) == (1, 0), restricted
     edges = _edges(raw_driver, ref)
     ours = [e for e in edges if e["props"].get("edgeguard_managed") is True]
     (partner,) = [e for e in edges if e["props"].get("edgeguard_managed") is not True]
@@ -482,10 +490,11 @@ ICS = {rr.record_from_content(r["content"])["record_ref"]: r["uuid"] for r in IC
 LATE_CVE = "CVE-2026-111497"  # stated by ICSA-26-316-02, -03 and -04
 
 
-def _run(raw_driver, monkeypatch, *, rows, **run_args) -> rm.MISPToNeo4jSync:
+def _run(raw_driver, monkeypatch, *, rows, events=None, **run_args) -> rm.MISPToNeo4jSync:
+    """One ``run()`` listing the index *rows*; MISP answers *events* (default: the recorded views of 201 and 302)."""
     sync = rm.MISPToNeo4jSync(neo4j_client=_new_client())
     sync.misp_url = MISP_URL
-    sync.session = ReportMisp({"201": view_event(201), "302": view_event(302)})
+    sync.session = ReportMisp(events or {"201": view_event(201), "302": view_event(302)})
     listed = copy.deepcopy(rows)
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
     monkeypatch.setattr(sync, "connect", lambda: True)
@@ -548,3 +557,69 @@ def test_t6_9_an_unresolved_cve_is_linked_once_it_appears_in_a_later_event(raw_d
         assert (node["unresolved_cves"], node["unresolved_total"], node["links_retry_count"]) == (0, 0, 0)
         assert "links_retry_after" not in node and node["cves_linked"] == node["cve_count"]
     assert sync.stats["report_members_unresolved"]["cisa_ics"] == {"cves": 0, "sectors": 0}
+
+
+def test_a_due_advisory_whose_row_no_longer_binds_is_read_once_held_and_released_by_its_node_write(
+    raw_driver, monkeypatch, tmp_path
+):
+    """2026-11-28 (the advisory links on the reviewed report links): the three advisories holding CVE-2026-111497
+    unresolved are due (retry time passed) and their event, which the next runs do not list, is renamed in MISP (the
+    rows no longer bind). The first run reads them again, counts them rejected once and holds the nodes out of the
+    re-link pass (``relink_held_at`` through the VulnerabilityAdvisory hold statement; 17u allows it); the next run
+    neither reads nor counts them. Once their event is listed again under its name, the node write removes the hold
+    and the next due re-link reads the records again and links the CVE."""
+    monkeypatch.setenv("EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC", "0")
+    monkeypatch.setenv("EDGEGUARD_DESTRUCTIVE_OPS_AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    for name in ("EDGEGUARD_REPORT_RELINK_MAX", "EDGEGUARD_REPORT_RELINK_VIEW_MAX"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(rm, "record_collection_success", lambda *a, **k: None)
+    monkeypatch.setattr(rm, "record_collection_failure", lambda *a, **k: None)
+    rm.INDEX_FETCH_STATE["truncated"] = False
+    _clean(raw_driver)
+    for cve in ("CVE-2026-109618", "CVE-2026-109619"):
+        _target(raw_driver, "CVE", {"cve_id": cve})
+    _target(raw_driver, "Sector", {"name": "energy"})
+    holders = sorted(ref for ref in ICS if ref.endswith(("-02", "-03", "-04")))
+    _run(raw_driver, monkeypatch, rows=[index_row(201), index_row(302)], incremental=False)
+
+    _cypher(raw_driver, "MATCH (r:VulnerabilityAdvisory) SET r.links_retry_after = datetime() - duration('PT1M')")
+    renamed = {"201": copy.deepcopy(view_event(201)), "302": view_event(302)}
+    renamed["201"]["info"] = "Not an EdgeGuard event"
+    first = _run(raw_driver, monkeypatch, rows=[index_row(302)], events=renamed, incremental=True, since=SINCE)
+    views = sorted(p for p in first.session.paths("GET") if p.startswith("/eventReports/view/"))
+    assert views == sorted(f"/eventReports/view/{ICS[ref]}" for ref in holders), "the due advisories only"
+    assert first.stats["report_records_rejected"]["cisa_ics"] == {"rejected/event_name": 3}
+    assert first.stats["report_relink_held"] == 3 and first.stats["report_errors"] == 0
+    held = {ref: _node(raw_driver, ref).get(rn.RELINK_HELD_AT) for ref in ICS}
+    assert all(held[ref] is not None for ref in holders)
+    assert all(held[ref] is None for ref in ICS if ref not in holders), "an advisory not read is not held"
+    rows = {
+        lb: _cypher(raw_driver, rgc.CLOSED_SCHEMA_QUERIES[lb], **rgc.node_params(lb))[0]
+        for lb in rgc.REPORT_NODE_LABELS
+    }
+    assert rgc.closed_schema_verdict(rows)[0] is True, rows
+    client = _new_client()
+    try:
+        states = _states(client)
+    finally:
+        client.close()
+    assert isinstance(states[holders[0]][rn.RELINK_HELD_AT], datetime), "the state read gives the hold"
+
+    again = _run(raw_driver, monkeypatch, rows=[index_row(302)], events=renamed, incremental=True, since=SINCE)
+    assert not [p for p in again.session.paths("GET") if p.startswith("/eventReports/")], "held: not read again"
+    assert again.stats["report_records_rejected"].get("cisa_ics", {}) == {}, "not counted again"
+    assert {ref: _node(raw_driver, ref).get(rn.RELINK_HELD_AT) for ref in ICS} == held, "the first hold stays"
+
+    listed = _run(raw_driver, monkeypatch, rows=[index_row(201), index_row(302)], incremental=True, since=SINCE)
+    counts = listed.stats["report_records"]["cisa_ics"]
+    assert (counts["written"], counts["unchanged"]) == (3, len(ICS) - 3), "the hold is part of the node's state"
+    assert all(rn.RELINK_HELD_AT not in _node(raw_driver, ref) for ref in ICS), "the node write removes it"
+
+    _target(raw_driver, "CVE", {"cve_id": LATE_CVE})
+    _cypher(raw_driver, "MATCH (r:VulnerabilityAdvisory) SET r.links_retry_after = datetime() - duration('PT1M')")
+    sync = _run(raw_driver, monkeypatch, rows=[index_row(302)], incremental=True, since=SINCE)
+    views = sorted(p for p in sync.session.paths("GET") if p.startswith("/eventReports/view/"))
+    assert views == sorted(f"/eventReports/view/{ICS[ref]}" for ref in holders), "due again: read again"
+    for ref in holders:
+        assert LATE_CVE in {e["target"] for e in _edges(raw_driver, ref, AOC)}
+        assert _node(raw_driver, ref)["unresolved_cves"] == 0

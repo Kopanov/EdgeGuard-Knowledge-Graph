@@ -481,7 +481,8 @@ def test_an_amber_record_s_stated_text_reaches_no_log_line_stat_or_link(database
 def test_upgrade_a_graph_of_report_nodes_without_links_is_linked_in_one_full_run(database, monkeypatch):
     """A graph a sync before the link writer left (every node ``links_pending``, no link): an incremental run reads
     at most ``EDGEGUARD_REPORT_RELINK_MAX`` of the records it does not list; the first run after the deploy is full
-    (the state file's ``report_nodes`` marker 2, ``dags/edgeguard_pipeline.py``) and links every record in that run."""
+    (the state file's ``report_nodes`` marker, 3 since the advisory links, ``dags/edgeguard_pipeline.py``) and links
+    every record in that run."""
     raw = database
     made = {ref: {rel_type for rel_type, _key in _create_targets(raw, record)} for ref, record in OTX.items()}
     with monkeypatch.context() as m:

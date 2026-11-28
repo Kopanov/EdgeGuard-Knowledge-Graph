@@ -1044,3 +1044,152 @@ class TestRelinkReview:
         views = [p for p in misp.paths("GET") if p.startswith("/eventReports/view/")]
         assert views == [f"/eventReports/view/{u}" for u in uuids]
         assert sync.stats["report_relink"]["failed"] == 5
+
+
+# ------------------------------------------------------------------------- advisories in the re-link pass (2026-11-28)
+
+ICS_UUIDS = {rr.record_from_content(r["content"])["record_ref"]: r["uuid"] for r in view_event(201)["EventReport"]}
+
+
+class TestAdvisoryRelink:
+    """2026-11-28 (the advisory links on the reviewed report links): a ``VulnerabilityAdvisory`` takes the re-link
+    pass's rules as a ``ThreatReport`` does. It is due for its unresolved CVEs and deployment sectors once its retry
+    time has passed, for pending links or for changed link rules; a due advisory whose row read again no longer binds,
+    or is soft-deleted in MISP, is counted once and held out of the pass (``relink_held_at``) until its event is listed
+    again; a due advisory of a listed event whose listing holds an item that is no report row or a row without a
+    canonical uuid is read again; the items of an event's reports index that are no report rows count under
+    ``cisa_ics``. Event 201 holds the five CISA ICS advisories; the stand-in graph holds no target, so every
+    advisory keeps its CVEs and its energy sector unresolved."""
+
+    def test_a_held_advisory_is_never_due(self):
+        ctx = rl.build_link_context(reference=None, revoked=RevokedAttackIds())
+        rules = {VA: ctx.link_rules(VA)}
+        past = NOW - timedelta(minutes=1)
+        retry = {"label": VA, "link_rules": rules[VA], "links_pending": False, "unresolved_total": 2}
+        retry["links_retry_after"] = past
+        for state in (retry, {**retry, "links_pending": True}, {**retry, "link_rules": "an-older-rule-set"}):
+            assert rl.relink_due(state, rules, NOW) is True
+            assert rl.relink_due({**state, rn.RELINK_HELD_AT: past}, rules, NOW) is False
+
+    @pytest.mark.parametrize("why", ["retry", "pending", "rules"])
+    def test_a_due_advisory_whose_row_no_longer_binds_is_read_once_and_held(self, why, caplog):
+        graph = _linked_graph()
+        ref, *others = ICS_REFS
+        assert graph.nodes[ref]["unresolved_cves"] > 0 and graph.nodes[ref]["label"] == VA
+        if why == "retry":
+            _due_now(graph, ref)
+        elif why == "pending":
+            graph.nodes[ref]["links_pending"] = True
+        else:
+            graph.nodes[ref]["link_rules"] = "an-older-rule-set"
+        events = _events(201, 302)
+        events[ICS_EVENT]["info"] = "Not an EdgeGuard event"  # the row now fails binding (rejected/event_name)
+        view = f"/eventReports/view/{ICS_UUIDS[ref]}"
+        misp = ReportMisp(events)
+        with caplog.at_level(logging.WARNING):
+            first = _phase(_events(302), graph, "incremental", misp=misp)
+        assert view in misp.paths("GET"), "due: read again by its uuid"
+        assert first.stats["report_records_rejected"]["cisa_ics"] == {"rejected/event_name": 1}
+        assert first.stats["report_relink_held"] == 1 and first.stats["report_errors"] == 0
+        assert graph.holds == [(VA, [ref])], "the advisory label's hold statement"
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None
+        assert all(rn.RELINK_HELD_AT not in graph.nodes[other] for other in others + OTX_REFS)
+        assert f"[REPORT-SYNC-UNBOUND] event={ICS_EVENT}: 1 row(s)" in caplog.text
+        held_at = graph.nodes[ref][rn.RELINK_HELD_AT]
+        for _run in range(2):
+            misp = ReportMisp(events)
+            again = _phase(_events(302), graph, "incremental", misp=misp)
+            assert view not in misp.paths("GET"), "its event is not listed and nothing changed: not read again"
+            assert again.stats["report_records_rejected"].get("cisa_ics", {}) == {}, "not counted again"
+            assert again.stats["report_relink"]["due"] == 0 and again.stats["report_relink_held"] == 0
+            assert graph.nodes[ref][rn.RELINK_HELD_AT] == held_at, "the first hold stays"
+        assert ref in graph.nodes, "the node is kept"
+
+    def test_a_held_advisory_is_released_by_the_write_of_its_row_once_it_binds_again(self):
+        graph = _linked_graph()
+        ref = ICS_REFS[0]
+        _due_now(graph, ref)
+        events = _events(201, 302)
+        events[ICS_EVENT]["info"] = "Not an EdgeGuard event"
+        _phase(_events(302), graph, "incremental", misp=ReportMisp(events))
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None
+        sync = _phase(_events(201, 302), graph, "incremental")
+        assert rn.RELINK_HELD_AT not in graph.nodes[ref]
+        counts = sync.stats["report_records"]["cisa_ics"]
+        assert (counts["written"], counts["unchanged"]) == (1, len(ICS_REFS) - 1), "the held node is written"
+        _due_now(graph, ref)
+        misp = ReportMisp(_events(201, 302))
+        _phase(_events(302), graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{ICS_UUIDS[ref]}" in misp.paths("GET"), "due again: read again"
+
+    def test_a_due_advisory_read_again_soft_deleted_in_misp_is_held_until_its_event_is_listed(self, caplog):
+        graph = _linked_graph()
+        ref = ICS_REFS[0]
+        _due_now(graph, ref)
+        events = _events(201, 302)
+        for row in events[ICS_EVENT]["EventReport"]:
+            if row["uuid"] == ICS_UUIDS[ref]:
+                row["deleted"] = True
+        with caplog.at_level(logging.WARNING):
+            first = _phase(_events(302), graph, "incremental", misp=ReportMisp(events))
+        assert first.stats["report_records"]["cisa_ics"]["deleted_in_misp"] == 1
+        assert graph.nodes[ref][rn.RELINK_HELD_AT] is not None and first.stats["report_relink_held"] == 1
+        assert "[REPORT-RELINK] 1 record(s) read again for their links are soft-deleted in MISP" in caplog.text
+        misp = ReportMisp(events)
+        again = _phase(_events(302), graph, "incremental", misp=misp)
+        assert f"/eventReports/view/{ICS_UUIDS[ref]}" not in misp.paths("GET")
+        assert again.stats["report_records"]["cisa_ics"]["deleted_in_misp"] == 0
+        _phase(events, graph, "incremental")
+        assert ref not in graph.nodes, "the reconcile of its listed event deletes it"
+
+    @pytest.mark.parametrize("view_max", [None, "0"])
+    @pytest.mark.parametrize("how", ["item", "no_uuid"])
+    def test_a_due_advisory_hidden_by_an_unreadable_part_of_its_listed_event_is_read_again(
+        self, how, view_max, monkeypatch, caplog
+    ):
+        if view_max is not None:
+            monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", view_max)
+        graph = _linked_graph()
+        ref = ICS_REFS[0]
+        graph.nodes[ref]["links_pending"] = True
+        listed = _events(201, 302)
+        hidden = []
+        for row in listed[ICS_EVENT]["EventReport"]:
+            if row["uuid"] != ICS_UUIDS[ref]:
+                hidden.append(row)
+            elif how == "item":
+                hidden.append(None)  # an item that is no report row
+            else:
+                hidden.append({**row, "uuid": "not-a-uuid"})  # a row without a canonical uuid
+        listed[ICS_EVENT]["EventReport"] = hidden
+        misp = ReportMisp(_events(201, 302))
+        with caplog.at_level(logging.WARNING):
+            sync = _phase(listed, graph, "incremental", misp=misp)
+        reads = [p for p in misp.paths("GET") if p.startswith("/eventReports/")]
+        if view_max is None:
+            assert reads == [f"/eventReports/view/{ICS_UUIDS[ref]}"]
+        else:
+            assert reads == [f"/eventReports/index/event_id:{ICS_EVENT}/context:all"]
+        assert sync.stats["report_relink"]["due"] == 1 and sync.stats["report_relink"]["read"] == 1
+        assert graph.nodes[ref]["links_pending"] is False, "linked"
+        assert _written_plans(graph)[ref] == rl.VULNERABILITY_ADVISORY_LINK_TYPES
+        assert f"[REPORT-SYNC-RECONCILE] event={ICS_EVENT}" in caplog.text and ref in graph.nodes
+        assert sync.stats["report_errors"] == 0
+        assert sync.stats["report_items_unreadable"]["cisa_ics"] == (1 if how == "item" else 0)
+
+    def test_items_of_an_advisory_events_index_that_are_no_report_rows_count_under_cisa_ics(self, monkeypatch):
+        monkeypatch.setenv("EDGEGUARD_REPORT_RELINK_VIEW_MAX", "0")
+        graph = _linked_graph()
+        ref = ICS_REFS[0]
+        _due_now(graph, ref)
+        misp = ReportMisp(_events(201, 302))
+        misp.index_answer[ICS_EVENT] = lambda _attempt: Response(200, misp.index_body(ICS_EVENT) + [None])
+        sync = _phase(_events(302), graph, "incremental", misp=misp)
+        stats = sync.stats
+        assert stats["report_relink"]["by_index"] == 1 and stats["report_relink"]["read"] == 1
+        assert stats["report_items_unreadable"]["cisa_ics"] == 1
+        assert stats["report_records_rejected"]["cisa_ics"] == {"invalid/item": 1}
+        assert stats["report_items_unreadable"]["alienvault_otx"] == 0
+        assert _written_plans(graph)[ref] == tuple(
+            t for t in rl.VULNERABILITY_ADVISORY_LINK_TYPES if graph.nodes[ref][rl.unresolved_key(t)]
+        )
