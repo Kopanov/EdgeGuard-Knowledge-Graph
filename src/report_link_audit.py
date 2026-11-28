@@ -7,12 +7,18 @@ Two independent ways to see whether a report's links are right:
   (``misp_report_reader``) is planned again (``report_links.plan_links``, the sync's own rules for the record's label,
   with a link context read from the graph and the node's TLP and MISP events, as the sync plans it) and compared per
   link type with the report's EdgeGuard ``source_report`` links: a planned target that is a node
-  but has no link is ``missing``, a link to a target the plan does not name is ``extra``, a planned target that is no
-  node is ``unresolved`` (the link is MATCH-only), and a planned and linked REPORTS_ACTOR / REPORTS_MALWARE target
-  whose link's ``cited_names`` are not the plan's (the list, its order included; none and an empty list alike) is a
-  ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an enrichment merge that moved the
-  link must cite what the plan cites after it). A link whose ``link_version`` is not the plan's is counted
-  (``stale_versions``: the rules or the record moved since the link write; the next sync rebuilds it), not judged.
+  but has no link is ``missing``, a link to a target the plan does not name is ``extra``, and a planned and linked
+  REPORTS_ACTOR / REPORTS_MALWARE target whose link's ``cited_names`` are not the plan's (the list, its order included;
+  none and an empty list alike) is a ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an
+  enrichment merge that moved the link must cite what the plan cites after it). A link whose ``link_version`` is not
+  the plan's is counted (``stale_versions``: the rules or the record moved since the link write; the next sync
+  rebuilds it), not judged. ``unresolved`` is counted, not judged: the stated members of the type that none of the
+  report's links stands for, counted as the sync counts the node's ``unresolved_<kind>`` (``unresolved_members``:
+  ``report_links.linked_counters``). It counts per stated member, not per planned target: a member is resolved when
+  one of its planned targets is linked (a family named with its ATT&CK software id plans its name and its base name;
+  several stated actor names can resolve to one actor), and a member with no planned target (a placeholder family, an
+  actor name no node has) is unresolved. A member whose target is a node without a link is unresolved and ``missing``.
+  On links as the last sync wrote them it equals the node's ``unresolved_<kind>``.
 * **The citations** (the oracle; OTX records only). An OTX indicator's ``alienvault_otx`` ``SOURCED_FROM`` cites the pulses whose
   attributes MISP stored for it (``source_refs``, from the items' own sync): a different path from the record's lists.
   Per uncapped report, its REPORTS_INDICATOR / REPORTS_CVE links are compared with the Indicator and CVE nodes that
@@ -57,16 +63,21 @@ def target_key(rel_type: str, row: Mapping[str, Any]) -> Key:
 
 
 class TypeDiff(NamedTuple):
-    """One link type of one record: planned targets, links, and the differences (keys)."""
+    """One link type of one record: planned targets, links, the differences (keys) and the unresolved members."""
 
     planned: int
     linked: int
     missing: List[Key]
     extra: List[Key]
-    unresolved: List[Key]
+    # 2026-11-28: the stated members none of the report's links stands for, as the sync counts them
+    # (``unresolved_members``: the node's ``unresolved_<kind>``); a count of members, not of planned targets.
+    unresolved: int
     stale_versions: int
     # 2026-11-28: the planned and linked targets whose link cites other names than the plan (``CITED_NAME_TYPES``).
     cited_names: Tuple[Key, ...] = ()
+    # 2026-11-28: the planned targets without a link that are no node (``verify_report_links.py``'s case-duplicate
+    # diagnostic reads the indicator keys among them).
+    without_node: Tuple[Key, ...] = ()
 
 
 # The link types whose ``cited_names`` 17p and ``verify_report_links.py`` compare with the plan: the stated names a
@@ -110,6 +121,17 @@ def _cited(value: Any) -> Any:
     return list(value) if isinstance(value, (list, tuple)) else value
 
 
+def unresolved_members(links: report_links.TypeLinks, linked: Set[Key]) -> int:
+    """The sync's ``unresolved_<kind>`` of one type of a record (*links*, the type's part of its plan), read from the
+    report's links (*linked*: the target keys it links): ``report_links.linked_counters`` given the members of the
+    planned rows whose target is linked, as the link writer gives it the members of the rows it linked. Per stated
+    member: a member is resolved when one of its planned targets is linked, and a member with no planned target
+    (``TypeLinks.unresolvable``: a placeholder family, an actor name no node has) is unresolved."""
+    rel_type = links.rel_type
+    members = [row.get("members") for row in links.rows if target_key(rel_type, row) in linked]
+    return report_links.linked_counters(links, members, len(members))[report_links.unresolved_key(rel_type)]
+
+
 def unlinked_planned(
     plans: Iterable[report_links.ReportLinkPlan], links: Mapping[str, Mapping[str, List[Tuple[Key, Any]]]]
 ) -> Dict[str, Set[Key]]:
@@ -130,13 +152,15 @@ def compare_plan(
     cited: Optional[Mapping[str, Mapping[Key, Any]]] = None,
 ) -> Dict[str, TypeDiff]:
     """The record's links per type against its plan; *existing*: per type, the planned targets that are nodes;
-    *cited*: the links' ``cited_names`` (``cited_names_by_type``), compared for ``CITED_NAME_TYPES`` when given."""
+    *cited*: the links' ``cited_names`` (``cited_names_by_type``), compared for ``CITED_NAME_TYPES`` when given.
+    ``unresolved``: the type's members no link stands for, as the sync counts them (``unresolved_members``)."""
     out: Dict[str, TypeDiff] = {}
     for rel_type, keys in planned_keys(plan).items():
         have = links.get(rel_type) or []
         linked = {k for k, _v in have}
         missing = keys - linked
         missing_nodes = sorted((k for k in missing if k in (existing.get(rel_type) or set())), key=repr)
+        without_node = sorted((k for k in missing if k not in (existing.get(rel_type) or set())), key=repr)
         cited_differ: List[Key] = []
         if cited is not None and rel_type in CITED_NAME_TYPES:
             stored = cited.get(rel_type) or {}
@@ -149,9 +173,10 @@ def compare_plan(
             linked=len(linked),
             missing=missing_nodes,
             extra=sorted(linked - keys, key=repr),
-            unresolved=sorted((k for k in missing if k not in (existing.get(rel_type) or set())), key=repr),
+            unresolved=unresolved_members(plan.types[rel_type], linked),
             stale_versions=sum(1 for _k, v in have if v != plan.version_of(rel_type)),
             cited_names=tuple(sorted(cited_differ, key=repr)),
+            without_node=tuple(without_node),
         )
     return out
 
@@ -209,7 +234,8 @@ def plan_record(
 
 
 def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[str, int]]:
-    """Per type: records compared, planned targets, links, missing, extra, unresolved, stale versions."""
+    """Per type: records compared, planned targets, links, missing, extra, unresolved members (as the sync counts
+    them), stale versions, ``cited_names`` differences."""
     totals: Dict[str, Dict[str, int]] = {}
     for per_type in diffs.values():
         for rel_type, d in per_type.items():
@@ -231,7 +257,7 @@ def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[s
             t["linked"] += d.linked
             t["missing"] += len(d.missing)
             t["extra"] += len(d.extra)
-            t["unresolved"] += len(d.unresolved)
+            t["unresolved"] += d.unresolved
             t["stale_versions"] += d.stale_versions
             t["cited_names"] += len(d.cited_names)
     return totals
@@ -426,4 +452,5 @@ __all__ = [
     "select_sample",
     "target_key",
     "unlinked_planned",
+    "unresolved_members",
 ]

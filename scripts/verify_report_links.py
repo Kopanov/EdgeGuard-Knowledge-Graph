@@ -11,14 +11,19 @@ link type with the report's EdgeGuard ``source_report`` links (``src/report_link
 - ``extra``: a link to a member the record does not state;
 - ``cited_names``: a planned and linked malware family or actor whose link cites other names than the plan (the
   names a link cites follow the graph they resolved against, enrichment merges included; 2026-11-28);
-- ``unresolved``: a planned member no node stands for (links are MATCH-only; the sync counts them too).
+- ``unresolved``: a stated member that none of the report's links stands for, counted as the sync counts the report
+  node's ``unresolved_<kind>`` (``report_link_audit.unresolved_members``): per member, not per planned target, so a
+  family named with its ATT&CK software id (two planned names) is resolved when one of them is linked, and a
+  placeholder family or an actor name no node has (no planned target) is unresolved; a member whose target is a node
+  without a link is also counted as ``missing``. Counted, not judged: on links as the last sync wrote them it equals
+  the node's counter.
 
 The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
-For an unresolved url, filename, registry key or bitcoin member it also counts the Indicator nodes of the same type
-whose value equals it in another case and that share a MISP event with the pulse's attributes (the events of the
-Indicators the record's links reach, and the report node's own): MISP drops a value from an event that holds it in
-another case already, so the record's spelling has no node of its own. The script never links on such
-a match. Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
+For a url, filename, registry key or bitcoin member that no node stands for it also counts the Indicator nodes of the
+same type whose value equals it in another case and that share a MISP event with the pulse's attributes (the events
+of the Indicators the record's links reach, and the report node's own): MISP drops a value from an event that holds it
+in another case already, so the record's spelling has no node of its own. The script never links on such a match.
+Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
 
 Env: the Neo4j HTTP Query API of ``scripts/verify_fresh_baseline.py`` (``NEO4J_HTTP_URL``, ``NEO4J_USER``,
 ``NEO4J_PASSWORD``, ``NEO4J_DATABASE``, ``NEO4J_HTTP_USER_AGENT``) and MISP (``MISP_URL``, ``MISP_API_KEY``,
@@ -132,9 +137,10 @@ def case_fold_matches(
     events: Mapping[str, Sequence[Any]],
     post: Any = None,
 ) -> Dict[str, int]:
-    """Per record ref, its unresolved REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that an Indicator node of the
-    same type equals in another case and that shares one of the record's attribute events (*events* by ref:
-    ``attribute_events``): MISP's case-insensitive duplicate drop within an event. Diagnostic only."""
+    """Per record ref, its REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that no node stands for (*unresolved*:
+    ``TypeDiff.without_node``) and that an Indicator node of the same type equals in another case and that shares one
+    of the record's attribute events (*events* by ref: ``attribute_events``): MISP's case-insensitive duplicate drop
+    within an event. Diagnostic only."""
     post = post or _post
     wanted: Dict[str, List[Tuple[str, str]]] = {}
     for ref, keys in unresolved.items():
@@ -239,7 +245,7 @@ def verify(
     }
     folds = case_fold_matches(
         {
-            ref: d[report_links.REPORTS_INDICATOR].unresolved
+            ref: d[report_links.REPORTS_INDICATOR].without_node
             for ref, d in diffs.items()
             if report_links.REPORTS_INDICATOR in d
         },
@@ -262,7 +268,7 @@ def verify(
                         "linked": d.linked,
                         "missing": len(d.missing),
                         "extra": len(d.extra),
-                        "unresolved": len(d.unresolved),
+                        "unresolved": d.unresolved,
                         "stale_versions": d.stale_versions,
                         "cited_names": len(d.cited_names),
                     }

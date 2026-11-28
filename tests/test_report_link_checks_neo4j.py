@@ -55,6 +55,7 @@ from node_identity import compute_node_uuid  # noqa: E402
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
 SCRIPT = TESTS.parent / "scripts" / "verify_fresh_baseline.py"
+VERIFY_LINKS_SCRIPT = TESTS.parent / "scripts" / "verify_report_links.py"
 TR, VA = rgc.THREAT_REPORT, rgc.VULNERABILITY_ADVISORY
 SENTINEL = "EGSENTINEL7f3a"
 NODE_TS = 1764288000  # the report timestamp ``_write_node`` writes
@@ -562,6 +563,64 @@ def test_17p_fails_on_a_missing_or_an_extra_link(linked, raw_driver, monkeypatch
     )
     checks = _checks(raw_driver, monkeypatch, _misp(uncapped, capped))
     assert checks["report_links_match_misp_sample"]["detail"]["plan"]["by_type"]["REPORTS_MALWARE"]["extra"] == 1
+
+
+def _stored_unresolved(raw_driver, ref: str) -> Dict[str, int]:
+    row = _row(
+        raw_driver,
+        "MATCH (r:ThreatReport {record_ref: $ref}) "
+        "RETURN [k IN keys(r) WHERE k STARTS WITH 'unresolved_' | [k, r[k]]] AS counters",
+        {"ref": ref},
+    )
+    return {k: v for k, v in row["counters"]}
+
+
+def test_17p_and_verify_report_links_count_unresolved_members_as_the_sync(client, raw_driver, monkeypatch):
+    """2026-11-28: the audit's unresolved count per link type equals the node's ``unresolved_<kind>`` the link writer
+    left. The record names a family with its ATT&CK software id whose base name is a node (resolved, although the name
+    with the id has no node), two placeholder families (unresolved: no planned target), two actor names an actor node
+    folded (one target) and one name no node has. Then the family's base node is deleted and the record linked again:
+    the family counts once, not once per planned name."""
+    spec = importlib.util.spec_from_file_location("verify_report_links_unresolved", VERIFY_LINKS_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    vrl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrl)
+    record = _uncapped(
+        malware_families=["TestMal - S9999", "Spyware", "Ransomware"], adversary="Sandworm, APT-C-13, Ghost Group Zz"
+    )
+    ref = record["record_ref"]
+    _indicator(raw_driver, "ipv4", "198.51.100.1", cites=[ref])
+    _indicator(raw_driver, "domain", "a.test", cites=[ref])
+    _node(raw_driver, "CVE", "cve_id", "CVE-2026-10001")
+    _node(raw_driver, "Malware", "name", "testmal")
+    _node(raw_driver, "ThreatActor", "name", "sandworm team", merged_from=["sandworm", "apt-c-13"])
+    _node(raw_driver, "Technique", "mitre_id", "T1190")
+    _node(raw_driver, "Sector", "name", "energy")
+    _write_node(client, raw_driver, record)
+    ctx = _ctx(actors=[{"name": "sandworm team", "merged_from": ["sandworm", "apt-c-13"]}])
+    plan = rl.plan_links(record, ctx, misp_event_ids=["137"])
+    assert [r["name"] for r in plan.types[rl.REPORTS_MALWARE].rows] == ["testmal - s9999", "testmal"]
+    assert plan.types[rl.REPORTS_MALWARE].unresolvable == 2 and plan.types[rl.REPORTS_ACTOR].unresolvable == 1
+
+    def post(statement, params=None, timeout=180):
+        return _rows(raw_driver, statement, params)
+
+    for expected_malware in (2, 3):
+        assert client.write_report_links([plan]).written == {ref}
+        stored = _stored_unresolved(raw_driver, ref)
+        assert (stored["unresolved_malware"], stored["unresolved_actors"]) == (expected_malware, 1), stored
+        sample = _checks(raw_driver, monkeypatch, _misp(record))["report_links_match_misp_sample"]["detail"]["plan"]
+        assert sample["records_with_differences"] == 0, sample
+        result = vrl.verify(_misp(record), post=post)
+        assert result["differing_written"] == [], result
+        (item,) = result["results"]
+        for rel_type in rl.LINK_TYPES[TR]:
+            key = rl.unresolved_key(rel_type)
+            assert sample["by_type"][rel_type]["unresolved"] == stored[key], (rel_type, sample["by_type"][rel_type])
+            assert item["types"][rel_type]["unresolved"] == stored[key], (rel_type, item["types"][rel_type])
+        assert item["types"][rl.REPORTS_MALWARE]["planned"] == 2
+        # the base name's node is deleted: the next write links no name of the family
+        _run(raw_driver, "MATCH (m:Malware {name: 'testmal'}) DETACH DELETE m")
 
 
 def test_the_oracle_explains_a_stale_citation_and_a_dedup_and_fails_otherwise(linked, raw_driver):

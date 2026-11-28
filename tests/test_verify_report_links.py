@@ -232,6 +232,24 @@ def test_the_diagnostic_reaches_the_result():
     assert result["differing_written"] == [], "a diagnostic, never a link"
 
 
+def test_the_diagnostic_asks_only_for_members_no_node_stands_for():
+    """2026-11-28: a listed url whose node exists but has no link is missing (and unresolved, as the sync counts it),
+    not a value MISP dropped as a case duplicate: the diagnostic does not count a case variant of it."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records)
+    url_rows = [r for r in graph.links[ref] if r["type"] == "REPORTS_INDICATOR" and r["key"][0] == "url"]
+    key = tuple(url_rows[0]["key"])
+    graph = FakeGraph(records, folds=[{"indicator_type": "url", "value": key[1].upper(), "misp_event_ids": ["137"]}])
+    graph.links[ref] = [
+        r for r in graph.links[ref] if not (r["type"] == "REPORTS_INDICATOR" and tuple(r["key"]) == key)
+    ]
+    result = _verify(graph, records)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"]["REPORTS_INDICATOR"]["missing"] == 1 and item["types"]["REPORTS_INDICATOR"]["unresolved"] == 1
+    assert item["unresolved_case_fold_matches_in_event"] == 0 and result["case_fold_matches"] == 0
+
+
 def test_the_diagnostic_looks_in_the_events_of_the_pulse_s_attributes():
     """Review fix 2026-11-28: an OTX record sits in a companion "-reports" event (here 137, as 3,021 of 3,151 live
     records) that holds no attribute; its pulse's attributes, and so MISP's case-duplicate drop, are in the OTX day
