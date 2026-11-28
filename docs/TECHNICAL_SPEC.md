@@ -545,7 +545,8 @@ Auth:    Configured via environment variables
   published: STRING,        // Publication date; NVD's record sets it, any other record only fills it
   last_modified: STRING,    // Last modified date; same rule
   // NVD's record also sets cwe, ref_tags, cpe_type, result_impacts, reference_urls and
-  // affected_products; any other record only fills them. A CVSS sub-node NVD has asserted keeps NVD's
+  // affected_products; any other record only fills them, except affected_products, which no other record
+  // writes (NVD's CPE strings only; a CISA ICS advisory's product names are on ADVISES_ON_CVE). A CVSS sub-node NVD has asserted keeps NVD's
   // values (a CISA ICS payload only fills missing properties) until an NVD record without that version.
   // cisa_exploit_add, cisa_action_due, cisa_required_action and cisa_vulnerability_name are set by a
   // CISA KEV record and only filled by any other (NVD's copy included), in either order of the sync.
@@ -568,7 +569,7 @@ Auth:    Configured via environment variables
   status: LIST,             // NVD record status, ["active"] or ["rejected"]
   reference_urls: LIST,     // NVD's reference URLs ranked by tag (Exploit, Patch, Vendor Advisory, Mitigation, Third
                             // Party Advisory, other, untagged, Broken Link last), each once, at most 10, none over 500
-  affected_products: LIST,  // CPE URIs (up to 10)
+  affected_products: LIST,  // NVD's CPE URIs only (up to 10, each starting "cpe:"; acceptance check 17t)
   known_ransomware_use: STRING, // CISA KEV knownRansomwareCampaignUse, "Known" / "Unknown"
   epss_score: FLOAT,        // and epss_percentile, epss_score_date, epss_model_version, epss_updated_at (FIRST EPSS; see Vulnerability above)
   ssvc_exploitation: STRING, // and ssvc_automatable, ssvc_technical_impact, ssvc_version, ssvc_timestamp (CISA's SSVC decision points from NVD's record)
@@ -714,6 +715,10 @@ Auth:    Configured via environment variables
 | `AFFECTS` | Vulnerability / CVE | Sector | `match_type='advisory_sector'`, 0.9, where CISA's ICS advisory states the sector (the product is deployed in it), else `zone_classification`, 0.5 (sync and Q7b, one label table, `src/sector_evidence.py`; an OTX pulse's industries never label `AFFECTS`; never to `global`); `r.sources` names only the feeds that gave the sector |
 | `SOURCED_FROM` | any EdgeGuard node | Source | Per-source provenance: `raw_data`, `imported_at`, `updated_at`, `confidence`, `source`, `source_reported_first_at`, `source_reported_last_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`, that source's `misp_event_ids[]` and `source_refs[]`, `zones`, `stated_zones` and `stated_refs` (what a link to a `Sector` reads), and on an Indicator's edge `last_recorded_at`, `last_reported_at`, `last_reported_source` and `last_reported_ref` (indicator aging), and on a list source's Indicator edge its own facts (`src/feed_facts.py`: `threat_type` to `detection_total`, the time-variant ones dated by `values_as_of`) — see `docs/KNOWLEDGE_GRAPH.md` "SOURCED_FROM edge schema" |
 | `INVOLVES` | Alert | Indicator | `created_at`, `updated_at`, `source` (`'resilmesh'`) (`neo4j_client` alert path) |
+| `ADVISES_ON_CVE` | VulnerabilityAdvisory | `CVE` | One per CVE of the CISA ICS advisory record (`cve_ids`): `summary` (500 characters), `summary_truncated`, `remediation_categories` (CSAF's, sorted), `affected_product_names` (the first 10, 300 characters each), `affected_product_count`, `affected_products_truncated`; `match_type='source_report'`, 1.0; MATCH-only (the CVE is never created), replaced exactly on revision (`link_version`, `links_write_id`); a restricted advisory's link keeps `affected_product_count` and no text |
+| `STATES_DEPLOYMENT_SECTOR` | VulnerabilityAdvisory | Sector | The zones of the advisory's canonical CISA deployment sectors (`src/ics_sectors.py`), never `global`; `cited_sectors` (the CISA names behind the zone); `match_type='source_report'`, 1.0; deployment, never targeting (the advisory has no `zone` or sector label) |
+
+The report links (`ADVISES_ON_CVE`, `STATES_DEPLOYMENT_SECTOR` and the `ThreatReport` types of `docs/KNOWLEDGE_GRAPH.md` "Report links") also carry `tlp` (the report's), `confidence_score`, `link_version`, `links_write_id`, `imported_at`, `updated_at`, `src_uuid`, `trg_uuid` and `edgeguard_managed`, and their lists name the one record (`sources = [source]`, `source_refs = [record_ref]`).
 
 Every relationship in this table except `SOURCED_FROM` and `INVOLVES` also carries `sources[]`, `source_refs[]` and `misp_event_ids[]` (who asserts it, the sources' record ids, the MISP events; see `docs/KNOWLEDGE_GRAPH.md` "Relationship provenance"). Relationships carry no `source_id`, `source_ids` or `report_ids` property; `Source.source_id` is the key of the `Source` node.
 
@@ -1165,6 +1170,7 @@ _Last updated: 2026-11-28_
 - 2026-11-28 — Indicator schema: `file_md5`, `file_sha1`, `file_size` and `threat_category` on hash Indicators; `url_status` follows the URLhaus edge; `yara_rules` / `sigma_rules` absent without any; `abuse_categories` not written; the list-source facts are on the `SOURCED_FROM` edge, four of them (`malware_family`, `malware_malpedia`, `reference`, `reporter`) also on the node (the text listed them as not on the node yet); the relationship table's `SOURCED_FROM` row names them.
 - 2026-11-28 — Report node schema, review: a restricted report node holds no stated name list of the link phase; `src/text_search.py` holds the full-text index names and definitions.
 - 2026-11-28 — Node schema: `ThreatReport` and `VulnerabilityAdvisory`, the report nodes the sync writes from MISP's report records, with their `SOURCED_FROM` shape; indexes: their `published` and the full-text indexes `report_text` and `entity_text` (52 EdgeGuard index statements); `/search/indicator` lists report neighbours through the report projection, `/admin/query` returns them raw.
+- 2026-11-28 — Relationship schema: the advisory links `ADVISES_ON_CVE` and `STATES_DEPLOYMENT_SECTOR` and the common properties of the report links; CVE: `affected_products` holds NVD's CPE URIs only (no other record writes it).
 - 2026-11-08 — Indicator: `domain`, `hostnames` and `abuse_categories` are set by no sync path; the list-source fields of `TF_META` stay in MISP; `targeted_countries` comes only from a white, clear or green pulse. Technique: no `platforms` property (ATT&CK's platforms are in the record's `raw_data` on `SOURCED_FROM`); `detection` is always an empty string, since MISP holds no ATT&CK detection text.
 - 2026-11-07 — CVE: MISP's `NVD_META` holds the source's whole description and the source facts not yet on the node (NVD analysis state, tagged references, CNA pairs, CVSS scorers, CWE names, KEV notes, CWE ids and forensic-triage flag).
 - 2026-11-07 — Descriptions: at most 1,000 characters on `CVE` and `Vulnerability` and 500 on `Malware`, `ThreatActor`, `Tool`, `Technique` and `Tactic`, markup stripped and cut at a sentence or word end by the sync (`src/text_caps.py`).

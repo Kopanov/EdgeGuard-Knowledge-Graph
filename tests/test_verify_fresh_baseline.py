@@ -607,6 +607,12 @@ def _report_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]
         ]
     if s == rgc.STATED_GLOBAL_SECTOR_QUERY:
         return [{"stated_links_to_global": 0}]
+    # 2026-11-28, the advisory checks (17k's advisory half, 17l, 17q-17t) on a correct graph: the advisories of §4.2 of
+    # the build spec (1,030 records, 5,702 ADVISES_ON_CVE on 4,733 CVEs, 677 deployment sector links, the 13 links the
+    # CVE items do not cite) and O9 applied (no CVE holds a product name in affected_products).
+    advisory = _ADVISORY_CHECK_ROWS.get(s)
+    if advisory is not None:
+        return [dict(advisory)]
     return None
 
 
@@ -617,6 +623,79 @@ _REPORT_LINKS = {
     "REPORTS_ACTOR": 1278,
     "REPORTS_TECHNIQUE": 40500,
     "STATES_TARGETED_SECTOR": 977,
+    "ADVISES_ON_CVE": 5702,
+    "STATES_DEPLOYMENT_SECTOR": 677,
+}
+_ADVISORY_CHECK_ROWS: Dict[str, Dict[str, Any]] = {
+    rgc.DEPLOYMENT_SECTORS_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1030,
+        "deployment_zones": 677,
+        "links": 677,
+        "zones_without_link": 0,
+        "links_without_zone": 0,
+        "global_zones": 0,
+        "zones_without_sector_node": 0,
+        "examples": [],
+    },
+    rgc.ICS_STATED_REFS_QUERY: {
+        "judged_advisories": 1026,
+        "citing_edges": 5689,
+        "zones_differ": 0,
+        "zones_differ_revised": 0,
+        "examples": [],
+        "advisories_with_cves": 1030,
+    },
+    rgc.ADVISORY_SECTOR_LABELS_QUERY: {
+        "nodes": 1030,
+        "partner_nodes": 0,
+        "with_zone": 0,
+        "with_sector_label": 0,
+        "examples": [],
+    },
+    rgc.ADVISORY_CVE_LINKS_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1030,
+        "pending_nodes": 0,
+        "null_counters": 0,
+        "cve_count_mismatch": 0,
+        "cve_count": 5702,
+        "cves_linked": 5702,
+        "unresolved_cves": 0,
+        "advisories_with_unresolved": 0,
+        "examples": [],
+        "pending_refs": [],
+    },
+    rgc.CVE_SIDE_ADVISORY_REFS_QUERY: {
+        "pairs": 5689,
+        "refs": 1026,
+        "linked": 5689,
+        "node_missing": 0,
+        "node_missing_excluded": 0,
+        "link_missing": 0,
+        "link_missing_revised": 0,
+        "link_missing_pending": 0,
+        "examples": [],
+        "excluded_refs": [],
+    },
+    rgc.ADVISORY_LINKS_NOT_CITED_QUERY: {"links": 5702, "links_not_cited": 13, "examples": []},
+    rgc.ICS_SECTORS_CANONICAL_QUERY: {
+        "nodes": 1030,
+        "judged_nodes": 1028,
+        "values": 2283,
+        "not_strings": 0,
+        "outside_with_mapped_word": 0,
+        "outside_other": 0,
+        "examples": [],
+    },
+    rgc.CVE_AFFECTED_PRODUCTS_QUERY: {
+        "judged_cves": 82617,
+        "cves_with_non_cpe": 0,
+        "non_cpe_entries": 0,
+        "partner_cves": 0,
+        "partner_cves_with_non_cpe": 0,
+        "examples": [],
+    },
 }
 _LINKS_FOLLOW_COUNTERS_ROWS = {
     _TR: {
@@ -627,7 +706,14 @@ _LINKS_FOLLOW_COUNTERS_ROWS = {
         "links": {"indicators": 120903, "indicators_beyond_list": 36929, "cves": 2211},
         "examples": [],
     },
-    _VA: {"nodes": 1030, "links_pending": 0, "null_counters": 0, "counter_mismatch": 0, "links": {}, "examples": []},
+    _VA: {
+        "nodes": 1030,
+        "links_pending": 0,
+        "null_counters": 0,
+        "counter_mismatch": 0,
+        "links": {"cves": 5702, "sectors": 677},
+        "examples": [],
+    },
 }
 
 
@@ -5153,9 +5239,17 @@ _LINK_CHECKS = (
     "report_links_state_their_evidence",
     "report_stated_sectors_follow_zones",
     "report_stated_sectors_of_revised_reports",
+    "advisories_carry_no_sector_label",
     "report_members_resolve",
     "report_indicator_members_resolve",
     "report_names_unresolved",
+    "advisory_cve_links_complete",
+    "advisory_cves_resolved",
+    "cve_side_advisory_refs_linked",
+    "cve_side_advisory_refs_of_revised_advisories",
+    "ics_deployment_sectors_canonical",
+    "ics_deployment_sectors_other_values",
+    "cve_affected_products_are_cpe",
     "report_records_match_misp",
     "report_links_match_misp_sample",
 )
@@ -5173,9 +5267,17 @@ class TestReportLinkChecks:
             "report_links_state_their_evidence": True,
             "report_stated_sectors_follow_zones": True,
             "report_stated_sectors_of_revised_reports": None,
+            "advisories_carry_no_sector_label": True,
             "report_members_resolve": True,
             "report_indicator_members_resolve": True,
             "report_names_unresolved": True,
+            "advisory_cve_links_complete": True,
+            "advisory_cves_resolved": True,
+            "cve_side_advisory_refs_linked": True,
+            "cve_side_advisory_refs_of_revised_advisories": None,
+            "ics_deployment_sectors_canonical": True,
+            "ics_deployment_sectors_other_values": True,
+            "cve_affected_products_are_cpe": True,
             "report_records_match_misp": None,
             "report_links_match_misp_sample": None,
         }
@@ -5183,6 +5285,13 @@ class TestReportLinkChecks:
         names = [c["check"] for c in rep.checks]
         assert names.index("report_refs_resolve") < names.index("report_links_follow_counters")
         assert names.index("report_links_match_misp_sample") < names.index("report_closed_schema")
+        # 2026-11-28: 17l after 17k; 17q-17t after 17n and before 17o
+        assert names.index("report_stated_sectors_of_revised_reports") < names.index("advisories_carry_no_sector_label")
+        assert names.index("report_names_unresolved") < names.index("advisory_cve_links_complete")
+        assert names.index("cve_affected_products_are_cpe") < names.index("report_records_match_misp")
+        detail = _check(rep, "report_stated_sectors_follow_zones")["detail"]
+        assert detail["advisories"]["item_statements"]["advisories_no_item_cites"] == 4
+        assert _check(rep, "cve_side_advisory_refs_linked")["detail"]["advisory_side"]["links_not_cited"] == 13
         detail = _check(rep, "no_global_sector_edges")["detail"]
         assert (
             detail["stated_links_to_global"] == 0 and detail["judged_edges"] == _SECTOR_LINK_COUNT_ROW["sector_links"]
@@ -5206,6 +5315,17 @@ class TestReportLinkChecks:
             (rgc.OTX_STATED_REFS_QUERY, {"not_stated": 1}, "report_stated_sectors_follow_zones"),
             (rgc.MEMBERS_RESOLVE_QUERY, {"cves_linked": 1000, "unresolved_cves": 1211}, "report_members_resolve"),
             (rgc.STATED_GLOBAL_SECTOR_QUERY, {"stated_links_to_global": 2}, "no_global_sector_edges"),
+            # 2026-11-28: the advisory checks
+            (rgc.LINKS_FOLLOW_COUNTERS_QUERIES[_VA], {"counter_mismatch": 1}, "report_links_follow_counters"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, {"zones_without_link": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, {"global_zones": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.ICS_STATED_REFS_QUERY, {"zones_differ": 1}, "report_stated_sectors_follow_zones"),
+            (rgc.ADVISORY_SECTOR_LABELS_QUERY, {"with_sector_label": 1}, "advisories_carry_no_sector_label"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, {"cve_count_mismatch": 1}, "advisory_cve_links_complete"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, {"node_missing": 1}, "cve_side_advisory_refs_linked"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, {"link_missing": 1}, "cve_side_advisory_refs_linked"),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, {"outside_with_mapped_word": 1}, "ics_deployment_sectors_canonical"),
+            (rgc.CVE_AFFECTED_PRODUCTS_QUERY, {"cves_with_non_cpe": 2637}, "cve_affected_products_are_cpe"),
         ],
     )
     def test_each_defect_fails_its_check_alone(self, vfb, monkeypatch, statement, changes, check):
@@ -5224,6 +5344,15 @@ class TestReportLinkChecks:
                 "report_indicator_members_resolve",
             ),
             (rgc.NAMES_UNRESOLVED_QUERY, {"unresolved_techniques": 53}, "report_names_unresolved"),
+            # 2026-11-28: the advisory warnings
+            (rgc.ICS_STATED_REFS_QUERY, {"zones_differ_revised": 2}, "report_stated_sectors_of_revised_reports"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, {"cves_linked": 5700, "unresolved_cves": 2}, "advisory_cves_resolved"),
+            (
+                rgc.CVE_SIDE_ADVISORY_REFS_QUERY,
+                {"link_missing_revised": 3},
+                "cve_side_advisory_refs_of_revised_advisories",
+            ),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, {"outside_other": 1}, "ics_deployment_sectors_other_values"),
         ],
     )
     def test_the_warnings_leave_the_exit_code(self, vfb, monkeypatch, statement, changes, check):
@@ -5239,12 +5368,49 @@ class TestReportLinkChecks:
             (rgc.STATED_SECTORS_QUERY, "judged_nodes"),
             (rgc.MEMBERS_RESOLVE_QUERY, "unresolved_cves"),
             (rgc.STATED_GLOBAL_SECTOR_QUERY, "stated_links_to_global"),
+            (rgc.DEPLOYMENT_SECTORS_QUERY, "links_without_zone"),
+            (rgc.ICS_STATED_REFS_QUERY, "advisories_with_cves"),
+            (rgc.ADVISORY_SECTOR_LABELS_QUERY, "with_zone"),
+            (rgc.ADVISORY_CVE_LINKS_QUERY, "null_counters"),
+            (rgc.CVE_SIDE_ADVISORY_REFS_QUERY, "pairs"),
+            (rgc.ADVISORY_LINKS_NOT_CITED_QUERY, "links_not_cited"),
+            (rgc.ICS_SECTORS_CANONICAL_QUERY, "not_strings"),
+            (rgc.CVE_AFFECTED_PRODUCTS_QUERY, "judged_cves"),
         ],
     )
     def test_a_missing_count_fails(self, vfb, monkeypatch, statement, column):
         row = {k: v for k, v in _report_rows(statement, {})[0].items() if k != column}
         rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
         assert rep.failed, column
+
+    def test_an_unresolved_advisory_cve_fails_17q_with_require_cisa_ics(self, vfb, monkeypatch):
+        """17q (2026-11-28): with --require-cisa-ics an unresolved CVE of an advisory fails the run; the warning row is
+        then informational and says where it was judged."""
+        healthy = _report_rows(rgc.ADVISORY_CVE_LINKS_QUERY, {})[0]
+        unresolved = _by_statement({rgc.ADVISORY_CVE_LINKS_QUERY: dict(healthy, cves_linked=5700, unresolved_cves=2)})
+        before = {c["check"] for c in _run(vfb, monkeypatch, require_cisa_ics=True).failed}
+        rep = _run(vfb, monkeypatch, unresolved, require_cisa_ics=True)
+        assert {c["check"] for c in rep.failed} - before == {"advisory_cve_links_complete"}
+        assert "advisory_cve_links_complete" not in before
+        assert _check(rep, "advisory_cves_resolved")["ok"] is None
+        assert "--require-cisa-ics" in _check(rep, "advisory_cves_resolved")["detail"]["note"]
+
+    def test_the_report_state_excludes_advisories_from_17r(self, vfb, monkeypatch):
+        state = rgc.report_state_refs(
+            {"cisa_ics": {"incremental": {"report_pending": [{"record_ref": "cisa_ics:ICSA-26-330-01"}]}}}
+        )
+        params: Dict[str, Any] = {}
+        original = _healthy_rows
+
+        def fake_post(statement, p=None, timeout=180):
+            if statement == rgc.CVE_SIDE_ADVISORY_REFS_QUERY:
+                params.update(p or {})
+            return original(statement, p or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        rep = vfb.run_checks(False, False, False, False, report_state=state)
+        assert params == {"excluded": rgc.cve_side_refs_params(rgc.excluded_refs(state))["excluded"]}
+        assert "note" not in _check(rep, "cve_side_advisory_refs_linked")["detail"]
 
     def test_the_retry_list_of_the_report_state_reaches_17m(self, vfb, monkeypatch):
         state = rgc.report_state_refs({"otx": {"incremental": {"otx_retry_pulses": [{"id": "6a" + "0" * 22}]}}})

@@ -98,10 +98,17 @@ advisory's ``ADVISES_ON_CVE`` and ``STATES_DEPLOYMENT_SECTOR``, which join the p
 when a report's links are pending or do not follow the counters its node keeps (17i), when a report link does not join
 its report label to its target label, name its record alone, carry its report's TLP, a link version and its type's
 evidence label at that label's confidence, or carries a dropped key (17j), when a public report's stated sectors and
-its STATES_TARGETED_SECTOR links differ, or its OTX items record it as stating a sector it does not state (17k; a
-revised report is a warning), when fewer than 90% of the reports' CVE members resolve (17m; the indicator members are a
-warning) and when a report link points at the ``global`` marker (10a3); 17n warns about the malware, actors and
-techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
+its STATES_TARGETED_SECTOR links differ, or its OTX items record it as stating a sector it does not state, and when a
+public advisory's deployment zones and its STATES_DEPLOYMENT_SECTOR links differ, or the zones its CVE items record it
+as stating differ from them (17k; a revised report or advisory is a warning), when an advisory holds a ``zone`` or a
+sector label (17l), when fewer than 90% of the reports' CVE members resolve (17m; the indicator members are a
+warning), when a report link points at the ``global`` marker (10a3), when an advisory does not link or count unresolved
+each CVE of its record, or (with ``--require-cisa-ics``) a CVE of an advisory is unresolved (17q), when an advisory a
+CVE item cites has no node or does not link that CVE (17r: one direction only; a revised advisory is a warning, the
+links the CVE items do not cite are the CVE-side lag, counted), when an advisory's deployment sectors hold a value
+outside CISA's names that names a tracked sector (17s; another value is a warning) and when an EdgeGuard CVE's
+``affected_products`` holds anything but CPE strings (17t: on a graph kept from before, the one-off cleanup of
+``docs/RUNBOOK.md``); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
 standard library, read-only) and fails when a record MISP holds up to the ``--sync-state`` cutoff has no node or another
 digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in MISP or does not bind (17o), and when a
 sample of the records (every capped and restricted one, 50 others) planned again by the sync's rules differs from its
@@ -189,7 +196,7 @@ import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's
 import feed_facts  # noqa: E402  — 2026-11-28, checks 17v, 17x, 17y: the list-source facts of ``TF_META``
 import neo4j_http_endpoint  # noqa: E402
 
-# 2026-11-28: the report nodes and their links (checks 17a-17p, 17u): the statements and verdicts the baseline
+# 2026-11-28: the report nodes and their links (checks 17a-17u): the statements and verdicts the baseline
 # postcheck (INV-7) reads too, and the uuid formula of a report record (``report_records``, standard library at
 # import; it reads ``node_identity`` when called). Neither imports ``config``. ``--misp`` loads the MISP reader
 # (``misp_report_reader``, standard library) and 17p the sync's link rules (``report_link_audit``) when they run.
@@ -1647,7 +1654,7 @@ def _report_node_checks(
     sync_cutoff: Optional[str],
     misp: Any = None,
 ) -> None:
-    """Checks 17a-17p and 17u (2026-11-28): the report nodes the sync writes from the report records in MISP and their
+    """Checks 17a-17u (2026-11-28): the report nodes the sync writes from the report records in MISP and their
     links (``report_graph_checks``, whose statements the baseline postcheck runs for INV-7). Every check over a set is
     informational on an empty set ("not exercised"), fails on any defect, and a missing count fails.
     ``report_state`` is the collectors' record lists read from ``--report-state`` (``report_state_refs``), None
@@ -1754,18 +1761,39 @@ def _report_node_checks(
         ),
     )
 
-    # 17k (ThreatReport). A public report's stated sectors and its STATES_TARGETED_SECTOR links, both ways, and the
-    #      sectors its OTX items record it as stating (stated_refs) among them; a revised report's items are a warning.
+    # 17k. A public report's stated sectors and its STATES_TARGETED_SECTOR links, both ways, and the sectors its OTX
+    #      items record it as stating (stated_refs) among them; a public advisory's deployment zones and its
+    #      STATES_DEPLOYMENT_SECTOR links, both ways, and the zones its CVE items record it as stating (stated_refs)
+    #      equal to them; a revised report's or advisory's items are a warning.
     ok, detail, revised_ok = rgc.stated_sectors_verdict(
         _one(rgc.STATED_SECTORS_QUERY, rgc.stated_sectors_params()),
         _one(rgc.OTX_STATED_REFS_QUERY, rgc.stated_sectors_params()),
     )
-    rep.add("report_stated_sectors_follow_zones", ok, detail)
+    adv_ok, adv_detail, adv_revised_ok = rgc.deployment_sectors_verdict(
+        _one(rgc.DEPLOYMENT_SECTORS_QUERY, rgc.deployment_sectors_params()),
+        _one(rgc.ICS_STATED_REFS_QUERY, rgc.deployment_sectors_params()),
+    )
+    rep.add(
+        "report_stated_sectors_follow_zones",
+        rgc.combined_verdict((ok, adv_ok)),
+        dict(detail, advisories=adv_detail),
+    )
     rep.add(
         "report_stated_sectors_of_revised_reports",
-        revised_ok,
-        {k: detail["item_statements"].get(k) for k in ("not_stated_revised", "examples")},
+        rgc.combined_verdict((revised_ok, adv_revised_ok)),
+        {
+            **{k: detail["item_statements"].get(k) for k in ("not_stated_revised", "examples")},
+            "advisories": {k: adv_detail["item_statements"].get(k) for k in ("zones_differ_revised", "examples")},
+        },
         mandatory=False,
+    )
+
+    # 17l. An advisory states where a product is deployed, never a target: no advisory holds a zone or a sector label.
+    rep.add(
+        "advisories_carry_no_sector_label",
+        *rgc.advisory_sector_labels_verdict(
+            _one(rgc.ADVISORY_SECTOR_LABELS_QUERY, rgc.advisory_sector_labels_params())
+        ),
     )
 
     # 17m. The members resolve: the reports' CVE pairs (mandatory) and indicator pairs (a warning; with
@@ -1780,6 +1808,54 @@ def _report_node_checks(
     # 17n. The malware, actors and techniques the reports name that no node stands for (a warning; counts and record
     #      refs only).
     rep.add("report_names_unresolved", *rgc.names_unresolved_verdict(_one(rgc.NAMES_UNRESOLVED_QUERY)), mandatory=False)
+
+    # 17q. Every advisory whose links are written links or counts unresolved each CVE of its record; with
+    #      --require-cisa-ics an unresolved CVE fails (none expected: the CVEs are items of the same collector),
+    #      without it the unresolved CVEs are a warning.
+    ok, detail, unresolved_ok = rgc.advisory_cve_links_verdict(
+        _one(rgc.ADVISORY_CVE_LINKS_QUERY), require_cisa_ics=require_cisa_ics
+    )
+    rep.add("advisory_cve_links_complete", ok, detail)
+    rep.add(
+        "advisory_cves_resolved",
+        unresolved_ok,
+        {k: detail.get(k) for k in ("unresolved_cves", "advisories_with_unresolved", "examples")}
+        if not require_cisa_ics
+        else {"note": "judged by advisory_cve_links_complete (--require-cisa-ics)"},
+        mandatory=False,
+    )
+
+    # 17r. Every advisory a CVE item's cisa_ics SOURCED_FROM cites exists and links that CVE (one direction; with
+    #      --report-state the advisories on report_pending and report_not_in_misp are excluded); a revised advisory
+    #      that no longer links the CVE is a warning; the links no CVE item cites (the CVE-side lag) are counted.
+    ok, detail, revised_ok = rgc.cve_side_refs_verdict(
+        _one(rgc.CVE_SIDE_ADVISORY_REFS_QUERY, rgc.cve_side_refs_params(excluded)),
+        _one(rgc.ADVISORY_LINKS_NOT_CITED_QUERY),
+        state_given=report_state is not None,
+    )
+    rep.add("cve_side_advisory_refs_linked", ok, detail)
+    rep.add(
+        "cve_side_advisory_refs_of_revised_advisories",
+        revised_ok,
+        {k: detail["cve_side"].get(k) for k in ("link_missing_revised", "examples")},
+        mandatory=False,
+    )
+
+    # 17s. An advisory's deployment sectors are CISA's names or Multiple: a value outside them holding a tracked
+    #      sector's word fails, another value is a warning.
+    ok, detail, other_ok = rgc.ics_sectors_canonical_verdict(
+        _one(rgc.ICS_SECTORS_CANONICAL_QUERY, rgc.ics_sectors_canonical_params())
+    )
+    rep.add("ics_deployment_sectors_canonical", ok, detail)
+    rep.add(
+        "ics_deployment_sectors_other_values",
+        other_ok,
+        {k: detail.get(k) for k in ("outside_other", "examples")},
+        mandatory=False,
+    )
+
+    # 17t (O9). An EdgeGuard CVE's affected_products holds NVD's CPE strings only.
+    rep.add("cve_affected_products_are_cpe", *rgc.cve_affected_products_verdict(_one(rgc.CVE_AFFECTED_PRODUCTS_QUERY)))
 
     # 17o, 17p. MISP's report records against the nodes and a sample of their links (with --misp).
     _report_misp_checks(rep, misp, sync_cutoff=sync_cutoff)

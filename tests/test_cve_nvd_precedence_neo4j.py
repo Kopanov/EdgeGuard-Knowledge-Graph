@@ -8,7 +8,9 @@ order in which the sync reads their records:
   sub-node only CISA ICS asserted follows CISA ICS's latest record, without the 0.0 impact and
   exploitability sub-scores the collector used to send for a CSAF score block (CSAF has none);
 - NVD's record sets the list properties (``cwe``, ``ref_tags``, ``cpe_type``, ``result_impacts``,
-  ``reference_urls``, ``affected_products``); any other record only fills a list the node does not have.
+  ``reference_urls``, ``affected_products``); any other record only fills a list the node does not have, except
+  ``affected_products``, which holds NVD's CPE strings only (2026-11-28, O9): no other record writes it, through
+  ``merge_cve`` or through the batched ``merge_cves_batch``, in either order.
 
 An NVD record without a CVSS version CISA ICS also gives takes NVD out of that sub-node's ``sources``, and
 CISA ICS's next record sets its values and the CVE's score again. An edge written before ``sources`` existed
@@ -339,37 +341,80 @@ def test_a_cvss_version_nvd_withdrew_goes_back_to_cisa_ics(client, raw_driver):
     ), "the CVE's score follows CISA ICS's 3.1, which outranks NVD's 4.0"
 
 
+def _expected_lists(nvd: Dict[str, Any], ics: Dict[str, Any]) -> Dict[str, Any]:
+    """NVD's list where it gives one, else CISA ICS's, except ``affected_products``: NVD's or none (O9)."""
+    expected = {prop: (nvd.get(prop) or ics.get(prop) or None) for prop in LISTS}
+    expected["affected_products"] = nvd.get("affected_products") or None
+    return expected
+
+
 @pytest.mark.parametrize("cve_id", ["CVE-2025-7223", "CVE-2025-14272"])
 @pytest.mark.parametrize("order", ["nvd_then_ics", "ics_then_nvd"])
 def test_nvd_record_sets_the_lists_and_cisa_ics_fills_the_rest(client, raw_driver, cve_id, order):
     """Real hosted MISP attributes of NVD and CISA ICS. CVE-2025-7223: NVD gives every list, the node shows
     NVD's (not the advisory's URL and product names). CVE-2025-14272: NVD gives no product and no CVSS 3.x
-    impacts, so the advisory's product name and impacts fill them."""
+    impacts, so the advisory's impacts fill them, and the node ends without ``affected_products``: the advisory's
+    product name never reaches it (O9, 2026-11-28; the name is on the advisory's ADVISES_ON_CVE link)."""
     from test_cve_description_source import synced_key
 
     nvd, ics = synced_key(f"{cve_id}__source:NVD"), synced_key(f"{cve_id}__source:CISA-ICS")
-    assert nvd["nvd_record"] is True and ics["tag"] == "cisa_ics"
+    assert nvd["nvd_record"] is True and ics["tag"] == "cisa_ics" and ics["affected_products"]
     _nodes(raw_driver, cve_id)
     for record in (nvd, ics) if order == "nvd_then_ics" else (ics, nvd):
         _merge_real(client, record)
-    expected = {prop: (nvd.get(prop) or ics.get(prop) or None) for prop in LISTS}
+    expected = _expected_lists(nvd, ics)
     if cve_id == "CVE-2025-7223":
         assert all(nvd[prop] for prop in LISTS) and expected == {prop: nvd[prop] for prop in LISTS}
     else:
-        assert expected["affected_products"] == ics["affected_products"] and not nvd["affected_products"]
+        assert expected["affected_products"] is None and not nvd["affected_products"]
+        assert expected["result_impacts"] == ics["result_impacts"] and not nvd["result_impacts"]
         assert expected["reference_urls"] == nvd["reference_urls"] != ics["reference_urls"]
     node = _cve(raw_driver, cve_id)
     assert {prop: node.get(prop) for prop in LISTS} == expected
+    if cve_id == "CVE-2025-14272":
+        assert "affected_products" not in node, "the CVE ends without the property"
+
+
+@pytest.mark.parametrize("cve_id", ["CVE-2025-7223", "CVE-2025-14272"])
+@pytest.mark.parametrize("order", ["nvd_then_ics", "ics_then_nvd"])
+def test_t6_11_merge_cves_batch_writes_the_lists_as_merge_cve_does(client, raw_driver, cve_id, order):
+    """T6-11 (O9, batch-path parity): the same two real records through ``merge_cves_batch`` (one batch per record,
+    as the sync writes records of one CVE in order) give the node ``merge_cve`` gives: NVD's lists, CISA ICS's filling
+    the rest, never the advisory's product names in ``affected_products``."""
+    from test_cve_description_source import synced_key
+
+    nvd, ics = synced_key(f"{cve_id}__source:NVD"), synced_key(f"{cve_id}__source:CISA-ICS")
+    records = [(nvd, "nvd"), (ics, "cisa_ics")] if order == "nvd_then_ics" else [(ics, "cisa_ics"), (nvd, "nvd")]
+    _nodes(raw_driver, cve_id)
+    for record, source_id in records:
+        assert client.merge_cves_batch([(copy.deepcopy(record), source_id)]) == [True]
+    batched = _cve(raw_driver, cve_id)
+    assert {prop: batched.get(prop) for prop in LISTS} == _expected_lists(nvd, ics)
+
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) WHERE NOT n:Source DETACH DELETE n").consume()
+    _nodes(raw_driver, cve_id)
+    for record, source_id in records:
+        assert client.merge_cve(copy.deepcopy(record), source_id=source_id) is True
+    single = _cve(raw_driver, cve_id)
+    assert {prop: single.get(prop) for prop in LISTS} == {prop: batched.get(prop) for prop in LISTS}
+    assert ("affected_products" in single) == ("affected_products" in batched) == (cve_id == "CVE-2025-7223")
 
 
 def test_a_revised_cisa_ics_record_does_not_change_the_lists_it_filled(client, raw_driver):
     """The trade-off of the rule: CISA ICS only fills, so a revised advisory leaves the lists of a CVE only
     CISA ICS names as the first record set them (today MISPWriter keeps the first CISA ICS record of a CVE
-    anyway: a revised advisory reaches neither MISP nor the graph)."""
+    anyway: a revised advisory reaches neither MISP nor the graph). The observable is ``reference_urls`` (the revised
+    record names another advisory page); neither record writes ``affected_products`` (O9, 2026-11-28)."""
     _nodes(raw_driver, CVE)
-    _sync(client, _ics_item(), ICS_EVENT)
-    _sync(client, _ics_item(product="700 Series Gen2"), ICS_EVENT)
-    assert _cve(raw_driver, CVE)["affected_products"] == ["Red Lion Controls 700 Series"]
+    first = _ics_item()
+    _sync(client, first, ICS_EVENT)
+    revised = _ics_item(product="700 Series Gen2")
+    revised["reference_urls"] = ["https://www.cisa.gov/news-events/ics-advisories/icsa-26-281-01-update-a"]
+    _sync(client, revised, ICS_EVENT)
+    node = _cve(raw_driver, CVE)
+    assert node["reference_urls"] == first["reference_urls"] != revised["reference_urls"]
+    assert first["affected_products"] == ["Red Lion Controls 700 Series"] and "affected_products" not in node
 
 
 def _non_finite(props: Dict[str, Any]) -> List[str]:

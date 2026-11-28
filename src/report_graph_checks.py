@@ -3,7 +3,7 @@
 The MISP -> Neo4j sync writes one node per report record (``report_nodes``, ``Neo4jClient.merge_reports_batch``):
 an OTX pulse is a ``ThreatReport``, a CISA ICS advisory a ``VulnerabilityAdvisory``, each with one ``SOURCED_FROM``
 edge to its Source. This module holds the statements and verdicts that judge them, read by the acceptance script
-(``scripts/verify_fresh_baseline.py``, checks 17a-17p and 17u) and by the baseline postcheck (invariant INV-7):
+(``scripts/verify_fresh_baseline.py``, checks 17a-17u) and by the baseline postcheck (invariant INV-7):
 
 * 17a: the constraints and indexes of the two labels exist and are ONLINE (``REPORT_SCHEMA``);
 * 17b: an inventory (nodes per label and TLP, report links per type and evidence label, link counter sums);
@@ -22,14 +22,25 @@ edge to its Source. This module holds the statements and verdicts that judge the
 
 The report links (2026-11-28; ``report_links``, ``Neo4jClient.write_report_links``):
 
-* 17i: no EdgeGuard report node's links are pending, and a ThreatReport's links follow the counters its node keeps
-  (``LINKS_FOLLOW_COUNTERS_QUERIES``);
+* 17i: no EdgeGuard report node's links are pending, and its links follow the counters its node keeps
+  (``LINKS_FOLLOW_COUNTERS_QUERIES``; an advisory's ``cves_linked + unresolved_cves`` is its ``cve_count``);
 * 17j: every EdgeGuard report link joins its labels, names its record alone, carries its report's TLP, a link version
   and its type's evidence label and confidence (``LINK_EVIDENCE_QUERIES``);
-* 17k (ThreatReport): a public report's stated sectors and its STATES_TARGETED_SECTOR links match both ways, and the
-  sectors its OTX items record it as stating are among them (``STATED_SECTORS_QUERY``, ``OTX_STATED_REFS_QUERY``);
+* 17k: a public report's stated sectors and its STATES_TARGETED_SECTOR links match both ways, and the sectors its OTX
+  items record it as stating are among them (``STATED_SECTORS_QUERY``, ``OTX_STATED_REFS_QUERY``); a public
+  advisory's deployment zones and its STATES_DEPLOYMENT_SECTOR links match both ways, and so do the zones its CVE
+  items record it as stating (``DEPLOYMENT_SECTORS_QUERY``, ``ICS_STATED_REFS_QUERY``; a revised report or advisory
+  is a warning);
+* 17l: no advisory holds a ``zone`` or a sector label (``ADVISORY_SECTOR_LABELS_QUERY``);
 * 17m, 17n: the members resolve (``MEMBERS_RESOLVE_QUERY``, ``NAMES_UNRESOLVED_QUERY``);
 * 10a3: no report link states the ``global`` marker (``STATED_GLOBAL_SECTOR_QUERY``);
+* 17q: an advisory links or counts unresolved each CVE of its record (``ADVISORY_CVE_LINKS_QUERY``); unresolved CVEs
+  fail with ``--require-cisa-ics``;
+* 17r: every advisory a CVE item's cisa_ics ``SOURCED_FROM`` cites exists and links that CVE, one direction only
+  (``CVE_SIDE_ADVISORY_REFS_QUERY``; the other direction, the CVE-side lag, is counted:
+  ``ADVISORY_LINKS_NOT_CITED_QUERY``);
+* 17s: an advisory's deployment sectors are CISA's names or ``Multiple`` (``ICS_SECTORS_CANONICAL_QUERY``);
+* 17t: an EdgeGuard CVE's ``affected_products`` holds CPE strings only (``CVE_AFFECTED_PRODUCTS_QUERY``, O9);
 * the graph side of 17o and 17p, which compare with the records MISP holds (``MISP_MATCH_NODES_QUERY``,
   ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, the citation oracle ``ORACLE_*``;
   the comparison is ``report_link_audit``), and the case-duplicate diagnostic of ``verify_report_links.py``.
@@ -1036,6 +1047,18 @@ THREAT_REPORT_LINK_COUNTERS: Tuple[str, ...] = (
     "unresolved_sectors",
     "unresolved_total",
 )
+# The counters a linked VulnerabilityAdvisory holds as whole numbers (17i), and its record's CVE count (the node
+# writer's), which 17i and 17q compare with them.
+ADVISORY_LINK_COUNTERS: Tuple[str, ...] = (
+    "cves_linked",
+    "unresolved_cves",
+    "cves_without_entry",
+    "cves_with_several_entries",
+    "sectors_linked",
+    "unresolved_sectors",
+    "unresolved_total",
+    "cve_count",
+)
 # The resolved share of a report's CVE members 17m requires (``graph_shape_checks.SOURCE_DELIVERY_MIN_SHARE``).
 MEMBERS_MIN_SHARE = 0.9
 
@@ -1050,8 +1073,7 @@ def _managed_edge_count(rel_type: str, end: str, condition: str = "") -> str:
 # the enrichment merges may collapse two links of one report into one, and none for a counter of 0), the cited ids
 # that name another technique than their link's against ``revoked_ids_translated``, ``indicator_keys`` against the
 # linked and unresolved indicators and ``unresolved_total`` against the sum of the unresolved counters. A node whose
-# links are pending (or never written) and a counter that is not a whole number are defects. VulnerabilityAdvisory:
-# its links are not pending (its link types and counters come with their writer).
+# links are pending (or never written) and a counter that is not a whole number are defects.
 _THREAT_REPORT_LINKS_FOLLOW_COUNTERS_QUERY = (
     "MATCH (n:ThreatReport) WHERE n.edgeguard_managed = true "
     "WITH n, coalesce(n.links_pending, true) = true AS pending, "
@@ -1090,12 +1112,28 @@ _THREAT_REPORT_LINKS_FOLLOW_COUNTERS_QUERY = (
     "collect(CASE WHEN pending OR size(null_counters) + size(mismatched) > 0 THEN {record_ref: n.record_ref, "
     "pending: pending, null_counters: null_counters[..5], mismatched: mismatched} END)[..10] AS examples"
 )
+# VulnerabilityAdvisory (2026-11-28): ADVISES_ON_CVE against ``cves_linked``, STATES_DEPLOYMENT_SECTOR against
+# ``sectors_linked``, ``cves_linked + unresolved_cves`` against ``cve_count`` (the node writer's count of the record's
+# CVEs: a CVE the plan left out shows) and ``unresolved_total`` against the sum of the unresolved counters.
 _ADVISORY_LINKS_FOLLOW_COUNTERS_QUERY = (
     "MATCH (n:VulnerabilityAdvisory) WHERE n.edgeguard_managed = true "
-    "WITH n, coalesce(n.links_pending, true) = true AS pending "
-    "WITH count(n) AS nodes, sum(CASE WHEN pending THEN 1 ELSE 0 END) AS links_pending, "
-    "collect(CASE WHEN pending THEN {record_ref: n.record_ref, pending: true} END)[..10] AS examples "
-    "RETURN nodes, links_pending, 0 AS null_counters, 0 AS counter_mismatch, {} AS links, examples"
+    "WITH n, coalesce(n.links_pending, true) = true AS pending, "
+    "[k IN $advisory_counters WHERE NOT coalesce(valueType(n[k]) STARTS WITH 'INTEGER', false)] AS null_counters, "
+    f"{_managed_edge_count('ADVISES_ON_CVE', 'CVE')} AS cves, "
+    f"{_managed_edge_count('STATES_DEPLOYMENT_SECTOR', 'Sector')} AS sectors "
+    "WITH n, pending, null_counters, cves, sectors, "
+    "CASE WHEN pending OR size(null_counters) > 0 THEN [] ELSE [x IN ["
+    "CASE WHEN cves <> n.cves_linked THEN 'cves' END, "
+    "CASE WHEN sectors <> n.sectors_linked THEN 'sectors' END, "
+    "CASE WHEN n.cves_linked + n.unresolved_cves <> n.cve_count THEN 'cve_count' END, "
+    "CASE WHEN n.unresolved_total <> n.unresolved_cves + n.unresolved_sectors THEN 'unresolved_total' END"
+    "] WHERE x IS NOT NULL] END AS mismatched "
+    "RETURN count(n) AS nodes, sum(CASE WHEN pending THEN 1 ELSE 0 END) AS links_pending, "
+    "sum(CASE WHEN NOT pending AND size(null_counters) > 0 THEN 1 ELSE 0 END) AS null_counters, "
+    "sum(CASE WHEN size(mismatched) > 0 THEN 1 ELSE 0 END) AS counter_mismatch, "
+    "{cves: sum(cves), sectors: sum(sectors)} AS links, "
+    "collect(CASE WHEN pending OR size(null_counters) + size(mismatched) > 0 THEN {record_ref: n.record_ref, "
+    "pending: pending, null_counters: null_counters[..5], mismatched: mismatched} END)[..10] AS examples"
 )
 LINKS_FOLLOW_COUNTERS_QUERIES: Dict[str, str] = {
     THREAT_REPORT: _THREAT_REPORT_LINKS_FOLLOW_COUNTERS_QUERY,
@@ -1105,12 +1143,18 @@ LINKS_FOLLOW_COUNTERS_DEFECTS: Tuple[str, ...] = ("links_pending", "null_counter
 
 
 def links_follow_counters_params() -> Dict[str, Any]:
-    return {"counters": list(THREAT_REPORT_LINK_COUNTERS), "source_report": SOURCE_REPORT, "beyond_list": BEYOND_LIST}
+    return {
+        "counters": list(THREAT_REPORT_LINK_COUNTERS),
+        "advisory_counters": list(ADVISORY_LINK_COUNTERS),
+        "source_report": SOURCE_REPORT,
+        "beyond_list": BEYOND_LIST,
+    }
 
 
 def links_follow_counters_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
-    """17i: fails when an EdgeGuard report node's links are pending, a ThreatReport counter is not a whole number or
-    its links do not follow its counters, or a count is missing; informational without an EdgeGuard report node."""
+    """17i: fails when an EdgeGuard report node's links are pending, a counter is not a whole number or its links do
+    not follow its counters (an advisory's ``cves_linked + unresolved_cves`` not its ``cve_count``), or a count is
+    missing; informational without an EdgeGuard report node."""
     detail: Dict[str, Any] = {lb: dict(rows.get(lb) or {}) for lb in REPORT_NODE_LABELS}
     defects = 0
     judged = 0
@@ -1388,6 +1432,377 @@ STATED_GLOBAL_SECTOR_QUERY = (
     "MATCH ()-[r:STATES_TARGETED_SECTOR|STATES_DEPLOYMENT_SECTOR]->(:Sector {name: 'global'}) "
     "RETURN count(r) AS stated_links_to_global"
 )
+
+
+# --------------------------------------------------------------------------- #
+# The advisory links (2026-11-28): 17k's advisory half, 17l, 17q, 17r, 17s, 17t
+# --------------------------------------------------------------------------- #
+
+# The 16 CISA critical infrastructure sector names and the "Multiple" a record may state (``ics_sectors.CISA_SECTORS``
+# and ``NOT_A_SECTOR``, pinned by a test): an advisory's ``deployment_sectors`` hold these only (17s).
+CISA_SECTOR_NAMES: Tuple[str, ...] = (
+    "Chemical",
+    "Commercial Facilities",
+    "Communications",
+    "Critical Manufacturing",
+    "Dams",
+    "Defense Industrial Base",
+    "Emergency Services",
+    "Energy",
+    "Financial Services",
+    "Food and Agriculture",
+    "Government Services and Facilities",
+    "Healthcare and Public Health",
+    "Information Technology",
+    "Nuclear Reactors, Materials, and Waste",
+    "Transportation Systems",
+    "Water and Wastewater Systems",
+)
+NOT_A_SECTOR = "Multiple"
+# A value outside the names that holds one of these words would have given a sector link (the zones EdgeGuard tracks):
+# 17s fails on it; any other value outside the names is a warning.
+MAPPED_SECTOR_WORDS: Tuple[str, ...] = ("energy", "health", "financ")
+# The one-off cleanup of a kept graph's CVE.affected_products (17t points at it).
+AFFECTED_PRODUCTS_CLEANUP_DOC = "docs/RUNBOOK.md, section 'Kept graph: CVE.affected_products holds CPE strings only'"
+
+# 17k, VulnerabilityAdvisory: the zones a public advisory's deployment sectors map to (``deployment_zones``, never
+# ``global``) and its EdgeGuard STATES_DEPLOYMENT_SECTOR links, both ways. A zone whose Sector node does not exist is
+# counted, not judged (the link is MATCH-only); ``global`` among the zones is a defect. A restricted advisory holds no
+# zones and is not judged.
+DEPLOYMENT_SECTORS_QUERY = (
+    "OPTIONAL MATCH (s:Sector) WITH collect(s.name) AS sector_nodes "
+    "MATCH (n:VulnerabilityAdvisory) WHERE n.edgeguard_managed = true "
+    "WITH sector_nodes, n, coalesce(n.tlp IN $public, false) AS open "
+    f"WITH sector_nodes, n, open, {_as_list('n.deployment_zones')} AS zones, "
+    "[(n)-[e:STATES_DEPLOYMENT_SECTOR]->(s:Sector) WHERE e.edgeguard_managed = true | s.name] AS linked "
+    "WITH n, open, zones, linked, "
+    "CASE WHEN open THEN [z IN zones WHERE z <> 'global' AND NOT z IN linked AND z IN sector_nodes] ELSE [] END "
+    "AS unlinked, "
+    "CASE WHEN open THEN [z IN zones WHERE z <> 'global' AND NOT z IN sector_nodes] ELSE [] END AS no_sector_node, "
+    "CASE WHEN open THEN [x IN linked WHERE NOT x IN zones] ELSE [] END AS unstated, "
+    "CASE WHEN open THEN size([z IN zones WHERE z = 'global']) ELSE 0 END AS global_zones "
+    "RETURN count(n) AS nodes, sum(CASE WHEN open THEN 1 ELSE 0 END) AS judged_nodes, "
+    "sum(CASE WHEN open THEN size(zones) ELSE 0 END) AS deployment_zones, "
+    "sum(CASE WHEN open THEN size(linked) ELSE 0 END) AS links, "
+    "sum(size(unlinked)) AS zones_without_link, sum(size(unstated)) AS links_without_zone, "
+    "sum(global_zones) AS global_zones, sum(size(no_sector_node)) AS zones_without_sector_node, "
+    "collect(CASE WHEN size(unlinked) + size(unstated) + global_zones > 0 THEN {record_ref: n.record_ref, "
+    "zones_without_link: unlinked, links_without_zone: unstated, global_zones: global_zones} END)[..10] AS examples"
+)
+DEPLOYMENT_SECTORS_DEFECTS: Tuple[str, ...] = ("zones_without_link", "links_without_zone", "global_zones")
+# 17k's cross-check from another path: the zones the CVE items' cisa_ics SOURCED_FROM edges record an advisory as
+# stating (``stated_refs``, ``"<zone>|cisa_ics:<advisory id>"``, written by the item's sync from the attribute's
+# ``NVD_META.advisory_zones``) are its ``deployment_zones``, both ways. Judged per public EdgeGuard advisory with
+# ``cve_count > 0`` that an item cites (``source_refs``); a revised advisory (``revision`` above 1) is counted apart
+# (CISA ICS has no edit path for a CVE MISP already holds: its item keeps the statement of the version that named it).
+# ``advisories_with_cves`` counts every public advisory with a CVE: those no item cites are the CVE-side lag (B26).
+ICS_STATED_REFS_QUERY = (
+    "MATCH (:Source {source_id: 'cisa_ics'})<-[sf:SOURCED_FROM]-(:CVE) "
+    f"WITH [x IN {_as_list('sf.source_refs')} WHERE valueType(x) STARTS WITH 'STRING' "
+    "AND x STARTS WITH 'cisa_ics:'] AS refs, "
+    f"[e IN {_as_list('sf.stated_refs')} WHERE valueType(e) STARTS WITH 'STRING' AND e CONTAINS $separator "
+    "| [split(e, $separator)[0], substring(e, size(split(e, $separator)[0]) + size($separator))]] AS pairs "
+    "UNWIND refs AS ref "
+    "WITH ref, [p IN pairs WHERE p[1] = ref | p[0]] AS zones "
+    "WITH ref, count(*) AS citing_edges, collect(zones) AS zone_lists "
+    "WITH ref, citing_edges, reduce(acc = [], z IN zone_lists | acc + [x IN z WHERE NOT x IN acc]) AS cited "
+    "MATCH (a:VulnerabilityAdvisory {record_ref: ref}) WHERE a.edgeguard_managed = true "
+    "AND coalesce(a.tlp IN $public, false) AND coalesce(a.cve_count, 0) > 0 "
+    f"WITH ref, citing_edges, cited, {_as_list('a.deployment_zones')} AS zones, "
+    "coalesce(a.revision, 0) > 1 AS revised "
+    "WITH ref, citing_edges, revised, [z IN zones WHERE NOT z IN cited] AS not_cited, "
+    "[z IN cited WHERE NOT z IN zones] AS not_deployed "
+    "WITH collect({ref: ref, citing_edges: citing_edges, revised: revised, differ: size(not_cited) + "
+    "size(not_deployed) > 0, not_cited: not_cited, not_deployed: not_deployed}) AS judged "
+    "RETURN size(judged) AS judged_advisories, reduce(s = 0, j IN judged | s + j.citing_edges) AS citing_edges, "
+    "size([j IN judged WHERE j.differ AND NOT j.revised]) AS zones_differ, "
+    "size([j IN judged WHERE j.differ AND j.revised]) AS zones_differ_revised, "
+    "[j IN judged WHERE j.differ | {record_ref: j.ref, revised: j.revised, zones_not_cited: j.not_cited, "
+    "cited_zones_not_deployed: j.not_deployed}][..10] AS examples, "
+    "COUNT { MATCH (v:VulnerabilityAdvisory) WHERE v.edgeguard_managed = true AND coalesce(v.tlp IN $public, false) "
+    "AND coalesce(v.cve_count, 0) > 0 } AS advisories_with_cves"
+)
+
+
+def deployment_sectors_params() -> Dict[str, Any]:
+    return {"public": list(PUBLIC_TLP), "separator": "|"}
+
+
+def deployment_sectors_verdict(
+    row: Mapping[str, Any], refs_row: Mapping[str, Any]
+) -> Tuple[Optional[bool], Dict[str, Any], Optional[bool]]:
+    """17k, VulnerabilityAdvisory: ``(verdict, detail, revised_verdict)``. Fails when a public advisory's deployment
+    zones and its STATES_DEPLOYMENT_SECTOR links differ (a zone whose Sector exists without a link, a link to a zone it
+    does not hold), it holds ``global``, the zones its CVE items record it as stating differ from them for an
+    unrevised advisory, or a count is missing; informational when no advisory is judged. *revised_verdict* judges the
+    revised advisories' item statements apart (a warning: False when one differs, None when none does). An advisory
+    with CVEs that no item cites (the CVE-side lag, B26) is counted, not judged."""
+    detail: Dict[str, Any] = {"advisories": dict(row), "item_statements": dict(refs_row)}
+    node_defects = _defects(row, DEPLOYMENT_SECTORS_DEFECTS)
+    ref_defects = _count(refs_row, "zones_differ")
+    judged_nodes = _count(row, "judged_nodes")
+    judged_refs = _count(refs_row, "judged_advisories")
+    revised = _count(refs_row, "zones_differ_revised")
+    with_cves = _count(refs_row, "advisories_with_cves")
+    if (
+        node_defects is None
+        or ref_defects is None
+        or judged_nodes is None
+        or judged_refs is None
+        or revised is None
+        or with_cves is None
+    ):
+        return False, detail, None
+    detail["item_statements"]["advisories_no_item_cites"] = max(with_cves - judged_refs, 0)
+    if not judged_nodes and not judged_refs:
+        detail["note"] = "not exercised: no public advisory and no CVE item statement"
+    revised_verdict: Optional[bool] = False if revised else None
+    return set_verdict(node_defects + ref_defects, judged_nodes + judged_refs), detail, revised_verdict
+
+
+# 17l: an advisory is no targeting claim: no VulnerabilityAdvisory holds a ``zone`` or a sector label (a partner's
+# node is counted, not judged).
+ADVISORY_SECTOR_LABELS_QUERY = (
+    "MATCH (n:VulnerabilityAdvisory) "
+    "WITH n, coalesce(n.edgeguard_managed = true, false) AS managed, n.zone IS NOT NULL AS zoned, "
+    "any(l IN labels(n) WHERE l IN $sector_labels) AS labelled "
+    "RETURN sum(CASE WHEN managed THEN 1 ELSE 0 END) AS nodes, "
+    "sum(CASE WHEN NOT managed THEN 1 ELSE 0 END) AS partner_nodes, "
+    "sum(CASE WHEN managed AND zoned THEN 1 ELSE 0 END) AS with_zone, "
+    "sum(CASE WHEN managed AND labelled THEN 1 ELSE 0 END) AS with_sector_label, "
+    "collect(CASE WHEN managed AND (zoned OR labelled) THEN n.record_ref END)[..10] AS examples"
+)
+ADVISORY_SECTOR_LABELS_DEFECTS: Tuple[str, ...] = ("with_zone", "with_sector_label")
+
+
+def advisory_sector_labels_params() -> Dict[str, Any]:
+    return {"sector_labels": list(SECTOR_LABELS)}
+
+
+def advisory_sector_labels_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17l: fails when an EdgeGuard advisory holds ``zone`` or a sector label (``Energy``, ``Finance``,
+    ``Healthcare``), or a count is missing; informational without an EdgeGuard advisory."""
+    detail = dict(row)
+    judged = _count(row, "nodes")
+    if judged == 0:
+        detail["note"] = "not exercised: no EdgeGuard advisory"
+    return set_verdict(_defects(row, ADVISORY_SECTOR_LABELS_DEFECTS), judged), detail
+
+
+# 17q: every advisory whose links are written links or counts unresolved each CVE of its record
+# (``cves_linked + unresolved_cves = cve_count``); an advisory whose links are pending is left out and listed (17i
+# fails it). The unresolved CVEs are summed: none is expected when CISA ICS ran (every CVE an advisory names is an
+# item of the same collector).
+ADVISORY_CVE_LINKS_QUERY = (
+    "MATCH (n:VulnerabilityAdvisory) WHERE n.edgeguard_managed = true "
+    "WITH n, coalesce(n.links_pending, true) = true AS pending "
+    "WITH n, pending, [k IN ['cves_linked', 'unresolved_cves', 'cve_count'] "
+    "WHERE NOT coalesce(valueType(n[k]) STARTS WITH 'INTEGER', false)] AS null_counters "
+    "WITH n, pending, null_counters, NOT pending AND size(null_counters) = 0 AS judged "
+    "WITH n, pending, null_counters, judged, "
+    "judged AND n.cves_linked + n.unresolved_cves <> n.cve_count AS mismatch, "
+    "CASE WHEN judged THEN n.unresolved_cves ELSE 0 END AS unresolved "
+    "RETURN count(n) AS nodes, sum(CASE WHEN judged THEN 1 ELSE 0 END) AS judged_nodes, "
+    "sum(CASE WHEN pending THEN 1 ELSE 0 END) AS pending_nodes, "
+    "sum(CASE WHEN NOT pending AND size(null_counters) > 0 THEN 1 ELSE 0 END) AS null_counters, "
+    "sum(CASE WHEN mismatch THEN 1 ELSE 0 END) AS cve_count_mismatch, "
+    "sum(CASE WHEN judged THEN n.cve_count ELSE 0 END) AS cve_count, "
+    "sum(CASE WHEN judged THEN n.cves_linked ELSE 0 END) AS cves_linked, sum(unresolved) AS unresolved_cves, "
+    "sum(CASE WHEN unresolved > 0 THEN 1 ELSE 0 END) AS advisories_with_unresolved, "
+    "collect(CASE WHEN mismatch OR unresolved > 0 OR (NOT pending AND size(null_counters) > 0) THEN "
+    "{record_ref: n.record_ref, cve_count: n.cve_count, cves_linked: n.cves_linked, unresolved_cves: "
+    "n.unresolved_cves, null_counters: null_counters} END)[..10] AS examples, "
+    "collect(CASE WHEN pending THEN n.record_ref END)[..20] AS pending_refs"
+)
+ADVISORY_CVE_LINKS_DEFECTS: Tuple[str, ...] = ("null_counters", "cve_count_mismatch")
+
+
+def advisory_cve_links_verdict(
+    row: Mapping[str, Any], *, require_cisa_ics: bool
+) -> Tuple[Optional[bool], Dict[str, Any], Optional[bool]]:
+    """17q: ``(verdict, detail, unresolved_verdict)``. Fails when an advisory whose links are written does not link or
+    count unresolved each CVE of its record, a counter is not a whole number or a count is missing; with
+    *require_cisa_ics* also when a CVE is unresolved (none expected once CISA ICS ran). Without it the unresolved CVEs
+    are *unresolved_verdict* (a warning: False when one is, True when none is, None when nothing is judged); with it
+    *unresolved_verdict* is None. Informational without a judged advisory."""
+    detail = dict(row)
+    defects = _defects(row, ADVISORY_CVE_LINKS_DEFECTS)
+    judged = _count(row, "judged_nodes")
+    unresolved = _count(row, "unresolved_cves")
+    if defects is None or judged is None or unresolved is None:
+        return False, detail, None
+    if _count(row, "pending_nodes"):
+        detail["hint"] = "advisories whose links are pending are left out here and fail report_links_follow_counters"
+    if unresolved:
+        detail["hint_unresolved"] = (
+            "CVEs an advisory names that have no CVE node: their CISA ICS items did not reach the graph (grep -F "
+            "'[REPORT-LINK' in the sync log); the re-link pass links them once they do"
+        )
+    if not judged:
+        detail["note"] = "not exercised: no advisory whose links are written"
+        return None, detail, None
+    if require_cisa_ics:
+        return set_verdict(defects + unresolved, judged), detail, None
+    return set_verdict(defects, judged), detail, (unresolved == 0)
+
+
+# 17r: every CISA ICS advisory a CVE's cisa_ics SOURCED_FROM cites (``source_refs``) exists and links to that CVE. One
+# direction only: an advisory may link a CVE whose item does not cite it (the CVE-side lag, B26). Per (CVE, advisory):
+# a missing advisory node fails unless the ref is on the collector's lists ($excluded); a missing link fails while the
+# advisory is not revised (the item and the record come from one version) and is a warning once it is (the revised
+# record no longer lists the CVE; the item keeps the version that named it); a missing link of an advisory whose links
+# are pending is counted (17i fails it).
+CVE_SIDE_ADVISORY_REFS_QUERY = (
+    "MATCH (:Source {source_id: 'cisa_ics'})<-[sf:SOURCED_FROM]-(c:CVE) "
+    f"UNWIND [x IN {_as_list('sf.source_refs')} WHERE valueType(x) STARTS WITH 'STRING' "
+    "AND x STARTS WITH 'cisa_ics:'] AS ref "
+    "WITH DISTINCT c, ref "
+    "OPTIONAL MATCH (a:VulnerabilityAdvisory {record_ref: ref}) "
+    "WITH c, ref, a, ref IN $excluded AS excluded, a IS NULL AS node_missing "
+    "WITH c, ref, excluded, node_missing, "
+    "CASE WHEN node_missing THEN false ELSE coalesce(a.links_pending, true) = true END AS pending, "
+    "CASE WHEN node_missing THEN false ELSE coalesce(a.revision, 0) > 1 END AS revised, "
+    "CASE WHEN node_missing THEN false ELSE EXISTS { MATCH (a)-[e:ADVISES_ON_CVE]->(c) "
+    "WHERE e.edgeguard_managed = true } END AS linked "
+    "WITH c, ref, excluded, node_missing, pending, revised, linked, "
+    "CASE WHEN node_missing THEN CASE WHEN excluded THEN 'node_missing_excluded' ELSE 'node_missing' END "
+    "WHEN linked THEN 'linked' WHEN pending THEN 'link_missing_pending' "
+    "WHEN revised THEN 'link_missing_revised' ELSE 'link_missing' END AS outcome "
+    "RETURN count(*) AS pairs, count(DISTINCT ref) AS refs, "
+    "sum(CASE WHEN outcome = 'linked' THEN 1 ELSE 0 END) AS linked, "
+    "count(DISTINCT CASE WHEN outcome = 'node_missing' THEN ref END) AS node_missing, "
+    "count(DISTINCT CASE WHEN outcome = 'node_missing_excluded' THEN ref END) AS node_missing_excluded, "
+    "sum(CASE WHEN outcome = 'link_missing' THEN 1 ELSE 0 END) AS link_missing, "
+    "sum(CASE WHEN outcome = 'link_missing_revised' THEN 1 ELSE 0 END) AS link_missing_revised, "
+    "sum(CASE WHEN outcome = 'link_missing_pending' THEN 1 ELSE 0 END) AS link_missing_pending, "
+    "collect(CASE WHEN outcome <> 'linked' THEN {record_ref: ref, cve_id: c.cve_id, outcome: outcome} END)[..10] "
+    "AS examples, "
+    "collect(DISTINCT CASE WHEN outcome = 'node_missing_excluded' THEN ref END)[..50] AS excluded_refs"
+)
+CVE_SIDE_ADVISORY_REFS_DEFECTS: Tuple[str, ...] = ("node_missing", "link_missing")
+# 17r's other direction, counted only (B26): the EdgeGuard ADVISES_ON_CVE links whose CVE no cisa_ics item edge cites
+# the advisory for (a later or revised advisory naming a CVE MISP already held; 13 on the records of 2026-11-27).
+ADVISORY_LINKS_NOT_CITED_QUERY = (
+    "MATCH (a:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->(c:CVE) WHERE e.edgeguard_managed = true "
+    "WITH a, c, EXISTS { MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) "
+    f"WHERE a.record_ref IN {_as_list('sf.source_refs')} }} AS cited "
+    "RETURN count(*) AS links, sum(CASE WHEN cited THEN 0 ELSE 1 END) AS links_not_cited, "
+    "collect(CASE WHEN NOT cited THEN {record_ref: a.record_ref, cve_id: c.cve_id} END)[..10] AS examples"
+)
+
+
+def cve_side_refs_params(excluded: Iterable[str] = ()) -> Dict[str, Any]:
+    return {"excluded": sorted({x for x in excluded if isinstance(x, str) and x.startswith("cisa_ics:")})}
+
+
+def cve_side_refs_verdict(
+    row: Mapping[str, Any], lag_row: Mapping[str, Any], *, state_given: bool
+) -> Tuple[Optional[bool], Dict[str, Any], Optional[bool]]:
+    """17r: ``(verdict, detail, revised_verdict)``. Fails when an advisory a CVE item cites has no node (and is on
+    neither list of the collector: ``--report-state``; without it nothing is excluded), an unrevised advisory a CVE item
+    cites does not link that CVE, or a count is missing; informational when no CVE item cites an advisory.
+    *revised_verdict* (a warning): False when a revised advisory no longer links a CVE its item cites, None otherwise.
+    The links the CVE side does not cite (the CVE-side lag, B26) are counted in the detail, not judged."""
+    detail: Dict[str, Any] = {"cve_side": dict(row), "advisory_side": dict(lag_row)}
+    defects = _defects(row, CVE_SIDE_ADVISORY_REFS_DEFECTS)
+    judged = _count(row, "pairs")
+    revised = _count(row, "link_missing_revised")
+    if defects is None or judged is None or revised is None or _count(lag_row, "links_not_cited") is None:
+        return False, detail, None
+    if not state_given:
+        detail["note"] = (
+            "no record list excluded: pass --report-state <checkpoint JSON> to exclude the advisories on "
+            "report_pending and report_not_in_misp"
+        )
+    if not judged:
+        detail["note_judged"] = "not exercised: no CVE item cites a CISA ICS advisory"
+    if _count(lag_row, "links_not_cited"):
+        detail["note_lag"] = (
+            "links whose CVE item does not cite the advisory are the CVE-side lag (CISA ICS has no edit path for a CVE "
+            "MISP already holds), not a defect"
+        )
+    return set_verdict(defects, judged), detail, (False if revised else None)
+
+
+# 17s: an advisory's ``deployment_sectors`` hold the canonical CISA names and ``Multiple`` only. A value outside them
+# holding a word of a tracked zone (energy, health, financ) fails (a sector link may be missing); any other value
+# outside them is a warning; a value that is not a string fails. Counts and record refs, never the value.
+ICS_SECTORS_CANONICAL_QUERY = (
+    "MATCH (n:VulnerabilityAdvisory) WHERE n.edgeguard_managed = true "
+    f"WITH n, {_as_list('n.deployment_sectors')} AS values "
+    "WITH n, values, [x IN values WHERE NOT valueType(x) STARTS WITH 'STRING'] AS not_strings, "
+    "[x IN values WHERE valueType(x) STARTS WITH 'STRING' AND NOT x IN $canonical] AS outside "
+    "WITH n, values, not_strings, outside, "
+    "[x IN outside WHERE any(w IN $mapped_words WHERE toLower(x) CONTAINS w)] AS mapped "
+    "RETURN count(n) AS nodes, sum(CASE WHEN size(values) > 0 THEN 1 ELSE 0 END) AS judged_nodes, "
+    "sum(size(values)) AS values, sum(size(not_strings)) AS not_strings, "
+    "sum(size(mapped)) AS outside_with_mapped_word, sum(size(outside) - size(mapped)) AS outside_other, "
+    "collect(CASE WHEN size(outside) + size(not_strings) > 0 THEN {record_ref: n.record_ref, "
+    "outside: size(outside), with_mapped_word: size(mapped), not_strings: size(not_strings)} END)[..10] AS examples"
+)
+ICS_SECTORS_CANONICAL_DEFECTS: Tuple[str, ...] = ("outside_with_mapped_word", "not_strings")
+
+
+def ics_sectors_canonical_params() -> Dict[str, Any]:
+    return {"canonical": [*CISA_SECTOR_NAMES, NOT_A_SECTOR], "mapped_words": list(MAPPED_SECTOR_WORDS)}
+
+
+def ics_sectors_canonical_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any], Optional[bool]]:
+    """17s: ``(verdict, detail, other_verdict)``. Fails when an advisory states a sector outside the CISA names and
+    ``Multiple`` that holds a tracked zone's word, a value that is not a string, or a count is missing; informational
+    when no advisory states a sector. *other_verdict* (a warning): False when another value is outside the names, True
+    when none is, None when nothing is judged."""
+    detail = dict(row)
+    defects = _defects(row, ICS_SECTORS_CANONICAL_DEFECTS)
+    judged = _count(row, "judged_nodes")
+    other = _count(row, "outside_other")
+    if defects is None or judged is None or other is None:
+        return False, detail, None
+    if defects or other:
+        detail["hint"] = (
+            "a sector name ics_sectors does not know: add it to SECTOR_VARIANTS (and bump ICS_SECTOR_TABLE_VERSION) "
+            "when it names a CISA sector; grep -F '[ICS-SECTOR-UNKNOWN]' in the sync log for the records"
+        )
+    if not judged:
+        detail["note"] = "not exercised: no advisory states a sector"
+        return None, detail, None
+    return set_verdict(defects, judged), detail, (other == 0)
+
+
+# 17t (O9): every EdgeGuard CVE's ``affected_products`` holds NVD's CPE strings only (each entry a string starting
+# ``cpe:``). A partner's CVE is counted, not judged.
+CVE_AFFECTED_PRODUCTS_QUERY = (
+    "MATCH (c:CVE) WHERE c.affected_products IS NOT NULL "
+    "WITH c, coalesce(c.edgeguard_managed = true, false) AS managed, "
+    f"[x IN {_as_list('c.affected_products')} WHERE NOT (valueType(x) STARTS WITH 'STRING' "
+    "AND x STARTS WITH 'cpe:')] AS odd "
+    "RETURN sum(CASE WHEN managed THEN 1 ELSE 0 END) AS judged_cves, "
+    "sum(CASE WHEN managed AND size(odd) > 0 THEN 1 ELSE 0 END) AS cves_with_non_cpe, "
+    "sum(CASE WHEN managed THEN size(odd) ELSE 0 END) AS non_cpe_entries, "
+    "sum(CASE WHEN NOT managed THEN 1 ELSE 0 END) AS partner_cves, "
+    "sum(CASE WHEN NOT managed AND size(odd) > 0 THEN 1 ELSE 0 END) AS partner_cves_with_non_cpe, "
+    "collect(CASE WHEN managed AND size(odd) > 0 THEN c.cve_id END)[..10] AS examples"
+)
+
+
+def cve_affected_products_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17t: fails when an EdgeGuard CVE's ``affected_products`` holds an entry that is not a CPE string, or a count is
+    missing; informational when no EdgeGuard CVE holds the property. The detail of a failure names the one-off
+    cleanup of a kept graph (``AFFECTED_PRODUCTS_CLEANUP_DOC``)."""
+    detail = dict(row)
+    defects = _count(row, "cves_with_non_cpe")
+    judged = _count(row, "judged_cves")
+    if _count(row, "non_cpe_entries") is None:
+        defects = None
+    if defects:
+        detail["hint"] = (
+            "CVE.affected_products holds NVD's CPE strings only (a CISA ICS record no longer writes product names "
+            f"there): on a graph kept from before, run the one-off cleanup of {AFFECTED_PRODUCTS_CLEANUP_DOC}, or "
+            "rebuild Neo4j"
+        )
+    if judged == 0:
+        detail["note"] = "not exercised: no EdgeGuard CVE holds affected_products"
+    return set_verdict(defects, judged), detail
 
 
 # 17o, the graph side: every report node's record ref, uuid and the state the sync compares (no text).

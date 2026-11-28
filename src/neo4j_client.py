@@ -1420,6 +1420,11 @@ def _cve_node_props(data: Dict, source_id: str) -> Tuple[Dict, Dict]:
     from_nvd = bool(data.get("nvd_record")) or source_registry.canonical_source_id(source_id) == "nvd"
     record_lists = extra_props if from_nvd else fill_props
     for _list_prop in ("cwe", "ref_tags", "cpe_type", "result_impacts", "reference_urls", "affected_products"):
+        # 2026-11-28 (O9): ``affected_products`` holds NVD's CPE strings only; any other record (CISA ICS's product
+        # names) never writes it, not even where the node has none. The advisory's products are on its
+        # ``ADVISES_ON_CVE`` link (``affected_product_names``); MISP keeps them in the attribute.
+        if _list_prop == "affected_products" and not from_nvd:
+            continue
         _val = data.get(_list_prop)
         if isinstance(_val, list) and _val:
             _clean = [str(x) for x in _val if x is not None and str(x) != ""]
@@ -4898,7 +4903,8 @@ class Neo4jClient:
         ``published`` and ``last_modified`` are set by NVD's record (``nvd_record``) and only filled,
         where the node has none, by any other record (2026-10); so are ``cwe``, ``ref_tags``,
         ``cpe_type``, ``result_impacts``, ``reference_urls`` and ``affected_products`` (2026-10, a
-        record of the NVD source counting as NVD's), and a CVSS sub-node NVD has asserted keeps NVD's
+        record of the NVD source counting as NVD's; 2026-11-28, O9: ``affected_products`` holds NVD's CPE strings
+        only, so no other record writes it, not even to fill it), and a CVSS sub-node NVD has asserted keeps NVD's
         payload (``_merge_cvss_node``). ``description`` and
         ``description_source`` follow the source ranking NVD > CISA KEV > CISA ICS > any other source
         (``description_ranking.CVE_DESCRIPTIONS``, 2026-10-16). ``cisa_exploit_add``,
