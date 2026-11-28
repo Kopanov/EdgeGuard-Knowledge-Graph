@@ -40,6 +40,7 @@ from actor_name_hygiene import clean_actor_names
 from attack_platforms import canonical_attack_platforms
 from attack_revoked import load_revoked_ids
 from attack_software_names import split_attack_software_id
+from attack_urls import attack_page_url
 from attack_values import AttackValue, attack_object_id, looks_like_attack_value, parse_attack_value
 from canonical_threat_actors import (
     CanonicalReference,
@@ -1738,6 +1739,65 @@ def _extract_tlp_tag(tags: List[Dict[str, Any]], ref: str = "") -> str:
     return EDGEGUARD_DEFAULT_TLP
 
 
+# 2026-11-28: the bounds of the ATT&CK node properties the sync lifts (B52): MISPWriter's own for the platforms
+# (``misp_writer``: 32 tags of at most 64 characters), so no value MISP holds is left out.
+_ATTACK_PLATFORMS_MAX_ITEMS = 32
+_ATTACK_PLATFORM_MAX_CHARS = 64
+_ATTACK_DOMAINS = ("enterprise", "ics", "mobile")
+# ATT&CK's platform for an object it gives no platform (14 ICS techniques of ATT&CK 20.1): no platform (B57).
+_ATTACK_NO_PLATFORM = "None"
+
+
+def _extract_platform_tags(tags: List[Dict[str, Any]]) -> Tuple[List[str], Dict[str, int]]:
+    """``(platforms, skipped)``: the ``platform:<name>`` tags in ATT&CK's spelling (``canonical_attack_platforms``,
+    whatever casing MISP holds the tag in), order kept (2026-11-28). ATT&CK's ``None`` is no platform: it is dropped
+    and counted (``platforms_none``; B57), as is a value over ``_ATTACK_PLATFORM_MAX_CHARS`` and every value beyond
+    ``_ATTACK_PLATFORMS_MAX_ITEMS`` (``platforms``)."""
+    names = canonical_attack_platforms(
+        str(tag.get("name", ""))[len("platform:") :]
+        for tag in tags
+        if isinstance(tag, dict) and str(tag.get("name", "")).startswith("platform:")
+    )
+    skipped: Dict[str, int] = {}
+    out: List[str] = []
+    for name in names:
+        if name == _ATTACK_NO_PLATFORM:
+            skipped["platforms_none"] = skipped.get("platforms_none", 0) + 1
+        elif len(name) > _ATTACK_PLATFORM_MAX_CHARS or len(out) >= _ATTACK_PLATFORMS_MAX_ITEMS:
+            skipped["platforms"] = skipped.get("platforms", 0) + 1
+        else:
+            out.append(name)
+    return out, skipped
+
+
+def _extract_attack_domain_tags(tags: List[Dict[str, Any]]) -> List[str]:
+    """Every ``attack-domain:<domain>`` tag (``enterprise``, ``ics``, ``mobile``) in order, each once, with no default
+    (2026-11-28): the ATT&CK domains of a group or software (``x_mitre_domains``). Technique and Tactic keep the one
+    ``attack_domain`` of ``_extract_attack_domain_tag``."""
+    out: List[str] = []
+    for tag in tags:
+        name = tag.get("name", "") if isinstance(tag, dict) else str(tag)
+        if isinstance(name, str) and name.lower().startswith("attack-domain:"):
+            domain = name[len("attack-domain:") :].strip().lower()
+            if domain in _ATTACK_DOMAINS and domain not in out:
+                out.append(domain)
+    return out
+
+
+def _attack_item_props(source_id: str, mitre_id: Any, *, domains: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The ATT&CK node properties of a MITRE record's item (2026-11-28): ``attack_url`` from its ATT&CK id and, for a
+    group or software, ``attack_domains``; ``{}`` for any other source's record."""
+    if canonical_source_id(source_id) != "mitre_attck":
+        return {}
+    out: Dict[str, Any] = {}
+    url = attack_page_url(mitre_id)
+    if url:
+        out["attack_url"] = url
+    if domains is not None:
+        out["attack_domains"] = domains
+    return out
+
+
 def _extract_attack_domain_tag(tags: List[Dict[str, Any]]) -> str:
     """Rehydrate the ``attack-domain:<domain>`` MISP tag (2026-10) — ``enterprise`` when absent."""
     for tag in tags:
@@ -1812,8 +1872,8 @@ def _extract_alias_tags(tags: List[Dict[str, Any]]) -> List[str]:
     """Rehydrate ``alias:<name>`` MISP tags into an aliases list.
 
     The MISP-side carrier is written by MISPWriter for ThreatActor,
-    Malware and Tool (not read yet) attributes (capped at 20 tags / 100
-    chars each at write time).
+    Malware and Tool attributes (capped at 20 tags / 100 chars each at
+    write time); the Tool item reads them since 2026-11-28.
     This is the read half of the alias round-trip (2026-06) — before it
     existed, parse_attribute hardcoded ``aliases: []`` and every
     MISP-sourced actor/malware lost its aliases, disabling the
@@ -4664,6 +4724,8 @@ class MISPToNeo4jSync:
             if actor_mitre_id:
                 # 2026-11: n.mitre_id and the ``mitre_attck:<id>`` reference (``_item_source_refs``)
                 item["mitre_id"] = actor_mitre_id
+            # 2026-11-28: ATT&CK's domains and page of the group (MITRE records only)
+            item.update(_attack_item_props(source_id, actor_mitre_id, domains=_extract_attack_domain_tags(tags)))
             return self._with_provenance(item, relationships)
 
         # Handle malware
@@ -4806,6 +4868,12 @@ class MISPToNeo4jSync:
             if malware_mitre_id:
                 # 2026-11: n.mitre_id and the ``mitre_attck:<id>`` reference (``_item_source_refs``)
                 item["mitre_id"] = malware_mitre_id
+            # 2026-11-28: ATT&CK's platforms, domains and page of the software (MITRE records only)
+            attack_props = _attack_item_props(source_id, malware_mitre_id, domains=_extract_attack_domain_tags(tags))
+            if attack_props:
+                platforms, skipped = _extract_platform_tags(tags)
+                self._count_attack_skips(malware_mitre_id or malware_name, skipped)
+                item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships)
 
         # Handle MITRE technique (text "T1059.001 - PowerShell"; ``attack_values``)
@@ -4821,9 +4889,9 @@ class MISPToNeo4jSync:
                 return None, []
 
             # 2026-11-07: in ATT&CK's spelling whatever casing MISP holds the tag in (``attack_platforms``).
-            platforms = canonical_attack_platforms(
-                tag.get("name", "")[len("platform:") :] for tag in tags if tag.get("name", "").startswith("platform:")
-            )
+            # 2026-11-28: ATT&CK's ``None`` is no platform (dropped and counted, B57).
+            platforms, platform_skips = _extract_platform_tags(tags)
+            self._count_attack_skips(mitre_id, platform_skips)
 
             # Parse tactic_phases from MITRE_TACTIC_PHASES: comment prefix
             raw_comment = attr.get("comment", "") or ""
@@ -4876,6 +4944,7 @@ class MISPToNeo4jSync:
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
                 "relationships": relationships,
             }
+            item.update(_attack_item_props(source_id, mitre_id))  # 2026-11-28: ATT&CK's page
             return self._with_provenance(item, relationships)
 
         # Handle MITRE tactic (text "TA0001 - Initial Access"; ``attack_values``)
@@ -4915,6 +4984,7 @@ class MISPToNeo4jSync:
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
             }
+            item.update(_attack_item_props(source_id, mitre_id))  # 2026-11-28: ATT&CK's page
             return self._with_provenance(item, relationships)
 
         # Handle MITRE tool (text "S0154 - Cobalt Strike"; ``attack_values``)
@@ -4987,7 +5057,15 @@ class MISPToNeo4jSync:
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
+                # 2026-11-28: the ``alias:`` tags MISPWriter writes for a tool; merge_tool accumulates them
+                "aliases": _extract_alias_tags(tags),
             }
+            # 2026-11-28: ATT&CK's platforms, domains and page of the tool (MITRE records only)
+            attack_props = _attack_item_props(source_id, mitre_id, domains=_extract_attack_domain_tags(tags))
+            if attack_props:
+                platforms, skipped = _extract_platform_tags(tags)
+                self._count_attack_skips(mitre_id, skipped)
+                item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships)
 
         # Handle indicators (IP, domain, hash, etc.)
@@ -5252,6 +5330,19 @@ class MISPToNeo4jSync:
         for field, n in skipped.items():
             counts[field] = int(counts.get(field, 0)) + int(n)
             first.setdefault(field, cve_id)
+
+    def _count_attack_skips(self, ref: Any, skipped: Dict[str, int]) -> None:
+        """Count the ATT&CK property values of one record left out (2026-11-28): ``platform:None`` (no platform, B57)
+        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first ATT&CK id or
+        name per field for the run's one summary line."""
+        stats = getattr(self, "stats", None)
+        if not skipped or not isinstance(stats, dict):
+            return
+        counts = stats.setdefault("attack_property_values_skipped", {})
+        first = stats.setdefault("attack_property_values_skipped_first", {})
+        for field, n in skipped.items():
+            counts[field] = int(counts.get(field, 0)) + int(n)
+            first.setdefault(field, str(ref))
 
     def _count_cve_unbatched(self, cve_id: str) -> None:
         """Count one CVE record the batched write could not take (2026-11-28, ``merge_cves_batch``'s
@@ -6830,6 +6921,14 @@ class MISPToNeo4jSync:
                 logger.info(
                     "[CVE-SOURCE-FACTS] values left out by a bound (field: count, first CVE): %s",
                     ", ".join(f"{field}: {cve_skips[field]} ({first.get(field)})" for field in sorted(cve_skips)),
+                )
+            # 2026-11-28: ATT&CK property values left out (``platform:None``, bounds), one line per run.
+            attack_skips = self.stats.get("attack_property_values_skipped") or {}
+            if attack_skips:
+                first = self.stats.get("attack_property_values_skipped_first") or {}
+                logger.info(
+                    "[ATTACK-PROPERTIES] values left out (field: count, first object): %s",
+                    ", ".join(f"{field}: {attack_skips[field]} ({first.get(field)})" for field in sorted(attack_skips)),
                 )
             logger.info(f"Malware synced: {self.stats['malware_synced']}")
             logger.info(f"Actors synced: {self.stats['actors_synced']}")

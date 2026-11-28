@@ -35,6 +35,7 @@ except ImportError:
 # per-label natural-key map.
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import source_registry  # noqa: E402  — single-source-of-truth for SOURCES dict (chip 5a refactor)
+from attack_urls import ATTACK_URL_MAX_CHARS, attack_page_url  # noqa: E402  — 2026-11-28: ``attack_url``
 from cve_source_facts import CVE_SOURCE_FACT_KEYS  # noqa: E402  — 2026-11-28: kept out of ``raw_data`` (B59)
 from cvss_selection import (  # noqa: E402
     ATTACK_VECTOR_SPELLINGS,
@@ -722,6 +723,49 @@ def _mark_deprecated(data: Dict[str, Any], extra_props: Dict[str, Any], source_i
         extra_props["deprecated"] = True
     elif deprecated is False and source_registry.canonical_source_id(source_id) == "mitre_attck":
         extra_props["deprecated"] = False
+
+
+# 2026-11-28: the bounds of the ATT&CK node properties (B52): MISPWriter's for the platforms, ATT&CK's three domains.
+_ATTACK_PLATFORMS_MAX_ITEMS = 32
+_ATTACK_PLATFORM_MAX_CHARS = 64
+_ATTACK_DOMAIN_NAMES = ("enterprise", "ics", "mobile")
+
+
+def _mark_attack_properties(
+    data: Dict[str, Any], extra_props: Dict[str, Any], source_id: str, *, platforms: bool, domains: bool
+) -> None:
+    """ATT&CK's own facts of a MITRE record on its node (2026-11-28): ``platforms`` (Technique, Malware, Tool; ATT&CK's
+    ``x_mitre_platforms``), ``attack_domains`` (ThreatActor, Malware, Tool; ``x_mitre_domains``) and ``attack_url``
+    (every ATT&CK label; the object's attack.mitre.org page, ``attack_urls``). Only a ``mitre_attck`` record sets
+    them, and only with a value: each MITRE write replaces the list (they do not accumulate), another source's record
+    never touches them, and an empty list is never written. MISP is an input boundary, so each value is re-checked:
+    the platforms within MISPWriter's bounds, the domains ATT&CK's three, the URL one ``attack_page_url`` gives."""
+    if source_registry.canonical_source_id(source_id) != "mitre_attck":
+        return
+    if platforms:
+        values = data.get("platforms")
+        kept: List[str] = []
+        for value in values if isinstance(values, list) else []:
+            if isinstance(value, str) and value.strip() and len(value.strip()) <= _ATTACK_PLATFORM_MAX_CHARS:
+                if value.strip() not in kept and value.strip() != "None":
+                    kept.append(value.strip())
+        if kept:
+            extra_props["platforms"] = kept[:_ATTACK_PLATFORMS_MAX_ITEMS]
+    if domains:
+        values = data.get("attack_domains")
+        kept = []
+        for value in values if isinstance(values, list) else []:
+            if (
+                isinstance(value, str)
+                and value.strip().lower() in _ATTACK_DOMAIN_NAMES
+                and value.strip().lower() not in kept
+            ):
+                kept.append(value.strip().lower())
+        if kept:
+            extra_props["attack_domains"] = kept
+    url = data.get("attack_url")
+    if isinstance(url, str) and len(url) <= ATTACK_URL_MAX_CHARS and url == attack_page_url(data.get("mitre_id")):
+        extra_props["attack_url"] = url
 
 
 def _validate_prop_name(name: str) -> str:
@@ -4762,6 +4806,7 @@ class Neo4jClient:
         # 2026-10: the record merged last used to set the description (an OTX pulse's text or a raw JSON
         # block among them); 2026-10-16: the source ranking decides (``description_ranking``).
         _mark_deprecated(data, extra_props, source_id)
+        _mark_attack_properties(data, extra_props, source_id, platforms=True, domains=True)  # 2026-11-28
         return self.merge_node_with_source(
             "Malware",
             key_props,
@@ -4828,14 +4873,10 @@ class Neo4jClient:
         attack_id = nonempty_graph_string(data.get("mitre_id"))
         if attack_id:
             extra_props["mitre_id"] = attack_id.upper()
-        if data.get("sophistication"):
-            extra_props["sophistication"] = data["sophistication"]
-        if data.get("primary_motivation"):
-            extra_props["primary_motivation"] = data["primary_motivation"]
-        if data.get("resource_level"):
-            extra_props["resource_level"] = data["resource_level"]
+        # 2026-11-28: no ``sophistication``, ``primary_motivation`` or ``resource_level``: no source gives them.
         # 2026-10-16: as in merge_malware — the source ranking decides the description.
         _mark_deprecated(data, extra_props, source_id)
+        _mark_attack_properties(data, extra_props, source_id, platforms=False, domains=True)  # 2026-11-28
         return self.merge_node_with_source(
             "ThreatActor",
             key_props,
@@ -4910,7 +4951,7 @@ class Neo4jClient:
             # 2026-10: ATT&CK domain so ICS techniques link only to ICS tactics.
             "attack_domain": str(data.get("attack_domain") or "enterprise"),
         }
-        extra_props["detection"] = data.get("detection", "")
+        # 2026-11-28: no ``detection``: ATT&CK 20.1 gives no detection text and MISP holds none.
         # 2026-10: from the ATT&CK id, as build_relationships step 1b reads it: ATT&CK identifies a
         # sub-technique by its parent's id and a dotted suffix (T1059.001 under T1059). The MISP round
         # trip carries no flag, so reading it from the record wrote the default False onto every
@@ -4920,6 +4961,7 @@ class Neo4jClient:
             extra_props["name"] = data["name"]
         # 2026-10-16: the source ranking decides the description (any record used to set it).
         _mark_deprecated(data, extra_props, source_id)
+        _mark_attack_properties(data, extra_props, source_id, platforms=True, domains=False)  # 2026-11-28
         return self.merge_node_with_source(
             "Technique",
             key_props,
@@ -4948,6 +4990,7 @@ class Neo4jClient:
             extra_props["name"] = data["name"]
         # 2026-10-16: the source ranking decides the description (any record used to set it).
         _mark_deprecated(data, extra_props, source_id)
+        _mark_attack_properties(data, extra_props, source_id, platforms=False, domains=False)  # 2026-11-28
         return self.merge_node_with_source(
             "Tactic",
             key_props,
@@ -4981,6 +5024,7 @@ class Neo4jClient:
             extra_props["aliases"] = data["aliases"]
         # 2026-10-16: as in merge_malware — the source ranking decides the description.
         _mark_deprecated(data, extra_props, source_id)
+        _mark_attack_properties(data, extra_props, source_id, platforms=True, domains=True)  # 2026-11-28
         return self.merge_node_with_source(
             "Tool",
             key_props,

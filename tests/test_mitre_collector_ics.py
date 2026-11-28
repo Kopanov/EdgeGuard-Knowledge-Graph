@@ -268,9 +268,10 @@ def test_flag_on_fetches_both_and_ics_items_are_domain_tagged(collector, monkeyp
     assert actors["APT28"]["attack_domain"] == "enterprise"
 
     # Item shape unchanged apart from the marker: every ICS technique still has
-    # the keys the MISP writer reads today.
-    for key in ("name", "description", "zone", "tag", "source", "first_seen", "last_seen", "platforms", "detection"):
+    # the keys the MISP writer reads today (2026-11-28: no ``detection`` or ``data_sources``, which none read).
+    for key in ("name", "description", "zone", "tag", "source", "first_seen", "last_seen", "platforms"):
         assert key in techniques["T0800"], key
+    assert "detection" not in techniques["T0800"] and "data_sources" not in techniques["T0800"]
 
     # Relationships merged and tagged per bundle.
     rels = collector.get_relationships()

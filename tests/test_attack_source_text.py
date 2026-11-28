@@ -209,12 +209,14 @@ class TestTheCollectorPassesTheWholeText:
         item = _item("technique", "T1195")
         assert item["description"] == full and item["zone"] == ["global"]
 
-    def test_deprecated_detection_text_is_left_as_it_was(self):
-        """``x_mitre_detection`` is deprecated in ATT&CK; the collector reads it as before (first 1,000)."""
+    def test_deprecated_detection_text_and_data_sources_are_not_read(self):
+        """``x_mitre_detection`` and ``x_mitre_data_sources`` are deprecated in ATT&CK, MISP never stored them and no
+        writer of the graph read them: the item carries neither (2026-11-28)."""
         obj = copy.deepcopy(_object("enterprise", "T1136"))
         obj["x_mitre_detection"] = "d" * 1200  # constructed: ATT&CK 20.1 publishes no detection text
+        obj["x_mitre_data_sources"] = ["Command: Command Execution"]  # constructed
         item = _item("technique", "T1136", _parsed(objects=[obj]))
-        assert item["detection"] == "d" * 1000
+        assert "detection" not in item and "data_sources" not in item
 
 
 # ============================================================================================ 2. platforms
@@ -576,16 +578,33 @@ class TestTheSyncReadsTheNewTagsSafely:
         ("kind", "attack_id"),
         [("actor", "G0034"), ("malware", "S1072"), ("tool", "S0039"), ("tool", "S0363"), ("technique", "T1136")],
     )
-    def test_the_new_tags_change_only_the_platforms(self, kind, attack_id):
-        attribute = _attribute(kind, _item(kind, attack_id, _merged()))
+    def test_the_new_tags_change_only_the_attack_properties(self, kind, attack_id):
+        """2026-11-28: the sync lifts the tags (``platforms``, ``attack_domains``, a tool's ``aliases``); nothing else
+        of the item changes, and no relationship."""
+        source_item = _item(kind, attack_id, _merged())
+        attribute = _attribute(kind, source_item)
         before = _without_new_tags(kind, attribute)
         assert len(before["Tag"]) < len(attribute["Tag"])
         item, relationships = _synced(attribute)
         old_item, old_relationships = _synced(before)
         assert relationships == old_relationships
+        lifted = {
+            "technique": {"platforms"},
+            "actor": {"attack_domains"},
+            "malware": {"platforms", "attack_domains"},
+            "tool": {"platforms", "attack_domains", "aliases"},
+        }[kind]
+        changed = {k for k in set(item) | set(old_item) if item.get(k) != old_item.get(k)}
+        assert changed == lifted
         if kind == "technique":
-            assert item.pop("platforms") == T1136_PLATFORMS and old_item.pop("platforms") == T1136_PLATFORMS[:3]
-        assert item == old_item
+            assert item["platforms"] == T1136_PLATFORMS and old_item["platforms"] == T1136_PLATFORMS[:3]
+        if "attack_domains" in lifted:
+            assert item["attack_domains"] == source_item["attack_domains"] and old_item["attack_domains"] == []
+        assert (
+            item["attack_url"]
+            == old_item["attack_url"]
+            == f"https://attack.mitre.org/{'groups' if kind == 'actor' else 'techniques' if kind == 'technique' else 'software'}/{attack_id}"
+        )
 
     @pytest.mark.parametrize(("kind", "attack_id"), [("actor", "G0034"), ("malware", "S1072"), ("tool", "S0039")])
     def test_no_tag_becomes_a_sector_zone_or_link(self, kind, attack_id):

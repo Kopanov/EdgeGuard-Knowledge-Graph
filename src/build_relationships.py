@@ -77,6 +77,7 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 # revoked into T1685".
 
 
+from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
 from attack_revoked import technique_successors as _technique_successors  # noqa: E402
 from attack_software_names import CYPHER_FOLDED_FAMILIES_READ as _FOLDED_FAMILIES_READ  # noqa: E402
 from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX as _SOFTWARE_ID_SUFFIX  # noqa: E402
@@ -122,6 +123,84 @@ from sector_evidence import label_with as _sector_label_with  # noqa: E402
 # The pattern and the map travel as the ``$software_id_suffix`` / ``$folded_families`` parameters, so
 # the statements, wrapped in single quotes for ``apoc.periodic.iterate``, need no escaped backslashes.
 _MITRE_SOURCE_ID = "mitre_attck"
+
+
+# 2026-11-28: ``revoked_ids`` of MITRE's nodes, the ids ATT&CK revoked in favour of each node's id, from the pinned map
+# (``attack_revoked.RevokedAttackIds.predecessors``): a step of its own before step 1, not a numbered link step. Per
+# label, one statement sets the value on the successor nodes EdgeGuard manages from MITRE's record, one removes it
+# where the node's id is no successor any more. Each runs through ``client.run`` and answers one row with ``c``; no
+# row is a failed statement (``Neo4jClient.run`` answers ``[]`` on a terminal error).
+_REVOKED_IDS_LABELS = (
+    ("Technique", "techniques"),
+    ("ThreatActor", "groups"),
+    ("Malware", "software"),
+    ("Tool", "software"),
+)
+# The most revoked ids a node holds (the map of 2026-10-15 gives at most 6 per successor) and the longest one.
+_REVOKED_IDS_MAX_ITEMS = 16
+_REVOKED_IDS_MAX_CHARS = 16
+
+
+def _revoked_ids_set_query(label: str) -> str:
+    return (
+        f"UNWIND $pairs AS pair MATCH (n:{label}) "
+        "WHERE n.mitre_id = pair.successor AND n.edgeguard_managed = true AND $mitre_source IN coalesce(n.source, []) "
+        "SET n.revoked_ids = pair.ids "
+        "RETURN count(n) AS c"
+    )
+
+
+def _revoked_ids_remove_query(label: str) -> str:
+    return (
+        f"MATCH (n:{label}) WHERE n.edgeguard_managed = true AND n.revoked_ids IS NOT NULL "
+        "AND NOT coalesce(n.mitre_id, '') IN $successors "
+        "REMOVE n.revoked_ids "
+        "RETURN count(n) AS c"
+    )
+
+
+def _revoked_ids_step(client) -> str:
+    """Write ``revoked_ids`` on MITRE's nodes from the pinned revoked-id map (2026-11-28): ``"ok"``, ``"failed"``
+    (a statement answered no row or raised; logged at ERROR with its label) or ``"skipped"`` (the map is not
+    loaded: nothing is set or removed, logged once). The link steps run whatever it returns."""
+    revoked = _load_revoked_ids()
+    if not revoked.loaded:
+        logger.warning(
+            "[ATTACK-REVOKED-IDS] the revoked-id map is not loaded (%s): revoked_ids left as they are", revoked.problem
+        )
+        return "skipped"
+    set_total = removed_total = 0
+    failed = False
+    for label, section in _REVOKED_IDS_LABELS:
+        predecessors = revoked.predecessors(section)
+        pairs = []
+        for successor, ids in predecessors.items():
+            kept = [i for i in ids if len(i) <= _REVOKED_IDS_MAX_CHARS][:_REVOKED_IDS_MAX_ITEMS]
+            if len(kept) < len(ids):
+                logger.warning(
+                    "[ATTACK-REVOKED-IDS] %s %s: %d of %d revoked ids kept (bound)",
+                    label,
+                    successor,
+                    len(kept),
+                    len(ids),
+                )
+            pairs.append({"successor": successor, "ids": kept})
+        try:
+            rows = client.run(
+                _revoked_ids_set_query(label), parameters={"pairs": pairs, "mitre_source": _MITRE_SOURCE_ID}
+            )
+            if not rows:
+                raise RuntimeError("the statement setting revoked_ids answered no row")
+            set_total += int(rows[0].get("c") or 0)
+            rows = client.run(_revoked_ids_remove_query(label), parameters={"successors": sorted(predecessors)})
+            if not rows:
+                raise RuntimeError("the statement removing revoked_ids answered no row")
+            removed_total += int(rows[0].get("c") or 0)
+        except Exception as e:  # noqa: BLE001 - logged with its label; the link steps still run
+            logger.error("[ATTACK-REVOKED-IDS] %s: %s: %s", label, type(e).__name__, e)
+            failed = True
+    logger.info("[ATTACK-REVOKED-IDS] set %d, removed %d (map %s)", set_total, removed_total, revoked.version)
+    return "failed" if failed else "ok"
 
 
 def _software_id_params(client) -> Dict[str, Any]:
@@ -817,6 +896,12 @@ def build_relationships():
     # 2026-10: ``$software_id_suffix`` / ``$folded_families`` for the steps that look a Malware node up
     # by a pulse's family name (2d, 9b).
     software_id_params = _software_id_params(client)
+    # 2026-11-28: MITRE's nodes name the ids ATT&CK revoked in favour of theirs (``revoked_ids``), from the same map.
+    try:
+        revoked_ids_status = _revoked_ids_step(client)
+    except Exception as e:  # noqa: BLE001 - the link steps still run; the run is not a success
+        logger.error("[ATTACK-REVOKED-IDS] failed: %s: %s", type(e).__name__, e)
+        revoked_ids_status = "failed"
 
     try:
         # 1. Technique → Tactic (IN_TACTIC) — kill-chain phase match
@@ -1640,11 +1725,12 @@ def build_relationships():
         relationships_created, outer_rows, per_query = _summary_counts(stats)
         logger.info(
             "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/20 "
-            "per_query=[%s] (per step: outer rows/relationships created)",
+            "per_query=[%s] (per step: outer rows/relationships created) revoked_ids=%s",
             relationships_created,
             outer_rows,
             failures,
             per_query,
+            revoked_ids_status,
         )
         if stats.partial:
             logger.warning(
@@ -1672,7 +1758,7 @@ def build_relationships():
             except Exception:
                 logger.debug("Completion counter failed", exc_info=True)
 
-        return failures == 0
+        return failures == 0 and revoked_ids_status != "failed"
 
     except Exception as e:
         logger.error(f"Error building relationships: {e}")
