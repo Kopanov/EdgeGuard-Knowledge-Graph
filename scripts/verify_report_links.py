@@ -16,7 +16,11 @@ link type with the report's EdgeGuard ``source_report`` links (``src/report_link
   family named with its ATT&CK software id (two planned names) is resolved when one of them is linked, and a
   placeholder family or an actor name no node has (no planned target) is unresolved; a member whose target is a node
   without a link is also counted as ``missing``. Counted, not judged: on links as the last sync wrote them it equals
-  the node's counter.
+  the node's counter;
+- ``partner_edge``: a planned member whose node a partner's edge of the type joins to the report (one without
+  ``edgeguard_managed``) and that has no EdgeGuard link. The link writer leaves that pair to the partner on purpose,
+  so it is counted, not judged, and not counted as ``missing`` (its member counts as unresolved, as the sync counts
+  it; 2026-11-28).
 
 The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
 For a url, filename, registry key or bitcoin member that no node stands for it also counts the Indicator nodes of the
@@ -239,8 +243,21 @@ def verify(
             rows = post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
             found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
         existing[rel_type] = found
+    partner_rows: Dict[str, List[Dict[str, Any]]] = {}
+    for rel_type, pairs in audit.unlinked_node_pairs(plans, links, existing).items():
+        for chunk in _chunks(pairs, _KEYS_PER_READ):
+            partner_rows.setdefault(rel_type, []).extend(
+                post(rgc.PARTNER_EDGE_QUERIES[rel_type], {"pairs": list(chunk)})
+            )
+    partner = audit.partner_edges_by_ref(partner_rows)
     diffs = {
-        p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing, cited.get(p.record_ref) or {})
+        p.record_ref: audit.compare_plan(
+            p,
+            links.get(p.record_ref) or {},
+            existing,
+            cited.get(p.record_ref) or {},
+            partner.get(p.record_ref) or {},
+        )
         for p in plans
     }
     folds = case_fold_matches(
@@ -271,6 +288,7 @@ def verify(
                         "unresolved": d.unresolved,
                         "stale_versions": d.stale_versions,
                         "cited_names": len(d.cited_names),
+                        "partner_edge": len(d.partner_edge),
                     }
                     for t, d in per_type.items()
                 },

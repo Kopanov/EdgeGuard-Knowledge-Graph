@@ -849,6 +849,71 @@ def test_17p_and_verify_report_links_compare_the_advisories_links_with_their_rec
     assert "which no enrichment merge folds" in hint and "after a DAG run's enrichment task" not in hint, hint
 
 
+def test_17p_and_verify_report_links_count_a_partners_advisory_edge_apart_from_missing(linked, raw_driver, monkeypatch):
+    """2026-11-28: a partner's ``ADVISES_ON_CVE`` and ``STATES_DEPLOYMENT_SECTOR`` edges (no ``edgeguard_managed``)
+    join an advisory to a CVE and a sector EdgeGuard linked; the advisory's links are then rebuilt. The link writer
+    leaves both pairs to the partner (the rebuild's token delete removes EdgeGuard's links of them) and the node counts
+    both members unresolved. 17p and ``verify_report_links.py`` count each target as ``partner_edge``, not missing,
+    and pass; their unresolved counts equal the node's. Before, both failed on two missing links."""
+    import importlib.util as ilu
+
+    (pick,) = _rows(
+        raw_driver,
+        "MATCH (a:VulnerabilityAdvisory)-[:STATES_DEPLOYMENT_SECTOR]->(s:Sector) "
+        "MATCH (a)-[:ADVISES_ON_CVE]->(c:CVE) "
+        "WITH a, s, c ORDER BY a.record_ref, c.cve_id LIMIT 1 RETURN a.record_ref AS ref, s.name AS sector, c.cve_id AS cve",
+    )
+    ref = pick["ref"]
+    for rel_type, target in (
+        ("ADVISES_ON_CVE", "(t:CVE {cve_id: $cve})"),
+        ("STATES_DEPLOYMENT_SECTOR", "(t:Sector {name: $sector})"),
+    ):
+        _run(
+            raw_driver,
+            f"MATCH (a:VulnerabilityAdvisory {{record_ref: $ref}}), {target} "
+            f"CREATE (a)-[:{rel_type} {{sources: ['partner'], tlp: 'white'}}]->(t)",
+            ref=ref,
+            cve=pick["cve"],
+            sector=pick["sector"],
+        )
+    record = linked["records"][ref]
+    assert linked["client"].write_report_links(
+        [rl.plan_advisory_links(record, CTX, misp_event_ids=["201"])]
+    ).written == {ref}
+    counts = _row(
+        raw_driver,
+        "MATCH (a:VulnerabilityAdvisory {record_ref: $ref}) RETURN a.unresolved_cves AS cves, "
+        "a.unresolved_sectors AS sectors, "
+        "COUNT { (a)-[e:ADVISES_ON_CVE|STATES_DEPLOYMENT_SECTOR]->() WHERE e.edgeguard_managed IS NULL } AS partner",
+        {"ref": ref},
+    )
+    assert counts == {"cves": 1, "sectors": 1, "partner": 2}, counts
+    misp = _misp_advisories(linked["records"])
+    vfb = _script()
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(raw_driver, statement, params))
+    checks = {c["check"]: c for c in vfb.run_checks(False, True, False, False, misp=misp).checks}
+    sample = checks["report_links_match_misp_sample"]
+    plan = sample["detail"]["plan"]
+    assert sample["ok"] is True and plan["records_with_differences"] == 0, sample["detail"]
+    for rel_type, kind in (("ADVISES_ON_CVE", "cves"), ("STATES_DEPLOYMENT_SECTOR", "sectors")):
+        totals = plan["by_type"][rel_type]
+        assert (totals["partner_edge"], totals["missing"], totals["unresolved"]) == (1, 0, counts[kind]), totals
+    spec = ilu.spec_from_file_location(
+        "verify_report_links_partner", TESTS.parent / "scripts" / "verify_report_links.py"
+    )
+    assert spec is not None and spec.loader is not None
+    vrl = ilu.module_from_spec(spec)
+    spec.loader.exec_module(vrl)
+    result = vrl.verify(misp, post=lambda statement, params=None, timeout=180: _rows(raw_driver, statement, params))
+    assert result["differing_written"] == [], result["differing_written"]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert (
+        item["types"]["ADVISES_ON_CVE"]["partner_edge"]
+        == item["types"]["STATES_DEPLOYMENT_SECTOR"]["partner_edge"]
+        == 1
+    )
+
+
 # ---------------------------------------------------------------------------------------------------- the earlier checks
 # 17c, 17e, 17f, 17j, 17u and 10a3 were built before the advisory links (for the report nodes and the ThreatReport links);
 # they judge the advisory links too now that the link writer writes them (completeness review 2026-11-28).

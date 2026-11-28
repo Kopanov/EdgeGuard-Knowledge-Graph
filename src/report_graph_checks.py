@@ -42,7 +42,8 @@ The report links (2026-11-28; ``report_links``, ``Neo4jClient.write_report_links
 * 17s: an advisory's deployment sectors are CISA's names or ``Multiple`` (``ICS_SECTORS_CANONICAL_QUERY``);
 * 17t: a CVE EdgeGuard created or enriched holds CPE strings only in ``affected_products`` (``CVE_AFFECTED_PRODUCTS_QUERY``, O9);
 * the graph side of 17o and 17p, which compare with the records MISP holds (``MISP_MATCH_NODES_QUERY``,
-  ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, the citation oracle ``ORACLE_*``;
+  ``misp_records_verdict``; ``RECORD_LINKS_QUERY``, ``TARGETS_EXIST_QUERIES``, ``PARTNER_EDGE_QUERIES``, the citation
+  oracle ``ORACLE_*``;
   the comparison is ``report_link_audit``), and the case-duplicate diagnostic of ``verify_report_links.py``.
 
 Every check over a set is informational ("not exercised") on an empty set, fails on any defect, and a missing
@@ -1999,6 +2000,25 @@ def _targets_exist_query(rel_type: str) -> str:
 
 # Which of the keys in ``$keys`` (lists, as ``LINK_TARGET_KEYS`` orders them) are a node of the type's target label.
 TARGETS_EXIST_QUERIES: Dict[str, str] = {rel_type: _targets_exist_query(rel_type) for rel_type in REPORT_REL_TYPES}
+
+
+def _partner_edges_query(rel_type: str) -> str:
+    spec = REPORT_REL_SPEC[rel_type]
+    key = ", ".join(f"{p}: pair.key[{i}]" for i, p in enumerate(LINK_TARGET_KEYS[rel_type]))
+    return (
+        "UNWIND $pairs AS pair "
+        f"MATCH (r:{spec.start} {{record_ref: pair.ref}})-[e:{rel_type}]->(t:{_TARGET_LABELS[rel_type]} {{{key}}}) "
+        "WHERE coalesce(e.edgeguard_managed, false) <> true "
+        "RETURN DISTINCT pair.ref AS record_ref, pair.key AS key"
+    )
+
+
+# 17p, the graph side (2026-11-28): which of the pairs in ``$pairs`` (``{ref, key}``: a report and a planned target that
+# is a node without an EdgeGuard link, ``report_link_audit.unlinked_node_pairs``) a partner's edge of the type joins:
+# an edge without ``edgeguard_managed``, as the link writer's guard reads it. The writer leaves such a pair to the
+# partner and the sync counts its member unresolved, so the comparison counts the target apart from ``missing``
+# (``TypeDiff.partner_edge``). Refs and keys only.
+PARTNER_EDGE_QUERIES: Dict[str, str] = {rel_type: _partner_edges_query(rel_type) for rel_type in REPORT_REL_TYPES}
 
 
 def record_links_params(refs: Iterable[str]) -> Dict[str, Any]:

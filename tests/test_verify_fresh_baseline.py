@@ -20,7 +20,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -5459,7 +5459,9 @@ class _LinkedGraph:
     """The graph side of 17o / 17p for *records*: their nodes, and the links their plans name (every target a node), a
     ThreatReport's and a VulnerabilityAdvisory's alike."""
 
-    def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None):
+    def __init__(self, vfb, records, *, drop_link=None, extra_link=None, node_changes=None, cited=None, partner=False):
+        """*partner*: a partner's edge of the type (no ``edgeguard_managed``) joins the report to the target of the
+        dropped link (*drop_link*), which the link writer then leaves to the partner."""
         import report_link_audit as audit
         import report_links as rl
         from attack_revoked import load_revoked_ids
@@ -5468,6 +5470,8 @@ class _LinkedGraph:
         ctx = rl.build_link_context(reference=load_canonical_reference(), revoked=load_revoked_ids())
         self.nodes = []
         self.links: Dict[str, List[Dict[str, Any]]] = {}
+        self.partner: Set[Tuple[str, str, Tuple[Any, ...]]] = set()
+        self.partner_asked: List[Dict[str, Any]] = []
         for record, event, ts in records:
             ref = record["record_ref"]
             node = {
@@ -5501,6 +5505,8 @@ class _LinkedGraph:
             if drop_link and drop_link[0] == ref:
                 dropped = next(r for r in rows if r["type"] == drop_link[1])
                 rows = [r for r in rows if r is not dropped]
+                if partner:
+                    self.partner.add((dropped["type"], ref, tuple(dropped["key"])))
             if extra_link and extra_link[0] == ref:
                 rows.append({"record_ref": ref, "type": extra_link[1], "key": extra_link[2], "link_version": "x"})
             self.links[ref] = rows
@@ -5516,6 +5522,15 @@ class _LinkedGraph:
         if statement in rgc.TARGETS_EXIST_QUERIES.values():
             self.calls.append("exist")
             return [{"key": k} for k in params["keys"]]
+        for rel_type, query in rgc.PARTNER_EDGE_QUERIES.items():
+            if statement == query:
+                self.calls.append("partner")
+                self.partner_asked.extend({"type": rel_type, **p} for p in params["pairs"])
+                return [
+                    {"record_ref": p["ref"], "key": p["key"]}
+                    for p in params["pairs"]
+                    if (rel_type, p["ref"], tuple(p["key"])) in self.partner
+                ]
         if statement == rgc.ORACLE_REPORTS_QUERY:
             return [{"refs": [n["record_ref"] for n in self.nodes if n["label"] == _TR]}]
         if statement in (rgc.ORACLE_LINKED_QUERY, rgc.ORACLE_CITED_QUERY):
@@ -5604,6 +5619,32 @@ class TestReportMispChecks:
             plan = _check(rep, "report_links_match_misp_sample")["detail"]["plan"]
             assert plan["records_with_differences"] == 1 and plan["examples"][0]["record_ref"] == ref
             assert "CVE-2026-99999" not in json.dumps(plan), "counts only"
+
+    def test_a_planned_target_a_partners_edge_joins_is_counted_apart_and_passes_17p(self, vfb, monkeypatch):
+        """2026-11-28: a partner's edge of the type (no ``edgeguard_managed``) joins the report to a planned target, so
+        the link writer leaves the pair to the partner. 17p counts the target as ``partner_edge``, not as missing, and
+        passes, for a ThreatReport's and an advisory's link types alike; only the planned targets that are nodes
+        without a link are asked about. The same graph without the partner's edge fails."""
+        records = _live_records()
+        otx, ics = records[0][0]["record_ref"], records[2][0]["record_ref"]
+        for ref, rel_type in ((otx, "REPORTS_INDICATOR"), (ics, "ADVISES_ON_CVE")):
+            graph = _LinkedGraph(vfb, records, drop_link=(ref, rel_type), partner=True)
+            ((_t, _r, key),) = graph.partner
+            check = _check(self._run(vfb, monkeypatch, graph, _misp_reports(records)), "report_links_match_misp_sample")
+            plan = check["detail"]["plan"]
+            assert check["ok"] is True and plan["records_with_differences"] == 0, check
+            assert plan["by_type"][rel_type]["partner_edge"] == 1 and plan["by_type"][rel_type]["missing"] == 0
+            assert plan["by_type"][rel_type]["unresolved"] == 1, "the sync counts the member unresolved"
+            assert graph.partner_asked == [{"type": rel_type, "ref": ref, "key": list(key)}]
+            assert "hint" not in check["detail"]
+            without = _LinkedGraph(vfb, records, drop_link=(ref, rel_type))
+            check = _check(
+                self._run(vfb, monkeypatch, without, _misp_reports(records)), "report_links_match_misp_sample"
+            )
+            assert check["ok"] is False and check["detail"]["plan"]["by_type"][rel_type]["missing"] == 1
+        clean = _LinkedGraph(vfb, records)
+        self._run(vfb, monkeypatch, clean, _misp_reports(records))
+        assert "partner" not in clean.calls, "no planned target without a link: nothing is asked"
 
     def test_a_link_citing_other_names_than_the_plan_fails_17p(self, vfb, monkeypatch):
         """D1 (2026-11-28): 17p compares the names a malware family / actor link cites with the plan (a link an

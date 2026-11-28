@@ -1,8 +1,8 @@
 {
  "_provenance": {
-  "records": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 (writer at 13ec0ee), the 2026-11-27 pull (reports_all.jsonl of the verification notes); TLP:WHITE; derived: description replaced with a neutral text through report_records.build_record (new digest), every other field as MISP stored it",
-  "graph": "a throwaway Neo4j the sync of commit 643fd6c rebuilt from that MISP on 2026-11-28 (full sync, build_relationships, enrichment jobs), read-only over the HTTP Query API: the Malware and ThreatActor rows of the link context reads (CYPHER_FOLDED_FAMILIES_READ, CYPHER_LINK_ACTORS_READ) that the records' names reach, and per link type the planned targets that are nodes (TARGETS_EXIST_QUERIES)",
-  "per_record": "node: the report node's tlp, misp_event_ids and links_pending; stored_counters: its <kind>_linked and unresolved_<kind> counters as the sync wrote them; links: its EdgeGuard source_report links (RECORD_LINKS_QUERY: type, target key, cited_names). The node's record_digest equals the underived record's digest"
+  "records": "iMac MISP 2.5.50, GET /eventReports/index/context:all, 2026-11-27 (writer at 13ec0ee), the 2026-11-27 pull (reports_all.jsonl of the verification notes); TLP:WHITE; derived: description replaced with a neutral text through report_records.build_record (new digest), every other field as MISP stored it. Added later the same day: two more OTX records of that pull, derived the same way, and one CISA ICS record (record_fixture: kept whole in report_records_live_2026_11_27, the record MISP stored)",
+  "graph": "a throwaway Neo4j the sync of commit 643fd6c rebuilt from that MISP on 2026-11-28 (full sync, build_relationships, enrichment jobs), read-only over the HTTP Query API: the Malware and ThreatActor rows of the link context reads (CYPHER_FOLDED_FAMILIES_READ, CYPHER_LINK_ACTORS_READ) that the records' names reach, and per link type the planned targets that are nodes (TARGETS_EXIST_QUERIES). For the records added later: the read-only snapshot of that graph at 2026-11-28 20:50 UTC (per report node its properties, per record and link type the edge count and the links' link_version values) and the Technique ids of the 2026-11-27 entity read (824; for each of the snapshot's 3,147 OTX records, its planned technique ids without one are as many as its stored unresolved_techniques)",
+  "per_record": "node: the report node's tlp, misp_event_ids and links_pending; stored_counters: its <kind>_linked and unresolved_<kind> counters as the sync wrote them; links: its EdgeGuard source_report links (RECORD_LINKS_QUERY: type, target key, cited_names) with the link_version the graph holds (the snapshot: one version per record and type). The node's record_digest equals the underived record's digest. The links of the records added later are not read edge by edge: they are the planned targets the node's counters show linked (every planned indicator, CVE and sector; the techniques whose id is a Technique node), checked against the snapshot's edge count and link versions per type and against the counters"
  },
  "records": {
   "alienvault_otx:677f8f51560c6b5abcb3a87c": {
@@ -38,7 +38,8 @@
      [
       "apt32"
      ],
-     null
+     null,
+     "1d870c689b563974"
     ],
     [
      "REPORTS_INDICATOR",
@@ -46,7 +47,8 @@
       "hash",
       "11f5edabab708090b982d1fe423f2c0b"
      ],
-     null
+     null,
+     "b897a414454f2b0a"
     ],
     [
      "REPORTS_MALWARE",
@@ -55,126 +57,144 @@
      ],
      [
       "Cobalt Strike - S0154"
-     ]
+     ],
+     "c5a281f8f4336cd0"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1027"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1036"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1055"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1055.001"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1059"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1102.002"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1140"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1190"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1204.002"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1218"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1547.001"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1553.002"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1566"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1566.001"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1573"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1583.001"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1588.001"
      ],
-     null
+     null,
+     "03b5729583459c91"
     ]
    ],
    "record": {
@@ -273,7 +293,8 @@
       "domain",
       "jfk-files.com"
      ],
-     null
+     null,
+     "c0516450f6c491f5"
     ],
     [
      "REPORTS_INDICATOR",
@@ -281,7 +302,8 @@
       "domain",
       "jfk-files.org"
      ],
-     null
+     null,
+     "c0516450f6c491f5"
     ],
     [
      "REPORTS_INDICATOR",
@@ -289,7 +311,8 @@
       "domain",
       "rfkfiles.com"
      ],
-     null
+     null,
+     "c0516450f6c491f5"
     ],
     [
      "REPORTS_INDICATOR",
@@ -297,84 +320,96 @@
       "domain",
       "thejfkfiles.com"
      ],
-     null
+     null,
+     "c0516450f6c491f5"
     ],
     [
      "REPORTS_MALWARE",
      [
       "trojans"
      ],
-     null
+     null,
+     "91dac4977a81be4c"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1059"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1189"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1190"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1204"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1566"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1566.001"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1566.002"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1583"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1584"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1588.001"
      ],
-     null
+     null,
+     "bef1fc7991ac4f33"
     ]
    ],
    "record": {
@@ -483,7 +518,8 @@
       "domain",
       "rpc.syids.top"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_INDICATOR",
@@ -491,7 +527,8 @@
       "domain",
       "taspen.ahngo.cc"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_INDICATOR",
@@ -499,7 +536,8 @@
       "hash",
       "1963b78a98c24e106ba93168f69ad12914e339a155b797a4d6fb6e8ff88819ea"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_INDICATOR",
@@ -507,7 +545,8 @@
       "hash",
       "3ddefbacd77de58c226a388ad92125e1333a7211fc0b1d636dea778923190c4f"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_INDICATOR",
@@ -515,7 +554,8 @@
       "hash",
       "5b9bd063360912a57a1cde5c1980594703ab301161c9a91197bff76352410df0"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_INDICATOR",
@@ -523,49 +563,56 @@
       "hash",
       "c4a4c485660abe8286c58d2f6c8bb7e2e698db305761e703987efc6653c2ec25"
      ],
-     null
+     null,
+     "174f6b825db824e7"
     ],
     [
      "REPORTS_MALWARE",
      [
       "banking trojan"
      ],
-     null
+     null,
+     "aa5f250a6ed0eb8b"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1056.001"
      ],
-     null
+     null,
+     "4cb37ee712a3b86c"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1059.007"
      ],
-     null
+     null,
+     "4cb37ee712a3b86c"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1204.001"
      ],
-     null
+     null,
+     "4cb37ee712a3b86c"
     ],
     [
      "REPORTS_TECHNIQUE",
      [
       "T1563.001"
      ],
-     null
+     null,
+     "4cb37ee712a3b86c"
     ],
     [
      "STATES_TARGETED_SECTOR",
      [
       "finance"
      ],
-     null
+     null,
+     "262fb3746559fcb6"
     ]
    ],
    "record": {
@@ -642,6 +689,529 @@
     "indicator_count": 6,
     "digest": "635a54c94a37bf5ff21c6dcccf48011ada425cf0e3c4f65db3b9b648e0580fce"
    }
+  },
+  "alienvault_otx:6ac52c8896a61ee777d4aee5": {
+   "why": "the sync counts 1 unresolved technique: T1441, an ATT&CK Mobile id the revoked map translates to T1475, which has no node (and T1145 to T1552.004, which has one)",
+   "misp_event_id": "137",
+   "misp_report_id": "39",
+   "misp_report_uuid": "0ebc506d-78bc-5027-b86e-2a6dc1a632a4",
+   "node": {
+    "tlp": "white",
+    "misp_event_ids": [
+     "137"
+    ],
+    "links_pending": false
+   },
+   "stored_counters": {
+    "actors_linked": 0,
+    "cves_linked": 0,
+    "indicators_linked": 2,
+    "malware_linked": 0,
+    "sectors_linked": 0,
+    "techniques_linked": 2,
+    "unresolved_actors": 0,
+    "unresolved_cves": 0,
+    "unresolved_indicators": 0,
+    "unresolved_malware": 0,
+    "unresolved_sectors": 0,
+    "unresolved_techniques": 1,
+    "unresolved_total": 1
+   },
+   "links": [
+    [
+     "REPORTS_INDICATOR",
+     [
+      "hash",
+      "923641364ef0ce3a6f1d944890244082b8c7f29c9600c0433b2a0ca9822c0608"
+     ],
+     null,
+     "f27e4e1c9af06ad6"
+    ],
+    [
+     "REPORTS_INDICATOR",
+     [
+      "hash",
+      "c9335bb8a21bd2c568d03b040fb86a0e72145691e54a33495ee0cfaac55835dc"
+     ],
+     null,
+     "f27e4e1c9af06ad6"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1078.004"
+     ],
+     null,
+     "19bc95254392022e"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1552.004"
+     ],
+     null,
+     "19bc95254392022e"
+    ]
+   ],
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6ac52c8896a61ee777d4aee5",
+    "record_ref": "alienvault_otx:6ac52c8896a61ee777d4aee5",
+    "url": "https://otx.alienvault.com/pulse/6ac52c8896a61ee777d4aee5",
+    "title": "Beyond valid credentials: How exposed AWS keys are tested for Amazon Bedrock access",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-10-06T17:14:48.300000+00:00",
+    "last_modified": "2026-11-05T17:01:52+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [],
+    "targeted_countries": [],
+    "tags": [
+     "amazon bedrock",
+     "anthropic claude",
+     "aws",
+     "cloud security",
+     "credential harvesting",
+     "credential validation",
+     "llm",
+     "token-jacking"
+    ],
+    "references": [
+     "https://securitylabs.datadoghq.com/articles/beyond-valid-credentials-how-exposed-aws-keys-are-tested-for-amazon-bedrock-access"
+    ],
+    "adversary": null,
+    "malware_families": [],
+    "attack_ids": [
+     "T1078.004",
+     "T1145",
+     "T1441"
+    ],
+    "cve_ids": [],
+    "indicators": [
+     [
+      "sha256",
+      "923641364ef0ce3a6f1d944890244082b8c7f29c9600c0433b2a0ca9822c0608"
+     ],
+     [
+      "sha256",
+      "c9335bb8a21bd2c568d03b040fb86a0e72145691e54a33495ee0cfaac55835dc"
+     ]
+    ],
+    "indicator_count": 2,
+    "digest": "c077a4ba825a1cabd77392ab00ee233a031acae6394641a9feccab8e2318e545"
+   }
+  },
+  "alienvault_otx:6ae9ac6e66c89c6be4d99928": {
+   "why": "two CVEs, two targeted sectors and 18 techniques (T1562.003 translated to T1690), all linked: the sync counts 0 for every type",
+   "misp_event_id": "137",
+   "misp_report_id": "64",
+   "misp_report_uuid": "ea525ce2-4184-5df4-b704-1f03ea76a9ef",
+   "node": {
+    "tlp": "white",
+    "misp_event_ids": [
+     "137"
+    ],
+    "links_pending": false
+   },
+   "stored_counters": {
+    "actors_linked": 0,
+    "cves_linked": 2,
+    "indicators_linked": 4,
+    "malware_linked": 0,
+    "sectors_linked": 2,
+    "techniques_linked": 18,
+    "unresolved_actors": 0,
+    "unresolved_cves": 0,
+    "unresolved_indicators": 0,
+    "unresolved_malware": 0,
+    "unresolved_sectors": 0,
+    "unresolved_techniques": 0,
+    "unresolved_total": 0
+   },
+   "links": [
+    [
+     "REPORTS_CVE",
+     [
+      "CVE-2019-17558"
+     ],
+     null,
+     "555349afd5552e06"
+    ],
+    [
+     "REPORTS_CVE",
+     [
+      "CVE-2026-58115"
+     ],
+     null,
+     "555349afd5552e06"
+    ],
+    [
+     "REPORTS_INDICATOR",
+     [
+      "hash",
+      "4662660a5924cc8f09736d32ca1b8d8728d8e69805e7d1e8c9efdbdffa3cf0f1"
+     ],
+     null,
+     "724de607a59df2a6"
+    ],
+    [
+     "REPORTS_INDICATOR",
+     [
+      "ipv4",
+      "45.194.90.57"
+     ],
+     null,
+     "724de607a59df2a6"
+    ],
+    [
+     "REPORTS_INDICATOR",
+     [
+      "url",
+      "http://45.194.90.57:38472/.sys_update"
+     ],
+     null,
+     "724de607a59df2a6"
+    ],
+    [
+     "REPORTS_INDICATOR",
+     [
+      "url",
+      "http://85.215.73.250:8080/bot-linux-amd64"
+     ],
+     null,
+     "724de607a59df2a6"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1027"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1036"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1036.005"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1059"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1059.004"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1070.006"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1071.001"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1078"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1102"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1105"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1140"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1190"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1505.003"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1569.002"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1583.001"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1608.001"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1608.004"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "REPORTS_TECHNIQUE",
+     [
+      "T1690"
+     ],
+     null,
+     "eda870f2887816fe"
+    ],
+    [
+     "STATES_TARGETED_SECTOR",
+     [
+      "energy"
+     ],
+     null,
+     "bb96aa1fcaf92a5e"
+    ],
+    [
+     "STATES_TARGETED_SECTOR",
+     [
+      "healthcare"
+     ],
+     null,
+     "bb96aa1fcaf92a5e"
+    ]
+   ],
+   "record": {
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "record_id": "6ae9ac6e66c89c6be4d99928",
+    "record_ref": "alienvault_otx:6ae9ac6e66c89c6be4d99928",
+    "url": "https://otx.alienvault.com/pulse/6ae9ac6e66c89c6be4d99928",
+    "title": "Exploitation Targeting Node-RED, a Tool Embedded in ICS Products",
+    "description": "Neutral description of a derived test fixture: the pulse's own description is not kept here. The record's other fields are as MISP stored them.",
+    "published": "2026-11-03T09:42:06.626000+00:00",
+    "last_modified": "2026-11-03T09:50:57.777000+00:00",
+    "revision": 2,
+    "tlp": "white",
+    "author": "AlienVault",
+    "industries": [
+     "Agriculture",
+     "Energy",
+     "Government",
+     "Healthcare",
+     "Manufacturing"
+    ],
+    "targeted_countries": [],
+    "tags": [
+     "critical infrastructure",
+     "cve-2026-58115",
+     "exploitation",
+     "ics",
+     "industrial control systems",
+     "linux bot",
+     "node-red",
+     "ot"
+    ],
+    "references": [
+     "https://www.vulncheck.com/blog/exploitation-targeting-node-red"
+    ],
+    "adversary": null,
+    "malware_families": [],
+    "attack_ids": [
+     "T1027",
+     "T1036",
+     "T1036.005",
+     "T1059",
+     "T1059.004",
+     "T1070.006",
+     "T1071.001",
+     "T1078",
+     "T1102",
+     "T1105",
+     "T1140",
+     "T1190",
+     "T1505.003",
+     "T1562.003",
+     "T1569.002",
+     "T1583.001",
+     "T1608.001",
+     "T1608.004"
+    ],
+    "cve_ids": [
+     "CVE-2019-17558",
+     "CVE-2026-58115"
+    ],
+    "indicators": [
+     [
+      "ip-dst",
+      "45.194.90.57"
+     ],
+     [
+      "sha256",
+      "4662660a5924cc8f09736d32ca1b8d8728d8e69805e7d1e8c9efdbdffa3cf0f1"
+     ],
+     [
+      "url",
+      "http://45.194.90.57:38472/.sys_update"
+     ],
+     [
+      "url",
+      "http://85.215.73.250:8080/bot-linux-amd64"
+     ],
+     [
+      "vulnerability",
+      "CVE-2019-17558"
+     ],
+     [
+      "vulnerability",
+      "CVE-2026-58115"
+     ]
+    ],
+    "indicator_count": 6,
+    "digest": "4000acbced9252fc6833620e020ef430beb9258db6c96f36f15dc38b554340f4"
+   }
+  },
+  "cisa_ics:ICSA-26-281-02": {
+   "why": "a CISA ICS advisory: six CVEs and one deployment sector, all linked; the sync counts 0 for both types",
+   "misp_event_id": "152",
+   "misp_report_id": "3946",
+   "misp_report_uuid": "286d25ec-e99b-5bd4-8e6e-f5d2ec7ae2b4",
+   "node": {
+    "tlp": "white",
+    "misp_event_ids": [
+     "152"
+    ],
+    "links_pending": false
+   },
+   "stored_counters": {
+    "cves_linked": 6,
+    "sectors_linked": 1,
+    "unresolved_cves": 0,
+    "unresolved_sectors": 0,
+    "unresolved_total": 0
+   },
+   "links": [
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-100730"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-101022"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-104629"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-105278"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-105281"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "ADVISES_ON_CVE",
+     [
+      "CVE-2026-85479"
+     ],
+     null,
+     "d421d05eabc71e39"
+    ],
+    [
+     "STATES_DEPLOYMENT_SECTOR",
+     [
+      "energy"
+     ],
+     null,
+     "1c6b29105c1c472a"
+    ]
+   ],
+   "record_fixture": "report_records_live_2026_11_27/records/cisa_ics_ics_multi_cve_remediations.json"
   }
  },
  "graph": {
@@ -700,11 +1270,35 @@
     ],
     [
      "hash",
+     "4662660a5924cc8f09736d32ca1b8d8728d8e69805e7d1e8c9efdbdffa3cf0f1"
+    ],
+    [
+     "hash",
      "5b9bd063360912a57a1cde5c1980594703ab301161c9a91197bff76352410df0"
     ],
     [
      "hash",
+     "923641364ef0ce3a6f1d944890244082b8c7f29c9600c0433b2a0ca9822c0608"
+    ],
+    [
+     "hash",
      "c4a4c485660abe8286c58d2f6c8bb7e2e698db305761e703987efc6653c2ec25"
+    ],
+    [
+     "hash",
+     "c9335bb8a21bd2c568d03b040fb86a0e72145691e54a33495ee0cfaac55835dc"
+    ],
+    [
+     "ipv4",
+     "45.194.90.57"
+    ],
+    [
+     "url",
+     "http://45.194.90.57:38472/.sys_update"
+    ],
+    [
+     "url",
+     "http://85.215.73.250:8080/bot-linux-amd64"
     ]
    ],
    "REPORTS_MALWARE": [
@@ -731,6 +1325,9 @@
      "T1036"
     ],
     [
+     "T1036.005"
+    ],
+    [
      "T1055"
     ],
     [
@@ -743,10 +1340,31 @@
      "T1059"
     ],
     [
+     "T1059.004"
+    ],
+    [
      "T1059.007"
     ],
     [
+     "T1070.006"
+    ],
+    [
+     "T1071.001"
+    ],
+    [
+     "T1078"
+    ],
+    [
+     "T1078.004"
+    ],
+    [
+     "T1102"
+    ],
+    [
      "T1102.002"
+    ],
+    [
+     "T1105"
     ],
     [
      "T1140"
@@ -770,7 +1388,13 @@
      "T1218"
     ],
     [
+     "T1505.003"
+    ],
+    [
      "T1547.001"
+    ],
+    [
+     "T1552.004"
     ],
     [
      "T1553.002"
@@ -788,6 +1412,9 @@
      "T1566.002"
     ],
     [
+     "T1569.002"
+    ],
+    [
      "T1573"
     ],
     [
@@ -801,11 +1428,59 @@
     ],
     [
      "T1588.001"
+    ],
+    [
+     "T1608.001"
+    ],
+    [
+     "T1608.004"
+    ],
+    [
+     "T1690"
     ]
    ],
    "STATES_TARGETED_SECTOR": [
     [
+     "energy"
+    ],
+    [
      "finance"
+    ],
+    [
+     "healthcare"
+    ]
+   ],
+   "REPORTS_CVE": [
+    [
+     "CVE-2019-17558"
+    ],
+    [
+     "CVE-2026-58115"
+    ]
+   ],
+   "ADVISES_ON_CVE": [
+    [
+     "CVE-2026-100730"
+    ],
+    [
+     "CVE-2026-101022"
+    ],
+    [
+     "CVE-2026-104629"
+    ],
+    [
+     "CVE-2026-105278"
+    ],
+    [
+     "CVE-2026-105281"
+    ],
+    [
+     "CVE-2026-85479"
+    ]
+   ],
+   "STATES_DEPLOYMENT_SECTOR": [
+    [
+     "energy"
     ]
    ]
   }
