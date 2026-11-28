@@ -39,7 +39,7 @@ Several numbers (**200**, **500**) appear across EdgeGuard docs and code. They c
 
 VirusTotal stays within `EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN` (60) lookups per run, below the 200, so in effect `EDGEGUARD_INCREMENTAL_LIMIT` cuts OTX, where it counts the distinct pulses modified after the cursor, oldest first, and leaves the rest to the next run ([COLLECTORS.md](COLLECTORS.md#scheduled-runs-limit-and-cursor)). `docker-compose.yml` forwards the eight source caps above (the seven `*_MAX_PER_RUN` caps and `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN`) and `EDGEGUARD_KEV_MAX_EDITS_PER_RUN`, but not `EDGEGUARD_INCREMENTAL_LIMIT` or `EDGEGUARD_MAX_ENTRIES`, so on that deployment `.env` does not change the two generic limits.
 
-**Metadata comment budget.** Each indicator's `OTX_META` or `TF_META` comment is held to 4,000 characters without breaking its JSON; the order in which lists and strings are shortened is in [MISP_SOURCES.md § Metadata Comment Prefixes](MISP_SOURCES.md#metadata-comment-prefixes). The list-source fields of `TF_META` are written whole and only this budget shortens them.
+**Metadata comment budget.** Each indicator's `OTX_META` or `TF_META` comment is held to 4,000 characters without breaking its JSON; the order in which lists and strings are shortened is in [MISP_SOURCES.md § Metadata Comment Prefixes](MISP_SOURCES.md#metadata-comment-prefixes). The list-source fields of `TF_META` are written whole and only this budget shortens them. The sync lifts them into the graph within the caps of their facts (`src/feed_facts.py`: lists at most 50 entries, as the single-item writer's array cap; strings up to 32-500 characters by fact; ports 1-65535, scores 0-100), which every value of the test instance's MISP met on 2026-11-28; a value over a cap is left out and counted (`[FEED-FACT]`, [COLLECTORS.md § Feed metadata](COLLECTORS.md#feed-metadata-that-reaches-the-indicator-node)), never cut, and MISP keeps it.
 
 **Other text budgets.** A CVE's `NVD_META` comment holds at most 32,768 bytes ([MISP_SOURCES.md § NVD_META](MISP_SOURCES.md#nvd_meta-cve-records)). An ATT&CK comment holds its `MITRE_*` block and up to 8,000 characters of ATT&CK's description. The sync cuts a description it writes to the graph to 1,000 characters (`CVE`, `Vulnerability`) or 500 (`Technique`, `Tactic`, `ThreatActor`, `Malware`, `Tool`), after stripping markup (`src/text_caps.py`). MISP keeps the text the collector sent.
 
@@ -105,10 +105,11 @@ VirusTotal stays within `EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN` (60) lookups 
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Metadata comment budget: the sync's own caps on the list-source facts it lifts (left out and counted, never cut).
 - 2026-11-08 — `EDGEGUARD_MISP_PAGED_FETCH_ABOVE` row: an event fetched whole is read as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters, with the `[MISP-VIEW-FALLBACK]` read with them when MISP refuses the request.
 - 2026-11-08 — Report records: 100 per `push_reports` call, `EDGEGUARD_REPORT_MAX_INDICATORS`, `EDGEGUARD_MISP_REPORT_THROTTLE_SEC` and `EDGEGUARD_REPORT_PENDING_MAX_DAYS`, the `report_pending` reads per run, and the `-reports` event of a day whose event is over the split limit. Text budgets: `NVD_META` 32,768 bytes, ATT&CK descriptions up to 8,000 characters, graph descriptions cut to 1,000 (CVE, Vulnerability) or 500 characters (entities).
 - 2026-11-07 — The ThreatFox cap counts IOC records, merged per value afterwards; the metadata comment budget points to its shrink order.

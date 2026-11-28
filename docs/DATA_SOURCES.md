@@ -74,7 +74,7 @@
 
 **What we get:**
 - SSL certificate SHA1 fingerprints, stored as MISP `x509-fingerprint-sha1` attributes and `x509-fingerprint-sha1` Indicators
-- Listing reason (for example `Dridex C&C`), written to MISP verbatim with its role (`threat_type`: `botnet_cc` for "C&C", `payload_delivery` for "malware distribution") and its family part (`listing_family`, the list's own label, which may name an actor or a product; none for a category word such as "Malware C&C" or "Ransomware C&C" and for a word the list uses for a kind of server such as "Spambot C&C") kept apart, and the certificate's page as `reference`. No `malware_family` is emitted and no graph link is made from the listing family ([COLLECTORS.md § 7](COLLECTORS.md#ssl-blacklist-what-reaches-the-graph))
+- Listing reason (for example `Dridex C&C`), written to MISP verbatim with its role (`threat_type`: `botnet_cc` for "C&C", `payload_delivery` for "malware distribution") and its family part (`listing_family`, the list's own label, which may name an actor or a product; none for a category word such as "Malware C&C" or "Ransomware C&C" and for a word the list uses for a kind of server such as "Spambot C&C") kept apart, and the certificate's page as `reference`; all four are properties of the certificate's SSL Blacklist `SOURCED_FROM` edge. No `malware_family` is emitted and no graph link is made from the listing family ([COLLECTORS.md § 7](COLLECTORS.md#ssl-blacklist-what-reaches-the-graph))
 
 **How classified:**
 - Keyword detector on the listing reason; no malware family is mapped to a sector by name (Method 2 below), so the rows are tagged Global
@@ -98,8 +98,8 @@
 
 **What we get:**
 - Malware distribution URLs
-- Threat type (malware_download, etc.)
-- Tags
+- Threat type (`malware_download`, `c2`), the feed's tags (the CSV's comma string, split: `feed_tags`), the reporter and the URLhaus entry page (`reference`) on the URL's URLhaus `SOURCED_FROM` edge; the entry id as `source_refs` (`urlhaus:<id>`)
+- The URL status (`online` / `offline`) as of the first report (`url_status` with `values_as_of` on the edge; the Indicator's `url_status` follows the edge) and the last-online date (`Indicator.last_online`)
 
 **How classified:**
 - `detect_zones_from_text()` is called on threat names and tags to determine zone
@@ -177,7 +177,7 @@
 
 **What we get:**
 - sha256 (the indicator)
-- The sample's md5, sha1, file name (as the export gives it) and file type guess, in MISP as the `TF_META` keys `file_md5`, `file_sha1`, `file_name` and `file_type`, each only when the export gives it; the sync does not read these keys. The file type is also the item's tag (`TF_META.tags`, kept in the `raw_data` of the `SOURCED_FROM` edge)
+- The sample's md5, sha1, file name (as the export gives it) and file type guess, in MISP as the `TF_META` keys `file_md5`, `file_sha1`, `file_name` and `file_type`, each only when the export gives it. The md5 and sha1 are the hash Indicator's `file_md5` and `file_sha1`, the file type the MalwareBazaar edge's `file_type`; the file name (a lure name) stays in MISP. The file type is also the item's tag (`TF_META.tags`, kept in the `raw_data` of the `SOURCED_FROM` edge)
 - Family label (`signature`, "n/a" when unknown) → `malware_family` → `Indicator → Malware` `INDICATES` edges (`match_type = malware_family`), the same path as the ThreatFox family
 - Reporter and the sample page URL (`reporter`, `reference` in `TF_META`), which the sync writes as `Indicator` properties; the MIME type is not stored
 - `first_seen_utc` as source-truthful `first_seen` (tz-aware UTC)
@@ -255,7 +255,7 @@ MISP is the staging hub every collector pushes into (361,546 attributes after th
 **What we get:**
 - C&C server IPs
 - Malware family (QakBot, BumbleBee, TrickBot, Emotet, Dridex, Pikabot) — carried to MISP and Neo4j, where it links the indicator to the `Malware` node (`INDICATES`)
-- Last-online date as `Indicator.last_online` and as the source-reported last-seen time; every port, every family and the status kept with the source record (in MISP as `ports`, `families`, `c2_status`, as the run that first wrote the address read them). Servers not seen online in the last 30 days are published at low confidence with the MISP detection flag cleared (see docs/COLLECTORS.md § 7)
+- Last-online date as `Indicator.last_online` and as the source-reported last-seen time; every port, every family and the status as the run that first wrote the address read them, on the address's Feodo Tracker `SOURCED_FROM` edge (`ports`, `malware_families`, `c2_status` with `values_as_of`). Servers not seen online in the last 30 days are published at low confidence with the MISP detection flag cleared (see docs/COLLECTORS.md § 7)
 
 **Per-run cap:** a run reports every server of the list it reads (the 30-day list daily, the complete history on a baseline), up to `EDGEGUARD_FEODO_MAX_PER_RUN` (default 15,000 servers, about twice the history). A run whose list is longer keeps the servers seen online most recently and logs a warning.
 
@@ -298,7 +298,7 @@ MISP is the staging hub every collector pushes into (361,546 attributes after th
 | Classification | ✅ `detect_zones_from_text()` on country code, ISP, usage type and domain |
 
 **What we get:**
-- IP addresses with AbuseIPDB's confidence score (`confidence_score` = score / 100; the 0-100 score itself as `abuse_confidence_score` in MISP), the address's country (`ip_country_code`, never a targeted country) and `lastReportedAt` (the source-reported last-seen time; the endpoint gives no first-seen date)
+- IP addresses with AbuseIPDB's confidence score (`confidence_score` = score / 100; the 0-100 score itself as `abuse_confidence_score`, as of `values_as_of`), the address's country (`ip_country_code`, never a targeted country), both on the address's AbuseIPDB `SOURCED_FROM` edge, and `lastReportedAt` (the source-reported last-seen time; the endpoint gives no first-seen date)
 
 **Plan limits and the per-run cap:** the collector makes at most one blacklist request per run: the daily run at most one, a baseline at most one more, and none when a run reuses the answer fetched earlier on the same UTC day (the free plan allows 5 blacklist requests per UTC day; the daily and the baseline runs share one cache key, [COLLECTORS.md § 5](COLLECTORS.md#5-abuseipdb-collector), "Blacklist quota and cached answer"). The cap `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` (default 10,000), not `EDGEGUARD_INCREMENTAL_LIMIT`, is that request's `limit`, because the stored copy of an address a run leaves out is not refreshed and ages while the blacklist still lists it; the cap changes the size of the answer, not the number of requests. 10,000 is the most one request returns on the free plan (`AbuseIPDBCollector.BLACKLIST_MAX_PER_REQUEST`), so a larger value has no effect until that ceiling is raised for a plan that returns more. AbuseIPDB chooses which addresses fill the request; an answer longer than the request keeps the addresses reported most recently. The live source key check uses the `check` endpoint (1,000 a day on the free plan), not the blacklist ([COLLECTORS.md § 5](COLLECTORS.md#5-abuseipdb-collector)).
 
@@ -341,6 +341,7 @@ _Last updated: 2026-11-28_
 ## History
 
 - 2026-11-28 — CISA KEV (§ 4), NVD (§ 6), MITRE ATT&CK (§ 5), CWE list (§ 9b): the source facts MISP holds are node properties: KEV's texts, ids and names, NVD's analysis state, tagged URLs, CNA names and CVSS scorers, ATT&CK's platforms, domains and page URL; a CISA ICS record's CWE names come from the pinned list at sync.
+- 2026-11-28 — SSL Blacklist, URLhaus, MalwareBazaar, Feodo Tracker and AbuseIPDB: the source's own facts are on its `SOURCED_FROM` edge (time-variant values as of `values_as_of`), the md5 and sha1 of a sample on the hash Indicator; the lure file name stays in MISP (the text said the sync did not read these keys).
 - 2026-11-08 — MITRE ATT&CK (§ 5): the software galaxy tag (`mitre-software` when the MISP has it); an object's ATT&CK id from its `mitre-ics-attack` reference when it has no `mitre-attack` one (19 deprecated ICS objects); ATT&CK for ICS 20.1 counts; the casing MISP gives platform tags.
 - 2026-11-08 — OTX: a defanged indicator value is refanged before the push, as MISP stores it; the report record lists exactly the pairs pushed to MISP (a URL repeated with another case of its host was listed twice); the pulse's lists reach its items without blank items.
 - 2026-11-08 — CISA ICS Advisories is active by default (`EDGEGUARD_ENABLE_CISA_ICS` defaults to `true`; `false` turns it off): 11 active sources, 1 flag-guarded. OTX: one report record per pulse in MISP; the text of an amber, amber+strict or red pulse, or of one without a known TLP, stays off its indicators. MITRE ATT&CK (§ 5): whole descriptions, platforms, domains, aliases and ATT&CK's galaxy tags in MISP, and what the graph keeps of them. MalwareBazaar (§ 4c): the MISP keys of the sample's file facts (`file_md5`, `file_sha1`, `file_name`, `file_type`, which the sync does not read) and of the reporter and sample page; the MIME type is not stored. CISA ICS (§ 4b): the CVE description (advisory id and title, then the vulnerability's summary note) is whole in MISP; the graph holds at most 1,000 characters.

@@ -69,7 +69,13 @@ MITRE nodes carry no such claim at all), when an ATT&CK id of an indicator's OTX
 Since 2026-11-02 it also fails when an indicator whose feed family label names Malware nodes, as
 ``build_relationships`` step 9 finds them (``src/family_resolution.py``), lacks its ``INDICATES`` labelled
 ``malware_family`` to one of them, reports the labels that name no node, and lists the Malware nodes from
-another source than MITRE that are named after an ATT&CK Tool, with their ``INDICATES`` counts.
+another source than MITRE that are named after an ATT&CK Tool, with their ``INDICATES`` counts. Since 2026-11-28 it
+judges the list-source facts the sync lifts from ``TF_META`` (``src/feed_facts.py``): it fails when fewer than 99% of a
+list source's Indicator edges carry a fact every item of that source gives (``list_source_edge_facts``), when a fact
+holds an empty or wrongly typed, out-of-range or over-cap value (``feed_fact_shapes``), and when a fact sits where it
+never belongs: on the edge of another source or of a node that is not an Indicator, a file fact on a node that is not a
+hash, a node ``ip_country_code``, a URLhaus Indicator whose ``url_status`` differs from its edge's, an empty rule list
+(``feed_fact_precision``).
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
