@@ -1219,8 +1219,9 @@ def _nvd_meta_digest_of_comment(comment: Any) -> Optional[str]:
     return nvd_meta_digest(meta) if meta is not None else None
 
 
-# 2026-11-07: the source facts of a CVE record that ``NVD_META`` holds for the sync to lift later (the NVD and KEV
-# collectors' items; ``create_vulnerability_attribute`` writes each key only when the item carries a value). The
+# 2026-11-07: the source facts of a CVE record that ``NVD_META`` holds (the NVD and KEV collectors' items;
+# ``create_vulnerability_attribute`` writes each key only when the item carries a value). The sync lifts them onto
+# the CVE node (2026-11-28, ``cve_source_facts``), within these bounds. The
 # writer re-checks every value: a value of the wrong shape is left out, and a string over its bound is left out
 # whole, never cut (a cut URL is a broken link, a cut name names something else).
 _MAX_META_REFERENCES = 1000  # every reference of the largest real record (341, 171 URLs) and far more
@@ -3637,17 +3638,11 @@ class MISPWriter:
             # PR-N13 (2026-04-21 pre-baseline audit Fix #3): preserve
             # ``version_constraints`` (up to 10 per-CPE range entries)
             # and ``status`` (active / rejected list) through the MISP
-            # round-trip. Pre-PR-N13 both fields were emitted by
-            # ``nvd_collector.py`` (version_constraints at line 975,
-            # status at lines 892+924) but OMITTED here, so every
-            # NVD CVE reached Neo4j with ``version_constraints=None``
-            # and ``status=default``. ``neo4j_client.merge_cve``
-            # already consumes both fields when present (live
-            # JSON-serialize logic at ~line 2389-2431); this closes
-            # the collector-side drop so Neo4j actually sees them.
-            # ``status=["rejected"]`` is especially important — a
-            # withdrawn/duplicate CVE otherwise silently lands as if
-            # active, polluting downstream triage queues.
+            # round-trip. ``status`` reaches the CVE node
+            # (``status=["rejected"]``: a withdrawn or duplicate CVE must
+            # not land as if active). 2026-11-28: the version ranges stay
+            # in MISP only; the sync does not read them (no writer of the
+            # graph used them).
             "version_constraints": vuln.get("version_constraints", []),
             "status": vuln.get("status", []),
             # 2026-10: CISA's SSVC decision points from NVD's record (``nvd_collector.cisa_ssvc``):
@@ -3668,11 +3663,11 @@ class MISPWriter:
         ics_sectors = _bounded_strings(vuln.get("ics_sectors"), _MAX_ICS_SECTORS, _MAX_ICS_SECTOR_CHARS)
         if ics_sectors:
             nvd_fields["ics_sectors"] = ics_sectors
-        # 2026-11-07: source facts MISP holds for the sync to lift later, each only when the item carries a value,
-        # so a record without them keeps its NVD_META (and its digest) unchanged. NVD: its analysis state, every
-        # reference with its tags, the CNA's vendor / product pairs, who scored each CVSS payload. KEV: CISA's
-        # notes (whole), CWE ids and forensic-triage flag. Both: the names of the CWE ids and the CWE version that
-        # named them (the pinned MITRE list, ``cwe_names``).
+        # 2026-11-07: source facts MISP holds, each only when the item carries a value, so a record without them keeps
+        # its NVD_META (and its digest) unchanged; the sync lifts them onto the CVE node (2026-11-28). NVD: its
+        # analysis state, every reference with its tags, the CNA's vendor / product pairs, who scored each CVSS
+        # payload. KEV: CISA's notes (whole), CWE ids and forensic-triage flag. Both: the names of the CWE ids and the
+        # CWE version that named them (the pinned MITRE list, ``cwe_names``).
         new_fields: Dict[str, Any] = {
             "nvd_vuln_status": _meta_short_string(vuln.get("nvd_vuln_status"), _META_SHORT_STRINGS["nvd_vuln_status"]),
             "references": _meta_references(vuln.get("references")),

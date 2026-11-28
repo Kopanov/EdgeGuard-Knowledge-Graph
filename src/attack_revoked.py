@@ -96,6 +96,18 @@ class RevokedAttackIds:
         live = {self.successor_names[s].casefold() for s in section.values() if self.successor_names.get(s)}
         return sorted(self.names[r] for r in section if self.names.get(r) and self.names[r].casefold() not in live)
 
+    def predecessors(self, section: str) -> Dict[str, List[str]]:
+        """``{successor id: sorted revoked ids}`` of one section (``techniques``, ``groups`` or ``software``): the
+        ids ATT&CK revoked in favour of each successor (2026-11-28; a node's ``revoked_ids``,
+        ``build_relationships``). Empty when the map is not loaded; an unknown section raises ``ValueError``."""
+        if section not in _SECTIONS:
+            raise ValueError(f"unknown section {section!r} (expected one of {sorted(_SECTIONS)})")
+        mapping: Mapping[str, str] = getattr(self, section)
+        out: Dict[str, List[str]] = {}
+        for revoked_id, successor in mapping.items():
+            out.setdefault(successor, []).append(revoked_id)
+        return {successor: sorted(ids) for successor, ids in sorted(out.items())}
+
 
 _cache: Dict[str, RevokedAttackIds] = {}
 

@@ -131,6 +131,7 @@ from urllib.parse import quote
 import stix2
 
 from attack_revoked import load_revoked_ids
+from attack_urls import ATTACK_URL_PATHS
 
 logger = logging.getLogger(__name__)
 
@@ -827,15 +828,9 @@ _RECORD_URL_TEMPLATES: Dict[str, str] = {
     "threatfox": "https://threatfox.abuse.ch/ioc/{id}/",
     "urlhaus": "https://urlhaus.abuse.ch/url/{id}/",
 }
-# ATT&CK id prefix → page (``TA`` before ``T``); sub-technique ``T1566.001`` → ``T1566/001``.
-_ATTACK_URL_PATHS: Tuple[Tuple[str, str], ...] = (
-    ("TA", "tactics"),
-    ("T", "techniques"),
-    ("G", "groups"),
-    ("S", "software"),
-    ("M", "mitigations"),
-    ("C", "campaigns"),
-)
+# ATT&CK id prefix → page (``TA`` before ``T``); sub-technique ``T1566.001`` → ``T1566/001``. 2026-11-28: the table
+# lives in ``attack_urls``, which the sync's ``attack_url`` node property reads too.
+_ATTACK_URL_PATHS: Tuple[Tuple[str, str], ...] = ATTACK_URL_PATHS
 # An ATT&CK software id (``S0039``): a tool carries it as its ``mitre-attack`` external reference.
 _ATTACK_SOFTWARE_ID_RE = re.compile(r"^S\d{4}$")
 # Bounds per SRO: an OTX-reported link can name hundreds of pulses.

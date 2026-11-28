@@ -332,26 +332,30 @@ class TestMergeOnNeo4j:
         client, driver = graph
         with driver.session() as session:
             session.run(
-                "MATCH (a:ThreatActor {name: 'clop'}) SET a.description = 'MISP text', a.description_source = 'misp'"
+                "MATCH (a:ThreatActor {name: 'clop'}) SET a.description = 'MISP text', a.description_source = 'misp', "
+                "a.description_truncated = false, a.description_length = 9"
             )
             session.run(
                 "MATCH (a:ThreatActor {name: 'cl0p'}) SET a.description = 'Core Ideas text', "
-                "a.description_source = 'coreideas'"
+                "a.description_source = 'coreideas', a.description_truncated = true, a.description_length = 812"
             )
             session.run("MATCH (a:ThreatActor {name: 'apt28'}) SET a.description = 'legacy text'")
             session.run(
                 "MATCH (a:ThreatActor {name: 'fancy bear'}) SET a.description = 'other MISP text', "
-                "a.description_source = 'misp'"
+                "a.description_source = 'misp', a.description_truncated = false, a.description_length = 15"
             )
         assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 2
         rows = _rows(
             driver,
             "MATCH (a:ThreatActor) WHERE a.name IN ['clop', 'apt28'] "
-            "RETURN a.name AS name, a.description AS description, a.description_source AS source",
+            "RETURN a.name AS name, a.description AS description, a.description_source AS source, "
+            "a.description_truncated AS truncated, a.description_length AS length",
         )
-        assert {r["name"]: (r["description"], r["source"]) for r in rows} == {
-            "clop": ("Core Ideas text", "coreideas"),
-            "apt28": ("legacy text", None),
+        # 2026-11-28: the description's flags are those of the kept description, here a duplicate's (cl0p), and a
+        # kept description written before the flags has none (apt28: the duplicate's flags are not taken).
+        assert {r["name"]: (r["description"], r["source"], r["truncated"], r["length"]) for r in rows} == {
+            "clop": ("Core Ideas text", "coreideas", True, 812),
+            "apt28": ("legacy text", None, None, None),
         }
 
     def test_a_failure_after_the_merge_rolls_the_batch_back_and_the_next_run_merges(self, graph, monkeypatch):

@@ -33,18 +33,27 @@ import source_registry  # noqa: E402
 
 CVE, ENTITY = dr.CVE_DESCRIPTIONS, dr.ENTITY_DESCRIPTIONS
 # The parameters ``Neo4jClient.merge_node_with_source`` binds the record's description to.
-SINGLE_PARAMS = ("$ranked_description", "$ranked_description_source", "$ranked_description_rank")
+SINGLE_PARAMS = (
+    "$ranked_description",
+    "$ranked_description_source",
+    "$ranked_description_rank",
+    "$ranked_description_truncated",
+    "$ranked_description_length",
+)
 
 
 def apply_statement(node: dict, query: str, params: dict, ranking: dr.DescriptionRanking, var: str = "n") -> None:
-    """What a merge statement does to ``description`` / ``description_source`` of *node* (in place).
+    """What a merge statement does to ``description`` / ``description_source`` and (2026-11-28) the flags
+    ``description_truncated`` / ``description_length`` of *node* (in place).
 
     The statement must carry the ranking's own SET (``set_cypher`` with the parameters of
     ``merge_node_with_source``) or no assignment of either property at all; any other form fails the
     test. The decision is the Python mirror ``replaces``, which the Neo4j module holds to the Cypher."""
     block = ranking.set_cypher(var, var, *SINGLE_PARAMS)
     rest = query.replace(block, "")
-    assert not re.search(rf"\b{var}\.description(_source)? = ", rest), "description written outside the ranking"
+    assert not re.search(rf"\b{var}\.description(_source|_truncated|_length)? = ", rest), (
+        "description written outside the ranking"
+    )
     if block not in query:
         return
     assert query.count(block) == 1
@@ -52,10 +61,30 @@ def apply_statement(node: dict, query: str, params: dict, ranking: dr.Descriptio
         text=params["ranked_description"],
         source=params["ranked_description_source"],
         rank=params["ranked_description_rank"],
+        truncated=params["ranked_description_truncated"],
+        length=params["ranked_description_length"],
     )
     assert record.rank == ranking.rank(record.source), "the rank the statement carries is the source's"
     if ranking.replaces(node.get("description"), node.get("description_source"), record):
         node["description"], node["description_source"] = record.text, record.source
+        node["description_truncated"], node["description_length"] = record.truncated, record.length
+
+
+DESCRIPTION_FLAGS = ("description_truncated", "description_length")
+
+
+def without_flags(node: dict) -> dict:
+    """*node* without the description's flags, once they are checked against the text they belong to (2026-11-28):
+    a cut text is shorter than the length of its whole source text, an uncut one is that long (acceptance 17w1)."""
+    if "description_length" in node or "description_truncated" in node:
+        text = node.get("description")
+        assert isinstance(text, str) and text, "flags without a description"
+        assert isinstance(node["description_truncated"], bool) and isinstance(node["description_length"], int)
+        if node["description_truncated"]:
+            assert node["description_length"] > len(text), node
+        else:
+            assert node["description_length"] == len(text), node
+    return {k: v for k, v in node.items() if k not in DESCRIPTION_FLAGS}
 
 
 def after(ranking: dr.DescriptionRanking, records, stored: dict | None = None) -> dict:
@@ -120,7 +149,9 @@ class TestRanks:
         assert ENTITY.rank("mitre") == ENTITY.rank("mitre_attck")
         assert CVE.rank("cisa") == CVE.rank("cisa_kev") and CVE.rank("CISA-ICS") == CVE.rank("cisa_ics")
         record = ENTITY.record("text", "mitre")
-        assert record == dr.RankedDescription(text="text", source="mitre_attck", rank=ENTITY.top_rank)
+        assert record == dr.RankedDescription(
+            text="text", source="mitre_attck", rank=ENTITY.top_rank, truncated=False, length=4
+        )
 
     @pytest.mark.parametrize("text", [None, "", "   ", 42, ["x"]])
     def test_a_record_without_text_gives_none(self, text):
@@ -232,9 +263,17 @@ class TestCypher:
             assert f"WHEN '{sid}' THEN {rank} " in expr
         assert expr.endswith("ELSE 0 END END")
 
-    def test_the_set_decides_once_then_sets_both_properties(self):
-        block = CVE.set_cypher("n", "n, item", "item.description", "item.description_source", "item.description_rank")
-        first, second, third = block.split("\n")
+    def test_the_set_decides_once_then_sets_the_text_its_source_and_its_flags(self):
+        block = CVE.set_cypher(
+            "n",
+            "n, item",
+            "item.description",
+            "item.description_source",
+            "item.description_rank",
+            "item.description_truncated",
+            "item.description_length",
+        )
+        first, second, third, fourth, fifth = block.split("\n")
         assert first.startswith("WITH n, item, (item.description IS NOT NULL AND item.description <> '' AND ")
         assert first.endswith(" AS description_replaces")
         assert (
@@ -242,7 +281,15 @@ class TestCypher:
         )
         assert third.strip() == (
             "n.description_source = CASE WHEN description_replaces THEN item.description_source "
-            "ELSE n.description_source END"
+            "ELSE n.description_source END,"
+        )
+        assert fourth.strip() == (
+            "n.description_truncated = CASE WHEN description_replaces THEN item.description_truncated "
+            "ELSE n.description_truncated END,"
+        )
+        assert fifth.strip() == (
+            "n.description_length = CASE WHEN description_replaces THEN item.description_length "
+            "ELSE n.description_length END"
         )
 
     def test_the_merge_choice_reads_each_node_once(self):

@@ -99,10 +99,15 @@ def _relationships():
 CVSS_MERGE = "MERGE (n:CVSSv31"
 NVD_DATA_REPLACE = "AS nvd_only"
 CVE_SCORE_SET = "SET c.cvss_score = best[0].base_score"
+# 2026-11-28: KEV's own facts and the CWE names that follow ``cwe``.
+KEV_DATA_REPLACE = "AS kev_only"
+CWE_NAMES_FOLLOW = "AS cwe_names_follow"
 CVE_SUB_WRITES = [
     (CVSS_MERGE, lambda c: c._merge_cvss_node("CVE-2026-1000", "nvd", "CVSSv31", "HAS_CVSS_v31", {"base_score": 9.8})),
     (NVD_DATA_REPLACE, lambda c: c._replace_nvd_owned_cve_data("CVE-2026-1000", {"cwe": ["CWE-79"]})),
     (CVE_SCORE_SET, lambda c: c._set_cve_score_from_cvss("CVE-2026-1000")),
+    (KEV_DATA_REPLACE, lambda c: c._replace_kev_only_cve_data("CVE-2026-1000", {"cisa_notes": "n"})),
+    (CWE_NAMES_FOLLOW, lambda c: c._replace_cve_cwe_names("CVE-2026-1000", {"cwe": ["CWE-79"]})),
 ]
 
 
@@ -116,6 +121,21 @@ def _rich_cve() -> dict:
         "nvd_record": True,
         "cwe": ["CWE-79"],
         "cvss_v31_data": {"vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "base_score": 9.8},
+    }
+
+
+def _kev_cve() -> dict:
+    """A CISA KEV record as the sync reads it (2026-11-28): the CVE, KEV's own facts, the score."""
+    return {
+        "type": "vulnerability",
+        "cve_id": "CVE-2026-1000",
+        "tag": "cisa_kev",
+        "zone": ["global"],
+        "kev_record": True,
+        "cisa_exploit_add": "2026-11-01",
+        "cisa_notes": "https://example.org/a ; https://example.org/b",
+        "cisa_notes_truncated": False,
+        "cisa_forensic_triage": "No",
     }
 
 
@@ -204,8 +224,16 @@ class TestSingleItemMerge:
             lambda c: c._merge_cvss_node("CVE-2026-1000", "nvd", "CVSSv31", "HAS_CVSS_v31", {"base_score": 9.8}),
             lambda c: c._replace_nvd_owned_cve_data("CVE-2026-1000", {"cwe": ["CWE-79"]}),
             lambda c: c._set_cve_score_from_cvss("CVE-2026-1000"),
+            lambda c: c._replace_kev_only_cve_data("CVE-2026-1000", {"cisa_notes": "n"}),
+            lambda c: c._replace_cve_cwe_names("CVE-2026-1000", {"cwe": ["CWE-79"]}),
         ],
-        ids=["merge_cvss_node", "replace_nvd_owned_cve_data", "set_cve_score_from_cvss"],
+        ids=[
+            "merge_cvss_node",
+            "replace_nvd_owned_cve_data",
+            "set_cve_score_from_cvss",
+            "replace_kev_only_cve_data",
+            "replace_cve_cwe_names",
+        ],
     )
     def test_a_failed_cve_sub_write_returns_false(self, bolt, call, caplog):
         """A terminal error: the helper names the CVE in its own ERROR line and returns False, which
@@ -239,20 +267,39 @@ class TestCveSubWrites:
     """``merge_cve`` acts on its sub-writes (2026-10): a terminal error in one returns False, so the sync
     counts the CVE as an error. Until then it returned True whatever they returned."""
 
-    @pytest.mark.parametrize("statement", [CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET])
+    @pytest.mark.parametrize("statement", [CWE_NAMES_FOLLOW, CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET])
     def test_a_terminal_error_in_a_sub_write_returns_false(self, bolt, statement):
         server, client = bolt(fail(statement, TYPE_ERROR))
         assert client.merge_cve(_rich_cve(), source_id="nvd") is False
         # The other sub-writes still run, and the score is derived last from the sub-nodes there are.
-        for other in {CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET} - {statement}:
+        for other in {CWE_NAMES_FOLLOW, CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET} - {statement}:
             assert count(server.committed, other) == 1, other
         assert "SET c.cvss_score" in server.runs[-1]
+
+    @pytest.mark.parametrize("statement", [KEV_DATA_REPLACE, CVE_SCORE_SET])
+    def test_a_terminal_error_in_a_kev_sub_write_returns_false(self, bolt, statement):
+        """2026-11-28: KEV's own facts are a sub-write of their own, before the score."""
+        server, client = bolt(fail(statement, TYPE_ERROR))
+        assert client.merge_cve(_kev_cve(), source_id="cisa_kev") is False
+        for other in {KEV_DATA_REPLACE, CVE_SCORE_SET} - {statement}:
+            assert count(server.committed, other) == 1, other
+        assert "SET c.cvss_score" in server.runs[-1]
+        assert count(server.runs, NVD_DATA_REPLACE) == count(server.runs, CWE_NAMES_FOLLOW) == 0
 
     def test_without_errors_merge_cve_returns_true(self, bolt):
         server, client = bolt()
         assert client.merge_cve(_rich_cve(), source_id="nvd") is True
-        for statement in (CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET):
+        for statement in (CWE_NAMES_FOLLOW, CVSS_MERGE, NVD_DATA_REPLACE, CVE_SCORE_SET):
             assert count(server.committed, statement) == 1, statement
+        # merge_cve's order: node, SOURCED_FROM, CWE names, CVSS, NVD, KEV, score (the score stays last).
+        order = [
+            next(i for i, q in enumerate(server.runs) if h in q)
+            for h in (CWE_NAMES_FOLLOW, CVSS_MERGE, NVD_DATA_REPLACE)
+        ]
+        assert order == sorted(order)
+        server, client = bolt()
+        assert client.merge_cve(_kev_cve(), source_id="cisa_kev") is True
+        assert count(server.committed, KEV_DATA_REPLACE) == 1 and CVE_SCORE_SET in server.runs[-1]
 
     def test_a_deadlock_in_a_sub_write_is_retried_and_the_cve_written(self, bolt):
         server, client = bolt(fail(CVSS_MERGE, DEADLOCK))

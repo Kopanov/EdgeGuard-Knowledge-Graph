@@ -6,8 +6,10 @@ text bound for Neo4j is made here, on the sync's write path (``Neo4jClient``), n
 - ``CVE.description`` and ``Vulnerability.description``: ``CVE_DESCRIPTION_CAP`` (1,000 characters);
 - the description of a ``Technique`` (sub-techniques included), ``Tactic``, ``ThreatActor``, ``Malware`` and
   ``Tool``: ``ENTITY_DESCRIPTION_CAP`` (500);
-- CISA KEV's ``shortDescription`` as a node property of its own (``CVE.cisa_short_description``, which no writer
-  sets): ``CISA_SHORT_DESCRIPTION_CAP`` (500).
+- CISA KEV's ``shortDescription`` as a node property of its own (``CVE.cisa_short_description``, set by the KEV
+  record's statement, ``Neo4jClient._replace_kev_only_cve_data``): ``CISA_SHORT_DESCRIPTION_CAP`` (500);
+- CISA KEV's ``notes`` (``CVE.cisa_notes``, the same statement): ``CISA_NOTES_CAP`` (1,200), cut by
+  ``cap_at_separator`` after the last ``;`` within the cap (CISA separates the notes' parts with ``;``).
 
 ``cap_text(text, cap, older_cut=False, emphasis=False)`` returns ``(text, truncated, full_length)``:
 
@@ -60,7 +62,14 @@ Edge cases, decided:
   at 255 characters) keeps its ``...`` unless step 1a removes markup there; over the cap, it is cut like any
   other text.
 
-The function is idempotent: capping a capped text changes nothing. Standard library only.
+The function is idempotent: capping a capped text changes nothing.
+
+``cap_at_separator(text, cap, separator)`` returns ``(text, truncated, full_length)`` for a text that is a list of
+parts (KEV's notes): no markup is stripped; a text over the cap is cut after the last ``separator`` within the cap,
+and the separators and whitespace this leaves at the end are dropped; with no separator within the cap (or nothing
+left before it) the cut falls back to step 2's cut at a sentence or word end, so a first word longer than the cap
+gives ``("", True, full_length)`` as ``cap_text`` does. ``full_length`` is the length of the whole text. It is
+idempotent too. Standard library only.
 """
 
 from __future__ import annotations
@@ -74,6 +83,9 @@ SUMMARY_CAP = 500
 CVE_DESCRIPTION_CAP = 1000
 ENTITY_DESCRIPTION_CAP = SUMMARY_CAP
 CISA_SHORT_DESCRIPTION_CAP = SUMMARY_CAP
+# 2026-11-28: KEV's notes on the CVE node. The longest notes of the catalogue held 1,099 characters on 2026-11-27
+# (1,808 entries; 45 over 500, 782 without a ``;``), so the cut does not bind today.
+CISA_NOTES_CAP = 1200
 
 # ------------------------------------------------------------------------------------------------ markup
 # ``(Citation: X)``; the name may hold one level of balanced parentheses ("(Citation: Microsoft (2021))").
@@ -293,3 +305,29 @@ def capped(text: Any, cap: int, older_cut: bool = False, emphasis: bool = False)
     if not isinstance(text, str):
         return text
     return cap_text(text, cap, older_cut, emphasis)[0]
+
+
+def cap_at_separator(text: Any, cap: int, separator: str) -> Tuple[str, bool, int]:
+    """``(text, truncated, full_length)``: ``text`` cut to at most ``cap`` characters after the last ``separator``
+    within the cap, the separators and whitespace left at the end dropped; without a separator within the cap (or
+    with nothing before it), cut at a sentence or word end as ``cap_text`` cuts (``_cut``). No markup is stripped.
+    ``full_length`` is the length of the whole text; ``None`` or a value that is not a string gives
+    ``("", False, 0)``. Idempotent (module docstring)."""
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+        raise ValueError(f"cap_at_separator: the cap must be a positive int, not {cap!r}")
+    if not isinstance(separator, str) or not separator:
+        raise ValueError("cap_at_separator: the separator must be a non-empty string")
+    if not isinstance(text, str):
+        return "", False, 0
+    full_length = len(text)
+    if full_length <= cap:
+        return text, False, full_length
+    window = text[:cap]
+    end = window.rfind(separator)
+    if end >= 0:
+        kept = window[: end + len(separator)].rstrip(separator + " \t\r\n")
+        while kept.endswith(separator):
+            kept = kept[: -len(separator)].rstrip(" \t\r\n")
+        if kept:
+            return kept, True, full_length
+    return _cut(text, cap), True, full_length

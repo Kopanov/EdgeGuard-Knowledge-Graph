@@ -48,6 +48,12 @@ entity texts are also read as copies an older writer may have cut inside ATT&CK'
 writer of these descriptions takes the text from ``record``, so the graph holds no longer text whatever the
 importer; MISP keeps the text the collector sent.
 
+Since 2026-11-28 a node also holds, beside its description, whether the record's text was cut
+(``description_truncated``) and the length of the whole source text after markup stripping (``description_length``,
+the ``full_length`` of ``text_caps.cap_text``, not the raw MISP length). Both are set with the description under the
+one decision, so they move only with the winning text; a node whose description stays from a record written before
+holds neither until that source's record is written again (a full sync re-reads every record).
+
 Neo4j evaluates the rule (``DescriptionRanking.set_cypher``; ``best_of_cypher`` for the nodes an alias or
 twin merge folds together); ``replaces`` and ``best_of`` mirror them in Python for the tests, and
 ``tests/test_description_ranking_neo4j.py`` checks that each pair agrees on a real database. Standard library
@@ -73,11 +79,15 @@ _REPLACES_VAR = "description_replaces"
 
 @dataclass(frozen=True)
 class RankedDescription:
-    """A record's description: its text, the canonical id of its source and that source's rank."""
+    """A record's description: its text, the canonical id of its source and that source's rank; since 2026-11-28
+    also whether the text was cut (``truncated``) and the length of the whole source text after markup stripping
+    (``length``, ``text_caps.cap_text``'s ``full_length``). The defaults keep a three-value construction working."""
 
     text: str
     source: str
     rank: int
+    truncated: bool = False
+    length: int = 0
 
 
 @dataclass(frozen=True)
@@ -144,10 +154,14 @@ class DescriptionRanking:
         if not isinstance(text, str) or not sid:
             return None
         if self.cap is not None:
-            text = cap_text(text, self.cap, self.older_cut, self.emphasis)[0]
+            text, truncated, length = cap_text(text, self.cap, self.older_cut, self.emphasis)
+        else:
+            truncated, length = False, len(text)
         if not text.strip():
             return None
-        return RankedDescription(text=text, source=sid, rank=self.ranks.get(sid, 0))
+        return RankedDescription(
+            text=text, source=sid, rank=self.ranks.get(sid, 0), truncated=bool(truncated), length=int(length)
+        )
 
     # ------------------------------------------------------------ the rule, in Python
     def stored_rank(self, description: object, source: Optional[str]) -> int:
@@ -203,16 +217,22 @@ class DescriptionRanking:
             f"AND ({rank} > 0 OR {source} <= {var}.description_source))))"
         )
 
-    def set_cypher(self, var: str, carry: str, text: str, source: str, rank: str) -> str:
+    def set_cypher(self, var: str, carry: str, text: str, source: str, rank: str, truncated: str, length: str) -> str:
         """Cypher clauses that apply the rule to ``var``: a ``WITH`` that decides once (``carry`` lists
-        the variables the statement still needs, ``var`` among them), then the ``SET`` of the text and
-        its source. Deciding first keeps the two properties together: a ``SET`` that tested each
-        property in turn would see the other already changed."""
+        the variables the statement still needs, ``var`` among them), then the ``SET`` of the text, its
+        source and (2026-11-28) its flags ``description_truncated`` and ``description_length`` (``truncated``
+        and ``length``, Cypher expressions). Deciding first keeps the four properties together: a ``SET`` that
+        tested each property in turn would see the others already changed, and the flags move only with the
+        winning text."""
         return (
             f"WITH {carry}, {self.replaces_cypher(var, text, source, rank)} AS {_REPLACES_VAR}\n"
             f"SET {var}.description = CASE WHEN {_REPLACES_VAR} THEN {text} ELSE {var}.description END,\n"
             f"    {var}.description_source = CASE WHEN {_REPLACES_VAR} THEN {source} "
-            f"ELSE {var}.description_source END"
+            f"ELSE {var}.description_source END,\n"
+            f"    {var}.description_truncated = CASE WHEN {_REPLACES_VAR} THEN {truncated} "
+            f"ELSE {var}.description_truncated END,\n"
+            f"    {var}.description_length = CASE WHEN {_REPLACES_VAR} THEN {length} "
+            f"ELSE {var}.description_length END"
         )
 
     def best_of_cypher(self, first: str, others: str) -> str:

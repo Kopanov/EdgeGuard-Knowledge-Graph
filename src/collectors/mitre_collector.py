@@ -877,9 +877,9 @@ class MITRECollector:
                             "first_seen": obj.get("created"),
                             "last_seen": obj.get("modified"),
                             "platforms": _platforms(obj),
-                            "data_sources": obj.get("x_mitre_data_sources", []),
+                            # 2026-11-28: no ``data_sources`` or ``detection``: ATT&CK deprecated both, MISP never
+                            # stored either, and no writer of the graph read them.
                             "tactic_phases": tactic_phases,
-                            "detection": (obj.get("x_mitre_detection", "") or "")[:1000],
                             "is_subtechnique": obj.get("x_mitre_is_subtechnique", False),
                             "deprecated": deprecated,
                             "confidence_score": 0.8,

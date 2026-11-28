@@ -261,7 +261,7 @@ def cisa_ssvc(metrics: Any) -> Optional[Dict[str, str]]:
     return best
 
 
-# 2026-11-07: the source facts of an NVD record that MISP holds in ``NVD_META`` for the sync to lift later.
+# 2026-11-07: the source facts of an NVD record that MISP holds in ``NVD_META``; the sync lifts them (2026-11-28).
 # A reference URL longer than this is left out, never cut (a cut URL is a broken link): the CVE record format
 # allows 2,048 characters.
 MAX_REFERENCE_URL_CHARS = 2048
@@ -1506,9 +1506,10 @@ class NVDCollector:
             "version_constraints": version_constraints,
             # 2026-10: CISA's SSVC decision points (``cisa_ssvc``), None when the record has none
             "ssvc": cisa_ssvc(metrics),
-            # 2026-11-07: source facts MISP holds in NVD_META (the sync does not read them yet): NVD's analysis
-            # state, every reference with its tags, the CNA's vendor / product pairs, who scored each CVSS
-            # payload, and the names of the CWE ids (``cwe_names``, from the pinned MITRE list).
+            # 2026-11-07: source facts MISP holds in NVD_META, which the sync lifts onto the CVE node (2026-11-28,
+            # ``cve_source_facts``): NVD's analysis state, every reference with its tags, the CNA's vendor / product
+            # pairs, who scored each CVSS payload, and the names of the CWE ids (``cwe_names``, from the pinned MITRE
+            # list).
             "nvd_vuln_status": nvd_vuln_status(cve_data),
             "references": nvd_references(cve_data),
             "affected": nvd_affected(cve_data),

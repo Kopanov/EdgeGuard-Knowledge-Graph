@@ -123,7 +123,7 @@
 - Description (CISA's short description, whole in MISP)
 - Date added to KEV
 - Known ransomware campaign use (`known_ransomware_use` on the `CVE` node; no CVSS score is derived from it — the catalogue carries none, and the node's score comes from its CVSS sub-nodes)
-- CISA's notes (vendor advisory and patch URLs), CWE ids and the forensic-triage flag of BOD 26-04 (`Yes` on 97 of 1,769 entries on 2026-11-06), in MISP (`NVD_META`: `cisa_notes`, `cisa_cwes`, `cisa_forensic_triage`); the sync does not set them on the node yet
+- CISA's notes (vendor advisory and patch URLs), CWE ids and the forensic-triage flag of BOD 26-04 (`Yes` on 97 of 1,769 entries on 2026-11-06), in MISP (`NVD_META`: `cisa_notes`, `cisa_cwes`, `cisa_forensic_triage`); on the `CVE` node, KEV's record sets `cisa_short_description` (at most 500 characters), `cisa_notes` (at most 1,200, cut after a `;`), each with a `_truncated` flag, `cisa_cwes`, `cisa_forensic_triage`, `cisa_vendor_project` and `cisa_product`, and removes what CISA withdrew ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#cve-source-facts))
 
 **How classified:**
 - Vendor, product and short description searched for sector keywords
@@ -204,7 +204,7 @@
 - Techniques and tactics
 - Groups (threat actors, with their G ids), malware and tools (with their S ids)
 - Descriptions (whole in MISP, with ATT&CK's markup, up to 8,000 characters; the graph holds at most 500, markup stripped)
-- In MISP, as tags ([COLLECTORS.md § MISP tags](COLLECTORS.md#misp-tags)): every platform of techniques, malware and tools; the ATT&CK domains of each item; the aliases of groups, malware and tools; ATT&CK's own galaxy cluster tag beside the community one (malware and tools: `mitre-software` when the MISP has that galaxy, else `mitre-malware` / `mitre-tool`). MISP matches tag names without regard to case and reuses a tag it already holds, and its tags outlive event wipes, so on a MISP that already held them in lower case (earlier writes lower-cased the platforms of techniques) the platform tags come back in lower case (`platform:windows`); their values equal ATT&CK's without regard to case, and the graph keeps ATT&CK's spelling. The graph keeps the domain of techniques and tactics (`attack_domain`), the aliases of groups and malware (`aliases`), and a technique's platforms only in the `raw_data` of its `SOURCED_FROM` edge. It takes nothing from the platforms of malware and tools, the domains of groups, malware and tools, the aliases of tools or the galaxy tags
+- In MISP, as tags ([COLLECTORS.md § MISP tags](COLLECTORS.md#misp-tags)): every platform of techniques, malware and tools; the ATT&CK domains of each item; the aliases of groups, malware and tools; ATT&CK's own galaxy cluster tag beside the community one (malware and tools: `mitre-software` when the MISP has that galaxy, else `mitre-malware` / `mitre-tool`). MISP matches tag names without regard to case and reuses a tag it already holds, and its tags outlive event wipes, so on a MISP that already held them in lower case (earlier writes lower-cased the platforms of techniques) the platform tags come back in lower case (`platform:windows`); their values equal ATT&CK's without regard to case, and the graph keeps ATT&CK's spelling. The graph keeps the domain of techniques and tactics (`attack_domain`), every domain of groups, malware and tools (`attack_domains`), the platforms of techniques, malware and tools (`platforms`; ATT&CK's `None` is no platform) and each object's attack.mitre.org page (`attack_url`, derived from its id), and only MITRE's records set these ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)). The aliases of groups, malware and tools (`aliases`) collect the `alias:` tags of every source's records, as the alias lists in [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md) say. It takes nothing from the galaxy tags
 - **Relationships** — the `uses` relationships as `EMPLOYS_TECHNIQUE` (group → technique, attribution), `IMPLEMENTS_TECHNIQUE` (malware or tool → technique, capability), `USES_MALWARE` and `USES_TOOL` (group → software); the sub-technique hierarchy as `SUBTECHNIQUE_OF` and each technique's tactics as `IN_TACTIC`
 
 **How classified:**
@@ -228,7 +228,7 @@
 **What we get:**
 - CVE IDs
 - Descriptions (whole in MISP; the graph holds at most 1,000 characters)
-- NVD's analysis state, every reference with its tags, the CNA's vendor / product pairs, and who scored each CVSS metric with NVD's Primary / Secondary label for it (`scored_by` names the scorer; the label is NVD's as given), in MISP (`NVD_META`, [MISP_SOURCES.md](MISP_SOURCES.md#nvd_meta-cve-records)); the sync does not read them yet
+- NVD's analysis state, every reference with its tags, the CNA's vendor / product pairs, and who scored each CVSS metric with NVD's Primary / Secondary label for it (`scored_by` names the scorer; the label is NVD's as given), in MISP (`NVD_META`, [MISP_SOURCES.md](MISP_SOURCES.md#nvd_meta-cve-records)); on the `CVE` node `nvd_vuln_status`, `exploit_urls`, `patch_urls`, `advisory_urls` (with `_truncated` flags), `reference_urls` ranked by tag, `cna_vendors`, `cna_products` and `cwe_names`, and on each CVSS sub-node `scored_by` and `score_type` ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#cve-source-facts)); the version ranges stay in MISP
 - CVSS scores (including v4 when present); a CVE's `cvss_score` / `severity` come from its first CVSS in the order v3.1 → v3.0 → v2 → v4.0 (`cvss_version` names it), and a CVE without any CVSS has no score and severity `UNKNOWN`
 - Attack vectors
 - NVD's record status (`status`, `["active"]` or `["rejected"]`)
@@ -305,7 +305,7 @@ MISP is the staging hub every collector pushes into (361,546 attributes after th
 ---
 
 ### 9b. MITRE CWE list (reference data)
-Not a collected source: a pinned copy of MITRE's CWE list gives the names of the CWE ids that NVD and CISA KEV name (`src/reference/cwe_names.json`, read by `src/cwe_names.py`; [COLLECTORS.md](COLLECTORS.md#cwe-names)).
+Not a collected source: a pinned copy of MITRE's CWE list gives the names of the CWE ids that NVD and CISA KEV name (`src/reference/cwe_names.json`, read by `src/cwe_names.py`; [COLLECTORS.md](COLLECTORS.md#cwe-names)). NVD's records carry the names in MISP; a CISA ICS record, whose `NVD_META` holds ids only, gets its names from the same list at sync, so `CVE.cwe_names` always names the node's `cwe` ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#cve-source-facts)).
 
 | Attribute | Value |
 |-----------|-------|
@@ -336,10 +336,11 @@ No malware family is mapped to a sector by name, and no source is hard-coded to 
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — CISA KEV (§ 4), NVD (§ 6), MITRE ATT&CK (§ 5), CWE list (§ 9b): the source facts MISP holds are node properties: KEV's texts, ids and names, NVD's analysis state, tagged URLs, CNA names and CVSS scorers, ATT&CK's platforms, domains and page URL; a CISA ICS record's CWE names come from the pinned list at sync.
 - 2026-11-08 — MITRE ATT&CK (§ 5): the software galaxy tag (`mitre-software` when the MISP has it); an object's ATT&CK id from its `mitre-ics-attack` reference when it has no `mitre-attack` one (19 deprecated ICS objects); ATT&CK for ICS 20.1 counts; the casing MISP gives platform tags.
 - 2026-11-08 — OTX: a defanged indicator value is refanged before the push, as MISP stores it; the report record lists exactly the pairs pushed to MISP (a URL repeated with another case of its host was listed twice); the pulse's lists reach its items without blank items.
 - 2026-11-08 — CISA ICS Advisories is active by default (`EDGEGUARD_ENABLE_CISA_ICS` defaults to `true`; `false` turns it off): 11 active sources, 1 flag-guarded. OTX: one report record per pulse in MISP; the text of an amber, amber+strict or red pulse, or of one without a known TLP, stays off its indicators. MITRE ATT&CK (§ 5): whole descriptions, platforms, domains, aliases and ATT&CK's galaxy tags in MISP, and what the graph keeps of them. MalwareBazaar (§ 4c): the MISP keys of the sample's file facts (`file_md5`, `file_sha1`, `file_name`, `file_type`, which the sync does not read) and of the reporter and sample page; the MIME type is not stored. CISA ICS (§ 4b): the CVE description (advisory id and title, then the vulnerability's summary note) is whole in MISP; the graph holds at most 1,000 characters.

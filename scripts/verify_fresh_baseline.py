@@ -127,12 +127,12 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 # The Neo4j address, credentials and User-Agent of every request (no remote default).
-import neo4j_http_endpoint  # noqa: E402
-
 # Standard library only (no driver, no config): the revoked ATT&CK ids of check 9b, the ATT&CK
 # software ids in malware family names of checks 10a4 / 10a5, and (2026-10-16) the campaign evidence
 # of checks 13c / 13d / 13f, which ``build_campaign_nodes`` reads from the same module (2026-11-06: with
 # the shared malware, by the same query and the same setting).
+import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's cwe ids, recomputed
+import neo4j_http_endpoint  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
     CYPHER_BASE_NODES_READ,
@@ -828,6 +828,392 @@ def _sector_evidence_checks(
     )
 
 
+# 2026-11-28, group 17w: the CVE and ATT&CK source facts the sync lifts (docs/BASELINE_LAUNCH_CHECKLIST.md). The
+# shares the warnings judge, measured on the test MISP on 2026-11-28 among NVD records published more than
+# ``_NVD_ANALYSIS_LAG_DAYS`` ago (139,990): ``nvd_vuln_status`` on all, a CNA vendor or product on 91 %, an Exploit
+# URL on 13 %, a scorer on every CVSS payload; ATT&CK platforms on 97 % of the techniques (801 of 824 once
+# ``platform:None`` is dropped), domains on every group and software.
+_CVE_NVD_FACT_SHARES = {"nvd_vuln_status": 0.95, "cna_names": 0.8, "exploit_urls": 0.05}
+_CVSS_SCORER_SHARE = 0.95
+_ATTACK_PROPERTY_SHARE = 0.95
+# The bounds of the lifted values (an independent copy of the writers' bounds, pinned against them by a test):
+# property -> (most items of a list, most characters of a value or item); None for a scalar's item count.
+_SOURCE_FACT_BOUNDS: Dict[str, Dict[str, Tuple[Optional[int], int]]] = {
+    "CVE": {
+        "nvd_vuln_status": (None, 32),
+        "exploit_urls": (5, 500),
+        "patch_urls": (5, 500),
+        "advisory_urls": (5, 500),
+        "reference_urls": (10, 500),
+        "cna_vendors": (20, 256),
+        "cna_products": (20, 256),
+        "cwe_names": (50, 300),
+        "cisa_short_description": (None, 500),
+        "cisa_notes": (None, 1200),
+        "cisa_cwes": (50, 16),
+        "cisa_forensic_triage": (None, 16),
+        "cisa_vendor_project": (None, 255),
+        "cisa_product": (None, 255),
+        "cvss_scored_by": (None, 128),
+    },
+    "ATTACK": {
+        "platforms": (32, 64),
+        "attack_domains": (3, 16),
+        "attack_url": (None, 120),
+        "revoked_ids": (16, 16),
+    },
+    "CVSS": {"scored_by": (None, 128), "score_type": (None, 32)},
+}
+# A Tool's ``aliases`` (only ``merge_tool`` writes them): ``merge_node_with_source``'s bounds per write (50 items of
+# at most 200 characters). Judged on Tools only: the actor and twin alias merges may grow a ThreatActor's or a
+# Malware's list past 50.
+_TOOL_ALIASES_BOUND = (50, 200)
+# A ``<list>_truncated`` flag and its list, which a true flag holds at its cap.
+_TRUNCATED_LISTS = {
+    "exploit_urls_truncated": "exploit_urls",
+    "patch_urls_truncated": "patch_urls",
+    "advisory_urls_truncated": "advisory_urls",
+    "reference_urls_truncated": "reference_urls",
+}
+_KEV_ONLY_PROPS = (
+    "cisa_short_description",
+    "cisa_short_description_truncated",
+    "cisa_notes",
+    "cisa_notes_truncated",
+    "cisa_cwes",
+    "cisa_forensic_triage",
+    "cisa_vendor_project",
+    "cisa_product",
+)
+_ATTACK_LABELS = ("Technique", "Tactic", "ThreatActor", "Malware", "Tool")
+_REVOKED_IDS_SECTIONS = {"Technique": "techniques", "ThreatActor": "groups", "Malware": "software", "Tool": "software"}
+# The form of ``attack_url`` (ATT&CK's own: no trailing slash, a sub-technique's dot as a slash).
+_ATTACK_URL_FORM = r"^https://attack\.mitre\.org/(techniques|tactics|groups|software)/[A-Z]{1,2}\d{4}(/\d{3})?$"
+_CVSS_RELS = "HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2"
+
+
+def _bound_violation_items(var: str, bounds: Mapping[str, Tuple[Optional[int], int]]) -> List[str]:
+    """``RETURN`` items counting the nodes ``var`` whose property exceeds its bound (``_SOURCE_FACT_BOUNDS``): a list
+    with more items, or a value or item with more characters; property names and counts only."""
+    items = []
+    for prop, (max_items, max_chars) in bounds.items():
+        if max_items is None:
+            over = f"{var}.{prop} IS NOT NULL AND size(toString({var}.{prop})) > {max_chars}"
+        else:
+            over = (
+                f"{var}.{prop} IS NOT NULL AND (size({var}.{prop}) > {max_items} OR "
+                f"any(_x IN {var}.{prop} WHERE size(toString(_x)) > {max_chars}))"
+            )
+        items.append(f"sum(CASE WHEN {over} THEN 1 ELSE 0 END) AS over_{prop}")
+    return items
+
+
+def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, graph_nodes: Any) -> None:
+    """Group 17w (2026-11-28): the CVE and ATT&CK source facts. ``require_cve_source_facts``
+    (``--require-cve-source-facts``, after a fresh baseline or a Neo4j rebuild from a MISP written with the source
+    facts) turns the two clauses that hold only on a freshly built graph (17w4's KEV facts on every KEV CVE, 17w5's
+    no scorer on a sub-node NVD has left) from warnings into failures. ``graph_nodes``: the inventory's node count,
+    the set 17w6's first clause judges (every node)."""
+    labels = list(_RANKED_DESCRIPTION_LABELS)
+    # 17w1: every ranked description carries both flags, and they agree with the text (Neo4j's ``size`` counts code
+    # points, as Python's ``len``). Not vacuous: NVD's and MITRE's texts include cut ones on a real graph.
+    r = _one(
+        "MATCH (n) WHERE n.edgeguard_managed = true AND any(l IN labels(n) WHERE l IN $labels) "
+        "AND n.description IS NOT NULL AND n.description <> '' "
+        "WITH n, (n.description_truncated IS NULL OR n.description_length IS NULL) AS no_flags, "
+        "(n.description_truncated = true AND NOT n.description_length > size(n.description)) "
+        "OR (n.description_truncated = false AND n.description_length <> size(n.description)) AS disagree "
+        "RETURN count(n) AS judged_nodes, sum(CASE WHEN no_flags THEN 1 ELSE 0 END) AS without_flags, "
+        "sum(CASE WHEN disagree THEN 1 ELSE 0 END) AS flags_disagree, "
+        "sum(CASE WHEN n:CVE AND n.description_source = 'nvd' THEN 1 ELSE 0 END) AS nvd_cves, "
+        "sum(CASE WHEN n:CVE AND n.description_source = 'nvd' AND n.description_truncated = true THEN 1 ELSE 0 END) "
+        "AS nvd_cves_truncated, "
+        "sum(CASE WHEN n.description_source = 'mitre_attck' THEN 1 ELSE 0 END) AS mitre_nodes, "
+        "sum(CASE WHEN n.description_source = 'mitre_attck' AND n.description_truncated = true THEN 1 ELSE 0 END) "
+        "AS mitre_nodes_truncated, "
+        "collect(CASE WHEN no_flags OR disagree THEN labels(n)[0] END)[..10] AS example_labels",
+        {"labels": labels},
+    )
+    vacuous = [
+        kind
+        for kind, total, cut in (
+            ("nvd_cves", r.get("nvd_cves") or 0, r.get("nvd_cves_truncated") or 0),
+            ("mitre_nodes", r.get("mitre_nodes") or 0, r.get("mitre_nodes_truncated") or 0),
+        )
+        if total >= _MIN_ANALYSED_CVES and cut == 0
+    ]
+    if vacuous:
+        r["vacuous"] = vacuous
+    judged = bool(r.get("judged_nodes"))
+    ok = r.get("without_flags") == 0 and r.get("flags_disagree") == 0 and not vacuous
+    rep.add("description_flags_consistent", ok if judged else None, r)
+
+    # 17w2: a CVE's ``cwe_names`` are the names of its ``cwe`` ids (the pinned MITRE list, recomputed here); a ``cwe``
+    # of ids without a name has none. Distinct pairs with their counts, not one row per CVE.
+    rows = _post(
+        "MATCH (c:CVE) WHERE c.cwe IS NOT NULL OR c.cwe_names IS NOT NULL "
+        "RETURN c.cwe AS cwe, c.cwe_names AS cwe_names, count(*) AS cves"
+    )
+    named = mismatched = 0
+    examples: List[Any] = []
+    for row in rows:
+        cwe_value = row.get("cwe")
+        ids: List[Any] = cwe_value if isinstance(cwe_value, list) else []
+        expected_names = cwe_names.cwe_names(ids) or None
+        if expected_names:
+            named += int(row.get("cves") or 0)
+        if (row.get("cwe_names") or None) != expected_names:
+            mismatched += int(row.get("cves") or 0)
+            if len(examples) < 10:
+                examples.append({"cwe": ids[:5], "cves": row.get("cves")})
+    detail = {
+        "cve_with_named_cwe": named,
+        "mismatched_cves": mismatched,
+        "distinct_pairs": len(rows),
+        "cwe_list_version": cwe_names.list_version(),
+        "examples": examples,
+    }
+    if not detail["cwe_list_version"]:
+        # The pinned list cannot be read: nothing to judge the names by (as a revoked-id map that cannot be read).
+        detail["problem"] = f"the pinned CWE list {cwe_names.LIST_PATH} cannot be read"
+        rep.add("cve_cwe_names_follow_cwe", False, detail)
+    else:
+        rep.add("cve_cwe_names_follow_cwe", (mismatched == 0) if (named or mismatched) else None, detail)
+
+    # 17w3 (warning): NVD's facts on the CVEs NVD has had time to analyse.
+    r = _one(
+        "MATCH (c:CVE) WHERE 'nvd' IN coalesce(c.source, []) AND c.published IS NOT NULL "
+        "AND datetime(c.published) < datetime() - duration({days: $lag}) RETURN count(c) AS n, "
+        "sum(CASE WHEN c.nvd_vuln_status IS NOT NULL THEN 1 ELSE 0 END) AS with_nvd_vuln_status, "
+        "sum(CASE WHEN c.cna_vendors IS NOT NULL OR c.cna_products IS NOT NULL THEN 1 ELSE 0 END) AS with_cna_names, "
+        "sum(CASE WHEN c.exploit_urls IS NOT NULL THEN 1 ELSE 0 END) AS with_exploit_urls",
+        {"lag": _NVD_ANALYSIS_LAG_DAYS},
+    )
+    n = r.get("n") or 0
+    r["scope"] = f"NVD CVEs published > {_NVD_ANALYSIS_LAG_DAYS} days ago"
+    r["minimum_shares"] = dict(_CVE_NVD_FACT_SHARES)
+    if n < _MIN_ANALYSED_CVES:
+        r["note"] = f"only {n} analysed CVEs (< {_MIN_ANALYSED_CVES}) — informational"
+        rep.add("cve_nvd_source_facts", None, r, mandatory=False)
+    else:
+        shares = {
+            "nvd_vuln_status": (r.get("with_nvd_vuln_status") or 0) / n,
+            "cna_names": (r.get("with_cna_names") or 0) / n,
+            "exploit_urls": (r.get("with_exploit_urls") or 0) / n,
+        }
+        r["shares"] = {k: round(v, 4) for k, v in shares.items()}
+        ok = all(shares[k] >= floor for k, floor in _CVE_NVD_FACT_SHARES.items())
+        rep.add("cve_nvd_source_facts", ok, r, mandatory=False)
+
+    # 17w4: KEV's facts on every KEV CVE (fresh graphs; KEV edits are capped per run on a kept MISP), and on no other.
+    kev_props = ", ".join(f"c.{p}" for p in _KEV_ONLY_PROPS)
+    r = _one(
+        "MATCH (c:CVE) WITH c, 'cisa_kev' IN coalesce(c.source, []) AS kev, "
+        f"size([v IN [{kev_props}] WHERE v IS NOT NULL]) > 0 AS has_kev_fact "
+        "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, sum(CASE WHEN kev THEN 0 ELSE 1 END) AS other_cves, "
+        "sum(CASE WHEN kev AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
+        "AS kev_cves_without_facts, "
+        "sum(CASE WHEN NOT kev AND has_kev_fact THEN 1 ELSE 0 END) AS kev_facts_without_kev, "
+        "collect(CASE WHEN NOT kev AND has_kev_fact THEN c.cve_id END)[..10] AS examples_without_kev"
+    )
+    kev_cves = r.get("kev_cves") or 0
+    rep.add(
+        "cve_kev_source_facts",
+        (r.get("kev_cves_without_facts") == 0) if kev_cves else None,
+        {**r, "required": require_cve_source_facts},
+        mandatory=require_cve_source_facts,
+    )
+    rep.add(
+        "cve_kev_source_facts_only_on_kev",
+        (r.get("kev_facts_without_kev") == 0) if (r.get("other_cves") or r.get("kev_facts_without_kev")) else None,
+        r,
+    )
+
+    # 17w5: the scorer of a CVSS sub-node is NVD's only while NVD asserts it (fresh graphs: a kept graph holds NVD's
+    # payload and scorer on a sub-node NVD left until the other feed's next write); the share of NVD's with one.
+    r = _one(
+        f"MATCH (c:CVE)-[r:{_CVSS_RELS}]->(s) "
+        "WITH s, 'nvd' IN coalesce(r.sources, [s.tag]) AS nvd "
+        "RETURN count(s) AS sub_nodes, sum(CASE WHEN nvd THEN 1 ELSE 0 END) AS nvd_asserted, "
+        "sum(CASE WHEN nvd AND s.scored_by IS NOT NULL THEN 1 ELSE 0 END) AS nvd_with_scorer, "
+        "sum(CASE WHEN NOT nvd AND s.scored_by IS NOT NULL THEN 1 ELSE 0 END) AS scorer_without_nvd"
+    )
+    rep.add(
+        "cvss_scorer_attribution",
+        (r.get("scorer_without_nvd") == 0)
+        if ((r.get("sub_nodes") or 0) - (r.get("nvd_asserted") or 0) or r.get("scorer_without_nvd"))
+        else None,
+        {**r, "required": require_cve_source_facts},
+        mandatory=require_cve_source_facts,
+    )
+    nvd_asserted = r.get("nvd_asserted") or 0
+    share = (r.get("nvd_with_scorer") or 0) / nvd_asserted if nvd_asserted else None
+    rep.add(
+        "cvss_scorer_coverage",
+        (share >= _CVSS_SCORER_SHARE) if share is not None else None,
+        {**r, "share": round(share, 4) if share is not None else None, "minimum_share": _CVSS_SCORER_SHARE},
+        mandatory=False,
+    )
+
+    # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every MITRE node with an id;
+    # the shares of techniques with platforms and of groups and software with domains (warnings); a tool alias.
+    # The first clause judges every node of the graph (the inventory's count): INFO on an empty graph, a missing
+    # count fails.
+    r = _one(
+        "MATCH (n) WHERE (n.platforms IS NOT NULL OR n.attack_domains IS NOT NULL OR n.attack_url IS NOT NULL) "
+        "AND NOT 'mitre_attck' IN coalesce(n.source, []) "
+        "RETURN count(n) AS attack_facts_without_mitre, collect(labels(n)[0])[..10] AS example_labels"
+    )
+    rep.add(
+        "attack_node_properties",
+        _judged(r.get("attack_facts_without_mitre"), graph_nodes),
+        {**r, "judged_nodes": graph_nodes},
+    )
+    r = _one(
+        "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND 'mitre_attck' IN coalesce(n.source, []) "
+        "AND n.mitre_id IS NOT NULL "
+        "RETURN count(n) AS judged_nodes, sum(CASE WHEN n.attack_url IS NULL THEN 1 ELSE 0 END) AS without_attack_url, "
+        "sum(CASE WHEN n.attack_url IS NOT NULL AND NOT n.attack_url =~ $form THEN 1 ELSE 0 END) AS attack_url_bad_form, "
+        "sum(CASE WHEN n:Technique THEN 1 ELSE 0 END) AS techniques, "
+        "sum(CASE WHEN n:Technique AND n.platforms IS NOT NULL THEN 1 ELSE 0 END) AS techniques_with_platforms, "
+        "sum(CASE WHEN n:ThreatActor OR n:Malware OR n:Tool THEN 1 ELSE 0 END) AS groups_and_software, "
+        "sum(CASE WHEN (n:ThreatActor OR n:Malware OR n:Tool) AND n.attack_domains IS NOT NULL THEN 1 ELSE 0 END) "
+        "AS groups_and_software_with_domains, "
+        "sum(CASE WHEN n:Tool THEN 1 ELSE 0 END) AS tools, "
+        "sum(CASE WHEN n:Tool AND n.aliases IS NOT NULL AND size(n.aliases) > 0 THEN 1 ELSE 0 END) AS tools_with_aliases, "
+        "collect(CASE WHEN n.attack_url IS NULL OR NOT n.attack_url =~ $form THEN n.mitre_id END)[..10] AS examples",
+        {"labels": list(_ATTACK_LABELS), "form": _ATTACK_URL_FORM},
+    )
+    mitre_nodes = int(r.get("judged_nodes") or 0)
+    rep.add(
+        "attack_url_on_mitre_nodes",
+        (r.get("without_attack_url") == 0 and r.get("attack_url_bad_form") == 0) if mitre_nodes else None,
+        r,
+    )
+    shares = {}
+    for key, total, part in (
+        ("techniques_with_platforms", r.get("techniques") or 0, r.get("techniques_with_platforms") or 0),
+        (
+            "groups_and_software_with_domains",
+            r.get("groups_and_software") or 0,
+            r.get("groups_and_software_with_domains") or 0,
+        ),
+    ):
+        if total:
+            shares[key] = round(part / total, 4)
+    rep.add(
+        "attack_platforms_and_domains_present",
+        all(v >= _ATTACK_PROPERTY_SHARE for v in shares.values()) if shares else None,
+        {"shares": shares, "minimum_share": _ATTACK_PROPERTY_SHARE, "judged_nodes": mitre_nodes},
+        mandatory=False,
+    )
+    rep.add(
+        "attack_tool_aliases_present",
+        (bool(r.get("tools_with_aliases"))) if (r.get("tools") or 0) else None,
+        {"tools": r.get("tools"), "tools_with_aliases": r.get("tools_with_aliases")},
+        mandatory=False,
+    )
+
+    # 17w7: ``revoked_ids`` equal the pinned map's predecessors on the nodes ``build_relationships`` writes, both
+    # ways, and no other node carries one.
+    revoked = load_revoked_ids()
+    if not revoked.loaded:
+        rep.add("attack_revoked_ids_match_map", False, {"map": revoked.path, "problem": revoked.problem})
+    else:
+        predecessors: Dict[str, Dict[str, List[str]]] = {
+            label: revoked.predecessors(section) for label, section in _REVOKED_IDS_SECTIONS.items()
+        }
+        successors = sorted({s for by_label in predecessors.values() for s in by_label})
+        rows = _post(
+            "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND n.edgeguard_managed = true "
+            "AND 'mitre_attck' IN coalesce(n.source, []) AND (n.revoked_ids IS NOT NULL OR n.mitre_id IN $successors) "
+            "RETURN [l IN labels(n) WHERE l IN $labels][0] AS label, n.mitre_id AS mitre_id, "
+            "n.revoked_ids AS node_revoked_ids",
+            {"labels": sorted(_REVOKED_IDS_SECTIONS), "successors": successors},
+        )
+        differ: List[str] = []
+        for row in rows:
+            want = predecessors.get(str(row.get("label")), {}).get(str(row.get("mitre_id")))
+            got = row.get("node_revoked_ids")
+            if (sorted(got) if isinstance(got, list) else got) != want:
+                differ.append(f"{row.get('label')}:{row.get('mitre_id')}")
+        other = _one(
+            "MATCH (n) WHERE n.revoked_ids IS NOT NULL AND NOT (any(l IN labels(n) WHERE l IN $labels) "
+            "AND n.edgeguard_managed = true AND 'mitre_attck' IN coalesce(n.source, [])) "
+            "RETURN count(n) AS stray_revoked_ids",
+            {"labels": sorted(_REVOKED_IDS_SECTIONS)},
+        )
+        detail = {
+            "map_version": revoked.version,
+            "judged_nodes": len(rows),
+            "differ": len(differ),
+            "examples": differ[:10],
+            **other,
+        }
+        rep.add(
+            "attack_revoked_ids_match_map",
+            (not differ and other.get("stray_revoked_ids") == 0) if (rows or other.get("stray_revoked_ids")) else None,
+            detail,
+        )
+
+    # 17w8: every lifted value within its bound, and a true ``<list>_truncated`` with its list at the cap.
+    flags = [
+        f"sum(CASE WHEN c.{flag} = true AND size(coalesce(c.{lst}, [])) <> {_SOURCE_FACT_BOUNDS['CVE'][lst][0]} "
+        f"THEN 1 ELSE 0 END) AS flag_{flag}"
+        for flag, lst in _TRUNCATED_LISTS.items()
+    ]
+    cve = _one(
+        "MATCH (c:CVE) RETURN count(c) AS judged_nodes, "
+        + ", ".join(_bound_violation_items("c", _SOURCE_FACT_BOUNDS["CVE"]) + flags)
+    )
+    tool_items, tool_chars = _TOOL_ALIASES_BOUND
+    tool_aliases = (
+        f"sum(CASE WHEN n:Tool AND n.aliases IS NOT NULL AND (size(n.aliases) > {tool_items} OR "
+        f"any(_x IN n.aliases WHERE size(toString(_x)) > {tool_chars})) THEN 1 ELSE 0 END) AS over_tool_aliases"
+    )
+    attack = _one(
+        "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) RETURN count(n) AS judged_nodes, "
+        + ", ".join(_bound_violation_items("n", _SOURCE_FACT_BOUNDS["ATTACK"]) + [tool_aliases]),
+        {"labels": list(_ATTACK_LABELS)},
+    )
+    cvss = _one(
+        "MATCH (s) WHERE s:CVSSv40 OR s:CVSSv31 OR s:CVSSv30 OR s:CVSSv2 RETURN count(s) AS judged_nodes, "
+        + ", ".join(_bound_violation_items("s", _SOURCE_FACT_BOUNDS["CVSS"]))
+    )
+    violations = {
+        f"{kind}.{k[len('over_') :] if k.startswith('over_') else k}": v
+        for kind, row in (("CVE", cve), ("ATTACK", attack), ("CVSS", cvss))
+        for k, v in row.items()
+        if (k.startswith("over_") or k.startswith("flag_")) and v
+    }
+    # A count the answer lacks is a failure, never a pass (every bound and flag of each statement).
+    missing = [
+        kind
+        for kind, row, names in (
+            ("CVE", cve, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVE"]] + [f"flag_{f}" for f in _TRUNCATED_LISTS]),
+            ("ATTACK", attack, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["ATTACK"]] + ["over_tool_aliases"]),
+            ("CVSS", cvss, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVSS"]]),
+        )
+        if any(row.get(name) is None for name in names)
+    ]
+    judged = any(row.get("judged_nodes") for row in (cve, attack, cvss))
+    detail = {
+        "judged_nodes": {
+            "CVE": cve.get("judged_nodes"),
+            "ATTACK": attack.get("judged_nodes"),
+            "CVSS": cvss.get("judged_nodes"),
+        },
+        "violations": violations,
+    }
+    if missing:
+        detail["missing_counts"] = missing
+    rep.add(
+        "cve_attack_values_within_caps",
+        (not violations and not missing) if (judged or violations or missing) else None,
+        detail,
+    )
+
+
 def _ranked_description_and_aging_checks(rep: Report) -> None:
     """Checks 16a / 16b (2026-10-16): every ranked description names its source and every Indicator has
     an aging basis and a source confidence. Informational on a graph without such nodes."""
@@ -853,7 +1239,11 @@ def _ranked_description_and_aging_checks(rep: Report) -> None:
 
 
 def run_checks(
-    require_ics: bool, require_cisa_ics: bool, require_malwarebazaar: bool = False, require_otx_industries: bool = False
+    require_ics: bool,
+    require_cisa_ics: bool,
+    require_malwarebazaar: bool = False,
+    require_otx_industries: bool = False,
+    require_cve_source_facts: bool = False,
 ) -> Report:
     rep = Report()
 
@@ -1704,6 +2094,8 @@ def run_checks(
 
     # 16. Ranked descriptions and indicator aging (2026-10-16).
     _ranked_description_and_aging_checks(rep)
+    # 17w. The CVE and ATT&CK source facts (2026-11-28).
+    _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])
     return rep
 
 
@@ -1722,6 +2114,12 @@ def main() -> int:
         action="store_true",
         help="fail if OTX records give sectors but none states one (the pulses' industries did not reach the sync)",
     )
+    ap.add_argument(
+        "--require-cve-source-facts",
+        action="store_true",
+        help="after a fresh baseline or a Neo4j rebuild from a MISP written with the CVE source facts: fail (not warn) "
+        "when a KEV CVE lacks KEV's facts or a CVSS sub-node NVD no longer asserts carries a scorer",
+    )
     args = ap.parse_args()
 
     try:
@@ -1731,7 +2129,11 @@ def main() -> int:
         return 2
     try:
         rep = run_checks(
-            args.require_ics, args.require_cisa_ics, args.require_malwarebazaar, args.require_otx_industries
+            args.require_ics,
+            args.require_cisa_ics,
+            args.require_malwarebazaar,
+            args.require_otx_industries,
+            args.require_cve_source_facts,
         )
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
         print(f"ERROR: cannot query {url}: {exc}", file=sys.stderr)

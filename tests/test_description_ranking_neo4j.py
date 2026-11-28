@@ -93,11 +93,24 @@ def test_the_ranked_set_decides_as_its_python_mirror(client, raw_driver, ranking
     for i, (stored, incoming) in enumerate(itertools.product(STORED_STATES, INCOMING)):
         record = ranking.record(f"{incoming} new text", incoming)
         rows.append(
-            {"id": f"case-{i}", "stored": stored, "text": record.text, "source": record.source, "rank": record.rank}
+            {
+                "id": f"case-{i}",
+                "stored": stored,
+                "text": record.text,
+                "source": record.source,
+                "rank": record.rank,
+                "truncated": record.truncated,
+                "length": record.length,
+            }
         )
         node = dict(stored)
         if ranking.replaces(stored.get("description"), stored.get("description_source"), record):
-            node.update(description=record.text, description_source=record.source)
+            node.update(
+                description=record.text,
+                description_source=record.source,
+                description_truncated=record.truncated,
+                description_length=record.length,
+            )
         expected[f"case-{i}"] = node
     # A row without text never changes the node (the batch path's rows without a description).
     kept = {"description": "kept", "description_source": "misp"}
@@ -109,11 +122,15 @@ def test_the_ranked_set_decides_as_its_python_mirror(client, raw_driver, ranking
         )
         session.run(
             f"UNWIND $rows AS row MATCH (n:RankCase:{LABEL} {{case_id: row.id}})\n"
-            + ranking.set_cypher("n", "n, row", "row.text", "row.source", "row.rank"),
+            + ranking.set_cypher("n", "n, row", "row.text", "row.source", "row.rank", "row.truncated", "row.length"),
             rows=rows,
         )
         got = {
-            r["id"]: {k: v for k, v in r["p"].items() if k in ("description", "description_source")}
+            r["id"]: {
+                k: v
+                for k, v in r["p"].items()
+                if k in ("description", "description_source", "description_truncated", "description_length")
+            }
             for r in session.run(f"MATCH (n:RankCase:{LABEL}) RETURN n.case_id AS id, properties(n) AS p")
         }
     mismatches = {case: (got[case], expected[case]) for case in expected if got[case] != expected[case]}

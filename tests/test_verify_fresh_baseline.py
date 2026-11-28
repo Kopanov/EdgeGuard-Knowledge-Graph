@@ -451,9 +451,103 @@ def _sized(statement: str, row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in row.items() if not k.startswith("judged_") or f"AS {k}" in statement}
 
 
+# 2026-11-28, group 17w: what a graph rebuilt from the test MISP of 2026-11-28 answers (the shares of the live check:
+# 139,990 analysed NVD CVEs, 1,808 KEV CVEs, 824 techniques of which 801 have platforms once ``None`` is dropped).
+def _cwe_names_of(ids):
+    sys.path.insert(0, str(_SRC))
+    import cwe_names
+
+    return cwe_names.cwe_names(ids) or None
+
+
+_SOURCE_FACT_ROWS: Dict[str, Dict[str, Any]] = {
+    "AS flags_disagree": {
+        "judged_nodes": 157000,
+        "without_flags": 0,
+        "flags_disagree": 0,
+        "nvd_cves": 150000,
+        "nvd_cves_truncated": 9832,
+        "mitre_nodes": 1889,
+        "mitre_nodes_truncated": 1089,
+        "example_labels": [],
+    },
+    "AS with_exploit_urls": {
+        "n": 139990,
+        "with_nvd_vuln_status": 139990,
+        "with_cna_names": 127466,
+        "with_exploit_urls": 18639,
+    },
+    "AS kev_facts_without_kev": {
+        "kev_cves": 1808,
+        "other_cves": 153310,
+        "kev_cves_without_facts": 0,
+        "kev_facts_without_kev": 0,
+        "examples_without_kev": [],
+    },
+    "AS scorer_without_nvd": {
+        "sub_nodes": 210000,
+        "nvd_asserted": 205000,
+        "nvd_with_scorer": 205000,
+        "scorer_without_nvd": 0,
+    },
+    "AS attack_facts_without_mitre": {"attack_facts_without_mitre": 0, "example_labels": []},
+    "AS attack_url_bad_form": {
+        "judged_nodes": 1880,
+        "without_attack_url": 0,
+        "attack_url_bad_form": 0,
+        "techniques": 824,
+        "techniques_with_platforms": 801,
+        "groups_and_software": 1038,
+        "groups_and_software_with_domains": 1038,
+        "tools": 95,
+        "tools_with_aliases": 88,
+        "examples": [],
+    },
+    "AS stray_revoked_ids": {"stray_revoked_ids": 0},
+}
+
+
+def _cwe_pair_rows() -> List[Dict[str, Any]]:
+    return [
+        {"cwe": ["CWE-79"], "cwe_names": _cwe_names_of(["CWE-79"]), "cves": 900},
+        {"cwe": ["CWE-20", "CWE-79"], "cwe_names": _cwe_names_of(["CWE-20", "CWE-79"]), "cves": 12},
+        {"cwe": ["NVD-CWE-noinfo"], "cwe_names": None, "cves": 300},
+    ]
+
+
+def _revoked_ids_rows(params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The MITRE nodes ``build_relationships`` wrote ``revoked_ids`` on, one per successor of the real map."""
+    sys.path.insert(0, str(_SRC))
+    import attack_revoked
+
+    revoked = attack_revoked.load_revoked_ids()
+    rows = []
+    for label, section in (("Technique", "techniques"), ("ThreatActor", "groups"), ("Tool", "software")):
+        for successor, ids in revoked.predecessors(section).items():
+            if successor != "T1638":  # a Mobile technique: no node
+                rows.append({"label": label, "mitre_id": successor, "node_revoked_ids": list(ids)})
+    return rows
+
+
+def _source_fact_rows_of(statement: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+        return _cwe_pair_rows()
+    if "AS node_revoked_ids" in statement:
+        return _revoked_ids_rows(params)
+    if "AS over_" in statement:
+        return [{"judged_nodes": 1000, **{name: 0 for name in re.findall(r"AS ((?:over|flag)_\w+)", statement)}}]
+    for fragment, row in _SOURCE_FACT_ROWS.items():
+        if fragment in statement:
+            return [dict(row)]
+    return None
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
+    source_fact_rows = _source_fact_rows_of(s, params)
+    if source_fact_rows is not None:
+        return source_fact_rows
     shape_rows = _shape_rows(s, params)
     if shape_rows is not None:
         return shape_rows
@@ -605,6 +699,7 @@ def _run(vfb, monkeypatch, override=None, **kw):
         kw.get("require_cisa_ics", False),
         kw.get("require_malwarebazaar", False),
         kw.get("require_otx_industries", False),
+        kw.get("require_cve_source_facts", False),
     )
 
 
@@ -2206,8 +2301,11 @@ class TestRevokedAttackObjects:
             "no_revoked_attack_groups",
             "no_revoked_attack_software",
             "translated_links_record_cited_ids",
+            # 2026-11-28 (17w7): the nodes' revoked_ids have no map to be judged by either
+            "attack_revoked_ids_match_map",
         }
         assert failed["no_revoked_attack_techniques"]["problem"] == "file not found"
+        assert failed["attack_revoked_ids_match_map"]["problem"] == "file not found"
 
 
 class TestMalwareTwinsFolded:
@@ -2790,8 +2888,8 @@ class TestRankedDescriptionsAndAging:
         assert all(ranking_for_label(label) for label in vfb._RANKED_DESCRIPTION_LABELS)
 
     def test_the_cli_judges_every_graph_alike(self, vfb, monkeypatch, capsys):
-        """The CLI passes only the four ``--require-*`` flags; there is no option that reports instead of
-        judging the description-source, aging or stated-sector checks."""
+        """The CLI passes only the five ``--require-*`` flags (2026-11-28: ``--require-cve-source-facts``); there is
+        no option that reports instead of judging the description-source, aging or stated-sector checks."""
         seen = {}
 
         def fake_run_checks(*args, **kwargs):
@@ -2804,10 +2902,13 @@ class TestRankedDescriptionsAndAging:
         monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
         assert vfb.main() == 0
-        assert seen["args"] == (False, False, False, False) and seen["kwargs"] == {}
+        assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == {}
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-otx-industries"])
         assert vfb.main() == 0
-        assert seen["args"] == (False, False, False, True)
+        assert seen["args"] == (False, False, False, True, False)
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-cve-source-facts"])
+        assert vfb.main() == 0
+        assert seen["args"] == (False, False, False, False, True)
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--legacy-graph"])
         with pytest.raises(SystemExit) as exc:
             vfb.main()
@@ -3585,3 +3686,366 @@ class TestFeedFamilyIndicates:
         rep, seen = self._seen_run(vfb, monkeypatch, {"t.mitre_id AS mitre_id, t.source AS source": []})
         assert _check(rep, "attack_tool_named_malware")["detail"]["nodes"] == 0
         assert gsc.MALWARE_INDICATES_COUNTS_QUERY not in seen
+
+
+# --------------------------------------------------------------------------- 17w. CVE and ATT&CK source facts
+_SOURCE_FACT_CHECKS = {
+    # check -> mandatory without --require-cve-source-facts
+    "description_flags_consistent": True,
+    "cve_cwe_names_follow_cwe": True,
+    "cve_nvd_source_facts": False,
+    "cve_kev_source_facts": False,
+    "cve_kev_source_facts_only_on_kev": True,
+    "cvss_scorer_attribution": False,
+    "cvss_scorer_coverage": False,
+    "attack_node_properties": True,
+    "attack_url_on_mitre_nodes": True,
+    "attack_platforms_and_domains_present": False,
+    "attack_tool_aliases_present": False,
+    "attack_revoked_ids_match_map": True,
+    "cve_attack_values_within_caps": True,
+}
+
+
+def _with(fragment: str, **changes):
+    """Override for ``_run``: the row of the statement holding ``fragment`` with ``changes``."""
+
+    def override(statement, rows):
+        if fragment in statement:
+            return [dict(rows[0], **changes)]
+        return rows
+
+    return override
+
+
+class TestCveAttackSourceFacts:
+    """Group 17w (2026-11-28): PASS on a correct graph, FAIL on each defect, INFO on an empty set; the KEV and scorer
+    clauses that hold only on a freshly built graph fail only with ``--require-cve-source-facts``."""
+
+    def test_a_correct_graph_passes_every_check(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch)
+        for name, mandatory in _SOURCE_FACT_CHECKS.items():
+            c = _check(rep, name)
+            assert c["ok"] is True and c["mandatory"] is mandatory, (name, c)
+        rep = _run(vfb, monkeypatch, require_cve_source_facts=True)
+        assert _check(rep, "cve_kev_source_facts")["mandatory"] and _check(rep, "cvss_scorer_attribution")["mandatory"]
+        assert rep.failed == []
+
+    @pytest.mark.parametrize(
+        "changes",
+        [{"without_flags": 3}, {"flags_disagree": 1}, {"nvd_cves_truncated": 0}, {"mitre_nodes_truncated": 0}],
+    )
+    def test_17w1_fails_on_each_defect_and_when_vacuous(self, vfb, monkeypatch, changes):
+        rep = _run(vfb, monkeypatch, _with("AS flags_disagree", **changes))
+        assert [c["check"] for c in rep.failed] == ["description_flags_consistent"]
+
+    def test_17w1_is_informational_without_descriptions(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS flags_disagree", judged_nodes=0, nvd_cves=0, mitre_nodes=0))
+        assert _check(rep, "description_flags_consistent")["ok"] is None and rep.failed == []
+
+    def test_17w1_compares_with_size_in_its_statement(self, vfb, monkeypatch):
+        seen = []
+        rep = _run(vfb, monkeypatch, lambda st, rows: (seen.append(st), rows)[1])
+        assert rep.failed == []
+        (statement,) = [s for s in seen if "AS flags_disagree" in s]
+        assert "n.description_length > size(n.description)" in statement
+        assert "n.description_length <> size(n.description)" in statement
+
+    def test_17w2_fails_on_names_an_nvd_placeholder_does_not_have(self, vfb, monkeypatch):
+        """The B50(a) drift case: NVD's ``["NVD-CWE-noinfo"]`` with the names an ICS record gave."""
+
+        def drift(statement, rows):
+            if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+                return rows + [{"cwe": ["NVD-CWE-noinfo"], "cwe_names": _cwe_names_of(["CWE-79"]), "cves": 4}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, drift)
+        assert [c["check"] for c in rep.failed] == ["cve_cwe_names_follow_cwe"]
+        assert _check(rep, "cve_cwe_names_follow_cwe")["detail"]["mismatched_cves"] == 4
+
+    def test_17w2_fails_on_missing_names_and_is_informational_without_named_ids(self, vfb, monkeypatch):
+        def missing(statement, rows):
+            if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+                return [{"cwe": ["CWE-79"], "cwe_names": None, "cves": 7}]
+            return rows
+
+        assert [c["check"] for c in _run(vfb, monkeypatch, missing).failed] == ["cve_cwe_names_follow_cwe"]
+
+        def unnamed(statement, rows):
+            if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+                return [{"cwe": ["NVD-CWE-Other"], "cwe_names": None, "cves": 7}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, unnamed)
+        assert _check(rep, "cve_cwe_names_follow_cwe")["ok"] is None and rep.failed == []
+
+    def test_17w2_fails_when_the_pinned_list_cannot_be_read(self, vfb, monkeypatch):
+        """Nothing to judge the names by: a failure, never an INFO on a graph whose names the list would not know."""
+        monkeypatch.setattr(vfb.cwe_names, "_loaded", {"version": "", "names": {}})
+
+        def unnamed(statement, rows):
+            if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+                return [{"cwe": ["CWE-79"], "cwe_names": None, "cves": 7}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, unnamed)
+        assert [c["check"] for c in rep.failed] == ["cve_cwe_names_follow_cwe"]
+        assert "cannot be read" in _check(rep, "cve_cwe_names_follow_cwe")["detail"]["problem"]
+
+    @pytest.mark.parametrize(
+        "changes", [{"with_nvd_vuln_status": 100000}, {"with_cna_names": 90000}, {"with_exploit_urls": 10}]
+    )
+    def test_17w3_warns_below_its_shares(self, vfb, monkeypatch, changes):
+        rep = _run(vfb, monkeypatch, _with("AS with_exploit_urls", **changes))
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == ["cve_nvd_source_facts"]
+
+    def test_17w3_is_informational_on_a_short_baseline(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS with_exploit_urls", n=40, with_exploit_urls=0))
+        assert _check(rep, "cve_nvd_source_facts")["ok"] is None
+
+    def test_17w4_kev_facts_missing_warn_and_fail_only_when_required(self, vfb, monkeypatch):
+        override = _with("AS kev_facts_without_kev", kev_cves_without_facts=12)
+        rep = _run(vfb, monkeypatch, override)
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == ["cve_kev_source_facts"]
+        rep = _run(vfb, monkeypatch, override, require_cve_source_facts=True)
+        assert [c["check"] for c in rep.failed] == ["cve_kev_source_facts"]
+
+    def test_17w4_a_kev_fact_without_kev_always_fails(self, vfb, monkeypatch):
+        rep = _run(
+            vfb,
+            monkeypatch,
+            _with("AS kev_facts_without_kev", kev_facts_without_kev=1, examples_without_kev=["CVE-1999-0524"]),
+        )
+        assert [c["check"] for c in rep.failed] == ["cve_kev_source_facts_only_on_kev"]
+
+    def test_17w5_a_scorer_nvd_left_warns_and_fails_only_when_required(self, vfb, monkeypatch):
+        override = _with("AS scorer_without_nvd", scorer_without_nvd=3)
+        rep = _run(vfb, monkeypatch, override)
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == ["cvss_scorer_attribution"]
+        rep = _run(vfb, monkeypatch, override, require_cve_source_facts=True)
+        assert [c["check"] for c in rep.failed] == ["cvss_scorer_attribution"]
+
+    def test_17w5_warns_below_the_scorer_share(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS scorer_without_nvd", nvd_with_scorer=100000))
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == ["cvss_scorer_coverage"]
+
+    def test_17w5_judges_the_cve_to_sub_node_edges(self, vfb, monkeypatch):
+        seen = []
+        _run(vfb, monkeypatch, lambda st, rows: (seen.append(st), rows)[1])
+        (statement,) = [s for s in seen if "AS scorer_without_nvd" in s]
+        assert "MATCH (c:CVE)-[r:HAS_CVSS_v40|HAS_CVSS_v31|HAS_CVSS_v30|HAS_CVSS_v2]->(s)" in statement
+
+    @pytest.mark.parametrize(
+        "fragment, changes, check",
+        [
+            ("AS attack_facts_without_mitre", {"attack_facts_without_mitre": 2}, "attack_node_properties"),
+            ("AS attack_url_bad_form", {"without_attack_url": 1}, "attack_url_on_mitre_nodes"),
+            ("AS attack_url_bad_form", {"attack_url_bad_form": 1}, "attack_url_on_mitre_nodes"),
+        ],
+    )
+    def test_17w6_fails_on_each_defect(self, vfb, monkeypatch, fragment, changes, check):
+        rep = _run(vfb, monkeypatch, _with(fragment, **changes))
+        assert [c["check"] for c in rep.failed] == [check]
+
+    @pytest.mark.parametrize(
+        "changes, check",
+        [
+            ({"techniques_with_platforms": 700}, "attack_platforms_and_domains_present"),
+            ({"groups_and_software_with_domains": 900}, "attack_platforms_and_domains_present"),
+            ({"tools_with_aliases": 0}, "attack_tool_aliases_present"),
+        ],
+    )
+    def test_17w6_warns_on_the_shares_and_aliases(self, vfb, monkeypatch, changes, check):
+        rep = _run(vfb, monkeypatch, _with("AS attack_url_bad_form", **changes))
+        assert rep.failed == [] and [c["check"] for c in rep.warnings] == [check]
+
+    def test_17w6_a_missing_count_fails(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS attack_facts_without_mitre", attack_facts_without_mitre=None))
+        assert [c["check"] for c in rep.failed] == ["attack_node_properties"]
+
+    def test_17w6_the_form_is_attacks_own(self, vfb):
+        form = re.compile(vfb._ATTACK_URL_FORM)
+        assert form.match("https://attack.mitre.org/techniques/T1059/001")
+        assert form.match("https://attack.mitre.org/tactics/TA0004")
+        assert not form.match("https://attack.mitre.org/techniques/T1059/001/")
+        assert not form.match("https://attack.mitre.org/techniques/T1059.001")
+        assert not form.match("https://collaborate.mitre.org/attackics/index.php/Software/S0004")
+
+    @pytest.mark.parametrize("change", ["differ", "missing", "elsewhere"])
+    def test_17w7_fails_when_the_nodes_and_the_map_disagree(self, vfb, monkeypatch, change):
+        def override(statement, rows):
+            if "AS node_revoked_ids" in statement:
+                if change == "differ":
+                    return [dict(rows[0], node_revoked_ids=rows[0]["node_revoked_ids"] + ["T0001"])] + rows[1:]
+                if change == "missing":
+                    return [dict(rows[0], node_revoked_ids=None)] + rows[1:]
+            if change == "elsewhere" and "AS stray_revoked_ids" in statement:
+                return [{"stray_revoked_ids": 1}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert [c["check"] for c in rep.failed] == ["attack_revoked_ids_match_map"]
+
+    def test_17w7_is_informational_without_such_nodes(self, vfb, monkeypatch):
+        def override(statement, rows):
+            return [] if "AS node_revoked_ids" in statement else rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert _check(rep, "attack_revoked_ids_match_map")["ok"] is None and rep.failed == []
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "over_cisa_notes",
+            "over_exploit_urls",
+            "over_reference_urls",
+            "flag_patch_urls_truncated",
+            "over_platforms",
+            "over_tool_aliases",
+            "over_scored_by",
+        ],
+    )
+    def test_17w8_fails_on_a_value_over_its_bound(self, vfb, monkeypatch, name):
+        def override(statement, rows):
+            if f"AS {name}" in statement:
+                return [dict(rows[0], **{name: 1})]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
+
+    def test_17w8_a_missing_count_fails(self, vfb, monkeypatch):
+        def override(statement, rows):
+            if "AS over_cisa_notes" in statement:
+                return [{k: v for k, v in rows[0].items() if k != "over_cisa_notes"}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
+
+    @pytest.mark.parametrize(
+        "name", ["flag_reference_urls_truncated", "over_score_type", "over_revoked_ids", "over_tool_aliases"]
+    )
+    def test_17w8_a_missing_flag_or_sub_node_count_fails(self, vfb, monkeypatch, name):
+        def override(statement, rows):
+            if f"AS {name}" in statement:
+                return [{k: v for k, v in rows[0].items() if k != name}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
+
+    def test_17w8_is_informational_on_a_graph_without_such_nodes(self, vfb, monkeypatch):
+        def override(statement, rows):
+            return [dict(rows[0], judged_nodes=0)] if "AS over_" in statement else rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert _check(rep, "cve_attack_values_within_caps")["ok"] is None and rep.failed == []
+
+    @pytest.mark.parametrize(
+        "fragment, changes, check",
+        [
+            ("AS kev_facts_without_kev", {"other_cves": 0}, "cve_kev_source_facts_only_on_kev"),
+            ("AS scorer_without_nvd", {"nvd_asserted": 210000, "nvd_with_scorer": 210000}, "cvss_scorer_attribution"),
+            ("AS attack_url_bad_form", {"tools": 0, "tools_with_aliases": 0}, "attack_tool_aliases_present"),
+        ],
+    )
+    def test_a_no_stray_clause_is_informational_without_its_judged_set(
+        self, vfb, monkeypatch, fragment, changes, check
+    ):
+        """Not a vacuous pass: a clause that says no node of a set carries a fact reports INFO when the set is
+        empty (no CVE without KEV, every CVSS sub-node NVD's, no ATT&CK Tool)."""
+        rep = _run(vfb, monkeypatch, _with(fragment, **changes), require_cve_source_facts=True)
+        assert _check(rep, check)["ok"] is None and rep.failed == [] and rep.warnings == []
+
+    def test_17w6_no_attack_fact_off_mitre_judges_every_node_of_the_graph(self, vfb, monkeypatch):
+        """The first clause of 17w6 judges every node (the inventory's ``nodeCount``): INFO on an empty graph, its
+        set reported; a missing count on a graph with nodes fails."""
+        c = _check(_run(vfb, monkeypatch), "attack_node_properties")
+        assert c["ok"] is True and c["detail"]["judged_nodes"] == _GRAPH_SIZE["nodeCount"]
+        rep = _run(vfb, monkeypatch, _with("apoc.meta.stats", nodeCount=0))
+        c = _check(rep, "attack_node_properties")
+        assert c["ok"] is None and c["detail"]["judged_nodes"] == 0
+        assert "attack_node_properties" not in [x["check"] for x in rep.failed]
+        rep = _run(vfb, monkeypatch, _with("apoc.meta.stats", nodeCount=None))
+        assert _check(rep, "attack_node_properties")["ok"] is None
+        rep = _run(vfb, monkeypatch, _with("AS attack_facts_without_mitre", attack_facts_without_mitre=1))
+        assert _check(rep, "attack_node_properties")["ok"] is False
+
+    def test_17w8_statements_name_every_bound(self, vfb, monkeypatch):
+        seen = []
+        _run(vfb, monkeypatch, lambda st, rows: (seen.append(st), rows)[1])
+        text = "\n".join(s for s in seen if "AS over_" in s)
+        assert "size(c.cisa_notes) > 1200" not in text  # a scalar's length is read through toString
+        assert "size(toString(c.cisa_notes)) > 1200" in text and "size(c.exploit_urls) > 5" in text
+        assert "c.patch_urls_truncated = true AND size(coalesce(c.patch_urls, [])) <> 5" in text
+        assert "size(n.revoked_ids) > 16" in text and "size(toString(s.scored_by)) > 128" in text
+        # a Tool's aliases only (an actor's or a malware's alias list may grow past 50 through the alias merges)
+        assert (
+            "n:Tool AND n.aliases IS NOT NULL AND (size(n.aliases) > 50 OR "
+            "any(_x IN n.aliases WHERE size(toString(_x)) > 200))"
+        ) in text
+        assert text.count("n.aliases IS NOT NULL") == 1 and "AS over_aliases" not in text
+
+    def test_the_bounds_are_the_writers(self, vfb):
+        sys.path.insert(0, str(_SRC))
+        import cve_source_facts as f
+        import neo4j_client as nc
+        from attack_urls import ATTACK_URL_MAX_CHARS
+        from text_caps import CISA_NOTES_CAP, CISA_SHORT_DESCRIPTION_CAP
+
+        cve = vfb._SOURCE_FACT_BOUNDS["CVE"]
+        assert cve["exploit_urls"] == cve["patch_urls"] == cve["advisory_urls"] == (f.TAGGED_URLS_CAP, f.URL_MAX_CHARS)
+        assert cve["reference_urls"] == (f.REFERENCE_URLS_CAP, f.URL_MAX_CHARS)
+        assert cve["cna_vendors"] == cve["cna_products"] == (f.CNA_NAMES_CAP, f.CNA_NAME_MAX_CHARS)
+        assert cve["cwe_names"] == (f.CWE_NAMES_CAP, f.CWE_NAME_MAX_CHARS)
+        assert cve["cisa_cwes"] == (f.CISA_CWES_CAP, f.CISA_CWE_MAX_CHARS)
+        assert cve["cisa_notes"] == (None, CISA_NOTES_CAP) and cve["cisa_short_description"] == (
+            None,
+            CISA_SHORT_DESCRIPTION_CAP,
+        )
+        assert cve["nvd_vuln_status"] == (None, f.NVD_VULN_STATUS_MAX_CHARS)
+        assert cve["cisa_forensic_triage"] == (None, f.CISA_FORENSIC_TRIAGE_MAX_CHARS)
+        assert cve["cisa_vendor_project"] == cve["cisa_product"] == (None, f.CISA_NAME_MAX_CHARS)
+        assert cve["cvss_scored_by"] == vfb._SOURCE_FACT_BOUNDS["CVSS"]["scored_by"] == (None, f.SCORED_BY_MAX_CHARS)
+        assert vfb._SOURCE_FACT_BOUNDS["CVSS"]["score_type"] == (None, f.SCORE_TYPE_MAX_CHARS)
+        attack = vfb._SOURCE_FACT_BOUNDS["ATTACK"]
+        assert attack["platforms"] == (nc._ATTACK_PLATFORMS_MAX_ITEMS, nc._ATTACK_PLATFORM_MAX_CHARS)
+        assert attack["attack_url"] == (None, ATTACK_URL_MAX_CHARS)
+        assert attack["attack_domains"][0] == len(nc._ATTACK_DOMAIN_NAMES)
+        import build_relationships as br
+
+        assert attack["revoked_ids"] == (br._REVOKED_IDS_MAX_ITEMS, br._REVOKED_IDS_MAX_CHARS)
+        assert vfb._KEV_ONLY_PROPS == nc._KEV_ONLY_CVE_PROPS
+        assert set(vfb._TRUNCATED_LISTS) == {p for p in nc._NVD_ONLY_CVE_PROPS if p.endswith("_truncated")}
+        assert vfb._TOOL_ALIASES_BOUND == (nc._MAX_ARRAY_ITEMS, nc._MAX_ARRAY_ITEM_LEN)
+
+    def test_the_tool_aliases_bound_is_what_merge_tool_writes(self, vfb):
+        """``merge_tool`` through ``merge_node_with_source`` keeps 50 aliases of at most 200 characters (constructed
+        input: 60 aliases, the first 250 characters long), the bound 17w8 holds a Tool's ``aliases`` to."""
+        from unittest.mock import MagicMock
+
+        sys.path.insert(0, str(_SRC))
+        import neo4j_client as nc
+
+        client = nc.Neo4jClient.__new__(nc.Neo4jClient)
+        client.driver = MagicMock()
+        client._connection_healthy = True
+        session = MagicMock()
+        session.run.return_value.single.return_value = None
+        client.driver.session.return_value.__enter__ = MagicMock(return_value=session)
+        client.driver.session.return_value.__exit__ = MagicMock(return_value=False)
+        aliases = ["x" * 250] + [f"tool-alias-{i}" for i in range(59)]
+        client.merge_tool(
+            {
+                "name": "Cobalt Strike",
+                "mitre_id": "S0154",
+                "aliases": aliases,
+                "tag": "mitre_attck",
+                "zone": ["global"],
+            },
+            source_id="mitre_attck",
+        )
+        (written,) = [c.kwargs["aliases"] for c in session.run.call_args_list if "aliases" in c.kwargs]
+        items, chars = vfb._TOOL_ALIASES_BOUND
+        assert len(written) == items and max(len(a) for a in written) == chars

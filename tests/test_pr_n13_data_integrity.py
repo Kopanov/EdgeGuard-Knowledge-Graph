@@ -215,15 +215,16 @@ class TestFix3NvdMetaCompletion:
         block = src[idx : idx + 4000]
         assert '"status": vuln.get("status"' in block, "NVD_META must include status (Fix #3)"
 
-    def test_run_misp_to_neo4j_rehydrates_version_constraints(self):
-        """Rehydration pin — the value must reach the item dict."""
+    def test_run_misp_to_neo4j_rehydrates_status_and_no_version_constraints(self):
+        """Rehydration pin — the status must reach the item dict. 2026-11-28: ``version_constraints`` is no longer
+        read (no writer of the graph used it; MISP keeps the version ranges), so it never reaches the item."""
         src = (SRC / "run_misp_to_neo4j.py").read_text()
         # Find the NVD item-build block (has cvss_v40_data immediately before)
         idx = src.find('"cvss_v40_data": nvd_meta.get("cvss_v40_data"')
         assert idx != -1, "NVD item-build block not found"
         block = src[idx : idx + 2000]
-        assert '"version_constraints": nvd_meta.get("version_constraints"' in block, (
-            "run_misp_to_neo4j must rehydrate version_constraints from NVD_META"
+        assert '"version_constraints": nvd_meta.get("version_constraints"' not in src, (
+            "run_misp_to_neo4j no longer reads version_constraints from NVD_META"
         )
         assert '"status": nvd_meta.get("status"' in block, "run_misp_to_neo4j must rehydrate status from NVD_META"
 

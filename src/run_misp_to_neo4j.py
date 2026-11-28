@@ -35,10 +35,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import requests
 import urllib3
 
+import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
 from actor_name_hygiene import clean_actor_names
 from attack_platforms import canonical_attack_platforms
 from attack_revoked import load_revoked_ids
 from attack_software_names import split_attack_software_id
+from attack_urls import attack_page_url
 from attack_values import AttackValue, attack_object_id, looks_like_attack_value, parse_attack_value
 from canonical_threat_actors import (
     CanonicalReference,
@@ -1737,6 +1739,65 @@ def _extract_tlp_tag(tags: List[Dict[str, Any]], ref: str = "") -> str:
     return EDGEGUARD_DEFAULT_TLP
 
 
+# 2026-11-28: the bounds of the ATT&CK node properties the sync lifts (B52): MISPWriter's own for the platforms
+# (``misp_writer``: 32 tags of at most 64 characters), so no value MISP holds is left out.
+_ATTACK_PLATFORMS_MAX_ITEMS = 32
+_ATTACK_PLATFORM_MAX_CHARS = 64
+_ATTACK_DOMAINS = ("enterprise", "ics", "mobile")
+# ATT&CK's platform for an object it gives no platform (14 ICS techniques of ATT&CK 20.1): no platform (B57).
+_ATTACK_NO_PLATFORM = "None"
+
+
+def _extract_platform_tags(tags: List[Dict[str, Any]]) -> Tuple[List[str], Dict[str, int]]:
+    """``(platforms, skipped)``: the ``platform:<name>`` tags in ATT&CK's spelling (``canonical_attack_platforms``,
+    whatever casing MISP holds the tag in), order kept (2026-11-28). ATT&CK's ``None`` is no platform: it is dropped
+    and counted (``platforms_none``; B57), as is a value over ``_ATTACK_PLATFORM_MAX_CHARS`` and every value beyond
+    ``_ATTACK_PLATFORMS_MAX_ITEMS`` (``platforms``)."""
+    names = canonical_attack_platforms(
+        str(tag.get("name", ""))[len("platform:") :]
+        for tag in tags
+        if isinstance(tag, dict) and str(tag.get("name", "")).startswith("platform:")
+    )
+    skipped: Dict[str, int] = {}
+    out: List[str] = []
+    for name in names:
+        if name == _ATTACK_NO_PLATFORM:
+            skipped["platforms_none"] = skipped.get("platforms_none", 0) + 1
+        elif len(name) > _ATTACK_PLATFORM_MAX_CHARS or len(out) >= _ATTACK_PLATFORMS_MAX_ITEMS:
+            skipped["platforms"] = skipped.get("platforms", 0) + 1
+        else:
+            out.append(name)
+    return out, skipped
+
+
+def _extract_attack_domain_tags(tags: List[Dict[str, Any]]) -> List[str]:
+    """Every ``attack-domain:<domain>`` tag (``enterprise``, ``ics``, ``mobile``) in order, each once, with no default
+    (2026-11-28): the ATT&CK domains of a group or software (``x_mitre_domains``). Technique and Tactic keep the one
+    ``attack_domain`` of ``_extract_attack_domain_tag``."""
+    out: List[str] = []
+    for tag in tags:
+        name = tag.get("name", "") if isinstance(tag, dict) else str(tag)
+        if isinstance(name, str) and name.lower().startswith("attack-domain:"):
+            domain = name[len("attack-domain:") :].strip().lower()
+            if domain in _ATTACK_DOMAINS and domain not in out:
+                out.append(domain)
+    return out
+
+
+def _attack_item_props(source_id: str, mitre_id: Any, *, domains: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The ATT&CK node properties of a MITRE record's item (2026-11-28): ``attack_url`` from its ATT&CK id and, for a
+    group or software, ``attack_domains``; ``{}`` for any other source's record."""
+    if canonical_source_id(source_id) != "mitre_attck":
+        return {}
+    out: Dict[str, Any] = {}
+    url = attack_page_url(mitre_id)
+    if url:
+        out["attack_url"] = url
+    if domains is not None:
+        out["attack_domains"] = domains
+    return out
+
+
 def _extract_attack_domain_tag(tags: List[Dict[str, Any]]) -> str:
     """Rehydrate the ``attack-domain:<domain>`` MISP tag (2026-10) — ``enterprise`` when absent."""
     for tag in tags:
@@ -1811,8 +1872,8 @@ def _extract_alias_tags(tags: List[Dict[str, Any]]) -> List[str]:
     """Rehydrate ``alias:<name>`` MISP tags into an aliases list.
 
     The MISP-side carrier is written by MISPWriter for ThreatActor,
-    Malware and Tool (not read yet) attributes (capped at 20 tags / 100
-    chars each at write time).
+    Malware and Tool attributes (capped at 20 tags / 100 chars each at
+    write time); the Tool item reads them since 2026-11-28.
     This is the read half of the alias round-trip (2026-06) — before it
     existed, parse_attribute hardcoded ``aliases: []`` and every
     MISP-sourced actor/malware lost its aliases, disabling the
@@ -2027,6 +2088,10 @@ class MISPToNeo4jSync:
             # ([CVE-BATCH-FALLBACK]), and the CVEs they held; reported in the run summary, not errors.
             "cve_batch_fallbacks": 0,
             "cve_batch_fallback_cves": 0,
+            # 2026-11-28: CVE records the batched write could not take, written alone (``_count_cve_unbatched``;
+            # 0 expected), and the CVE source facts left out by a bound per field (``_count_cve_source_skips``).
+            "cve_unbatched_records": 0,
+            "cve_source_values_skipped": {},
             "errors": 0,
             "start_time": None,
             "end_time": None,
@@ -4365,6 +4430,23 @@ class MISPToNeo4jSync:
                 attr, source_id, nvd_meta=nvd_meta, event_info=event_info
             )
 
+            # 2026-11-28: the record's own ``cwe`` as the node write writes it (``_cve_node_props``), which the CWE
+            # names follow (B50), and the KEV record flag beside ``nvd_record``.
+            record_cwe = cve_source_facts.clean_cwe(nvd_meta.get("cwe"))
+            nvd_record = source_id == "nvd" and bool(nvd_meta)
+            kev_record = canonical_source_id(source_id) == "cisa_kev" and bool(nvd_meta)
+            skipped: Dict[str, int] = {}
+            if nvd_record:
+                nvd_facts, reference_urls, _skipped = cve_source_facts.nvd_facts(nvd_meta)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+            else:
+                # Another record's own list (CISA ICS: one URL per advisory that names the CVE) within NVD's bound,
+                # what is left out counted; MISP keeps the whole list.
+                reference_urls, _left_out = cve_source_facts.record_reference_urls(nvd_meta.get("reference_urls"))
+                cve_source_facts.merge_skipped(skipped, {"reference_urls": _left_out} if _left_out else {})
+            record_cwe_names, _skipped = cve_source_facts.record_cwe_names(nvd_meta, record_cwe, nvd_record)
+            cve_source_facts.merge_skipped(skipped, _skipped)
+
             # Single entry with zone as array for cross-zone queries
             item = {
                 "type": "vulnerability",
@@ -4389,7 +4471,9 @@ class MISPToNeo4jSync:
                 "last_seen_at_source": _ls_at_source,
                 # 2026-10: NVD's own record (an NVD attribute with NVD_META): merge_cve then sets the
                 # data only NVD supplies from it even where it is now empty (``_replace_nvd_owned_cve_data``).
-                "nvd_record": source_id == "nvd" and bool(nvd_meta),
+                "nvd_record": nvd_record,
+                # 2026-11-28: KEV's own record: merge_cve sets the facts only KEV gives (``_replace_kev_only_cve_data``).
+                "kev_record": kev_record,
                 "published": nvd_meta.get("published", ""),
                 "last_modified": nvd_meta.get("last_modified", ""),
                 "confidence_score": confidence,
@@ -4402,10 +4486,15 @@ class MISPToNeo4jSync:
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
                 "relationships": relationships,
-                # ResilMesh-compatible fields — populated when NVD_META is present
-                "cwe": nvd_meta.get("cwe", []),
+                # ResilMesh-compatible fields — populated when NVD_META is present. 2026-11-28: NVD's
+                # ``reference_urls`` are its references ranked by their tags (``cve_source_facts``); another
+                # record's are its own within the same bound (a CISA ICS record's: the URLs of the advisories
+                # that name the CVE).
+                "cwe": record_cwe,
+                # 2026-11-28: the names of the record's ``cwe`` ids (B50): NVD_META's, else the pinned list
+                "cwe_names": record_cwe_names,
                 "ref_tags": nvd_meta.get("ref_tags", []),
-                "reference_urls": nvd_meta.get("reference_urls", []),
+                "reference_urls": reference_urls,
                 "cpe_type": nvd_meta.get("cpe_type", []),
                 "result_impacts": nvd_meta.get("result_impacts", []),
                 "affected_products": nvd_meta.get("affected_products", []),
@@ -4419,11 +4508,8 @@ class MISPToNeo4jSync:
                 "cisa_action_due": nvd_meta.get("cisa_action_due", ""),
                 "cisa_required_action": nvd_meta.get("cisa_required_action", ""),
                 "cisa_vulnerability_name": nvd_meta.get("cisa_vulnerability_name", ""),
-                # PR-N13 Fix #3 rehydration: ``version_constraints`` + ``status``
-                # mirror of the NVD_META extension in ``misp_writer.py``.
-                # ``merge_cve`` in neo4j_client.py already consumes both
-                # fields when present (JSON-serialize logic at ~L2389-2431).
-                "version_constraints": nvd_meta.get("version_constraints", []),
+                # NVD's record status (``["rejected"]`` / ``["active"]``). 2026-11-28: ``version_constraints``
+                # is not read: no writer of the graph uses it, and MISP keeps the version ranges.
                 "status": nvd_meta.get("status", []),
                 # 2026-10: CISA's SSVC decision points from NVD's record; merge_cve sets them from an
                 # NVD record only (``nvd_record``), and validates them there.
@@ -4435,6 +4521,20 @@ class MISPToNeo4jSync:
             # references ``cisa_ics:<advisory id>`` (``_item_source_refs``), per sector only those of
             # the advisories that name it (``_item_zone_refs``). Only when the record carries them: NVD
             # and KEV items have none.
+            # 2026-11-28: the source facts only NVD's or KEV's record gives (``cve_source_facts``; B51, B52): never
+            # from OTX_META or a CISA ICS record (an ICS record's NVD_META vendor and product are not read).
+            if nvd_record:
+                item.update(nvd_facts)
+                payload_keys = [v.payload_key for v in CVSS_VERSIONS if item.get(v.payload_key)]
+                scorers, _skipped = cve_source_facts.cvss_scorers(nvd_meta, payload_keys)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+                item["cvss_scorers"] = scorers
+            if kev_record:
+                kev_facts, _skipped = cve_source_facts.kev_facts(nvd_meta)
+                cve_source_facts.merge_skipped(skipped, _skipped)
+                item.update(kev_facts)
+            if skipped:
+                self._count_cve_source_skips(cve_id, skipped)
             for _meta_key in ("advisory_ids", "ics_sectors"):
                 _values = _meta_list(nvd_meta, _meta_key)
                 if _values:
@@ -4629,6 +4729,8 @@ class MISPToNeo4jSync:
             if actor_mitre_id:
                 # 2026-11: n.mitre_id and the ``mitre_attck:<id>`` reference (``_item_source_refs``)
                 item["mitre_id"] = actor_mitre_id
+            # 2026-11-28: ATT&CK's domains and page of the group (MITRE records only)
+            item.update(_attack_item_props(source_id, actor_mitre_id, domains=_extract_attack_domain_tags(tags)))
             return self._with_provenance(item, relationships)
 
         # Handle malware
@@ -4771,6 +4873,12 @@ class MISPToNeo4jSync:
             if malware_mitre_id:
                 # 2026-11: n.mitre_id and the ``mitre_attck:<id>`` reference (``_item_source_refs``)
                 item["mitre_id"] = malware_mitre_id
+            # 2026-11-28: ATT&CK's platforms, domains and page of the software (MITRE records only)
+            attack_props = _attack_item_props(source_id, malware_mitre_id, domains=_extract_attack_domain_tags(tags))
+            if attack_props:
+                platforms, skipped = _extract_platform_tags(tags)
+                self._count_attack_skips(malware_mitre_id or attr_misp_uuid, skipped)  # ids only (C10)
+                item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships)
 
         # Handle MITRE technique (text "T1059.001 - PowerShell"; ``attack_values``)
@@ -4786,9 +4894,9 @@ class MISPToNeo4jSync:
                 return None, []
 
             # 2026-11-07: in ATT&CK's spelling whatever casing MISP holds the tag in (``attack_platforms``).
-            platforms = canonical_attack_platforms(
-                tag.get("name", "")[len("platform:") :] for tag in tags if tag.get("name", "").startswith("platform:")
-            )
+            # 2026-11-28: ATT&CK's ``None`` is no platform (dropped and counted, B57).
+            platforms, platform_skips = _extract_platform_tags(tags)
+            self._count_attack_skips(mitre_id, platform_skips)
 
             # Parse tactic_phases from MITRE_TACTIC_PHASES: comment prefix
             raw_comment = attr.get("comment", "") or ""
@@ -4841,6 +4949,7 @@ class MISPToNeo4jSync:
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
                 "relationships": relationships,
             }
+            item.update(_attack_item_props(source_id, mitre_id))  # 2026-11-28: ATT&CK's page
             return self._with_provenance(item, relationships)
 
         # Handle MITRE tactic (text "TA0001 - Initial Access"; ``attack_values``)
@@ -4880,6 +4989,7 @@ class MISPToNeo4jSync:
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
             }
+            item.update(_attack_item_props(source_id, mitre_id))  # 2026-11-28: ATT&CK's page
             return self._with_provenance(item, relationships)
 
         # Handle MITRE tool (text "S0154 - Cobalt Strike"; ``attack_values``)
@@ -4952,7 +5062,15 @@ class MISPToNeo4jSync:
                 "misp_event_id": str(event_info.get("id", "")),
                 "misp_attribute_id": attr_misp_uuid,
                 "tlp": _extract_tlp_tag(tags, attr_misp_uuid),  # 2026-10: tlp:<level> tag → n.tlp
+                # 2026-11-28: the ``alias:`` tags MISPWriter writes for a tool; merge_tool accumulates them
+                "aliases": _extract_alias_tags(tags),
             }
+            # 2026-11-28: ATT&CK's platforms, domains and page of the tool (MITRE records only)
+            attack_props = _attack_item_props(source_id, mitre_id, domains=_extract_attack_domain_tags(tags))
+            if attack_props:
+                platforms, skipped = _extract_platform_tags(tags)
+                self._count_attack_skips(mitre_id, skipped)
+                item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships)
 
         # Handle indicators (IP, domain, hash, etc.)
@@ -5181,7 +5299,11 @@ class MISPToNeo4jSync:
         """
         records = [(v, v.get("tag", "misp")) for v in vulns]
         try:
-            results = list(self.neo4j.merge_cves_batch(records, on_fallback=self._count_cve_batch_fallback))
+            results = list(
+                self.neo4j.merge_cves_batch(
+                    records, on_fallback=self._count_cve_batch_fallback, on_unbatched=self._count_cve_unbatched
+                )
+            )
         except Exception as exc:
             logger.warning(
                 "[CVE-BATCH-FALLBACK] merge_cves_batch raised %s: %s — writing the %d CVEs one at a time",
@@ -5200,6 +5322,42 @@ class MISPToNeo4jSync:
         if len(results) != len(vulns):
             raise RuntimeError(f"merge_cves_batch returned {len(results)} results for {len(vulns)} CVEs")
         return results
+
+    def _count_cve_source_skips(self, cve_id: str, skipped: Dict[str, int]) -> None:
+        """Count the source facts of one CVE record left out by a bound (2026-11-28, ``cve_source_facts``; B52):
+        ``stats["cve_source_values_skipped"][field]``, with the first CVE id per field for the run's one summary
+        line. Ids and counts only (C10)."""
+        stats = getattr(self, "stats", None)
+        if not isinstance(stats, dict):
+            return
+        counts = stats.setdefault("cve_source_values_skipped", {})
+        first = stats.setdefault("cve_source_values_skipped_first", {})
+        for field, n in skipped.items():
+            counts[field] = int(counts.get(field, 0)) + int(n)
+            first.setdefault(field, cve_id)
+
+    def _count_attack_skips(self, ref: Any, skipped: Dict[str, int]) -> None:
+        """Count the ATT&CK property values of one record left out (2026-11-28): ``platform:None`` (no platform, B57)
+        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first ATT&CK id (else
+        the MISP attribute uuid) per field for the run's one summary line; ids only (C10)."""
+        stats = getattr(self, "stats", None)
+        if not skipped or not isinstance(stats, dict):
+            return
+        counts = stats.setdefault("attack_property_values_skipped", {})
+        first = stats.setdefault("attack_property_values_skipped_first", {})
+        for field, n in skipped.items():
+            counts[field] = int(counts.get(field, 0)) + int(n)
+            first.setdefault(field, str(ref))
+
+    def _count_cve_unbatched(self, cve_id: str) -> None:
+        """Count one CVE record the batched write could not take (2026-11-28, ``merge_cves_batch``'s
+        ``on_unbatched``): written alone, at the per-record rate; a record the sync built is a code defect. The run
+        summary reports the count and the first CVE id at WARNING."""
+        stats = getattr(self, "stats", None)
+        if not isinstance(stats, dict):
+            return
+        stats["cve_unbatched_records"] = int(stats.get("cve_unbatched_records", 0) or 0) + 1
+        stats.setdefault("cve_unbatched_first", cve_id)
 
     def _count_cve_batch_fallback(self, cves: int) -> None:
         """Count one batch of ``cves`` CVEs written one at a time after its batched write failed (2026-11).
@@ -6752,6 +6910,31 @@ class MISPToNeo4jSync:
                 cve_batch_fallbacks,
                 int(self.stats.get("cve_batch_fallback_cves", 0) or 0),
             )
+            # 2026-11-28: CVE records the batch could not take (a code defect; ``_count_cve_unbatched``).
+            cve_unbatched = int(self.stats.get("cve_unbatched_records", 0) or 0)
+            if cve_unbatched:
+                logger.warning(
+                    "[CVE-UNBATCHED] %d CVE record(s) the batched write could not take were written one at a time "
+                    "(first: %s); a record the sync built should always batch",
+                    cve_unbatched,
+                    self.stats.get("cve_unbatched_first"),
+                )
+            # 2026-11-28: CVE source facts left out by a bound (never cut; ``cve_source_facts``), one line per run.
+            cve_skips = self.stats.get("cve_source_values_skipped") or {}
+            if cve_skips:
+                first = self.stats.get("cve_source_values_skipped_first") or {}
+                logger.info(
+                    "[CVE-SOURCE-FACTS] values left out by a bound (field: count, first CVE): %s",
+                    ", ".join(f"{field}: {cve_skips[field]} ({first.get(field)})" for field in sorted(cve_skips)),
+                )
+            # 2026-11-28: ATT&CK property values left out (``platform:None``, bounds), one line per run.
+            attack_skips = self.stats.get("attack_property_values_skipped") or {}
+            if attack_skips:
+                first = self.stats.get("attack_property_values_skipped_first") or {}
+                logger.info(
+                    "[ATTACK-PROPERTIES] values left out (field: count, first object): %s",
+                    ", ".join(f"{field}: {attack_skips[field]} ({first.get(field)})" for field in sorted(attack_skips)),
+                )
             logger.info(f"Malware synced: {self.stats['malware_synced']}")
             logger.info(f"Actors synced: {self.stats['actors_synced']}")
             logger.info(f"Techniques synced: {self.stats['techniques_synced']}")

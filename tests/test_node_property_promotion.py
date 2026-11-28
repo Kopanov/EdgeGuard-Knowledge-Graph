@@ -30,11 +30,23 @@ def assert_ranked_description(call, label: str, text: str, source: str) -> None:
     ranking = ranking_for_label(label)
     query, params = call[0][0], call[1]
     block = ranking.set_cypher(
-        "n", "n", "$ranked_description", "$ranked_description_source", "$ranked_description_rank"
+        "n",
+        "n",
+        "$ranked_description",
+        "$ranked_description_source",
+        "$ranked_description_rank",
+        "$ranked_description_truncated",
+        "$ranked_description_length",
     )
     assert block in query, f"{label}.description must be promoted through the source ranking"
     assert (params["ranked_description"], params["ranked_description_source"]) == (text, source)
     assert params["ranked_description_rank"] == ranking.rank(source)
+    # 2026-11-28: the flags of the record's text travel with it (``RankedDescription``).
+    record = ranking.record(text, source)
+    assert (params["ranked_description_truncated"], params["ranked_description_length"]) == (
+        record.truncated,
+        record.length,
+    )
 
 
 @pytest.fixture
@@ -187,9 +199,10 @@ class TestMalwarePropertyPromotion:
 
 
 class TestActorPropertyPromotion:
-    """ThreatActor nodes must promote MITRE ATT&CK classification fields."""
+    """ThreatActor nodes: 2026-11-28, no source gives ``sophistication``, ``primary_motivation`` or
+    ``resource_level`` (no parser produces them), so ``merge_actor`` promotes none of them, whatever an item holds."""
 
-    def test_actor_promotes_sophistication(self, mock_neo4j_client):
+    def test_actor_promotes_no_ghost_field(self, mock_neo4j_client):
         client, session = mock_neo4j_client
         data = {
             "name": "APT28",
@@ -204,9 +217,9 @@ class TestActorPropertyPromotion:
         client.merge_actor(data, source_id="mitre_attck")
         cypher_call = session.run.call_args_list[1]
         cypher_text = cypher_call[0][0]
-        assert "n.sophistication = $sophistication" in cypher_text, "Actor.sophistication must be promoted"
-        assert "n.primary_motivation = $primary_motivation" in cypher_text
-        assert "n.resource_level = $resource_level" in cypher_text
+        params = cypher_call[1]
+        for ghost in ("sophistication", "primary_motivation", "resource_level"):
+            assert f"n.{ghost} = " not in cypher_text and ghost not in params, ghost
 
 
 class TestAliasPersistence:

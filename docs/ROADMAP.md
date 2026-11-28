@@ -31,7 +31,7 @@ The dependency of an item is one of:
   The subjects, the schema and the hosting are ResilMesh's ([RESILMESH_INTEGRATION_GUIDE.md](RESILMESH_INTEGRATION_GUIDE.md)).
 - **Indicator type in alert enrichment.** One value may be stored under several indicator types. `/search/indicator` answers with the node of the resolved type; the five queries of `AlertProcessor._enrich_indicator` match on the value alone. Missing: the same type preference in those queries, with a test for a value stored under two types.
 - **ISIM GraphQL schema extension.** The GraphQL API on port 4001 serves `CVE` with its CVSS sub-nodes, `Vulnerability` (read from the `CVE` nodes), `Indicator`, `ThreatActor`, `Malware`, `Tool`, `Technique`, `Tactic` and `Campaign` in EdgeGuard's own schema: camelCase fields, relationship traversal only to the CVSS sub-nodes. ISIM's schema has no threat-intelligence types. Missing: the schema extension agreed with ResilMesh (proposed types: [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) § 8.4). A committed SDL file with a drift test would give ResilMesh a concrete schema to review.
-- **SoftwareVersion bridge** `(Vulnerability)-[:IN]->(SoftwareVersion)-[:ON]->(Host)`. For each CVE the NVD collector stores up to ten CPE match strings (`affected_products`), their CPE parts (`cpe_type`) and up to ten version ranges (`version_constraints`); no job maps them to `SoftwareVersion` nodes, and the `IN` and `ON` helpers in `src/neo4j_client.py` have no caller in the pipeline. Missing:
+- **SoftwareVersion bridge** `(Vulnerability)-[:IN]->(SoftwareVersion)-[:ON]->(Host)`. For each CVE the NVD collector stores up to ten CPE match strings (`affected_products`) and their CPE parts (`cpe_type`) on the node and up to ten version ranges in MISP only (`NVD_META.version_constraints`); no job maps them to `SoftwareVersion` nodes, and the `IN` and `ON` helpers in `src/neo4j_client.py` have no caller in the pipeline. Missing:
   - complete CPE configurations from NVD: the collector keeps ten, drops `versionStartExcluding` and does not record whether the end bound is inclusive;
   - a matcher on the exact CPE vendor and product with a version-range check, and a normaliser for the version strings ResilMesh's scanners write;
   - the `SoftwareVersion` and `Host` nodes those scanners write, and ResilMesh's decision on who writes `Vulnerability` and `IN`.
@@ -221,10 +221,11 @@ Defects found in the code; each is fixed in its own change.
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — SoftwareVersion bridge: the version ranges are in MISP only, not on the CVE node.
 - 2026-11-08 — Energy and healthcare placeholders: the `cisa_ics` collector they point to is on by default.
 - 2026-11-02 — Live graph invariants: `baseline_postcheck` runs the acceptance script's ATT&CK link, CVE score coverage and per-source delivery statements after each baseline, and the `neo4j-integration` CI job runs the acceptance queries and part of the relationship-build statements (the items said the checks run by hand only and none of these statements in CI). Baseline safety: the planned naming of the collectors that delivered nothing exists in `baseline_postcheck`; the item now states the remaining gap, a source that delivered nothing and is not required, and plans a postcheck failure for a default source that delivered nothing.
 - 2026-11-02 — Curated packages: the item on the 0.7 actor-technique writes of `run_pipeline.py` is closed; that path and `create_actor_technique_relationship` are removed. Issue #57 no longer names `run_pipeline.py --baseline` as a holder of the baseline lock (its in-process baseline is retired).

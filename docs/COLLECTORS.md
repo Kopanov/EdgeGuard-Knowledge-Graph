@@ -339,7 +339,7 @@ Collects CVE records from the National Vulnerability Database, including:
 - CWE identifiers
 - Reference URLs and tags (advisory/patch links)
 - **CISA KEV fields** — `cisa_exploit_add`, `cisa_action_due`, `cisa_required_action`, `cisa_vulnerability_name` (strongest signal of active exploitation; auto-boosts confidence to 0.9)
-- Source facts MISP holds in `NVD_META` and the sync does not read yet ([MISP_SOURCES.md](MISP_SOURCES.md#nvd_meta-cve-records)):
+- Source facts MISP holds in `NVD_META`, which the sync lifts onto the `CVE` node and its CVSS sub-nodes ([MISP_SOURCES.md](MISP_SOURCES.md#nvd_meta-cve-records), [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#cve-source-facts)):
   - `nvd_vuln_status`: NVD's analysis state as NVD writes it (`Analyzed`, `Awaiting Analysis`, `Deferred`, `Modified`, `Rejected` ...); `status` keeps ResilMesh's `["active"]` / `["rejected"]`;
   - `references`: every reference, each URL once with the tags of every source that listed it (`Exploit`, `Patch`, `Vendor Advisory` ...); a URL longer than 2,048 characters is left out, never cut. `reference_urls` keeps the first 10 URLs in NVD's order;
   - `affected`: the vendor / product pairs of the CNA's own `affected` container (the entry whose `source` is the record's `sourceIdentifier`; an ADP container such as CISA-ADP's is left out), at most 20, each once; `n/a`, `Unknown`, `*` and `-` count as no name, a pair keeps the name it has and is left out with none; an entry that names its product only by its package (`collectionURL` + `packageName`, e.g. a PyPI or git package) keeps the package name as `product`;
@@ -453,7 +453,7 @@ Collects Known Exploited Vulnerabilities (KEV) from CISA, including:
 - Vendor and product information (`vendorProject` and `product`, whole in `NVD_META`: `vendor`, `product`)
 - Required actions and due dates
 - Known ransomware campaign use (`known_ransomware_use`; no score is derived from it)
-- CISA's short description whole (up to 821 characters on 2026-11-06), its `notes` whole (`cisa_notes`: vendor advisory and patch URLs separated by `;`, some labelled, such as `BOD 26-04: <url>`), its CWE ids (`cisa_cwes`), whether BOD 26-04 requires forensic triage (`cisa_forensic_triage`, `Yes` / `No`) and the names of the CWE ids (`cwe_names`, [§ CWE names](#cwe-names)), in `NVD_META`; the sync does not read the last four yet
+- CISA's short description whole (up to 821 characters on 2026-11-06), its `notes` whole (`cisa_notes`: vendor advisory and patch URLs separated by `;`, some labelled, such as `BOD 26-04: <url>`), its CWE ids (`cisa_cwes`), whether BOD 26-04 requires forensic triage (`cisa_forensic_triage`, `Yes` / `No`) and the names of the CWE ids (`cwe_names`, [§ CWE names](#cwe-names)), in `NVD_META`; the sync sets the short description, the notes, the CWE ids, the triage flag, the vendor and the product on the `CVE` node (KEV's own CWE ids carry no names there)
 
 **Scope:** every run, the baseline and the run of `edgeguard_medium_freq` every 4 hours, takes the whole catalogue, whatever an entry's `dateAdded` (`EDGEGUARD_KEV_BASELINE_WHOLE_CATALOGUE`, default `true`; `false` takes only the entries whose `dateAdded` lies within a window of the baseline length), and compares it with EdgeGuard's MISP copies ([below](#revisions-every-run-compares-the-catalogue-with-misp)). `EDGEGUARD_CISA_INCREMENTAL_DAYS` is not read. With `false`, an entry outside the window is neither added nor edited, so its revisions reach neither MISP nor the graph; where NVD's record (the NVD KEV sweep) is the only one that gives it KEV fields, that record only fills them on the `CVE` node, so they keep its first values (a later NVD record shows only in the `raw_data` of NVD's edge).
 
@@ -528,7 +528,6 @@ Every run follows one path (`CISACollector._update_misp`, `src/collectors/vulner
 
 **Limits.**
 - Removals never propagate: an entry dropped from the catalogue keeps its MISP copy and its node fields (counted and logged only).
-- KEV `notes`, `cwes` and `forensicTriage` (BOD 26-04) reach MISP, but the sync does not set them on the `CVE` node yet, so the GraphQL fields `cisaNotes` and `cisaCwes` stay empty.
 - A change to EdgeGuard's own rules for KEV items (the zone keywords, the TLP, the `NVD_META` keys) looks like a revision of every affected entry and edits each copy once, within the cap.
 - That `POST /attributes/edit` moves the event's timestamp, which the sync selects events by, rests on MISP 2.5's code (`AttributesController::edit` → `unpublishEvent`), not on a test against MISP; the first live edit is the check ([RUNBOOK.md](RUNBOOK.md)).
 - A KEV copy in an event the sync reads but EdgeGuard did not create (`Event.info` containing `EdgeGuard` without starting with `EdgeGuard-`, or an event of the `EdgeGuard` organisation with another title) is synced but never edited: when the sync merges it after EdgeGuard's copy (a full sync reads events by ascending attribute count), its older record sets the node's four KEV fields and the edge's `raw_data` back. Such copies are not counted apart from EdgeGuard's.
@@ -559,7 +558,7 @@ Collects threat intelligence from MITRE ATT&CK framework, including:
 
 The ATT&CK bundles keep replaced and retired objects. `_parse_bundle` (Enterprise and ICS alike):
 
-- **Revoked** (`revoked: true`, with a `revoked-by` relationship to the successor): skipped, whatever the type. No item, no relationship to or from it (`uses`, `subtechnique-of`, `attributed-to`), so no `uses_techniques` / `uses_malware` / `uses_tools` entry names it. A revoked group's or software's name and aliases are appended to its successor's `aliases` (the successor's own aliases first; a chain A → B → C ends on C): `UNC2452` → `APT29`, `Dragonfly 2.0` → `Dragonfly`, `Stolen Pencil` → `Kimsuky`, `Darkmoon` → `PoisonIvy`. Tool items carry `aliases` too (`x_mitre_aliases`), and the MISP writer tags them as it tags those of actors and malware (see "MISP tags" below); the sync does not read a tool's alias tags yet, so they do not reach the graph.
+- **Revoked** (`revoked: true`, with a `revoked-by` relationship to the successor): skipped, whatever the type. No item, no relationship to or from it (`uses`, `subtechnique-of`, `attributed-to`), so no `uses_techniques` / `uses_malware` / `uses_tools` entry names it. A revoked group's or software's name and aliases are appended to its successor's `aliases` (the successor's own aliases first; a chain A → B → C ends on C): `UNC2452` → `APT29`, `Dragonfly 2.0` → `Dragonfly`, `Stolen Pencil` → `Kimsuky`, `Darkmoon` → `PoisonIvy`. Tool items carry `aliases` too (`x_mitre_aliases`), and the MISP writer tags them as it tags those of actors and malware (see "MISP tags" below); the sync reads them into the `Tool` node's `aliases`.
 - **Deprecated** (`x_mitre_deprecated: true`, no successor): kept, with `deprecated: True`; every other item carries `deprecated: False`. The MISP writer tags a deprecated item `attack-status:deprecated`; the sync turns the tag into `n.deprecated = true`, and an ATT&CK record without the tag sets `n.deprecated = false`.
 - **One item per node** (`_one_item_per_node_key`, per bundle and again when the ICS bundle is merged): groups and malware whose names are equal once lower-cased (the `ThreatActor` / `Malware` node key) become one item, and tools of one ATT&CK id (the `Tool` node key). An active object wins over a deprecated one: the active ICS `Triton` (S1009) replaces the deprecated Enterprise `TRITON` (S0609), and the deprecated ICS copies whose only ATT&CK id is an ATT&CK for ICS one (`Killdisk` S1005, `Stuxnet` S1008, `EKANS` S0017, which is the id of the Enterprise `BISCUIT`, `Industroyer` S1004, `Bad Rabbit` S1001, `Conficker` S1003) are left out beside the active objects of their names; these copies carry no relationships. Of several active items (the same STIX object in both bundles) the first is kept, Enterprise first, with their `uses_techniques`, `uses_malware` and `uses_tools` united. `[ATTACK-SAME-NAME] <label>: N deprecated object(s) left out, an active one has the same name: …` names each object left out, and a warning names one left out with a technique or software link the kept item lacks, which is not kept. MISP does not store a value that differs only in case from one an earlier request stored in the event (within one request it stores both), and the deprecated object would mark the node of its name deprecated. When ATT&CK for ICS is on and its bundle fails, the run pushes no deprecated group or malware (an active object of the same name may be in the ICS bundle) and does not store the Enterprise ETag, so the next run reads both bundles again (`[MITRE] ATT&CK for ICS failed: N deprecated group(s) / malware held back …`).
 - **Domains and platforms:** group, malware and tool items carry `attack_domains`, the ATT&CK domains of `x_mitre_domains` (`enterprise`, `ics`, `mobile`, in ATT&CK's order; the bundle's domain when the object lists none), and malware and tool items carry `platforms` (`x_mitre_platforms`) as techniques do. Of several active items of one object, the kept one unites their `attack_domains` and `platforms` too.
@@ -609,7 +608,6 @@ def detect_sectors(self, text):
     'tag': 'mitre_attck',
     'source': ['mitre_attck'],
     'platforms': ['Windows', 'macOS', 'Linux'],  # every platform, in ATT&CK's casing
-    'data_sources': ['Application Log', 'File', 'Network Traffic'],
     'deprecated': False,  # True for an object ATT&CK deprecated; revoked objects are skipped
     'confidence_score': 0.8
 }
@@ -1505,10 +1503,11 @@ Should show populated source-reported timestamps if your upstream provides them.
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — NVD, CISA KEV, MITRE ATT&CK: the source facts in `NVD_META` and the ATT&CK tags (platforms, domains, tool aliases) reach the graph; the MITRE technique item no longer carries `detection` or `data_sources`.
 - 2026-11-08 — Feodo Tracker, `INDICATES` row: of several nodes whose name equals the family label without separators, the ATT&CK node is linked when every other is OTX-only.
 - 2026-11-08 — MITRE ATT&CK, descriptions: the node's text also loses markdown bold and the inline HTML emphasis tags outside backtick code spans, and a cut inside a bulleted list keeps no lone list marker.
 - 2026-11-08 — Cost in the sync: an event of up to `EDGEGUARD_MISP_PAGED_FETCH_ABOVE` attributes is downloaded as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event`).

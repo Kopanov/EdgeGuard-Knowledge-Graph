@@ -10,8 +10,8 @@
   ``cwe_names`` from the pinned MITRE CWE list (``src/reference/cwe_names.json``) and ``cwe_names_version``.
 - The comment stays within ``NVD_META_BUDGET_BYTES``, under MISP's comment column (``MISP_COMMENT_COLUMN_BYTES``,
   taken as MySQL ``TEXT``); over the budget whole list entries go (``_fit_nvd_meta``), never a part of a URL.
-- The sync reads an ``NVD_META`` with the new keys as before and lifts none of them yet: the item, and so the graph
-  write, is the one the same record without them gives.
+- The sync lifts the new keys onto the item (2026-11-28, ``cve_source_facts``): the item is the one the same record
+  without them gives, plus the facts they hold.
 
 Records: ``tests/fixtures/cve_source_text_2026_11_07.json`` and ``tests/fixtures/nvd_cve_2023_44487_2026_11_07.json``,
 real answers of the NVD CVE API 2.0 and the CISA KEV catalogue recorded on 2026-11-07 (their ``_provenance`` names
@@ -39,6 +39,7 @@ for _p in (REPO / "src", TESTS):
 
 from fake_bolt import FakeBolt  # noqa: E402
 
+import cve_source_facts  # noqa: E402
 import cwe_names  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 from collectors import misp_writer as mw  # noqa: E402
@@ -900,10 +901,24 @@ class TestBudget:
 
 # ------------------------------------------------------------------------------------------ the sync
 class TestSyncReadsTheNewKeys:
+    """2026-11-28: the sync lifts the new keys (``cve_source_facts``). An attribute with them gives the item of the
+    same attribute without them plus the facts they hold, and nothing else changes; nothing is logged about the
+    CVSS payloads."""
+
+    NVD_FACTS = (
+        "nvd_vuln_status",
+        "exploit_urls",
+        "patch_urls",
+        "advisory_urls",
+        "cna_vendors",
+        "cna_products",
+        "exploit_urls_truncated",
+        "patch_urls_truncated",
+        "advisory_urls_truncated",
+    )
+
     @pytest.mark.parametrize("cve_id", ["CVE-2024-3400", "CVE-2014-6271", "CVE-2023-28229"])
-    def test_the_item_is_the_one_without_the_new_keys(self, cve_id, caplog):
-        """The sync lifts none of the new keys yet: an attribute with them gives the item the same attribute
-        without them gives, so the graph write is unchanged, and nothing is logged about the CVSS payloads."""
+    def test_the_item_lifts_the_new_keys(self, cve_id, caplog):
         attribute = _attribute(_nvd_item(cve_id), "601")
         meta = _meta(attribute)
         assert {"nvd_vuln_status", "references", "cvss_scorers", "cwe_names", "cwe_names_version"} <= set(meta)
@@ -916,8 +931,22 @@ class TestSyncReadsTheNewKeys:
             item, _ = sync.parse_attribute(attribute, NVD_EVENT)
         assert not [r for r in caplog.records if "[META]" in r.getMessage()]
         bare, _ = sync.parse_attribute(stripped, NVD_EVENT)
-        assert item == bare
+        facts, urls, skipped = cve_source_facts.nvd_facts(meta)
+        assert skipped == {}
+        for key, value in facts.items():
+            assert item[key] == value, key
+        assert item["nvd_vuln_status"] == meta["nvd_vuln_status"] and item["reference_urls"] == urls
+        assert item["cwe_names"] == meta["cwe_names"] == cwe_names.cwe_names(item["cwe"])
+        assert set(item["cvss_scorers"]) == {k for k in meta["cvss_scorers"] if item.get(k)}
+        # Without the new keys: no NVD-only fact, the names from the pinned list, the URLs in the record's order, each
+        # once (the collector's list names a URL once per source that gave it: CVE-2024-3400 9 times for 5 URLs).
+        assert all(bare[k] is None for k in self.NVD_FACTS)
+        assert bare["cwe_names"] == item["cwe_names"] and bare["cvss_scorers"] == {}
+        assert bare["reference_urls"] == list(dict.fromkeys(meta["reference_urls"]))[:10]
+        changed = {k for k in set(item) | set(bare) if item.get(k) != bare.get(k)}
+        assert changed <= set(cve_source_facts.CVE_SOURCE_FACT_KEYS) | {"reference_urls"}
         assert item["description"] == _nvd_text(cve_id) and item["cvss_v31_data"]["base_score"]
+        assert item["kev_record"] is False and not {"cisa_notes", "cisa_short_description"} & set(item)
 
     def test_a_kev_attribute_with_the_new_keys(self):
         attribute = _attribute(_kev_item("CVE-2025-39682"), "602")
@@ -928,7 +957,15 @@ class TestSyncReadsTheNewKeys:
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())
         item, _ = sync.parse_attribute(attribute, KEV_EVENT)
         bare, _ = sync.parse_attribute(stripped, KEV_EVENT)
-        assert item == bare and item["cisa_exploit_add"] == KEV["CVE-2025-39682"]["dateAdded"]
+        assert item["cisa_exploit_add"] == KEV["CVE-2025-39682"]["dateAdded"] and item["kev_record"] is True
+        assert (item["cisa_notes"], item["cisa_cwes"], item["cisa_forensic_triage"]) == (
+            KEV["CVE-2025-39682"]["notes"],
+            KEV["CVE-2025-39682"]["cwes"],
+            "Yes",
+        )
+        changed = {k for k in set(item) | set(bare) if item.get(k) != bare.get(k)}
+        assert changed == {"cisa_notes", "cisa_notes_truncated", "cisa_cwes", "cisa_forensic_triage"}
+        assert not {"nvd_vuln_status", "exploit_urls", "cvss_scorers"} & set(item)
 
 
 # ------------------------------------------------------------------------------------------ the CWE list
@@ -1003,3 +1040,36 @@ class TestCweList:
     def test_the_builder_refuses_a_list_it_cannot_trust(self, builder, xml, message):
         with pytest.raises(ValueError, match=message):
             builder.read_catalogue(xml.encode())
+
+
+# ------------------------------------------------------------------------------------------ the sync keeps the writer's bounds
+class TestTheSyncBoundsAreTheWriters:
+    """B52(a): the sync never leaves out a value MISP holds, so its bounds (literals in ``cve_source_facts``, which
+    imports no collector, and in the ATT&CK platform checks of the sync and the merges) are the writer's and the
+    collector's own. A writer bound raised without the sync's would make the sync drop values MISP keeps."""
+
+    def test_the_cve_source_fact_bounds(self):
+        from collectors import nvd_collector as nvdc
+
+        f = cve_source_facts
+        assert (f.CNA_NAMES_CAP, f.CNA_NAME_MAX_CHARS) == (
+            mw._MAX_META_AFFECTED_PAIRS,
+            mw._MAX_META_AFFECTED_NAME_CHARS,
+        )
+        assert (nvdc.MAX_AFFECTED_PAIRS, nvdc.MAX_AFFECTED_NAME_CHARS) == (f.CNA_NAMES_CAP, f.CNA_NAME_MAX_CHARS)
+        assert f.CNA_PLACEHOLDERS == nvdc.AFFECTED_PLACEHOLDERS
+        assert (f.CWE_NAMES_CAP, f.CWE_NAME_MAX_CHARS) == (mw._MAX_META_CWE_NAMES, mw._MAX_META_CWE_NAME_CHARS)
+        assert (f.CISA_CWES_CAP, f.CISA_CWE_MAX_CHARS) == (mw._MAX_META_CWE_IDS, mw._MAX_META_CWE_ID_CHARS)
+        assert f.NVD_VULN_STATUS_MAX_CHARS == nvdc.MAX_VULN_STATUS_CHARS == mw._META_SHORT_STRINGS["nvd_vuln_status"]
+        assert f.CISA_FORENSIC_TRIAGE_MAX_CHARS == mw._META_SHORT_STRINGS["cisa_forensic_triage"]
+        assert (f.SCORED_BY_MAX_CHARS, f.SCORE_TYPE_MAX_CHARS) == (nvdc.MAX_SCORED_BY_CHARS, nvdc.MAX_SCORE_TYPE_CHARS)
+        assert dict(mw._META_SCORER_BOUNDS) == {
+            "scored_by": f.SCORED_BY_MAX_CHARS,
+            "score_type": f.SCORE_TYPE_MAX_CHARS,
+        }
+
+    def test_the_attack_platform_bounds(self):
+        import run_misp_to_neo4j as sync_module
+
+        assert sync_module._ATTACK_PLATFORMS_MAX_ITEMS == nc._ATTACK_PLATFORMS_MAX_ITEMS == mw._MAX_PLATFORM_TAGS
+        assert sync_module._ATTACK_PLATFORM_MAX_CHARS == nc._ATTACK_PLATFORM_MAX_CHARS == mw._MAX_PLATFORM_CHARS

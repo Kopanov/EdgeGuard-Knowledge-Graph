@@ -391,7 +391,7 @@ clearing:
    EdgeGuard wrote to them. The command then runs the backup gate
    and triggers the `edgeguard_baseline` DAG with `fresh_baseline=true`; the DAG
    chain then runs `build_relationships` and the enrichment jobs itself. When it
-   finishes, run `python scripts/verify_fresh_baseline.py --require-cisa-ics` with `NEO4J_USER`,
+   finishes, run `python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts` with `NEO4J_USER`,
    `NEO4J_PASSWORD` and `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` of the instance under test
    in the environment (on the Compose host, `set -a; . ./.env; set +a`). It reads the Compose
    Neo4j at `http://127.0.0.1:7474`; when the instance under test is another one, set
@@ -402,7 +402,10 @@ clearing:
    as a MITRE actor exists: zero claims then means the `m` / `s` lists were lost in transit,
    not "collector not run yet". With OTX collected, add `--require-otx-industries`: it fails
    when the OTX records give sectors and none states one (the pulses' industries lost on the
-   way to the sync).
+   way to the sync). After a fresh baseline, or a Neo4j rebuild from a MISP written with the CVE
+   source facts, add `--require-cve-source-facts`: it fails (instead of warning) when a KEV CVE
+   lacks KEV's facts or a CVSS sub-node NVD no longer asserts carries a scorer, which a freshly
+   built graph never holds.
    The baseline DAG holds the baseline lock for the whole run, and the scheduled tasks skip when
    they start. Before a destructive run, pause the scheduled DAGs and mark any run they still have
    failed: pausing does not stop a task that is already running, and a paused DAG's run stays
@@ -414,7 +417,8 @@ clearing:
    used by `edgeguard clear misp` too). If the clean fails, the collectors and `full_neo4j_sync` refuse to run
    instead of writing into a half-wiped store ([RUNBOOK § 7](RUNBOOK.md#7-baseline-chain-stopped-after-a-failed-step-postcheck)).
 5. **Hand back.** Return the acceptance JSON
-   (`python scripts/verify_fresh_baseline.py --json > baseline_acceptance.json`),
+   (`python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --json > baseline_acceptance.json`,
+   the flags of step 4, so the JSON applies the same gate),
    the two snapshot paths and the `edgeguard_baseline` DAG run id.
    `uses_malware_complete` / `uses_tool_complete` are mandatory as soon as a MITRE actor
    exists. What consumers query in the graph:
@@ -430,7 +434,7 @@ clearing:
      NVD's word for the attack vector of the scoring CVSS (`NETWORK`, `ADJACENT_NETWORK`,
      `LOCAL`, `PHYSICAL`), null without CVSS.
    - `CVE` nodes carry FIRST EPSS (`epss_score`, `epss_percentile`, `epss_score_date`,
-     `epss_model_version`) and CISA's SSVC decision from NVD's record (`ssvc_exploitation`,
+     `epss_model_version`) and CISA's SSVC decision points from NVD's record (`ssvc_exploitation`,
      `ssvc_automatable`, `ssvc_technical_impact`), also on the STIX `vulnerability`.
    - Descriptions: NVD's record sets a CVE's `description`, `published` and `last_modified`
      whenever NVD has a record of it, and any other record only fills them; MITRE's record
@@ -585,8 +589,12 @@ of shared malware with the list of this value):
 
 ```bash
 set -a; . ./.env; set +a
-python scripts/verify_fresh_baseline.py --json > baseline_acceptance.json
+python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --json > baseline_acceptance.json
 ```
+
+After a fresh baseline, or a Neo4j rebuild from a MISP written with the CVE source facts, pass both flags as above, so
+the JSON kept with the baseline record applies step 4's gate. Leave out `--require-cisa-ics` only when
+`EDGEGUARD_ENABLE_CISA_ICS=false`, and `--require-cve-source-facts` on a kept graph that was not rebuilt.
 
 Run it when no sync, no `build_relationships` run and no enrichment run is in progress. A sync writes nodes and the
 claims on them whose links the `build_relationships` run after it builds (in the baseline DAG and in
@@ -655,9 +663,17 @@ and never fails; the others (`claims_with_target`) are the claims judged.
 | Campaign seen dates (`campaign_seen_dates_cover_members`) | no `Campaign` EdgeGuard built is first seen later than one of its indicator members (`PART_OF_CAMPAIGN`) or last seen earlier than one. A member's first date is, per `SOURCED_FROM` edge, the source's first-seen claim, else its latest report (`r.last_reported_at`), and never later than the member's `first_imported_at`; its last date, per edge, the source's own date first: the last-seen claim, else the latest report when it is earlier than the edge's MISP record time (`r.last_recorded_at`), else the first-seen claim, else the latest report ([TIMESTAMPS.md](TIMESTAMPS.md#seen-dates-of-an-indicator-campaigns-alert-enrichment)). Only the edges no write touched since the build that linked the member count, so a sync after the build cannot make the check fail (an edge it writes is left out). The detail counts `first_seen_after_members` and `last_seen_before_members`, with up to five examples; `edge_dated_members`, the members dated by an edge; and `campaigns_without_edge_dated_member`, with up to five names: the campaigns none of whose members an edge dates, which the comparison with the import time does not reach. A build that dates an indicator without a first-seen claim (every OTX indicator) by EdgeGuard's import time fails here, and so does a campaign with members and no comparable stored `first_seen` (a missing date, or a String, which compares with a date as null), or no comparable stored `last_seen` while an edge gives one of its members a last date. A `last_seen` later than its members is not judged: the members are a sample of up to 100 of the campaign's indicators, and the stored value keeps the dates of indicators that expired. Informational without a defect while no member is dated by an edge (a member then dates only by its first import, which a build that stored the import time also covers): no campaign has an indicator member, every member edge was written after the build, or no member edge carries a report date and an update time, which after a baseline points to a writer defect |
 | CVE scores (`cve_score_from_cvss`) | an EdgeGuard `CVE` with a CVSS sub-node whose `base_score` is in [0, 10] has the `cvss_score` / `cvss_version` of the sub-node selected in the order 3.1, 3.0, 2.0, 4.0 and a CVSS rating as `severity`; a `CVE` without one has a null score and version and `severity = 'UNKNOWN'`. Informational while there is no CVE |
 | CVE score coverage (`cve_cvss_coverage`) | at least half of the EdgeGuard `CVE` nodes NVD delivered that are not REJECTED (`status`) have a CVSS sub-node (`HAS_CVSS_*`); `cve_score_from_cvss` alone passes a graph where no CVE has one. Informational under 100 such CVEs. |
-| FIRST EPSS and CISA's SSVC (`cve_epss_and_ssvc`, **warning**) | warns when `CVE` nodes exist and none carries `epss_score`: EPSS is off (`EDGEGUARD_ENABLE_EPSS=false`) or the feed was unavailable (the enrichment task log has an `[EPSS]` line). Reports the CVEs with EPSS, the number of EPSS score dates (one expected; more mean a run stopped before clearing, or matched too few nodes to clear) and the latest, and the CVEs with a CISA SSVC decision and with `ssvc_exploitation = 'active'`. Informational while there is no CVE |
+| FIRST EPSS and CISA's SSVC (`cve_epss_and_ssvc`, **warning**) | warns when `CVE` nodes exist and none carries `epss_score`: EPSS is off (`EDGEGUARD_ENABLE_EPSS=false`) or the feed was unavailable (the enrichment task log has an `[EPSS]` line). Reports the CVEs with EPSS, the number of EPSS score dates (one expected; more mean a run stopped before clearing, or matched too few nodes to clear) and the latest, and the CVEs with CISA's SSVC decision points and with `ssvc_exploitation = 'active'`. Informational while there is no CVE |
 | Sector evidence (`sector_links_name_only_feeds_that_gave_the_sector`, `advisory_sector_only_where_cisa_stated`, `cisa_stated_sectors_linked_as_advisory_sector`, `sector_links_cite_only_records_that_gave_the_sector`, `otx_industries_only_where_otx_stated`, `otx_stated_sectors_linked_as_otx_industries`, `sector_confidence_follows_label`) | every link to a `Sector` names only the feeds whose `SOURCED_FROM.zones` hold that sector (not judged when no edge has `zones` or no EdgeGuard link reaches a `Sector`); `advisory_sector` only on `AFFECTS` from a CVE to a sector the `cisa_ics` edge lists in `stated_zones`, and every such stated sector linked with it (with `--require-cisa-ics`, at least one once the `cisa_ics` edges carry `zones`); a sector link cites, of the CISA ICS advisories, only those whose sector note names its sector (the edge's `stated_refs`; not judged when no `cisa_ics` edge has them or no EdgeGuard link reaches a `Sector`); `otx_industries` only on `TARGETS` from an Indicator, ThreatActor or Malware to a sector the `alienvault_otx` edge lists in `stated_zones`, citing one of the pulses its `stated_refs` record for that sector, and every such stated sector linked with it (`otx_industries_only_where_otx_stated` informational while no link carries the label, `otx_stated_sectors_linked_as_otx_industries` while no OTX record states a sector; with `--require-otx-industries`, at least one stated sector once the `alienvault_otx` edges give a sector); the confidence of a sector link is its label's value in `src/sector_evidence.py` (`zone_classification` 0.5, `otx_industries` 0.6, `advisory_sector` 0.9). Reported: `sector_links_by_evidence_label`, `sector_evidence_breakdown`, `cisa_ics_contribution` (per sector: stated, by CISA alone, also inferred; CISA records with no tracked sector) and `node_sectors_without_a_feed` (and nodes with `global` next to a sector) |
 | Ranked descriptions and indicator aging (`descriptions_name_their_source`, `indicators_have_aging_basis`) | every EdgeGuard node with a ranked description (labels from `src/description_ranking.py`) names its source in `description_source`; every EdgeGuard `Indicator` has `aging_basis` and `source_confidence`. Informational while the graph holds no such node |
+| Description flags (`description_flags_consistent`) | every EdgeGuard node with a ranked description carries `description_truncated` and `description_length`, and they agree with the text: a cut text is shorter than `description_length`, an uncut one exactly that long (Neo4j's `size` counts what Python's `len` counts); fails too when 100 or more CVEs hold NVD's text, or 100 or more nodes ATT&CK's, and none of them is cut (the flags never written); informational without a ranked description |
+| CWE names (`cve_cwe_names_follow_cwe`) | every `CVE`'s `cwe_names` are the names of its `cwe` ids by the pinned MITRE CWE list, recomputed by the script (a `cwe` of ids without a name, `NVD-CWE-noinfo`, has none); judged over the distinct (`cwe`, `cwe_names`) pairs; informational when no CVE has a named id; fails when the pinned list cannot be read |
+| NVD source facts (`cve_nvd_source_facts`, **warning**) | among the NVD CVEs published more than 45 days ago: the shares with `nvd_vuln_status` (at least 0.95), with `cna_vendors` or `cna_products` (0.8) and with `exploit_urls` (0.05); the test MISP of 2026-11-28 gave 100 %, 91 % and 13 %; informational below 100 such CVEs |
+| KEV source facts (`cve_kev_source_facts`, **warning**, a failure with `--require-cve-source-facts`; `cve_kev_source_facts_only_on_kev`) | every CVE with `cisa_kev` in `source` has `cisa_forensic_triage` and `cisa_vendor_project` (a kept MISP may hold KEV copies from before the source facts, edited within the per-run cap); no CVE without `cisa_kev` in `source` carries a KEV-only property (mandatory: the CISA ICS gate); each clause informational without a CVE of its set |
+| CVSS scorer (`cvss_scorer_attribution`, **warning**, a failure with `--require-cve-source-facts`; `cvss_scorer_coverage`, **warning**) | no CVSS sub-node whose `HAS_CVSS_*` edge from the CVE lacks `nvd` in `sources` carries `scored_by` (a kept graph holds NVD's scorer on a sub-node NVD left until CISA ICS's next record); at least 0.95 of the sub-nodes NVD asserts carry `scored_by`; the first clause informational when NVD asserts every sub-node |
+| ATT&CK node properties (`attack_node_properties`, `attack_url_on_mitre_nodes`; `attack_platforms_and_domains_present` and `attack_tool_aliases_present`, **warnings**) | no node without `mitre_attck` in `source` carries `platforms`, `attack_domains` or `attack_url` (judged over every node of the graph: informational on an empty graph); every MITRE `Technique`, `Tactic`, `ThreatActor`, `Malware` or `Tool` with a `mitre_id` has an `attack_url` of ATT&CK's form (`https://attack.mitre.org/<path>/<id>`, a sub-technique's dot as a slash, no trailing slash); at least 0.95 of the MITRE techniques have `platforms` and of the groups and software `attack_domains`; at least one Tool has `aliases` (informational without a MITRE Tool) |
+| Revoked ids (`attack_revoked_ids_match_map`) | the `revoked_ids` of every MITRE node EdgeGuard manages equal the pinned map's predecessors of its id, both ways, and no other node carries `revoked_ids`; fails when the map cannot be read |
+| Source fact bounds (`cve_attack_values_within_caps`) | every lifted value within its bound: `cisa_short_description` 500, `cisa_notes` 1,200, every URL 500, the tagged lists 5, `reference_urls` 10, `cna_*` 20 × 256, `cwe_names` 50 × 300, `cisa_cwes` 50 × 16, `platforms` 32 × 64, `attack_domains` 3, `attack_url` 120, `revoked_ids` 16 × 16, Tool `aliases` 50 × 200 (`merge_tool`'s bound per write; an actor's or a malware's alias list is not bounded here), `scored_by` 128, `score_type` 32; a true `<list>_truncated` with its list at the cap; a count the answer lacks fails; informational without a `CVE`, ATT&CK or CVSS node. On graphs built before the source facts (no rebuild yet), each statement of the group took at most 17 s on the 730-day test graph and 6 s on the hosted one |
 | Per-source presence (`default_sources_delivered`, **warning**) | the `SOURCED_FROM` count of every `Source` node is listed; a source collected by default (`cisa_kev`, `cisa_ics`, `mitre_attck`, `nvd`, `feodo_tracker`, `ssl_blacklist`) with none is a warning — look at that collector's task in the baseline run (an upstream outage skips it without failing the run). Keyed sources without data (`alienvault_otx`, `virustotal`, `threatfox`, `urlhaus`, `abuseipdb`: skipped by design without a key; URLhaus uses `THREATFOX_API_KEY`) and the flag-guarded one (`malwarebazaar`) are only listed |
 
 Reported only, never judged: `inventory` (node and relationship counts), `evidence_labels_breakdown`
@@ -707,10 +723,11 @@ live graph via [`scripts/run_cypher_catalog_http.py`](../scripts/run_cypher_cata
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Acceptance: the CVE and ATT&CK source-fact rows (description flags, CWE names, NVD and KEV facts, CVSS scorer, ATT&CK properties, revoked ids, bounds) and `--require-cve-source-facts` after a fresh baseline or a Neo4j rebuild, also in the JSON handed back and kept with the baseline record; wording: CISA's SSVC decision points.
 - 2026-11-08 — Feed-family INDICATES: of several nodes a label names without separators, the one ATT&CK node when every other is OTX-only; the detail lists those labels under `attack_preferred`.
 - 2026-11-08 — CISA ICS is on by default: step 2 runs the baseline with it and the acceptance script with `--require-cisa-ics`; step 6 turns it back on only for a graph built with `EDGEGUARD_ENABLE_CISA_ICS=false`; `default_sources_delivered` counts `cisa_ics` among the default sources. Step 0: the read-only check of the MISP writer key for report records (`MISPWriter.report_preflight`: `perm_tagger`, no `perm_sync_authoritative`, the report tags present or `perm_tag_editor`), with the fix when it fails. Step 4 runs the acceptance script with `--require-cisa-ics`.
 - 2026-11-07 — Malware twins: the MITRE node's ATT&CK id is read from its `mitre_id`, else the delivered record's, before the description's link.

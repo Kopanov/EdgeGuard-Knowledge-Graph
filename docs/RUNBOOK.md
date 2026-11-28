@@ -1453,15 +1453,15 @@ When the release revokes groups, take a new MISP galaxy dump as well, so that th
    It prints the counts and every id it left out (`excluded`: a looping `revoked-by` chain, a successor missing from the inputs or of another kind, an id that a cluster that is not revoked also carries). An excluded id is not translated; look it up in the ATT&CK release notes before committing.
 4. Review the diff of the file (new entries, changed successors), run `pytest tests/test_attack_revoked_map.py tests/test_attack_revoked_translation.py`, and commit the file with the script's output in the message.
 
-**Taking effect.** Each process reads the map once: `build_relationships`, the sync and the collectors are separate runs and pick up the new file at their next run; restart the API service (`edgeguard_api`) for the STIX export. Links that were not built while an id was untranslated are built by the next `build_relationships` run.
+**Taking effect.** Each process reads the map once: `build_relationships`, the sync and the collectors are separate runs and pick up the new file at their next run; restart the API service (`edgeguard_api`) for the STIX export. Links that were not built while an id was untranslated are built by the next `build_relationships` run, and so are the nodes' `revoked_ids`: that run sets them from the new map and removes them where an id is no successor any more (`[ATTACK-REVOKED-IDS] set N, removed M (map <version>)`; its summary line ends in `revoked_ids=ok|failed|skipped`).
 
-**When the map is missing or unreadable.** Every reader logs once `[ATT&CK] revoked-id map <path> not used (<reason>): revoked ATT&CK ids are not translated in this run` and carries on with the ids as given; no run fails. The MITRE collector then keeps every revoked technique (`[ATTACK-REVOKED]`). The acceptance script fails its three revoked-object checks (`no_revoked_attack_techniques`, `no_revoked_attack_groups`, `no_revoked_attack_software`) with the same reason.
+**When the map is missing or unreadable.** Every reader logs once `[ATT&CK] revoked-id map <path> not used (<reason>): revoked ATT&CK ids are not translated in this run` and carries on with the ids as given; no run fails. The MITRE collector then keeps every revoked technique (`[ATTACK-REVOKED]`). `build_relationships` leaves the nodes' `revoked_ids` as they are (`revoked_ids=skipped`). The acceptance script fails its revoked-object checks (`no_revoked_attack_techniques`, `no_revoked_attack_groups`, `no_revoked_attack_software`, `attack_revoked_ids_match_map`) with the same reason.
 
 **Checking a graph.** `python scripts/verify_fresh_baseline.py` fails when a Technique node carries an id the map lists, a ThreatActor node from MITRE is a revoked group, or a Malware / Tool node from MITRE is revoked software, and warns (`revoked_group_names_folded`) when an actor from another source still bears a revoked group's name: the actor alias merge (enrichment, `[ACTOR-ALIAS-MERGE]` lines) folds such a node into the successor, whose aliases carry the name.
 
 ## Rebuilding the CWE name list
 
-`src/reference/cwe_names.json` gives the names of the CWE ids NVD and CISA KEV name. The NVD and KEV collectors write them into each CVE record's `NVD_META` (`cwe_names`, with `cwe_names_version`), so the names MISP holds are those of the list version current at collection ([COLLECTORS.md](COLLECTORS.md#cwe-names)).
+`src/reference/cwe_names.json` gives the names of the CWE ids NVD and CISA KEV name. The NVD and KEV collectors write them into each CVE record's `NVD_META` (`cwe_names`, with `cwe_names_version`), so the names MISP holds are those of the list version current at collection ([COLLECTORS.md](COLLECTORS.md#cwe-names)). The sync reads the same list for a CISA ICS record, whose `NVD_META` holds ids only, and for a partner write through `merge_resilmesh_cve`: those names are of the list the sync runs with, so after a rebuild of the list a CVE only CISA ICS names takes the new names at the next full sync.
 
 **When.** Only before a fresh baseline (wipe and re-collect), never between baselines: KEV edits every stored copy whose names changed (at most `EDGEGUARD_KEV_MAX_EDITS_PER_RUN` per run), but an NVD copy changes only when NVD sends the record again, so MISP would hold names of two CWE versions. MITRE publishes a CWE version a few times a year.
 
@@ -1477,7 +1477,7 @@ When the release revokes groups, take a new MISP galaxy dump as well, so that th
    It prints the CWE version, its date and the number of names. Check that the copyright designation and the licence in `notices.cwe` still match the CWE Terms of Use (<https://cwe.mitre.org/about/termsofuse.html>) and the footer of cwe.mitre.org (the year range), and update `CWE_COPYRIGHT` / `CWE_LICENSE` in the script when they changed.
 3. Review the diff of the file (renamed and new entries), run `pytest tests/test_cve_source_text.py`, and commit the file with the script's output in the message.
 
-**When the list is missing or unreadable.** The collectors log once `CWE name list <path> could not be read (<reason>): records get no CWE names` and write the records without `cwe_names`; no run fails.
+**When the list is missing or unreadable.** The collectors and the sync log once `CWE name list <path> could not be read (<reason>): records get no CWE names`; the collectors write the records without `cwe_names`, and the sync gives a CISA ICS record none (its CVE then has no `cwe_names`); no run fails.
 
 ## Malware ATT&CK-id twin merge
 
@@ -1698,10 +1698,11 @@ MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with i
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Revoked map and CWE list: `revoked_ids` follow the map at the next `build_relationships`; the sync names a CISA ICS record's CWE ids from the pinned list.
 - 2026-11-08 — Descriptions and their MISP text: an entity description also loses markdown bold and the inline HTML emphasis tags outside backtick code spans.
 - 2026-11-08 — Large MISP events: an event fetched whole is read without its galaxy clusters (`/events/view/<id>/excludeGalaxy:1`); what `[MISP-VIEW-FALLBACK]` means.
 - 2026-11-08 — Acceptance: CISA ICS is on by default, so the script runs with `--require-cisa-ics` after every 730-day baseline that kept it on. Before a 730d baseline run: item 9 runs the read-only check of the report writer key (`MISPWriter.report_preflight`) and says what to fix. After the run: check the report records, using the `[REPORTS] OTX` and `[REPORTS] CISA ICS` lines and `edgeguard_report_pending_records`, because a record that fails never fails the task and no alert reads the gauges.

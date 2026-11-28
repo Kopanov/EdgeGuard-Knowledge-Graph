@@ -478,7 +478,7 @@ query {
 
 # Threat actors, malware, techniques, tactics, campaigns all available
 query {
-  threatActors { name sophistication primaryMotivation }
+  threatActors { name description descriptionSource }
   campaigns     { name zone confidenceScore firstSeen }
 }
 ```
@@ -516,10 +516,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — GraphQL example: the actor query selects fields the graph holds; no source gives `sophistication` or `primaryMotivation`.
 - 2026-11-08 — CISA ICS is one of the 11 active sources (on by default; `EDGEGUARD_ENABLE_CISA_ICS=false` turns it off); MalwareBazaar is the one flag-guarded source. MISP holds report records: one Event Report per OTX pulse and per CISA ICS advisory, in the day event or the `EdgeGuard-{source}-{date}-reports` event. The sync does not read them. Key Files: `src/report_records.py`, `src/cwe_names.py` and `src/attack_platforms.py`; the `misp_writer.py` row names the day events, the metadata comments and the report records (`push_reports`).
 - 2026-11-07 — `src/text_caps.py` in the module table.
 - 2026-11-06 — An indicator of a malware that at least `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` (7) actors share counts for a campaign only through a link that a record reporting it cites (`src/campaign_evidence.py`).
