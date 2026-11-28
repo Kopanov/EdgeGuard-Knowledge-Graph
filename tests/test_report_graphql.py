@@ -488,6 +488,10 @@ def test_the_advisory_cve_links_are_read_in_cve_order_for_open_advisories_only()
     assert line.strip().startswith("CASE WHEN r.tlp IN $open THEN COLLECT { MATCH (r)-[e:ADVISES_ON_CVE]->(t:CVE)")
     assert "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)" in line
     assert "ORDER BY t.cve_id, t.uuid LIMIT $cves_max" in line
+    # One link per CVE, the pair facts from EdgeGuard's own edge only (a partner's edge neither repeats the CVE nor
+    # lends it facts), and the total counts distinct CVEs, as STIX Query A does.
+    assert f"AND t.cve_id IS NOT NULL {rq.PER_TARGET} ORDER BY" in line
+    assert "RETURN DISTINCT t } AS cves_total" in statement
     for prop in rq.ADVISORY_PAIR_FIELDS:
         assert f"{prop}: e.{prop}" in line
     # The REST listing keeps its statement (no CVE links, every name list).
@@ -878,3 +882,15 @@ def test_the_architecture_examples_are_valid_queries():
     schema = graphql_api.schema._schema
     for query in queries:
         assert validate(schema, parse(query)) == [], query
+
+
+def test_the_access_log_filter_is_installed_by_the_graphql_api():
+    """2026-11-28 (review): uvicorn's access line of the GraphQL API keeps the path, never the query string."""
+    import ast
+
+    import access_log
+
+    tree = ast.parse(Path(graphql_api.__file__).read_text(encoding="utf-8"))
+    module_calls = [n for n in tree.body if isinstance(n, ast.Expr) and ast.unparse(n) == "access_log.install()"]
+    assert len(module_calls) == 1, "graphql_api installs the filter at import"
+    assert access_log.installed() == 1

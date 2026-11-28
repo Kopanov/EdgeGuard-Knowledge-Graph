@@ -28,6 +28,7 @@ Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -910,20 +911,202 @@ def test_one_report_lists_its_links_per_type(client, raw_driver, rest):
     assert missing.status_code == 404 and missing.json() == {"detail": "Report not found"}
 
 
-def test_the_advisories_of_a_cve_newest_first_restricted_counted(client, raw_driver, rest):
+def test_the_advisories_of_a_cve_newest_first_open_only(client, raw_driver, rest):
+    """``GET /vulnerabilities/{cve_id}/advisories``: the open advisories, newest ``published`` first (a third, older
+    advisory ``y`` whose record_ref sorts first tells newest-first from record_ref order), each with its pair facts;
+    the amber ``x`` is neither listed nor counted (B61: a count per CVE would tell what it advises on)."""
     recs = _write_report_graph(client, raw_driver)
+    _w, w_row = _report_record("cisa_ics_ics_medical_kind")
+    y = _rebuilt_record(recs["w"], record_id="ICSA-10-001-01", published="2010-01-05T00:00:00Z")
+    assert y["record_ref"] < recs["v"]["record_ref"] < recs["w"]["record_ref"], "record_ref order differs"
+    try:
+        assert client.merge_reports_batch("VulnerabilityAdvisory", [_report_row(y, w_row)]).written
+    finally:
+        with raw_driver.session() as session:
+            session.run(
+                f"MATCH (n:VulnerabilityAdvisory) WHERE NOT n:{LABEL} SET n:{LABEL} "
+                f"WITH n MATCH (cve:CVE:{LABEL} {{cve_id: 'CVE-2021-44228'}}) WHERE n.record_ref = $y "
+                "CREATE (n)-[:ADVISES_ON_CVE {edgeguard_managed: true, match_type: 'source_report', "
+                "summary: 'pair summary y'}]->(cve)",
+                y=y["record_ref"],
+            ).consume()
     body = rest.get("/vulnerabilities/cve%202021%2044228/advisories").json()
-    assert body["cve_id"] == "CVE-2021-44228"
+    assert body["cve_id"] == "CVE-2021-44228" and set(body) == {"cve_id", "advisories", "total"}
     assert [i["advisory"]["record_ref"] for i in body["advisories"]] == [
         recs["v"]["record_ref"],
         recs["w"]["record_ref"],
+        y["record_ref"],
     ]
-    assert (body["total"], body["restricted_total"]) == (2, 1)
+    assert body["total"] == 3
     assert body["advisories"][0]["remediation_categories"] == ["vendor_fix"]
     assert body["advisories"][1]["summary"] == "pair summary w" and body["advisories"][1]["affected_product_count"] == 2
+    assert body["advisories"][2]["summary"] == "pair summary y"
     assert body["advisories"][0]["advisory"]["title"] == recs["v"]["title"]
+    assert recs["x"]["record_ref"] not in json.dumps(body)
     none = rest.get("/vulnerabilities/CVE-2020-0001/advisories").json()
-    assert (none["advisories"], none["total"], none["restricted_total"]) == ([], 0, 0)
+    assert (none["advisories"], none["total"]) == ([], 0)
+
+
+def _partner_edges(raw_driver, recs):
+    """Edges of the report link types without the ownership marker (another writer's), on the stage-2 report graph:
+    a second edge beside EdgeGuard's (malware, actor, technique, the advisory ``v``'s CVE, the latter with its own
+    text) and one alone (``v`` to an EdgeGuard CVE no EdgeGuard edge joins it to: the link writer then writes none)."""
+    with raw_driver.session() as session:
+        session.run(
+            f"""
+            MATCH (a:ThreatReport {{record_ref: $a}}), (v:VulnerabilityAdvisory {{record_ref: $v}}),
+                  (m:Malware:{LABEL} {{name: 'emotet'}}), (ac:ThreatActor:{LABEL} {{name: 'apt28'}}),
+                  (t:Technique:{LABEL} {{mitre_id: 'T1059'}}), (cve:CVE:{LABEL} {{cve_id: 'CVE-2021-44228'}})
+            CREATE (other:CVE:{LABEL} {{cve_id: 'CVE-2020-0001', uuid: 'u-c-other', edgeguard_managed: true,
+                    cvss_score: 5.0, severity: 'MEDIUM'}})
+            CREATE (a)-[:REPORTS_MALWARE {{sources: ['partner']}}]->(m)
+            CREATE (a)-[:REPORTS_ACTOR {{sources: ['partner']}}]->(ac)
+            CREATE (a)-[:REPORTS_TECHNIQUE {{cited_ids: ['PARTNER-CITED']}}]->(t)
+            CREATE (v)-[:ADVISES_ON_CVE {{summary: 'PARTNER TEXT', remediation_categories: ['partner_fix'],
+                    affected_product_names: ['PARTNER-PRODUCT'], affected_product_count: 99}}]->(cve)
+            CREATE (v)-[:ADVISES_ON_CVE {{summary: 'PARTNER ONLY', affected_product_count: 98}}]->(other)
+            """,
+            a=recs["a"]["record_ref"],
+            v=recs["v"]["record_ref"],
+        ).consume()
+
+
+def test_a_partner_edge_is_neither_a_second_link_nor_the_advisory_s_statement(client, raw_driver, rest, monkeypatch):
+    """REST and GraphQL read report links as STIX Query A does: one entry per target (a partner's second edge does not
+    repeat it or raise a total), edge facts only from EdgeGuard's own edge (a partner edge's text never shows as the
+    advisory's statement), and a target only a partner's edge joins listed once without facts; the totals equal the
+    STIX ``x_edgeguard_object_ref_counts``."""
+    _query_api, graphql_api = _api_modules()
+    recs = _write_report_graph(client, raw_driver)
+    _partner_edges(raw_driver, recs)
+    a_ref, v_ref = recs["a"]["record_ref"], recs["v"]["record_ref"]
+
+    listing = {item["record_ref"]: item for item in rest.get("/reports").json()["reports"]}
+    a, v = listing[a_ref], listing[v_ref]
+    assert (a["malware_total"], a["actors_total"], a["techniques_total"]) == (1, 1, 13)
+    assert (a["malware"], a["actors"]) == (["emotet"], ["apt28"])
+    assert (v["cves"], v["cves_total"]) == (["CVE-2020-0001", "CVE-2021-44228"], 2)
+
+    detail = {e["relationship_type"]: e for e in rest.get(f"/reports/{a_ref}").json()["links"]}
+    assert detail["REPORTS_MALWARE"]["total"] == 1 and detail["REPORTS_MALWARE"]["items"] == [{"name": "emotet"}]
+    assert detail["REPORTS_ACTOR"]["total"] == 1 and len(detail["REPORTS_ACTOR"]["items"]) == 1
+    techniques = detail["REPORTS_TECHNIQUE"]
+    assert techniques["total"] == 13 and len(techniques["items"]) == 13
+    assert [i["cited_ids"] for i in techniques["items"] if i["mitre_id"] == "T1059"] == [["T1059"]]
+    advises = {e["relationship_type"]: e for e in rest.get(f"/reports/{v_ref}").json()["links"]}["ADVISES_ON_CVE"]
+    assert advises["total"] == 2 and [i["cve_id"] for i in advises["items"]] == ["CVE-2020-0001", "CVE-2021-44228"]
+    alone, ours = advises["items"]
+    assert all(alone[prop] is None for prop in ("summary", "remediation_categories", "affected_product_count"))
+    assert (alone["cvss_score"], alone["severity"]) == (5.0, "MEDIUM")
+    assert ours["summary"] == "pair summary v" and ours["affected_product_count"] == 1
+
+    log4shell = rest.get("/vulnerabilities/CVE-2021-44228/advisories").json()
+    assert [i["advisory"]["record_ref"] for i in log4shell["advisories"]] == [v_ref, recs["w"]["record_ref"]]
+    assert log4shell["total"] == 2 and log4shell["advisories"][0]["summary"] == "pair summary v"
+    other = rest.get("/vulnerabilities/CVE-2020-0001/advisories").json()
+    assert [i["advisory"]["record_ref"] for i in other["advisories"]] == [v_ref] and other["total"] == 1
+    assert other["advisories"][0]["summary"] is None and other["advisories"][0]["affected_product_count"] is None
+
+    actor = rest.get("/actors/APT28/summary").json()
+    assert [r["record_ref"] for r in actor["reports"]] == [a_ref, recs["b"]["record_ref"]]
+    assert actor["reports_total"] == 2
+
+    monkeypatch.setattr(graphql_api, "_client", client)
+    monkeypatch.setattr(graphql_api, "MISP_PUBLIC_URL", "")
+    result = graphql_api.schema.execute_sync(
+        "{ vulnerabilityAdvisories { recordRef cvesTotal cves { cveId summary affectedProductCount } } "
+        "threatReports { recordRef malwareTotal actorsTotal malware actors } }"
+    )
+    assert result.errors is None, result.errors
+    gv = next(x for x in result.data["vulnerabilityAdvisories"] if x["recordRef"] == v_ref)
+    assert gv["cvesTotal"] == 2 and gv["cves"] == [
+        {"cveId": "CVE-2020-0001", "summary": None, "affectedProductCount": None},
+        {"cveId": "CVE-2021-44228", "summary": "pair summary v", "affectedProductCount": 1},
+    ]
+    ga = next(x for x in result.data["threatReports"] if x["recordRef"] == a_ref)
+    assert (ga["malwareTotal"], ga["actorsTotal"], ga["malware"], ga["actors"]) == (1, 1, ["emotet"], ["apt28"])
+
+    stix = {}
+    for ref in (a_ref, v_ref):
+        resp = rest.get(f"/stix/export/report/{ref}")
+        assert resp.status_code == 200
+        stix[ref] = _report_sdo(resp.json())["x_edgeguard_object_ref_counts"]
+    assert stix[v_ref]["ADVISES_ON_CVE"] == advises["total"]
+    assert stix[a_ref]["REPORTS_MALWARE"] == detail["REPORTS_MALWARE"]["total"]
+    assert stix[a_ref]["REPORTS_ACTOR"] == detail["REPORTS_ACTOR"]["total"]
+    assert stix[a_ref]["REPORTS_TECHNIQUE"] == techniques["total"]
+
+    for body in (listing, detail, advises, log4shell, other, actor, result.data):
+        text = json.dumps(body)
+        assert "PARTNER" not in text and "partner_fix" not in text
+
+
+def test_a_filter_over_stated_values_never_matches_a_restricted_report(client, raw_driver, rest):
+    """B61: a restricted node that still holds stated values (a missed REMOVE: the amber pulse ``c`` with a zone and
+    country codes, the amber advisory ``x`` with a vendor, deployment zone and country codes) is never matched by the
+    zone, deployment_zone, country or vendor filter, so a listing does not tell what it states."""
+    recs = _write_report_graph(client, raw_driver)
+    with raw_driver.session() as session:
+        session.run(
+            "MATCH (c:ThreatReport {record_ref: $c}), (x:VulnerabilityAdvisory {record_ref: $x}) "
+            "SET c.zone = ['finance'], c.targeted_country_codes = ['BG'], "
+            "x.vendors = ['SecretVendor'], x.deployment_zones = ['finance'], x.deployment_country_codes = ['BG'], "
+            "x.deployment_countries = ['Worldwide']",
+            c=recs["c"]["record_ref"],
+            x=recs["x"]["record_ref"],
+        ).consume()
+    for query in ("zone=finance", "deployment_zone=finance", "country=BG", "vendor=secretvendor"):
+        body = rest.get(f"/reports?{query}").json()
+        assert (body["reports"], body["total"]) == ([], 0), query
+    worldwide = rest.get("/reports?country=US&include_worldwide=true").json()
+    assert recs["x"]["record_ref"] not in [r["record_ref"] for r in worldwide["reports"]]
+    assert recs["v"]["record_ref"] in [r["record_ref"] for r in worldwide["reports"]]
+
+
+def test_one_report_is_read_through_the_label_indexes(client, raw_driver):
+    """The identifier head of ``GET /reports/{identifier}`` and STIX Query A plans index seeks on each label's
+    ``record_ref`` and ``uuid`` (with the production constraint and indexes), never a scan of every report node; the
+    indexes this test creates are dropped again."""
+    import report_queries as rq
+    import stix_exporter
+
+    _write_report_graph(client, raw_driver)
+    schema = [
+        "CREATE CONSTRAINT it_pr9_tr_key IF NOT EXISTS FOR (n:ThreatReport) REQUIRE n.record_ref IS UNIQUE",
+        "CREATE CONSTRAINT it_pr9_va_key IF NOT EXISTS FOR (n:VulnerabilityAdvisory) REQUIRE n.record_ref IS UNIQUE",
+        "CREATE INDEX it_pr9_tr_uuid IF NOT EXISTS FOR (n:ThreatReport) ON (n.uuid)",
+        "CREATE INDEX it_pr9_va_uuid IF NOT EXISTS FOR (n:VulnerabilityAdvisory) ON (n.uuid)",
+    ]
+    before = _index_names(raw_driver)
+
+    def operators(plan):
+        found = [plan["operatorType"]]
+        for child in plan.get("children", []):
+            found += operators(child)
+        return found
+
+    try:
+        with raw_driver.session() as session:
+            for statement in schema:
+                session.run(statement).consume()
+            session.run("CALL db.awaitIndexes(120)").consume()
+            for statement in (rq.DETAIL_STATEMENT, stix_exporter._REPORT_REFS_STATEMENT):
+                for params in ({"record_ref": "cisa_ics:ICSA-26-281-02", "uuid": None},
+                               {"record_ref": None, "uuid": "0aab7b01-d3a1-5408-aa0f-7ed1365da8d5"}):  # fmt: skip
+                    summary = session.run(
+                        "EXPLAIN " + statement, **params, open=["white"], items_max=50, listed_match_type="x"
+                    ).consume()
+                    ops = [op.split("@")[0] for op in operators(summary.plan)]
+                    assert any("IndexSeek" in op for op in ops), ops
+                    assert not any(op in ("AllNodesScan", "NodeByLabelScan", "UnionNodeByLabelsScan") for op in ops), (
+                        ops
+                    )
+    finally:
+        with raw_driver.session() as session:
+            for name in sorted(_index_names(raw_driver) - before):
+                session.run(f"DROP CONSTRAINT `{name}` IF EXISTS").consume()
+                session.run(f"DROP INDEX `{name}` IF EXISTS").consume()
+    assert _index_names(raw_driver) == before
 
 
 def test_graphql_reports_on_stored_nodes(client, raw_driver, monkeypatch):
@@ -1006,7 +1189,8 @@ def test_graphql_reports_on_stored_nodes(client, raw_driver, monkeypatch):
 
 
 def test_the_actor_summary_lists_its_newest_open_reports(client, raw_driver, rest):
-    """PR9-11 (B66): the newest open ThreatReports that name the actor, the amber copy counted, not listed."""
+    """PR9-11 (B66): the newest open ThreatReports that name the actor; the amber copy is neither listed nor counted
+    (B61: a count per actor would tell whom it names)."""
     recs = _write_report_graph(client, raw_driver)
     data = rest.get("/actors/APT28/summary").json()
     assert [r["record_ref"] for r in data["reports"]] == [recs["a"]["record_ref"], recs["b"]["record_ref"]]
@@ -1017,7 +1201,7 @@ def test_the_actor_summary_lists_its_newest_open_reports(client, raw_driver, res
         "url": recs["a"]["url"],
     }
     assert data["reports"][0]["published"].startswith("2024-12-11T19:19:59.738")
-    assert data["reports_total"] == 3
+    assert data["reports_total"] == 2
     assert data["campaigns"] == ["apt28 campaign"]
 
 

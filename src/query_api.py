@@ -11,7 +11,7 @@ import re
 import sys
 import threading
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, NoReturn, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Mapping, NoReturn, Optional, Tuple
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +31,7 @@ from slowapi.util import get_remote_address
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import access_log
 import report_links
 import report_queries
 import text_search
@@ -46,6 +47,9 @@ from package_meta import deployed_git_sha, package_version
 from report_nodes import API_FIELDS, API_ONLY_KEYS, api_projection, is_report_node
 from report_records import tlp_level
 from source_registry import canonical_source_id
+
+# 2026-11-28: uvicorn's access line keeps the path, never the query string (a search text, a filter value).
+access_log.install()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -331,6 +335,7 @@ async def add_trace_id(request, call_next):
 
 # CORS middleware
 allowed_origins = os.getenv("EDGEGUARD_CORS_ORIGINS", "http://localhost,http://localhost:3000").split(",")
+CORS_EXPOSE_HEADERS: Tuple[str, ...] = ("X-EdgeGuard-Report-Unlinked", "X-EdgeGuard-Git-Sha")
 
 app.add_middleware(
     CORSMiddleware,
@@ -338,6 +343,9 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["X-API-Key", "X-Admin-Token", "Content-Type"],
+    # 2026-11-28: the response headers a browser client on an allowed origin may read (CORS hides every other one):
+    # an unlinked report's empty STIX bundle and the build that served a bundle.
+    expose_headers=list(CORS_EXPOSE_HEADERS),
 )
 
 
@@ -535,10 +543,14 @@ class ActorSummaryResponse(BaseModel):
     # 2026-11-28 (build spec B58): no source gives an actor's sophistication or motivation, so both are always null
     # for one release and then removed.
     sophistication: Optional[str] = Field(
-        default=None, description="Deprecated: no source gives it; always null, removed in the next release."
+        default=None,
+        deprecated=True,
+        description="Deprecated: no source gives it; always null, removed in the next release.",
     )
     motivation: Optional[str] = Field(
-        default=None, description="Deprecated: no source gives it; always null, removed in the next release."
+        default=None,
+        deprecated=True,
+        description="Deprecated: no source gives it; always null, removed in the next release.",
     )
     confidence_score: Optional[float] = None
     zone: List[str] = []
@@ -568,7 +580,11 @@ class ActorSummaryResponse(BaseModel):
         ),
     )
     reports_total: int = Field(
-        default=0, description="Every threat report that names the actor, a restricted (amber, red) one included."
+        default=0,
+        description=(
+            "Threat reports whose TLP is white, clear or green that name the actor (a restricted one is neither "
+            "listed nor counted: a count per actor would tell whom it names)."
+        ),
     )
 
 
@@ -586,6 +602,64 @@ _REPORT_VIEW_DOC = (
     "the node does not hold is absent."
 )
 
+# The JSON type of each report view field, so the OpenAPI document (and a client generated from it) types them: a
+# count is an integer, a ``*_truncated`` flag and ``text_withheld`` a boolean, a stored list a list of strings, the
+# rest (ids, text, URLs, ISO 8601 times, the TLP) a string. The GraphQL report types declare the same types
+# (tests/test_report_api.py checks it). A stored value of another type is left out of the answer (``_report_view``).
+_REPORT_VIEW_INTS: FrozenSet[str] = frozenset(
+    {"description_length", "revision", "indicator_count", "indicators_listed", "product_count", "cve_count"}
+)
+_REPORT_VIEW_LISTS: FrozenSet[str] = frozenset(
+    {
+        "source",
+        "industries",
+        "stated_zones",
+        "inferred_zones",
+        "zone",
+        "targeted_countries",
+        "targeted_country_codes",
+        "report_tags",
+        "reference_urls",
+        "misp_event_ids",
+        "vendors",
+        "products",
+        "deployment_sectors",
+        "deployment_zones",
+        "deployment_countries",
+        "deployment_country_codes",
+        "vendor_headquarters_codes",
+    }
+)
+
+
+def _report_view_type(name: str) -> Any:
+    """The Python type of the report view field *name* (``_REPORT_VIEW_INTS``, ``_REPORT_VIEW_LISTS``, booleans by
+    name, else ``str``)."""
+    if name in _REPORT_VIEW_INTS:
+        return int
+    if name in _REPORT_VIEW_LISTS:
+        return List[str]
+    if name.endswith("_truncated") or name == "text_withheld":
+        return bool
+    return str
+
+
+_REPORT_VIEW_TYPES: Dict[str, Any] = {name: _report_view_type(name) for name in _REPORT_VIEW_FIELDS}
+if not (_REPORT_VIEW_INTS | _REPORT_VIEW_LISTS) <= set(_REPORT_VIEW_FIELDS):
+    raise RuntimeError("query_api: a typed report view field is no report API field")
+
+
+def _fits_report_type(value: Any, kind: Any) -> bool:
+    """Whether *value* (not None) is a JSON value of the report view type *kind*."""
+    if kind is bool:
+        return isinstance(value, bool)
+    if kind is int:
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind is str:
+        return isinstance(value, str)
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 if TYPE_CHECKING:
 
     class ReportView(BaseModel):
@@ -595,13 +669,13 @@ else:
     ReportView = create_model(
         "ReportView",
         __doc__=_REPORT_VIEW_DOC,
-        **{name: (Optional[Any], Field(default=None)) for name in _REPORT_VIEW_FIELDS},
+        **{name: (Optional[_REPORT_VIEW_TYPES[name]], Field(default=None)) for name in _REPORT_VIEW_FIELDS},
     )
 
 
 class ReportItem(ReportView):
-    """A listed report: its API view plus, per link kind of its label, the total of linked EdgeGuard nodes and, for
-    an open report, their first names in natural-key order. A ThreatReport has every list and total below; a
+    """A listed report: its API view plus, per link kind of its label, the number of linked EdgeGuard nodes (each
+    counted once) and, for an open report, their first names in natural-key order. A ThreatReport has every list and total below; a
     VulnerabilityAdvisory `cves` (ADVISES_ON_CVE), `cves_total` and `sectors_total` (STATES_DEPLOYMENT_SECTOR). The
     lists of a restricted report are null; its totals stay."""
 
@@ -661,8 +735,9 @@ class ReportLinkItem(BaseModel):
 
 
 class ReportLinkEntry(BaseModel):
-    """The links of one type: how many EdgeGuard nodes it reaches and, for an open report, the first items in
-    natural-key order. Items by type: REPORTS_INDICATOR `indicator_type`, `value`, `active`, `match_type`;
+    """The links of one type: how many EdgeGuard nodes it reaches (each counted once) and, for an open report, the
+    first items in natural-key order, one per node; an edge fact (``match_type``, ``cited_*``, the pair facts) comes
+    from EdgeGuard's own link and is null for a node only another writer's edge joins. Items by type: REPORTS_INDICATOR `indicator_type`, `value`, `active`, `match_type`;
     REPORTS_MALWARE and REPORTS_ACTOR `name`; REPORTS_CVE `cve_id`, `cvss_score`, `severity`; REPORTS_TECHNIQUE
     `mitre_id`, `name`, `cited_ids`; STATES_TARGETED_SECTOR `name`, `cited_industries`; ADVISES_ON_CVE `cve_id`,
     `cvss_score`, `severity` and the advisory's facts of that CVE (`summary`, `summary_truncated`,
@@ -685,7 +760,8 @@ class ReportDetailResponse(BaseModel):
 
 
 class CveAdvisoryItem(BaseModel):
-    """An advisory that advises on the CVE, with what it states about that CVE (the ADVISES_ON_CVE link)."""
+    """An advisory that advises on the CVE, with what it states about that CVE (EdgeGuard's ADVISES_ON_CVE link; the
+    facts are null when only another writer's edge joins them)."""
 
     advisory: ReportView
     summary: Optional[str] = None
@@ -701,8 +777,12 @@ class CveAdvisoriesResponse(BaseModel):
 
     cve_id: str
     advisories: List[CveAdvisoryItem] = Field(description="Open advisories, newest first, up to 50.")
-    total: int = Field(description="Open (white, clear, green) advisories on the CVE.")
-    restricted_total: int = Field(description="Restricted advisories on the CVE: counted, never listed.")
+    total: int = Field(
+        description=(
+            "Open (white, clear, green) advisories on the CVE. A restricted advisory is neither listed nor counted: "
+            "a count per CVE would tell what it advises on."
+        )
+    )
 
 
 class SearchReportHit(ReportView):
@@ -1339,6 +1419,15 @@ def _report_view(node: Any, labels: Any) -> Dict[str, Any]:
         # A ``record_ref`` key makes ``api_projection`` treat it as a report of no known label (fail closed).
         view = api_projection({**view, "record_ref": None}, ())
         view.pop("record_ref", None)
+    # A stored value of another type than its field's (no writer stores one) is left out, never a failed answer.
+    mistyped = sorted(
+        k
+        for k, v in view.items()
+        if v is not None and k in _REPORT_VIEW_TYPES and not _fits_report_type(v, _REPORT_VIEW_TYPES[k])
+    )
+    if mistyped:
+        logger.warning("Report view: %d field(s) of another type left out: %s", len(mistyped), ",".join(mistyped))
+        view = {k: v for k, v in view.items() if k not in mistyped}
     return view
 
 
@@ -1472,16 +1561,21 @@ def _link_items(rel_type: str, value: Any) -> Optional[List[ReportLinkItem]]:
 @limiter.limit(_RATE_LIMIT_READ)
 async def get_report(
     request: Request,
+    # No ``max_length`` here: ``report_queries.report_identifier`` bounds it (``IDENTIFIER_MAX_CHARS``, 300) before any
+    # statement, so a longer one is the fixed 404 of an unknown report, not a 422 that echoes the input.
     identifier: str = Path(
         ...,
-        max_length=300,
-        description="record_ref (alienvault_otx:<pulse id>, cisa_ics:<advisory id>), a uuid or report--<uuid>",
+        description=(
+            "record_ref, exact and case-sensitive (alienvault_otx:<pulse id>, cisa_ics:<advisory id>), a uuid or "
+            "report--<uuid> (any case); at most 300 characters"
+        ),
     ),
 ):
-    """One report record and its links: one entry per link type of its label, each with the total of linked
-    EdgeGuard nodes and, for an open (white, clear, green) report, the first 50 in natural-key order (``items``;
-    null for a restricted report, whose metadata and totals still show). ADVISES_ON_CVE items carry what the
-    advisory states about each CVE. 404 when no report has the identifier."""
+    """One report record and its links: one entry per link type of its label, each with the number of linked
+    EdgeGuard nodes (each counted once) and, for an open (white, clear, green) report, the first 50 in natural-key
+    order (``items``; null for a restricted report, whose metadata and totals still show). ADVISES_ON_CVE items carry
+    what the advisory states about each CVE (from EdgeGuard's own link). 404 with a fixed text when no report has the
+    identifier (an empty one, or one over 300 characters, included)."""
     try:
         record_ref, uuid = report_queries.report_identifier(identifier)
     except report_queries.ReportQueryError:
@@ -1533,8 +1627,8 @@ async def cve_advisories(
     cve_id: str = Path(..., max_length=64, description="CVE identifier (any form the CVE normaliser reads)"),
 ):
     """The CISA ICS advisories (VulnerabilityAdvisory) that advise on a CVE (ADVISES_ON_CVE), newest ``published``
-    first, at most 50, each with what it states about the CVE (summary, remediation categories, affected products).
-    Only a white, clear or green advisory is listed; the others are counted in ``restricted_total``."""
+    first, at most 50, each once with what it states about the CVE (summary, remediation categories, affected
+    products). Only a white, clear or green advisory is listed or counted (B61)."""
     cve = normalize_cve_id(cve_id)
     if not cve:
         raise HTTPException(status_code=422, detail="cve_id must be a CVE id (CVE-YYYY-NNNN)")
@@ -1550,16 +1644,16 @@ async def cve_advisories(
                 timeout=_NEO4J_QUERY_TIMEOUT,
             ).single()
         total = _whole(_row_value(row, "total"))
-        restricted = _whole(_row_value(row, "restricted_total"))
         entries = _row_value(row, "advisories")
         advisories: List[CveAdvisoryItem] = []
+        withheld = 0
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, Mapping):
                 continue
             view = _report_view(entry.get("report"), entry.get("labels"))
             if view.get("text_withheld") is not False:
-                # The statement lists open advisories only; one the projection withholds is counted, not listed.
-                restricted += 1
+                # The statement reads open advisories only; one the projection withholds is neither listed nor counted.
+                withheld += 1
                 total = max(total - 1, 0)
                 continue
             pair = entry.get("pair") if isinstance(entry.get("pair"), Mapping) else {}
@@ -1569,10 +1663,12 @@ async def cve_advisories(
                     **{prop: pair.get(prop) for prop in report_queries.ADVISORY_PAIR_FIELDS},
                 )
             )
+        if withheld:
+            logger.warning("CVE advisories: %d listed advisory(ies) withheld by the projection, left out", withheld)
         advisories = advisories[: report_queries.CVE_ADVISORIES_MAX]
         if total > len(advisories):
             logger.info("CVE advisories: %d of %d open advisories listed", len(advisories), total)
-        return CveAdvisoriesResponse(cve_id=cve, advisories=advisories, total=total, restricted_total=restricted)
+        return CveAdvisoriesResponse(cve_id=cve, advisories=advisories, total=total)
     except Exception as exc:
         _raise_api_error(exc, "CVE advisories lookup failed")
 
@@ -2242,7 +2338,8 @@ async def stix_types(request: Request):
             {
                 "name": "report",
                 "identifier": (
-                    "report record reference (alienvault_otx:<pulse id>, cisa_ics:<advisory id>) or report uuid"
+                    "report record reference, exact and case-sensitive (alienvault_otx:<pulse id>, "
+                    "cisa_ics:<advisory id>), report uuid or report--<uuid>"
                 ),
                 "example": "cisa_ics:ICSA-26-281-02",
                 "returns": (
@@ -2513,7 +2610,7 @@ async def actor_summary(request: Request, name: str):
     """Summarize a threat actor: profile + attributed malware, the malware it
     uses (2026-10-16), employed techniques, campaigns and (2026-11-28) the
     newest open threat reports that name it (top-N lists with total counts;
-    a restricted report is counted in ``reports_total``, never listed).
+    a restricted report is neither listed nor counted in ``reports_total``).
 
     Resolution is alias-aware and case-insensitive — ``name`` may be the
     canonical (lowercase-stored) actor name or any alias in its observed
@@ -2540,15 +2637,24 @@ async def actor_summary(request: Request, name: str):
             for t in (record["techniques"] or [])
             if t
         ]
-        # 2026-11-28: the statement reads open reports only; one the projection withholds is not listed.
+        # 2026-11-28: the statement reads and counts open reports only; one the projection withholds is neither
+        # listed nor counted (a WARNING with the count).
         reports: List[ActorReport] = []
+        reports_total = _whole(record.get("reports_total"))
+        withheld = 0
         for node in record.get("reports") or []:
             view = _report_view(node, None)
-            if view.get("text_withheld") is not False or len(reports) >= report_queries.ACTOR_REPORTS_MAX:
+            if view.get("text_withheld") is not False:
+                withheld += 1
+                continue
+            if len(reports) >= report_queries.ACTOR_REPORTS_MAX:
                 continue
             reports.append(
                 ActorReport(**{k: view[k] if isinstance(view.get(k), str) else None for k in ActorReport.model_fields})
             )
+        if withheld:
+            logger.warning("Actor summary: %d listed report(s) withheld by the projection, left out", withheld)
+            reports_total = max(reports_total - withheld, 0)
         return ActorSummaryResponse(
             name=actor.get("name", ""),
             aliases=_as_str_list(actor.get("aliases")),
@@ -2570,7 +2676,7 @@ async def actor_summary(request: Request, name: str):
             campaigns=[c for c in (record["campaigns"] or []) if c],
             campaign_total=record["campaign_total"] or 0,
             reports=reports,
-            reports_total=_whole(record.get("reports_total")),
+            reports_total=reports_total,
         )
 
     except HTTPException:

@@ -1045,3 +1045,93 @@ def test_t9_11_a_targets_id_carries_its_node_uuid(label, key_props):
     the join, so ``ipv4|x`` / ``y`` and ``ipv4`` / ``x|y`` are two ids)."""
     ref = stix_exporter._stix_ref_for(label, key_props)
     assert ref.split("--", 1)[1] == compute_node_uuid(label, key_props)
+
+
+# --------------------------------------------------------------------------- review fixes (2026-11-28)
+
+
+def test_t9_13_a_cve_bundle_reads_its_advisories_in_one_statement_whatever_their_number():
+    """PR9-4 item 7 (no N+1): ``export_cve`` at depth 2 runs the same statements for one advisory as for three (the
+    SOURCED_FROM prefetches of the included nodes aside), the advisories' object_refs all from the one advisory
+    statement: no per-advisory Query A and no Query B."""
+    first = _graph(ICS_FIXTURE)
+    cve_id = sorted(_cve_ids(first))[0]
+    second = _graph(ICS_FIXTURE, record_ref="cisa_ics:ICSA-26-281-99", record_id="ICSA-26-281-99")
+    second.props["uuid"] = rr.report_uuid(second.props["record_ref"], VA)
+    third = _graph(ICS_FIXTURE, record_ref="cisa_ics:ICSA-26-281-98", record_id="ICSA-26-281-98")
+    third.props["uuid"] = rr.report_uuid(third.props["record_ref"], VA)
+
+    def statements(advisories: List[_Graph]) -> List[str]:
+        exporter, session = _exporter(_cve_export_answer(cve_id, advisories))
+        bundle = exporter.export_cve(cve_id, depth=2, limit=100)
+        assert len([o for o in bundle["objects"] if o["type"] == "report"]) == len(advisories)
+        return [c for c, _ in session.calls if "SOURCED_FROM" not in c]
+
+    one, three = statements([first]), statements([first, second, third])
+    assert one == three, "the statements grow with the number of advisories"
+    assert three.count(stix_exporter._CVE_ADVISORY_REFS_STATEMENT) == 1
+    assert stix_exporter._REPORT_REFS_STATEMENT not in three and not [c for c in three if "_nodes" in c]
+
+
+def test_t9_11_the_ids_object_refs_name_are_the_targets_sdo_ids_with_escaped_fields():
+    """T9-11 through the code under test: the ids ``_report_refs`` puts in ``object_refs`` equal the target's SDO id
+    and ``<type>--<node uuid>``, for key values the per-field escaping changes (a ``|`` inside a value, which an
+    unescaped join of ``indicator_type|value`` would read as another indicator)."""
+    exporter = _bare_exporter()
+    items = {
+        "Indicator": {"indicator_type": "domain", "value": "evil|domain.example"},
+        "Malware": {"name": "stanley"},
+        "ThreatActor": {"name": "stanley"},
+        "Technique": {"mitre_id": "T1685"},
+        "CVE": {"cve_id": "CVE-2025-14847"},
+        "Sector": {"name": "finance"},
+    }
+    for label in (TR, VA):
+        row: Dict[str, Any] = {}
+        for link in stix_exporter._REPORT_LINKS:
+            item = dict(items[link.target_label]) if link.label == label else None
+            if item is not None and link.relationship == rl.ADVISES_ON_CVE:
+                item["pairs"] = []
+            row[f"{link.relationship}_refs"] = [item] if item is not None else None
+            row[f"{link.relationship}_total"] = 1 if item is not None else None
+        ids = set(stix_exporter._report_refs(label, row).ids)
+        expected = set()
+        for link in stix_exporter._REPORT_LINKS_OF[label]:
+            props = {**items[link.target_label], "edgeguard_managed": True}
+            if link.target_label == "Technique":
+                props["name"] = "Disable or Modify Tools"
+            sdo_id = exporter._node_to_sdo(link.target_label, props)["id"]
+            assert sdo_id == f"{link.stix_type}--" + compute_node_uuid(link.target_label, items[link.target_label])
+            expected.add(sdo_id)
+        assert ids == expected, label
+    naive = stix_exporter._deterministic_id("indicator", "domain|evil|domain.example")
+    assert naive not in ids and f"indicator--{compute_node_uuid('Indicator', items['Indicator'])}" != naive
+
+
+def test_t9_10_report_times_take_one_form_on_the_sdo():
+    """``x_edgeguard_last_modified`` on a report is the ISO-8601 form of every other ``x_edgeguard_*`` time on it
+    (``x_edgeguard_first_imported_at``, ``x_edgeguard_last_updated``), not the STIX timestamp form."""
+    graph = _graph(OTX_FIXTURE)
+    exporter, _ = _exporter(_report_answer(graph))
+    report = _report_of(exporter.export_report(graph.props["record_ref"]))
+    assert report["x_edgeguard_last_modified"] == stix_exporter._iso_str(graph.props["last_modified"])
+    assert report["x_edgeguard_last_modified"].endswith("+00:00")
+    assert report["x_edgeguard_first_imported_at"] == "2026-11-01T08:00:00+00:00"
+
+
+def test_t9_10_the_misp_reference_follows_the_setting_and_moves_neither_id_nor_modified(monkeypatch):
+    """The MISP Event Report reference comes from the deployment's EDGEGUARD_MISP_PUBLIC_URL, not the graph: setting
+    or changing it changes the SDO's references while its id and ``modified`` stay (documented in QUICKSTART §4)."""
+    graph = _graph(OTX_FIXTURE)
+    versions = []
+    for base in (None, "https://misp.example.test", "https://other.example.test"):
+        if base is None:
+            monkeypatch.delenv("EDGEGUARD_MISP_PUBLIC_URL", raising=False)
+        else:
+            monkeypatch.setenv("EDGEGUARD_MISP_PUBLIC_URL", base)
+        exporter, _ = _exporter(_report_answer(graph))
+        report = _report_of(exporter.export_report(graph.props["record_ref"]))
+        misp = [r["url"] for r in report["external_references"] if r["source_name"] == "misp"]
+        assert misp == ([] if base is None else [f"{base}/eventReports/view/{graph.props['uuid']}"])
+        versions.append((report["id"], report["modified"]))
+    assert len(set(versions)) == 1

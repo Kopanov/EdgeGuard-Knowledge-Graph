@@ -7,8 +7,9 @@ read routes list and show those nodes with the statements and filters here:
 * ``report_filter(...)``: the ``WHERE`` clause and bound values of a report listing (source or label, zone,
   deployment zone, country, vendor, CVE, actor, malware, publication window, linked or not). Every value a caller
   gives is bound as a parameter; a value the filters refuse raises ``ReportQueryError``, whose message is fixed text
-  (it never repeats the value). A filter over the report's links (CVE, actor, malware) matches only an open (white,
-  clear, green) report, so a listing never says what a restricted report links to (build spec B61);
+  (it never repeats the value). A filter over the report's links (CVE, actor, malware) or over its stated values
+  (zone, deployment zone, country, vendor) matches only an open (white, clear, green) report, so a listing never
+  says what a restricted report links to or states (build spec B61);
 * ``list_statement`` / ``count_statement``: a page of the listing, newest ``published`` first (a report without one
   last, then ``record_ref``), with each row's link totals (``COUNT {}``) and, for an open row, its first link names
   in natural-key order (``COLLECT {}``) and, when asked (GraphQL), an advisory's CVE links with the pair facts of
@@ -16,13 +17,16 @@ read routes list and show those nodes with the statements and filters here:
 * ``detail_statement`` and ``report_identifier``: one report by ``record_ref``, uuid or ``report--<uuid>``, with one
   entry per link type of its label (the total and, for an open report, the first items in natural-key order);
   ``report_lookup`` gives the same identifier as a listing of at most one report (GraphQL);
-* ``cve_advisories_statement``: the advisories that ``ADVISES_ON_CVE`` a CVE, newest first, with the pair facts of
-  each link; restricted advisories are counted, never listed.
+* ``cve_advisories_statement``: the open advisories that ``ADVISES_ON_CVE`` a CVE, newest first, with the pair facts
+  of each link; a restricted advisory is neither listed nor counted (a count per CVE would say what it advises on).
 
 Every statement reads EdgeGuard's nodes only (created or enriched, the report and every target alike), so a
-partner's node is never listed. Whether a report's text and link items may leave is decided twice: in Cypher
-(``r.tlp IN $open``: the name lists and items of a restricted report are not read) and by the caller, which shows a
-report node only through ``report_nodes.api_projection`` and drops the lists of a report the projection withholds.
+partner's node is never listed. A target is listed and counted once, however many edges join it to the report, and
+an edge fact (the pair facts, ``cited_ids``, ``match_type``) comes from EdgeGuard's own edge only: a partner's edge
+of a report link type is never read for its facts, so a target only a partner's edge joins is listed without them,
+as the STIX export does. Whether a report's text and link items may leave is decided twice: in Cypher (``r.tlp IN
+$open``: the name lists and items of a restricted report are not read) and by the caller, which shows a report node
+only through ``report_nodes.api_projection`` and drops the lists of a report the projection withholds.
 
 Standard library and the pure report modules only; nothing here runs a statement or logs.
 """
@@ -157,7 +161,8 @@ _FILTER_CYPHER: Dict[str, str] = {
     "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
     "unlinked": "NOT EXISTS { MATCH (r)-[:" + _ALL_LINK_TYPES + "]->(t) "
     "WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) }",
-    # Filters over links match an open report only (B61): a listing never tells what a restricted report links to.
+    # Filters over links or stated values match an open report only (B61): a listing never tells what a restricted
+    # report links to or states.
     "open": "r.tlp IN $open",
 }
 _LABEL_CYPHER = {THREAT_REPORT: "r:ThreatReport", VULNERABILITY_ADVISORY: "r:VulnerabilityAdvisory"}
@@ -220,7 +225,9 @@ def report_filter(
     refused. *country* (two letters, any case) matches the targeted or deployment country codes, and with
     *include_worldwide* also an advisory deployed worldwide. *vendor* matches an advisory vendor in any case. *cve*
     (any form ``ioc_normalize.normalize_cve_id`` reads), *actor* (a ThreatActor name or alias, any case) and
-    *malware* (a Malware name, any case) match a report linked to that node, and only an open report (B61). *since*
+    *malware* (a Malware name, any case) match a report linked to that node. A filter over links or stated values
+    (all of these but *source* / *label*) matches only an open report (B61: the restricted keep-list holds none of
+    the stated values, and the condition keeps it so if a stored node still held one). *since*
     and *until* bound ``published`` (``>=`` and ``<``; ISO 8601, a value without a zone is UTC). *linked* true keeps
     reports with at least one link to an EdgeGuard node, false those without, None both. A text value longer than
     ``FILTER_MAX_CHARS`` allows is refused.
@@ -240,27 +247,32 @@ def report_filter(
         if source_label is None:
             raise ReportQueryError("source must be alienvault_otx or cisa_ics (or a variant of one)")
         label = _implied_label(label, source_label, "source")
+    # A filter over a stated value or a link matches an open report only (B61).
+    open_only = False
     zone_text = _filter_text(zone, "zone")
     if zone_text is not None:
         label = _implied_label(label, THREAT_REPORT, "zone")
         conditions.append(_FILTER_CYPHER["zone"])
         params["zone"] = zone_text.lower()
+        open_only = True
     deployment_zone_text = _filter_text(deployment_zone, "deployment_zone")
     if deployment_zone_text is not None:
         label = _implied_label(label, VULNERABILITY_ADVISORY, "deployment_zone")
         conditions.append(_FILTER_CYPHER["deployment_zone"])
         params["deployment_zone"] = deployment_zone_text.lower()
+        open_only = True
     country_text = _filter_text(country, "country")
     if country_text is not None:
         if not _COUNTRY_RE.match(country_text):
             raise ReportQueryError("country must be a two-letter country code")
         conditions.append(_FILTER_CYPHER["country_worldwide" if include_worldwide else "country"])
         params["country"] = country_text.upper()
+        open_only = True
     vendor_text = _filter_text(vendor, "vendor")
     if vendor_text is not None:
         conditions.append(_FILTER_CYPHER["vendor"])
         params["vendor"] = vendor_text.lower()
-    over_links = False
+        open_only = True
     cve_text = _filter_text(cve, "cve")
     if cve_text is not None:
         cve_id = normalize_cve_id(cve_text)
@@ -268,18 +280,18 @@ def report_filter(
             raise ReportQueryError("cve must be a CVE id (CVE-YYYY-NNNN)")
         conditions.append(_FILTER_CYPHER["cve"])
         params["cve"] = cve_id
-        over_links = True
+        open_only = True
     actor_text = _filter_text(actor, "actor")
     if actor_text is not None:
         conditions.append(_FILTER_CYPHER["actor"])
         params["actor"] = actor_text.lower()
-        over_links = True
+        open_only = True
     malware_text = _filter_text(malware, "malware")
     if malware_text is not None:
         conditions.append(_FILTER_CYPHER["malware"])
         params["malware"] = malware_text.lower()
-        over_links = True
-    if over_links:
+        open_only = True
+    if open_only:
         conditions.append(_FILTER_CYPHER["open"])
     since_dt = _datetime(since, "since")
     until_dt = _datetime(until, "until")
@@ -318,6 +330,12 @@ def page_params(
 # A target of a report link: created or enriched by EdgeGuard (a partner's node is never shown).
 _TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
 _ORDER_NEWEST = "(r.published IS NULL), r.published DESC, r.record_ref"
+# One row per target of a link pattern (variables ``t``, ``e``), carrying EdgeGuard's own edge to it as ``e``: the link
+# writer stamps ``edgeguard_managed`` on every edge it writes and leaves a pair a partner's edge joins to the partner,
+# so ``e`` is null for a target only a partner's edge joins (listed once, without edge facts), and a partner's second
+# edge beside EdgeGuard's neither repeats the target nor lends it its facts (as STIX Query A reads them).
+EDGE_OWNED = "(e.edgeguard_managed = true OR e.edgeguard_enriched = true)"
+PER_TARGET = f"WITH t, head(collect(CASE WHEN {EDGE_OWNED} THEN e END)) AS e"
 
 
 def _pattern(types: Tuple[str, ...], target_label: str, edge: str = "") -> str:
@@ -330,9 +348,13 @@ def _kind_target_label(kind: str) -> str:
     return labels.pop()
 
 
+def _count_targets(pattern: str) -> str:
+    """The number of distinct EdgeGuard targets *pattern* reaches (a target two edges join counts once)."""
+    return f"COUNT {{ MATCH {pattern} WHERE {_TARGET_SCOPE} RETURN DISTINCT t }}"
+
+
 def _total_expr(kind: str) -> str:
-    pattern = _pattern(_KIND_TYPES[kind], _kind_target_label(kind))
-    return f"COUNT {{ MATCH {pattern} WHERE {_TARGET_SCOPE} }} AS {kind}_total"
+    return f"{_count_targets(_pattern(_KIND_TYPES[kind], _kind_target_label(kind)))} AS {kind}_total"
 
 
 def _names_expr(kind: str) -> str:
@@ -348,11 +370,11 @@ def _names_expr(kind: str) -> str:
 _TOTALS = ",\n       ".join(_total_expr(kind) for kind in _KIND_TYPES)
 
 
-# An advisory's CVE links with the pair facts of each (GraphQL ``AdvisoryCveLink``), for an open report only, in
-# ``cve_id`` order, at most ``$cves_max``.
+# An advisory's CVE links with the pair facts of each (GraphQL ``AdvisoryCveLink``), for an open report only, one per
+# CVE in ``cve_id`` order, at most ``$cves_max``; the pair facts from EdgeGuard's own edge only (``PER_TARGET``).
 _CVE_LINKS = (
     f"CASE WHEN r.tlp IN $open THEN COLLECT {{ MATCH {_pattern((report_links.ADVISES_ON_CVE,), 'CVE', 'e')} "
-    f"WHERE {_TARGET_SCOPE} AND t.cve_id IS NOT NULL WITH t, e ORDER BY t.cve_id, t.uuid LIMIT $cves_max "
+    f"WHERE {_TARGET_SCOPE} AND t.cve_id IS NOT NULL {PER_TARGET} ORDER BY t.cve_id, t.uuid LIMIT $cves_max "
     "RETURN {cve_id: t.cve_id, "
     + ", ".join(f"{prop}: e.{prop}" for prop in ADVISORY_PAIR_FIELDS)
     + f"}} AS item }} END AS {CVE_LINKS_COLUMN}"
@@ -396,20 +418,30 @@ def _item_order(rel_type: str) -> str:
 def _detail_columns(rel_type: str) -> str:
     target = report_links.LINK_TARGETS[rel_type].label
     return (
-        f"COUNT {{ MATCH {_pattern((rel_type,), target)} WHERE {_TARGET_SCOPE} }} AS {rel_type}_total,\n"
+        f"{_count_targets(_pattern((rel_type,), target))} AS {rel_type}_total,\n"
         f"       CASE WHEN r.tlp IN $open THEN COLLECT {{ MATCH {_pattern((rel_type,), target, 'e')} "
-        f"WHERE {_TARGET_SCOPE} WITH t, e ORDER BY {_item_order(rel_type)} LIMIT $items_max "
+        f"WHERE {_TARGET_SCOPE} {PER_TARGET} ORDER BY {_item_order(rel_type)} LIMIT $items_max "
         f"RETURN {_item_map(rel_type)} AS item }} END AS {rel_type}_items"
     )
 
 
 # One report by its identifier (``report_identifier``): its ``record_ref`` or its uuid.
 IDENTIFIER_CONDITION = "(r.record_ref = $record_ref OR r.uuid = $uuid)"
+# The report an identifier names, EdgeGuard's only, read one label at a time so each branch seeks the label's
+# ``record_ref`` (unique) and ``uuid`` indexes: one condition over both labels and both keys is planned as a scan of
+# every report node. Binds ``$record_ref`` and ``$uuid`` (one of them null).
+IDENTIFIED_REPORT = (
+    "CALL () {\n"
+    + "\n  UNION\n".join(
+        f"  MATCH (r:{label}) WHERE {IDENTIFIER_CONDITION}\n"
+        "    AND (r.edgeguard_managed = true OR r.edgeguard_enriched = true) RETURN r"
+        for label in REPORT_NODE_LABELS
+    )
+    + "\n}\n"
+)
 
 DETAIL_STATEMENT = (
-    f"MATCH (r) WHERE {_REPORT_SCOPE}\n"
-    f"  AND {IDENTIFIER_CONDITION}\n"
-    "WITH r ORDER BY r.record_ref LIMIT 1\n"
+    IDENTIFIED_REPORT + "WITH r ORDER BY r.record_ref LIMIT 1\n"
     "RETURN r AS report, labels(r) AS labels,\n"
     "       " + ",\n       ".join(_detail_columns(t) for t in report_links.REPORT_LINK_TYPES)
 )
@@ -453,33 +485,35 @@ def report_lookup(identifier: Any, *, label: Optional[str] = None) -> ReportQuer
 
 
 CVE_ADVISORIES_STATEMENT = (
-    "MATCH (r:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->(c:CVE {cve_id: $cve})\n"
-    "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true)\n"
-    "  AND (c.edgeguard_managed = true OR c.edgeguard_enriched = true)\n"
-    "WITH DISTINCT r, e\n"
+    "MATCH (r:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->(t:CVE {cve_id: $cve})\n"
+    "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true) AND r.tlp IN $open\n"
+    "  AND (t.edgeguard_managed = true OR t.edgeguard_enriched = true)\n"
+    f"WITH r, head(collect(CASE WHEN {EDGE_OWNED} THEN e END)) AS e\n"
     f"ORDER BY {_ORDER_NEWEST}\n"
-    "WITH collect(CASE WHEN r.tlp IN $open THEN {report: r, labels: labels(r), pair: e {"
+    "WITH collect({report: r, labels: labels(r), pair: e {"
     + ", ".join(f".{prop}" for prop in ADVISORY_PAIR_FIELDS)
-    + "}} END) AS listed,\n"
-    "     count(CASE WHEN r.tlp IN $open THEN null ELSE r END) AS restricted_total\n"
-    "RETURN listed[..$limit] AS advisories, size(listed) AS total, restricted_total"
+    + "}}) AS listed\n"
+    "RETURN listed[..$limit] AS advisories, size(listed) AS total"
 )
 
 
 def cve_advisories_statement() -> str:
-    """The advisories that ``ADVISES_ON_CVE`` the CVE ``$cve``, newest first: ``advisories`` (the first ``$limit``
-    open ones, each ``{report, labels, pair}``), ``total`` (open ones) and ``restricted_total`` (the others, never
-    listed). Binds ``$cve``, ``$open`` and ``$limit``."""
+    """The open advisories that ``ADVISES_ON_CVE`` the CVE ``$cve``, newest first, one per advisory: ``advisories``
+    (the first ``$limit``, each ``{report, labels, pair}``; ``pair`` holds the facts of EdgeGuard's own edge, null
+    when only a partner's edge joins them) and ``total``. A restricted advisory is neither listed nor counted (B61: a
+    count per CVE would tell what it advises on). Binds ``$cve``, ``$open`` and ``$limit``."""
     return CVE_ADVISORIES_STATEMENT
 
 
-# The newest open ThreatReports that ``REPORTS_ACTOR`` the actor ``a`` (an actor summary), and their total, open or
-# not (build spec PR9-11, B66). Binds ``$open`` and ``$reports_max``.
+# The newest open ThreatReports that ``REPORTS_ACTOR`` the actor ``a`` (an actor summary), and how many open ones do
+# (build spec PR9-11, B66; a restricted report is neither listed nor counted, B61: a count per actor would tell whom
+# it names). Each report once, however many edges join it to the actor. Binds ``$open`` and ``$reports_max``.
 ACTOR_REPORTS_RETURN = (
     "COLLECT { MATCH (rep:ThreatReport)-[:REPORTS_ACTOR]->(a)\n"
     "                WHERE (rep.edgeguard_managed = true OR rep.edgeguard_enriched = true) AND rep.tlp IN $open\n"
-    "                WITH rep ORDER BY (rep.published IS NULL), rep.published DESC, rep.record_ref\n"
+    "                WITH DISTINCT rep ORDER BY (rep.published IS NULL), rep.published DESC, rep.record_ref\n"
     "                LIMIT $reports_max RETURN rep } AS reports,\n"
     "           COUNT { MATCH (rep:ThreatReport)-[:REPORTS_ACTOR]->(a)\n"
-    "                WHERE (rep.edgeguard_managed = true OR rep.edgeguard_enriched = true) } AS reports_total"
+    "                WHERE (rep.edgeguard_managed = true OR rep.edgeguard_enriched = true) AND rep.tlp IN $open\n"
+    "                RETURN DISTINCT rep } AS reports_total"
 )

@@ -227,7 +227,7 @@ _VALUE_COLUMNS: Dict[str, Any] = {
     "direction": "incoming",
     "labels": lambda row: row.labels,
     # counts (``count(n) AS total``, the zone summary) and flags
-    **dict.fromkeys(["total", "critical", "high", "medium", "low", "restricted_total"], 1),
+    **dict.fromkeys(["total", "critical", "high", "medium", "low"], 1),
     "resolved_by_name": True,
     "score": 1.0,
     # entity search columns (``node.name AS name``)
@@ -298,8 +298,9 @@ _MUST_ANSWER = {
 # Routes that may answer otherwise to rows of nothing but report nodes:
 _MAY_FAIL = {
     # The STIX exporter reads typed columns of its own statements; a report node in every column makes it fail
-    # (500, a fixed text). Its report path has its own tests (tests/test_stix_report_export.py); here only "no marker
-    # in the body" counts, for every object type including report.
+    # (500, a fixed text). Here only "no marker in the body" counts, for every object type including report; the
+    # report path is rendered (200) on an answer that follows the exporter's statements in
+    # test_the_stix_report_route_renders_a_restricted_report_without_its_text, and in tests/test_stix_report_export.py.
     ("GET", "/stix/export/{object_type}/{identifier:path}"),
 }
 
@@ -594,13 +595,33 @@ def test_link_filters_match_open_reports_only(monkeypatch, query, key, value):
     assert "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)" in where
 
 
-def test_filters_without_links_add_no_tlp_condition(monkeypatch):
+@pytest.mark.parametrize(
+    "query, condition",
+    [
+        ("zone=energy", "$zone IN coalesce(r.zone, [])"),
+        ("deployment_zone=energy", "$deployment_zone IN coalesce(r.deployment_zones, [])"),
+        ("country=US", "$country IN coalesce(r.targeted_country_codes, [])"),
+        ("country=US&include_worldwide=true", "toLower(_c) = 'worldwide'"),
+        ("vendor=Siemens", "toLower(trim(_v)) = $vendor"),
+    ],
+)
+def test_filters_over_stated_values_match_open_reports_only(monkeypatch, query, condition):
+    """B61: a filter over a value the report states (zone, deployment zone, country, vendor) matches an open report
+    only, like the link filters: the restricted keep-list drops those values, and the condition keeps a stored node
+    that still held one (a missed REMOVE) out of the listing."""
     client, session = _rest(monkeypatch, _list_answer([]))
-    client.get("/reports?zone=energy&country=US&vendor=Siemens&since=2026-01-01&linked=true")
+    assert client.get(f"/reports?{query}").status_code == 200
     where, params = _where(session.calls[0][0]), session.calls[0][1]
+    assert condition in where and where.count("r.tlp IN $open") == 1
+    assert params["open"] == ["clear", "green", "white"]
+
+
+def test_filters_over_neither_links_nor_stated_values_add_no_tlp_condition(monkeypatch):
+    client, session = _rest(monkeypatch, _list_answer([]))
+    client.get("/reports?source=otx&since=2026-01-01&until=2026-02-01&linked=true")
+    where = _where(session.calls[0][0])
     assert "r.tlp IN $open" not in where
-    assert params["vendor"] == "siemens"
-    assert "toLower(trim(_v)) = $vendor" in where
+    assert "r.published >= $since" in where and "r:ThreatReport" in where
 
 
 def test_linked_selects_reports_with_and_without_links(monkeypatch):
@@ -797,20 +818,56 @@ def test_a_restricted_report_shows_totals_only(monkeypatch, tlp):
 
 
 def test_the_items_are_read_in_natural_key_order_for_open_reports_only():
+    """One item per target in natural-key order, its edge facts from EdgeGuard's own edge only (a partner's edge
+    neither repeats the target nor lends it facts); each total counts distinct targets, as STIX Query A does."""
     statement = rq.detail_statement()
+    per_target = (
+        "WITH t, head(collect(CASE WHEN (e.edgeguard_managed = true OR e.edgeguard_enriched = true) THEN e END)) AS e"
+    )
+    assert rq.PER_TARGET == per_target
+    scope = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
     for rel_type in rl.REPORT_LINK_TYPES:
         keys = ", ".join(f"t.{prop}" for prop, _f in rl.LINK_TARGETS[rel_type].keys)
-        assert f"WITH t, e ORDER BY {keys}, t.uuid LIMIT $items_max" in statement, rel_type
-        assert f"COUNT {{ MATCH (r)-[:{rel_type}]->(t:{rl.LINK_TARGETS[rel_type].label})" in statement
+        target = rl.LINK_TARGETS[rel_type].label
+        assert f"WHERE {scope} {per_target} ORDER BY {keys}, t.uuid LIMIT $items_max" in statement, rel_type
+        assert (
+            f"COUNT {{ MATCH (r)-[:{rel_type}]->(t:{target}) WHERE {scope} RETURN DISTINCT t }} AS {rel_type}_total"
+            in statement
+        )
+    assert statement.count(per_target) == len(rl.REPORT_LINK_TYPES)
+    assert "WITH t, e ORDER BY" not in statement
     assert statement.count("CASE WHEN r.tlp IN $open THEN COLLECT") == len(rl.REPORT_LINK_TYPES)
     assert "t.sector" not in statement  # a Sector's key property is ``name`` (``sector`` is the row field)
+
+
+def test_the_listing_totals_count_distinct_targets_and_the_cve_links_one_per_cve():
+    statement = rq.list_statement("TRUE", cve_links=True)
+    for kind in rq._KIND_TYPES:
+        assert f"RETURN DISTINCT t }} AS {kind}_total" in statement, kind
+    assert statement.count("RETURN DISTINCT t }") == len(rq._KIND_TYPES)
+    (line,) = [line for line in statement.splitlines() if "END AS cve_links" in line]
+    assert f"AND t.cve_id IS NOT NULL {rq.PER_TARGET} ORDER BY t.cve_id, t.uuid LIMIT $cves_max" in line
+
+
+def test_one_report_is_read_through_each_labels_indexes():
+    """REST ``/reports/{identifier}`` (and STIX Query A) read the report one label at a time, so each branch seeks the
+    label's ``record_ref`` and ``uuid`` indexes; a condition over both labels and both keys scans every report."""
+    head = rq.IDENTIFIED_REPORT
+    assert head.startswith("CALL () {\n") and head.count("\n  UNION\n") == 1
+    for label in rq.REPORT_NODE_LABELS:
+        assert (
+            f"MATCH (r:{label}) WHERE (r.record_ref = $record_ref OR r.uuid = $uuid)\n"
+            "    AND (r.edgeguard_managed = true OR r.edgeguard_enriched = true) RETURN r"
+        ) in head
+    assert rq.DETAIL_STATEMENT.startswith(head + "WITH r ORDER BY r.record_ref LIMIT 1\n")
+    assert "MATCH (r) WHERE" not in rq.DETAIL_STATEMENT and "r:ThreatReport OR" not in rq.DETAIL_STATEMENT
 
 
 # --------------------------------------------------------------------------- T9-6 GET /vulnerabilities/{cve}/advisories
 
 
-def _advisories_row(entries, total, restricted):
-    return [{"advisories": entries, "total": total, "restricted_total": restricted}]
+def _advisories_row(entries, total):
+    return [{"advisories": entries, "total": total}]
 
 
 def _entry(props, pair=None):
@@ -818,38 +875,53 @@ def _entry(props, pair=None):
 
 
 def test_the_cve_is_normalised_and_bound(monkeypatch):
-    client, session = _rest(monkeypatch, lambda q, p: _advisories_row([], 0, 0))
+    client, session = _rest(monkeypatch, lambda q, p: _advisories_row([], 0))
     body = client.get("/vulnerabilities/cve%202021%2044228/advisories").json()
-    assert body == {"cve_id": "CVE-2021-44228", "advisories": [], "total": 0, "restricted_total": 0}
+    assert body == {"cve_id": "CVE-2021-44228", "advisories": [], "total": 0}
     statement, params = session.calls[0]
     assert (params["cve"], params["limit"], params["open"]) == ("CVE-2021-44228", 50, ["clear", "green", "white"])
-    assert "c:CVE {cve_id: $cve}" in statement and "CVE-2021-44228" not in statement
+    assert "t:CVE {cve_id: $cve}" in statement and "CVE-2021-44228" not in statement
     assert client.get("/vulnerabilities/not-a-cve/advisories").status_code == 422
 
 
-def test_the_advisories_are_newest_first_and_restricted_ones_are_counted():
+def test_the_advisories_are_open_newest_first_one_per_advisory_and_restricted_ones_are_not_counted():
+    """B61: only an open advisory is read, listed or counted (a count of restricted advisories per CVE would tell
+    what a restricted advisory advises on); one row per advisory, its pair facts from EdgeGuard's own edge."""
     statement = rq.cve_advisories_statement()
+    assert "WHERE (r.edgeguard_managed = true OR r.edgeguard_enriched = true) AND r.tlp IN $open\n" in statement
+    assert f"WITH r, head(collect(CASE WHEN {rq.EDGE_OWNED} THEN e END)) AS e\n" in statement
     assert "ORDER BY (r.published IS NULL), r.published DESC, r.record_ref" in statement
-    assert "collect(CASE WHEN r.tlp IN $open THEN" in statement
-    assert "count(CASE WHEN r.tlp IN $open THEN null ELSE r END) AS restricted_total" in statement
-    assert "listed[..$limit] AS advisories" in statement
+    assert "RETURN listed[..$limit] AS advisories, size(listed) AS total" in statement
+    assert "restricted" not in statement and "DISTINCT r, e" not in statement
+    assert "restricted_total" not in query_api.CveAdvisoriesResponse.model_fields
 
 
-def test_a_restricted_advisory_is_counted_not_listed(monkeypatch):
+def test_an_advisory_the_projection_withholds_is_neither_listed_nor_counted(monkeypatch, caplog):
     white, amber = _stored(VA, "white"), _stored(VA, "amber")
     entries = [_entry(white, {"summary": "first", "affected_product_count": 3}), _entry(amber)]
-    client, _session = _rest(monkeypatch, lambda q, p: _advisories_row(entries, 2, 1))
-    body = client.get("/vulnerabilities/CVE-2025-1234/advisories").json()
-    assert (body["total"], body["restricted_total"]) == (1, 2)
+    client, _session = _rest(monkeypatch, lambda q, p: _advisories_row(entries, 2))
+    with caplog.at_level(logging.WARNING, logger="query_api"):
+        body = client.get("/vulnerabilities/CVE-2025-1234/advisories").json()
+    assert body["total"] == 1 and set(body) == {"cve_id", "advisories", "total"}
     (item,) = body["advisories"]
     assert item["advisory"]["title"] == white["title"] and item["summary"] == "first"
     assert item["affected_product_count"] == 3 and item["remediation_categories"] is None
     assert body["advisories"][0]["advisory"]["tlp"] == "white"
+    assert "1 listed advisory(ies) withheld by the projection" in caplog.text and amber["title"] not in caplog.text
+
+
+def test_an_advisory_without_edgeguard_pair_facts_is_listed_without_them(monkeypatch):
+    """A CVE only another writer's edge joins to the advisory: the statement gives ``pair`` null (no EdgeGuard edge),
+    the advisory is listed with null facts."""
+    entry = {"report": _node(VA, _stored(VA, "white")), "labels": [VA], "pair": None}
+    client, _session = _rest(monkeypatch, lambda q, p: _advisories_row([entry], 1))
+    (item,) = client.get("/vulnerabilities/CVE-2025-1234/advisories").json()["advisories"]
+    assert all(item[prop] is None for prop in rq.ADVISORY_PAIR_FIELDS)
 
 
 def test_at_most_50_advisories_are_listed(monkeypatch):
     entries = [_entry(_stored(VA, "white")) for _ in range(55)]
-    client, _session = _rest(monkeypatch, lambda q, p: _advisories_row(entries, 55, 0))
+    client, _session = _rest(monkeypatch, lambda q, p: _advisories_row(entries, 55))
     body = client.get("/vulnerabilities/CVE-2025-1234/advisories").json()
     assert len(body["advisories"]) == 50 and body["total"] == 55
 
@@ -1044,13 +1116,16 @@ def _actor_row(reports, reports_total):
     }
 
 
-def test_the_actor_summary_reads_the_newest_open_reports_and_counts_all():
+def test_the_actor_summary_reads_and_counts_the_open_reports_each_once():
+    """B61 / B66: the newest open reports, and the number of open ones (a count of restricted reports per actor would
+    tell whom a restricted report names); a report two edges join to the actor once."""
     cypher = query_api._ACTOR_SUMMARY_CYPHER
     listing = cypher[cypher.index("COLLECT { MATCH (rep:ThreatReport)-[:REPORTS_ACTOR]->(a)") :]
     head, count = listing.split("COUNT {", 1)
-    assert "rep.tlp IN $open" in head and "rep.tlp" not in count
-    assert "ORDER BY (rep.published IS NULL), rep.published DESC, rep.record_ref" in head
-    assert "LIMIT $reports_max RETURN rep } AS reports" in head and "AS reports_total" in count
+    assert "rep.tlp IN $open" in head and "rep.tlp IN $open" in count
+    assert "WITH DISTINCT rep ORDER BY (rep.published IS NULL), rep.published DESC, rep.record_ref" in head
+    assert "LIMIT $reports_max RETURN rep } AS reports" in head
+    assert "RETURN DISTINCT rep } AS reports_total" in count
 
 
 def test_the_actor_summary_lists_five_open_reports_through_the_projection(monkeypatch):
@@ -1062,7 +1137,8 @@ def test_the_actor_summary_lists_five_open_reports_through_the_projection(monkey
     client, session = _rest(monkeypatch, lambda q, p: [_actor_row([amber] + nodes, 9)])
     data = client.get("/actors/APT28/summary").json()
     assert [r["title"] for r in data["reports"]] == [f"pulse {k}" for k in range(5)]
-    assert data["reports_total"] == 9
+    # The statement counts open reports only; the one the projection withholds (a faulty statement) is not counted.
+    assert data["reports_total"] == 8
     assert set(data["reports"][0]) == {"record_ref", "title", "published", "url"}
     assert data["reports"][0]["published"].startswith("2024-12-11T19:19:59.738")
     ((statement, params),) = session.calls
@@ -1166,3 +1242,171 @@ def test_a_node_in_a_report_slot_that_is_no_report_node_fails_closed(monkeypatch
         "report": {"uuid": "u-stray", "tlp": "white", "text_withheld": True},
         "links": [],
     }
+
+
+# --------------------------------------------------------------------------- review fixes (2026-11-28)
+
+_REPORT_ROUTE_URLS = [
+    "/reports",
+    "/reports/cisa_ics:ICSA-25-205-02",
+    "/reports/report--0aab7b01-d3a1-5408-aa0f-7ed1365da8d5",
+    "/vulnerabilities/CVE-2024-1234/advisories",
+]
+
+
+@pytest.mark.parametrize("url", _REPORT_ROUTE_URLS)
+def test_a_report_route_answers_503_while_neo4j_is_down_and_500_without_the_message(monkeypatch, url):
+    """PR9-2: every report route sends a driver failure through ``_raise_api_error``: 503 while Neo4j is unavailable,
+    otherwise 500 with a fixed text that never carries the exception's message."""
+
+    def down(query, params):
+        return ServiceUnavailable("connection refused by 10.0.0.9")
+
+    client, session = _rest(monkeypatch, down)
+    resp = client.get(url)
+    assert resp.status_code == 503 and resp.json() == {"detail": "Graph database unavailable — retry later"}
+    assert session.calls, "a statement ran"
+
+    def broken(query, params):
+        return RuntimeError("secret-internal-detail")
+
+    client, _session = _rest(monkeypatch, broken)
+    resp = client.get(url)
+    assert resp.status_code == 500 and resp.json() == {"detail": "Internal error — see server logs"}
+    assert "secret-internal-detail" not in resp.text
+
+
+def test_an_identifier_over_300_characters_is_the_fixed_404_and_runs_nothing(monkeypatch):
+    """An identifier no report can have answers like an unknown one (404, fixed text, the input never echoed), the
+    bound applied by ``report_queries.report_identifier`` before any statement; 300 characters are read."""
+    client, session = _rest(monkeypatch, lambda q, p: [])
+    long_identifier = "a" * 301
+    resp = client.get(f"/reports/{long_identifier}")
+    assert resp.status_code == 404 and resp.json() == {"detail": "Report not found"}
+    assert long_identifier not in resp.text and session.calls == []
+    assert client.get(f"/reports/{'a' * 300}").status_code == 404
+    assert len(session.calls) == 1 and session.calls[0][1]["record_ref"] == "a" * 300
+
+
+def test_a_browser_client_may_read_the_report_and_build_headers(monkeypatch):
+    """CORS exposes X-EdgeGuard-Report-Unlinked (an unlinked report's empty bundle) and X-EdgeGuard-Git-Sha to a
+    client on an allowed origin; without it a browser hides them."""
+    client, _session = _rest(monkeypatch, _list_answer([]))
+    resp = client.get("/reports", headers={"Origin": "http://localhost:3000"})
+    assert resp.status_code == 200 and resp.headers["access-control-allow-origin"] == "http://localhost:3000"
+    exposed = {h.strip().lower() for h in resp.headers.get("access-control-expose-headers", "").split(",")}
+    assert {"x-edgeguard-report-unlinked", "x-edgeguard-git-sha"} <= exposed
+    assert set(query_api.CORS_EXPOSE_HEADERS) == {"X-EdgeGuard-Report-Unlinked", "X-EdgeGuard-Git-Sha"}
+
+
+def _openapi_type(schema: Dict[str, Any]) -> Any:
+    options = [o for o in schema.get("anyOf", [schema]) if o.get("type") != "null"]
+    (option,) = options
+    if option.get("type") == "array":
+        return ("array", option["items"].get("type"))
+    return option.get("type")
+
+
+def test_the_openapi_document_types_every_report_field():
+    """Each report view field has its JSON type in the OpenAPI document (a generated client gets str, int, bool or a
+    list of str, never Any); the deprecated actor fields are flagged deprecated."""
+    schemas = query_api.app.openapi()["components"]["schemas"]
+    properties = schemas["ReportView"]["properties"]
+    assert set(properties) == set(query_api._REPORT_VIEW_FIELDS)
+    expected = {
+        "indicator_count": "integer",
+        "revision": "integer",
+        "title_truncated": "boolean",
+        "text_withheld": "boolean",
+        "source": ("array", "string"),
+        "misp_event_ids": ("array", "string"),
+        "published": "string",
+        "tlp": "string",
+        "node_label": "string",
+    }
+    for name, kind in expected.items():
+        assert _openapi_type(properties[name]) == kind, name
+    assert all(_openapi_type(p) is not None for p in properties.values()), "an untyped report field"
+    actor = schemas["ActorSummaryResponse"]["properties"]
+    assert actor["sophistication"].get("deprecated") is True and actor["motivation"].get("deprecated") is True
+
+
+def test_the_report_view_types_are_the_graphql_report_types():
+    """REST and GraphQL type each report field alike (``graphql_schema.ThreatReport`` / ``VulnerabilityAdvisory``)."""
+    import dataclasses
+    import typing
+
+    import graphql_schema
+
+    def inner(hint):
+        args = [a for a in typing.get_args(hint) if a is not type(None)]
+        return args[0] if typing.get_origin(hint) is typing.Union and len(args) == 1 else hint
+
+    for cls in (graphql_schema.ThreatReport, graphql_schema.VulnerabilityAdvisory):
+        hints = typing.get_type_hints(cls)
+        for field in dataclasses.fields(cls):
+            if field.name not in query_api._REPORT_VIEW_TYPES:
+                continue  # a link list or total
+            assert inner(hints[field.name]) == query_api._REPORT_VIEW_TYPES[field.name], (cls.__name__, field.name)
+
+
+@pytest.mark.parametrize("label", [TR, VA])
+def test_a_real_report_keeps_every_field_through_the_typed_view(monkeypatch, label):
+    """The real-data node at white: every API field the node holds leaves with its stored value (no field is left
+    out by the typed view)."""
+    props = _stored(label, "white")
+    client, _session = _rest(monkeypatch, lambda q, p: [_detail_row(props, label)])
+    url = "/reports/alienvault_otx:6759e5dfca3e1d4cf399f586" if label == TR else "/reports/cisa_ics:ICSA-25-205-02"
+    report = client.get(url).json()["report"]
+    held = {k for k in rn.API_FIELDS[label] if props.get(k) is not None}
+    assert held <= set(report), held - set(report)
+    for key in held:
+        assert report[key] == _jsonish(props[key]), key
+
+
+def test_a_stored_value_of_another_type_is_left_out_not_a_failed_answer(monkeypatch, caplog):
+    props = _stored(TR, "white", revision="3", title_truncated="no", source="alienvault_otx")
+    client, _session = _rest(monkeypatch, lambda q, p: [_detail_row(props, TR)])
+    with caplog.at_level(logging.WARNING, logger="query_api"):
+        resp = client.get("/reports/alienvault_otx:6759e5dfca3e1d4cf399f586")
+    assert resp.status_code == 200
+    report = resp.json()["report"]
+    assert not {"revision", "title_truncated", "source"} & set(report) and report["title"] == props["title"]
+    assert "3 field(s) of another type left out: revision,source,title_truncated" in caplog.text
+
+
+def test_the_access_log_filter_is_installed_by_the_rest_api():
+    """uvicorn's access line keeps the path, never the query string (``GET /search?q=``, ``/reports?actor=``): the
+    module installs the filter at import, so every worker that loads the app has it (tests/test_access_log.py)."""
+    import ast
+
+    import access_log
+
+    tree = ast.parse(Path(query_api.__file__).read_text(encoding="utf-8"))
+    module_calls = [n for n in tree.body if isinstance(n, ast.Expr) and ast.unparse(n) == "access_log.install()"]
+    assert len(module_calls) == 1, "query_api installs the filter at import"
+    assert access_log.installed() == 1
+
+
+def test_the_stix_report_route_renders_a_restricted_report_without_its_text(monkeypatch):
+    """T9-1's STIX part: on an answer that follows the exporter's statement contract, ``/stix/export/report`` renders
+    an amber, red or level-less copy of a live pulse whose title, summary and tags hold the marker: 200, the report
+    under its AMBER/RED marking, its object_refs kept, no marker anywhere in the body."""
+    import stix2
+    import test_stix_report_export as tsre
+
+    for tlp, marking in (("amber", stix2.TLP_AMBER.id), ("red", stix2.TLP_RED.id), (None, stix2.TLP_AMBER.id)):
+        graph = tsre._graph(
+            tsre.OTX_FIXTURE,
+            tlp=tlp,
+            title=f"{MARKER} title",
+            summary=f"{MARKER} summary",
+            report_tags=[f"{MARKER}-tag"],
+        )
+        client, _session = _rest(monkeypatch, tsre._report_answer(graph))
+        resp = client.get(f"/stix/export/report/{graph.props['record_ref']}")
+        assert resp.status_code == 200, (tlp, resp.text[:300])
+        assert MARKER not in resp.text, tlp
+        report = tsre._report_of(resp.json())
+        assert report["object_marking_refs"] == [marking] and report["object_refs"], tlp
+        assert "description" not in report and "labels" not in report

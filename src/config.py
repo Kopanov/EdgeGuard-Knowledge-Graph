@@ -887,13 +887,56 @@ def report_relink_view_max() -> int:
     return _report_link_setting("EDGEGUARD_REPORT_RELINK_VIEW_MAX", REPORT_RELINK_VIEW_MAX_DEFAULT, 0)
 
 
+# The values of EDGEGUARD_MISP_PUBLIC_URL already reported as unusable (by hash: the value itself is never logged), so
+# a value read on every report view warns once per process.
+_MISP_PUBLIC_URL_WARNED: set = set()
+
+
+def _usable_public_base(value: str) -> bool:
+    """Whether *value* (stripped, no trailing slash) is a base a link may start with: ``http`` or ``https``, a host,
+    no user name or password, no query string or fragment, and a port (if any) that is a number."""
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(value)
+        _ = parts.port  # raises ValueError for a port that is no number
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() in ("http", "https")
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+        and "?" not in value
+        and "#" not in value
+    )
+
+
 def misp_public_url() -> Optional[str]:
     """``EDGEGUARD_MISP_PUBLIC_URL`` (optional, 2026-11-28): the address MISP's users open it at, without a trailing
     slash. When set, the API gives each report node its MISP page (``misp_report_url``,
     ``<url>/eventReports/view/<uuid>``); unset, it gives none. ``MISP_URL`` is not used for it: it is often an
-    address only the pipeline reaches."""
+    address only the pipeline reaches.
+
+    A value that is no ``http(s)://host[:port][/path]`` base (no scheme, another scheme such as ``javascript:``, a
+    user name or password, a query string or fragment) would be copied into every report's link, so it counts as
+    unset: one WARNING per process names the variable, never the value."""
     value = (os.getenv("EDGEGUARD_MISP_PUBLIC_URL") or "").strip().rstrip("/")
-    return value or None
+    if not value:
+        return None
+    if not _usable_public_base(value):
+        digest = hash(value)
+        if digest not in _MISP_PUBLIC_URL_WARNED:
+            _MISP_PUBLIC_URL_WARNED.add(digest)
+            logger.warning(
+                "EDGEGUARD_MISP_PUBLIC_URL is not an http(s) address with a host and no credentials, query string "
+                "or fragment; no MISP report links are given (length=%d)",
+                len(value),
+            )
+        return None
+    return value
 
 
 # MITRE: use If-None-Match on the STIX bundle URL when not in baseline mode (304 → skip re-push).

@@ -1089,10 +1089,8 @@ def report_object_ref_mappings() -> List[Dict[str, Any]]:
     ]
 
 
-# A report node or target of a report link: created or enriched by EdgeGuard (a partner's node is never exported).
-_REPORT_SCOPE = (
-    "(r:ThreatReport OR r:VulnerabilityAdvisory) AND (r.edgeguard_managed = true OR r.edgeguard_enriched = true)"
-)
+# A target of a report link: created or enriched by EdgeGuard (a partner's node is never exported; the report itself
+# is read with ``report_queries.IDENTIFIED_REPORT``).
 _REPORT_TARGET_SCOPE = "(t.edgeguard_managed = true OR t.edgeguard_enriched = true)"
 
 
@@ -1138,12 +1136,11 @@ def _report_refs_column(link: _ReportLink) -> str:
 
 _REPORT_REFS_COLUMNS = ",\n       ".join(_report_refs_column(link) for link in _REPORT_LINKS)
 
-# Query A of ``export_report``: the report an identifier names (``record_ref`` or uuid, ``report_queries``) and the
-# objects its ``object_refs`` name, read from the graph only (never bounded by the export's ``limit`` or ``depth``).
+# Query A of ``export_report``: the report an identifier names (``record_ref`` or uuid, ``report_queries``, read
+# through each label's indexes) and the objects its ``object_refs`` name, read from the graph only (never bounded by
+# the export's ``limit`` or ``depth``).
 _REPORT_REFS_STATEMENT = (
-    f"MATCH (r) WHERE {_REPORT_SCOPE}\n"
-    f"  AND {report_queries.IDENTIFIER_CONDITION}\n"
-    "WITH r ORDER BY r.record_ref LIMIT 1\n"
+    report_queries.IDENTIFIED_REPORT + "WITH r ORDER BY r.record_ref LIMIT 1\n"
     "RETURN r AS report, labels(r) AS labels,\n"
     f"       {_REPORT_REFS_COLUMNS}"
 )
@@ -2212,7 +2209,8 @@ class StixExporter:
         sdo = _to_dict(stix2.Report(**kwargs))
 
         extension: Dict[str, Any] = {
-            "x_edgeguard_last_modified": _time_of(view.get("last_modified")),
+            # The ISO-8601 form of every other x_edgeguard_* time (``_extension_value``), not the STIX timestamp form.
+            "x_edgeguard_last_modified": _extension_value(view.get("last_modified")),
             "x_edgeguard_object_ref_counts": dict(sorted(refs.counts.items())),
             "x_edgeguard_object_refs_truncated": True if refs.truncated else None,
             "x_edgeguard_published_estimated": True if estimated else None,

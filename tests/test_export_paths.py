@@ -1113,6 +1113,8 @@ class TestStixTypes:
         report = next(t for t in data["object_types"] if t["name"] == "report")
         assert report["example"] == "cisa_ics:ICSA-26-281-02"
         assert "alienvault_otx:<pulse id>" in report["identifier"] and "report uuid" in report["identifier"]
+        # the record reference is matched exactly; the STIX id form is accepted too
+        assert "exact and case-sensitive" in report["identifier"] and "report--<uuid>" in report["identifier"]
         assert report["primary_relation"] == (
             "report refers to malware and intrusion-sets (pulse) / vulnerabilities (advisory)"
         )

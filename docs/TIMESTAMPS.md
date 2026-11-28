@@ -323,7 +323,7 @@ gives byte-identical objects:
 | Any object without one of these times | `2026-10-11T00:00:00.000Z` (`_PROVENANCE_OBJECTS_CREATED`) | The later of `created` and the `modified` source above |
 | Producer identity, extension definition | Fixed constants in the code | Fixed constants, moved forward when the object's content changes |
 
-#### Indicator SDO (STIX 2.1 §3.2)
+#### Indicator SDO (STIX 2.1 §4.7)
 
 | STIX field | Required | Maps to | Notes |
 |------------|----------|---------|-------|
@@ -338,7 +338,7 @@ gives byte-identical objects:
 | `x_edgeguard_last_updated`         | custom | Not emitted | The indicator's `modified` does not follow concept 4, so the property is left out: a full sync that writes the same data again does not change the exported indicator |
 | `x_edgeguard_first_seen_inferred`  | custom | `true` if `valid_from` came from the fallback chain (concept 3 or the SDO's `created`); absent / `false` otherwise | Lets consumers filter for source-truthful evidence only |
 
-#### Vulnerability SDO (STIX 2.1 §3.4)
+#### Vulnerability SDO (STIX 2.1 §4.19)
 
 A Vulnerability SDO represents the CVE itself. Its `created` / `modified` follow
 `_producer_created_modified`, as for every SDO other than the Indicator; the CVE's own
@@ -356,7 +356,7 @@ timeline is carried in extension properties:
 
 Only Indicator SDOs carry `x_edgeguard_first_seen_inferred`; a Vulnerability SDO has no `valid_from`.
 
-#### Report SDO (STIX 2.1 §3.6)
+#### Report SDO (STIX 2.1 §4.16)
 
 A `ThreatReport` (an OTX pulse) or `VulnerabilityAdvisory` (a CISA ICS advisory) node leaves the export as a
 `report` (`GET /stix/export/report/{identifier}`; an advisory also inside a CVE bundle at depth 2). The report is
@@ -368,7 +368,7 @@ clock (`_report_created_modified`):
 | `created`  | Concept 3 (`n.first_imported_at`) via `_producer_created_modified` | When EdgeGuard first stored the record |
 | `modified` | The latest of `created`, concept 4 (`n.last_updated`) and `n.links_updated_at` | Moves when the record is written again or its links change: the link writer, the capped OTX join and the actor alias and malware twin merges stamp `links_updated_at`, so a changed `object_refs` is a new version |
 | `published` | The record's `published` (the source's publication date), else its `last_modified`, else `created` | The last two set `x_edgeguard_published_estimated: true` |
-| `x_edgeguard_last_modified` | The record's `last_modified` (the source's last revision) | |
+| `x_edgeguard_last_modified` | The record's `last_modified` (the source's last revision) | ISO 8601 in the `+00:00` form of the other `x_edgeguard_*` times (`_extension_value`), not the STIX timestamp form |
 
 `links_updated_at` is an internal property: it leaves only as `modified`. A `clear --label` of a link target's
 label deletes report links without moving it, until the next full sync rebuilds the links.
@@ -505,9 +505,9 @@ its first import, and a campaign whose last seen is no feed's record time.
 ## References
 
 - STIX 2.1 spec: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html
-- §3.2 Indicator SDO: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html#_muftrcpnf89v
-- §3.4 Vulnerability SDO
-- §3.6 Report SDO
+- §4.7 Indicator SDO: https://docs.oasis-open.org/cti/stix/v2.1/os/stix-v2.1-os.html#_muftrcpnf89v
+- §4.19 Vulnerability SDO
+- §4.16 Report SDO
 - Source registry: `src/source_registry.py`
 - Knowledge graph schema: [`docs/KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md)
 - ResilMesh interop: [`docs/RESILMESH_INTEROPERABILITY.md`](RESILMESH_INTEROPERABILITY.md)
@@ -518,6 +518,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.
 - 2026-11-28 — Report SDO: the subsection describes the export's report SDO of a report node (times from the node, `modified` following `links_updated_at`, the `published` fallback). The MISP → STIX converter of `run_misp_to_neo4j.py` it described before is removed (no caller), and with it the converter's branches of the `valid_from` chain and the note on them.
 - 2026-11-28 — Layer 3: report nodes hold their record's `published` and `last_modified` on the node as DATE_TIME; `misp_report_timestamp` is MISP's write time of the report, no source claim.
 - 2026-11-06 — Campaign seen dates: the indicators a campaign counts exclude those of a shared malware that no record of the actor's links reported (a link to a shared malware, an ATT&CK `uses` or a curated claim, had given a campaign the family's first and last dates). Dates only widen, so a graph built before keeps the wider span until a fresh baseline.

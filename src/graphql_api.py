@@ -39,6 +39,7 @@ from strawberry.fastapi import GraphQLRouter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import access_log
 import report_nodes
 import report_queries
 from graphql_schema import (
@@ -70,6 +71,9 @@ from neo4j_client import NEO4J_READ_TIMEOUT, Neo4jClient
 from package_meta import deployed_git_sha, package_version
 
 logger = logging.getLogger(__name__)
+
+# 2026-11-28: uvicorn's access line keeps the path, never the query string (a GET query's text).
+access_log.install()
 
 # Used to construct back-links to the originating MISP event (e.g. misp_event_url field) when
 # EDGEGUARD_MISP_PUBLIC_URL is unset (``MISP_PUBLIC_URL`` below; ``_misp_link_base``).
