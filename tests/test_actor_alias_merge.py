@@ -600,7 +600,9 @@ class TestPropertyStrategy:
         """2026-11-28 (D1 of the PR5 trial): before ``mergeNodes``, after the stamp, a unit subquery sets on each
         report link of the label's type the ``cited_names`` of ``$report_citations`` (computed in Python from the
         batch's citation read): matched by element id, only links to the canonical or a duplicate of the group, only
-        EdgeGuard's. The read uses the merge statement's own groups and guards and reads only EdgeGuard links."""
+        EdgeGuard's. The read uses the merge statement's own groups and guards; it returns the names of every
+        duplicate of the group, EdgeGuard's links only, and of every link between the report and the group (a
+        partner's among them) only the level the merge statement gives them all, by the merge's own expression."""
         statements = (
             enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS
             if label == "ThreatActor"
@@ -620,14 +622,26 @@ class TestPropertyStrategy:
         groups = query[: query.index("SET c.aliases")]
         assert read.startswith(groups) and groups.rstrip().endswith("WHERE size(dups) > 0"), "the merge's own groups"
         assert f"MATCH (rep:ThreatReport)-[x:{rel_type}]->(dup)\nWHERE x.edgeguard_managed = true" in read
-        assert "WHERE (t = c OR t IN dups) AND e.edgeguard_managed = true" in read
+        assert "WITH DISTINCT c, dups, rep\n" in read
+        assert (
+            f"MATCH (rep)-[e:{rel_type}]->(t)\nWHERE t = c OR t IN dups\nWITH c, dups, rep, collect(e) AS group" in read
+        )
         assert f"rep.{stated} AS stated" in read and "rep.tlp AS report_tlp" in read
-        assert "collect({id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}) AS edges" in read
+        assert "[d IN dups | d.name] AS duplicates" in read, "every node the merge folds"
+        group_level = enrichment_jobs._strongest_on_parallel_edges("in")
+        merge_rule = f"reduce(_t = null, _e IN group | {neo4j_client._tlp_most_restrictive_clause('_t', '_e.tlp')})"
+        assert merge_rule in group_level and f"{merge_rule} AS group_tlp" in read, "the merge's own level"
+        assert (
+            "[e IN group WHERE e.edgeguard_managed = true | "
+            "{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}] AS edges" in read
+        )
         assert not re.search(r"\b(SET|MERGE|CREATE|DELETE|REMOVE)\b", read[len(groups) :]), "a read"
 
     def test_the_citations_are_computed_in_python_per_canonical(self):
         """``_report_link_citations``: per (canonical, report) row of the read, the links whose ``cited_names`` differ
-        from ``report_links.merged_cited_names``; a restricted report or link is counted and gets nothing."""
+        from ``report_links.merged_cited_names``; a restricted report or link, or a group the merge raises to a
+        restricted level (a partner's amber link), is counted and gets nothing. Reports count once per kind, however
+        many canonicals of the batch they link duplicates of."""
 
         class _Tx:
             def __init__(self, rows):
@@ -646,9 +660,20 @@ class TestPropertyStrategy:
                 "canonical": "apt38",
                 "report": "r1",
                 "report_tlp": "white",
-                "stated": ["Bureau 121", "BlueNoroff"],
+                "stated": ["Bureau 121", "BlueNoroff", "Cozy Bear"],
                 "duplicates": ["bluenoroff"],
+                "group_tlp": "white",
                 "edges": [edge("e1", ["Bureau 121"]), edge("e2")],
+            },
+            # the same report links a duplicate of the batch's other canonical: one report, three links
+            {
+                "canonical": "apt29",
+                "report": "r1",
+                "report_tlp": "white",
+                "stated": ["Bureau 121", "BlueNoroff", "Cozy Bear"],
+                "duplicates": ["cozy bear"],
+                "group_tlp": "white",
+                "edges": [edge("e8")],
             },
             # already as planned: nothing to send
             {
@@ -670,6 +695,14 @@ class TestPropertyStrategy:
             },
             {
                 "canonical": "apt29",
+                "report": "r3",
+                "report_tlp": "amber",
+                "stated": None,
+                "duplicates": ["cozy bear"],
+                "edges": [edge("e9", tlp="amber")],
+            },
+            {
+                "canonical": "apt29",
                 "report": "r4",
                 "report_tlp": "white",
                 "stated": ["Cozy Bear"],
@@ -685,6 +718,16 @@ class TestPropertyStrategy:
                 "duplicates": ["cozy bear"],
                 "edges": [edge("e7")],
             },
+            # white report and link, but a partner's amber link to the group: the merge makes them all amber
+            {
+                "canonical": "apt38",
+                "report": "r6",
+                "report_tlp": "white",
+                "stated": ["BlueNoroff"],
+                "duplicates": ["bluenoroff"],
+                "group_tlp": "amber",
+                "edges": [edge("e10")],
+            },
         ]
         tx = _Tx(rows)
         groups = [
@@ -699,9 +742,10 @@ class TestPropertyStrategy:
             "apt38": [
                 {"id": "e1", "names": ["BlueNoroff", "Bureau 121"]},
                 {"id": "e2", "names": ["BlueNoroff", "Bureau 121"]},
-            ]
+            ],
+            "apt29": [{"id": "e8", "names": ["Cozy Bear"]}],
         }
-        assert counts == {"links": 2, "reports": 1, "restricted": 2}
+        assert counts == {"links": 3, "reports": 1, "restricted": 3}, "distinct reports: r1; r3, r4 and r6"
         ((query, sent),) = tx.calls
         assert query == enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS.report_citations
         assert sent == {"groups": groups, **params}

@@ -26,7 +26,7 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1608,9 +1608,12 @@ WHERE size(dups) > 0
 def _alias_merge_report_citations_cypher(label: str, canonical_guard: str, duplicate_guard: str = "") -> str:
     """Read, in a merge batch's transaction before its merge statement: per group (the merge statement's own groups,
     ``_alias_merge_groups_cypher``) and per report with an EdgeGuard link of the label's type
-    (``report_links.MERGED_CITED_TYPES``) to a duplicate, the duplicates it links, the report's TLP and stated names
-    (``report_links.STATED_NAME_LISTS``) and its EdgeGuard links of the type to the canonical and the duplicates (id,
-    TLP, ``cited_names``): what ``report_links.merged_cited_names`` needs. One row per (canonical, report)."""
+    (``report_links.MERGED_CITED_TYPES``) to a duplicate, the names of the group's duplicates (every node the merge
+    folds into the canonical), the report's TLP and stated names (``report_links.STATED_NAME_LISTS``), its EdgeGuard
+    links of the type to the canonical and the duplicates (id, TLP, ``cited_names``) and ``group_tlp``, the level the
+    merge statement gives every link of the type between the report and the group (``_strongest_on_parallel_edges``,
+    the same expression over the same links, a partner's among them; only their TLP is read): what
+    ``report_links.merged_cited_names`` needs. One row per (canonical, report)."""
     rel_type = report_links.MERGED_CITED_TYPES[label]
     stated = report_links.STATED_NAME_LISTS[rel_type]
     return (
@@ -1618,11 +1621,14 @@ def _alias_merge_report_citations_cypher(label: str, canonical_guard: str, dupli
         + f"""UNWIND dups AS dup
 MATCH (rep:ThreatReport)-[x:{rel_type}]->(dup)
 WHERE x.edgeguard_managed = true
-WITH c, dups, rep, collect(DISTINCT dup.name) AS linked
+WITH DISTINCT c, dups, rep
 MATCH (rep)-[e:{rel_type}]->(t)
-WHERE (t = c OR t IN dups) AND e.edgeguard_managed = true
+WHERE t = c OR t IN dups
+WITH c, dups, rep, collect(e) AS group
 RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep.{stated} AS stated,
-       linked AS duplicates, collect({{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}}) AS edges
+       [d IN dups | d.name] AS duplicates,
+       reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause("_t", "_e.tlp")}) AS group_tlp,
+       [e IN group WHERE e.edgeguard_managed = true | {{id: elementId(e), tlp: e.tlp, cited_names: e.cited_names}}] AS edges
 """
     )
 
@@ -1867,19 +1873,24 @@ def _report_link_citations(
 ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, int]]:
     """In a merge batch's transaction, before its merge statement: the ``$report_citations`` of the merge statement
     (canonical name -> ``[{id, names}]``: each report link of the label's type whose ``cited_names`` differ from the
-    list ``report_links.merged_cited_names`` gives the report's link to the canonical after the merge) and counts
-    (``links`` and ``reports`` given names, ``restricted`` reports left without: §3.2). Reads nothing when the
-    statements have no citation read."""
+    list ``report_links.merged_cited_names`` gives the report's link to the canonical after the merge) and counts:
+    ``links`` given names, the distinct ``reports`` they start at, and the distinct ``restricted`` reports of which a
+    link to a group is left without names (§3.2: the report, one of its EdgeGuard links of the type to the group, or
+    the level the merge gives them all, is not white, clear or green). The read has one row per (canonical, report),
+    so a report that links duplicates of two canonicals counts once per kind. Reads nothing when the statements have
+    no citation read."""
     counts = {"links": 0, "reports": 0, "restricted": 0}
     rel_type = statements.report_link_type
     if not statements.report_citations or not rel_type:
         return {}, counts
     citations: Dict[str, List[Dict[str, Any]]] = {}
+    cited_reports: Set[str] = set()
+    restricted_reports: Set[str] = set()
     rows = [dict(r) for r in tx.run(statements.report_citations, groups=groups, **apply_params)]
     for row in rows:
         edges = [e for e in row.get("edges") or [] if isinstance(e, dict) and e.get("id")]
-        if not report_links.holds_stated_text(row.get("report_tlp"), *(e.get("tlp") for e in edges)):
-            counts["restricted"] += 1
+        if not report_links.merged_link_holds_stated_text(row.get("report_tlp"), edges, row.get("group_tlp")):
+            restricted_reports.add(str(row.get("report")))
             continue
         names = report_links.merged_cited_names(
             rel_type,
@@ -1887,6 +1898,8 @@ def _report_link_citations(
             stated=row.get("stated"),
             duplicates=row.get("duplicates") or [],
             edges=edges,
+            canonical=str(row.get("canonical")),
+            group_tlp=row.get("group_tlp"),
         )
         if names is None:
             continue
@@ -1894,7 +1907,9 @@ def _report_link_citations(
         if changed:
             citations.setdefault(str(row.get("canonical")), []).extend(changed)
             counts["links"] += len(changed)
-            counts["reports"] += 1
+            cited_reports.add(str(row.get("report")))
+    counts["reports"] = len(cited_reports)
+    counts["restricted"] = len(restricted_reports)
     return citations, counts
 
 
@@ -1916,7 +1931,9 @@ def _run_alias_merge_batches(
     ``cited_names`` they carry after it (2026-11-28, ``_report_link_citations``), the merge statement (one
     ``mergeNodes`` call per canonical with all of its duplicates), then the uuid re-stamps and the list
     normalisation of the canonicals. Once the batch is committed, adds to ``results["merged"]`` and
-    ``results["restamped_edges"]`` and logs the counts of the report links given names. A failed batch is rolled back whole (its duplicates stay and merge
+    ``results["restamped_edges"]`` and logs the merge's counts with those of the report links given names
+    (``_report_link_citations``: links, distinct reports, distinct restricted reports). A failed batch is
+    rolled back whole (its duplicates stay and merge
     on a later run), logged, counted in ``results["errors"]``, and the next one proceeds; a batch that
     reaches its transaction timeout also logs ``[NEO4J-TIMEOUT]``. Returns False, with
     ``results["apoc_missing"] = 1``, when APOC is not installed (nothing more can merge in this run).
@@ -1929,13 +1946,15 @@ def _run_alias_merge_batches(
         groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
         canonical_names = [g["canonical"] for g in groups]
         try:
-            # 2026-10-16: the four statements form one transaction. Each was an auto-commit
-            # transaction of its own, so the merge, which deletes the duplicates, was committed before
-            # the re-stamps and the normalisation ran: when one of those failed, the log reported the
-            # batch as rolled back while the merge stood, and no later run repaired the canonical's
-            # moved edges, because no pair named it again once its duplicates were gone. Now a failure
-            # rolls the whole batch back and the next run merges its pairs from the start. The timeout
-            # belongs to the transaction: ``timeout=`` on ``tx.run`` would only be a query parameter.
+            # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
+            # of the report links it moves, the merge, the two uuid re-stamps and the list
+            # normalisation). Each was an auto-commit transaction of its own, so the merge, which deletes
+            # the duplicates, was committed before the re-stamps and the normalisation ran: when one of
+            # those failed, the log reported the batch as rolled back while the merge stood, and no later
+            # run repaired the canonical's moved edges, because no pair named it again once its
+            # duplicates were gone. Now a failure rolls the whole batch back and the next run merges its
+            # pairs from the start. The timeout belongs to the transaction: ``timeout=`` on ``tx.run``
+            # would only be a query parameter.
             with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
                 citations, cited = _report_link_citations(tx, statements, groups, apply_params)
                 rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
@@ -1951,8 +1970,8 @@ def _run_alias_merge_batches(
             results["merged"] += merged
             results["restamped_edges"] += restamped
             logger.info(
-                "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d of %d report(s) cite the "
-                "names stated for the folded nodes, %d restricted report(s) cite none",
+                "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
+                "given the names stated for the folded nodes, %d restricted report(s) given none",
                 log_tag,
                 batch_no,
                 len(batches),
@@ -1966,12 +1985,12 @@ def _run_alias_merge_batches(
         except Exception as batch_err:
             # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
             # only; the statements of this transaction reach the driver without it, so the batch
-            # names its own timeout (2026-10-16), which covers its four statements together.
+            # names its own timeout (2026-10-16), which covers its five statements together.
             _log_if_timed_out(
                 batch_err,
                 float(NEO4J_READ_TIMEOUT),
-                f"[{log_tag}] merge batch {batch_no}/{len(batches)} (merge, uuid re-stamps and list "
-                "normalisation in one transaction)",
+                f"[{log_tag}] merge batch {batch_no}/{len(batches)} (report link read, merge, uuid re-stamps "
+                "and list normalisation in one transaction)",
             )
             if _is_apoc_missing_error(batch_err):
                 logger.warning(

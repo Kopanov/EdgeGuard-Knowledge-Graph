@@ -1895,12 +1895,15 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
 
 # 17p's hint when a sampled record's links differ from its plan (2026-11-28): the plan resolves actor and family names
 # against the graph as it is now, the links against the graph of their last rebuild; the merges set the names of the
-# links they move (``enrichment_jobs._report_link_citations``).
+# links they move (``enrichment_jobs._report_link_citations``), but ``apoc.refactor.mergeNodes`` also collapses a
+# partner's link of the report to the group with EdgeGuard's (its names joined, its level the most restrictive).
 _REPORT_LINK_SAMPLE_HINT = (
     "run 17p after a DAG run's enrichment task has finished: an actor or family name whose node a source re-created "
     "resolves to that node in the plan while its link points at the node the alias or twin merge folded it into, "
     "until the merge folds it again; a link citing other names than the plan (cited_names) was moved by a merge that "
-    "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild; "
+    "did not set them (a graph merged before the merges did) and is rewritten with its record's next rebuild, or "
+    "the merge collapsed a partner's link of the report with ours (the partner's names joined to ours, and none of "
+    "ours when the partner's link was restricted); "
     "scripts/verify_report_links.py --record <ref> lists the differing members"
 )
 

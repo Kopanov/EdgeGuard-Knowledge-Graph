@@ -481,8 +481,9 @@ def _cited_diff(plan, rows):
 def test_compare_plan_judges_the_cited_names_of_actor_and_malware_links():
     """D1 (2026-11-28): the names a REPORTS_ACTOR / REPORTS_MALWARE link cites follow the graph the names resolved
     against, which the link version does not hold; 17p and ``verify_report_links.py`` compare them with the plan: the
-    list exactly (its order too), none and an empty list alike, a scalar never equal to a list; an extra link's names
-    are not judged; without the links' names (``cited`` None) nothing is compared. Counts only in the verdict."""
+    list exactly (its order too), none and an empty list alike, a scalar never equal to a list (not even the list of
+    that one name); an extra link's names are not judged, nor a missing link's (it counts as missing only, once);
+    without the links' names (``cited`` None) nothing is compared. Counts only in the verdict."""
     plan = _cited_plan()
     assert [row["cited_names"] for row in plan.types[rl.REPORTS_ACTOR].rows] == [["Bureau 121", "Hidden Cobra"]]
     malware = {row["name"]: row["cited_names"] for row in plan.types[rl.REPORTS_MALWARE].rows}
@@ -505,6 +506,8 @@ def test_compare_plan_judges_the_cited_names_of_actor_and_malware_links():
         assert diff[rl.REPORTS_ACTOR].cited_names == (("apt38",),), planted
         assert not diff[rl.REPORTS_ACTOR].missing and not diff[rl.REPORTS_ACTOR].extra
         assert audit.differs(diff) and audit.records_with_differences({ref: diff}) == [ref]
+    diff = _cited_diff(plan, _rows_as_written(plan, **{f"{rl.REPORTS_MALWARE}|testmal": "TestMal - S0154"}))
+    assert diff[rl.REPORTS_MALWARE].cited_names == (("testmal",),), "the scalar of the one planned name"
     diff = _cited_diff(plan, _rows_as_written(plan, **{f"{rl.REPORTS_MALWARE}|testmal": None}))
     assert diff[rl.REPORTS_MALWARE].cited_names == (("testmal",),)
     assert audit.diff_totals({ref: diff})[rl.REPORTS_MALWARE]["cited_names"] == 1
@@ -519,6 +522,17 @@ def test_compare_plan_judges_the_cited_names_of_actor_and_malware_links():
     ]
     diff = _cited_diff(plan, extra)
     assert diff[rl.REPORTS_ACTOR].extra == [("lazarus group",)] and diff[rl.REPORTS_ACTOR].cited_names == ()
+    # a planned link with planned names that is missing (its node exists) is one difference: missing, not cited_names
+    without_apt38 = [row for row in _rows_as_written(plan) if row["key"] != ["apt38"]]
+    missing = audit.compare_plan(
+        plan,
+        audit.links_by_type(without_apt38),
+        {rl.REPORTS_ACTOR: {("apt38",)}},
+        audit.cited_names_by_type(without_apt38),
+    )
+    assert missing[rl.REPORTS_ACTOR].missing == [("apt38",)] and missing[rl.REPORTS_ACTOR].cited_names == ()
+    totals = audit.diff_totals({ref: missing})[rl.REPORTS_ACTOR]
+    assert (totals["missing"], totals["extra"], totals["cited_names"]) == (1, 0, 0)
     no_names = _rows_as_written(plan, **{f"{rl.REPORTS_ACTOR}|apt38": None})
     unjudged = audit.compare_plan(plan, audit.links_by_type(no_names), {})
     assert not audit.differs(unjudged), "without the links' names nothing is compared"

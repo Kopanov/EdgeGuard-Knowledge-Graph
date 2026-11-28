@@ -1,9 +1,9 @@
 """A merge batch of the actor alias merge and the Malware twin merge is one transaction (2026-10-16).
 
-``_run_alias_merge_batches`` runs four statements per batch: the merge (``mergeNodes``, which deletes
-the duplicates and moves their relationships), the ``src_uuid`` and ``trg_uuid`` re-stamps of the
-moved relationships, and the list normalisation; since 2026-11-28 a read of the report links the merge
-moves comes first, in the same transaction (the ``cited_names`` the merge statement sets). Each was an auto-commit transaction of its own, so
+``_run_alias_merge_batches`` runs five statements per batch: since 2026-11-28 a read of the report links
+the merge moves (the ``cited_names`` the merge statement sets), then the merge (``mergeNodes``, which
+deletes the duplicates and moves their relationships), the ``src_uuid`` and ``trg_uuid`` re-stamps of the
+moved relationships, and the list normalisation. Each was an auto-commit transaction of its own, so
 the merge was committed before the follow-ups ran. When a follow-up failed, the log reported the
 batch as rolled back while the merge stood, and no later run repaired it: the duplicates were gone,
 so no pair named their canonical again, and its moved relationships kept the deleted duplicate's

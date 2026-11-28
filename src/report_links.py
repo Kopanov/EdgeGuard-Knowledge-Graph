@@ -895,6 +895,19 @@ def stated_name_key(rel_type: str, name: Any) -> str:
     return name_key(name) if rel_type == REPORTS_ACTOR else name.strip().lower()
 
 
+def merged_link_holds_stated_text(report_tlp: Any, edges: Iterable[Mapping[str, Any]], group_tlp: Any = None) -> bool:
+    """Whether the link a report keeps to a node after an enrichment merge may hold stated text (§3.2): the report's
+    *report_tlp*, the ``tlp`` of each of its EdgeGuard *edges* of the type to the group and *group_tlp*, the level the
+    merge statement gives every link of the type between the report and the group before it collapses them
+    (``enrichment_jobs._strongest_on_parallel_edges``: the most restrictive of them all, a partner's link among them),
+    are white, clear or green. A *group_tlp* of None (no link of the group carries a level the merge ranks: each keeps
+    its own, which the gate judges already) adds nothing."""
+    levels = [report_tlp, *(edge.get("tlp") for edge in edges)]
+    if group_tlp is not None:
+        levels.append(group_tlp)
+    return holds_stated_text(*levels)
+
+
 def merged_cited_names(
     rel_type: str,
     *,
@@ -902,26 +915,47 @@ def merged_cited_names(
     stated: Any,
     duplicates: Iterable[Any],
     edges: Iterable[Mapping[str, Any]],
+    canonical: str,
+    group_tlp: Any = None,
 ) -> Optional[List[str]]:
-    """The ``cited_names`` of the one *rel_type* link a report keeps to a node once an enrichment merge has folded
-    *duplicates* into it, as ``plan_links`` gives it with the link context after the merge.
+    """The ``cited_names`` of the one *rel_type* link a report keeps to the node *canonical* once an enrichment merge
+    has folded *duplicates* (the names of every node the merge folds into it) into it, as ``plan_links`` gives it with
+    the link context after the merge.
 
-    *edges*: the report's EdgeGuard links of the type to that node and to the *duplicates* it links (each a mapping
-    with ``tlp`` and ``cited_names``), which the merge collapses into one. The list holds every name those links cite
-    already (a name that resolved to a node through a citation resolves to the merged node now) and every name of
-    *stated* (the report node's ``actor_names`` / ``malware_names``) whose ``stated_name_key`` is a duplicate's name
-    (it resolved by its own node, which is gone); sorted, de-duplicated, each at most ``STATED_NAME_MAX_CHARS``
-    characters (``_stated_names``). None when no name is cited, and when the report's *report_tlp* or one of the
-    links' ``tlp`` is not white, clear or green (§3.2: a restricted report's links hold no stated text; its node holds
-    no stated list either)."""
+    *edges*: the report's EdgeGuard links of the type to that node and to the duplicates (each a mapping with ``tlp``
+    and ``cited_names``), which the merge collapses into one. The list holds every name those links cite already (a
+    name that resolved to a node through a citation resolves to the merged node now) and every name of *stated* (the
+    report node's ``actor_names`` / ``malware_names``) that resolves to *canonical* only through a folded name:
+
+    * REPORTS_ACTOR: its ``stated_name_key`` is a duplicate's name (it resolved by its own node, which is gone; after
+      the merge the node's ``merged_from`` holds it, ``LinkContext.resolve_actor``);
+    * REPORTS_MALWARE: as ``_malware`` decides with the folded names of the merge (``folded_family_names`` of the node
+      and *duplicates*: a duplicate named with an ATT&CK software id also stands for its base name), its family is not
+      *canonical* and *canonical* is one of its ``family_variants``. A base name that is also the name of another
+      ATT&CK node, or that another node's ``merged_from`` holds as well, still counts here (the link context leaves
+      such a name out; the merge reads no other node).
+
+    Sorted, de-duplicated, each at most ``STATED_NAME_MAX_CHARS`` characters (``_stated_names``). None when no name is
+    cited, and when the link may hold no stated text (``merged_link_holds_stated_text`` of *report_tlp*, the links'
+    ``tlp`` and *group_tlp*; §3.2: a restricted report's links hold no stated text; its node holds no stated list
+    either)."""
     if rel_type not in STATED_NAME_LISTS:
         raise ValueError(f"{rel_type!r} cites no stated names")
+    if not isinstance(canonical, str) or not canonical:
+        raise ValueError("the node the duplicates are folded into has no name")
     edges = list(edges)
-    if not holds_stated_text(report_tlp, *(edge.get("tlp") for edge in edges)):
+    if not merged_link_holds_stated_text(report_tlp, edges, group_tlp):
         return None
     folded = {d for d in duplicates if isinstance(d, str) and d}
     names: List[Any] = [name for edge in edges for name in _as_list(edge.get("cited_names"))]
-    names.extend(name for name in _as_list(stated) if stated_name_key(rel_type, name) in folded)
+    if rel_type == REPORTS_ACTOR:
+        names.extend(name for name in _as_list(stated) if stated_name_key(rel_type, name) in folded)
+    else:
+        folded_families = folded_family_names([{"name": canonical, "merged_from": sorted(folded), "mitre": False}])
+        for name in _as_list(stated):
+            family = stated_name_key(rel_type, name)
+            if family and family != canonical and canonical in family_variants(family, folded_families):
+                names.append(name)
     return _stated_names(sorted({name for name in names if isinstance(name, str)}))
 
 
@@ -1262,6 +1296,7 @@ __all__ = [
     "linked_counters",
     "load_link_context",
     "merged_cited_names",
+    "merged_link_holds_stated_text",
     "parse_link_versions",
     "plan_links",
     "reference_version",

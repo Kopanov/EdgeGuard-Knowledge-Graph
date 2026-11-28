@@ -13,7 +13,9 @@ labelled ``EdgeGuardIT`` (report nodes get the label after each write), refuses 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timezone
@@ -718,14 +720,17 @@ def _link_checks(raw_driver, monkeypatch, records) -> Dict[str, Any]:
     return {"17p": check, "script": verify_report_links.verify(_misp_of(records), post=post)}
 
 
-def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatch, tmp_path):
+def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatch, tmp_path, caplog):
     """D1 (trial of 2026-11-28): on a rebuilt graph the link pass runs before the enrichment merges, so a report that
     states an alias of an ATT&CK actor (``BlueNoroff``) or an ATT&CK software twin (``CobaltStrike - S0154``) links the
     alias node, citing nothing. ``merge_alias_duplicate_actors`` and ``merge_malware_attack_twins`` move those links to
     the canonical; afterwards every REPORTS_ACTOR / REPORTS_MALWARE link carries exactly the ``cited_names`` that
     ``plan_links`` gives with the context after the merges: two alias links collapsing into one keep the sorted union,
-    a canonical or alias link citing an earlier folded name keeps it beside the new one, a restricted report cites
-    nothing, and a partner's link is left as it is.
+    a canonical or alias link citing an earlier folded name keeps it beside the new one, a stated name of a folded
+    node the record's links predate is cited, the base name of a folded twin is cited, a restricted report cites
+    nothing, and a partner's link is left as it is; a partner's amber link to the group, which the merge collapses
+    with EdgeGuard's and makes every link of it amber, leaves EdgeGuard's names off.
+    Each merge batch logs its counts (links given names, distinct reports, distinct restricted reports) and no name.
     17p and ``verify_report_links.py`` pass on that graph, and both fail (counts only, no name) on a planted
     ``cited_names`` difference, of a white and of an amber record."""
     import enrichment_jobs
@@ -748,14 +753,20 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         "dddddddddddddddddddd0003", adversary="BlueNoroff", malware_families=["CobaltStrike - S0154"], tlp="amber"
     )
     alias_cites = _otx_record("dddddddddddddddddddd0004", adversary="APT38, BlueNoroff APT, BlueNoroff")
-    records = (two_aliases, cited_and_alias, restricted, alias_cites)
+    # linked while no node of ``stardust chollima`` was on the graph (a later sync wrote it): that name unresolved
+    later_alias = _otx_record("dddddddddddddddddddd0005", adversary="BlueNoroff, Stardust Chollima")
+    # the twin's spelling and its base name, of which no node exists before the merge
+    base_name = _otx_record("dddddddddddddddddddd0006", malware_families=["CobaltStrike - S0154", "CobaltStrike"])
+    records = (two_aliases, cited_and_alias, restricted, alias_cites, later_alias, base_name)
     refs = [r["record_ref"] for r in records]
     # a partner's link of the type from a white report to an alias node (the report states the alias): never matched,
     # changed or deleted; the link writer leaves the pair to the partner
     partner = _otx_record("dddddddddddddddddddd0009", adversary="BlueNoroff")
+    # a white report linking the alias node, beside a partner's amber link of the type to the canonical
+    partner_amber = _otx_record("dddddddddddddddddddd0010", adversary="BlueNoroff")
     client = _client()
     try:
-        for record in records + (partner,):
+        for record in records + (partner, partner_amber):
             _write_report(client, raw, record)
         _cypher(
             raw,
@@ -763,12 +774,22 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
             "CREATE (r)-[:REPORTS_ACTOR {cited_names: ['Partner'], source_refs: ['partner:1'], tlp: 'white'}]->(a)",
             ref=partner["record_ref"],
         )
+        _cypher(
+            raw,
+            "MATCH (r:ThreatReport {record_ref: $ref}), (a:ThreatActor {name: 'apt38'}) "
+            "CREATE (r)-[:REPORTS_ACTOR {cited_names: ['Partner'], source_refs: ['partner:2'], tlp: 'amber'}]->(a)",
+            ref=partner_amber["record_ref"],
+        )
         before = rl.load_link_context(client, reference=None, revoked=RevokedAttackIds())
         assert before is not None
+        earlier = dataclasses.replace(before, actor_nodes=before.actor_nodes - {"stardust chollima"})
         result = client.write_report_links(
-            [rl.plan_links(r, before, tlp=r["tlp"], misp_event_ids=["302"]) for r in records + (partner,)]
+            [
+                rl.plan_links(r, earlier if r is later_alias else before, tlp=r["tlp"], misp_event_ids=["302"])
+                for r in records + (partner, partner_amber)
+            ]
         )
-        assert result.written == set(refs) | {partner["record_ref"]}
+        assert result.written == set(refs) | {partner["record_ref"], partner_amber["record_ref"]}
         assert _node(raw, partner["record_ref"])["actor_names"] == ["BlueNoroff"], "the partner's report states it"
         # rebuild-shaped: each stated alias resolved by its own node, citing nothing
         assert _cited(raw, refs[0], RA) == {"bluenoroff": None, "stardust chollima": None}
@@ -777,11 +798,32 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         assert _cited(raw, refs[1], RM) == {"cobalt strike": None, "cobaltstrike - s0154": None}
         assert _cited(raw, refs[2], RA) == {"bluenoroff": None}
         assert _cited(raw, refs[3], RA) == {"apt38": None, "bluenoroff": ["BlueNoroff APT"]}
+        assert _cited(raw, refs[4], RA) == {"bluenoroff": None}
+        assert _node(raw, refs[4])["unresolved_actors"] == 1
+        assert _cited(raw, refs[5], RM) == {"cobaltstrike - s0154": None}
+        assert _cited(raw, partner_amber["record_ref"], RA) == {"apt38": ["Partner"], "bluenoroff": None}
 
-        actors = enrichment_jobs.merge_alias_duplicate_actors(client)
-        assert (actors["merged"], actors["errors"]) == (2, 0)
-        twins = enrichment_jobs.merge_malware_attack_twins(client)
-        assert (twins["merged"], twins["errors"]) == (1, 0)
+        with caplog.at_level(logging.INFO):
+            actors = enrichment_jobs.merge_alias_duplicate_actors(client)
+            assert (actors["merged"], actors["errors"]) == (2, 0)
+            twins = enrichment_jobs.merge_malware_attack_twins(client)
+            assert (twins["merged"], twins["errors"]) == (1, 0)
+        lines = [r.getMessage() for r in caplog.records]
+        # links given names: 2 + 2 + 2 + 1 of the white reports 0, 1, 3 and 4; restricted: the amber report and the
+        # white one beside the partner's amber link
+        (actor_line,) = [line for line in lines if line.startswith("[ACTOR-ALIAS-MERGE] batch 1/1: merged")]
+        assert actor_line.endswith(
+            "merged 2 duplicate(s) into 1 canonical actor(s); report links: 7 link(s) of 4 report(s) given the names "
+            "stated for the folded nodes, 2 restricted report(s) given none"
+        ), actor_line
+        # 1 + 2 + 1 of the white reports 0, 1 and 5; restricted: the amber report
+        (twin_line,) = [line for line in lines if line.startswith("[MALWARE-TWIN-MERGE] batch 1/1: merged")]
+        assert twin_line.endswith(
+            "merged 1 duplicate(s) into 1 target Malware node(s); report links: 4 link(s) of 3 report(s) given the "
+            "names stated for the folded nodes, 1 restricted report(s) given none"
+        ), twin_line
+        for name in ("BlueNoroff", "Stardust", "Bureau", "CobaltStrike", "Partner"):
+            assert not [line for line in lines if name in line], f"no stated name in the log: {name}"
 
         after = rl.load_link_context(client, reference=None, revoked=RevokedAttackIds())
         assert after is not None and after.actor_merged_into["bluenoroff"] == "apt38"
@@ -798,6 +840,12 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         assert _cited(raw, refs[1], RM) == {"cobalt strike": ["CobaltStrike - S0154"]}
         assert _cited(raw, refs[2], RA) == {"apt38": None} and _cited(raw, refs[2], RM) == {"cobalt strike": None}
         assert _cited(raw, refs[3], RA) == {"apt38": ["BlueNoroff", "BlueNoroff APT"]}, "the alias link's citation too"
+        assert _cited(raw, refs[4], RA) == {"apt38": ["BlueNoroff", "Stardust Chollima"]}, "a folded node not linked"
+        assert _cited(raw, refs[5], RM) == {"cobalt strike": ["CobaltStrike", "CobaltStrike - S0154"]}, "the base name"
+        assert [
+            (e["target"], e["props"].get("cited_names"), e["props"].get("tlp"))
+            for e in _links(raw, partner_amber["record_ref"])
+        ] == [("apt38", ["Partner"], "amber")], "one amber link: no name of ours on it"
         assert [
             (e["type"], e["target"], e["props"].get("cited_names"), e["props"].get("edgeguard_managed"))
             for e in _links(raw, partner["record_ref"])
@@ -811,7 +859,7 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
 
         checks = _link_checks(raw, monkeypatch, records)
         plan_half = checks["17p"]["detail"]["plan"]
-        assert plan_half["records_with_differences"] == 0 and plan_half["compared"] == 4, plan_half
+        assert plan_half["records_with_differences"] == 0 and plan_half["compared"] == 6, plan_half
         assert plan_half["by_type"][RA]["cited_names"] == 0 and plan_half["by_type"][RM]["cited_names"] == 0
         assert checks["script"]["differing_written"] == [] and checks["script"]["not_planned"] == 0
 
