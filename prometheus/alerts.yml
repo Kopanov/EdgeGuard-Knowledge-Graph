@@ -730,8 +730,9 @@ groups:
             binding or could not be read, so their records are not written (a record without a node gets none;
             a node an earlier run wrote is kept as it is, [REPORT-SYNC-UNBOUND]). The [REPORT-SYNC-REJECTED] and
             [REPORT-SYNC-INVALID] lines of the sync log name the event, the reason and the first row uuids;
-            the counter's reason label gives the step. See docs/RUNBOOK.md § "Report records in the MISP →
-            Neo4j sync".
+            an item of a report answer that is no report row (reason invalid/item) is named per event by
+            [REPORT-SYNC-ITEM]; the counter's reason label gives the step. See docs/RUNBOOK.md § "Report
+            records in the MISP → Neo4j sync".
 
       - alert: EdgeGuardSyncReportErrors
         # 2026-11-28: report steps of the last MISP->Neo4j sync that failed (listing, writer organisation, node
