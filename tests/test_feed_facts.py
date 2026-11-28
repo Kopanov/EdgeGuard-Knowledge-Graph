@@ -170,8 +170,7 @@ class TestRegistry:
         assert read == set(ff.EXISTING_ITEM_KEYS)
 
     def test_list_caps_match_the_single_item_array_cap(self):
-        source = Path(nc.__file__).read_text()
-        assert "_MAX_ARRAY_ITEMS = 50" in source and ff.MAX_LIST_ITEMS == 50
+        assert ff.MAX_LIST_ITEMS == nc._MAX_ARRAY_ITEMS
         for fact in ff.FEED_FACTS:
             if fact.kind in ff.LIST_KINDS:
                 assert fact.max_items == ff.MAX_LIST_ITEMS, fact.prop
@@ -553,8 +552,45 @@ _PIN_CALLS = {
 
 
 def _fact_tokens(statement: str) -> List[str]:
+    """The list-source fact properties a statement names on any variable (``n.``, ``r.``, ``row.``, ``item.``, and
+    the ``c.`` of the CVE source-fact statements)."""
     names = "|".join(re.escape(f.prop) for f in ff.FEED_FACTS)
-    return re.findall(rf"\b(?:n|r|row|item)\.(?:{names})\b", statement)
+    return re.findall(rf"\b\w+\.(?:{names})\b", statement)
+
+
+# A plain record and records that reach every statement of the CVE writes (2026-11-28: the CWE names, the CVSS
+# scorer, the facts only NVD gives and those only KEV gives, on the single path and in the batch).
+_CVE_PLAIN = {"cve_id": "CVE-2026-0001", "description": "x", "tag": "nvd", "source": ["nvd"], "zone": ["global"]}
+_CVE_NVD = {
+    **_CVE_PLAIN,
+    "cve_id": "CVE-2026-0002",
+    "nvd_record": True,
+    "misp_event_id": "501",
+    "cwe": ["CWE-79"],
+    "cwe_names": ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"],
+    "nvd_vuln_status": "Analyzed",
+    "exploit_urls": ["https://example.org/exploit"],
+    "exploit_urls_truncated": False,
+    "cna_vendors": ["Example"],
+    "cvss_v31_data": {"vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "base_score": 9.8},
+    "cvss_scorers": {"cvss_v31_data": {"scored_by": "nvd@nist.gov", "score_type": "Primary"}},
+}
+_CVE_KEV = {
+    "cve_id": "CVE-2026-0003",
+    "description": "y",
+    "tag": "cisa_kev",
+    "source": ["cisa_kev"],
+    "zone": ["global"],
+    "kev_record": True,
+    "cwe": ["CWE-20"],
+    "cwe_names": ["CWE-20: Improper Input Validation"],
+    "cisa_notes": "https://example.org/advisory ; https://nvd.nist.gov/vuln/detail/CVE-2026-0003",
+    "cisa_notes_truncated": False,
+    "cisa_short_description": "z",
+    "cisa_cwes": ["CWE-20"],
+    "cisa_vendor_project": "Example",
+    "cisa_product": "Product",
+}
 
 
 class TestCvePathsUnchanged:
@@ -565,26 +601,50 @@ class TestCvePathsUnchanged:
 
     def test_the_token_match_is_not_a_substring_match(self):
         assert _fact_tokens("SET n.reports = 1, n.reference_urls = [], r.ports = [1]") == ["r.ports"]
+        assert _fact_tokens("SET c.reference = $reference, c.reference_urls = $reference_urls") == ["c.reference"]
 
     def test_the_cve_and_vulnerability_writes_carry_no_list_source_fact(self):
+        """Every statement of the CVE and Vulnerability writes, those of the CVE source facts (2026-11-28) and of
+        ``merge_cves_batch``, the path the sync takes, included: none names a list-source fact."""
         session = MagicMock()
         session.run.return_value.single.return_value = None
+        tx = session.begin_transaction.return_value.__enter__.return_value
         driver = MagicMock()
         driver.session.return_value.__enter__.return_value = session
         client = nc.Neo4jClient.__new__(nc.Neo4jClient)
         client.driver = driver
-        cve = {"cve_id": "CVE-2026-0001", "description": "x", "tag": "nvd", "source": ["nvd"], "zone": ["global"]}
         for call in (
-            lambda: client.merge_cve(dict(cve), source_id="nvd"),
-            lambda: client.merge_vulnerability(dict(cve), source_id="nvd"),
-            lambda: client.merge_vulnerabilities_batch([dict(cve)], source_id="nvd"),
+            lambda: client.merge_cve(dict(_CVE_PLAIN), source_id="nvd"),
+            lambda: client.merge_cve(dict(_CVE_NVD), source_id="nvd"),
+            lambda: client.merge_cve(dict(_CVE_KEV), source_id="cisa_kev"),
+            lambda: client.merge_cves_batch([(dict(_CVE_NVD), "nvd"), (dict(_CVE_KEV), "cisa_kev")]),
+            lambda: client.merge_vulnerability(dict(_CVE_PLAIN), source_id="nvd"),
+            lambda: client.merge_vulnerabilities_batch([dict(_CVE_PLAIN)], source_id="nvd"),
         ):
             try:
                 call()
             except Exception:  # noqa: BLE001 - a MagicMock answer; the statements are what is checked
                 pass
-        statements = [c.args[0] for c in session.run.call_args_list if c.args and isinstance(c.args[0], str)]
-        assert any("CVE" in s or "Vulnerability" in s for s in statements), "the writes were captured"
+        statements = [
+            c.args[0]
+            for c in session.run.call_args_list + tx.run.call_args_list
+            if c.args and isinstance(c.args[0], str)
+        ]
+        expected = {
+            "CWE names": nc._cve_cwe_names_statement(nc._statement_param),
+            "NVD-owned data": nc._nvd_owned_cve_statement(nc._statement_param),
+            "KEV-only data": nc._kev_only_cve_statement(nc._statement_param),
+            "batch node": nc._CVE_BATCH_NODE_QUERY,
+            "batch SOURCED_FROM": nc._cve_batch_sourced_from_query(True),
+            "batch CWE names": nc._CVE_BATCH_CWE_NAMES_QUERY,
+            "batch NVD-owned data": nc._CVE_BATCH_NVD_OWNED_QUERY,
+            "batch KEV-only data": nc._CVE_BATCH_KEV_ONLY_QUERY,
+            "batch score": nc._CVE_BATCH_SCORE_QUERY,
+        }
+        assert [name for name, s in expected.items() if s not in statements] == [], "every CVE statement was captured"
+        scorers = [s for s in statements if "CVSSv31" in s and "scored_by" in s]
+        assert any("$scored_by" in s for s in scorers) and any("row.scored_by" in s for s in scorers), "CVSS scorer"
+        assert any("Vulnerability" in s for s in statements), "the Vulnerability writes were captured"
         assert [t for s in statements for t in _fact_tokens(s)] == []
 
 

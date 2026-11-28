@@ -70,7 +70,12 @@ Since 2026-11-02 it also fails when an indicator whose feed family label names M
 ``build_relationships`` step 9 finds them (``src/family_resolution.py``), lacks its ``INDICATES`` labelled
 ``malware_family`` to one of them, reports the labels that name no node, and lists the Malware nodes from
 another source than MITRE that are named after an ATT&CK Tool, with their ``INDICATES`` counts. Since 2026-11-28 it
-judges the list-source facts the sync lifts from ``TF_META`` (``src/feed_facts.py``): it fails when fewer than 99% of a
+judges the CVE and ATT&CK source facts the sync lifts (group 17w): the description flags
+(``description_flags_consistent``), the CWE names that follow ``cwe``, the NVD and KEV facts, the CVSS scorers, the
+ATT&CK properties, ``revoked_ids`` against the map and the bounds of the lifted values
+(``cve_attack_values_within_caps``); ``--require-cve-source-facts`` makes the two clauses that hold only on a freshly
+built graph (``cve_kev_source_facts``, ``cvss_scorer_attribution``) fail instead of warn. It also judges the
+list-source facts the sync lifts from ``TF_META`` (``src/feed_facts.py``): it fails when fewer than 99% of a
 list source's Indicator edges carry a fact every item of that source gives (``list_source_edge_facts``), when a fact
 holds an empty or wrongly typed, out-of-range or over-cap value (``feed_fact_shapes``), and when a fact sits where it
 never belongs: on the edge of another source or of a node that is not an Indicator, a file fact on a node that is not a
@@ -105,6 +110,7 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   python scripts/verify_fresh_baseline.py --require-ics --require-cisa-ics
   python scripts/verify_fresh_baseline.py --require-otx-industries   # after a baseline with OTX
   python scripts/verify_fresh_baseline.py --require-malwarebazaar   # after enabling that source
+  python scripts/verify_fresh_baseline.py --require-cve-source-facts   # after a fresh baseline or a Neo4j rebuild
 
 Another instance: source its credentials and name its address on the same line:
   set -a; . ./.env.edgeguard; set +a
