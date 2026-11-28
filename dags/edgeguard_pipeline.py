@@ -3461,14 +3461,19 @@ def _source_delivery_violations(session, outcomes: dict[str, dict]) -> list[str]
         accepts) that has a collector task in this DAG holds a SOURCED_FROM edge; VirusTotal has none and is
         not judged. A source not named there may be skipped or fail without failing the run.
     (c) One WARNING table lists the collectors that were skipped (with ``skip_reason_class``) or failed.
+
+    2026-11-28: (a) and (b) count the edges of the source's items (``item_sourced_from``); the report nodes' own
+    edges (one per OTX pulse or CISA ICS advisory record) are left out, so they cannot hide lost items, and the
+    summary shows them as ``(+R report)``.
     """
     from graph_shape_checks import SOURCE_DELIVERY_MIN_SHARE, SOURCE_SOURCED_FROM_QUERY, source_delivery_verdict
     from source_key_check import KEYED_SOURCES, required_sources
     from source_registry import get_source
 
-    sourced_from = {
-        r.get("source_id"): int(r.get("sourced_from") or 0) for r in session.run(SOURCE_SOURCED_FROM_QUERY).data()
-    }
+    source_rows = session.run(SOURCE_SOURCED_FROM_QUERY).data()
+    # A row without its item count reads 0 edges: the source then fails as undelivered rather than pass unjudged.
+    sourced_from = {r.get("source_id"): int(r.get("item_sourced_from") or 0) for r in source_rows}
+    report_edges = {r.get("source_id"): int(r.get("report_sourced_from") or 0) for r in source_rows}
     undelivered = [(o["task_id"], reason) for o in outcomes.values() if (reason := _undelivered_reason(o))]
     if undelivered:
         logger.warning(
@@ -3492,7 +3497,8 @@ def _source_delivery_violations(session, outcomes: dict[str, dict]) -> list[str]
             )
             continue
         edges = sourced_from.get(src.canonical_id, 0)
-        summary.append(f"{src.canonical_id} {edges:,}/{items:,}")
+        reports = report_edges.get(src.canonical_id, 0)
+        summary.append(f"{src.canonical_id} {edges:,}/{items:,}" + (f" (+{reports:,} report)" if reports else ""))
         if source_delivery_verdict(items, edges) is False:
             violations.append(
                 f"[INV-6] {src.canonical_id}: {edges:,} SOURCED_FROM edges for the {items:,} items {task_id} "
@@ -3533,6 +3539,203 @@ def _source_delivery_violations(session, outcomes: dict[str, dict]) -> list[str]
         ", ".join(required) or "none",
     )
     return violations
+
+
+# INV-7 (2026-11-28): the collectors that push report records, by their name in ``_BASELINE_COLLECTOR_TASKS``, and the
+# report source of their records; the limit of each statement (seconds, as the acceptance script's HTTP statements).
+_REPORT_COLLECTORS: dict[str, str] = {"otx": "alienvault_otx", "cisa_ics": "cisa_ics"}
+_POSTCHECK_STATEMENT_TIMEOUT = 180
+
+
+def _postcheck_rows(session, query: str, parameters: Optional[dict] = None) -> list[dict]:
+    """The rows of a report statement, read in full (the result is consumed), under the postcheck's limit."""
+    return [
+        dict(r) for r in session.run(query, parameters=parameters or {}, timeout=_POSTCHECK_STATEMENT_TIMEOUT).data()
+    ]
+
+
+def _postcheck_row(session, query: str, parameters: Optional[dict] = None) -> dict:
+    rows = _postcheck_rows(session, query, parameters)
+    return rows[0] if rows else {}
+
+
+def _whole(value) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _report_record_violations(session, context, outcomes: dict[str, dict]) -> tuple[list[str], str]:
+    """INV-7 (2026-11-28): the report records the collectors pushed to MISP in this run reached the graph as report
+    nodes. Judged only for a report collector (OTX, CISA ICS) whose status says it pushed records
+    (``report_counts.records`` above 0); returns the violations and the text the all-OK line shows.
+
+    Per judged source (its label ``ThreatReport`` / ``VulnerabilityAdvisory``), with the ``report_records`` of the
+    ``full_neo4j_sync`` XCom (``_sync_xcom``) and the collector's ``report_counts``:
+    (a) the XCom holds no ``report_records`` (the sync did not read the reports): a violation;
+    (b) the label's nodes are not the records the sync wrote or found unchanged: a violation on a fresh baseline,
+        a WARNING on an additive one (the graph keeps what earlier runs wrote);
+    (c) rejected or invalid report rows on a fresh baseline: a violation (EdgeGuard wrote every record itself);
+    (d) fewer nodes than the records the collector settled in MISP (added + updated + unchanged) less the rejected
+        rows: a violation; more nodes are legitimate after a resumed collector;
+    (g) record references cited by the source's items that resolve to no report node and are on neither of the
+        collectors' lists (``report_pending``, ``report_not_in_misp``, read from the checkpoint): a violation on a
+        fresh baseline, a WARNING on an additive one.
+    Over the whole graph: (e) a text over its cap or raw text on a report node or an edge incident to one, and
+    (f) text, a sector label or an edge with stated text on a restricted report: violations (the statements of
+    acceptance checks 17e and 17f, ``report_graph_checks``). The records still pending and those given up are
+    listed in a WARNING, and a check whose set is empty ("not exercised") is a WARNING. One INFO line gives the
+    counts per source."""
+    import report_graph_checks as rgc
+
+    judged: dict[str, dict] = {}
+    for name, source in _REPORT_COLLECTORS.items():
+        outcome = outcomes.get(name) or {}
+        counts = (outcome.get("status") or {}).get("report_counts")
+        records = _whole(counts.get("records")) if isinstance(counts, dict) else None
+        if records:
+            judged[source] = {"task_id": outcome.get("task_id"), "counts": counts}
+    if not judged:
+        logger.info(
+            "[BASELINE-POSTCHECK] INV-7 report records: not judged, no report collector pushed records in this run"
+        )
+        return [], "INV-7 not judged"
+
+    dag_run = context.get("dag_run")
+    raw_conf = getattr(dag_run, "conf", None) if dag_run else None
+    fresh = _is_truthy_conf_value((raw_conf if isinstance(raw_conf, dict) else {}).get("fresh_baseline"))
+    ti = context.get("ti") or context.get("task_instance")
+    try:
+        sync_xcom = ti.xcom_pull(task_ids="full_neo4j_sync") if ti is not None else None
+    except Exception as e:  # API drift: the XCom then counts as missing
+        logger.warning("[BASELINE-POSTCHECK] XCom pull for full_neo4j_sync failed: %s", type(e).__name__)
+        sync_xcom = None
+    synced_records = sync_xcom.get("report_records") if isinstance(sync_xcom, dict) else None
+    try:
+        from baseline_checkpoint import load_checkpoint
+
+        state = rgc.report_state_refs(load_checkpoint())
+        state_read = True
+    except Exception as e:  # the lists then exclude nothing, and (g) only warns
+        logger.warning(
+            "[BASELINE-POSTCHECK] INV-7: the collectors' record lists could not be read: %s", type(e).__name__
+        )
+        state, state_read = rgc.report_state_refs({}), False
+
+    violations: list[str] = []
+    warnings: list[str] = []
+    strict = violations if fresh else warnings
+    counts_row = _postcheck_row(session, rgc.REPORT_NODE_COUNTS_QUERY)
+    refs_rows = {
+        r.get("source"): r
+        for r in _postcheck_rows(session, rgc.REFS_RESOLVE_QUERY, rgc.refs_resolve_params(rgc.excluded_refs(state)))
+    }
+    xcom_missing = not isinstance(synced_records, dict)
+    if xcom_missing:
+        violations.append(
+            "[INV-7] full_neo4j_sync returned no report_records although "
+            + ", ".join(sorted(str(j["task_id"]) for j in judged.values()))
+            + " pushed report records in this run: the sync that ran did not read MISP's Event Reports. Deploy the "
+            f"current code, then clear full_neo4j_sync with its downstream tasks ({_POSTCHECK_RUNBOOK})."
+        )
+        synced_records = {}
+
+    summary: list[str] = []
+    for source, info in sorted(judged.items()):
+        label = rgc.REPORT_LABELS[source]
+        task_id, counts = info["task_id"], info["counts"]
+        nodes = _whole(counts_row.get(label))
+        rows = synced_records.get(source) if isinstance(synced_records.get(source), dict) else {}
+        written, unchanged = _whole(rows.get("written")), _whole(rows.get("unchanged"))
+        rejected, invalid = _whole(rows.get("rejected")) or 0, _whole(rows.get("invalid")) or 0
+        settled = sum(_whole(counts.get(k)) or 0 for k in ("reports_added", "reports_updated", "reports_unchanged"))
+        lists = state.get(source) or {}
+        pending, not_in_misp = lists.get("pending") or [], lists.get("not_in_misp") or []
+        synced = (written or 0) + (unchanged or 0)
+        summary.append(
+            f"{source} nodes {nodes if nodes is not None else 'unknown'} / synced {synced} / settled {settled}, "
+            f"pending {len(pending)}, not in MISP {len(not_in_misp)}"
+        )
+        if nodes is None:
+            violations.append(f"[INV-7] {source}: the count of {label} nodes could not be read ({_POSTCHECK_RUNBOOK}).")
+            continue
+        if not xcom_missing and (written is None or unchanged is None):
+            violations.append(
+                f"[INV-7] {source}: the sync's report_records give no written / unchanged count for it "
+                f"({_POSTCHECK_RUNBOOK})."
+            )
+        elif not xcom_missing and nodes != synced:
+            strict.append(
+                f"[INV-7] {source}: {nodes:,} {label} nodes and {synced:,} records the sync wrote or found unchanged "
+                f"({written:,} written, {unchanged:,} unchanged): grep -F '[REPORT-SYNC' in the full_neo4j_sync log, "
+                f"then clear full_neo4j_sync with its downstream tasks ({_POSTCHECK_RUNBOOK})."
+            )
+        if fresh and rejected + invalid > 0:
+            violations.append(
+                f"[INV-7] {source}: {rejected:,} rejected and {invalid:,} invalid report rows in the sync of a fresh "
+                "baseline, whose records EdgeGuard wrote itself: grep -F '[REPORT-SYNC-REJECTED]' and "
+                f"grep -F '[REPORT-SYNC-INVALID]' in the full_neo4j_sync log ({_POSTCHECK_RUNBOOK})."
+            )
+        if nodes < settled - rejected:
+            violations.append(
+                f"[INV-7] {source}: {nodes:,} {label} nodes for the {settled:,} records {task_id} settled in MISP in "
+                f"this run (added, updated or unchanged), less {rejected:,} rejected rows: records MISP holds did not "
+                f"reach the graph. Clear full_neo4j_sync with its downstream tasks ({_POSTCHECK_RUNBOOK})."
+            )
+        ref_row = refs_rows.get(source) or {}
+        unresolved = _whole(ref_row.get("unresolved")) if ref_row else 0
+        if unresolved is None:
+            violations.append(f"[INV-7] {source}: the record references could not be counted ({_POSTCHECK_RUNBOOK}).")
+        elif unresolved:
+            message = (
+                f"[INV-7] {source}: {unresolved:,} record refs cited by the source's items have no {label} node and "
+                "are on neither report_pending nor report_not_in_misp (e.g. "
+                + ", ".join(str(x) for x in (ref_row.get("examples") or [])[:5])
+                + f"): their records did not reach the graph ({_POSTCHECK_RUNBOOK})."
+            )
+            (strict if state_read else warnings).append(message)
+        if pending or lists.get("given_up"):
+            logger.warning(
+                "[BASELINE-POSTCHECK] INV-7 %s: %d record(s) on report_pending (%s), %d given up (%s)",
+                source,
+                len(pending),
+                ", ".join(pending[:20]) or "none",
+                len(lists.get("given_up") or []),
+                ", ".join((lists.get("given_up") or [])[:20]) or "none",
+            )
+
+    params = {label: rgc.node_params(label) for label in rgc.REPORT_NODE_LABELS}
+    text_nodes = {lb: _postcheck_row(session, rgc.TEXT_NODES_QUERIES[lb], params[lb]) for lb in rgc.REPORT_NODE_LABELS}
+    text_edges = {lb: _postcheck_row(session, rgc.TEXT_EDGES_QUERIES[lb], params[lb]) for lb in rgc.REPORT_NODE_LABELS}
+    restricted = {lb: _postcheck_row(session, rgc.RESTRICTED_QUERIES[lb], params[lb]) for lb in rgc.REPORT_NODE_LABELS}
+    over_cap = rgc.text_defects(text_nodes, text_edges)
+    if over_cap is None or over_cap:
+        violations.append(
+            f"[INV-7] report text: {over_cap if over_cap is not None else 'uncounted'} values over their cap or raw text "
+            "on report nodes or their edges (acceptance check report_text_within_cap lists them). A report's text must "
+            f"never reach the graph uncut ({_POSTCHECK_RUNBOOK})."
+        )
+    restricted_defects = rgc.restricted_defects(restricted)
+    if restricted_defects is None or restricted_defects:
+        violations.append(
+            f"[INV-7] restricted reports: {restricted_defects if restricted_defects is not None else 'uncounted'} "
+            "defects (keys outside the restricted schema, sector labels, edges with stated text; acceptance check "
+            f"restricted_reports_carry_no_text lists them). Amber or red text must not reach the graph "
+            f"({_POSTCHECK_RUNBOOK})."
+        )
+    if not any((_whole(text_nodes[lb].get("cut_descriptions")) or 0) for lb in rgc.REPORT_NODE_LABELS):
+        warnings.append("[INV-7] the text cap is not exercised: no report node's description is over 500 characters.")
+    if not any((_whole(restricted[lb].get("restricted_nodes")) or 0) for lb in rgc.REPORT_NODE_LABELS):
+        warnings.append("[INV-7] the restricted report rule is not exercised: no report is amber or red.")
+    for source in judged:
+        if not _whole((refs_rows.get(source) or {}).get("refs")):
+            warnings.append(
+                f"[INV-7] {source}: the record references are not exercised: no item cites a report record."
+            )
+    if not state_read:
+        warnings.append("[INV-7] the collectors' record lists could not be read: nothing was excluded from the refs.")
+    for line in warnings:
+        logger.warning("[BASELINE-POSTCHECK] %s", line)
+    logger.info("[BASELINE-POSTCHECK] INV-7 report records: %s%s", "; ".join(summary), "" if fresh else " (additive)")
+    return violations, "INV-7 " + "; ".join(summary)
 
 
 def assert_baseline_postconditions(**context):
@@ -3577,10 +3780,22 @@ def assert_baseline_postconditions(**context):
         What each collector of this run delivered reached its Source node
         (SOURCED_FROM >= 0.9 x its count), and every source named in
         ``EDGEGUARD_BASELINE_REQUIRED_SOURCES`` holds data; the collectors
-        that delivered nothing are listed in one WARNING table.
+        that delivered nothing are listed in one WARNING table. Since
+        2026-11-28 the edges of the source's items only, never those of
+        its report nodes.
+
+      [INV-7] Report records (2026-11-28, ``_report_record_violations``).
+        When the OTX or CISA ICS collector pushed report records in this
+        run: the sync read them (its XCom holds ``report_records``), the
+        report nodes are the records it wrote (fresh baseline; a WARNING
+        on an additive one), no row was rejected or invalid (fresh), no
+        fewer nodes than the records MISP settled, every record an item
+        cites has its node unless a collector listed it as pending or
+        not in MISP (fresh; a WARNING on an additive one), no report
+        text over its cap and no text on a restricted report.
 
     INV-4 to INV-6 run the statements of ``graph_shape_checks`` that the
-    acceptance script runs. A failed run keeps the baseline lock
+    acceptance script runs, INV-7 those of ``report_graph_checks``. A failed run keeps the baseline lock
     (``baseline_release_lock`` runs only after a successful run);
     docs/RUNBOOK.md § 7d gives the recovery of each invariant.
 
@@ -3774,6 +3989,9 @@ def assert_baseline_postconditions(**context):
             )
             violations.extend(_cve_score_violations(session, nvd_items=_delivered_items(outcomes["nvd"])))
             violations.extend(_source_delivery_violations(session, outcomes))
+            # INV-7 (2026-11-28): the report records the collectors pushed reached the graph as report nodes.
+            report_violations, report_summary = _report_record_violations(session, context, outcomes)
+            violations.extend(report_violations)
 
         if violations:
             joined = "\n  - " + "\n  - ".join(violations)
@@ -3787,9 +4005,11 @@ def assert_baseline_postconditions(**context):
             )
 
         logger.info(
-            "[BASELINE-POSTCHECK] all invariants OK — Indicator=%d Source=%d (plus Campaign>0 iff qualifying actors>0)",
+            "[BASELINE-POSTCHECK] all invariants OK — Indicator=%d Source=%d (plus Campaign>0 iff qualifying "
+            "actors>0); %s",
             ind_count,
             src_count,
+            report_summary,
         )
     finally:
         client.close()

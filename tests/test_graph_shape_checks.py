@@ -323,7 +323,12 @@ def test_source_delivery_verdict(delivered, sourced_from, verdict):
 
 
 def test_the_source_statement_counts_the_edges_into_each_source_by_its_key():
+    # 2026-11-28: all of them, those of the items and those of the report nodes apart (INV-6 and check 15 judge the
+    # items' edges: a report node's own edge must not stand for the items it describes).
     assert gsc.SOURCE_SOURCED_FROM_QUERY == (
-        "MATCH (s:Source) RETURN s.source_id AS source_id, COUNT { (s)<-[:SOURCED_FROM]-() } AS sourced_from "
+        "MATCH (s:Source) RETURN s.source_id AS source_id, COUNT { (s)<-[:SOURCED_FROM]-() } AS sourced_from, "
+        "COUNT { (s)<-[:SOURCED_FROM]-(n) WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory } "
+        "AS item_sourced_from, "
+        "COUNT { (s)<-[:SOURCED_FROM]-(n) WHERE n:ThreatReport OR n:VulnerabilityAdvisory } AS report_sourced_from "
         "ORDER BY source_id"
     )

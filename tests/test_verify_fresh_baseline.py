@@ -85,20 +85,31 @@ def _healthy_scan() -> List[Dict[str, Any]]:
 # (CISA ICS among them) and the keyed sources whose key the deployment holds delivered, VirusTotal
 # (no key) and the flag-guarded MalwareBazaar did not, and the alias nodes (``otx``, ``cisa``) never
 # receive edges.
+# 2026-11-28: with the edges of the items apart from those of the report nodes (3,151 OTX pulses, 1,030 CISA ICS
+# advisories, the iMac's records of 2026-11-27).
+_REPORT_EDGES = {"alienvault_otx": 3151, "cisa_ics": 1030}
 _SOURCE_ROWS = [
-    {"source_id": "abuseipdb", "sourced_from": 10000},
-    {"source_id": "alienvault_otx", "sourced_from": 149000},
-    {"source_id": "cisa_ics", "sourced_from": 2400},
-    {"source_id": "cisa_kev", "sourced_from": 1500},
-    {"source_id": "feodo_tracker", "sourced_from": 7600},
-    {"source_id": "malwarebazaar", "sourced_from": 0},
-    {"source_id": "misp", "sourced_from": 0},
-    {"source_id": "mitre_attck", "sourced_from": 1900},
-    {"source_id": "nvd", "sourced_from": 140000},
-    {"source_id": "ssl_blacklist", "sourced_from": 11000},
-    {"source_id": "threatfox", "sourced_from": 7400},
-    {"source_id": "urlhaus", "sourced_from": 34000},
-    {"source_id": "virustotal", "sourced_from": 0},
+    {
+        "source_id": sid,
+        "sourced_from": items + _REPORT_EDGES.get(sid, 0),
+        "item_sourced_from": items,
+        "report_sourced_from": _REPORT_EDGES.get(sid, 0),
+    }
+    for sid, items in (
+        ("abuseipdb", 10000),
+        ("alienvault_otx", 149000),
+        ("cisa_ics", 2400),
+        ("cisa_kev", 1500),
+        ("feodo_tracker", 7600),
+        ("malwarebazaar", 0),
+        ("misp", 0),
+        ("mitre_attck", 1900),
+        ("nvd", 140000),
+        ("ssl_blacklist", 11000),
+        ("threatfox", 7400),
+        ("urlhaus", 34000),
+        ("virustotal", 0),
+    )
 ]
 
 
@@ -411,6 +422,118 @@ _FAMILY_INDICATES_ROW = {
 }
 
 
+# 2026-11-28, checks 17a-17h and 17u on a correct graph: the report nodes of the iMac's records of 2026-11-27 (3,151
+# OTX pulses, 3,147 white and 4 green; 1,030 CISA ICS advisories), each with its SOURCED_FROM and no report link yet,
+# 3,060 OTX and 99 ICS descriptions cut at 500 characters, every record an item cites resolved. Answered by the
+# identity of the statements of ``report_graph_checks``.
+import report_graph_checks as rgc  # noqa: E402
+import report_records as _rr  # noqa: E402
+
+_TR, _VA = rgc.THREAT_REPORT, rgc.VULNERABILITY_ADVISORY
+_REPORT_NODES = {_TR: 3151, _VA: 1030}
+_UUID_REFS = {
+    _TR: ["alienvault_otx:67cee3481de685393015d1b3", "alienvault_otx:5d8dcf197ec3aea4d3e338df"],
+    _VA: ["cisa_ics:ICSA-26-295-11", "cisa_ics:ICSA-24-347-02"],
+}
+_CUT_DESCRIPTIONS = {_TR: 3060, _VA: 99}
+
+
+def _schema_rows(kind: str) -> List[Dict[str, Any]]:
+    table = rgc.REPORT_SCHEMA_INDEXES if kind == "indexes" else rgc.REPORT_SCHEMA_CONSTRAINTS
+    return [
+        {"name": n, "type": t, "state": "ONLINE", "labels": list(labels), "properties": list(props)}
+        for n, (t, labels, props) in sorted(table.items())
+    ]
+
+
+def _report_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The healthy answer to a statement of ``report_graph_checks``, or None for any other statement."""
+    if s == rgc.SCHEMA_INDEXES_QUERY:
+        return _schema_rows("indexes")
+    if s == rgc.SCHEMA_CONSTRAINTS_QUERY:
+        return _schema_rows("constraints")
+    if s == rgc.INVENTORY_NODES_QUERY:
+        return [
+            {"label": _TR, "tlp": "green", "nodes": 4, "managed": 4, "links_pending": 4, "description_edited": 0},
+            {
+                "label": _TR,
+                "tlp": "white",
+                "nodes": 3147,
+                "managed": 3147,
+                "links_pending": 3147,
+                "description_edited": 0,
+            },
+            {
+                "label": _VA,
+                "tlp": "white",
+                "nodes": 1030,
+                "managed": 1030,
+                "links_pending": 1030,
+                "description_edited": 0,
+            },
+        ]
+    if s == rgc.INVENTORY_LINKS_QUERY:
+        return []
+    if s == rgc.PULSE_COPIES_QUERY:
+        return [{"judged_edges": 0, "with_copies": 0, "examples": []}]
+    if s == rgc.REFS_RESOLVE_QUERY:
+        return [
+            {
+                "source": "alienvault_otx",
+                "refs": 3151,
+                "citing_edges": 160214,
+                "resolved": 3151,
+                "excluded": 0,
+                "unresolved": 0,
+                "examples": [],
+                "excluded_refs": [],
+            },
+            {
+                "source": "cisa_ics",
+                "refs": 1030,
+                "citing_edges": 5702,
+                "resolved": 1030,
+                "excluded": 0,
+                "unresolved": 0,
+                "examples": [],
+                "excluded_refs": [],
+            },
+        ]
+    for label in rgc.REPORT_NODE_LABELS:
+        nodes = _REPORT_NODES[label]
+        if s == rgc.INVENTORY_COUNTERS_QUERIES[label]:
+            return [{"nodes": nodes, "counters": {c: 0 for c in rgc.LINK_COUNTERS[label]}}]
+        if s == rgc.NODES_COMPLETE_QUERIES[label]:
+            return [{"nodes": nodes, "open_nodes": nodes, **{c: 0 for c in rgc.NODES_COMPLETE_DEFECTS}, "examples": []}]
+        if s == rgc.NODE_UUIDS_QUERIES[label]:
+            return [{"record_ref": ref, "uuid": _rr.report_uuid(ref, label)} for ref in _UUID_REFS[label]]
+        if s == rgc.TEXT_NODES_QUERIES[label]:
+            return [
+                {
+                    "nodes": nodes,
+                    "cut_descriptions": _CUT_DESCRIPTIONS[label],
+                    "over_cap": 0,
+                    "raw_text": 0,
+                    "examples": [],
+                }
+            ]
+        if s == rgc.TEXT_EDGES_QUERIES[label]:
+            return [{"edges": nodes, "cut_summaries": 0, "over_cap": 0, "raw_text": 0, "examples": []}]
+        if s == rgc.RESTRICTED_QUERIES[label]:
+            return [
+                {
+                    "restricted_nodes": 0,
+                    "with_other_keys": 0,
+                    "with_sector_label": 0,
+                    "edges_with_text": 0,
+                    "examples": [],
+                }
+            ]
+        if s == rgc.CLOSED_SCHEMA_QUERIES[label]:
+            return [{"nodes": nodes, "partner_nodes": 0, "open_schema": 0, "examples": [], "extra_keys": []}]
+    return None
+
+
 def _shape_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
     """The healthy answer to a statement of the 2026-11-02 checks, or None for any other statement. Asked first,
     and keyed on the column only that statement returns: they name relationship types (USES_TECHNIQUE,
@@ -610,6 +733,9 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     feed_fact_rows = _feed_fact_rows(s, params)
     if feed_fact_rows is not None:
         return feed_fact_rows
+    report_rows = _report_rows(s, params)
+    if report_rows is not None:
+        return report_rows
     shape_rows = _shape_rows(s, params)
     if shape_rows is not None:
         return shape_rows
@@ -762,6 +888,9 @@ def _run(vfb, monkeypatch, override=None, **kw):
         kw.get("require_malwarebazaar", False),
         kw.get("require_otx_industries", False),
         kw.get("require_cve_source_facts", False),
+        require_otx_reports=kw.get("require_otx_reports", False),
+        report_state=kw.get("report_state"),
+        sync_cutoff=kw.get("sync_cutoff"),
     )
 
 
@@ -895,6 +1024,9 @@ class TestNoFalsePositives:
             "Technique",
             "Tactic",
             "Tool",
+            # 2026-11-28: a report node carries the TLP its record is gated at
+            "ThreatReport",
+            "VulnerabilityAdvisory",
         }
         for not_required in ("Source", "Sector", "Campaign", "CVSSv31", "Host", "Alert", "IP"):
             assert not_required not in vfb._TLP_LABELS
@@ -1206,15 +1338,17 @@ class _Record(dict):
 
 
 class _Result:
-    def __init__(self, matched: int = 0):
+    def __init__(self, matched: int = 0, refs: Optional[List[Any]] = None):
         self.matched = matched
+        self.refs = refs or []
 
     def __iter__(self):
         return iter([{"name": "apt29"}])
 
     def single(self):
-        # The curated templates return ``count(r)`` as ``matched``; every row of a batch matches here.
-        return _Record(matched=self.matched)
+        # The curated templates return ``count(r)`` as ``matched``; every row of a batch matches here. The report
+        # node writes (2026-11-28) return the ``record_ref`` of every node written: here every row sent.
+        return _Record(matched=self.matched, refs=list(self.refs))
 
     def consume(self):
         # 2026-10-16: the writers read every write result inside their ``try`` (the server reports an
@@ -1236,7 +1370,37 @@ class _RecordingSession:
     def run(self, query, *args, **kwargs):
         self.queries.append(query)
         rows = kwargs.get("rows")
-        return _Result(len(rows) if isinstance(rows, list) else 0)
+        rows = rows if isinstance(rows, list) else []
+        return _Result(len(rows), [r.get("record_ref") for r in rows if isinstance(r, dict)])
+
+
+_LIVE = Path(__file__).resolve().parent / "fixtures" / "report_records_live_2026_11_27"
+
+
+def _live_record(name: str):
+    """A record of the test MISP (``tests/fixtures/report_records_live_2026_11_27``) and its Event Report row."""
+    fixture = json.loads((_LIVE / "records" / f"{name}.json").read_text(encoding="utf-8"))
+    row = fixture["event_report_index_row"]["EventReport"]
+    return _rr.record_from_content(row["content"]), row
+
+
+def _report_node_rows():
+    """One node row per report label (``report_nodes.node_row``) of a white record of the test MISP."""
+    import report_nodes
+
+    rows = {}
+    for name in ("alienvault_otx_otx_actor_malware_energy", "cisa_ics_ics_medical_kind"):
+        record, row = _live_record(name)
+        node = report_nodes.node_row(
+            record,
+            misp_event_id=row["event_id"],
+            misp_report_timestamp=int(row["timestamp"]),
+            tlp=record["tlp"],
+            report_tag_tlp=record["tlp"],
+            description_edited=False,
+        )
+        rows[node.label] = node
+    return rows
 
 
 class TestContractIsWhatTheWritersWrite:
@@ -1244,8 +1408,10 @@ class TestContractIsWhatTheWritersWrite:
     stricter fails a correct graph, looser misses a defect. Derived from the writers' own Cypher —
     every ``build_relationships`` step (rendered without a database), the sync's batch writer, the
     campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the three ``SOURCED_FROM``
-    writers. A property counts for a type when every writer of that type assigns it after its
-    MERGE. Single-pair writers outside the baseline DAG are left out."""
+    writers of the items, and (2026-11-28) the report node writes of both labels, which give a report
+    node its ``SOURCED_FROM``. A property counts for a type when every writer of that type assigns it
+    after its MERGE. Single-pair writers outside the baseline DAG are left out. The report link types
+    join the contract with their writer."""
 
     def _writer_queries(self, monkeypatch) -> Dict[str, List[str]]:
         """The Cypher each writer sends, by writer, recorded without a database."""
@@ -1300,6 +1466,9 @@ class TestContractIsWhatTheWritersWrite:
         assert client._upsert_sourced_relationship("Indicator", key, "threatfox", "{}", 0.7, misp_event_id="13")
         client.merge_indicators_batch([dict(key, tag="threatfox", misp_event_id="13")], source_id="threatfox")
         client.merge_vulnerabilities_batch([{"cve_id": "CVE-2024-1", "tag": "nvd", "misp_event_id": "13"}], "nvd")
+        # 2026-11-28: the report nodes' SOURCED_FROM, one statement per label, from rows of real records.
+        for label, row in _report_node_rows().items():
+            assert client.merge_reports_batch(label, [row]).written == {row.record_ref}, label
         return by_writer
 
     @staticmethod
@@ -1335,7 +1504,9 @@ class TestContractIsWhatTheWritersWrite:
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
-        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 3, "single + two batch writers"
+        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 5, (
+            "single + two batch writers + the report node writes of both labels"
+        )
 
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
@@ -2076,6 +2247,11 @@ class TestCveScoreFromCvss:
         assert "c.cvss_score <> best[0].base_score OR c.cvss_version <> best[1]" in seen["st"]
 
 
+def _silent(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A source row of a source that delivered nothing: no item edge and no report edge."""
+    return dict(row, sourced_from=0, item_sourced_from=0, report_sourced_from=0)
+
+
 class TestDefaultSourcesDelivered:
     """Per-source presence (2026-10): the ``SOURCED_FROM`` count of every ``Source`` node; a source
     collected by default that delivered nothing is a warning (exit code unchanged); keyed and
@@ -2093,7 +2269,7 @@ class TestDefaultSourcesDelivered:
     def test_a_silent_default_source_warns_without_failing(self, vfb, monkeypatch, source):
         def override(st, rows):
             if "AS sourced_from" in st:
-                return [dict(x, sourced_from=0) if x["source_id"] == source else x for x in rows]
+                return [_silent(x) if x["source_id"] == source else x for x in rows]
             return rows
 
         rep = _run(vfb, monkeypatch, override=override)
@@ -2115,7 +2291,7 @@ class TestDefaultSourcesDelivered:
         def override(st, rows):
             if "AS sourced_from" in st:
                 silent = ("threatfox", "urlhaus", "abuseipdb")
-                return [dict(x, sourced_from=0) if x["source_id"] in silent else x for x in rows]
+                return [_silent(x) if x["source_id"] in silent else x for x in rows]
             return rows
 
         c = _check(_run(vfb, monkeypatch, override=override), "default_sources_delivered")
@@ -2163,7 +2339,7 @@ class TestWarningLevel:
     def _main(self, vfb, monkeypatch, capsys, argv, silent_source):
         def override(st, rows):
             if silent_source and "AS sourced_from" in st:
-                return [dict(x, sourced_from=0) if x["source_id"] == silent_source else x for x in rows]
+                return [_silent(x) if x["source_id"] == silent_source else x for x in rows]
             return rows
 
         rep = _run(vfb, monkeypatch, override=override)
@@ -2186,7 +2362,7 @@ class TestWarningLevel:
     def test_a_failure_still_fails_next_to_a_warning(self, vfb, monkeypatch, capsys):
         def override(st, rows):
             if "AS sourced_from" in st:
-                return [dict(x, sourced_from=0) if x["source_id"] == "feodo_tracker" else x for x in rows]
+                return [_silent(x) if x["source_id"] == "feodo_tracker" else x for x in rows]
             if "AS part_of_to_campaign" in st:
                 return [dict(rows[0], part_of_to_campaign=5)]
             return rows
@@ -2950,8 +3126,9 @@ class TestRankedDescriptionsAndAging:
         assert all(ranking_for_label(label) for label in vfb._RANKED_DESCRIPTION_LABELS)
 
     def test_the_cli_judges_every_graph_alike(self, vfb, monkeypatch, capsys):
-        """The CLI passes only the five ``--require-*`` flags (2026-11-28: ``--require-cve-source-facts``); there is
-        no option that reports instead of judging the description-source, aging or stated-sector checks."""
+        """The CLI passes the five ``--require-*`` flags (2026-11-28: ``--require-cve-source-facts``) and (2026-11-28)
+        the report checks' options, which only require report nodes or exclude listed records; there is no option
+        that reports instead of judging the description-source, aging or stated-sector checks."""
         seen = {}
 
         def fake_run_checks(*args, **kwargs):
@@ -2964,7 +3141,9 @@ class TestRankedDescriptionsAndAging:
         monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
         assert vfb.main() == 0
-        assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == {}
+        # 2026-11-28: the report checks' options (17c, 17h, 17b) only add what is judged or listed
+        report_options = {"require_otx_reports": False, "report_state": None, "sync_cutoff": None}
+        assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == report_options
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-otx-industries"])
         assert vfb.main() == 0
         assert seen["args"] == (False, False, False, True, False)
@@ -4327,3 +4506,414 @@ class TestListSourceFacts:
         assert set(seen) == {x["source_id"] for x in _SOURCE_ROWS if x["sourced_from"]}
         assert seen["nvd"]["allowed"] == [] and seen["threatfox"]["edge_props"] == list(feed_facts.edge_props())
         assert "listing_reason" not in seen["threatfox"]["allowed"] and "ports" in seen["threatfox"]["allowed"]
+
+
+# ---------------------------------------------------------------------------------------------- report nodes (17)
+
+_REPORT_CHECKS = (
+    "report_schema_present",
+    "report_nodes_inventory",
+    "report_nodes_complete",
+    "report_uuids_follow_record_ref",
+    "report_text_within_cap",
+    "restricted_reports_carry_no_text",
+    "restricted_pulse_copies_withheld",
+    "report_refs_resolve",
+    "report_closed_schema",
+)
+
+
+def _by_statement(answers: Dict[str, Any]):
+    """Override for ``_run``: the statement *equal* to a key returns its rows (a dict is one row)."""
+
+    def override(statement, rows):
+        if statement in answers:
+            answer = answers[statement]
+            return [dict(answer)] if isinstance(answer, dict) else [dict(r) for r in answer]
+        return rows
+
+    return override
+
+
+def _healthy(statement: str) -> Dict[str, Any]:
+    rows = _report_rows(statement, {})
+    assert rows, statement
+    return dict(rows[0])
+
+
+class TestReportNodeChecks:
+    """Checks 17a-17h and 17u (2026-11-28): the report nodes on the statements' rows. Each check passes on the
+    iMac's records, fails on a planted defect and on a missing count, and is informational on an empty set."""
+
+    def test_a_correct_graph_passes_every_report_check(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch)
+        assert rep.failed == [] and rep.warnings == []
+        verdicts = {name: _check(rep, name)["ok"] for name in _REPORT_CHECKS}
+        assert verdicts == {
+            "report_schema_present": True,
+            "report_nodes_inventory": None,
+            "report_nodes_complete": True,
+            "report_uuids_follow_record_ref": True,
+            "report_text_within_cap": True,
+            "restricted_reports_carry_no_text": None,
+            "restricted_pulse_copies_withheld": None,
+            "report_refs_resolve": True,
+            "report_closed_schema": True,
+        }
+        for name in _REPORT_CHECKS:
+            assert _check(rep, name)["mandatory"] is True, name
+        assert "not exercised" in _check(rep, "restricted_reports_carry_no_text")["detail"]["note"]
+        assert "not exercised" in _check(rep, "restricted_pulse_copies_withheld")["detail"]["note"]
+        text = _check(rep, "report_text_within_cap")["detail"]
+        assert text["nodes_exercised"] is True and text["edges_exercised"] is False and "edges_note" in text
+        inventory = _check(rep, "report_nodes_inventory")["detail"]
+        assert inventory["sync_cutoff"] == "not given (--sync-state)" and inventory["links"] == []
+
+    def test_the_statements_receive_their_parameters(self, vfb, monkeypatch):
+        seen: Dict[str, Any] = {}
+
+        def fake_post(statement, params=None, timeout=180):
+            seen[statement] = params
+            return _healthy_rows(statement, params or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        vfb.run_checks(False, False, False, False)
+        for label in rgc.REPORT_NODE_LABELS:
+            for queries in (
+                rgc.NODES_COMPLETE_QUERIES,
+                rgc.TEXT_NODES_QUERIES,
+                rgc.TEXT_EDGES_QUERIES,
+                rgc.RESTRICTED_QUERIES,
+                rgc.CLOSED_SCHEMA_QUERIES,
+            ):
+                assert seen[queries[label]] == rgc.node_params(label)
+        assert seen[rgc.SCHEMA_INDEXES_QUERY] == {"names": sorted(rgc.REPORT_SCHEMA_INDEXES)}
+        assert seen[rgc.PULSE_COPIES_QUERY] == rgc.pulse_copies_params()
+        assert seen[rgc.REFS_RESOLVE_QUERY] == {"sources": ["alienvault_otx", "cisa_ics"], "excluded": []}
+        assert seen[rgc.INVENTORY_LINKS_QUERY] == {"types": list(rgc.REPORT_REL_TYPES)}
+
+    # 17a
+    @pytest.mark.parametrize(
+        "kind, name, change",
+        [
+            ("indexes", "report_text", None),  # missing
+            ("indexes", "threatreport_uuid", {"state": "POPULATING"}),
+            ("indexes", "entity_text", {"type": "RANGE"}),
+            ("indexes", "vulnerabilityadvisory_published", {"properties": ["last_modified"]}),
+            ("constraints", "threatreport_key", None),
+            ("constraints", "vulnerabilityadvisory_key", {"labels": ["ThreatReport"]}),
+        ],
+    )
+    def test_a_missing_or_wrong_schema_entry_fails(self, vfb, monkeypatch, kind, name, change):
+        rows = [r for r in _schema_rows(kind) if r["name"] != name or change is not None]
+        rows = [dict(r, **change) if r["name"] == name and change else r for r in rows]
+        statement = rgc.SCHEMA_INDEXES_QUERY if kind == "indexes" else rgc.SCHEMA_CONSTRAINTS_QUERY
+        rep = _run(vfb, monkeypatch, _by_statement({statement: rows}))
+        assert [c["check"] for c in rep.failed] == ["report_schema_present"]
+        assert any(p.startswith(f"{name}:") for p in _check(rep, "report_schema_present")["detail"]["problems"])
+
+    # 17c
+    @pytest.mark.parametrize("column", rgc.NODES_COMPLETE_DEFECTS)
+    @pytest.mark.parametrize("label", rgc.REPORT_NODE_LABELS)
+    def test_each_completeness_defect_fails(self, vfb, monkeypatch, label, column):
+        statement = rgc.NODES_COMPLETE_QUERIES[label]
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(_healthy(statement), **{column: 1})}))
+        assert [c["check"] for c in rep.failed] == ["report_nodes_complete"]
+
+    def test_a_missing_completeness_count_fails(self, vfb, monkeypatch):
+        statement = rgc.NODES_COMPLETE_QUERIES[_VA]
+        row = {k: v for k, v in _healthy(statement).items() if k != "wrong_sourced_from"}
+        rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
+        assert [c["check"] for c in rep.failed] == ["report_nodes_complete"]
+
+    def test_items_without_their_report_nodes_fail(self, vfb, monkeypatch):
+        """OTX's items reached the graph (149,000 item edges) and not one ThreatReport: the records were lost."""
+        statement = rgc.NODES_COMPLETE_QUERIES[_TR]
+        empty = dict(_healthy(statement), nodes=0, open_nodes=0)
+        rep = _run(vfb, monkeypatch, _by_statement({statement: empty}))
+        c = _check(rep, "report_nodes_complete")
+        assert [x["check"] for x in rep.failed] == ["report_nodes_complete"]
+        assert c["detail"]["labels_without_nodes"] == [_TR]
+        assert c["detail"][_TR]["item_sourced_from"] == 149000
+
+    def test_a_graph_without_report_nodes_or_their_sources_is_informational_unless_required(self, vfb, monkeypatch):
+        answers: Dict[str, Any] = {}
+        for label in rgc.REPORT_NODE_LABELS:
+            answers[rgc.NODES_COMPLETE_QUERIES[label]] = dict(
+                _healthy(rgc.NODES_COMPLETE_QUERIES[label]), nodes=0, open_nodes=0
+            )
+
+        def override(statement, rows):
+            if statement == vfb.SOURCE_SOURCED_FROM_QUERY:
+                return [_silent(r) if r["source_id"] in rgc.REPORT_LABELS else r for r in rows]
+            return _by_statement(answers)(statement, rows)
+
+        rep = _run(vfb, monkeypatch, override)
+        assert _check(rep, "report_nodes_complete")["ok"] is None
+        rep = _run(vfb, monkeypatch, override, require_otx_reports=True)
+        assert _check(rep, "report_nodes_complete")["ok"] is False
+        assert _check(rep, "report_nodes_complete")["detail"]["labels_without_nodes"] == [_TR]
+        monkeypatch.setattr(
+            vfb, "_post", lambda st, params=None, timeout=180: override(st, _healthy_rows(st, params or {}))
+        )
+        rep = vfb.run_checks(False, True, False, False)
+        assert _check(rep, "report_nodes_complete")["detail"]["labels_without_nodes"] == [_VA]
+
+    # 17d
+    def test_a_uuid_not_of_the_record_ref_fails(self, vfb, monkeypatch):
+        statement = rgc.NODE_UUIDS_QUERIES[_TR]
+        rows = [dict(r) for r in _report_rows(statement, {})]
+        rows[0]["uuid"] = _rr.report_uuid(rows[1]["record_ref"], _TR)  # the other record's uuid: also shared
+        rep = _run(vfb, monkeypatch, _by_statement({statement: rows}))
+        detail = _check(rep, "report_uuids_follow_record_ref")["detail"][_TR]
+        assert [c["check"] for c in rep.failed] == ["report_uuids_follow_record_ref"]
+        assert detail["uuid_not_of_record_ref"] == 1 and detail["nodes_sharing_a_uuid"] == 1
+
+    def test_uuids_are_informational_without_report_nodes(self, vfb, monkeypatch):
+        answers = {rgc.NODE_UUIDS_QUERIES[label]: [] for label in rgc.REPORT_NODE_LABELS}
+        rep = _run(vfb, monkeypatch, _by_statement(answers))
+        assert _check(rep, "report_uuids_follow_record_ref")["ok"] is None
+
+    # 17e
+    @pytest.mark.parametrize("queries", ["nodes", "edges"])
+    @pytest.mark.parametrize("column", rgc.TEXT_DEFECTS)
+    def test_text_over_its_cap_or_raw_text_fails(self, vfb, monkeypatch, queries, column):
+        statement = (rgc.TEXT_NODES_QUERIES if queries == "nodes" else rgc.TEXT_EDGES_QUERIES)[_VA]
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(_healthy(statement), **{column: 2})}))
+        assert [c["check"] for c in rep.failed] == ["report_text_within_cap"]
+
+    def test_text_is_not_exercised_without_a_cut_description(self, vfb, monkeypatch):
+        answers = {
+            rgc.TEXT_NODES_QUERIES[label]: dict(_healthy(rgc.TEXT_NODES_QUERIES[label]), cut_descriptions=0)
+            for label in rgc.REPORT_NODE_LABELS
+        }
+        rep = _run(vfb, monkeypatch, _by_statement(answers))
+        c = _check(rep, "report_text_within_cap")
+        assert c["ok"] is None and "not exercised" in c["detail"]["nodes_note"]
+
+    def test_a_cut_advisory_summary_exercises_the_edges(self, vfb, monkeypatch):
+        statement = rgc.TEXT_EDGES_QUERIES[_VA]
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(_healthy(statement), cut_summaries=1575)}))
+        c = _check(rep, "report_text_within_cap")
+        assert c["ok"] is True and c["detail"]["edges_exercised"] is True
+
+    def test_a_missing_text_count_fails(self, vfb, monkeypatch):
+        statement = rgc.TEXT_EDGES_QUERIES[_TR]
+        row = {k: v for k, v in _healthy(statement).items() if k != "raw_text"}
+        rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
+        assert [c["check"] for c in rep.failed] == ["report_text_within_cap"]
+
+    # 17f
+    @pytest.mark.parametrize("column", rgc.RESTRICTED_DEFECTS)
+    def test_text_on_a_restricted_report_fails(self, vfb, monkeypatch, column):
+        statement = rgc.RESTRICTED_QUERIES[_TR]
+        row = dict(_healthy(statement), restricted_nodes=1, **{column: 1})
+        rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
+        assert [c["check"] for c in rep.failed] == ["restricted_reports_carry_no_text"]
+
+    def test_a_clean_restricted_report_passes(self, vfb, monkeypatch):
+        statement = rgc.RESTRICTED_QUERIES[_VA]
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(_healthy(statement), restricted_nodes=2)}))
+        c = _check(rep, "restricted_reports_carry_no_text")
+        assert c["ok"] is True and "note" not in c["detail"]
+
+    # 17g
+    def test_pulse_text_copied_from_a_pulse_that_is_not_public_fails(self, vfb, monkeypatch):
+        row = {"judged_edges": 12, "with_copies": 1, "examples": [{"pulse_tlp": "amber", "keys": ["pulse_name"]}]}
+        rep = _run(vfb, monkeypatch, _by_statement({rgc.PULSE_COPIES_QUERY: row}))
+        assert [c["check"] for c in rep.failed] == ["restricted_pulse_copies_withheld"]
+        rep = _run(vfb, monkeypatch, _by_statement({rgc.PULSE_COPIES_QUERY: dict(row, with_copies=0, examples=[])}))
+        assert _check(rep, "restricted_pulse_copies_withheld")["ok"] is True
+
+    # 17h
+    def test_a_cited_record_without_its_node_fails(self, vfb, monkeypatch):
+        rows = [dict(r) for r in _report_rows(rgc.REFS_RESOLVE_QUERY, {})]
+        rows[1].update(resolved=1029, unresolved=1, examples=["cisa_ics:ICSA-26-300-01"])
+        rep = _run(vfb, monkeypatch, _by_statement({rgc.REFS_RESOLVE_QUERY: rows}))
+        c = _check(rep, "report_refs_resolve")
+        assert [x["check"] for x in rep.failed] == ["report_refs_resolve"]
+        assert "--report-state" in c["detail"]["note"]
+
+    def test_the_record_lists_are_excluded_with_the_state_file(self, vfb, monkeypatch):
+        state = rgc.report_state_refs(
+            {
+                "otx": {"incremental": {"report_pending": [{"record_ref": "alienvault_otx:aa"}]}},
+                "cisa_ics": {
+                    "incremental": {
+                        "report_not_in_misp": [
+                            {
+                                "record_ref": "cisa_ics:ICSA-26-300-01",
+                                "reason": "given_up",
+                                "at": "2026-11-20T00:00:00+00:00",
+                            }
+                        ]
+                    }
+                },
+            }
+        )
+        seen: Dict[str, Any] = {}
+
+        def fake_post(statement, params=None, timeout=180):
+            seen[statement] = params
+            return _healthy_rows(statement, params or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        rep = vfb.run_checks(False, False, False, False, report_state=state)
+        assert seen[rgc.REFS_RESOLVE_QUERY]["excluded"] == ["alienvault_otx:aa", "cisa_ics:ICSA-26-300-01"]
+        detail = _check(rep, "report_refs_resolve")["detail"]
+        assert detail["excluded_lists"] == {
+            "alienvault_otx": {"pending": 1, "not_in_misp": 0},
+            "cisa_ics": {"pending": 0, "not_in_misp": 1},
+        }
+        assert "note" not in detail
+
+    def test_refs_are_informational_when_no_item_cites_a_record(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _by_statement({rgc.REFS_RESOLVE_QUERY: []}))
+        assert _check(rep, "report_refs_resolve")["ok"] is None
+
+    def test_a_missing_ref_count_fails(self, vfb, monkeypatch):
+        rows = [{k: v for k, v in r.items() if k != "unresolved"} for r in _report_rows(rgc.REFS_RESOLVE_QUERY, {})]
+        rep = _run(vfb, monkeypatch, _by_statement({rgc.REFS_RESOLVE_QUERY: rows}))
+        assert [c["check"] for c in rep.failed] == ["report_refs_resolve"]
+
+    # 17u
+    def test_a_key_outside_the_schema_fails_and_partner_nodes_are_not_judged(self, vfb, monkeypatch):
+        statement = rgc.CLOSED_SCHEMA_QUERIES[_TR]
+        row = dict(_healthy(statement), open_schema=1, extra_keys=["legacy_prop"], examples=["alienvault_otx:aa"])
+        rep = _run(vfb, monkeypatch, _by_statement({statement: row}))
+        assert [c["check"] for c in rep.failed] == ["report_closed_schema"]
+        rep = _run(vfb, monkeypatch, _by_statement({statement: dict(_healthy(statement), partner_nodes=3)}))
+        assert _check(rep, "report_closed_schema")["ok"] is True
+
+    def test_no_edgeguard_report_node_is_informational(self, vfb, monkeypatch):
+        answers = {
+            rgc.CLOSED_SCHEMA_QUERIES[label]: dict(_healthy(rgc.CLOSED_SCHEMA_QUERIES[label]), nodes=0)
+            for label in rgc.REPORT_NODE_LABELS
+        }
+        assert _check(_run(vfb, monkeypatch, _by_statement(answers)), "report_closed_schema")["ok"] is None
+
+
+class TestDeliveryCountsItemEdges:
+    """§3.9 (2026-11-28): checks 10, 10i and 15 count the edges of a source's items; a report node's own
+    SOURCED_FROM (one per record) must not stand for the items it describes."""
+
+    def test_check_10_and_10i_count_the_cve_and_vulnerability_edges_only(self, vfb, monkeypatch):
+        seen: List[str] = []
+
+        def fake_post(statement, params=None, timeout=180):
+            seen.append(statement)
+            return _healthy_rows(statement, params or {})
+
+        monkeypatch.setattr(vfb, "_post", fake_post)
+        vfb.run_checks(False, True, False, False)
+        (check_10,) = [s for s in seen if "AS present" in s and "cisa_ics" in s]
+        assert "COUNT { (s)<-[:SOURCED_FROM]-(c) WHERE c:CVE OR c:Vulnerability } AS edges" in check_10
+        (records,) = [s for s in seen if "AS cisa_global" in s]
+        assert "(:Source {source_id: 'cisa_ics'}) WHERE c:CVE OR c:Vulnerability RETURN" in records
+
+    def test_a_default_source_with_report_edges_only_warns(self, vfb, monkeypatch):
+        def override(statement, rows):
+            if statement == vfb.SOURCE_SOURCED_FROM_QUERY:
+                return [
+                    dict(r, sourced_from=1030, item_sourced_from=0, report_sourced_from=1030)
+                    if r["source_id"] == "cisa_ics"
+                    else r
+                    for r in rows
+                ]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert _check(rep, "default_sources_delivered")["detail"]["default_sources_without_data"] == ["cisa_ics"]
+        # and 17c: CISA ICS's advisories are in the graph without the CVE items they describe: no failure there
+        assert _check(rep, "report_nodes_complete")["ok"] is True
+
+
+class TestReportStateOptions:
+    """``--report-state`` and ``--sync-state`` (2026-11-28): read before any statement; an unreadable file exits 2."""
+
+    def _main(self, vfb, monkeypatch, argv):
+        seen: Dict[str, Any] = {}
+
+        def fake_run_checks(*args, **kwargs):
+            seen.update(kwargs)
+            rep = vfb.Report()
+            rep.add("x", True, {})
+            return rep
+
+        monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", *argv])
+        return vfb.main(), seen
+
+    def test_the_files_are_read_into_the_checks(self, vfb, monkeypatch, tmp_path, capsys):
+        checkpoint = tmp_path / "baseline_checkpoint.json"
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "otx": {
+                        "incremental": {
+                            "report_pending": [{"record_ref": "alienvault_otx:bb", "attempts": 2}],
+                            "report_not_in_misp": [
+                                {
+                                    "record_ref": "alienvault_otx:cc",
+                                    "reason": "deleted_in_misp",
+                                    "at": "2026-11-27T00:00:00Z",
+                                }
+                            ],
+                        }
+                    }
+                }
+            )
+        )
+        sync_state = tmp_path / "sync_state.json"
+        sync_state.write_text(json.dumps({"last_sync": "2026-11-26T23:55:00+00:00"}))
+        code, seen = self._main(
+            vfb,
+            monkeypatch,
+            ["--require-otx-reports", "--report-state", str(checkpoint), "--sync-state", str(sync_state)],
+        )
+        assert code == 0
+        assert seen["require_otx_reports"] is True and seen["sync_cutoff"] == "2026-11-26T23:55:00+00:00"
+        assert seen["report_state"]["alienvault_otx"] == {
+            "pending": ["alienvault_otx:bb"],
+            "not_in_misp": [{"record_ref": "alienvault_otx:cc", "reason": "deleted_in_misp"}],
+            "given_up": [],
+        }
+        assert rgc.excluded_refs(seen["report_state"]) == ["alienvault_otx:bb", "alienvault_otx:cc"]
+
+    @pytest.mark.parametrize(
+        "flag, content",
+        [
+            ("--report-state", None),
+            ("--report-state", "not json"),
+            ("--report-state", "[1, 2]"),
+            ("--sync-state", None),
+            ("--sync-state", '{"last_sync": "yesterday"}'),
+            ("--sync-state", '{"last_sync": "2026-11-26T23:55:00"}'),
+        ],
+    )
+    def test_an_unreadable_file_exits_2_before_any_check(self, vfb, monkeypatch, tmp_path, capsys, flag, content):
+        path = tmp_path / "state.json"
+        if content is not None:
+            path.write_text(content)
+        code, seen = self._main(vfb, monkeypatch, [flag, str(path)])
+        assert code == 2 and seen == {}
+        err = capsys.readouterr().err
+        assert err.startswith("ERROR: cannot read ") and str(path) in err
+
+
+def test_the_script_imports_without_secrets_or_config():
+    """T4-34: the acceptance script imports in an isolated interpreter (``python -I``) with no MISP or Neo4j
+    setting, and without the package's settings module (``config`` reads them at import)."""
+    import subprocess
+
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    code = (
+        "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import verify_fresh_baseline; "
+        "print(sorted(m for m in ('config', 'neo4j', 'requests', 'report_nodes') if m in sys.modules))"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MISP_", "NEO4J_", "EDGEGUARD_"))}
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(scripts)], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"

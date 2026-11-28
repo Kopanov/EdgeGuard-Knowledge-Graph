@@ -103,23 +103,27 @@ ROWS_730D: Dict[str, Any] = {
         "mitre_nodes": 95,
     },
     "cve": {"nvd_cves_not_rejected": 146858, "nvd_cves_with_cvss": 142236},
+    # The graph held no report node then: every edge is an item's (2026-11-28: the statement counts them apart).
     "source_rows": [
-        {"source_id": "abuseipdb", "sourced_from": 0},
-        {"source_id": "alienvault_otx", "sourced_from": 150615},
-        {"source_id": "cisa_ics", "sourced_from": 4577},
-        {"source_id": "cisa_kev", "sourced_from": 1766},
-        {"source_id": "coreideas", "sourced_from": 0},
-        {"source_id": "feodo_tracker", "sourced_from": 7607},
-        {"source_id": "malwarebazaar", "sourced_from": 824},
-        {"source_id": "misp", "sourced_from": 0},
-        {"source_id": "misp_galaxy", "sourced_from": 0},
-        {"source_id": "mitre_attck", "sourced_from": 1889},
-        {"source_id": "nvd", "sourced_from": 151186},
-        {"source_id": "ssl_blacklist", "sourced_from": 11120},
-        {"source_id": "stix_import", "sourced_from": 0},
-        {"source_id": "threatfox", "sourced_from": 9774},
-        {"source_id": "urlhaus", "sourced_from": 99988},
-        {"source_id": "virustotal", "sourced_from": 0},
+        {"source_id": sid, "sourced_from": edges, "item_sourced_from": edges, "report_sourced_from": 0}
+        for sid, edges in (
+            ("abuseipdb", 0),
+            ("alienvault_otx", 150615),
+            ("cisa_ics", 4577),
+            ("cisa_kev", 1766),
+            ("coreideas", 0),
+            ("feodo_tracker", 7607),
+            ("malwarebazaar", 824),
+            ("misp", 0),
+            ("misp_galaxy", 0),
+            ("mitre_attck", 1889),
+            ("nvd", 151186),
+            ("ssl_blacklist", 11120),
+            ("stix_import", 0),
+            ("threatfox", 9774),
+            ("urlhaus", 99988),
+            ("virustotal", 0),
+        )
     ],
 }
 
@@ -340,8 +344,12 @@ def _rows(**override: Any) -> Dict[str, Any]:
 
 
 def _with_sourced_from(rows: Dict[str, Any], **edges: int) -> Dict[str, Any]:
+    """The source rows with the item edges of the named sources set (no report edges)."""
     rows["source_rows"] = [
-        dict(r, sourced_from=edges[r["source_id"]]) if r["source_id"] in edges else r for r in rows["source_rows"]
+        dict(r, sourced_from=edges[r["source_id"]], item_sourced_from=edges[r["source_id"]], report_sourced_from=0)
+        if r["source_id"] in edges
+        else r
+        for r in rows["source_rows"]
     ]
     return rows
 
@@ -748,6 +756,33 @@ class TestDelivery:
             assert re.search(rf"\n  {re.escape(task_id)} +no status returned(\n|$)", table[0]), task_id
         assert "no collector delivered" in "\n".join(out.lines("info"))
 
+    def test_report_node_edges_do_not_make_up_for_lost_items(self, ep, monkeypatch):
+        """§3.9 (2026-11-28): CISA ICS delivered 4,574 items, 600 of their edges were lost and its 1,030 advisory
+        nodes hold one edge each. All edges together (5,004) pass the 0.9 share; the items' 3,974 fail it."""
+        rows = _rows()
+        rows["source_rows"] = [
+            dict(r, sourced_from=3974 + 1030, item_sourced_from=3974, report_sourced_from=1030)
+            if r["source_id"] == "cisa_ics"
+            else r
+            for r in rows["source_rows"]
+        ]
+        ics = dict(XCOMS_730D["tier2_feeds.collect_cisa_ics"], count=4574)
+        out = _postcheck(ep, monkeypatch, rows, xcoms=dict(XCOMS_730D, **{"tier2_feeds.collect_cisa_ics": ics}))
+        assert out.error is not None and "(1 violations) — INV-6." in out.message
+        assert "[INV-6] cisa_ics: 3,974 SOURCED_FROM edges for the 4,574 items" in out.violations
+        assert gsc.source_delivery_verdict(4574, 3974 + 1030) is True, "the count of every edge would pass"
+        # the summary shows the report edges beside the items'
+        assert "cisa_ics 3,974/4,574 (+1,030 report)" in "\n".join(out.lines("info"))
+
+    def test_a_row_without_its_item_count_fails(self, ep, monkeypatch):
+        rows = _rows()
+        rows["source_rows"] = [
+            {k: v for k, v in r.items() if k != "item_sourced_from"} if r["source_id"] == "nvd" else r
+            for r in rows["source_rows"]
+        ]
+        out = _postcheck(ep, monkeypatch, rows)
+        assert "[INV-6] nvd: 0 SOURCED_FROM edges for the 151,186 items" in out.violations
+
     def test_an_unknown_source_name_fails(self, ep, monkeypatch):
         renamed = dict(XCOMS_730D["tier2_feeds.collect_feodo"], source="feodo_v2")
         out = _postcheck(ep, monkeypatch, _rows(), xcoms=dict(XCOMS_730D, **{"tier2_feeds.collect_feodo": renamed}))
@@ -825,7 +860,7 @@ def test_the_runbook_section_the_failure_names_describes_every_invariant(ep):
     assert ep._POSTCHECK_RUNBOOK == "docs/RUNBOOK.md § 7d"
     runbook = (docs / "RUNBOOK.md").read_text().split("\n## History", 1)[0]
     section = runbook.split("**7d. Postcheck invariant violated.**", 1)[1].split("\n### 8.", 1)[0]
-    for invariant in ("INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6"):
+    for invariant in ("INV-1", "INV-2", "INV-3", "INV-4", "INV-5", "INV-6", "INV-7"):
         assert f"| {invariant} |" in section, invariant
     assert "baseline_release_lock" in section and "Accept the graph as it is" in section
     configuration = (docs / "CONFIGURATION.md").read_text().split("\n## History", 1)[0]

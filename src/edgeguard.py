@@ -1910,8 +1910,38 @@ def cmd_checkpoint_status(args) -> int:
 
         print(f"  {source:<20} {str(pages):<8} {str(items):<10} {status:<24} {has_inc:<14} {updated:<20}")
 
+    _print_report_record_lists(checkpoints, source_filter)
     print()
     return 0
+
+
+def _print_report_record_lists(checkpoints: dict, source_filter: Optional[str] = None) -> None:
+    """The report record lists in the collectors' incremental state (2026-11-28): per report source, the records on
+    ``report_pending`` (their push failed; tried again) and on ``report_not_in_misp`` (MISP will not hold them), by
+    reason, with up to 10 record refs each."""
+    from report_graph_checks import STATE_SOURCES, report_state_refs
+
+    lists = report_state_refs(checkpoints)
+    shown = False
+    for source, state_source in sorted(STATE_SOURCES.items()):
+        if source_filter and source_filter not in (source, state_source):
+            continue
+        entry = lists.get(source) or {}
+        pending, outside = entry.get("pending") or [], entry.get("not_in_misp") or []
+        if not pending and not outside:
+            continue
+        if not shown:
+            print("\n  Report records not in the graph's reach:")
+            shown = True
+        reasons: dict = {}
+        for e in outside:
+            reasons.setdefault(e["reason"], []).append(e["record_ref"])
+        by_reason = ", ".join(f"{reason} {len(refs)}" for reason, refs in sorted(reasons.items())) or "none"
+        print(f"  {source:<20} report_pending {len(pending)}; report_not_in_misp {len(outside)} ({by_reason})")
+        if pending:
+            print(f"    pending: {', '.join(pending[:10])}{' ...' if len(pending) > 10 else ''}")
+        for reason, refs in sorted(reasons.items()):
+            print(f"    {reason}: {', '.join(refs[:10])}{' ...' if len(refs) > 10 else ''}")
 
 
 def cmd_checkpoint_clear(args) -> int:

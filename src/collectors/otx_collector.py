@@ -1261,6 +1261,8 @@ class OTXCollector:
                     pushed = writer.push_reports(_REPORT_SOURCE, records, liveness_callback=liveness)
                     for key in ("settled", "failed", "skipped"):
                         stats[key] = [*(pushed.get(key) or []), *stats[key]]
+                    # 2026-11-28: the records deleted in MISP go on report_not_in_misp (``note_report_push``).
+                    stats["deleted_in_misp_refs"] = list(pushed.get("deleted_in_misp_refs") or [])
                     for key in _REPORT_COUNT_KEYS:
                         counts[key] += int(pushed.get(key) or 0)
                     if stats["skipped"]:

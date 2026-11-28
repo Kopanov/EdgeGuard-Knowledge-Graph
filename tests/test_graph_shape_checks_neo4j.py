@@ -584,3 +584,25 @@ def test_the_acceptance_script_reports_these_counters(graph, monkeypatch):
         assert checks[name]["detail"]["judged_edges"] == edges["all"] - 1, name
     nodes = _row(graph, "MATCH (n) RETURN count(n) AS c")["c"]
     assert checks["ownership_marker_on_nodes"]["detail"]["examined_nodes"] == nodes
+
+
+def test_the_source_statement_counts_item_and_report_edges_apart(graph):
+    """2026-11-28: a report node's SOURCED_FROM (one per OTX pulse or CISA ICS advisory record) is counted apart
+    from the items' edges, which INV-6 and check 15 judge."""
+    before = {r["source_id"]: r for r in _rows(graph, gsc.SOURCE_SOURCED_FROM_QUERY)}
+    otx = before["alienvault_otx"]
+    assert otx["sourced_from"] == otx["item_sourced_from"] > 0 and otx["report_sourced_from"] == 0
+    _write(
+        graph,
+        f"MATCH (s:Source {{source_id: 'alienvault_otx'}}) "
+        f"CREATE (r:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:6a0000000000000000000001'}}) "
+        f"CREATE (v:VulnerabilityAdvisory:{LABEL} {{record_ref: 'cisa_ics:ICSA-00-000-00'}}) "
+        "CREATE (r)-[:SOURCED_FROM {source: 'alienvault_otx'}]->(s) CREATE (v)-[:SOURCED_FROM {source: 'x'}]->(s)",
+    )
+    after = {r["source_id"]: r for r in _rows(graph, gsc.SOURCE_SOURCED_FROM_QUERY)}["alienvault_otx"]
+    assert after == {
+        "source_id": "alienvault_otx",
+        "sourced_from": otx["sourced_from"] + 2,
+        "item_sourced_from": otx["item_sourced_from"],
+        "report_sourced_from": 2,
+    }

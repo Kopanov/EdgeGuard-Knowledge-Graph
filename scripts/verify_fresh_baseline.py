@@ -81,6 +81,18 @@ holds an empty or wrongly typed, out-of-range or over-cap value (``feed_fact_sha
 never belongs: on the edge of another source or of a node that is not an Indicator, a file fact on a node that is not a
 hash, a node ``ip_country_code``, a URLhaus Indicator whose ``url_status`` differs from its edge's, an empty rule list
 (``feed_fact_precision``).
+Since 2026-11-28 it also judges the report nodes (``ThreatReport`` for an OTX pulse, ``VulnerabilityAdvisory`` for a
+CISA ICS advisory; ``src/report_graph_checks.py``, whose statements the baseline postcheck runs for INV-7): it fails
+when their constraints and indexes are missing or not ONLINE (17a), when a node lacks what its writer always sets,
+stores a date as a string, has a ``record_ref`` other than ``source_id:record_id``, a label not of its source or not
+exactly one ``SOURCED_FROM`` naming its record alone, or when a source's items are in the graph and its report
+records are not (17c), when a node's uuid is not the one its ``record_ref`` gives (17d), when a text on a node or an
+edge incident to one exceeds its cap or raw text is stored (17e), when a restricted (amber, red, unknown) report
+holds anything but ids, dates and counts, a sector label or an edge with stated text (17f), when an OTX indicator's
+copy of a pulse that is not public carries the pulse's text (17g), when a record an item cites has no report node
+and is on neither of the collectors' record lists (17h), and when an EdgeGuard report node holds a key outside its
+schema (17u); 17b reports the inventory. The delivery checks (10, 10i, 15) count the edges of the CVE / item nodes
+only, never the report nodes' own ``SOURCED_FROM`` edges.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -111,13 +123,17 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   python scripts/verify_fresh_baseline.py --require-otx-industries   # after a baseline with OTX
   python scripts/verify_fresh_baseline.py --require-malwarebazaar   # after enabling that source
   python scripts/verify_fresh_baseline.py --require-cve-source-facts   # after a fresh baseline or a Neo4j rebuild
+  # after a baseline with OTX and CISA ICS, the collectors' record lists and the sync state at hand (17h, 17b):
+  python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
+      --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --json
 
 Another instance: source its credentials and name its address on the same line:
   set -a; . ./.env.edgeguard; set +a
   NEO4J_HTTP_URL=<instance HTTP address> python scripts/verify_fresh_baseline.py
 
 Exit code 0 = every mandatory check passed; 1 = at least one failed; 2 = could
-not reach Neo4j, or NEO4J_HTTP_URL / NEO4J_HTTP is not a valid http(s) URL. A warning
+not reach Neo4j, NEO4J_HTTP_URL / NEO4J_HTTP is not a valid http(s) URL, or a
+``--report-state`` / ``--sync-state`` file cannot be read. A warning
 (``[WARN]``; ``ok: false`` with ``mandatory: false`` in the JSON) is reported and leaves
 the exit code unchanged.
 """
@@ -146,6 +162,11 @@ if str(_SRC) not in sys.path:
 import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's cwe ids, recomputed
 import feed_facts  # noqa: E402  — 2026-11-28, checks 17v, 17x, 17y: the list-source facts of ``TF_META``
 import neo4j_http_endpoint  # noqa: E402
+
+# 2026-11-28: the report nodes (checks 17a-17h, 17u): the statements and verdicts the baseline postcheck (INV-7)
+# reads too, and the uuid formula of a report record (``report_records``, standard library at import; it reads
+# ``node_identity`` when called). Neither imports ``config``.
+import report_graph_checks as rgc  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
     CYPHER_BASE_NODES_READ,
@@ -219,6 +240,7 @@ from graph_shape_checks import (  # noqa: E402
 )
 from relationship_provenance import as_list as _as_list  # noqa: E402
 from relationship_provenance import zone_prov_with  # noqa: E402
+from report_records import report_uuid  # noqa: E402
 from sector_evidence import (  # noqa: E402
     ADVISORY_SECTOR,
     LABEL_CONFIDENCE,
@@ -252,7 +274,12 @@ EDGEGUARD_LABELS = (
     "Sector",
     # Alert nodes are created by EdgeGuard's alert processor (NATS); none exist on a baseline.
     "Alert",
+    # 2026-11-28: one node per report record (an OTX pulse, a CISA ICS advisory), written by the sync.
+    "ThreatReport",
+    "VulnerabilityAdvisory",
 )
+# The report link types (``report_graph_checks.REPORT_REL_SPEC``) join EDGEGUARD_REL_TYPES and the provenance
+# contract with the link writer that writes them; until then the graph holds none.
 EDGEGUARD_REL_TYPES = (
     "SOURCED_FROM",
     "EMPLOYS_TECHNIQUE",
@@ -346,8 +373,19 @@ _REL_PROVENANCE_SCAN = (
 # with the attribute). Source/Sector/CVSS* and the ResilMesh-model nodes written on alert
 # ingestion (Host, IP, Alert, …) are marker-stamped when EdgeGuard creates them but never have
 # a TLP, and a Campaign carries one only when a link it rests on has one (2026-10), so the
-# check is an allowlist, not a skip-list.
-_TLP_LABELS = ("Indicator", "CVE", "Vulnerability", "Malware", "ThreatActor", "Technique", "Tactic", "Tool")
+# check is an allowlist, not a skip-list. 2026-11-28: a report node carries the TLP its record is gated at.
+_TLP_LABELS = (
+    "Indicator",
+    "CVE",
+    "Vulnerability",
+    "Malware",
+    "ThreatActor",
+    "Technique",
+    "Tactic",
+    "Tool",
+    "ThreatReport",
+    "VulnerabilityAdvisory",
+)
 # ATT&CK entries whose names begin with "Windows": MISP's default Import Regexp rules rewrote the
 # value "<id>: Windows ..." (``T1059.003: Windows Command Shell`` → ``T1059.00%WINDIR%\Command Shell``),
 # so they were missing from the graph (nine on the run of 2026-10-20). MISPWriter writes
@@ -642,9 +680,10 @@ def _sector_evidence_checks(
     )
 
     # The CISA ICS records and how many carry per-source zones (also reported by 10i). A record written
-    # before 2026-10-16 has none and so can state no sector: 10f does not judge such a graph.
+    # before 2026-10-16 has none and so can state no sector: 10f does not judge such a graph. The records of the
+    # CVE and Vulnerability items only (2026-11-28): an advisory node's own SOURCED_FROM carries no zones.
     records = _one(
-        "MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) "
+        "MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) WHERE c:CVE OR c:Vulnerability "
         "RETURN count(sf) AS cisa_records, sum(CASE WHEN sf.zones = ['global'] THEN 1 ELSE 0 END) AS cisa_global, "
         "sum(CASE WHEN sf.zones IS NULL THEN 1 ELSE 0 END) AS without_zones"
     )
@@ -1554,12 +1593,117 @@ def _list_source_fact_checks(rep: "Report", source_rows: List[Dict[str, Any]]) -
     rep.add("feed_fact_precision", ok, detail)
 
 
+def _report_node_checks(
+    rep: Report,
+    source_rows: List[Dict[str, Any]],
+    *,
+    require_otx_reports: bool,
+    require_cisa_ics: bool,
+    report_state: Optional[Dict[str, Dict[str, Any]]],
+    sync_cutoff: Optional[str],
+) -> None:
+    """Checks 17a-17h and 17u (2026-11-28): the report nodes the sync writes from the report records in MISP
+    (``report_graph_checks``, whose statements the baseline postcheck runs for INV-7). Every check over a set is
+    informational on an empty set ("not exercised"), fails on any defect, and a missing count fails.
+    ``report_state`` is the collectors' record lists read from ``--report-state`` (``report_state_refs``), None
+    without the flag; ``sync_cutoff`` the ``last_sync`` of ``--sync-state`` (the time up to which MISP's report
+    records are in the graph), None without it."""
+    labels = rgc.REPORT_NODE_LABELS
+
+    # 17a. The constraints and indexes of the report labels (the record_ref keys, uuid and published indexes,
+    #      the full-text indexes report_text and entity_text) exist and are ONLINE. Always judged.
+    ok, detail = rgc.schema_verdict(
+        _post(rgc.SCHEMA_INDEXES_QUERY, rgc.schema_params("indexes")),
+        _post(rgc.SCHEMA_CONSTRAINTS_QUERY, rgc.schema_params("constraints")),
+    )
+    rep.add("report_schema_present", ok, detail)
+
+    # 17b. Inventory (informational): nodes per label and TLP, report links per type and evidence label, and the
+    #      link counters the link writer keeps on the nodes.
+    rep.add(
+        "report_nodes_inventory",
+        None,
+        {
+            "nodes": _post(rgc.INVENTORY_NODES_QUERY),
+            "links": _post(rgc.INVENTORY_LINKS_QUERY, rgc.inventory_params()),
+            "counters": {label: _one(rgc.INVENTORY_COUNTERS_QUERIES[label]) for label in labels},
+            "sync_cutoff": sync_cutoff or "not given (--sync-state)",
+        },
+    )
+
+    # 17c. Every report node holds what its writer always sets (per label, open or restricted TLP), its dates as
+    #      DATE_TIME, record_ref = source_id:record_id, the label of its source and exactly one SOURCED_FROM to it
+    #      naming the record alone without raw_data, and no aging property. Fails when a report source's items
+    #      reached the graph and its label has no node (with --require-otx-reports / --require-cisa-ics: whenever
+    #      the label has none).
+    item_edges = {
+        str(x["source_id"]): x.get("item_sourced_from") for x in source_rows if x.get("source_id") in rgc.REPORT_LABELS
+    }
+    required = [rgc.THREAT_REPORT] * require_otx_reports + [rgc.VULNERABILITY_ADVISORY] * require_cisa_ics
+    ok, detail = rgc.nodes_complete_verdict(
+        {label: _one(rgc.NODES_COMPLETE_QUERIES[label], rgc.node_params(label)) for label in labels},
+        item_edges,
+        required,
+    )
+    rep.add("report_nodes_complete", ok, detail)
+
+    # 17d. The uuid of each node is the one its record_ref gives (recomputed here, ``report_records.report_uuid``:
+    #      the MISP Event Report uuid), and no two nodes of a label share one.
+    ok, detail = rgc.uuids_verdict({label: _post(rgc.NODE_UUIDS_QUERIES[label]) for label in labels}, report_uuid)
+    rep.add("report_uuids_follow_record_ref", ok, detail)
+
+    # 17e. No string on a report node or an edge incident to one exceeds the cap, no list item its cap, and no raw
+    #      text (a description, content, raw_data). The node part is exercised when a description was cut, the edge
+    #      part when an ADVISES_ON_CVE summary was.
+    text_nodes = {label: _one(rgc.TEXT_NODES_QUERIES[label], rgc.node_params(label)) for label in labels}
+    text_edges = {label: _one(rgc.TEXT_EDGES_QUERIES[label], rgc.node_params(label)) for label in labels}
+    rep.add("report_text_within_cap", *rgc.text_within_cap_verdict(text_nodes, text_edges))
+
+    # 17f. A restricted report (amber, red, a missing or unknown tlp) keeps ids, dates, counts and link state only,
+    #      no sector label and no edge with stated text. Live data has none: "not exercised".
+    rep.add(
+        "restricted_reports_carry_no_text",
+        *rgc.restricted_verdict(
+            {label: _one(rgc.RESTRICTED_QUERIES[label], rgc.node_params(label)) for label in labels}
+        ),
+    )
+
+    # 17g. An OTX indicator's SOURCED_FROM copy of a pulse that is not public carries none of the pulse's text
+    #      (the copy is written with the edge: the first pulse of each edge is judged).
+    rep.add(
+        "restricted_pulse_copies_withheld",
+        *rgc.pulse_copies_verdict(_one(rgc.PULSE_COPIES_QUERY, rgc.pulse_copies_params())),
+    )
+
+    # 17h. Every alienvault_otx: / cisa_ics: record an item's SOURCED_FROM cites has its report node; with
+    #      --report-state the records on report_pending and report_not_in_misp are excluded and listed.
+    excluded = rgc.excluded_refs(report_state) if report_state is not None else []
+    ok, detail = rgc.refs_resolve_verdict(
+        _post(rgc.REFS_RESOLVE_QUERY, rgc.refs_resolve_params(excluded)),
+        state_given=report_state is not None,
+        state=report_state,
+    )
+    rep.add("report_refs_resolve", ok, detail)
+
+    # 17u. Closed schema: an EdgeGuard report node holds no key outside its label's schema.
+    rep.add(
+        "report_closed_schema",
+        *rgc.closed_schema_verdict(
+            {label: _one(rgc.CLOSED_SCHEMA_QUERIES[label], rgc.node_params(label)) for label in labels}
+        ),
+    )
+
+
 def run_checks(
     require_ics: bool,
     require_cisa_ics: bool,
     require_malwarebazaar: bool = False,
     require_otx_industries: bool = False,
     require_cve_source_facts: bool = False,
+    *,
+    require_otx_reports: bool = False,
+    report_state: Optional[Dict[str, Dict[str, Any]]] = None,
+    sync_cutoff: Optional[str] = None,
 ) -> Report:
     rep = Report()
 
@@ -1816,9 +1960,12 @@ def run_checks(
     rep.add("actor_merges_recorded", None, r, mandatory=False)
 
     # 10. CISA ICS advisories: mandatory with --require-cisa-ics; otherwise the source is judged with
-    #     the other default sources (15., a warning when it delivered nothing).
+    #     the other default sources (15., a warning when it delivered nothing). 2026-11-28: the edges of the
+    #     source's CVE and Vulnerability items only; the advisory nodes' own edges (one per record) would pass a
+    #     graph whose CVE items were all lost.
     r = _one(
-        "OPTIONAL MATCH (s:Source {source_id: 'cisa_ics'}) RETURN s IS NOT NULL AS present, COUNT { (s)<-[:SOURCED_FROM]-() } AS edges"
+        "OPTIONAL MATCH (s:Source {source_id: 'cisa_ics'}) RETURN s IS NOT NULL AS present, "
+        "COUNT { (s)<-[:SOURCED_FROM]-(c) WHERE c:CVE OR c:Vulnerability } AS edges"
     )
     rep.add(
         "cisa_ics_source_present",
@@ -2394,7 +2541,9 @@ def run_checks(
     #     is skipped by design without its API key, a flag-guarded one without its flag (judged by
     #     ``--require-malwarebazaar``); both are only listed. CISA ICS is a default source (on unless
     #     ``EDGEGUARD_ENABLE_CISA_ICS=false``); ``--require-cisa-ics`` also makes its presence mandatory.
-    delivered = {x.get("source_id"): x.get("sourced_from") or 0 for x in source_rows}
+    #     2026-11-28: a source delivered when its items' edges reached the graph (``item_sourced_from``); the edges
+    #     of its report nodes do not count.
+    delivered = {x.get("source_id"): x.get("item_sourced_from") or 0 for x in source_rows}
     silent = [s for s in DEFAULT_SOURCES if not delivered.get(s)]
     rep.add(
         "default_sources_delivered",
@@ -2410,12 +2559,58 @@ def run_checks(
 
     # 16. Ranked descriptions and indicator aging (2026-10-16).
     _ranked_description_and_aging_checks(rep)
+    # 17. The report nodes (2026-11-28; checks 17a-17h, 17u).
+    _report_node_checks(
+        rep,
+        source_rows,
+        require_otx_reports=require_otx_reports,
+        require_cisa_ics=require_cisa_ics,
+        report_state=report_state,
+        sync_cutoff=sync_cutoff,
+    )
+
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
     _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])
 
     # 17v, 17x, 17y. The list-source facts on the SOURCED_FROM edges and the Indicator nodes (2026-11-28).
     _list_source_fact_checks(rep, source_rows)
     return rep
+
+
+class StateFileError(ValueError):
+    """A ``--report-state`` or ``--sync-state`` file that cannot be read as such."""
+
+
+def load_report_state(path: str) -> Dict[str, Dict[str, Any]]:
+    """The collectors' record lists of a checkpoint file (``--report-state``, ``checkpoints/baseline_checkpoint.json``):
+    ``report_graph_checks.report_state_refs`` of its JSON. Raises StateFileError when it cannot be read or is not a
+    JSON object (the error names the file and the error type only)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise StateFileError(f"{path}: {type(exc).__name__}") from None
+    if not isinstance(data, dict):
+        raise StateFileError(f"{path}: not a JSON object")
+    return rgc.report_state_refs(data)
+
+
+def load_sync_cutoff(path: str) -> str:
+    """The ``last_sync`` of a sync state file (``--sync-state``; the file the sync stamps after a successful run) as
+    an ISO 8601 time with a zone. Raises StateFileError when it cannot be read or holds none."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise StateFileError(f"{path}: {type(exc).__name__}") from None
+    value = data.get("last_sync") if isinstance(data, dict) else None
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except ValueError:
+        raise StateFileError(f"{path}: no last_sync time") from None
+    if stamp.tzinfo is None:
+        raise StateFileError(f"{path}: last_sync has no time zone")
+    return stamp.isoformat()
 
 
 def main() -> int:
@@ -2439,6 +2634,22 @@ def main() -> int:
         help="after a fresh baseline or a Neo4j rebuild from a MISP written with the CVE source facts: fail (not warn) "
         "when a KEV CVE lacks KEV's facts or a CVSS sub-node NVD no longer asserts carries a scorer",
     )
+    ap.add_argument(
+        "--require-otx-reports",
+        action="store_true",
+        help="fail if the graph holds no ThreatReport node (the OTX pulses' report records did not reach the graph)",
+    )
+    ap.add_argument(
+        "--report-state",
+        metavar="PATH",
+        help="the checkpoint JSON (checkpoints/baseline_checkpoint.json): check 17h excludes and lists the records "
+        "on the collectors' report_pending and report_not_in_misp lists",
+    )
+    ap.add_argument(
+        "--sync-state",
+        metavar="PATH",
+        help="the sync state file: its last_sync is reported as the time up to which MISP's records are synced",
+    )
     args = ap.parse_args()
 
     try:
@@ -2447,12 +2658,21 @@ def main() -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     try:
+        report_state = load_report_state(args.report_state) if args.report_state else None
+        sync_cutoff = load_sync_cutoff(args.sync_state) if args.sync_state else None
+    except StateFileError as exc:
+        print(f"ERROR: cannot read {exc}", file=sys.stderr)
+        return 2
+    try:
         rep = run_checks(
             args.require_ics,
             args.require_cisa_ics,
             args.require_malwarebazaar,
             args.require_otx_industries,
             args.require_cve_source_facts,
+            require_otx_reports=args.require_otx_reports,
+            report_state=report_state,
+            sync_cutoff=sync_cutoff,
         )
     except (urllib.error.URLError, OSError, RuntimeError) as exc:
         print(f"ERROR: cannot query {url}: {exc}", file=sys.stderr)

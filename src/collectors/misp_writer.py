@@ -5905,9 +5905,11 @@ class MISPWriter:
         Returns the stats: ``reports_added``, ``reports_updated``, ``reports_unchanged``, ``reports_failed``
         (``reports_foreign`` among them), ``reports_deleted_in_misp``, ``report_tag_drift``,
         ``reports_skipped``; ``settled`` (the ``record_ref`` of every record MISP now holds as the record says,
-        or deleted and respected), ``failed`` (``{"record_ref", "reason", "permanent"}``), ``skipped``
-        (``{"record_ref", "reason"}``, not tried) and ``event_id``. ``report_records.note_report_push`` keeps
-        the failed and skipped records on the source's ``report_pending`` list.
+        or deleted and respected), ``deleted_in_misp_refs`` (2026-11-28: those of ``settled`` deleted in MISP),
+        ``failed`` (``{"record_ref", "reason", "permanent"}``, with ``"foreign": True`` for a report in a foreign
+        event), ``skipped`` (``{"record_ref", "reason"}``, not tried) and ``event_id``.
+        ``report_records.note_report_push`` keeps the failed and skipped records on the source's ``report_pending``
+        list, and those MISP will not hold (deleted there, foreign) on its ``report_not_in_misp`` list.
         """
         label = report_records.report_label(source)
         stats: Dict[str, Any] = {
@@ -5924,6 +5926,7 @@ class MISPWriter:
             "settled": [],
             "failed": [],
             "skipped": [],
+            "deleted_in_misp_refs": [],
         }
         chosen: Dict[str, Dict[str, Any]] = {}
         for given in records or []:
@@ -6028,9 +6031,11 @@ class MISPWriter:
             if kind in ("added", "updated", "unchanged", "deleted"):
                 stats["reports_deleted_in_misp" if kind == "deleted" else f"reports_{kind}"] += 1
                 stats["settled"].append(ref)
+                if kind == "deleted":
+                    stats["deleted_in_misp_refs"].append(ref)
             elif kind == "foreign":
                 stats["reports_foreign"] += 1
-                self._report_failed(stats, ref, reason, True)
+                self._report_failed(stats, ref, reason, True, foreign=True)
             else:
                 self._report_failed(stats, ref, reason, False)
             if kind == "failed" and transient:
@@ -6041,9 +6046,12 @@ class MISPWriter:
                 self._misp_push_failing_since = None
 
     @staticmethod
-    def _report_failed(stats: Dict[str, Any], ref: str, reason: str, permanent: bool) -> None:
+    def _report_failed(stats: Dict[str, Any], ref: str, reason: str, permanent: bool, *, foreign: bool = False) -> None:
         stats["reports_failed"] += 1
-        stats["failed"].append({"record_ref": ref, "reason": reason, "permanent": permanent})
+        failure: Dict[str, Any] = {"record_ref": ref, "reason": reason, "permanent": permanent}
+        if foreign:
+            failure["foreign"] = True
+        stats["failed"].append(failure)
 
     @staticmethod
     def _skip_reports(stats: Dict[str, Any], records: Sequence[Mapping[str, Any]], reason: str) -> None:

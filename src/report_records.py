@@ -24,7 +24,9 @@ MISP → Neo4j sync reads it back into report nodes (``report_nodes``). This mod
   (``report_event_info_pattern``);
 * the ``report_pending`` list (``note_report_push``, ``update_report_pending``): per source, the records
   whose push failed, kept in the collector's incremental state on baselines and scheduled runs until a
-  push settles them or they are given up (``EDGEGUARD_REPORT_PENDING_MAX_DAYS``, ``[REPORT-GAVE-UP]``);
+  push settles them or they are given up (``EDGEGUARD_REPORT_PENDING_MAX_DAYS``, ``[REPORT-GAVE-UP]``); beside it the
+  ``report_not_in_misp`` list (``NOT_IN_MISP_STATE_KEY``): the records MISP will not hold (given up, in a foreign
+  event, deleted in MISP, failing for good), which the graph's checks exclude from the records items cite;
 * what the sync reads back (2026-11-28): the rows of an event's reports as MISP answers them
   (``report_rows``: the event view's flat ``EventReport`` list or the ``/eventReports/index`` answer), whether a
   row is soft-deleted (``report_deleted_state``, three-valued), the writer's organisation in a
@@ -1310,6 +1312,18 @@ def report_tlp_tag_mismatch(record_tlp: Any, report_tag_tlp: Optional[str]) -> b
 PENDING_STATE_KEY = "report_pending"
 _PENDING_REASON_MAX = 300
 _GAVE_UP_PER_LINE = 50
+# Beside it (2026-11-28), per source, the records MISP will not hold as the record says and no push tries again:
+# ``report_not_in_misp`` in the same incremental state, the newest ``NOT_IN_MISP_MAX`` entries
+# ``{record_ref, reason, at}``. ``reason`` is ``given_up`` (the pending list gave the record up), ``foreign`` (its
+# uuid is a report in an event that is not one of the source's EdgeGuard events), ``deleted_in_misp`` (deleted in
+# MISP, which the writer respects) or ``permanent`` (any other failure that can never succeed: the record cannot be
+# built, the OTX pulse answers HTTP 404, the CISA file names another advisory). An entry leaves the list when a later
+# push settles its record in MISP. The graph's checks read the list (acceptance check 17h with ``--report-state``,
+# the postcheck's INV-7): the items of such a record cite a record the graph does not hold, legitimately. The fresh
+# baseline's wipe clears it with the rest of the incremental state.
+NOT_IN_MISP_STATE_KEY = "report_not_in_misp"
+NOT_IN_MISP_MAX = 1000
+NOT_IN_MISP_REASONS: Tuple[str, ...] = ("given_up", "foreign", "deleted_in_misp", "permanent")
 
 
 def pending_state_source(source: str) -> str:
@@ -1513,6 +1527,80 @@ def _record_pending_metrics(source: str, entries: List[Dict[str, Any]], given_up
         logger.debug("report_pending metrics not recorded: %s", exc)
 
 
+def _not_in_misp_entries(raw: Any, source: str, now: datetime) -> List[Dict[str, Any]]:
+    """The stored ``report_not_in_misp`` list, copied: entries whose ``record_ref`` belongs to *source*, the first of
+    each; a reason outside ``NOT_IN_MISP_REASONS`` reads ``permanent``, an ``at`` that does not read *now*."""
+    if not isinstance(raw, list):
+        return []
+    entries: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    prefix = f"{source}:"
+    for entry in raw:
+        ref = entry.get("record_ref") if isinstance(entry, dict) else None
+        if not isinstance(ref, str) or not ref.startswith(prefix) or len(ref) <= len(prefix) or ref in seen:
+            continue
+        seen.add(ref)
+        reason = entry.get("reason")
+        at = iso_datetime(entry.get("at"))
+        entries.append(
+            {
+                "record_ref": ref,
+                "reason": reason if reason in NOT_IN_MISP_REASONS else "permanent",
+                "at": _utc_iso(at or now),
+            }
+        )
+    return entries
+
+
+def load_report_not_in_misp(source: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """The ``report_not_in_misp`` list of *source* as stored (copied and checked, ``_not_in_misp_entries``)."""
+    from baseline_checkpoint import get_source_incremental
+
+    now = now or datetime.now(timezone.utc)
+    return _not_in_misp_entries(
+        get_source_incremental(pending_state_source(source)).get(NOT_IN_MISP_STATE_KEY), source, now
+    )
+
+
+class NotInMispSettled(NamedTuple):
+    """The ``report_not_in_misp`` list after a push (``settle_not_in_misp``)."""
+
+    entries: List[Dict[str, Any]]  # newest first, at most NOT_IN_MISP_MAX
+    added: List[str]  # records put on the list now (or whose entry was renewed)
+    removed: List[str]  # records a push settled in MISP
+    dropped: List[str]  # the oldest entries beyond NOT_IN_MISP_MAX
+
+
+def settle_not_in_misp(
+    entries: List[Dict[str, Any]],
+    *,
+    added: Iterable[Tuple[str, str]] = (),
+    settled: Iterable[str] = (),
+    now: datetime,
+    limit: Optional[int] = None,
+) -> NotInMispSettled:
+    """The list after a push. *settled*: records MISP now holds as the record says: taken off. *added*:
+    ``(record_ref, reason)`` of records MISP will not hold: put on with ``at`` *now* (an entry on the list takes the
+    new reason and time). Kept newest first, at most *limit* (default ``NOT_IN_MISP_MAX``) entries; the oldest beyond
+    it are dropped and named."""
+    by_ref: Dict[str, Dict[str, Any]] = {e["record_ref"]: dict(e) for e in entries}
+    now_iso = _utc_iso(now)
+    new: Dict[str, str] = {}
+    for ref, reason in added:
+        if isinstance(ref, str) and ref:
+            new[ref] = reason if reason in NOT_IN_MISP_REASONS else "permanent"
+    removed = [ref for ref in dict.fromkeys(settled) if ref not in new and by_ref.pop(ref, None) is not None]
+    for ref, reason in new.items():
+        by_ref[ref] = {"record_ref": ref, "reason": reason, "at": now_iso}
+    ordered = sorted(
+        by_ref.values(),
+        key=lambda e: (iso_datetime(e["at"]) or datetime.min.replace(tzinfo=timezone.utc), e["record_ref"]),
+        reverse=True,
+    )
+    keep = max(0, int(NOT_IN_MISP_MAX if limit is None else limit))
+    return NotInMispSettled(ordered[:keep], list(new), removed, [e["record_ref"] for e in ordered[keep:]])
+
+
 def update_report_pending(
     source: str,
     *,
@@ -1522,29 +1610,69 @@ def update_report_pending(
     permanent: Iterable[str] = (),
     fetch_failed: Iterable[Tuple[str, str]] = (),
     fetched: Iterable[str] = (),
+    not_in_misp: Iterable[Tuple[str, str]] = (),
     now: Optional[datetime] = None,
 ) -> PendingSettled:
     """Settle *source*'s ``report_pending`` list (``settle_report_pending``) and store it in the incremental
     state of the source's collector, with ``EDGEGUARD_REPORT_PENDING_MAX_DAYS``. Records given up are named
-    in ERROR ``[REPORT-GAVE-UP]`` lines; the metrics follow the list."""
+    in ERROR ``[REPORT-GAVE-UP]`` lines; the metrics follow the list.
+
+    In the same save, the ``report_not_in_misp`` list (``settle_not_in_misp``) takes the records given up
+    (``given_up``), the *permanent* ones (the reason *not_in_misp* gives them, else ``permanent``) and the other
+    records of *not_in_misp* (``(record_ref, reason)``: a record deleted in MISP is ``settled`` and listed here), and
+    loses the *settled* records not among them."""
     from baseline_checkpoint import update_source_incremental
     from config import report_pending_max_days
 
     now = now or datetime.now(timezone.utc)
     max_days = report_pending_max_days()
     entries = load_report_pending(source, now)
+    permanent = list(permanent)
+    settled = list(settled)
     result = settle_report_pending(
         entries,
-        settled=list(settled),
+        settled=settled,
         failed=list(failed),
         skipped=list(skipped),
-        permanent=list(permanent),
+        permanent=permanent,
         fetch_failed=list(fetch_failed),
         fetched=list(fetched),
         now=now,
         max_days=max_days,
     )
-    update_source_incremental(pending_state_source(source), **{PENDING_STATE_KEY: result.entries})
+    reasons = {ref: reason for ref, reason in not_in_misp if isinstance(ref, str)}
+    added = [(e["record_ref"], "given_up") for e in result.given_up]
+    added += [(ref, reasons.get(ref, "permanent")) for ref in permanent]
+    permanent_refs = set(permanent)
+    added += [(ref, reason) for ref, reason in reasons.items() if ref not in permanent_refs]
+    outside = settle_not_in_misp(load_report_not_in_misp(source, now), added=added, settled=settled, now=now)
+    update_source_incremental(
+        pending_state_source(source),
+        **{PENDING_STATE_KEY: result.entries, NOT_IN_MISP_STATE_KEY: outside.entries},
+    )
+    if outside.added or outside.removed or outside.dropped:
+        logger.log(
+            logging.WARNING if outside.added else logging.INFO,
+            "[REPORT-NOT-IN-MISP] %s: %d record(s) MISP will not hold (%d added, %d settled again, %d oldest dropped "
+            "beyond %d)%s",
+            source,
+            len(outside.entries),
+            len(outside.added),
+            len(outside.removed),
+            len(outside.dropped),
+            NOT_IN_MISP_MAX,
+            (": " + ", ".join(outside.added[:50]) + (" ..." if len(outside.added) > 50 else ""))
+            if outside.added
+            else "",
+        )
+    if outside.dropped:
+        logger.warning(
+            "[REPORT-NOT-IN-MISP] %s: %d oldest entries dropped from the list (at most %d kept): %s",
+            source,
+            len(outside.dropped),
+            NOT_IN_MISP_MAX,
+            ", ".join(outside.dropped[:50]) + (" ..." if len(outside.dropped) > 50 else ""),
+        )
     if result.given_up:
         _log_given_up(source, result.given_up, max_days)
     if result.added or result.still or result.cleared:
@@ -1562,8 +1690,12 @@ def update_report_pending(
 
 
 def note_report_push(source: str, stats: Mapping[str, Any], *, now: Optional[datetime] = None) -> PendingSettled:
-    """``update_report_pending`` with the outcome of ``MISPWriter.push_reports`` (its stats dict)."""
+    """``update_report_pending`` with the outcome of ``MISPWriter.push_reports`` (its stats dict): the records it
+    reports deleted in MISP (``deleted_in_misp_refs``) and in a foreign event (a failure marked ``foreign``) go on
+    ``report_not_in_misp`` with that reason."""
     failed = [f for f in stats.get("failed") or [] if isinstance(f, Mapping) and f.get("record_ref")]
+    not_in_misp = [(ref, "deleted_in_misp") for ref in stats.get("deleted_in_misp_refs") or [] if isinstance(ref, str)]
+    not_in_misp += [(f["record_ref"], "foreign") for f in failed if f.get("permanent") and f.get("foreign")]
     return update_report_pending(
         source,
         settled=[r for r in stats.get("settled") or [] if isinstance(r, str)],
@@ -1574,5 +1706,6 @@ def note_report_push(source: str, stats: Mapping[str, Any], *, now: Optional[dat
             if isinstance(s, Mapping) and s.get("record_ref")
         ],
         permanent=[f["record_ref"] for f in failed if f.get("permanent")],
+        not_in_misp=not_in_misp,
         now=now,
     )

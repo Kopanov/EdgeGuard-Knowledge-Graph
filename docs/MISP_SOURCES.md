@@ -251,6 +251,16 @@ The logs carry uuid, `record_ref`, lengths and SHA-256 only, never content or MI
 - Gauges: `edgeguard_report_pending_records` and `edgeguard_report_pending_oldest_failure_timestamp_seconds`; counter: `edgeguard_report_pending_given_up_total`.
 - The fresh baseline's wipe clears the list with MISP, which frees every report uuid.
 
+**`report_not_in_misp`.** Beside `report_pending`, in the same incremental state, each source keeps the records MISP
+will not hold as the record says and no push tries again, the newest 1,000 entries `{record_ref, reason, at}`:
+`given_up` (the pending list gave the record up), `foreign` (its uuid is a report in an event that is not one of the
+source's EdgeGuard events), `deleted_in_misp` (deleted in MISP: `push_reports` respects the deletion and names the
+record in `deleted_in_misp_refs`) and `permanent` (any other failure that can never succeed: the record cannot be
+built, the OTX pulse answers HTTP 404, a CISA file names another advisory). A later push that settles the record takes
+it off. `[REPORT-NOT-IN-MISP]` lines name the records added and the oldest dropped beyond 1,000. The graph's checks
+leave these records out of the records an item cites (the acceptance script with `--report-state`, the baseline
+postcheck's INV-7), and `edgeguard checkpoint status` lists them. The fresh baseline's wipe clears the list too.
+
 **Read-only preflight.** `MISPWriter.report_preflight()` checks the writer key and writes nothing:
 
 - its role has `perm_tagger`, without which MISP drops every report tag;
@@ -307,6 +317,7 @@ _Last updated: 2026-11-28_
 
 - 2026-11-28 — `NVD_META`: the sync lifts the source facts (NVD's analysis state, tagged references, CNA pairs, CVSS scorers and CWE names; KEV's notes, CWE ids, forensic-triage flag, vendor, product and short description); `cwe_names_version`, `version_constraints` and a CISA ICS record's vendor and product stay in MISP.
 - 2026-11-28 — Metadata comment prefixes: the sync reads the list-source `TF_META` fields into the graph through `src/feed_facts.py` (the lure file names stay in MISP); `raw_data.pulse_name` is OTX's only on edges created since (a rebuild removes earlier copies; the text said the list-source fields were not read by the sync).
+- 2026-11-28 — `report_not_in_misp`: per source, beside `report_pending`, the records MISP will not hold (given up, foreign, deleted in MISP, failing for good), for the graph's checks; `push_reports` returns the records deleted in MISP (`deleted_in_misp_refs`) and marks a foreign report's failure (`foreign`).
 - 2026-11-08 — ATT&CK attributes: malware and tools carry the `mitre-software` galaxy cluster tag when the MISP has that galaxy enabled (`mitre-malware` / `mitre-tool` otherwise); MISP keeps a platform tag's casing across event wipes.
 - 2026-11-08 — OTX report records list exactly the `[MISP type, value]` pairs the push sends: a defanged value refanged as MISP refangs it (the record named the value as the pulse gave it), a URL repeated with another case of its scheme or host once (`indicator_count` counted it twice). `OTX_META` lists hold no blank item (`[""]` was copied as given).
 - 2026-11-08 — CISA ICS Advisories is active by default (`EDGEGUARD_ENABLE_CISA_ICS` defaults to `true`; `false` turns it off): 11 active sources, 1 flag-guarded. Read-only preflight: it logs `[REPORT-PREFLIGHT]`, and the operator runs it before a baseline (the RUNBOOK gives the command).
