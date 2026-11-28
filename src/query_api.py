@@ -1330,7 +1330,9 @@ def _report_view(node: Any, labels: Any) -> Dict[str, Any]:
     labels) fails closed: the restricted keys both labels share, ``text_withheld`` true."""
     view = _node_props(node, labels if labels else None)
     if "text_withheld" not in view:
-        view = api_projection({**view, "record_ref": view.get("record_ref")}, ())
+        # A ``record_ref`` key makes ``api_projection`` treat it as a report of no known label (fail closed).
+        view = api_projection({**view, "record_ref": None}, ())
+        view.pop("record_ref", None)
     return view
 
 

@@ -1147,3 +1147,15 @@ def test_rest_returns_the_list_source_cve_and_attack_properties_as_stored(monkey
     (node,) = body.get("vulnerabilities") or body.get("indicators") or body.get("threats")
     for key, value in _PR7_PR13_PROPERTIES[label].items():
         assert node[key] == value, key
+
+
+def test_a_node_in_a_report_slot_that_is_no_report_node_fails_closed(monkeypatch):
+    """A row whose report column holds a node without a report label or ``record_ref`` (no statement gives one)
+    shows only the restricted keys both labels share, ``text_withheld`` true."""
+    stray = {"title": "stray title", "summary": "stray", "uuid": "u-stray", "tlp": "white", "record_digest": "d"}
+    client, _session = _rest(monkeypatch, lambda q, p: [{"report": stray, "labels": []}])
+    body = client.get("/reports/alienvault_otx:6759e5dfca3e1d4cf399f586").json()
+    assert body == {
+        "report": {"uuid": "u-stray", "tlp": "white", "text_withheld": True},
+        "links": [],
+    }
