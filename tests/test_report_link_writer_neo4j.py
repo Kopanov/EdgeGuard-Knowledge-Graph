@@ -593,3 +593,40 @@ def test_a_record_whose_rebuild_fails_keeps_its_links_and_link_state(client, raw
         assert node[key] == a_node[key], key
     assert [e["target"] for e in _edges(raw_driver, b["record_ref"], RI)] == ["203.0.113.1"]
     assert _report(raw_driver, b["record_ref"])["links_pending"] is False
+
+
+def test_unresolved_members_set_the_retry_backoff_and_a_version_change_resets_it(client, raw_driver):
+    """PR5-7 item 3, written by the link state: a rebuild that leaves members unresolved counts
+    ``links_retry_count`` up and waits min(2 ** count, 30) days (``links_retry_after``); a rebuild after the node's
+    versions changed counts from 1 again; once every member resolves both are cleared."""
+    _indicator(raw_driver, "ipv4", "203.0.113.1")
+    record = _record(indicators=[["ip-dst", "203.0.113.1"], ["ip-dst", "203.0.113.7"]], indicator_count=2)
+    ref = record["record_ref"]
+    _write_node(client, raw_driver, record)
+
+    def retry_days() -> Tuple[int, int, float]:
+        row = _run(
+            raw_driver,
+            "MATCH (r:ThreatReport {record_ref: $ref}) RETURN r.links_retry_count AS n, r.unresolved_total AS total, "
+            "duration.inSeconds(r.links_updated_at, r.links_retry_after).seconds / 86400.0 AS days",
+            ref=ref,
+        )[0]
+        return row["n"], row["total"], row["days"]
+
+    plan = rl.plan_links(record, _ctx(), misp_event_ids=["137"])
+    client.write_report_links([plan])
+    assert retry_days() == (1, 1, pytest.approx(2.0, abs=0.01))
+    for expected_count, expected_days in ((2, 4.0), (3, 8.0), (4, 16.0), (5, 30.0), (6, 30.0)):
+        client.write_report_links([plan], rebuild={ref: [RI]})
+        assert retry_days() == (expected_count, 1, pytest.approx(expected_days, abs=0.01))
+
+    revised = _record(indicators=[["ip-dst", "203.0.113.7"]], indicator_count=1)
+    _write_node(client, raw_driver, revised)
+    client.write_report_links([rl.plan_links(revised, _ctx(), misp_event_ids=["137"])])
+    assert retry_days() == (1, 1, pytest.approx(2.0, abs=0.01)), "the record changed: the backoff starts again"
+
+    _indicator(raw_driver, "ipv4", "203.0.113.7")
+    client.write_report_links([rl.plan_links(revised, _ctx(), misp_event_ids=["137"])], rebuild={ref: [RI]})
+    node = _report(raw_driver, ref)
+    assert node["links_retry_count"] == 0 and "links_retry_after" not in node and node["unresolved_total"] == 0
+    assert node["indicators_linked"] == 1 and node["unresolved_indicators"] == 0
