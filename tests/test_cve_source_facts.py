@@ -108,6 +108,22 @@ class TestTaggedLists:
         assert len(_expected_tagged("CVE-2023-44487", ["Patch"])) == 22 and rapid["patch_urls_truncated"] is True
         assert len(bash["exploit_urls"]) == len(rapid["patch_urls"]) == 5
 
+    def test_the_real_advisory_list_exactly_at_the_cap_is_whole(self):
+        """The test MISP's NVD record of CVE-2026-6785 has exactly ``TAGGED_URLS_CAP`` advisory URLs: not cut."""
+        values = facts.tagged_url_lists(facts.references(_live_meta("nvd", "CVE-2026-6785"))[0])[0]
+        assert len(values["advisory_urls"]) == facts.TAGGED_URLS_CAP and values["advisory_urls_truncated"] is False
+
+    @pytest.mark.parametrize(
+        "tag, field", [("Exploit", "exploit_urls"), ("Patch", "patch_urls"), ("Vendor Advisory", "advisory_urls")]
+    )
+    def test_the_flag_at_the_cap_and_one_over(self, tag, field):
+        # constructed: exactly the cap of URLs with the tag, then one more
+        urls = [f"https://example.org/{field}/{i}" for i in range(facts.TAGGED_URLS_CAP + 1)]
+        at_cap = facts.tagged_url_lists([(u, (tag,)) for u in urls[:-1]])[0]
+        assert at_cap[field] == urls[:-1] and at_cap[f"{field}_truncated"] is False
+        over = facts.tagged_url_lists([(u, (tag,)) for u in urls])[0]
+        assert over[field] == urls[:-1] and over[f"{field}_truncated"] is True
+
     def test_vendor_advisories_come_before_third_party_ones(self):
         values = facts.tagged_url_lists(facts.references(_nvd_meta("CVE-2024-3400"))[0])[0]
         tags = _raw_tags("CVE-2024-3400")
@@ -183,6 +199,44 @@ class TestReferenceUrls:
         meta["reference_urls"] = legacy[:3] + [legacy[0], "https://example.org/" + "x" * 500]
         urls, truncated, skipped = facts.ordered_reference_urls(facts.references(meta)[0], meta["reference_urls"])
         assert urls == legacy[:3] and truncated is False and skipped == 1
+
+    def test_a_full_legacy_list_may_have_been_cut_upstream(self):
+        """A pre-2026-11-07 copy of CVE-2014-6271 (``references`` removed: the collector's first 10 of NVD's 171
+        URLs): whether NVD listed more is unknown, so the record gives no ``reference_urls_truncated``."""
+        meta = dict(_nvd_meta("CVE-2014-6271"))
+        assert facts.nvd_facts(meta)[0]["reference_urls_truncated"] is True and len(meta["references"]) == 171
+        meta.pop("references")
+        assert len(meta["reference_urls"]) == facts.REFERENCE_URLS_CAP
+        found, urls, _ = facts.nvd_facts(meta)
+        assert found["reference_urls_truncated"] is None and urls == meta["reference_urls"]
+
+    def test_the_real_list_exactly_at_the_cap_is_whole(self):
+        """The test MISP's NVD record of CVE-2026-64370 has exactly ``REFERENCE_URLS_CAP`` reference URLs."""
+        meta = _live_meta("nvd", "CVE-2026-64370")
+        urls, truncated, skipped = facts.ordered_reference_urls(facts.references(meta)[0], meta.get("reference_urls"))
+        assert len(urls) == facts.REFERENCE_URLS_CAP and truncated is False and skipped == 0
+        assert facts.nvd_facts(meta)[0]["reference_urls_truncated"] is False
+
+    def test_the_flag_at_the_cap_and_one_over(self):
+        # constructed: exactly the cap of references, then one more; the legacy form of each
+        urls = [f"https://example.org/ref/{i}" for i in range(facts.REFERENCE_URLS_CAP + 1)]
+        cap = facts.REFERENCE_URLS_CAP
+        assert facts.ordered_reference_urls([(u, ()) for u in urls[:-1]], None) == (urls[:-1], False, 0)
+        assert facts.ordered_reference_urls([(u, ()) for u in urls], None) == (urls[:cap], True, 0)
+        # legacy: fewer than the collector's cap is whole; the cap may be cut upstream; more distinct ones were cut
+        assert facts.ordered_reference_urls(None, urls[: cap - 1]) == (urls[: cap - 1], False, 0)
+        assert facts.ordered_reference_urls(None, urls[:cap]) == (urls[:cap], None, 0)
+        assert facts.ordered_reference_urls(None, urls) == (urls[:cap], True, 0)
+        # the collector's raw list is counted before de-duplication
+        assert facts.ordered_reference_urls(None, urls[: cap - 1] + [urls[0]]) == (urls[: cap - 1], None, 0)
+
+    def test_another_records_list_keeps_the_same_bound(self):
+        # constructed: eleven advisory URLs, one listed twice, one over 500 characters
+        urls = [f"https://www.cisa.gov/news-events/ics-advisories/icsa-26-281-{i:02d}" for i in range(1, 12)]
+        long_url = "https://example.org/" + "x" * 500
+        assert facts.record_reference_urls(urls[:10]) == (urls[:10], 0)
+        assert facts.record_reference_urls(urls + [urls[0], long_url]) == (urls[:10], 2)
+        assert facts.record_reference_urls(None) == ([], 0) and facts.record_reference_urls("x") == ([], 0)
 
 
 # ------------------------------------------------------------------------------------------ CNA names
@@ -474,6 +528,44 @@ class TestSyncParse:
         assert self._live("cisa_ics", "CVE-1999-0524")["reference_urls"] == [
             "https://www.cisa.gov/news-events/ics-advisories/icsa-25-105-08"
         ]
+
+    def test_an_ics_cve_named_by_eleven_advisories_keeps_ten_urls(self):
+        """A CVE that 11 advisories name (constructed: the sample advisory's item for CVE-2026-32645 as 11
+        advisories, each with its own cisa.gov URL) through ``merge_items_per_cve``, MISPWriter and the sync: MISP
+        holds the 11 URLs, the node gets 10 (``reference_urls``' bound) and the one left out is counted."""
+        import copy
+        from unittest.mock import MagicMock
+
+        from test_cisa_ics_collector import SAMPLE_ADVISORY
+
+        import neo4j_client as nc
+        from collectors.cisa_ics_collector import CISAICSCollector, merge_items_per_cve
+        from run_misp_to_neo4j import MISPToNeo4jSync
+        from source_registry import cisa_ics_advisory_url
+
+        items, _ = CISAICSCollector(misp_writer=MagicMock()).parse_advisory(
+            copy.deepcopy(SAMPLE_ADVISORY), "2026/icsa-26-281-01.json"
+        )
+        (item,) = [i for i in items if i["cve_id"] == "CVE-2026-32645"]
+        copies = []
+        for n in range(1, 12):
+            advisory_id = f"ICSA-26-281-{n:02d}"
+            url = cisa_ics_advisory_url(advisory_id)
+            copies.append(
+                dict(copy.deepcopy(item), advisory_id=advisory_id, advisory_ids=[advisory_id], reference_urls=[url])
+            )
+        (merged,) = merge_items_per_cve(copies)
+        attribute = WRITER.create_vulnerability_attribute(merged)
+        assert len(nvd_meta_of_comment(attribute["comment"])["reference_urls"]) == 11, "MISP holds every URL"
+        attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, "CVE-2026-32645ics")), event_id="140", timestamp="1")
+        sync = MISPToNeo4jSync(neo4j_client=MagicMock())
+        parsed, _ = sync.parse_attribute(attribute, {"id": "140", "info": "EdgeGuard-cisa_ics-2026-11-28", "Tag": []})
+        assert parsed is not None and parsed["nvd_record"] is False
+        assert parsed["reference_urls"] == sorted(merged["reference_urls"])[:10]
+        assert "reference_urls_truncated" not in parsed, "an NVD-only fact"
+        assert sync.stats["cve_source_values_skipped"] == {"reference_urls": 1}
+        extra, fill = nc._cve_node_props(parsed, "cisa_ics")
+        assert len({**extra, **fill}["reference_urls"]) == 10
 
     def test_a_real_otx_item_carries_no_owned_fact(self):
         item = self._live("alienvault_otx", "CVE-2026-105133")

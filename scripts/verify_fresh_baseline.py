@@ -864,6 +864,10 @@ _SOURCE_FACT_BOUNDS: Dict[str, Dict[str, Tuple[Optional[int], int]]] = {
     },
     "CVSS": {"scored_by": (None, 128), "score_type": (None, 32)},
 }
+# A Tool's ``aliases`` (only ``merge_tool`` writes them): ``merge_node_with_source``'s bounds per write (50 items of
+# at most 200 characters). Judged on Tools only: the actor and twin alias merges may grow a ThreatActor's or a
+# Malware's list past 50.
+_TOOL_ALIASES_BOUND = (50, 200)
 # A ``<list>_truncated`` flag and its list, which a true flag holds at its cap.
 _TRUNCATED_LISTS = {
     "exploit_urls_truncated": "exploit_urls",
@@ -904,11 +908,12 @@ def _bound_violation_items(var: str, bounds: Mapping[str, Tuple[Optional[int], i
     return items
 
 
-def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) -> None:
+def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool, graph_nodes: Any) -> None:
     """Group 17w (2026-11-28): the CVE and ATT&CK source facts. ``require_cve_source_facts``
     (``--require-cve-source-facts``, after a fresh baseline or a Neo4j rebuild from a MISP written with the source
     facts) turns the two clauses that hold only on a freshly built graph (17w4's KEV facts on every KEV CVE, 17w5's
-    no scorer on a sub-node NVD has left) from warnings into failures."""
+    no scorer on a sub-node NVD has left) from warnings into failures. ``graph_nodes``: the inventory's node count,
+    the set 17w6's first clause judges (every node)."""
     labels = list(_RANKED_DESCRIPTION_LABELS)
     # 17w1: every ranked description carries both flags, and they agree with the text (Neo4j's ``size`` counts code
     # points, as Python's ``len``). Not vacuous: NVD's and MITRE's texts include cut ones on a real graph.
@@ -1052,13 +1057,18 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
 
     # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every MITRE node with an id;
     # the shares of techniques with platforms and of groups and software with domains (warnings); a tool alias.
-    # The first clause judges every node of the graph; a missing count fails.
+    # The first clause judges every node of the graph (the inventory's count): INFO on an empty graph, a missing
+    # count fails.
     r = _one(
         "MATCH (n) WHERE (n.platforms IS NOT NULL OR n.attack_domains IS NOT NULL OR n.attack_url IS NOT NULL) "
         "AND NOT 'mitre_attck' IN coalesce(n.source, []) "
         "RETURN count(n) AS attack_facts_without_mitre, collect(labels(n)[0])[..10] AS example_labels"
     )
-    rep.add("attack_node_properties", r.get("attack_facts_without_mitre") == 0, r)
+    rep.add(
+        "attack_node_properties",
+        _judged(r.get("attack_facts_without_mitre"), graph_nodes),
+        {**r, "judged_nodes": graph_nodes},
+    )
     r = _one(
         "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) AND 'mitre_attck' IN coalesce(n.source, []) "
         "AND n.mitre_id IS NOT NULL "
@@ -1156,9 +1166,14 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         "MATCH (c:CVE) RETURN count(c) AS judged_nodes, "
         + ", ".join(_bound_violation_items("c", _SOURCE_FACT_BOUNDS["CVE"]) + flags)
     )
+    tool_items, tool_chars = _TOOL_ALIASES_BOUND
+    tool_aliases = (
+        f"sum(CASE WHEN n:Tool AND n.aliases IS NOT NULL AND (size(n.aliases) > {tool_items} OR "
+        f"any(_x IN n.aliases WHERE size(toString(_x)) > {tool_chars})) THEN 1 ELSE 0 END) AS over_tool_aliases"
+    )
     attack = _one(
         "MATCH (n) WHERE any(l IN labels(n) WHERE l IN $labels) RETURN count(n) AS judged_nodes, "
-        + ", ".join(_bound_violation_items("n", _SOURCE_FACT_BOUNDS["ATTACK"])),
+        + ", ".join(_bound_violation_items("n", _SOURCE_FACT_BOUNDS["ATTACK"]) + [tool_aliases]),
         {"labels": list(_ATTACK_LABELS)},
     )
     cvss = _one(
@@ -1176,7 +1191,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         kind
         for kind, row, names in (
             ("CVE", cve, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVE"]] + [f"flag_{f}" for f in _TRUNCATED_LISTS]),
-            ("ATTACK", attack, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["ATTACK"]]),
+            ("ATTACK", attack, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["ATTACK"]] + ["over_tool_aliases"]),
             ("CVSS", cvss, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVSS"]]),
         )
         if any(row.get(name) is None for name in names)
@@ -2080,7 +2095,7 @@ def run_checks(
     # 16. Ranked descriptions and indicator aging (2026-10-16).
     _ranked_description_and_aging_checks(rep)
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
-    _cve_attack_source_fact_checks(rep, require_cve_source_facts)
+    _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])
     return rep
 
 

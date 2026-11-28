@@ -3901,6 +3901,7 @@ class TestCveAttackSourceFacts:
             "over_reference_urls",
             "flag_patch_urls_truncated",
             "over_platforms",
+            "over_tool_aliases",
             "over_scored_by",
         ],
     )
@@ -3922,7 +3923,9 @@ class TestCveAttackSourceFacts:
         rep = _run(vfb, monkeypatch, override)
         assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
 
-    @pytest.mark.parametrize("name", ["flag_reference_urls_truncated", "over_score_type", "over_revoked_ids"])
+    @pytest.mark.parametrize(
+        "name", ["flag_reference_urls_truncated", "over_score_type", "over_revoked_ids", "over_tool_aliases"]
+    )
     def test_17w8_a_missing_flag_or_sub_node_count_fails(self, vfb, monkeypatch, name):
         def override(statement, rows):
             if f"AS {name}" in statement:
@@ -3955,6 +3958,20 @@ class TestCveAttackSourceFacts:
         rep = _run(vfb, monkeypatch, _with(fragment, **changes), require_cve_source_facts=True)
         assert _check(rep, check)["ok"] is None and rep.failed == [] and rep.warnings == []
 
+    def test_17w6_no_attack_fact_off_mitre_judges_every_node_of_the_graph(self, vfb, monkeypatch):
+        """The first clause of 17w6 judges every node (the inventory's ``nodeCount``): INFO on an empty graph, its
+        set reported; a missing count on a graph with nodes fails."""
+        c = _check(_run(vfb, monkeypatch), "attack_node_properties")
+        assert c["ok"] is True and c["detail"]["judged_nodes"] == _GRAPH_SIZE["nodeCount"]
+        rep = _run(vfb, monkeypatch, _with("apoc.meta.stats", nodeCount=0))
+        c = _check(rep, "attack_node_properties")
+        assert c["ok"] is None and c["detail"]["judged_nodes"] == 0
+        assert "attack_node_properties" not in [x["check"] for x in rep.failed]
+        rep = _run(vfb, monkeypatch, _with("apoc.meta.stats", nodeCount=None))
+        assert _check(rep, "attack_node_properties")["ok"] is None
+        rep = _run(vfb, monkeypatch, _with("AS attack_facts_without_mitre", attack_facts_without_mitre=1))
+        assert _check(rep, "attack_node_properties")["ok"] is False
+
     def test_17w8_statements_name_every_bound(self, vfb, monkeypatch):
         seen = []
         _run(vfb, monkeypatch, lambda st, rows: (seen.append(st), rows)[1])
@@ -3963,6 +3980,12 @@ class TestCveAttackSourceFacts:
         assert "size(toString(c.cisa_notes)) > 1200" in text and "size(c.exploit_urls) > 5" in text
         assert "c.patch_urls_truncated = true AND size(coalesce(c.patch_urls, [])) <> 5" in text
         assert "size(n.revoked_ids) > 16" in text and "size(toString(s.scored_by)) > 128" in text
+        # a Tool's aliases only (an actor's or a malware's alias list may grow past 50 through the alias merges)
+        assert (
+            "n:Tool AND n.aliases IS NOT NULL AND (size(n.aliases) > 50 OR "
+            "any(_x IN n.aliases WHERE size(toString(_x)) > 200))"
+        ) in text
+        assert text.count("n.aliases IS NOT NULL") == 1 and "AS over_aliases" not in text
 
     def test_the_bounds_are_the_writers(self, vfb):
         sys.path.insert(0, str(_SRC))
@@ -3995,3 +4018,34 @@ class TestCveAttackSourceFacts:
         assert attack["revoked_ids"] == (br._REVOKED_IDS_MAX_ITEMS, br._REVOKED_IDS_MAX_CHARS)
         assert vfb._KEV_ONLY_PROPS == nc._KEV_ONLY_CVE_PROPS
         assert set(vfb._TRUNCATED_LISTS) == {p for p in nc._NVD_ONLY_CVE_PROPS if p.endswith("_truncated")}
+        assert vfb._TOOL_ALIASES_BOUND == (nc._MAX_ARRAY_ITEMS, nc._MAX_ARRAY_ITEM_LEN)
+
+    def test_the_tool_aliases_bound_is_what_merge_tool_writes(self, vfb):
+        """``merge_tool`` through ``merge_node_with_source`` keeps 50 aliases of at most 200 characters (constructed
+        input: 60 aliases, the first 250 characters long), the bound 17w8 holds a Tool's ``aliases`` to."""
+        from unittest.mock import MagicMock
+
+        sys.path.insert(0, str(_SRC))
+        import neo4j_client as nc
+
+        client = nc.Neo4jClient.__new__(nc.Neo4jClient)
+        client.driver = MagicMock()
+        client._connection_healthy = True
+        session = MagicMock()
+        session.run.return_value.single.return_value = None
+        client.driver.session.return_value.__enter__ = MagicMock(return_value=session)
+        client.driver.session.return_value.__exit__ = MagicMock(return_value=False)
+        aliases = ["x" * 250] + [f"tool-alias-{i}" for i in range(59)]
+        client.merge_tool(
+            {
+                "name": "Cobalt Strike",
+                "mitre_id": "S0154",
+                "aliases": aliases,
+                "tag": "mitre_attck",
+                "zone": ["global"],
+            },
+            source_id="mitre_attck",
+        )
+        (written,) = [c.kwargs["aliases"] for c in session.run.call_args_list if "aliases" in c.kwargs]
+        items, chars = vfb._TOOL_ALIASES_BOUND
+        assert len(written) == items and max(len(a) for a in written) == chars

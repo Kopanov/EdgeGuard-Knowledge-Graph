@@ -189,7 +189,7 @@ Run them from the repository root with the settings exported.
   - Checks `[10]` to `[12]` use the repository's `.venv` (`./install.sh --python` creates it). Without it, check `[11]` reports `full_neo4j_sync`, `build_relationships` and `run_enrichment_jobs` as missing `retries=0`, check `[10]` is skipped and check `[12]` runs with the system `python3`.
   - With the shipped `prometheus/alertmanager.yml`, check `[7b]` fails until the PagerDuty `service_key` is rendered or that receiver is removed ([PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md#alertmanager-notifications)).
 - **`verify_fresh_baseline.py`**, **`run_cypher_catalog_http.py`** and **`build_canonical_threat_actors.py --export-graph-actors`** read Neo4j through its HTTP API at `NEO4J_HTTP_URL`, then `NEO4J_HTTP`, with `NEO4J_USER`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`. With neither set they read the Compose Neo4j at `http://127.0.0.1:7474` and send the credentials nowhere else; for another instance set `NEO4J_HTTP_URL` ([CONFIGURATION.md](CONFIGURATION.md#neo4j-connection-and-memory)). A set value that is not an `http://` or `https://` URL with a host, a numeric port (when it names one) and no space stops them with exit code 2 before any request.
-- **`verify_fresh_baseline.py`**: `--json` prints the report as JSON; `--require-cisa-ics`, `--require-ics`, `--require-otx-industries` and `--require-malwarebazaar` fail when that source left no data. Exit 0: every mandatory check passed; 1: a check failed; 2: Neo4j not reachable, or the address is not a valid http(s) URL.
+- **`verify_fresh_baseline.py`**: `--json` prints the report as JSON; `--require-cisa-ics`, `--require-ics`, `--require-otx-industries` and `--require-malwarebazaar` fail when that source left no data. `--require-cve-source-facts`, after a fresh baseline or a Neo4j rebuild from a MISP written with the CVE source facts, turns `cve_kev_source_facts` (a KEV CVE without KEV's facts) and `cvss_scorer_attribution` (a scorer on a CVSS sub-node NVD no longer asserts) from warnings into failures; a kept graph holds both until the next writes. Exit 0: every mandatory check passed; 1: a check failed; 2: Neo4j not reachable, or the address is not a valid http(s) URL.
 
   ```bash
   set -a; . ./.env; set +a
@@ -230,9 +230,11 @@ A baseline, smoke or 730-day, runs through the `edgeguard_baseline` DAG on every
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-28_
 
 ## History
+
+- 2026-11-28 — `verify_fresh_baseline.py`: `--require-cve-source-facts` turns the acceptance checks `cve_kev_source_facts` and `cvss_scorer_attribution` into failures after a fresh baseline or a rebuild (the flag reference did not list it).
 
 - 2026-11-08 — `checkpoint clear` keeps or clears the whole incremental state of a source: the cursors, the OTX retry list and the `report_pending` lists of OTX and CISA ICS (the page named the cursors only); `clear misp` deletes the events' Event Reports with them. Operator scripts: `build_cwe_names.py` rebuilds the pinned MITRE CWE name list `src/reference/cwe_names.json`, only before a fresh baseline.
 - 2026-11-02 — `run_pipeline.py` does not read the baseline lock, so it is run only while no `edgeguard_baseline` run is queued or running (the page did not say so), and the pipeline lock holds the PID of a running `python src/run_pipeline.py` (it said an in-process run). `baseline` and `fresh-baseline` also exit 2 when the trigger fails or is not answered in time. `preflight_baseline.sh`: `dag` is the only launch path, and check `[13]` also fails on a metadata database Airflow does not report healthy (the text named the scheduler only).

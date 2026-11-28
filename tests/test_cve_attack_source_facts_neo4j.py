@@ -206,7 +206,9 @@ def _judge(driver, monkeypatch, require: bool = False) -> Dict[str, Dict[str, An
     monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: _rows(driver, statement, params))
     checks = {}
     rep = vfb.Report()
-    vfb._cve_attack_source_fact_checks(rep, require)
+    # the inventory's node count, as ``run_checks`` reads it (every node of this database is the suite's)
+    (graph_nodes,) = [r["c"] for r in _rows(driver, "MATCH (n) RETURN count(n) AS c")]
+    vfb._cve_attack_source_fact_checks(rep, require, graph_nodes)
     for c in rep.checks:
         checks[c["check"]] = c
     assert set(checks) == set(CHECKS)
@@ -246,6 +248,15 @@ def test_a_graph_the_writers_built_passes_group_17w(graph, monkeypatch):
         ("MATCH (c:CVE {cve_id: 'CVE-2026-20127'}) REMOVE c.cisa_forensic_triage", "cve_kev_source_facts"),
         ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.description_length = 3", "description_flags_consistent"),
         ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.description_truncated = null", "description_flags_consistent"),
+        # a cut text (truncated true) whose stated length is no longer above the stored text's: NVD's and MITRE's
+        (
+            "MATCH (c:CVE {cve_id: 'CVE-2022-46169'}) SET c.description_length = size(c.description)",
+            "description_flags_consistent",
+        ),
+        (
+            "MATCH (t:Technique {name: 'Supply Chain Compromise'}) SET t.description_length = size(t.description)",
+            "description_flags_consistent",
+        ),
         (
             "MATCH (c:CVE {cve_id: 'CVE-2014-6271'}) SET c.exploit_urls = c.exploit_urls[..3]",
             "cve_attack_values_within_caps",
@@ -257,6 +268,16 @@ def test_a_graph_the_writers_built_passes_group_17w(graph, monkeypatch):
         ("MATCH (m:Malware {name: 'industroyer2'}) SET m.source = ['alienvault_otx']", "attack_node_properties"),
         ("MATCH (t:Tool {mitre_id: 'S0039'}) SET t.attack_url = t.attack_url + '/'", "attack_url_on_mitre_nodes"),
         ("MATCH (t:Tool {mitre_id: 'S0039'}) REMOVE t.attack_url", "attack_url_on_mitre_nodes"),
+        # a Tool's aliases beyond merge_tool's bounds: 51 items, an item of 201 characters
+        (
+            "MATCH (t:Tool {mitre_id: 'S0039'}) SET t.aliases = [x IN range(1, 51) | 'alias-' + toString(x)]",
+            "cve_attack_values_within_caps",
+        ),
+        (
+            "MATCH (t:Tool {mitre_id: 'S0039'}) "
+            "SET t.aliases = coalesce(t.aliases, []) + [reduce(a = '', x IN range(1, 201) | a + 'a')]",
+            "cve_attack_values_within_caps",
+        ),
         ("MATCH (t:Technique {mitre_id: 'T1136'}) SET t.revoked_ids = ['T0001']", "attack_revoked_ids_match_map"),
         ("MATCH (c:CVE {cve_id: 'CVE-2024-3400'}) SET c.revoked_ids = ['T0001']", "attack_revoked_ids_match_map"),
         (
@@ -272,3 +293,64 @@ def test_each_constructed_defect_fails_its_check(graph, monkeypatch, defect, che
     checks = _judge(driver, monkeypatch, require=True)
     failed = {name for name, c in checks.items() if c["ok"] is False and c["mandatory"]}
     assert failed == {check}, {n: checks[n]["detail"] for n in failed}
+
+
+def test_the_tool_aliases_bound_judges_tools_only(graph, monkeypatch):
+    """An actor's alias list may grow past 50 through the alias merges (``combine``, the twin merge): 17w8 bounds a
+    Tool's ``aliases`` only (constructed: 51 aliases on a MITRE group)."""
+    _client, driver = graph
+    with driver.session() as session:
+        done = session.run(
+            "MATCH (a:ThreatActor) WHERE 'mitre_attck' IN a.source WITH a LIMIT 1 "
+            "SET a.aliases = [x IN range(1, 51) | 'alias-' + toString(x)] RETURN count(a) AS c"
+        ).single()["c"]
+    assert done == 1
+    checks = _judge(driver, monkeypatch, require=True)
+    assert checks["cve_attack_values_within_caps"]["ok"] is True, checks["cve_attack_values_within_caps"]["detail"]
+
+
+def _legacy_edge(driver, tag: Optional[str] = None) -> None:
+    """An NVD ``HAS_CVSS_v31`` edge with a scored sub-node as written before ``sources`` existed (the property
+    removed); ``tag`` gives the sub-node another feed's tag."""
+    with driver.session() as session:
+        done = session.run(
+            "MATCH (:CVE)-[r:HAS_CVSS_v31]->(s) WHERE r.sources = ['nvd'] AND s.tag = 'nvd' AND s.scored_by IS NOT NULL "
+            "WITH r, s LIMIT 1 REMOVE r.sources SET s.tag = coalesce($tag, s.tag) RETURN count(r) AS c",
+            tag=tag,
+        ).single()["c"]
+    assert done == 1, "the graph holds an NVD sub-node with a scorer"
+
+
+def test_17w5_a_legacy_edge_counts_as_asserted_by_its_sub_nodes_tag(graph, monkeypatch):
+    """A kept graph's edge without ``sources`` is NVD's when its sub-node's tag is (the writer's legacy rule): its
+    scorer is NVD's; with another feed's tag the scorer is one NVD does not assert."""
+    _client, driver = graph
+    _legacy_edge(driver)
+    check = _judge(driver, monkeypatch, require=True)["cvss_scorer_attribution"]
+    assert check["ok"] is True and check["detail"]["scorer_without_nvd"] == 0, check["detail"]
+
+
+def test_17w5_a_legacy_edge_of_another_feed_with_a_scorer_fails(graph, monkeypatch):
+    _client, driver = graph
+    _legacy_edge(driver, tag="cisa_ics")
+    check = _judge(driver, monkeypatch, require=True)["cvss_scorer_attribution"]
+    assert check["ok"] is False and check["detail"]["scorer_without_nvd"] == 1, check["detail"]
+
+
+def test_lists_exactly_at_their_cap_are_not_flagged_truncated(graph):
+    """The real exactly-at-cap rows of the test MISP: NVD's CVE-2026-64370 has 10 reference URLs, CVE-2026-6785 5
+    advisory URLs; neither list was cut."""
+    _client, driver = graph
+    rows = {
+        r["id"]: r
+        for r in _rows(
+            driver,
+            "MATCH (c:CVE) WHERE c.cve_id IN ['CVE-2026-64370', 'CVE-2026-6785'] RETURN c.cve_id AS id, "
+            "c.reference_urls AS reference_urls, c.reference_urls_truncated AS reference_urls_truncated, "
+            "c.advisory_urls AS advisory_urls, c.advisory_urls_truncated AS advisory_urls_truncated",
+        )
+    }
+    assert len(rows["CVE-2026-64370"]["reference_urls"]) == 10
+    assert rows["CVE-2026-64370"]["reference_urls_truncated"] is False
+    assert len(rows["CVE-2026-6785"]["advisory_urls"]) == 5
+    assert rows["CVE-2026-6785"]["advisory_urls_truncated"] is False

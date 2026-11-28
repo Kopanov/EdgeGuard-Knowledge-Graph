@@ -4436,10 +4436,14 @@ class MISPToNeo4jSync:
             nvd_record = source_id == "nvd" and bool(nvd_meta)
             kev_record = canonical_source_id(source_id) == "cisa_kev" and bool(nvd_meta)
             skipped: Dict[str, int] = {}
-            reference_urls = nvd_meta.get("reference_urls", [])
             if nvd_record:
                 nvd_facts, reference_urls, _skipped = cve_source_facts.nvd_facts(nvd_meta)
                 cve_source_facts.merge_skipped(skipped, _skipped)
+            else:
+                # Another record's own list (CISA ICS: one URL per advisory that names the CVE) within NVD's bound,
+                # what is left out counted; MISP keeps the whole list.
+                reference_urls, _left_out = cve_source_facts.record_reference_urls(nvd_meta.get("reference_urls"))
+                cve_source_facts.merge_skipped(skipped, {"reference_urls": _left_out} if _left_out else {})
             record_cwe_names, _skipped = cve_source_facts.record_cwe_names(nvd_meta, record_cwe, nvd_record)
             cve_source_facts.merge_skipped(skipped, _skipped)
 
@@ -4484,7 +4488,8 @@ class MISPToNeo4jSync:
                 "relationships": relationships,
                 # ResilMesh-compatible fields — populated when NVD_META is present. 2026-11-28: NVD's
                 # ``reference_urls`` are its references ranked by their tags (``cve_source_facts``); another
-                # record's are its own (a CISA ICS record's advisory URL).
+                # record's are its own within the same bound (a CISA ICS record's: the URLs of the advisories
+                # that name the CVE).
                 "cwe": record_cwe,
                 # 2026-11-28: the names of the record's ``cwe`` ids (B50): NVD_META's, else the pinned list
                 "cwe_names": record_cwe_names,

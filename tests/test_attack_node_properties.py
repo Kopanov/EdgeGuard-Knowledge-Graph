@@ -397,6 +397,28 @@ class TestTheStep:
             r.levelno == logging.ERROR and "[ATTACK-REVOKED-IDS] Technique" in r.getMessage() for r in caplog.records
         )
 
+    def test_the_pairs_keep_the_bounds_and_say_so(self, run, caplog, monkeypatch):
+        """``revoked_ids`` hold at most 16 ids of at most 16 characters (B52; the real map gives at most 6 of at most
+        9). Constructed map, built directly (``_parse`` rejects a malformed id): 17 predecessors of T1685 and one of
+        17 characters, which sorts first."""
+        import build_relationships as br
+
+        long_id = "T0000.00000000000"
+        assert len(long_id) == br._REVOKED_IDS_MAX_CHARS + 1
+        short = [f"T9{i:03d}" for i in range(br._REVOKED_IDS_MAX_ITEMS + 1)]
+        revoked = attack_revoked.RevokedAttackIds(
+            loaded=True, version="constructed", techniques={i: "T1685" for i in [long_id] + short}
+        )
+        monkeypatch.setattr(br, "_load_revoked_ids", lambda: revoked)
+        with caplog.at_level(logging.WARNING):
+            ok, client = run()
+        assert ok is True
+        sets = [p for q, p in client.calls if "SET n.revoked_ids" in q and "MATCH (n:Technique)" in q]
+        (pair,) = [pair for p in sets for pair in p["pairs"]]
+        assert pair == {"successor": "T1685", "ids": short[: br._REVOKED_IDS_MAX_ITEMS]}
+        warnings = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[ATTACK-REVOKED-IDS]")]
+        assert warnings == ["[ATTACK-REVOKED-IDS] Technique T1685: 16 of 18 revoked ids kept (bound)"]
+
     def test_without_the_map_nothing_is_set_or_removed(self, run, caplog, monkeypatch):
         import build_relationships as br
 

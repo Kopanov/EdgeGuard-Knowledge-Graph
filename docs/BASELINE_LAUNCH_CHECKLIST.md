@@ -417,7 +417,8 @@ clearing:
    used by `edgeguard clear misp` too). If the clean fails, the collectors and `full_neo4j_sync` refuse to run
    instead of writing into a half-wiped store ([RUNBOOK § 7](RUNBOOK.md#7-baseline-chain-stopped-after-a-failed-step-postcheck)).
 5. **Hand back.** Return the acceptance JSON
-   (`python scripts/verify_fresh_baseline.py --json > baseline_acceptance.json`),
+   (`python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --json > baseline_acceptance.json`,
+   the flags of step 4, so the JSON applies the same gate),
    the two snapshot paths and the `edgeguard_baseline` DAG run id.
    `uses_malware_complete` / `uses_tool_complete` are mandatory as soon as a MITRE actor
    exists. What consumers query in the graph:
@@ -588,8 +589,12 @@ of shared malware with the list of this value):
 
 ```bash
 set -a; . ./.env; set +a
-python scripts/verify_fresh_baseline.py --json > baseline_acceptance.json
+python scripts/verify_fresh_baseline.py --require-cisa-ics --require-cve-source-facts --json > baseline_acceptance.json
 ```
+
+After a fresh baseline, or a Neo4j rebuild from a MISP written with the CVE source facts, pass both flags as above, so
+the JSON kept with the baseline record applies step 4's gate. Leave out `--require-cisa-ics` only when
+`EDGEGUARD_ENABLE_CISA_ICS=false`, and `--require-cve-source-facts` on a kept graph that was not rebuilt.
 
 Run it when no sync, no `build_relationships` run and no enrichment run is in progress. A sync writes nodes and the
 claims on them whose links the `build_relationships` run after it builds (in the baseline DAG and in
@@ -666,9 +671,9 @@ and never fails; the others (`claims_with_target`) are the claims judged.
 | NVD source facts (`cve_nvd_source_facts`, **warning**) | among the NVD CVEs published more than 45 days ago: the shares with `nvd_vuln_status` (at least 0.95), with `cna_vendors` or `cna_products` (0.8) and with `exploit_urls` (0.05); the test MISP of 2026-11-28 gave 100 %, 91 % and 13 %; informational below 100 such CVEs |
 | KEV source facts (`cve_kev_source_facts`, **warning**, a failure with `--require-cve-source-facts`; `cve_kev_source_facts_only_on_kev`) | every CVE with `cisa_kev` in `source` has `cisa_forensic_triage` and `cisa_vendor_project` (a kept MISP may hold KEV copies from before the source facts, edited within the per-run cap); no CVE without `cisa_kev` in `source` carries a KEV-only property (mandatory: the CISA ICS gate); each clause informational without a CVE of its set |
 | CVSS scorer (`cvss_scorer_attribution`, **warning**, a failure with `--require-cve-source-facts`; `cvss_scorer_coverage`, **warning**) | no CVSS sub-node whose `HAS_CVSS_*` edge from the CVE lacks `nvd` in `sources` carries `scored_by` (a kept graph holds NVD's scorer on a sub-node NVD left until CISA ICS's next record); at least 0.95 of the sub-nodes NVD asserts carry `scored_by`; the first clause informational when NVD asserts every sub-node |
-| ATT&CK node properties (`attack_node_properties`, `attack_url_on_mitre_nodes`; `attack_platforms_and_domains_present` and `attack_tool_aliases_present`, **warnings**) | no node without `mitre_attck` in `source` carries `platforms`, `attack_domains` or `attack_url`; every MITRE `Technique`, `Tactic`, `ThreatActor`, `Malware` or `Tool` with a `mitre_id` has an `attack_url` of ATT&CK's form (`https://attack.mitre.org/<path>/<id>`, a sub-technique's dot as a slash, no trailing slash); at least 0.95 of the MITRE techniques have `platforms` and of the groups and software `attack_domains`; at least one Tool has `aliases` (informational without a MITRE Tool) |
+| ATT&CK node properties (`attack_node_properties`, `attack_url_on_mitre_nodes`; `attack_platforms_and_domains_present` and `attack_tool_aliases_present`, **warnings**) | no node without `mitre_attck` in `source` carries `platforms`, `attack_domains` or `attack_url` (judged over every node of the graph: informational on an empty graph); every MITRE `Technique`, `Tactic`, `ThreatActor`, `Malware` or `Tool` with a `mitre_id` has an `attack_url` of ATT&CK's form (`https://attack.mitre.org/<path>/<id>`, a sub-technique's dot as a slash, no trailing slash); at least 0.95 of the MITRE techniques have `platforms` and of the groups and software `attack_domains`; at least one Tool has `aliases` (informational without a MITRE Tool) |
 | Revoked ids (`attack_revoked_ids_match_map`) | the `revoked_ids` of every MITRE node EdgeGuard manages equal the pinned map's predecessors of its id, both ways, and no other node carries `revoked_ids`; fails when the map cannot be read |
-| Source fact bounds (`cve_attack_values_within_caps`) | every lifted value within its bound: `cisa_short_description` 500, `cisa_notes` 1,200, every URL 500, the tagged lists 5, `reference_urls` 10, `cna_*` 20 × 256, `cwe_names` 50 × 300, `cisa_cwes` 50 × 16, `platforms` 32 × 64, `attack_domains` 3, `attack_url` 120, `revoked_ids` 16 × 16, `scored_by` 128, `score_type` 32; a true `<list>_truncated` with its list at the cap; a count the answer lacks fails; informational without a `CVE`, ATT&CK or CVSS node. Each statement of the group took at most 17 s on the 730-day test graph and 6 s on the hosted one |
+| Source fact bounds (`cve_attack_values_within_caps`) | every lifted value within its bound: `cisa_short_description` 500, `cisa_notes` 1,200, every URL 500, the tagged lists 5, `reference_urls` 10, `cna_*` 20 × 256, `cwe_names` 50 × 300, `cisa_cwes` 50 × 16, `platforms` 32 × 64, `attack_domains` 3, `attack_url` 120, `revoked_ids` 16 × 16, Tool `aliases` 50 × 200 (`merge_tool`'s bound per write; an actor's or a malware's alias list is not bounded here), `scored_by` 128, `score_type` 32; a true `<list>_truncated` with its list at the cap; a count the answer lacks fails; informational without a `CVE`, ATT&CK or CVSS node. On graphs built before the source facts (no rebuild yet), each statement of the group took at most 17 s on the 730-day test graph and 6 s on the hosted one |
 | Per-source presence (`default_sources_delivered`, **warning**) | the `SOURCED_FROM` count of every `Source` node is listed; a source collected by default (`cisa_kev`, `cisa_ics`, `mitre_attck`, `nvd`, `feodo_tracker`, `ssl_blacklist`) with none is a warning — look at that collector's task in the baseline run (an upstream outage skips it without failing the run). Keyed sources without data (`alienvault_otx`, `virustotal`, `threatfox`, `urlhaus`, `abuseipdb`: skipped by design without a key; URLhaus uses `THREATFOX_API_KEY`) and the flag-guarded one (`malwarebazaar`) are only listed |
 
 Reported only, never judged: `inventory` (node and relationship counts), `evidence_labels_breakdown`
@@ -722,7 +727,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
-- 2026-11-28 — Acceptance: the CVE and ATT&CK source-fact rows (description flags, CWE names, NVD and KEV facts, CVSS scorer, ATT&CK properties, revoked ids, bounds) and `--require-cve-source-facts` after a fresh baseline or a Neo4j rebuild; wording: CISA's SSVC decision points.
+- 2026-11-28 — Acceptance: the CVE and ATT&CK source-fact rows (description flags, CWE names, NVD and KEV facts, CVSS scorer, ATT&CK properties, revoked ids, bounds) and `--require-cve-source-facts` after a fresh baseline or a Neo4j rebuild, also in the JSON handed back and kept with the baseline record; wording: CISA's SSVC decision points.
 - 2026-11-08 — Feed-family INDICATES: of several nodes a label names without separators, the one ATT&CK node when every other is OTX-only; the detail lists those labels under `attack_preferred`.
 - 2026-11-08 — CISA ICS is on by default: step 2 runs the baseline with it and the acceptance script with `--require-cisa-ics`; step 6 turns it back on only for a graph built with `EDGEGUARD_ENABLE_CISA_ICS=false`; `default_sources_delivered` counts `cisa_ics` among the default sources. Step 0: the read-only check of the MISP writer key for report records (`MISPWriter.report_preflight`: `perm_tagger`, no `perm_sync_authoritative`, the report tags present or `perm_tag_editor`), with the fix when it fails. Step 4 runs the acceptance script with `--require-cisa-ics`.
 - 2026-11-07 — Malware twins: the MITRE node's ATT&CK id is read from its `mitre_id`, else the delivered record's, before the description's link.

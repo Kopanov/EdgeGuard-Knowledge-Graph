@@ -1040,3 +1040,36 @@ class TestCweList:
     def test_the_builder_refuses_a_list_it_cannot_trust(self, builder, xml, message):
         with pytest.raises(ValueError, match=message):
             builder.read_catalogue(xml.encode())
+
+
+# ------------------------------------------------------------------------------------------ the sync keeps the writer's bounds
+class TestTheSyncBoundsAreTheWriters:
+    """B52(a): the sync never leaves out a value MISP holds, so its bounds (literals in ``cve_source_facts``, which
+    imports no collector, and in the ATT&CK platform checks of the sync and the merges) are the writer's and the
+    collector's own. A writer bound raised without the sync's would make the sync drop values MISP keeps."""
+
+    def test_the_cve_source_fact_bounds(self):
+        from collectors import nvd_collector as nvdc
+
+        f = cve_source_facts
+        assert (f.CNA_NAMES_CAP, f.CNA_NAME_MAX_CHARS) == (
+            mw._MAX_META_AFFECTED_PAIRS,
+            mw._MAX_META_AFFECTED_NAME_CHARS,
+        )
+        assert (nvdc.MAX_AFFECTED_PAIRS, nvdc.MAX_AFFECTED_NAME_CHARS) == (f.CNA_NAMES_CAP, f.CNA_NAME_MAX_CHARS)
+        assert f.CNA_PLACEHOLDERS == nvdc.AFFECTED_PLACEHOLDERS
+        assert (f.CWE_NAMES_CAP, f.CWE_NAME_MAX_CHARS) == (mw._MAX_META_CWE_NAMES, mw._MAX_META_CWE_NAME_CHARS)
+        assert (f.CISA_CWES_CAP, f.CISA_CWE_MAX_CHARS) == (mw._MAX_META_CWE_IDS, mw._MAX_META_CWE_ID_CHARS)
+        assert f.NVD_VULN_STATUS_MAX_CHARS == nvdc.MAX_VULN_STATUS_CHARS == mw._META_SHORT_STRINGS["nvd_vuln_status"]
+        assert f.CISA_FORENSIC_TRIAGE_MAX_CHARS == mw._META_SHORT_STRINGS["cisa_forensic_triage"]
+        assert (f.SCORED_BY_MAX_CHARS, f.SCORE_TYPE_MAX_CHARS) == (nvdc.MAX_SCORED_BY_CHARS, nvdc.MAX_SCORE_TYPE_CHARS)
+        assert dict(mw._META_SCORER_BOUNDS) == {
+            "scored_by": f.SCORED_BY_MAX_CHARS,
+            "score_type": f.SCORE_TYPE_MAX_CHARS,
+        }
+
+    def test_the_attack_platform_bounds(self):
+        import run_misp_to_neo4j as sync_module
+
+        assert sync_module._ATTACK_PLATFORMS_MAX_ITEMS == nc._ATTACK_PLATFORMS_MAX_ITEMS == mw._MAX_PLATFORM_TAGS
+        assert sync_module._ATTACK_PLATFORM_MAX_CHARS == nc._ATTACK_PLATFORM_MAX_CHARS == mw._MAX_PLATFORM_CHARS

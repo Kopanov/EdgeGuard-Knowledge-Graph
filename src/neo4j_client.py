@@ -729,6 +729,10 @@ def _mark_deprecated(data: Dict[str, Any], extra_props: Dict[str, Any], source_i
 _ATTACK_PLATFORMS_MAX_ITEMS = 32
 _ATTACK_PLATFORM_MAX_CHARS = 64
 _ATTACK_DOMAIN_NAMES = ("enterprise", "ics", "mobile")
+# ``merge_node_with_source``'s bounds of an accumulating list per write (PR-N14 Fix #3): the items kept of an incoming
+# list (``aliases`` and the lists without their own ``_ARRAY_ITEM_CAPS`` ceiling) and the characters kept of an item.
+_MAX_ARRAY_ITEMS = 50
+_MAX_ARRAY_ITEM_LEN = 200  # chars per individual entry
 
 
 def _mark_attack_properties(
@@ -3579,9 +3583,8 @@ class Neo4jClient:
             # 50 is generous — MITRE / Malpedia malware corpora have
             # p99 ≈ 30 aliases per family. Truncation policy: keep
             # the FIRST 50 non-placeholder entries (stable order),
-            # log-and-drop the rest.
-            _MAX_ARRAY_ITEMS = 50
-            _MAX_ARRAY_ITEM_LEN = 200  # chars per individual entry
+            # log-and-drop the rest. The bounds are module constants (``_MAX_ARRAY_ITEMS``, ``_MAX_ARRAY_ITEM_LEN``):
+            # acceptance check 17w8 holds a Tool's ``aliases`` to them (2026-11-28).
 
             def _sanitize_array_value(prop: str, items: list) -> list:
                 """Drop placeholder entries, truncate overlong strings,

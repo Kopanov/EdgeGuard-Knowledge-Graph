@@ -192,25 +192,42 @@ def _rank(tags: Sequence[str]) -> int:
     return min(_TAG_RANKS.get(tag, _OTHER_TAG_RANK) for tag in tags)
 
 
+def _distinct_urls(values: Any) -> Tuple[List[str], int]:
+    """``(urls, skipped)``: the URL strings of a ``reference_urls`` list, trimmed, de-duplicated in order; a URL over
+    ``URL_MAX_CHARS`` is left out and counted once (``skipped``), never cut; anything else is ignored."""
+    out: List[str] = []
+    overlong: set = set()
+    for url in values if isinstance(values, list) else []:
+        if not isinstance(url, str) or not url.strip() or url.strip() in out:
+            continue
+        if len(url.strip()) > URL_MAX_CHARS:
+            overlong.add(url.strip())
+            continue
+        out.append(url.strip())
+    return out, len(overlong)
+
+
 def ordered_reference_urls(
     refs: Optional[Sequence[Reference]], legacy: Any, cap: int = REFERENCE_URLS_CAP
-) -> Tuple[List[str], bool, int]:
+) -> Tuple[List[str], Optional[bool], int]:
     """``(urls, truncated, skipped)``: an NVD record's reference URLs, ranked Exploit, Patch, Vendor Advisory,
     Mitigation, Third Party Advisory, other tagged, untagged, and Broken Link last (a URL by its best tag, a URL
-    tagged Broken Link always last), stable within a rank, at most ``cap``. Without ``references`` (``refs`` None: a
-    block written before 2026-11-07) the record's ``reference_urls`` (``legacy``), de-duplicated in order. A URL
-    over ``URL_MAX_CHARS`` is left out (``skipped``), never cut. ``truncated``: more URLs than the cap keeps."""
+    tagged Broken Link always last), stable within a rank, at most ``cap``. A URL over ``URL_MAX_CHARS`` is left out
+    (``skipped``), never cut. ``truncated``: more URLs than the cap keeps.
+
+    Without ``references`` (``refs`` None: a block written before 2026-11-07) the record's ``reference_urls``
+    (``legacy``), de-duplicated in order. The collector kept the first ``REFERENCE_URLS_CAP`` of NVD's references
+    there, without de-duplicating them, so a legacy list of that many raw entries may have been cut upstream:
+    ``truncated`` is then None (unknown), unless more distinct URLs remain than the cap keeps (True); a shorter
+    legacy list is whole (False)."""
     skipped = 0
     if refs is None:
-        out: List[str] = []
-        for url in legacy if isinstance(legacy, list) else []:
-            if not isinstance(url, str) or not url.strip() or url.strip() in out:
-                continue
-            if len(url.strip()) > URL_MAX_CHARS:
-                skipped += 1
-                continue
-            out.append(url.strip())
-        return out[:cap], len(out) > cap, skipped
+        out, skipped = _distinct_urls(legacy)
+        if len(out) > cap:
+            return out[:cap], True, skipped
+        if isinstance(legacy, list) and len(legacy) >= REFERENCE_URLS_CAP:
+            return out, None, skipped
+        return out, False, skipped
     ranked: List[Tuple[int, int, str]] = []
     for index, (url, tags) in enumerate(refs):
         if len(url) > URL_MAX_CHARS:
@@ -220,6 +237,15 @@ def ordered_reference_urls(
     ranked.sort()
     urls = [url for _, _, url in ranked]
     return urls[:cap], len(urls) > cap, skipped
+
+
+def record_reference_urls(values: Any) -> Tuple[List[str], int]:
+    """``(urls, skipped)``: the ``reference_urls`` of a record other than NVD's (a CISA ICS record: the URLs of the
+    advisories that name the CVE), within the bound of NVD's (``ordered_reference_urls``' fallback): de-duplicated
+    in order, a URL over ``URL_MAX_CHARS`` left out, at most ``REFERENCE_URLS_CAP``. ``skipped`` counts every URL
+    left out; MISP keeps the whole list. Such a record gives no ``reference_urls_truncated`` (an NVD-only fact)."""
+    out, skipped = _distinct_urls(values)
+    return out[:REFERENCE_URLS_CAP], skipped + max(0, len(out) - REFERENCE_URLS_CAP)
 
 
 # ------------------------------------------------------------------------------------------------ NVD, other facts

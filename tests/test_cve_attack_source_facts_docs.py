@@ -4,7 +4,9 @@
   "points": no source gives a decision, only CISA's decision points. The History entry that records the change says
   it in other words, or sits after the split.
 - The main text names the new properties where a consumer looks for them, and the History of each changed file
-  opens with the change.
+  records the change in a bullet of 2026-11-28 under its topic, without PR numbers, and its ``_Last updated`` is not
+  older. No date is pinned to the top of a History: a later change adds a newer bullet above (the order and the
+  ``_Last updated`` of each file are the convention test's, ``tests/test_sync_text_caps.py``).
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ def test_no_main_text_calls_the_decision_points_a_decision(path):
         ),
         ("NEO4J_SAMPLE_QUERIES.md", ("### Exploit URLs of KEV CVEs", "### Revoked ATT&CK ids a technique replaces")),
         ("MISP_SOURCES.md", ("`cwe_names_version` and `version_constraints` stay in MISP",)),
+        ("CLI.md", ("`--require-cve-source-facts`", "`cve_kev_source_facts`", "`cvss_scorer_attribution`")),
     ],
 )
 def test_the_main_text_names_the_new_properties(name, phrases):
@@ -58,26 +61,32 @@ def test_the_main_text_names_the_new_properties(name, phrases):
         assert " ".join(phrase.split()) in text, (name, phrase)
 
 
+CHANGE_DATE = "2026-11-28"
+
+
 @pytest.mark.parametrize(
-    "name",
+    ("name", "topic"),
     [
-        "KNOWLEDGE_GRAPH.md",
-        "TECHNICAL_SPEC.md",
-        "DATA_SOURCES.md",
-        "COLLECTORS.md",
-        "MISP_SOURCES.md",
-        "NEO4J_SAMPLE_QUERIES.md",
-        "RESILMESH_INTEROPERABILITY.md",
-        "RESILMESH_QUICKSTART_STIX.md",
-        "BASELINE_LAUNCH_CHECKLIST.md",
-        "RUNBOOK.md",
-        "ARCHITECTURE.md",
-        "ROADMAP.md",
+        ("KNOWLEDGE_GRAPH.md", "CVE source facts"),
+        ("TECHNICAL_SPEC.md", "CVE"),
+        ("DATA_SOURCES.md", "CISA KEV (§ 4), NVD (§ 6), MITRE ATT&CK (§ 5), CWE list (§ 9b)"),
+        ("COLLECTORS.md", "NVD, CISA KEV, MITRE ATT&CK"),
+        ("MISP_SOURCES.md", "`NVD_META`"),
+        ("NEO4J_SAMPLE_QUERIES.md", "Samples"),
+        ("RESILMESH_INTEROPERABILITY.md", "What partners see change"),
+        ("RESILMESH_QUICKSTART_STIX.md", "Wording"),
+        ("BASELINE_LAUNCH_CHECKLIST.md", "Acceptance"),
+        ("RUNBOOK.md", "Revoked map and CWE list"),
+        ("ARCHITECTURE.md", "GraphQL example"),
+        ("ROADMAP.md", "SoftwareVersion bridge"),
+        ("CLI.md", "`verify_fresh_baseline.py`"),
     ],
 )
-def test_each_changed_file_records_the_change_first_in_its_history(name):
+def test_each_changed_file_records_the_change_in_its_history(name, topic):
     text = (DOCS / name).read_text(encoding="utf-8")
-    history = text.split("\n## History", 1)[1].lstrip("\n")
-    assert history.startswith("- 2026-11-28 — "), name
-    assert "_Last updated: 2026-11-28_" in text, name
-    assert not re.search(r"#\d{3}\b", history.split("\n- 2026-11-08", 1)[0]), "no PR numbers"
+    history = text.split("\n## History", 1)[1]
+    bullets = [b for b in re.split(r"\n(?=- \d{4}-\d{2}-\d{2} — )", history) if b.startswith(f"- {CHANGE_DATE} — ")]
+    assert any(b.startswith(f"- {CHANGE_DATE} — {topic}:") for b in bullets), (name, topic)
+    (updated,) = re.findall(r"_Last updated: (\d{4}-\d{2}-\d{2})_", text)
+    assert updated >= CHANGE_DATE, name
+    assert not [b for b in bullets if re.search(r"#\d{3}\b", b)], "no PR numbers"

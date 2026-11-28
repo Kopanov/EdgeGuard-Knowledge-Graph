@@ -564,10 +564,13 @@ class TestUnbatchedRecords:
         assert count(server.runs, SINGLE_NODE) == 3, "the three written alone"
 
     def test_no_real_record_is_unbatched(self, bolt, real_items):
+        """Every real record (NVD, CISA KEV, CISA ICS, OTX and the 2026-11-07 source-text records) takes the batch."""
+        assert {i["tag"] for i in real_items} >= {"nvd", "cisa_kev", "cisa_ics", "alienvault_otx"}
         _server, client = bolt()
         named: List[str] = []
-        client.merge_cves_batch(_records(*real_items[:40]), on_unbatched=named.append)
+        results = client.merge_cves_batch(_records(*copy.deepcopy(real_items)), on_unbatched=named.append)
         assert named == []
+        assert results == [True] * len(real_items)
 
     def test_the_sync_counts_them(self, bolt):
         _server, client = bolt()
