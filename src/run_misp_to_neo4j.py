@@ -4872,7 +4872,7 @@ class MISPToNeo4jSync:
             attack_props = _attack_item_props(source_id, malware_mitre_id, domains=_extract_attack_domain_tags(tags))
             if attack_props:
                 platforms, skipped = _extract_platform_tags(tags)
-                self._count_attack_skips(malware_mitre_id or malware_name, skipped)
+                self._count_attack_skips(malware_mitre_id or attr_misp_uuid, skipped)  # ids only (C10)
                 item.update(attack_props, platforms=platforms)
             return self._with_provenance(item, relationships)
 
@@ -5333,8 +5333,8 @@ class MISPToNeo4jSync:
 
     def _count_attack_skips(self, ref: Any, skipped: Dict[str, int]) -> None:
         """Count the ATT&CK property values of one record left out (2026-11-28): ``platform:None`` (no platform, B57)
-        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first ATT&CK id or
-        name per field for the run's one summary line."""
+        and values over a bound (B52), ``stats["attack_property_values_skipped"][field]`` with the first ATT&CK id (else
+        the MISP attribute uuid) per field for the run's one summary line; ids only (C10)."""
         stats = getattr(self, "stats", None)
         if not skipped or not isinstance(stats, dict):
             return

@@ -266,6 +266,18 @@ class TestMerges:
         query, _ = _node_write(server, label)
         assert all(f"n.{p} =" not in query for p in ("platforms", "attack_domains", "attack_url"))
 
+    def test_the_merge_drops_attacks_none_platform(self, bolt):
+        """B57 at the input boundary: a MITRE record whose platforms hold ATT&CK's None (a MISP copy the sync did not
+        clean) writes the other platforms only, and no list when None is the only one."""
+        server, client = bolt()
+        data = dict(MERGES["Technique"][1], platforms=["None", "Windows"], tag="mitre_attck")
+        assert client.merge_technique(data, source_id="mitre_attck") is True
+        assert _node_write(server, "Technique")[1]["platforms"] == ["Windows"]
+        server, client = bolt()
+        assert client.merge_technique(dict(data, platforms=["None"]), source_id="mitre_attck") is True
+        query, params = _node_write(server, "Technique")
+        assert "n.platforms" not in query and "platforms" not in params
+
     def test_an_attack_url_that_is_not_the_ids_page_is_not_written(self, bolt):
         server, client = bolt()
         data = dict(MERGES["Tool"][1], attack_url="https://example.org/software/S0039", tag="mitre_attck")

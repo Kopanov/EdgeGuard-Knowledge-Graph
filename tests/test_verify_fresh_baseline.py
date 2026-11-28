@@ -479,6 +479,7 @@ _SOURCE_FACT_ROWS: Dict[str, Dict[str, Any]] = {
     },
     "AS kev_facts_without_kev": {
         "kev_cves": 1808,
+        "other_cves": 153310,
         "kev_cves_without_facts": 0,
         "kev_facts_without_kev": 0,
         "examples_without_kev": [],
@@ -498,6 +499,7 @@ _SOURCE_FACT_ROWS: Dict[str, Dict[str, Any]] = {
         "techniques_with_platforms": 801,
         "groups_and_software": 1038,
         "groups_and_software_with_domains": 1038,
+        "tools": 95,
         "tools_with_aliases": 88,
         "examples": [],
     },
@@ -3777,6 +3779,19 @@ class TestCveAttackSourceFacts:
         rep = _run(vfb, monkeypatch, unnamed)
         assert _check(rep, "cve_cwe_names_follow_cwe")["ok"] is None and rep.failed == []
 
+    def test_17w2_fails_when_the_pinned_list_cannot_be_read(self, vfb, monkeypatch):
+        """Nothing to judge the names by: a failure, never an INFO on a graph whose names the list would not know."""
+        monkeypatch.setattr(vfb.cwe_names, "_loaded", {"version": "", "names": {}})
+
+        def unnamed(statement, rows):
+            if "c.cwe_names AS cwe_names, count(*) AS cves" in statement:
+                return [{"cwe": ["CWE-79"], "cwe_names": None, "cves": 7}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, unnamed)
+        assert [c["check"] for c in rep.failed] == ["cve_cwe_names_follow_cwe"]
+        assert "cannot be read" in _check(rep, "cve_cwe_names_follow_cwe")["detail"]["problem"]
+
     @pytest.mark.parametrize(
         "changes", [{"with_nvd_vuln_status": 100000}, {"with_cna_names": 90000}, {"with_exploit_urls": 10}]
     )
@@ -3844,6 +3859,10 @@ class TestCveAttackSourceFacts:
         rep = _run(vfb, monkeypatch, _with("AS attack_url_bad_form", **changes))
         assert rep.failed == [] and [c["check"] for c in rep.warnings] == [check]
 
+    def test_17w6_a_missing_count_fails(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, _with("AS attack_facts_without_mitre", attack_facts_without_mitre=None))
+        assert [c["check"] for c in rep.failed] == ["attack_node_properties"]
+
     def test_17w6_the_form_is_attacks_own(self, vfb):
         form = re.compile(vfb._ATTACK_URL_FORM)
         assert form.match("https://attack.mitre.org/techniques/T1059/001")
@@ -3902,6 +3921,39 @@ class TestCveAttackSourceFacts:
 
         rep = _run(vfb, monkeypatch, override)
         assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
+
+    @pytest.mark.parametrize("name", ["flag_reference_urls_truncated", "over_score_type", "over_revoked_ids"])
+    def test_17w8_a_missing_flag_or_sub_node_count_fails(self, vfb, monkeypatch, name):
+        def override(statement, rows):
+            if f"AS {name}" in statement:
+                return [{k: v for k, v in rows[0].items() if k != name}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert [c["check"] for c in rep.failed] == ["cve_attack_values_within_caps"]
+
+    def test_17w8_is_informational_on_a_graph_without_such_nodes(self, vfb, monkeypatch):
+        def override(statement, rows):
+            return [dict(rows[0], judged_nodes=0)] if "AS over_" in statement else rows
+
+        rep = _run(vfb, monkeypatch, override)
+        assert _check(rep, "cve_attack_values_within_caps")["ok"] is None and rep.failed == []
+
+    @pytest.mark.parametrize(
+        "fragment, changes, check",
+        [
+            ("AS kev_facts_without_kev", {"other_cves": 0}, "cve_kev_source_facts_only_on_kev"),
+            ("AS scorer_without_nvd", {"nvd_asserted": 210000, "nvd_with_scorer": 210000}, "cvss_scorer_attribution"),
+            ("AS attack_url_bad_form", {"tools": 0, "tools_with_aliases": 0}, "attack_tool_aliases_present"),
+        ],
+    )
+    def test_a_no_stray_clause_is_informational_without_its_judged_set(
+        self, vfb, monkeypatch, fragment, changes, check
+    ):
+        """Not a vacuous pass: a clause that says no node of a set carries a fact reports INFO when the set is
+        empty (no CVE without KEV, every CVSS sub-node NVD's, no ATT&CK Tool)."""
+        rep = _run(vfb, monkeypatch, _with(fragment, **changes), require_cve_source_facts=True)
+        assert _check(rep, check)["ok"] is None and rep.failed == [] and rep.warnings == []
 
     def test_17w8_statements_name_every_bound(self, vfb, monkeypatch):
         seen = []

@@ -968,7 +968,12 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         "cwe_list_version": cwe_names.list_version(),
         "examples": examples,
     }
-    rep.add("cve_cwe_names_follow_cwe", (mismatched == 0) if (named or mismatched) else None, detail)
+    if not detail["cwe_list_version"]:
+        # The pinned list cannot be read: nothing to judge the names by (as a revoked-id map that cannot be read).
+        detail["problem"] = f"the pinned CWE list {cwe_names.LIST_PATH} cannot be read"
+        rep.add("cve_cwe_names_follow_cwe", False, detail)
+    else:
+        rep.add("cve_cwe_names_follow_cwe", (mismatched == 0) if (named or mismatched) else None, detail)
 
     # 17w3 (warning): NVD's facts on the CVEs NVD has had time to analyse.
     r = _one(
@@ -1000,7 +1005,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
     r = _one(
         "MATCH (c:CVE) WITH c, 'cisa_kev' IN coalesce(c.source, []) AS kev, "
         f"size([v IN [{kev_props}] WHERE v IS NOT NULL]) > 0 AS has_kev_fact "
-        "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, "
+        "RETURN sum(CASE WHEN kev THEN 1 ELSE 0 END) AS kev_cves, sum(CASE WHEN kev THEN 0 ELSE 1 END) AS other_cves, "
         "sum(CASE WHEN kev AND (c.cisa_forensic_triage IS NULL OR c.cisa_vendor_project IS NULL) THEN 1 ELSE 0 END) "
         "AS kev_cves_without_facts, "
         "sum(CASE WHEN NOT kev AND has_kev_fact THEN 1 ELSE 0 END) AS kev_facts_without_kev, "
@@ -1013,7 +1018,11 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         {**r, "required": require_cve_source_facts},
         mandatory=require_cve_source_facts,
     )
-    rep.add("cve_kev_source_facts_only_on_kev", r.get("kev_facts_without_kev") == 0, r)
+    rep.add(
+        "cve_kev_source_facts_only_on_kev",
+        (r.get("kev_facts_without_kev") == 0) if (r.get("other_cves") or r.get("kev_facts_without_kev")) else None,
+        r,
+    )
 
     # 17w5: the scorer of a CVSS sub-node is NVD's only while NVD asserts it (fresh graphs: a kept graph holds NVD's
     # payload and scorer on a sub-node NVD left until the other feed's next write); the share of NVD's with one.
@@ -1026,7 +1035,9 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
     )
     rep.add(
         "cvss_scorer_attribution",
-        (r.get("scorer_without_nvd") == 0) if r.get("sub_nodes") else None,
+        (r.get("scorer_without_nvd") == 0)
+        if ((r.get("sub_nodes") or 0) - (r.get("nvd_asserted") or 0) or r.get("scorer_without_nvd"))
+        else None,
         {**r, "required": require_cve_source_facts},
         mandatory=require_cve_source_facts,
     )
@@ -1041,6 +1052,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
 
     # 17w6: ATT&CK's facts only on MITRE's nodes; an ``attack_url`` of ATT&CK's form on every MITRE node with an id;
     # the shares of techniques with platforms and of groups and software with domains (warnings); a tool alias.
+    # The first clause judges every node of the graph; a missing count fails.
     r = _one(
         "MATCH (n) WHERE (n.platforms IS NOT NULL OR n.attack_domains IS NOT NULL OR n.attack_url IS NOT NULL) "
         "AND NOT 'mitre_attck' IN coalesce(n.source, []) "
@@ -1057,6 +1069,7 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         "sum(CASE WHEN n:ThreatActor OR n:Malware OR n:Tool THEN 1 ELSE 0 END) AS groups_and_software, "
         "sum(CASE WHEN (n:ThreatActor OR n:Malware OR n:Tool) AND n.attack_domains IS NOT NULL THEN 1 ELSE 0 END) "
         "AS groups_and_software_with_domains, "
+        "sum(CASE WHEN n:Tool THEN 1 ELSE 0 END) AS tools, "
         "sum(CASE WHEN n:Tool AND n.aliases IS NOT NULL AND size(n.aliases) > 0 THEN 1 ELSE 0 END) AS tools_with_aliases, "
         "collect(CASE WHEN n.attack_url IS NULL OR NOT n.attack_url =~ $form THEN n.mitre_id END)[..10] AS examples",
         {"labels": list(_ATTACK_LABELS), "form": _ATTACK_URL_FORM},
@@ -1086,8 +1099,8 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
     )
     rep.add(
         "attack_tool_aliases_present",
-        (bool(r.get("tools_with_aliases"))) if (r.get("groups_and_software") or 0) else None,
-        {"tools_with_aliases": r.get("tools_with_aliases")},
+        (bool(r.get("tools_with_aliases"))) if (r.get("tools") or 0) else None,
+        {"tools": r.get("tools"), "tools_with_aliases": r.get("tools_with_aliases")},
         mandatory=False,
     )
 
@@ -1158,14 +1171,17 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
         for k, v in row.items()
         if (k.startswith("over_") or k.startswith("flag_")) and v
     }
+    # A count the answer lacks is a failure, never a pass (every bound and flag of each statement).
     missing = [
         kind
-        for kind, row, bounds in (
-            ("CVE", cve, _SOURCE_FACT_BOUNDS["CVE"]),
-            ("ATTACK", attack, _SOURCE_FACT_BOUNDS["ATTACK"]),
+        for kind, row, names in (
+            ("CVE", cve, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVE"]] + [f"flag_{f}" for f in _TRUNCATED_LISTS]),
+            ("ATTACK", attack, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["ATTACK"]]),
+            ("CVSS", cvss, [f"over_{p}" for p in _SOURCE_FACT_BOUNDS["CVSS"]]),
         )
-        if any(row.get(f"over_{p}") is None for p in bounds)
+        if any(row.get(name) is None for name in names)
     ]
+    judged = any(row.get("judged_nodes") for row in (cve, attack, cvss))
     detail = {
         "judged_nodes": {
             "CVE": cve.get("judged_nodes"),
@@ -1176,7 +1192,11 @@ def _cve_attack_source_fact_checks(rep: Report, require_cve_source_facts: bool) 
     }
     if missing:
         detail["missing_counts"] = missing
-    rep.add("cve_attack_values_within_caps", not violations and not missing, detail)
+    rep.add(
+        "cve_attack_values_within_caps",
+        (not violations and not missing) if (judged or violations or missing) else None,
+        detail,
+    )
 
 
 def _ranked_description_and_aging_checks(rep: Report) -> None:

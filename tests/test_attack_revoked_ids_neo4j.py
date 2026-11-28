@@ -58,6 +58,7 @@ def client(raw_driver):
             CREATE (:Malware:{LABEL} {{name: 'otx twin', mitre_id: 'S0508', edgeguard_managed: true,
                     source: ['alienvault_otx']}})
             CREATE (:Tool:{LABEL} {{mitre_id: 'S0508', edgeguard_managed: true, source: ['mitre_attck']}})
+            CREATE (:Technique:{LABEL} {{mitre_id: 'T1555.003', edgeguard_enriched: true, source: ['mitre_attck']}})
             """
         ).consume()
     c = neo4j_client.Neo4jClient(
@@ -108,7 +109,7 @@ def test_values_are_set_replaced_and_removed_as_the_map_changes(client, raw_driv
     first = _map(
         tmp_path,
         "m1",
-        {"T1086": "T1059.001", "T1089": "T1685", "T1054": "T1685"},
+        {"T1086": "T1059.001", "T1089": "T1685", "T1054": "T1685", "T1503": "T1555.003"},
         {"G0042": "G0040"},
         {"S9000": "S0508"},
     )
@@ -122,6 +123,8 @@ def test_values_are_set_replaced_and_removed_as_the_map_changes(client, raw_driv
     assert got[("Tool", "S0508")] == ["S9000"]
     assert got[("Malware", "S0508")] is None, "a node without MITRE's record is not touched"
     assert got[("ThreatActor", "G0040x")] == ["G0001"], "a partner node (not managed) is never touched"
+    # a partner's node that MITRE's record enriched (edgeguard_enriched, not managed) is not written either
+    assert got[("Technique", "T1555.003")] is None
 
     second = _map(tmp_path, "m2", {"T1086": "T1059.001"}, {}, {})
     monkeypatch.setattr(br, "_load_revoked_ids", lambda: second)
@@ -147,6 +150,7 @@ def test_the_real_map_on_the_nodes(client, raw_driver, monkeypatch):
     got = _revoked(raw_driver)
     assert got[("Technique", "T1685")] == ["T1054", "T1089", "T1562", "T1562.001", "T1562.006"]
     assert got[("ThreatActor", "G0040")] == ["G0042"] and got[("Tool", "S0508")] == ["S9000"]
+    assert got[("Technique", "T1555.003")] is None, "the real map names it (T1503), but EdgeGuard does not manage it"
 
 
 def test_a_mitre_write_replaces_the_attack_properties_and_another_source_leaves_them(client, raw_driver):

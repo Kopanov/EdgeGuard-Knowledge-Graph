@@ -893,6 +893,25 @@ class TestTheRunSummaryReportsFallbacks:
         assert ok is True and sync.stats["cve_source_values_skipped"] == {}
         assert not [r for r in caplog.records if r.getMessage().startswith("[CVE-SOURCE-FACTS]")]
 
+    def test_attack_values_left_out_are_one_info_line(self, run_sync, caplog):
+        """2026-11-28 (PR13-8, B57): ATT&CK property values the parse left out (``platform:None``, a bound; counted by
+        ``_count_attack_skips``) are one INFO line per run with the count and the first ATT&CK id per field; a run
+        without an ATT&CK record prints no such line."""
+        skipped = {
+            "attack_property_values_skipped": {"platforms_none": 14, "platforms": 1},
+            "attack_property_values_skipped_first": {"platforms_none": "T0829", "platforms": "T1110.001"},
+        }
+        with caplog.at_level(logging.INFO):
+            run_sync(stats=skipped)
+        (line,) = [r for r in caplog.records if r.getMessage().startswith("[ATTACK-PROPERTIES]")]
+        assert line.levelno == logging.INFO
+        assert line.getMessage().endswith("platforms: 1 (T1110.001), platforms_none: 14 (T0829)")
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            sync, ok, _outcomes = run_sync()
+        assert ok is True and not sync.stats.get("attack_property_values_skipped")
+        assert not [r for r in caplog.records if r.getMessage().startswith("[ATTACK-PROPERTIES]")]
+
     def test_a_run_without_fallbacks_reports_zero(self, run_sync, caplog):
         with caplog.at_level(logging.INFO):
             sync, ok, _outcomes = run_sync()
