@@ -33,8 +33,14 @@ The refang here is a READ-side rule: it can only *add* matches, never
 diverge from a stored key. What the graph stores is refanged by MISP, which
 refangs a value of a network or e-mail type on save; the OTX collector, whose
 pulses can list a defanged value, sends such a value refanged by MISP's own
-rules (``collectors.misp_writer.refang_as_misp``), so MISP and the graph hold
+rules (``misp_value_rules.refang_as_misp``), so MISP and the graph hold
 the value it sent.
+
+Not for keying a value the pipeline itself wrote: the report link phase keys
+a report record's ``(MISP type, value)`` pairs with ``graph_member_keys``,
+which applies MISP's own rules on save (refang, case, IP normalisation) and
+then the write-side key, never ``refang`` or ``canonicalize_lookup`` (they
+would key ``evil(.)example``, which MISP stores as given, as ``evil.example``).
 
 Do NOT import ``query_api`` / ``graphql_api`` / ``alert_processor`` here —
 those modules import this one (cycle guard).
@@ -134,7 +140,8 @@ _KNOWN_CASE_SENSITIVE_INDICATOR_TYPES = frozenset(
 )
 
 # Alert/MISP-attribute type vocab → EdgeGuard graph type. MUST mirror
-# ``run_misp_to_neo4j.MISPToNeo4jSync.TYPE_MAPPING`` so a read-side
+# ``run_misp_to_neo4j.MISPToNeo4jSync.TYPE_MAPPING`` (the dict
+# ``graph_member_keys.MISP_TO_GRAPH_TYPE``) so a read-side
 # (indicator_type, value) lookup keys the SAME node the write side MERGEd —
 # without this, an alert typed "hostname" / "btc" / "regkey" / "email-src"
 # created DUPLICATE nodes (the write side stored domain / bitcoin / registry

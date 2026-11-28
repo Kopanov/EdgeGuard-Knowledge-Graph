@@ -67,8 +67,9 @@ from config import (
 from cvss_selection import CVSS_VERSIONS, cvss_attack_vector, select_cvss
 from feed_facts import fold as feed_facts_fold
 from feed_facts import parse as feed_facts_parse
+from graph_member_keys import MISP_TO_GRAPH_TYPE, indicator_graph_type, read_max_attr_value_bytes
 from indicator_aging import BASIS_MISP_RECORDED, BASIS_SOURCE_DATE
-from ioc_normalize import MISP_IP_ATTRIBUTE_TYPES, ip_address_type
+from ioc_normalize import ip_address_type
 from misp_health import MISPHealthCheck
 from neo4j_client import (
     _PROP_NAME_RE,
@@ -1342,34 +1343,13 @@ def _read_max_attr_value_bytes() -> int:
     PR #40 commit X (bugbot MED): the previous code called
     ``int(os.getenv("EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES", "4096"))`` INSIDE
     ``parse_attribute`` — invoked per attribute, i.e. millions of times per
-    baseline run. Trivially cheap per call (low-microsecond) but cumulatively
-    measurable, and any malformed env value would re-raise on every row
-    instead of failing fast at startup.
-
-    Reading once at import time also gives operators a clear startup error
-    if they typo the value, instead of silent per-row spam.
+    baseline run. Reading once at import time also gives operators a clear
+    startup warning if they typo the value, instead of silent per-row spam.
+    The reading and its clamp (default 4096, floor 64) are
+    ``graph_member_keys.read_max_attr_value_bytes`` (2026-11-28), whose
+    ``indicator_graph_key`` refuses the same values for the report links.
     """
-    raw = os.getenv("EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES", "4096").strip()
-    try:
-        parsed = int(raw)
-    except (TypeError, ValueError):
-        # Defensive: don't crash sync on a bad env value — fall back to default
-        # and log so the operator sees it once.
-        logger.warning(
-            "EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES=%r is not an integer; using default 4096",
-            raw,
-        )
-        return 4096
-    # Clamp to a sane range — operator who sets 0 or negative would refuse all
-    # attributes; operator who sets billions defeats the protection. Keep it
-    # at "what an actual MISP value could plausibly be".
-    if parsed < 64:
-        logger.warning(
-            "EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES=%d is below 64 (would refuse most legitimate values); using 64 floor",
-            parsed,
-        )
-        return 64
-    return parsed
+    return read_max_attr_value_bytes()
 
 
 _MAX_ATTR_VALUE_BYTES = _read_max_attr_value_bytes()
@@ -2119,35 +2099,10 @@ class MISPToNeo4jSync:
     # source registered there but missing here was silently synced as ``misp``.
     SOURCE_MAPPING = misp_tag_to_canonical_map()
 
-    # MISP attribute type to EdgeGuard type mapping. ``ip-dst`` / ``ip-src`` hold IPv4 and IPv6
-    # addresses alike: ``parse_attribute`` decides by the value (``ioc_normalize.ip_address_type``),
-    # and the ``ipv4`` here applies only to a value that is not an address.
-    TYPE_MAPPING = {
-        "ip-dst": "ipv4",
-        "ip-src": "ipv4",
-        "ipv4": "ipv4",
-        "ipv6": "ipv6",
-        "domain": "domain",
-        "hostname": "domain",
-        "url": "url",
-        "md5": "hash",
-        "sha1": "hash",
-        "sha256": "hash",
-        "sha512": "hash",
-        # SHA-1 fingerprint of a TLS certificate (SSL Blacklist), not a file hash (2026-10).
-        "x509-fingerprint-sha1": "x509-fingerprint-sha1",
-        "email-src": "email",
-        "email-dst": "email",
-        "vulnerability": "cve",
-        "filename": "filename",
-        "regkey": "registry",
-        "mutex": "mutex",
-        "yara": "yara",
-        "sigma": "sigma",
-        "snort": "snort",
-        "btc": "bitcoin",
-        "text": "unknown",
-    }
+    # MISP attribute type to EdgeGuard type mapping: ``graph_member_keys.MISP_TO_GRAPH_TYPE`` (2026-11-28: moved
+    # there, beside the report member keys that use it; this is the same dict). ``ip-dst`` / ``ip-src`` hold IPv4 and
+    # IPv6 addresses alike: ``parse_attribute`` decides by the value (``graph_member_keys.indicator_graph_type``).
+    TYPE_MAPPING = MISP_TO_GRAPH_TYPE
 
     def __init__(self, misp_url: str = None, misp_api_key: str = None, neo4j_client: Neo4jClient = None):
         self.misp_url = misp_url or MISP_URL
@@ -5498,11 +5453,10 @@ class MISPToNeo4jSync:
 
         # Handle indicators (IP, domain, hash, etc.)
         else:
-            indicator_type = self.TYPE_MAPPING.get(attr_type, "unknown")
-            if attr_type in MISP_IP_ATTRIBUTE_TYPES:
-                # 2026-10: MISP sends IPv4 and IPv6 addresses as ``ip-dst`` / ``ip-src``, so the
-                # address decides; before, every IPv6 IOC was stored and exported as ``ipv4``.
-                indicator_type = ip_address_type(value) or indicator_type
+            # The graph type of the MISP type; for ``ip-dst`` / ``ip-src`` the address decides (2026-10: MISP sends
+            # IPv4 and IPv6 addresses alike; before, every IPv6 IOC was stored and exported as ``ipv4``). The report
+            # link phase keys a record's pairs by the same rule (``graph_member_keys``, 2026-11-28).
+            indicator_type = indicator_graph_type(attr_type, value)
 
             # Build INDICATES relationships to malware families
             for malware_name in malware_list:

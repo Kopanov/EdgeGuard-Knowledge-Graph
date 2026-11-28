@@ -35,7 +35,6 @@ import requests
 import report_records
 
 # Import MISP writer
-from actor_name_hygiene import clean_actor_names, dropped_geopolitical_names, strip_trailing_parenthetical
 from attack_software_names import split_attack_software_id
 
 # Import baseline checkpoint (incremental cursor only — no page-based checkpointing)
@@ -44,7 +43,6 @@ from baseline_checkpoint import (
     update_source_incremental,
 )
 from canonical_threat_actors import (
-    CanonicalReference,
     ReferenceUnavailable,
     actor_identities,
     load_canonical_reference,
@@ -63,11 +61,9 @@ from collectors.collector_utils import (
     status_after_misp_push,
 )
 from collectors.misp_writer import (
-    _CASE_NORMALISED_TYPES,
     MISPWriter,
     _resolve_vulnerability_cve_id_for_misp,
     pulse_copies_allowed,
-    refang_as_misp,
     sanitize_value,
     tlp_rank,
 )
@@ -87,7 +83,15 @@ from config import (
     otx_retry_per_run,
     resolve_collection_limit,
 )
+from misp_value_rules import CASE_NORMALISED_TYPES, UPPER_CASED_TYPES, refang_as_misp
 from node_identity import fold_url_scheme_and_host
+from report_actor_names import (
+    adversaries_not_listed_as_no_actors,
+    adversaries_not_named_as_pulse_families,
+    family_entry_name,
+    pulse_family_keys,
+    report_actor_names,
+)
 
 # Import resilience utilities
 from resilience import (
@@ -122,10 +126,11 @@ def _pulse_name_key(name: Any) -> str:
     return name_key(" ".join(name.split()))
 
 
-# The types of ``_CASE_NORMALISED_TYPES`` that MISP upper-cases on save (CVE ids, weaknesses, ...); it
-# lower-cases the others.
-_UPPER_CASED_TYPES = frozenset({"vulnerability", "weakness", "http-method", "hex", "iban", "bic", "as"})
-assert _UPPER_CASED_TYPES <= _CASE_NORMALISED_TYPES
+# The types whose value MISP changes in case on save (``_CASE_NORMALISED_TYPES``) and those of them it upper-cases
+# (``_UPPER_CASED_TYPES``: CVE ids, weaknesses, ...; it lower-cases the others): ``misp_value_rules`` (2026-11-28),
+# re-exported here under the old names.
+_CASE_NORMALISED_TYPES = CASE_NORMALISED_TYPES
+_UPPER_CASED_TYPES = UPPER_CASED_TYPES
 
 
 def _pulse_value_key(indicator_type: Any, value: Any) -> str:
@@ -225,19 +230,12 @@ def _pulse_actor_pairs(families: List[str], adversaries: List[str], pulse_id: An
     return out
 
 
-def _family_entry_name(entry: Any) -> str:
-    """The name of one ``malware_families`` entry: a string, or an object named by ``name``,
-    ``display_name`` or, last, ``id`` (OTX gives a malware family the family name as its id, the
-    ``/malware/<id>`` path; no recorded pulse in the repository carries an object entry, so all three
-    keys are read); ``""`` for anything else."""
-    if isinstance(entry, str):
-        return entry.strip()
-    if isinstance(entry, dict):
-        for key in ("name", "display_name", "id"):
-            value = entry.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return ""
+# The name of one ``malware_families`` entry, the family keys of a pulse and the two adversary rules: moved to
+# ``report_actor_names`` (2026-11-28), which the sync shares; re-exported here under the old names.
+_family_entry_name = family_entry_name
+_pulse_family_keys = pulse_family_keys
+_adversaries_not_named_as_pulse_families = adversaries_not_named_as_pulse_families
+_adversaries_not_listed_as_no_actors = adversaries_not_listed_as_no_actors
 
 
 def _pulse_family_names(families: Any) -> List[str]:
@@ -259,71 +257,6 @@ def _pulse_family_names(families: Any) -> List[str]:
         if len(out) >= _MAX_PULSE_FAMILIES:
             break
     return out
-
-
-def _pulse_family_keys(families: Any) -> Set[str]:
-    """The ``ThreatActor`` keys (``canonical_threat_actors.name_key``, whitespace collapsed) of every
-    family name a pulse lists, as given, without its ATT&CK software id, and without a trailing
-    parenthetical as the actor-name hygiene drops it (``"Lumma Stealer (LummaC2)"`` is also
-    ``lumma stealer``) (2026-10-18). Every entry counts, not only the first ``_MAX_PULSE_FAMILIES``:
-    each one becomes a malware item."""
-    keys: Set[str] = set()
-    for fam in families or []:
-        raw = _family_entry_name(fam)
-        if not raw:
-            continue
-        base, _attack_id = split_attack_software_id(raw)
-        base = " ".join(base.split())
-        for name in (raw, base, strip_trailing_parenthetical(base)):
-            key = name_key(" ".join(name.split()))
-            if key:
-                keys.add(key)
-    return keys
-
-
-def _adversaries_not_named_as_pulse_families(
-    adversaries: List[str], families: Any, reference: Optional[CanonicalReference]
-) -> Tuple[List[str], List[str]]:
-    """``(kept, dropped)`` of a pulse's adversary names (2026-10-18).
-
-    A name the same pulse lists both as adversary and as a malware family (equal ``name_key``,
-    ``_pulse_family_keys``) is an actor only when the canonical threat-actor reference resolves it
-    (``reference.canonical_for``): "Kimsuky" or "Akira" stay actors, "Lumma Stealer" or "AsyncRAT"
-    are dropped and stay the pulse's malware item. A name the reference lists as ambiguous or
-    never_merge (``winnti``, ``golden chickens``, ``lumma stealer``) does not resolve and counts as
-    unknown. A name only another pulse lists as a family is kept. Without the reference (``None``)
-    the rule cannot decide and every name is kept. An actor the reference lacks is added through
-    ``src/reference/canonical_threat_actor_overrides.json``."""
-    if reference is None or not adversaries:
-        return list(adversaries), []
-    family_keys = _pulse_family_keys(families)
-    if not family_keys:
-        return list(adversaries), []
-    kept: List[str] = []
-    dropped: List[str] = []
-    for name in adversaries:
-        if name_key(name) in family_keys and reference.canonical_for(name) is None:
-            dropped.append(name)
-        else:
-            kept.append(name)
-    return kept, dropped
-
-
-def _adversaries_not_listed_as_no_actors(
-    adversaries: List[str], reference: Optional[CanonicalReference]
-) -> Tuple[List[str], List[str]]:
-    """``(kept, dropped)`` of a pulse's adversary names (2026-11-05): a name the canonical threat-actor
-    reference lists as no actor (``reference.is_not_actor``: a technique, malware, a kit, a hosting
-    network, a forum, a company or a campaign that a report gave as its adversary, reviewed in
-    ``src/reference/canonical_threat_actor_overrides.json``) is dropped, whatever families the pulse
-    lists. Without the reference (``None``) nothing is dropped."""
-    if reference is None or not adversaries:
-        return list(adversaries), []
-    kept: List[str] = []
-    dropped: List[str] = []
-    for name in adversaries:
-        (dropped if reference.is_not_actor(name) else kept).append(name)
-    return kept, dropped
 
 
 _MAX_LOGGED_PULSES_PER_NAME = 3
@@ -1950,21 +1883,19 @@ class OTXCollector:
                 # the pairs and the actor items below all use them: ``clean_actor_names`` drops composites'
                 # junk, descriptions and country / state names ("APT37, North Korea" is one actor), and a
                 # name the pulse also lists as a malware family is an actor only when the canonical
-                # reference resolves it (``_adversaries_not_named_as_pulse_families``; kept without it).
+                # reference resolves it (``adversaries_not_named_as_pulse_families``; kept without it).
                 # 2026-11-05: before that rule, a name the reference lists as no actor (ClickFix, Proton66)
-                # is dropped (``_adversaries_not_listed_as_no_actors``; kept without the reference).
+                # is dropped (``adversaries_not_listed_as_no_actors``; kept without the reference).
+                # 2026-11-28: the chain is ``report_actor_names``, which the sync runs on the pulse's report
+                # record to link the report to the same actors.
                 # The names dropped here, like the pulse's non-file hashes, reach the run's tallies (the
                 # [ACTOR-NAMES] and [SKIP] lines) at the end of this function, once every item of the pulse is
                 # built (2026-11-05): a pulse of the retry list whose answer cannot be processed (below)
                 # leaves no item and no count.
                 actor_reference = self._report_actor_reference()
-                _adversary_names, _not_actors = _adversaries_not_listed_as_no_actors(
-                    clean_actor_names(pulse_adversary or ""), actor_reference
+                pulse_all_actor_names, _not_actors, _named_as_family, _geopolitical_names = report_actor_names(
+                    pulse_adversary, pulse.get("malware_families", []), actor_reference
                 )
-                pulse_all_actor_names, _named_as_family = _adversaries_not_named_as_pulse_families(
-                    _adversary_names, pulse.get("malware_families", []), actor_reference
-                )
-                _geopolitical_names = dropped_geopolitical_names(pulse_adversary or "")
                 pulse_several_actors = len(actor_identities(pulse_all_actor_names, actor_reference)) > 1
                 pulse_mark = [str(pulse.get("id"))] if pulse_several_actors and pulse.get("id") else []
                 pulse_actor_names = pulse_all_actor_names[:_MAX_PULSE_ADVERSARIES]
