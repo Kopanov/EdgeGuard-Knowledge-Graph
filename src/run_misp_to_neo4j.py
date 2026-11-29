@@ -450,6 +450,14 @@ def _later_iso(a: Optional[str], b: Optional[str]) -> Optional[str]:
         return a
 
 
+def _row_item_levels(*items: Dict[str, Any]) -> List[Any]:
+    """The levels a link row reads from its items (2026-11-29, ``link_tlp``): each item's ``tlp`` and its F level
+    (``link_tlp.F_TLP_KEY``: every ``tlp:`` tag of the attribute and its event, folded over the copies of the value in
+    the event). ``_link_row_level`` takes the most restrictive for an R row and for a row built without the attribute's
+    tags (the cross-item rows)."""
+    return [level for item in items for level in (item.get("tlp"), item.get(link_tlp.F_TLP_KEY))]
+
+
 def _event_tags_of(event: Any) -> List[str]:
     """The tag names of a MISP event answer (``_event_tag_names``); [] when it is not an event (2026-11-29)."""
     return _event_tag_names(event) if isinstance(event, dict) else []
@@ -1224,6 +1232,13 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                     kept_refs = kept.setdefault("source_refs", [])
                     if ref not in kept_refs:
                         kept_refs.append(ref)
+                # ... and, from a copy of the same source, the most restrictive F level (2026-11-29,
+                # ``link_tlp.F_TLP_KEY``): the source's edge and its F rows then hold the stricter copy's level.
+                if item.get(link_tlp.F_TLP_KEY) and canonical_source_id(item.get("tag")) == canonical_source_id(
+                    kept.get("tag")
+                ):
+                    folded = [lvl for lvl in (kept.get(link_tlp.F_TLP_KEY), item[link_tlp.F_TLP_KEY]) if lvl]
+                    kept[link_tlp.F_TLP_KEY] = link_tlp.most_restrictive(folded)
                 # ... and the pulses among them that name several actors (2026-10), judged with the
                 # canonical reference or, without it, by name
                 for marks_field in ("several_actor_pulses", "several_actor_pulses_by_name"):
@@ -3522,7 +3537,7 @@ class MISPToNeo4jSync:
                 for malware in malware_items:
                     relationships.append(
                         {
-                            "_item_levels": [indicator.get("tlp"), malware.get("tlp")],
+                            "_item_levels": _row_item_levels(indicator, malware),
                             "rel_type": "INDICATES",
                             "from_type": "Indicator",
                             "from_key": {
@@ -3547,7 +3562,7 @@ class MISPToNeo4jSync:
                 for cve_id in cve_ids:
                     relationships.append(
                         {
-                            "_item_levels": [indicator.get("tlp")],
+                            "_item_levels": _row_item_levels(indicator),
                             "rel_type": "INDICATES",
                             "from_type": "Indicator",
                             "from_key": {
@@ -3594,7 +3609,7 @@ class MISPToNeo4jSync:
                 for actor in actors:
                     relationships.append(
                         {
-                            "_item_levels": [malware.get("tlp"), actor.get("tlp")],
+                            "_item_levels": _row_item_levels(malware, actor),
                             "rel_type": "ATTRIBUTED_TO",
                             "from_type": "Malware",
                             "from_key": {"name": malware["name"]},
@@ -3656,7 +3671,7 @@ class MISPToNeo4jSync:
                                     "match_type": _label,
                                     "source": _item_source,
                                     "source_refs": sector_zone_refs(_item_stated_refs, sector_name, _item_refs),
-                                    "_item_levels": [item.get("tlp")],
+                                    "_item_levels": _row_item_levels(item),
                                     "misp_event_id": _evt_id,
                                 }
                             )
@@ -3680,13 +3695,14 @@ class MISPToNeo4jSync:
                                     "match_type": _label,
                                     "source": _item_source,
                                     "source_refs": sector_zone_refs(_item_stated_refs, sector_name, _item_refs),
-                                    "_item_levels": [item.get("tlp")],
+                                    "_item_levels": _row_item_levels(item),
                                     "misp_event_id": _evt_id,
                                 }
                             )
 
         # 2026-11-29 (``link_tlp``): each row's kind and provisional level, from its items' levels and the event's
-        # tags; the attribute's own tags are not at hand here, the items' levels stand for them.
+        # tags; the attribute's own tags are not at hand here, the items' levels stand for them (``_row_item_levels``:
+        # each item's ``tlp`` and its F level, which holds every ``tlp:`` tag of its attribute copies).
         for rel in relationships:
             self._link_row_level(rel, rel.pop("_item_levels", []), None, event_tags)
         return relationships
@@ -3777,11 +3793,17 @@ class MISPToNeo4jSync:
         # attribute's ``tlp:`` tags and the event's.
         attribute_tags = [t.get("name") for t in (tags or []) if isinstance(t, dict)] if tags is not None else None
         event_tags = _event_tags_of(event_info)
+        # The item's F level (build spec 0.1, O-9): the most restrictive ``tlp:`` tag of the attribute and its event,
+        # never below the item's own level. Its ``SOURCED_FROM`` edge keeps it (``link_tlp.F_TLP_KEY``); an item
+        # without a level (a curated subject) sets none. The node's ``tlp`` keeps its own rule.
+        if item.get("tlp"):
+            tag_level = report_records.most_restrictive_tlp_tag(list(attribute_tags or []) + event_tags)
+            item[link_tlp.F_TLP_KEY] = link_tlp.most_restrictive([item["tlp"]] + ([tag_level] if tag_level else []))
         for rel in relationships:
             rel.setdefault("source", source)
             if refs:
                 rel.setdefault("source_refs", list(refs))
-            self._link_row_level(rel, [item.get("tlp")], attribute_tags, event_tags)
+            self._link_row_level(rel, _row_item_levels(item), attribute_tags, event_tags)
         return item, relationships
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
@@ -5957,13 +5979,14 @@ class MISPToNeo4jSync:
             self._link_tlp_failed("visit", error_type, rel_type)
         logger.info(
             "[LINK-TLP] settled %d link(s); %d ref(s) restricted; %d opened; %d missing ref(s) by feed (%s); "
-            "%d link(s) without a stating report (fail closed)",
+            "%d link(s) without a stating report (fail closed); %d report-feed row(s) without a ref (attribute level)",
             sum(settled.values()),
             stats["link_tlp_refs_restricted"],
             stats["link_tlp_refs_opened"],
             sum(missing.values()),
             ", ".join(f"{feed} {missing[feed]}" for feed in link_tlp.REPORT_FEEDS),
             stats["link_tlp_unjoined"],
+            int(stats.get("link_rows_report_feed_without_ref", 0) or 0),
         )
         if result.failed:
             return
@@ -7735,6 +7758,7 @@ class MISPToNeo4jSync:
                 stats.get("link_tlp_missing_refs") or {},
                 int(stats.get("link_tlp_unjoined", 0) or 0),
                 int(stats.get("link_tlp_errors", 0) or 0),
+                report_feed_rows_without_ref=int(stats.get("link_rows_report_feed_without_ref", 0) or 0),
             )
         except Exception:
             logger.debug("Feed-link level metrics export failed", exc_info=True)

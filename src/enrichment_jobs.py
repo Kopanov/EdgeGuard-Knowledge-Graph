@@ -1616,12 +1616,28 @@ def _strongest_on_parallel_edges(direction: str) -> str:
     that each record states, so its group takes the least restrictive ``tlp`` (a link without one counts as white)
     and the least ``attribute_tlp`` of its edges (a link without one has no open assertion of another feed), and its
     label and confidence are the strongest among the edges that have an open assertion (``size(sources) > 0``), when
-    one has. Any other type (a report link, a campaign link) keeps the most restrictive ``tlp`` of the group (2026-10),
-    so a collapsed edge is never marked less restrictively than one of the edges it replaces."""
+    one has. On such a group with an open edge, ``cited_ids``, ``created_at`` and ``imported_at`` come from the open
+    edges only (build spec 0.5, the open-view rule): every edge takes the union of the open edges' ``cited_ids`` (null
+    when they have none) and their earliest times, so neither ``combine`` nor ``discard`` brings a restricted edge's
+    cited id or time onto the open merged link. Any other type (a report link, a campaign link) keeps the most
+    restrictive ``tlp`` of the group (2026-10), so a collapsed edge is never marked less restrictively than one of the
+    edges it replaces."""
     pattern = "(n)-[r]->(x)" if direction == "out" else "(n)<-[r]-(x)"
     feed = f"rel_type IN {_FEED_LINK_TYPES}"
     least_tlp = _least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
     least_attribute = _least_tlp_of_group("[_g IN group | _g.attribute_tlp]", "_la", null_as_white=False)
+    open_cited = (
+        "apoc.coll.sort(apoc.coll.toSet(reduce(_oc = [], _o IN open_edges | _oc + "
+        f"coalesce({_list_or_wrapped('_o.cited_ids')}, []))))"
+    )
+
+    def earliest(prop: str) -> str:
+        return (
+            f"reduce(_ot = null, _o IN open_edges | CASE WHEN _o.{prop} IS NULL THEN _ot "
+            f"WHEN _ot IS NULL OR _o.{prop} < _ot THEN _o.{prop} ELSE _ot END)"
+        )
+
+    view = "feed AND size(open_edges) > 0"
     return (
         "CALL (c, dups) {\n"
         "    UNWIND [c] + dups AS n\n"
@@ -1638,9 +1654,17 @@ def _strongest_on_parallel_edges(direction: str) -> str:
         f"    WITH group, best, {feed} AS feed,\n"
         f"         CASE WHEN {feed} THEN {least_tlp}\n"
         f"         ELSE reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause('_t', '_e.tlp')}) END AS tlp,\n"
-        f"         CASE WHEN {feed} THEN {least_attribute} ELSE null END AS attribute_tlp\n"
+        f"         CASE WHEN {feed} THEN {least_attribute} ELSE null END AS attribute_tlp,\n"
+        "         [_g IN group WHERE size(coalesce(_g.sources, [])) > 0] AS open_edges\n"
+        "    WITH group, best, feed, tlp, attribute_tlp, open_edges,\n"
+        f"         {open_cited} AS open_cited,\n"
+        f"         {earliest('created_at')} AS open_created, {earliest('imported_at')} AS open_imported\n"
         "    FOREACH (e IN group | SET e.confidence_score = best.confidence_score, e.match_type = best.match_type,\n"
-        "        e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END)\n"
+        "        e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END,\n"
+        f"        e.cited_ids = CASE WHEN {view} THEN CASE WHEN size(open_cited) = 0 THEN null ELSE open_cited END\n"
+        "            ELSE e.cited_ids END,\n"
+        f"        e.created_at = CASE WHEN {view} THEN open_created ELSE e.created_at END,\n"
+        f"        e.imported_at = CASE WHEN {view} THEN open_imported ELSE e.imported_at END)\n"
         f"    RETURN count(*) AS parallel_groups_{direction}\n"
         "}\n"
     )

@@ -41,6 +41,7 @@ from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from link_tlp import (
     CAMPAIGN_LINK_TYPES,
+    CURATED_SOURCES,
     ENTRY_SEPARATOR,
     PUBLIC_TLP,
     REPORT_FEEDS,
@@ -104,7 +105,8 @@ def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PE
     ``_prov_events`` are the record ids and MISP event ids on the node's ``SOURCED_FROM``
     edges to those feeds; events are capped like every other ``r.misp_event_ids`` write. ``_prov_cands``
     (2026-11-29) are the same edges as assertions for ``split_with``, one per edge: a report feed's (R) refs take their
-    own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``, the level of its items.
+    own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``: the F level of its items
+    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``).
     """
     return (
         f"WITH {node_var}, {feeds_expr} AS _feeds "
@@ -367,6 +369,7 @@ _KNOWN_LEVELS = _cy_list(TLP_LEVELS)
 _OPEN_LEVELS = _cy_list(sorted(PUBLIC_TLP))
 _REPORT_FEEDS = _cy_list(REPORT_FEEDS)
 _REPORT_PREFIXES = _cy_list(REPORT_REF_PREFIXES)
+_CURATED = _cy_list(CURATED_SOURCES)
 _SEP = _cy_str(ENTRY_SEPARATOR)
 _COLON = _cy_str(":")
 # The rank an unknown level counts at (amber), and a rank above every level (no level at all).
@@ -475,6 +478,19 @@ def _dedupe_entries(entries: str, var: str) -> str:
     )
 
 
+def _bare_report_feeds_kept(attribute_tlp: str, kept: str, dropped: str, var: str) -> str:
+    """Cypher list: the report feeds a write would drop from ``sources`` (*dropped*: their last open ref moved out) that
+    stay because an open F assertion of the feed without a ref still states the link (a report-feed row without a ref,
+    build spec L1-4). Such an assertion leaves no ref: it shows only as its feed in ``sources`` and in ``attribute_tlp``.
+    So a dropped report feed stays when the link has an open F assertion (*attribute_tlp* is not null) and no other
+    source left (*kept*) can be it: every source left is a curated source (a curated claim is never F). When another
+    feed is left, the dropped feed goes (fail closed): its open assertion without a ref is then not named."""
+    return (
+        f"CASE WHEN {attribute_tlp} IS NOT NULL AND NOT any({var} IN {kept} WHERE NOT {var} IN {_CURATED}) "
+        f"THEN {dropped} ELSE [] END"
+    )
+
+
 # The variables ``split_with`` binds for the ``SET`` items after it.
 SPLIT_VARS: Tuple[str, ...] = (
     "_was_open",
@@ -522,7 +538,9 @@ def split_with(
     * ``_n_entries``: the stored entries whose key this write does not name, plus this write's (one per key, the
       most restrictive);
     * ``_n_sources``: the stored sources plus this write's open feeds, less a feed whose ref this write moved out of
-      the open refs (or whose curated claim without a ref it restricted) when no open ref of that feed is left;
+      the open refs (or whose curated claim without a ref it restricted) when no open ref of that feed is left; a
+      report feed stays when an open F assertion of it without a ref is the only one left to state the link
+      (``_bare_report_feeds_kept``);
     * ``_n_events`` / ``_n_revents``: the stored events plus those of this write's open and restricted assertions,
       capped (``capped_event_ids``); a link left with no open assertion keeps all of its events in the restricted
       list, a link left with no restricted entry all of them in the open list; one event may be in both lists;
@@ -599,10 +617,14 @@ def split_with(
         f"CASE WHEN size(_sw_claims) = 0 THEN {r}.claim_tlps ELSE {sorted_set(f'{stored_claims_kept} + _sw_claims')} END "
         "AS _n_claims",
     )
-    no_open_ref_left = f"NOT any(_sw_y IN _n_refs WHERE _sw_y STARTS WITH _sw_s + {_COLON})"
+    dropped = f"(_sw_s IN _sw_moved AND NOT any(_sw_y IN _n_refs WHERE _sw_y STARTS WITH _sw_s + {_COLON}))"
     with_(
         "apoc.coll.sort(apoc.coll.toSet(_sw_entries)) AS _n_entries",
-        f"{sorted_set(f'[_sw_s IN {old_sources} WHERE NOT (_sw_s IN _sw_moved AND {no_open_ref_left})] + _open_feeds')} "
+        f"[_sw_s IN {old_sources} WHERE NOT {dropped}] + _open_feeds AS _sw_kept",
+        f"[_sw_s IN {old_sources} WHERE {dropped} AND _sw_s IN {_REPORT_FEEDS}] AS _sw_dropped_r",
+    )
+    with_(
+        f"{sorted_set(f'_sw_kept + {_bare_report_feeds_kept(f"coalesce({r}.attribute_tlp, _open_f_level)", "_sw_kept", "_sw_dropped_r", "_sw_q")}')} "
         "AS _n_sources",
     )
     all_events = "_sw_ev_old + _sw_open_ev + _sw_rev_old + _sw_restricted_ev"
@@ -883,11 +905,14 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
     """The settler's write of one link, the inner statement of ``apoc.periodic.iterate`` over ``_id`` (an element id
     from ``settle_visit_query``). Every R ref of a settled feed, open or restricted, takes its level in the levels map:
     an open level puts it in ``source_refs``, any other in ``restricted_refs`` as ``"<level>|<ref>"`` (one entry per
-    key). ``sources`` loses a feed whose ref moved out when no open ref of it is left, and gains the feed of every open
-    ref. Events: a link left with no open assertion keeps all of its events in ``restricted_event_ids``, a link left
-    with no restricted entry all of them in ``misp_event_ids``, otherwise they stay. ``tlp`` is recomputed from the
-    lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only tightens. F and C entries
-    are kept as they are. Double quotes only."""
+    key). ``sources`` loses a feed whose ref moved out when no open ref of it is left (unless an open F assertion of
+    that report feed without a ref is the only one left to state the link, ``_bare_report_feeds_kept``), and gains the
+    feed of every open ref. Events are not keyed by record: a link left with no open assertion keeps all of its events
+    in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
+    to the restricted list and the link keeps an open assertion, ``restricted_event_ids`` takes all of its events too
+    (the moved record's events are among them) and ``misp_event_ids`` stays; otherwise they stay. ``tlp`` is
+    recomputed from the lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only
+    tightens. F and C entries are kept as they are. Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
     keep = "s, r, t"
@@ -900,7 +925,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         )
     else:
         tlp_set = "r.tlp = _st_tlp"
-    no_open_left = f"NOT any(_st_y IN _st_n_refs WHERE _st_y STARTS WITH _st_s + {_COLON})"
+    dropped = f"(_st_s IN _st_moved AND NOT any(_st_y IN _st_n_refs WHERE _st_y STARTS WITH _st_s + {_COLON}))"
     all_events = "_st_ev + _st_rev"
     return (
         # The type in the pattern gives the planner the seek by element id (without it: a scan of every link).
@@ -917,8 +942,11 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         f"[_st_x IN _st_ro WHERE NOT _st_x IN _st_open | {ref_feed('_st_x')}] AS _st_moved, "
         f"[_st_v IN {as_list('r.misp_event_ids')} WHERE _st_v IS NOT NULL] AS _st_ev, "
         f"[_st_v IN {as_list('r.restricted_event_ids')} WHERE _st_v IS NOT NULL] AS _st_rev "
-        f"WITH {keep}, _st_n_refs, _st_n_entries, _st_ev, _st_rev, "
-        f"{sorted_set(f'[_st_s IN {as_list("r.sources")} WHERE NOT (_st_s IN _st_moved AND {no_open_left})] + [_st_k IN _st_open | {ref_feed("_st_k")}]')} "
+        f"WITH {keep}, _st_n_refs, _st_n_entries, _st_ev, _st_rev, _st_moved, "
+        f"[_st_s IN {as_list('r.sources')} WHERE NOT {dropped}] + [_st_k IN _st_open | {ref_feed('_st_k')}] AS _st_kept, "
+        f"[_st_s IN {as_list('r.sources')} WHERE {dropped} AND _st_s IN {_REPORT_FEEDS}] AS _st_dropped "
+        f"WITH {keep}, _st_n_refs, _st_n_entries, _st_ev, _st_rev, _st_moved, "
+        f"{sorted_set(f'_st_kept + {_bare_report_feeds_kept("r.attribute_tlp", "_st_kept", "_st_dropped", "_st_q")}')} "
         "AS _st_n_sources "
         "SET r.source_refs = _st_n_refs, "
         "r.restricted_refs = CASE WHEN size(_st_n_entries) = 0 THEN null ELSE _st_n_entries END, "
@@ -927,7 +955,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         f"WHEN size(_st_n_entries) = 0 THEN {capped_event_ids(all_events, max_events)} "
         f"ELSE {capped_event_ids('_st_ev', max_events)} END, "
         "r.restricted_event_ids = CASE WHEN size(_st_n_entries) = 0 THEN null "
-        f"WHEN size(_st_n_sources) = 0 THEN {capped_event_ids(all_events, max_events)} "
+        f"WHEN size(_st_n_sources) = 0 OR size(_st_moved) > 0 THEN {capped_event_ids(all_events, max_events)} "
         f"WHEN size(_st_rev) = 0 THEN null ELSE {capped_event_ids('_st_rev', max_events)} END "
         f"WITH {keep}, {tlp} AS _st_tlp "
         f"SET {tlp_set}"

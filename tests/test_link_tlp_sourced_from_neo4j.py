@@ -150,3 +150,60 @@ def test_two_rows_of_one_link_in_one_batch_both_reach_it(client, raw_driver):
     assert r["misp_event_ids"] == [str(n) for n in (8, 6, 4, 2, 0)]
     assert r["restricted_event_ids"] == [str(n) for n in (9, 7, 5, 3, 1)]
     assert r.get("tlp") is None
+
+
+def _raw_data(raw_driver, label, key, value, source):
+    import json
+
+    with raw_driver.session() as session:
+        record = session.run(
+            f"MATCH (n:{label} {{{key}: $v}})-[r:SOURCED_FROM]->(:Source {{source_id: $s}}) RETURN r.raw_data AS raw",
+            v=value,
+            s=source,
+        ).single()
+    return json.loads(record["raw"])
+
+
+def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_driver):
+    # Build spec 0.1, O-2, O-9: a partner's attribute without a tlp: tag in an event tagged tlp:amber is an F
+    # assertion at amber. Its SOURCED_FROM edge holds amber (the level the build reads for the feed), the node keeps its
+    # own rule (white, the attribute has no tag), and the item key stays out of raw_data.
+    from unittest.mock import MagicMock
+
+    import link_tlp
+    import relationship_provenance as rp
+    from run_misp_to_neo4j import MISPToNeo4jSync
+
+    sync = MISPToNeo4jSync(neo4j_client=MagicMock())
+    sync.stats = {}
+    event = {"id": "901", "info": "EdgeGuard-misp-2026-11-29", "Tag": [{"name": "tlp:amber"}]}
+    attribute = {
+        "type": "domain",
+        "value": "amber-event.it.example",
+        "uuid": "22222222-2222-4222-8222-000000000011",
+        "category": "Network activity",
+        "Tag": [],
+    }
+    item, _rows = sync.parse_attribute(attribute, event)
+    assert (item["tag"], item["tlp"], item[link_tlp.F_TLP_KEY]) == ("misp", "white", "amber")
+    assert client.merge_indicators_batch([item], source_id="misp") == (1, 0)
+    _label_all(raw_driver)
+    assert _edge(raw_driver, "Indicator", "value", "amber-event.it.example", "misp") == ("amber", "white")
+    assert link_tlp.F_TLP_KEY not in _raw_data(raw_driver, "Indicator", "value", "amber-event.it.example", "misp")
+    # The build reads the feed's assertion at that level (``prov_with``'s candidate).
+    with raw_driver.session() as session:
+        cands = session.run(
+            "MATCH (n:Indicator {value: $v}) " + rp.prov_with("n", '["misp"]') + "RETURN _prov_cands AS c",
+            v="amber-event.it.example",
+        ).single()["c"]
+    assert [(c["feed"], c["kind"], c["level"]) for c in cands] == [("misp", "F", "amber")]
+    # The single write and the batched CVE write store the item's F level too, and keep it out of raw_data.
+    malware = {"name": "itmalware", "tag": "misp", "source": ["misp"], "confidence_score": 0.5, "tlp": "white"}
+    assert client.merge_malware(dict(malware, **{link_tlp.F_TLP_KEY: "red"}), source_id="misp")
+    record = {"cve_id": "CVE-2024-0002", "tag": "misp", "source": ["misp"], "confidence_score": 0.5, "tlp": "white"}
+    assert client.merge_cves_batch([(dict(record, **{link_tlp.F_TLP_KEY: "amber"}), "misp")]) == [True]
+    _label_all(raw_driver)
+    assert _edge(raw_driver, "Malware", "name", "itmalware", "misp") == ("red", "white")
+    assert _edge(raw_driver, "CVE", "cve_id", "CVE-2024-0002", "misp") == ("amber", "white")
+    for label, key, value in (("Malware", "name", "itmalware"), ("CVE", "cve_id", "CVE-2024-0002")):
+        assert link_tlp.F_TLP_KEY not in _raw_data(raw_driver, label, key, value, "misp")

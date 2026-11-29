@@ -256,7 +256,7 @@ When data is pushed to MISP, it gets tagged with:
 | `ATTRIBUTED_TO` | Malware → ThreatActor | Same-OTX-pulse links from the sync and `build_relationships.py` step 2d (`match_type='otx_pulse'`, 0.6), only from a pulse whose actors are one actor (step 2d removes the same-pulse attributions that rest only on pulses naming several actors). No attribution is derived from whole-event co-occurrence. Actor/malware `aliases` survive the MISP round-trip via `alias:` tags. The exact match of a malware's own `attributed_to` claim against an actor's `name` or `aliases` (`match_type='exact'`, 1.0, step 2) writes nothing: no collector, sync path or merge writes `Malware.attributed_to`, so the step runs no query. |
 | `INDICATES` | Indicator → Malware | Same-OTX-pulse link from the sync (`match_type='otx_pulse'`, 0.6) and source-asserted `malware_family` match (`build_relationships.py` Q9, 0.8). No query links by whole-event `misp_event_ids[]` co-occurrence. |
 | `INDICATES` | Indicator → CVE | Same-OTX-pulse link from the sync (`match_type='otx_pulse'`, 0.6): the indicator and the CVE are named in the same pulse (at most 50 CVEs and 2,000 indicators per pulse; the pulse in `r.source_refs[]`). "Named in the same report", not an exploitation claim; the `CVE` node is matched by `cve_id`, never created by the link. |
-| `EXPLOITS` | Indicator → CVE/Vulnerability; ThreatActor / Malware → CVE | Indicator tagged with matching `cve_id` (`match_type='cve_tag'`, 1.0; no collector writes such a tag); never derived from event co-membership or a shared report. Actor and malware links come only from curated packages (the package's curated label, 0.85, on the link a claim creates; MATCH on existing nodes; `r.tlp` = the package's TLP level). |
+| `EXPLOITS` | Indicator → CVE/Vulnerability; ThreatActor / Malware → CVE | Indicator tagged with matching `cve_id` (`match_type='cve_tag'`, 1.0; no collector writes such a tag); never derived from event co-membership or a shared report. Actor and malware links come only from curated packages (the package's curated label, 0.85, on the link a claim creates; MATCH on existing nodes; each claim's level, the package's TLP level, in `r.claim_tlps`, and `r.tlp` the least level of the link's assertions, null for white or clear). |
 | `IN_TACTIC` | Technique → Tactic | MITRE ATT&CK tactic phases |
 | `SUBTECHNIQUE_OF` | Technique → Technique | Sub-technique → parent technique (MITRE dotted id) |
 | `USES_MALWARE` | ThreatActor → Malware | MITRE explicit group → malware `uses`; also a curated package's claim (curated label and 0.85 on a link it creates) |
@@ -529,10 +529,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — Curated claims: each claim's level is in `r.claim_tlps` and a link's `r.tlp` is the least level of its assertions; it was the package's level on every link a claim touched.
 - 2026-11-28 — Nodes: `Vulnerability` is ResilMesh's finding; EdgeGuard writes none.
 - 2026-11-28 — GraphQL types: `ThreatReport`, `VulnerabilityAdvisory` and `AdvisoryCveLink`, with an example query of both report lists.
 - 2026-11-28 — STIX: the sync's MISP → STIX conversion helpers, which no pipeline step called, are removed; STIX leaves EdgeGuard only through the graph exporter.

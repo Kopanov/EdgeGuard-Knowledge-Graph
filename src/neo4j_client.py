@@ -1066,10 +1066,11 @@ def _single_link_write(
     )
 
 
-def _single_link_params(source_id: str, tlp: Optional[str]) -> Dict[str, Any]:
+def _single_link_params(source_id: str, tlp: Optional[str], link_levels: Mapping[str, str]) -> Dict[str, Any]:
     """The level parameters of a single-item link write: the row's level (``EDGEGUARD_DEFAULT_TLP`` when
-    none), its kind (``link_tlp.row_kind`` of a row without a ref) and an empty levels map."""
-    return {"tlp": _row_link_tlp(tlp), "kind": link_tlp.row_kind(source_id, []), "link_levels": {}}
+    none), its kind (``link_tlp.row_kind`` of a row without a ref) and the levels map (``$link_levels``), so the
+    link's ``tlp`` reads the report refs it already cites at their levels, as the batch writer does."""
+    return {"tlp": _row_link_tlp(tlp), "kind": link_tlp.row_kind(source_id, []), "link_levels": dict(link_levels)}
 
 
 def _zone_param(zones: Any) -> Optional[List[str]]:
@@ -1618,8 +1619,17 @@ def _canonical_source_list(names: Any) -> List[str]:
 
 # 2026-11-28: the keys of an Indicator sync item that never go into its SOURCED_FROM edge's ``raw_data``: the
 # node key and the tag, the list-source facts the batch writes as properties (``feed_facts``) and the ThreatFox
-# record ids, which reach ``source_refs``.
-_INDICATOR_RAW_DATA_EXCLUDED = ("indicator_type", "value", "tag", "feed_facts", "file_facts", "ioc_ids")
+# record ids, which reach ``source_refs``; 2026-11-29: the item's F level (``link_tlp.F_TLP_KEY``), which is the edge's
+# ``tlp``.
+_INDICATOR_RAW_DATA_EXCLUDED = (
+    "indicator_type",
+    "value",
+    "tag",
+    "feed_facts",
+    "file_facts",
+    "ioc_ids",
+    link_tlp.F_TLP_KEY,
+)
 
 
 def _feed_fact_name(prop: str) -> str:
@@ -1890,7 +1900,7 @@ def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: b
     each value through ``p`` (``_statement_param`` or ``_batch_row_param``): the statement of
     ``Neo4jClient._upsert_sourced_relationship`` after its two ``MATCH`` clauses, and of the batched CVE
     write (``merge_cves_batch``, 2026-11), so the two cannot differ. ``refresh_raw_data`` appends the
-    replacement of ``r.raw_data``; the caller may append further items after a comma. ``tlp`` is the item's level
+    replacement of ``r.raw_data``; the caller may append further items after a comma. ``tlp`` is the item's F level
     (``_sourced_tlp_param``; 2026-11-29, ``_sourced_tlp_item``)."""
     first, last = p("source_reported_first_at"), p("source_reported_last_at")
     clauses = f"""MERGE (n)-[r:SOURCED_FROM]->(s)
@@ -2379,7 +2389,11 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
 
     # merge_node_with_source (2026-11-28: the record without its derived source facts, B59)
     canonical = source_registry.canonical_source_id(source_id) or source_id
-    raw_data = {k: v for k, v in data.items() if k not in key_props and k not in CVE_SOURCE_FACT_KEYS}
+    raw_data = {
+        k: v
+        for k, v in data.items()
+        if k not in key_props and k not in CVE_SOURCE_FACT_KEYS and k != link_tlp.F_TLP_KEY
+    }
     if "description" in raw_data:  # 2026-11-07: capped as in merge_node_with_source (``text_caps``)
         raw_data["description"] = CVE_DESCRIPTIONS.capped(raw_data["description"])
     if data.get("original_source"):
@@ -2449,7 +2463,8 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "zones": _zone_param(zone),
         "stated_zones": _zone_param(data.get("stated_zones")) or [],
         "stated_refs": _zone_param(data.get("stated_refs")) or [],
-        "tlp": _sourced_tlp_param(tlp),
+        # 2026-11-29: the item's F level (``link_tlp.F_TLP_KEY``), else its own level
+        "tlp": _sourced_tlp_param(data.get(link_tlp.F_TLP_KEY) or tlp),
     }
 
     # _replace_cve_cwe_names
@@ -4325,7 +4340,7 @@ class Neo4jClient:
             key_set = ", ".join([f"{k}: ${k}" for k in key_props.keys()])
 
             # Serialize raw data to JSON string for storage
-            raw_data = {k: v for k, v in data.items() if k not in key_props}
+            raw_data = {k: v for k, v in data.items() if k not in key_props and k != link_tlp.F_TLP_KEY}
             # 2026-11-07: the record's copy holds the description as capped as the node's (``text_caps``).
             if ranking is not None and "description" in raw_data:
                 raw_data["description"] = ranking.capped(raw_data["description"])
@@ -4766,7 +4781,7 @@ class Neo4jClient:
                 stated_zones=data.get("stated_zones"),
                 stated_refs=data.get("stated_refs"),
                 refresh_raw_data=refresh_raw_data,
-                tlp=data.get("tlp"),
+                tlp=data.get(link_tlp.F_TLP_KEY) or data.get("tlp"),
             )
 
         except (
@@ -4859,8 +4874,9 @@ class Neo4jClient:
         timestamps on the edge.
 
         2026-11-29 (feed-link levels): ``r.tlp`` keeps the most restrictive level of the items this source gave the
-        node (``tlp``, the item's level; None leaves it), so a link the build derives from the node knows the level
-        of the source's assertion (``link_tlp``).
+        node (``tlp``, the item's F level, ``link_tlp.F_TLP_KEY``: the most restrictive ``tlp:`` tag of the attribute
+        and its event; None leaves it), so a link the build derives from the node knows the level of the source's
+        assertion (``link_tlp``).
 
         2026-10 (source revisions): ``r.raw_data`` is written when the edge is created and, with
         ``refresh_raw_data`` (a CVE write from a MISP attribute, ``merge_cve``), replaced on every write,
@@ -6096,8 +6112,9 @@ class Neo4jClient:
                         batch_item["indicator_role"] = item["indicator_role"]
                     if item.get("tlp"):
                         batch_item["tlp"] = str(item["tlp"])  # 2026-10: TLP level from the tlp:<level> MISP tag
-                    # 2026-11-29: the item's level on its SOURCED_FROM edge (``_sourced_tlp_item``)
-                    batch_item["edge_tlp"] = _sourced_tlp_param(item.get("tlp"))
+                    # 2026-11-29: the item's F level on its SOURCED_FROM edge (``_sourced_tlp_item``,
+                    # ``link_tlp.F_TLP_KEY``), else its own level
+                    batch_item["edge_tlp"] = _sourced_tlp_param(item.get(link_tlp.F_TLP_KEY) or item.get("tlp"))
                     # 2026-11-28: ``url_status`` follows the URLhaus edge (``feed_facts.NODE_FOLLOWS_EDGE``), and
                     # ``abuse_categories`` is not written (no MISP key holds it).
                     if item.get("last_online"):
@@ -6679,6 +6696,11 @@ class Neo4jClient:
             logger.warning(f"Link to source failed: {e}")
             return False
 
+    def _single_link_levels(self, link_levels: Optional[Mapping[str, str]]) -> Mapping[str, str]:
+        """The levels map a single-item link write reads (2026-11-29): the caller's, else the graph's
+        (``read_link_levels``, which raises on a failed read)."""
+        return link_levels if link_levels is not None else self.read_link_levels().as_param()
+
     def create_indicator_vulnerability_relationship(
         self,
         indicator_value: str,
@@ -6686,6 +6708,7 @@ class Neo4jClient:
         source_id: str = "misp",
         indicator_type: Optional[str] = None,
         tlp: Optional[str] = None,
+        link_levels: Optional[Mapping[str, str]] = None,
     ) -> bool:
         """Create INDICATES/EXPLOITS relationship: Indicator -> Vulnerability or CVE.
 
@@ -6703,7 +6726,8 @@ class Neo4jClient:
 
         2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the link is written with
         the batch writer's clause (``_single_link_write``): the level splits the provenance, and the confidence (0.5)
-        follows the open-view rule.
+        follows the open-view rule. ``link_levels`` is the levels map (``LinkLevels.as_param``); when None it is read
+        (``read_link_levels``), and a failed read writes nothing.
         """
         if not self.driver:
             return False
@@ -6735,8 +6759,8 @@ class Neo4jClient:
         MERGE (i)-[r:INDICATES]->(v)
         {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit", kind=("INDICATES", "Indicator", "CVE"))}
         """
-        levels = _single_link_params(source_id, tlp)
         try:
+            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
             with self.driver.session() as session:
                 session.run(
                     query_vuln, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
@@ -6757,6 +6781,7 @@ class Neo4jClient:
         source_id: str = "misp",
         indicator_type: Optional[str] = None,
         tlp: Optional[str] = None,
+        link_levels: Optional[Mapping[str, str]] = None,
     ) -> bool:
         """Create TARGETS relationship: Indicator -> Sector.
 
@@ -6766,6 +6791,7 @@ class Neo4jClient:
 
         2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
         clause (``_single_link_write``), the label and confidence by the stronger evidence under the open-view rule.
+        ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
         """
         if not self.driver:
             return False
@@ -6806,6 +6832,7 @@ class Neo4jClient:
         """
 
         try:
+            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
             with self.driver.session() as session:
                 session.run(
                     ensure_sector_query,
@@ -6820,7 +6847,7 @@ class Neo4jClient:
                     source_id=source_id,
                     label=label,
                     confidence=confidence,
-                    **_single_link_params(source_id, tlp),
+                    **levels,
                     timeout=NEO4J_READ_TIMEOUT,
                 ).consume()
             return True
@@ -6829,7 +6856,12 @@ class Neo4jClient:
             return False
 
     def create_vulnerability_sector_relationship(
-        self, cve_id: str, sector_name: str, source_id: str = "misp", tlp: Optional[str] = None
+        self,
+        cve_id: str,
+        sector_name: str,
+        source_id: str = "misp",
+        tlp: Optional[str] = None,
+        link_levels: Optional[Mapping[str, str]] = None,
     ) -> bool:
         """Create AFFECTS relationship: Vulnerability/CVE -> Sector.
 
@@ -6843,7 +6875,7 @@ class Neo4jClient:
         - CVE: items from NVD (stored via merge_cve for ResilMesh compatibility)
 
         2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
-        clause (``_single_link_write``).
+        clause (``_single_link_write``). ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
         """
         if not self.driver:
             return False
@@ -6890,6 +6922,7 @@ class Neo4jClient:
         """
 
         try:
+            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
             with self.driver.session() as session:
                 session.run(
                     ensure_sector_query,
@@ -6905,7 +6938,7 @@ class Neo4jClient:
                         source_id=source_id,
                         label=label,
                         confidence=confidence,
-                        **_single_link_params(source_id, tlp),
+                        **levels,
                         timeout=NEO4J_READ_TIMEOUT,
                     ).consume()
             return True

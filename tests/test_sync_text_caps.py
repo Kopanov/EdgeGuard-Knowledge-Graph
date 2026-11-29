@@ -452,8 +452,13 @@ class TestTodaysTexts:
         item = _synced_cve("CVE-2026-69245")
         row = nc._prepare_cve_write(copy.deepcopy(item), "nvd")
         raw = json.loads(row["edge"]["raw_data"])
-        # 2026-11-28: the derived source facts go on the node, not into the copy (B59).
-        expected = {k: v for k, v in item.items() if k != "cve_id" and k not in nc.CVE_SOURCE_FACT_KEYS}
+        # 2026-11-28: the derived source facts go on the node, not into the copy (B59); 2026-11-29: the item's F level
+        # goes on the SOURCED_FROM edge's ``tlp`` (``link_tlp.F_TLP_KEY``), not into the copy.
+        expected = {
+            k: v
+            for k, v in item.items()
+            if k != "cve_id" and k not in nc.CVE_SOURCE_FACT_KEYS and k != nc.link_tlp.F_TLP_KEY
+        }
         expected["description"] = _capped_cve("CVE-2026-69245")
         assert raw == json.loads(json.dumps(expected, default=str))
 

@@ -31,6 +31,7 @@ from link_tlp_fixtures import (  # noqa: E402
     assert_link_checks_pass,
     assert_split_invariants,
     derived_record,
+    link_check_counts,
     link_report,
     node_row,
     real_record,
@@ -323,16 +324,28 @@ def test_an_open_write_keeps_the_stronger_evidence_rule(client, raw_driver, repo
     assert (r["match_type"], r["confidence_score"]) == ("malware_family", 0.8)
 
 
-def _claim(ref_source, claim_id, tlp, package="coreideas", rel_type="EMPLOYS_TECHNIQUE", event="31"):
+# The object of a curated claim of each predicate, and its subject by label (a claim of ``implements_technique`` is a
+# malware's; ``exploits`` may be an actor's or a malware's).
+_CLAIM_OBJECTS = {
+    "EMPLOYS_TECHNIQUE": ("Technique", {"mitre_id": "T1566"}),
+    "IMPLEMENTS_TECHNIQUE": ("Technique", {"mitre_id": "T1566"}),
+    "USES_MALWARE": ("Malware", {"name": "itmalware"}),
+    "USES_TOOL": ("Tool", {"mitre_id": "S0002"}),
+    "EXPLOITS": ("CVE", {"cve_id": "CVE-2024-0001"}),
+}
+_CLAIM_SUBJECTS = {"ThreatActor": {"name": "itactor"}, "Malware": {"name": "itmalware"}}
+
+
+def _claim(ref_source, claim_id, tlp, package="coreideas", rel_type="EMPLOYS_TECHNIQUE", event="31", subject=None):
     from source_registry import curated_label_for, format_source_ref
 
-    to = {"EMPLOYS_TECHNIQUE": ("Technique", {"mitre_id": "T1566"}), "USES_MALWARE": ("Malware", {"name": "itmalware"})}
-    to_type, to_key = to[rel_type]
+    to_type, to_key = _CLAIM_OBJECTS[rel_type]
+    from_type = subject or ("Malware" if rel_type == "IMPLEMENTS_TECHNIQUE" else "ThreatActor")
     ref = format_source_ref(ref_source, claim_id) if claim_id else None
     return {
         "rel_type": rel_type,
-        "from_type": "ThreatActor",
-        "from_key": {"name": "itactor"},
+        "from_type": from_type,
+        "from_key": dict(_CLAIM_SUBJECTS[from_type]),
         "to_type": to_type,
         "to_key": to_key,
         "confidence": 0.85,
@@ -518,8 +531,16 @@ _TEMPLATES = {
     ),
 }
 _CURATED_TEMPLATES = {
-    "actor_employs_curated": ("EMPLOYS_TECHNIQUE", ACTOR_TECH),
-    "uses_malware_curated": ("USES_MALWARE", f"(:ThreatActor:{LABEL})-[r:USES_MALWARE]->(:Malware:{LABEL})"),
+    "actor_employs_curated": ("EMPLOYS_TECHNIQUE", None, ACTOR_TECH),
+    "malware_implements_curated": (
+        "IMPLEMENTS_TECHNIQUE",
+        None,
+        f"(:Malware:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})",
+    ),
+    "uses_malware_curated": ("USES_MALWARE", None, f"(:ThreatActor:{LABEL})-[r:USES_MALWARE]->(:Malware:{LABEL})"),
+    "uses_tool_curated": ("USES_TOOL", None, f"(:ThreatActor:{LABEL})-[r:USES_TOOL]->(:Tool:{LABEL})"),
+    "actor_exploits_curated": ("EXPLOITS", "ThreatActor", f"(:ThreatActor:{LABEL})-[r:EXPLOITS]->(:CVE:{LABEL})"),
+    "malware_exploits_curated": ("EXPLOITS", "Malware", f"(:Malware:{LABEL})-[r:EXPLOITS]->(:CVE:{LABEL})"),
 }
 
 
@@ -552,13 +573,23 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
 
 @pytest.mark.parametrize("template", sorted(_CURATED_TEMPLATES))
 def test_every_curated_template_keeps_an_amber_claim_out_of_the_open_lists(client, raw_driver, reports, template):
-    rel_type, pattern = _CURATED_TEMPLATES[template]
-    _write(client, [_claim("coreideas", "c9", "amber", rel_type=rel_type)], reports)
+    rel_type, subject, pattern = _CURATED_TEMPLATES[template]
+    _write(client, [_claim("coreideas", "c9", "amber", rel_type=rel_type, subject=subject)], reports)
     r = _one(raw_driver, pattern)
     assert (r["source_refs"], r["sources"], r["misp_event_ids"]) == ([], [], [])
     assert r["restricted_refs"] == ["amber|coreideas:c9"] and r["claim_tlps"] == ["amber|coreideas:c9"]
-    assert r["tlp"] == "amber"
+    assert r["tlp"] == "amber" and r["restricted_event_ids"] == ["31"]
     assert_link_checks_pass(raw_driver, pattern)  # L1-T17
+    # A white claim of the galaxy on the same link opens it; the amber claim stays restricted.
+    _write(client, [_claim("misp_galaxy", "g9", "white", rel_type=rel_type, subject=subject, event="32")], reports)
+    r = _one(raw_driver, pattern)
+    assert (r["source_refs"], r["sources"], r["restricted_refs"]) == (
+        ["misp_galaxy:g9"],
+        ["misp_galaxy"],
+        ["amber|coreideas:c9"],
+    )
+    assert r.get("tlp") is None and r["claim_tlps"] == sorted(["amber|coreideas:c9", "white|misp_galaxy:g9"])
+    assert_link_checks_pass(raw_driver, pattern)
 
 
 @pytest.mark.parametrize(
@@ -598,6 +629,77 @@ def test_the_single_item_writers_take_a_level(client, raw_driver, reports, write
             None,
             "white",
         )
+
+
+# The report-joined kinds (0.4, L1-5.3): the report link type of W's report removed, so that W's report does not state
+# the pair; a white W and a green G then give green (G alone states it), not open at white.
+_JOIN_TEMPLATES = {
+    "actor_employs": "REPORTS_TECHNIQUE",
+    "malware_implements": "REPORTS_TECHNIQUE",
+    "attributed_to": "REPORTS_ACTOR",
+    "indicates_cve": "REPORTS_CVE",
+    "indicates_malware": "REPORTS_MALWARE",
+}
+
+
+@pytest.mark.parametrize("template", sorted(_JOIN_TEMPLATES))
+@pytest.mark.parametrize("green_first", [False, True], ids=["white first", "green first"])
+def test_every_report_joined_template_takes_the_stating_records_level(
+    client, raw_driver, reports, template, green_first
+):
+    shape, pattern = _TEMPLATES[template]
+    with raw_driver.session() as session:
+        session.run(f"MATCH (rp {{record_ref: $w}})-[e:{_JOIN_TEMPLATES[template]}]->() DELETE e", w=W).consume()
+    row = dict(shape, confidence=0.6, match_type="otx_pulse", source="alienvault_otx")
+    white = dict(row, source_refs=[W], misp_event_id="11", tlp="white")
+    green = dict(row, source_refs=[G], misp_event_id="13", tlp="green")
+    for one in [green, white] if green_first else [white, green]:
+        _write(client, [one], reports)
+    r = _one(raw_driver, pattern)
+    assert (r["source_refs"], r.get("restricted_refs"), r["tlp"]) == (sorted([W, G]), None, "green"), template
+    assert r["tlp"] == link_tlp.expected_level(r, reports.as_param(), [G])
+    assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, pattern).values())
+
+
+_SINGLE_WRITERS = {
+    "indicator_vulnerability": ("indicates_cve", f"(:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL})"),
+    "indicator_sector": ("targets_indicator", f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})"),
+    "vulnerability_sector": ("affects", f"(:Vulnerability:{LABEL})-[r:AFFECTS]->(:Sector:{LABEL})"),
+}
+
+
+@pytest.mark.parametrize("writer", sorted(_SINGLE_WRITERS))
+@pytest.mark.parametrize("level", ["green", "amber"])
+def test_the_single_item_writers_read_the_levels_of_the_records_a_link_cites(
+    client, raw_driver, reports, writer, level
+):
+    # L1-5.7: the single-item writers use the batch writer's clause with the levels map, so a link a green record
+    # already states stays green when a partner's assertion at green or amber reaches it (not open at white).
+    template, pattern = _SINGLE_WRITERS[writer]
+    shape, _ = _TEMPLATES[template]
+    green = dict(
+        shape, confidence=0.6, match_type="otx_pulse", source="alienvault_otx", source_refs=[G], misp_event_id="13"
+    )
+    _write(client, [dict(green, tlp="green")], reports)
+    assert _one(raw_driver, pattern)["tlp"] == "green"
+    call = {
+        "indicator_vulnerability": lambda: client.create_indicator_vulnerability_relationship(
+            "it.example", "CVE-2024-0001", source_id="misp", tlp=level
+        ),
+        "indicator_sector": lambda: client.create_indicator_sector_relationship(
+            "it.example", "energy", source_id="misp", tlp=level
+        ),
+        "vulnerability_sector": lambda: client.create_vulnerability_sector_relationship(
+            "CVE-2024-0001", "energy", source_id="misp", tlp=level
+        ),
+    }[writer]
+    assert call()
+    r = _one(raw_driver, pattern)
+    assert r["source_refs"] == [G] and r["tlp"] == "green", (writer, level, r)
+    assert r["tlp"] == link_tlp.expected_level(
+        r, reports.as_param(), [G] if writer == "indicator_vulnerability" else None
+    )
+    assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, pattern).values())
 
 
 def test_a_green_partner_attribute_keeps_the_link_green(client, raw_driver, reports):

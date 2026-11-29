@@ -42,6 +42,7 @@ __all__ = [
     "CHECK_RESTRICTED_BREAKDOWN_QUERY",
     "CURATED_SOURCES",
     "ENTRY_SEPARATOR",
+    "F_TLP_KEY",
     "FEEDS_WITH_NODES_QUERY",
     "FEED_REFS_EXIST_QUERIES",
     "LEVELS_QUERY",
@@ -123,8 +124,11 @@ STATING_JOIN: Dict[Kind, Tuple[str, str]] = {
 # The label of the report nodes the join reads.
 STATING_REPORT_LABEL = REPORT_LABELS["alienvault_otx"]
 
-# The levels map: the report refs whose level is not white, with that level (``load_link_levels``).
-_TLP_BY_RANK: Dict[int, str] = {1: "white", 2: "green", 3: "amber", 4: "amber+strict", 5: "red"}
+# The item key that holds an item's F level (build spec 0.1): the most restrictive ``tlp:`` tag of the attribute and
+# its event, never below the item's own ``tlp``. The sync sets it on every item with a level and folds it over the
+# copies of one value in one event. The writers store it on the item's ``SOURCED_FROM`` edge (``r.tlp``) and keep it
+# out of ``raw_data``; the node's own ``tlp`` keeps its rule (the first ``tlp:`` tag of the attribute).
+F_TLP_KEY = "f_tlp"
 
 
 # --------------------------------------------------------------------------- #
@@ -456,8 +460,9 @@ CHECK_LINK_LEVELS_QUERY = (
     "WITH r, refs, entries, claims, sources, revents, pe, pc, ekeys, ckeys, closed_claims, open_claims, named, both, "
     "type(r) IN $link_types AND open_link AND (r.restricted_refs IS NOT NULL OR any(x IN refs WHERE x IN "
     "$restricted_keys)) AS z1, "
-    "(size(sources) = 0 OR (all(x IN cited_r WHERE x IN $restricted_keys) AND r.attribute_tlp IS NULL "
-    "AND size(open_claims) = 0)) AS no_open, "
+    # (a campaign link carries no attribute_tlp or claim_tlps: its sources are those of the open evidence it rests on)
+    "(size(sources) = 0 OR (NOT type(r) IN $campaign_types AND all(x IN cited_r WHERE x IN $restricted_keys) "
+    "AND r.attribute_tlp IS NULL AND size(open_claims) = 0)) AS no_open, "
     # 18a: the restricted lists and claim_tlps are well formed
     "size([e IN pe WHERE NOT e.ok OR NOT e.l IN $restricted_levels]) AS bad_entries, "
     f"size([e IN pe WHERE e.ok AND {_IS_R.format(x='e.k')} AND {_FEED.format(x='e.k')} IN $settle_feeds "

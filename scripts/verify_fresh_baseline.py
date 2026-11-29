@@ -1944,8 +1944,9 @@ def link_level_verdicts(
 
     17z1 ``feed_links_rest_on_an_open_record``: an open feed or campaign link (``tlp`` null, white, clear or green)
     that carries ``restricted_refs`` or cites a record that is not open must have an open assertion: a defect is a
-    link with no ``sources``, or one whose every cited report record is not open while it has no ``attribute_tlp`` and
-    no open claim.
+    link with no ``sources``, or a feed link whose every cited report record is not open while it has no
+    ``attribute_tlp`` and no open claim (a campaign link has neither: its ``sources`` are those of the open evidence it
+    rests on).
     17z2 ``source_refs_name_open_records_only``: no ``source_refs`` entry names a record that is not open (a missing
     ref counts as amber), a claim that is not open, or a key that is also in ``restricted_refs``.
     18a ``restricted_lists_well_formed``: every entry parses and is at amber, amber+strict or red; an R entry of a feed

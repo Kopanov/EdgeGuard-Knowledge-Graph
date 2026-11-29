@@ -255,7 +255,12 @@ def assert_checks_pass(raw_driver, monkeypatch):
         assert checks[name]["ok"] is not False, (name, checks[name]["detail"])
     for name in ("restricted_lists_well_formed", "curated_claim_levels"):
         assert checks[name]["ok"] is not False, (name, checks[name]["detail"])
-    levels = link_tlp.load_link_levels(lambda q, p: [dict(r) for r in raw_driver.session().run(q, p)])
+
+    def run(query, params):
+        with raw_driver.session() as session:
+            return [dict(r) for r in session.run(query, params)]
+
+    levels = link_tlp.load_link_levels(run)
     amber = {ref for ref, level in levels.as_param().items() if level not in link_tlp.PUBLIC_TLP}
     with raw_driver.session() as session:
         named = session.run(
@@ -306,8 +311,9 @@ def test_a_record_that_turns_amber_leaves_the_open_lists_of_every_link(client, r
     assert (r["misp_event_ids"], r["restricted_event_ids"], r["tlp"]) == ([], ["11"], "amber")
     r = _one(raw_driver, IND_TECH)
     assert (r["source_refs"], r["restricted_refs"], r["sources"]) == ([G], [f"amber|{W}"], ["alienvault_otx"])
-    # Events are not keyed by record: they stay while an open assertion is left. Both reports state it: green.
-    assert (r["misp_event_ids"], r.get("restricted_event_ids"), r["tlp"]) == (["13", "11"], None, "green")
+    # Events are not keyed by record: the open list keeps them while an open assertion is left, and the restricted list
+    # takes them all, the moved record's among them. Both reports state it: green.
+    assert (r["misp_event_ids"], r.get("restricted_event_ids"), r["tlp"]) == (["13", "11"], ["13", "11"], "green")
     r = _one(raw_driver, MAL_TECH)
     assert r["source_refs"] == ["mitre_attck:S0001"] and r["restricted_refs"] == [f"amber|{W}"]
     assert (r["sources"], r["attribute_tlp"], r.get("tlp")) == (["mitre_attck"], "white", None)
@@ -315,6 +321,13 @@ def test_a_record_that_turns_amber_leaves_the_open_lists_of_every_link(client, r
     assert stats["link_tlp_links_settled"]["INDICATES"] == 1 and stats["link_tlp_links_settled"]["USES_TECHNIQUE"] == 1
     assert _stamp(raw_driver, W)["s"] == "amber"
     assert_checks_pass(raw_driver, monkeypatch)
+    # The next settle visits every link that keeps a restricted record (here the links the settler itself restricted)
+    # and changes nothing on them.
+    before = rel_props(raw_driver, f"(:{LABEL})-[r]->(:{LABEL})")
+    again = _settle(client)
+    assert again["link_tlp_links_settled"]["INDICATES"] == 1 and again["link_tlp_links_settled"]["USES_TECHNIQUE"] == 1
+    assert again["link_tlp_refs_restricted"] == 0 and again["link_tlp_refs_opened"] == 0
+    assert rel_props(raw_driver, f"(:{LABEL})-[r]->(:{LABEL})") == before
 
 
 def test_a_record_that_turns_amber_before_its_first_settle_is_carried(client, raw_driver, monkeypatch):
@@ -348,6 +361,79 @@ def test_the_settler_reads_the_report_join(client, raw_driver):
         session.run("MATCH (rp {record_ref: $g}) REMOVE rp.link_tlp_settled", g=G).consume()
     stats = _settle(client)
     assert _one(raw_driver, IND_TECH)["tlp"] == "green" and stats["link_tlp_unjoined"] == 1
+
+
+def test_a_restricted_record_raised_to_red_or_back_is_re_levelled(client, raw_driver, monkeypatch):
+    # A record that stays restricted but changes level (amber to red, red to amber; a writer edit moves the event):
+    # its entry takes the new level, and a link it alone states follows, with the report join (INDICATES) and without.
+    _reports(client, raw_driver)
+    _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "alienvault_otx", [A])
+    _write(
+        client,
+        [_row("INDICATES", None, MALWARE, A, "12", "amber"), _row("TARGETS", None, SECTOR, A, "12", "amber")],
+    )
+    _settle(client)
+    for pattern in (IND_MAL, IND_SEC):
+        assert (_one(raw_driver, pattern)["restricted_refs"], _one(raw_driver, pattern)["tlp"]) == (
+            [f"amber|{A}"],
+            "amber",
+        )
+    for level in ("red", "amber"):
+        _retag(client, raw_driver, "ThreatReport", AMBER, _ae, _at, level)
+        stats = _settle(client)
+        for pattern in (IND_MAL, IND_SEC):
+            r = _one(raw_driver, pattern)
+            assert (r["source_refs"], r["restricted_refs"], r["tlp"]) == ([], [f"{level}|{A}"], level), (level, pattern)
+        assert stats["link_tlp_refs_restricted"] == 0 and stats["link_tlp_refs_opened"] == 0
+        assert_checks_pass(raw_driver, monkeypatch)
+
+
+def test_an_open_report_feed_row_without_a_ref_keeps_its_feed_when_a_record_turns_amber(
+    client, raw_driver, monkeypatch
+):
+    # Build spec L1-4, 0.3: a report feed's row without a ref of its feed is an open F assertion (its attribute's
+    # level). When the feed's only record on the link turns amber, the feed stays in ``sources``: that assertion still
+    # states the link openly, so no open fact is hidden and 17z1 passes. The settler, then the sync's writer.
+    _reports(client, raw_driver)
+    _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "alienvault_otx", [W])
+    _write(
+        client,
+        [_row("INDICATES", None, MALWARE, W, "11", "white"), _row("INDICATES", None, MALWARE, None, "19", "white")],
+    )
+    _settle(client)
+    r = _one(raw_driver, IND_MAL)
+    assert (r["sources"], r["source_refs"], r["misp_event_ids"], r["attribute_tlp"]) == (
+        ["alienvault_otx"],
+        [W],
+        ["19", "11"],
+        "white",
+    )
+    _retag(client, raw_driver, "ThreatReport", WHITE, _we, _wt, "amber")
+    _settle(client)
+    r = _one(raw_driver, IND_MAL)
+    assert (r["sources"], r["source_refs"], r["restricted_refs"]) == (["alienvault_otx"], [], [f"amber|{W}"])
+    assert (r["misp_event_ids"], r["restricted_event_ids"], r["attribute_tlp"], r.get("tlp")) == (
+        ["19", "11"],
+        ["19", "11"],
+        "white",
+        None,
+    )
+    assert_checks_pass(raw_driver, monkeypatch)
+    # The same through the sync's writer: a later row of the amber record moves its ref; the feed stays.
+    with raw_driver.session() as session:
+        session.run(f"MATCH {IND_MAL} DELETE r").consume()
+    _write(client, [_row("INDICATES", None, MALWARE, None, "19", "white")])
+    _write(client, [_row("INDICATES", None, MALWARE, W, "11", "white")], link_tlp.EMPTY_LINK_LEVELS)
+    _write(client, [_row("INDICATES", None, MALWARE, W, "12", "amber")])
+    r = _one(raw_driver, IND_MAL)
+    assert (r["sources"], r["source_refs"], r["restricted_refs"], r.get("tlp")) == (
+        ["alienvault_otx"],
+        [],
+        [f"amber|{W}"],
+        None,
+    )
+    assert "19" in r["misp_event_ids"]
+    assert_checks_pass(raw_driver, monkeypatch)
 
 
 # --------------------------------------------------------------------------- L1-T7: the settler loosens
@@ -615,6 +701,9 @@ def test_the_checks_pass_on_written_links_and_are_informational_on_an_empty_grap
 _BROKEN = [
     # 17z1: an open link left with no open assertion (its only open ref went amber, the lists were not split).
     ("open_without_open_assertion", "SET r.sources = [], r.source_refs = []", {"z1"}),
+    # 17z1, its second rule: a feed left in sources while every record the link cites is not open, with no other
+    # open assertion (no attribute_tlp, no open claim). Only 17z1 catches this shape.
+    ("stale_feed_in_sources", "SET r.source_refs = []", {"z1"}),
     # 17z2 and 18a: an amber record named in source_refs, and a key in both lists.
     ("amber_in_source_refs", "SET r.source_refs = r.source_refs + $a", {"z2", "a"}),
     # 18a: an entry of no known restricted level, an R entry at another level than its node's, an empty list,
@@ -674,6 +763,90 @@ def test_each_curated_rule_fails_18b(client, raw_driver, monkeypatch, name, chan
     assert detail["defects"] == 1, (name, detail)
     if counter:
         assert detail[counter] >= 1, (name, detail)
+
+
+def test_17z1_judges_a_campaign_link_by_its_sources(client, raw_driver, monkeypatch):
+    # A campaign link carries no attribute_tlp and no claim_tlps: the sources of the open evidence it rests on tell
+    # that an open assertion states it. A RUNS that a partner's open attribute keeps open beside an amber record, and a
+    # member link that rests on ATT&CK beside an amber curated claim, have one; a campaign link without sources has none.
+    _reports(client, raw_driver)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (a:ThreatActor:{LABEL}), (i:Indicator:{LABEL}), (c:Campaign:{LABEL}) "
+            "CREATE (a)-[:RUNS {edgeguard_managed: true, sources: ['misp'], source_refs: [], misp_event_ids: ['5'], "
+            "restricted_refs: ['amber|' + $a], restricted_event_ids: ['12'], src_uuid: 'u-a', trg_uuid: 'u-camp'}]->(c) "
+            "CREATE (i)-[:PART_OF_CAMPAIGN {edgeguard_managed: true, sources: ['mitre_attck'], "
+            "source_refs: ['mitre_attck:G0001'], misp_event_ids: [], restricted_refs: ['amber|coreideas:c1'], "
+            "restricted_event_ids: ['31'], src_uuid: 'u-i', trg_uuid: 'u-camp'}]->(c)",
+            a=A,
+        ).consume()
+    z1 = _checks(raw_driver, monkeypatch)["feed_links_rest_on_an_open_record"]
+    assert (z1["ok"], z1["detail"]["judged_edges"], z1["detail"]["defects"]) == (True, 2, 0), z1
+    with raw_driver.session() as session:
+        session.run(f"MATCH (:ThreatActor:{LABEL})-[r:RUNS]->() SET r.sources = []").consume()
+    z1 = _checks(raw_driver, monkeypatch)["feed_links_rest_on_an_open_record"]
+    assert (z1["ok"], z1["detail"]["defects"], z1["detail"]["examples"]) == (False, 1, ["u-a -> u-camp"]), z1
+
+
+def test_17z2_counts_a_restricted_claim_key_left_in_source_refs(client, raw_driver, monkeypatch):
+    # L1-10.2: the keys of non-open claim_tlps entries are restricted keys of 17z2, also when the key is in
+    # source_refs only (not in restricted_refs too).
+    from test_link_tlp_sync_neo4j import _claim
+
+    _reports(client, raw_driver)
+    _write(client, [_claim("coreideas", "c1", "amber"), _claim("misp_galaxy", "g1", "white")])
+    assert _checks(raw_driver, monkeypatch)["source_refs_name_open_records_only"]["ok"] is True
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->() SET r.source_refs = r.source_refs + 'coreideas:c1', "
+            "r.restricted_refs = null, r.restricted_event_ids = null"
+        ).consume()
+    detail = _checks(raw_driver, monkeypatch)["source_refs_name_open_records_only"]
+    assert detail["ok"] is False, detail
+    assert (detail["detail"]["restricted_refs_named"], detail["detail"]["refs_in_both_lists"]) == (1, 0)
+    assert detail["detail"]["examples"] == ["u-a -> u-t"]
+
+
+def test_the_checks_judge_edgeguard_links_only(client, raw_driver, monkeypatch):
+    # A partner's link (no ``edgeguard_managed``) that names an amber record is not judged; the same link written by
+    # EdgeGuard is (17z1, 17z2).
+    _reports(client, raw_driver)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (i:Indicator:{LABEL}), (m:Malware:{LABEL} {{name: 'itmalware'}}) "
+            "CREATE (i)-[:INDICATES {sources: ['alienvault_otx'], source_refs: [$a], misp_event_ids: ['12']}]->(m)",
+            a=A,
+        ).consume()
+    checks = _checks(raw_driver, monkeypatch)
+    assert checks["feed_links_rest_on_an_open_record"]["ok"] is None
+    assert checks["source_refs_name_open_records_only"]["ok"] is None
+    with raw_driver.session() as session:
+        session.run(f"MATCH {IND_MAL} SET r.edgeguard_managed = true").consume()
+    checks = _checks(raw_driver, monkeypatch)
+    assert checks["feed_links_rest_on_an_open_record"]["ok"] is False
+    assert checks["source_refs_name_open_records_only"]["ok"] is False
+
+
+def test_a_report_node_without_a_level_counts_as_amber(client, raw_driver, monkeypatch):
+    # 0.1: an unknown level counts as amber. A report node without ``tlp`` is in the levels map at amber, so the
+    # sync's writer keeps its ref out of the open lists and 17z2 counts it as not open.
+    _reports(client, raw_driver)
+    bare = "alienvault_otx:" + "e" * 24
+    with raw_driver.session() as session:
+        session.run(f"CREATE (:ThreatReport:{LABEL} {{record_ref: $ref}})", ref=bare).consume()
+    assert client.read_link_levels().levels[bare] == "amber"
+    _write(client, [_row("INDICATES", None, MALWARE, bare, "18", "white")])
+    r = _one(raw_driver, IND_MAL)
+    assert (r["source_refs"], r["restricted_refs"], r["tlp"]) == ([], [f"amber|{bare}"], "amber")
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH {IND_MAL} SET r.source_refs = [$ref], r.sources = ['alienvault_otx'], r.restricted_refs = null, "
+            "r.restricted_event_ids = null, r.tlp = null",
+            ref=bare,
+        ).consume()
+    checks = _checks(raw_driver, monkeypatch)
+    assert checks["source_refs_name_open_records_only"]["ok"] is False
+    assert checks["source_refs_name_open_records_only"]["detail"]["restricted_refs_named"] == 1
 
 
 def test_check_12_accepts_a_link_whose_only_assertions_are_restricted(client, raw_driver, monkeypatch):

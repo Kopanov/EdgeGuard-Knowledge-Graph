@@ -519,6 +519,13 @@ SYNC_LINK_TLP_ERRORS = Gauge(
     multiprocess_mode="mostrecent",
 )
 
+SYNC_LINK_ROWS_REPORT_FEED_WITHOUT_REF = Gauge(
+    "edgeguard_sync_link_rows_report_feed_without_ref",
+    "Link rows of a report feed (OTX, CISA ICS) that named no record of that feed in the most recent MISP->Neo4j "
+    "sync run; they are written as assertions at their attribute's level, not at a report node's level",
+    multiprocess_mode="mostrecent",
+)
+
 # A counter, read with a window of the sync cadence (4 days, EdgeGuardSyncReportRecordsRejected): it grows once per
 # sync that lists the row, so the alert stays on from one such sync to the next. A row in an event the next
 # incremental run does not list is not counted again until a full sync or a change to the event, or until the re-link
@@ -1413,9 +1420,11 @@ def record_sync_link_tlp(
     missing_refs: Mapping[str, int],
     unjoined: int,
     errors: int,
+    report_feed_rows_without_ref: int = 0,
 ) -> None:
     """Export the feed-link level counters of one MISP->Neo4j sync run (2026-11-29, ``link_tlp``): every type and
-    feed the mappings hold is set, 0 included, so a value of the previous run is reset."""
+    feed the mappings hold is set, 0 included, so a value of the previous run is reset. *report_feed_rows_without_ref*
+    is the sync's ``link_rows_report_feed_without_ref``."""
     for rel_type, value in links_settled.items():
         SYNC_LINK_TLP_LINKS_SETTLED.labels(rel_type=rel_type).set(max(int(value or 0), 0))
     SYNC_LINK_TLP_REFS.labels(outcome="restricted").set(max(int(refs_restricted or 0), 0))
@@ -1424,6 +1433,7 @@ def record_sync_link_tlp(
         SYNC_LINK_TLP_MISSING_REFS.labels(source=source).set(max(int(value or 0), 0))
     SYNC_LINK_TLP_UNJOINED.set(max(int(unjoined or 0), 0))
     SYNC_LINK_TLP_ERRORS.set(max(int(errors or 0), 0))
+    SYNC_LINK_ROWS_REPORT_FEED_WITHOUT_REF.set(max(int(report_feed_rows_without_ref or 0), 0))
 
 
 def record_neo4j_sync_task_limit(seconds: float) -> None:

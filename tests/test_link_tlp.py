@@ -542,6 +542,85 @@ class TestRowLevels:
         assert "alienvault_otx:p9" not in sync._report_levels_seen
 
 
+def _partner_attribute(value, tags, uuid="22222222-2222-4222-8222-000000000001", attr_type="domain"):
+    """A partner's attribute (no ``source:`` tag, so its feed is ``misp``), with a sector tag."""
+    return {
+        "type": attr_type,
+        "value": value,
+        "uuid": uuid,
+        "category": "Network activity",
+        "Tag": [{"name": t} for t in tags + ["zone:healthcare"]],
+    }
+
+
+def _event(*tlp_tags, event_id="901"):
+    return {"id": event_id, "info": "EdgeGuard-misp-2026-11-29", "Tag": [{"name": t} for t in tlp_tags]}
+
+
+class TestTheItemFLevel:
+    """Build spec 0.1, O-2, O-9: an F assertion's level is the most restrictive ``tlp:`` tag of its attribute and its
+    event; the item carries it (``link_tlp.F_TLP_KEY``) for its ``SOURCED_FROM`` edge and its rows; the node's own
+    ``tlp`` keeps its rule (the attribute's first ``tlp:`` tag)."""
+
+    @pytest.mark.parametrize(
+        "attr_tags, event_tags, node, f_level",
+        [
+            ([], ["tlp:amber"], "white", "amber"),  # the event's tag; the attribute has none
+            (["tlp:white", "tlp:red"], [], "white", "red"),  # every tag of the attribute, not the first
+            (["tlp:green"], ["tlp:white"], "green", "green"),
+            (["tlp:white"], [], "white", "white"),
+        ],
+    )
+    def test_a_partner_item_carries_the_most_restrictive_tag_of_its_attribute_and_event(
+        self, attr_tags, event_tags, node, f_level
+    ):
+        item, _rows = _sync().parse_attribute(_partner_attribute("p.it.example", attr_tags), _event(*event_tags))
+        assert item["tag"] == "misp" and item["tlp"] == node
+        assert item[link_tlp.F_TLP_KEY] == f_level
+        assert neo4j_client._sourced_tlp_param(item.get(link_tlp.F_TLP_KEY) or item.get("tlp")) == f_level
+
+    def test_an_item_without_a_level_sets_none(self):
+        item = {"type": "malware", "name": "emotet", "tag": "coreideas", "tlp": ""}
+        out, _ = _sync()._with_provenance(item, [], [{"name": "tlp:amber"}], _event("tlp:red"))
+        assert link_tlp.F_TLP_KEY not in out
+
+    def test_copies_of_one_value_in_one_event_fold_their_f_level(self):
+        from run_misp_to_neo4j import _dedupe_parsed_items
+
+        sync = _sync()
+        event = _event()
+        white, _ = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
+        amber, _ = sync.parse_attribute(
+            _partner_attribute("dup.it.example", ["tlp:amber"], uuid="22222222-2222-4222-8222-000000000002"), event
+        )
+        (kept,) = _dedupe_parsed_items([white, amber])
+        assert (kept["tlp"], kept[link_tlp.F_TLP_KEY]) == ("white", "amber"), "the node keeps its rule"
+        # A copy of another source does not fold into this source's level.
+        white, _ = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
+        (kept,) = _dedupe_parsed_items([white, dict(amber, tag="threatfox")])
+        assert kept[link_tlp.F_TLP_KEY] == "white"
+
+    @pytest.mark.parametrize(
+        "attr_tags, event_tags, level",
+        [([], ["tlp:amber"], "amber"), (["tlp:white", "tlp:red"], [], "red"), (["tlp:white"], [], "white")],
+    )
+    def test_the_cross_item_sector_rows_take_the_f_level(self, attr_tags, event_tags, level):
+        sync = _sync()
+        event = _event(*event_tags)
+        item, _ = sync.parse_attribute(_partner_attribute("z.it.example", attr_tags), event)
+        rows = sync._build_cross_item_relationships([item], event_tags=[t["name"] for t in event["Tag"]])
+        targets = [r for r in rows if r["rel_type"] == "TARGETS"]
+        assert targets and all((r["kind"], r["tlp"], r["source"]) == ("F", level, "misp") for r in targets)
+
+    def test_raw_data_never_holds_the_f_level(self):
+        assert link_tlp.F_TLP_KEY in neo4j_client._INDICATOR_RAW_DATA_EXCLUDED
+        row = neo4j_client._prepare_cve_write(
+            {"cve_id": "CVE-2024-0001", "tag": "nvd", "tlp": "white", link_tlp.F_TLP_KEY: "amber"}, "nvd"
+        )
+        assert row is not None and link_tlp.F_TLP_KEY not in row["edge"]["raw_data"]
+        assert row["edge"]["tlp"] == "amber"
+
+
 class TestLevelsMapAtTheSyncStart:
     def test_a_failed_read_counts_an_error_and_gives_the_empty_map(self, caplog):
         sync = _sync()
@@ -849,7 +928,8 @@ class TestSettlerRun:
         assert stats["link_tlp_missing_refs"] == {"alienvault_otx": 1, "cisa_ics": 0}
         assert (
             "[LINK-TLP] settled 5 link(s); 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
-            "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed)"
+            "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed); "
+            "0 report-feed row(s) without a ref (attribute level)"
         ) in caplog.text
 
     def test_a_failed_type_writes_no_stamp_and_fails_the_run_until_the_next_settle(self, caplog):
@@ -935,8 +1015,11 @@ class TestLinkTlpMetrics:
         def sample(name, **labels):
             return REGISTRY.get_sample_value(name, labels)
 
-        metrics_server.record_sync_link_tlp({"INDICATES": 4, "RUNS": 0}, 2, 1, {"alienvault_otx": 3}, 5, 1)
+        metrics_server.record_sync_link_tlp(
+            {"INDICATES": 4, "RUNS": 0}, 2, 1, {"alienvault_otx": 3}, 5, 1, report_feed_rows_without_ref=7
+        )
         assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 4
+        assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 7
         assert sample("edgeguard_sync_link_tlp_refs", outcome="restricted") == 2
         assert sample("edgeguard_sync_link_tlp_refs", outcome="opened") == 1
         assert sample("edgeguard_sync_link_tlp_missing_refs", source="alienvault_otx") == 3
@@ -945,6 +1028,7 @@ class TestLinkTlpMetrics:
         metrics_server.record_sync_link_tlp({"INDICATES": 0}, 0, 0, {"alienvault_otx": 0}, 0, 0)
         assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 0, "reset each run"
         assert sample("edgeguard_sync_link_tlp_errors") == 0
+        assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 0, "reset each run"
         setup = (TESTS.parent / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]
         for metric in (
             "edgeguard_sync_link_tlp_links_settled",
@@ -952,22 +1036,29 @@ class TestLinkTlpMetrics:
             "edgeguard_sync_link_tlp_missing_refs",
             "edgeguard_sync_link_tlp_unjoined_links",
             "edgeguard_sync_link_tlp_errors",
+            "edgeguard_sync_link_rows_report_feed_without_ref",
         ):
             assert f"| `{metric}` |" in setup, metric
 
-    def test_the_run_exports_the_counters(self, monkeypatch):
+    def test_the_run_exports_the_counters(self, monkeypatch, caplog):
         import run_misp_to_neo4j
 
         seen = []
         monkeypatch.setattr(run_misp_to_neo4j, "_METRICS_AVAILABLE", True)
         monkeypatch.setattr(run_misp_to_neo4j, "record_sync_report_records", lambda *a, **k: None)
-        monkeypatch.setattr(run_misp_to_neo4j, "record_sync_link_tlp", lambda *a: seen.append(a))
+        monkeypatch.setattr(run_misp_to_neo4j, "record_sync_link_tlp", lambda *a, **k: seen.append((a, k)))
         sync = _settler_sync(_SettlerDouble(TestSettlerRun.LEVELS, changed=["alienvault_otx:a"]))
-        sync._settle_link_tlp()
+        # Report-feed rows without a ref of their feed, counted while the rows were built (``_link_row_level``).
+        for _ in range(3):
+            sync._link_row_level({"source": "alienvault_otx", "source_refs": []}, ["white"], None, [])
+        with caplog.at_level("INFO"):
+            sync._settle_link_tlp()
+        assert "; 3 report-feed row(s) without a ref (attribute level)" in caplog.text
         sync._export_report_metrics()
-        settled, restricted, opened, missing, unjoined, errors = seen[0]
+        (settled, restricted, opened, missing, unjoined, errors), extra = seen[0]
         assert settled["INDICATES"] == 4 and (restricted, opened, unjoined, errors) == (2, 1, 1, 0)
         assert missing == {"alienvault_otx": 1, "cisa_ics": 0}
+        assert extra == {"report_feed_rows_without_ref": 3}
 
 
 # --------------------------------------------------------------------------- L1-10: checks 17z1, 17z2, 18a, 18b
