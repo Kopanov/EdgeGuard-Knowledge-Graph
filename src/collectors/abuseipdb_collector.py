@@ -84,6 +84,13 @@ def _blacklist_cache_path() -> str:
     return os.path.join(state_dir(), _CACHE_FILENAME)
 
 
+def _cache_clock() -> datetime:
+    """The current UTC time as the blacklist cache reads it: the fetch time it stores and the time (UTC day
+    and age) it compares a stored answer with. 2026-11-28: the single place the cache reads the clock, so that
+    a test pins it once and a run that crosses midnight UTC compares the same day."""
+    return datetime.now(timezone.utc)
+
+
 class AbuseIPDBCollector:
     """
     Collects IP reputation and threat intelligence from AbuseIPDB.
@@ -455,7 +462,7 @@ class AbuseIPDBCollector:
             fetched = datetime.fromtimestamp(float(cached["fetched_at"]), timezone.utc)
         except (OSError, OverflowError, ValueError, KeyError, TypeError, AttributeError):
             return None
-        now = datetime.now(timezone.utc)
+        now = _cache_clock()
         age_hours = (now - fetched).total_seconds() / 3600.0
         if fetched.date() != now.date() or not 0 <= age_hours <= max_hours:
             logger.info(
@@ -485,7 +492,7 @@ class AbuseIPDBCollector:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".abuseipdb_blacklist_", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump({"fetched_at": time.time(), "params": params, "response": response}, fh)
+                json.dump({"fetched_at": _cache_clock().timestamp(), "params": params, "response": response}, fh)
             os.replace(tmp_path, path)
         except OSError as exc:
             logger.warning("AbuseIPDB: could not write blacklist cache %s: %s", path, exc)

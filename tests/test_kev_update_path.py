@@ -50,6 +50,8 @@ from collectors.vulnerability_update import (  # noqa: E402
 
 FIXTURES = json.loads((Path(__file__).resolve().parent / "fixtures" / "kev_revisions_2026_10_16.json").read_text())
 T0 = datetime(2026, 10, 16, 6, 0, tzinfo=timezone.utc).timestamp()
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 FLIP = "CVE-2026-63077"  # ransomware use Unknown (2026-09-16) → Known (2026-10-16); added 2026-08-05
 DUE = "CVE-2022-0995"  # dueDate 2026-09-09 → 2026-08-29; NVD did not move lastModified
@@ -85,6 +87,13 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(misp_writer, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture
@@ -271,7 +280,7 @@ class TestEventParts:
         env.setenv("EDGEGUARD_MISP_EVENT_SPLIT_ABOVE", "1")
         env.setattr(misp_writer, "_EVENT_SPLIT_MIN", 1)  # a limit of 1 puts each stored copy in its own part
         misp = stored_after(catalogue("2026-09-16"), Clock())
-        base = f"EdgeGuard-cisa_kev-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        base = f"EdgeGuard-cisa_kev-{TODAY}"
         held_in = {a["value"]: misp.events[a["event_id"]] for a in misp.attributes}
         assert sorted(held_in.values()) == sorted([base] + [f"{base}-part{n}" for n in range(2, 6)])
         assert held_in[FLIP] == f"{base}-part2"

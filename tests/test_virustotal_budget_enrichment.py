@@ -74,8 +74,17 @@ def _misp_rows(*values: str) -> FakeResponse:
     return FakeResponse(200, {"response": {"Attribute": [{"type": "sha256", "value": v} for v in values]}})
 
 
-def _today() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+# The UTC day, read once at import; the ledger's day is pinned to it (``_ledger_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+@pytest.fixture(autouse=True)
+def _ledger_day_is_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget dates its ledger by ``_today``: pinned to ``TODAY``, so that a run collected before midnight
+    UTC and executed after it, or a test that loads the ledger again after midnight, compares the same day."""
+    from collectors import virustotal_budget
+
+    monkeypatch.setattr(virustotal_budget, "_today", lambda: TODAY)
 
 
 @pytest.fixture
@@ -93,7 +102,7 @@ def ledger_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _write_ledger(path: Path, **fields: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    base = {"date": _today(), "budget": 400, "used": 0, "exhausted": False, "looked_up": {}}
+    base = {"date": TODAY, "budget": 400, "used": 0, "exhausted": False, "looked_up": {}}
     base.update(fields)
     path.write_text(json.dumps(base))
 
@@ -161,7 +170,7 @@ def test_same_day_ledger_is_honoured_and_persisted(ledger_path: Path) -> None:
     on_disk = json.loads(ledger_path.read_text())
     assert on_disk["used"] == 399
     assert on_disk["looked_up"] == {H1: "ok"}
-    assert on_disk["date"] == _today()
+    assert on_disk["date"] == TODAY
 
 
 def test_corrupt_ledger_is_treated_as_a_fresh_day_not_an_error(

@@ -25,6 +25,7 @@ import pytest
 
 from collectors import misp_writer as mw
 
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 SHA256 = "09bedbf7a41e0f8dabe4f41d331db58373ce15b2e9204540873a1884f38bdde1"
 DOMAIN = "gatuso.duckdns.org"
@@ -53,6 +54,13 @@ class _FakeMisp:
         else:  # pragma: no cover - a request the writer must not send here
             raise AssertionError(f"unexpected MISP request {url}")
         return r
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

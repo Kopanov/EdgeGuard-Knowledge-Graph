@@ -40,6 +40,7 @@ import pytest
 from collectors import misp_writer as mw
 from collectors.collector_utils import status_after_misp_push
 
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 EARLIER_EVENT = ("41", "EdgeGuard-otx-2026-10-01")
 
@@ -131,6 +132,13 @@ def _stored(writer: mw.MISPWriter, item: Dict[str, Any], event: tuple = EARLIER_
         "Event": {"id": eid, "info": info},
         "Tag": list(attr["Tag"]),
     }
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

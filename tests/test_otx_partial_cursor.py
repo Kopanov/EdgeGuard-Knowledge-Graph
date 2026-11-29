@@ -37,7 +37,7 @@ the event edit returning the stored event (HTTP 200), a validation error (HTTP 4
 
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
@@ -49,6 +49,9 @@ from test_otx_incremental_order import ROWS, _collect, _ids, _Otx, _recorded, _u
 
 from collectors import misp_writer as mw  # noqa: E402
 from collectors import otx_collector  # noqa: E402
+
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 class _Misp:
@@ -180,6 +183,13 @@ def _three(order: str) -> List[Dict[str, Any]]:
     p2 = _pulse(*P2, ["198.51.100.3", "198.51.100.4"])
     p3 = _pulse(*P3, ["198.51.100.5", "198.51.100.6"])
     return [p1, p2, p3] if order == "oldest first" else [p3, p2, p1]
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer reads the day of each item's event by ``_event_date``: pinned to ``TODAY``, so that a push that
+    runs across midnight UTC keeps all its items in one day's event."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

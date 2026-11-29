@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 import pytest
@@ -32,7 +33,16 @@ from report_misp_double import URL, ReportMisp, recorded  # noqa: E402
 import report_records as rr  # noqa: E402
 from collectors import misp_writer as mw  # noqa: E402
 
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 TODAY_EVENT = "EdgeGuard-alienvault_otx-{date}"
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)
@@ -68,9 +78,7 @@ def _record(n: int = 1, **changes: Any) -> Dict[str, Any]:
 
 
 def _day_event(misp: ReportMisp, attribute_count: int = 3) -> str:
-    from datetime import datetime, timezone
-
-    info = TODAY_EVENT.format(date=datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    info = TODAY_EVENT.format(date=TODAY)
     misp.add_event("150", info, attribute_count=attribute_count)
     return "150"
 

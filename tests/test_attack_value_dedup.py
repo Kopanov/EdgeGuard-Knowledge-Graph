@@ -19,6 +19,7 @@ import pytest
 from attack_values import attack_value_key
 from collectors import misp_writer as mw
 
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 EARLIER_EVENT = ("41", "EdgeGuard-mitre-2026-10-01")
 TODAY_EVENT = ("77", f"EdgeGuard-mitre-{TODAY}")
@@ -69,6 +70,13 @@ def _writer_with_rows(rows: List[dict]) -> mw.MISPWriter:
     response.json.return_value = {"response": {"Attribute": rows}}
     w.session.post.return_value = response
     return w
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

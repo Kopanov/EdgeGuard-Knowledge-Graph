@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,8 @@ FIXTURE = json.loads(
 EVENT = FIXTURE["event_id"]
 BATCH = [dict(a) for a in FIXTURE["batch"]]
 STORED_ROWS = FIXTURE["answer"]["response"]["Attribute"]
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 # MISP's answer to the push (the collector's log of 1 Nov 2026).
 ERROR_BODY = (
@@ -80,6 +83,13 @@ class _Misp:
 
     def lookups(self) -> list:
         return [body for url, body in self.posts if url.endswith("/attributes/restSearch")]
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer reads the day of each item's event by ``_event_date``: pinned to ``TODAY``, so that a push that
+    runs across midnight UTC keeps all its items in one day's event."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture

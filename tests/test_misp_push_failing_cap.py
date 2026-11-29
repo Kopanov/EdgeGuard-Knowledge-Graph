@@ -56,6 +56,7 @@ from collectors import misp_writer as mw  # noqa: E402
 
 EVENT = "100"
 URL = "https://misp.test"
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
 TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 CAP_SETTINGS = ("EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC", "EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC_BASELINE")
 
@@ -160,6 +161,13 @@ class _Misp:
 
     def probes(self) -> int:
         return self.clock.log.count("probe")
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

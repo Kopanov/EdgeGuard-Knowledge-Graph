@@ -87,6 +87,15 @@ _ROOT = Path(__file__).resolve().parent.parent
 _BY_ID = json.loads((_ROOT / "tests" / "fixtures" / "otx_pulse_by_id_2026_11_02.json").read_text(encoding="utf-8"))
 _RULES = yaml.safe_load((_ROOT / "prometheus" / "alerts.yml").read_text())
 _RUNBOOK_SECTION = "OTX retry backlog and given-up pulses"
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer reads the day of each item's event by ``_event_date``: pinned to ``TODAY``, so that a push that
+    runs across midnight UTC keeps all its items in one day's event."""
+    monkeypatch.setattr(mw, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture(autouse=True)

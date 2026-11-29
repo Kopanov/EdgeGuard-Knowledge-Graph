@@ -43,6 +43,8 @@ from collectors.nvd_collector import NVD_CURSOR_KEY, NVDCollector, iter_nvd_last
 
 FIXTURES = json.loads((Path(__file__).resolve().parent / "fixtures" / "nvd_incremental_2026_10_14.json").read_text())
 NOW = datetime(2026, 10, 14, 18, 30, tzinfo=timezone.utc)
+# The UTC day, read once at import; the writer's event day is pinned to it (``_event_day_is_today``).
+TODAY = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 # The real records (published, lastModified, status as NVD returned them on 2026-10-14).
 REJECTED = "CVE-2026-22314"  # in MISP as active (high), rejected by NVD on 2026-10-13 14:17 UTC
@@ -157,6 +159,13 @@ class CursorStore:
         assert source == "nvd"
         self.writes.append(values)
         self.data.update(values)
+
+
+@pytest.fixture(autouse=True)
+def _event_day_is_today(monkeypatch):
+    """The writer names and dates its events by ``_event_date``: pinned to ``TODAY``, so that a run collected
+    before midnight UTC and executed after it compares the same day."""
+    monkeypatch.setattr(misp_writer, "_event_date", lambda: TODAY)
 
 
 @pytest.fixture
@@ -752,7 +761,7 @@ class TestEventParts:
         assert {misp.events[misp.by_value(c)["event_id"]] for c in (REJECTED, ANALYSED)} == {part3}
         assert json.loads(misp.by_value(REJECTED)["comment"][len("NVD_META:") :])["status"] == ["rejected"]
         assert sorted(misp.added_values()) == [KEV_OLD, NEW]
-        today = f"EdgeGuard-nvd-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        today = f"EdgeGuard-nvd-{TODAY}"
         assert {misp.events[misp.by_value(c)["event_id"]] for c in (KEV_OLD, NEW)} == {today}
         assert status["success"] is True
         assert {k: status["nvd_incremental"][k] for k in ("added", "updated", "unchanged", "out_of_scope")} == {
@@ -766,7 +775,7 @@ class TestEventParts:
         env.setenv("EDGEGUARD_NVD_INCREMENTAL_DAYS", "70")
         env.setenv("EDGEGUARD_MISP_EVENT_SPLIT_ABOVE", "3")
         env.setattr(misp_writer, "_EVENT_SPLIT_MIN", 1)  # small limits keep the fakes small
-        today = f"EdgeGuard-nvd-{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        today = f"EdgeGuard-nvd-{TODAY}"
         held_today = []  # today's part 1, holding the limit: three CVEs an earlier run of the day added
         for n in range(3):
             attr = stored_attribute(REJECTED)
