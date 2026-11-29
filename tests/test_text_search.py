@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -90,10 +91,10 @@ LUCENE_TABLE = [
     ("+must -not !bang ^boost ?one", '"+must" AND "-not" AND "!bang" AND "^boost" AND "?one"'),
     ('"a b"~3', '"\\"a" AND "b\\"~3"'),  # no proximity query
     ("energy 🔥 ransomware", '"energy" AND "🔥" AND "ransomware"'),  # emoji kept as a term
-    ("ran​som‍ware﻿", '"ransomware"'),  # zero-width characters dropped
+    ("ran\u200bsom\u200dware\ufeff", '"ransomware"'),  # zero-width characters dropped
     ("line\nbreak\ttab", '"line" AND "break" AND "tab"'),  # control characters separate words
     ("and or not to", '"and" AND "or" AND "not" AND "to"'),
-    ("Café", '"Café"'),  # NFC
+    ("Cafe\u0301", '"Caf\u00e9"'),  # NFC
     # The analyzer splits these terms into several tokens; each phrase requires all of them, in order.
     ("CVE-2021-41617", '"CVE-2021-41617"'),
     ("ICSA-26-295-11", '"ICSA-26-295-11"'),
@@ -101,9 +102,34 @@ LUCENE_TABLE = [
 ]
 
 
+# The texts that give no query. The zero-width rows hold format characters only: ``search_terms`` drops them all.
+REFUSED_TEXTS = [
+    "",
+    "   ",
+    "\u200b",
+    "\u200b\u200c\u200d\u2060\ufeff",
+    "\x00\x01",
+    "x" * 201,
+    " ".join(["w"] * 17),
+    None,
+]
+
+
 def test_the_lucene_query_table():
     for text, expected in LUCENE_TABLE:
         assert text_search.lucene_query(text) == expected, text
+
+
+def test_the_invisible_characters_of_the_tables_are_written_as_escapes():
+    """The zero-width and NFC rows are ``\\u`` escapes. Raw zero-width or decomposed characters do not show in the
+    source, and an editor that strips them or saves as NFC changes those rows without a failure: their tests would
+    pass and test nothing. Escapes are ASCII, so neither can change them."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert unicodedata.normalize("NFC", source) == source
+    assert [hex(ord(ch)) for ch in source if unicodedata.category(ch) in ("Cf", "Mn")] == []
+    # The rows still hold the characters they test.
+    assert {"ran\u200bsom\u200dware\ufeff", "Cafe\u0301"} <= {text for text, _query in LUCENE_TABLE}
+    assert {"\u200b", "\u200b\u200c\u200d\u2060\ufeff"} <= set(REFUSED_TEXTS)
 
 
 def test_the_terms_are_the_words_before_quoting():
@@ -113,10 +139,7 @@ def test_the_terms_are_the_words_before_quoting():
     assert text_search.lucene_query("w " * 16) == " AND ".join(['"w"'] * 16)
 
 
-@pytest.mark.parametrize(
-    "text",
-    ["", "   ", "​", "​‌‍⁠﻿", "\x00\x01", "x" * 201, " ".join(["w"] * 17), None],
-)
+@pytest.mark.parametrize("text", REFUSED_TEXTS)
 def test_a_text_that_gives_no_query_is_refused(text):
     with pytest.raises(ValueError) as exc:
         text_search.lucene_query(text)
