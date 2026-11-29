@@ -426,10 +426,14 @@ def test_compare_plan_tells_missing_extra_and_unresolved_apart():
     diff = audit.compare_plan(plan, links, {rl.REPORTS_INDICATOR: {("domain", "a.test")}})
     ri = diff[rl.REPORTS_INDICATOR]
     assert (ri.planned, ri.linked) == (3, 2)
-    assert ri.missing == [("domain", "a.test")] and ri.unresolved == [("domain", "b.test")]
+    assert ri.missing == [("domain", "a.test")] and ri.without_node == (("domain", "b.test"),)
+    # 2026-11-28: unresolved counts the members no link stands for, as the sync counts them: the one with no node and
+    # the one whose node has no link (also missing)
+    assert ri.unresolved == 2
     assert ri.extra == [("domain", "c.test")] and ri.stale_versions == 1
-    assert diff[rl.REPORTS_CVE] == audit.TypeDiff(1, 1, [], [], [], 0)
-    assert diff[rl.REPORTS_MALWARE].unresolved == [("testmal",)] and not diff[rl.REPORTS_MALWARE].missing
+    assert diff[rl.REPORTS_CVE] == audit.TypeDiff(1, 1, [], [], 0, 0)
+    rm = diff[rl.REPORTS_MALWARE]
+    assert (rm.unresolved, rm.without_node) == (1, (("testmal",),)) and not rm.missing
     assert audit.records_with_differences({plan.record_ref: diff}) == [plan.record_ref]
     ok, detail = audit.sample_verdict({plan.record_ref: diff}, {"others": [plan.record_ref]})
     assert ok is False and detail["examples"][0]["REPORTS_INDICATOR"] == {"missing": 1, "extra": 1, "cited_names": 0}

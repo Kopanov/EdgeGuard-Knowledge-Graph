@@ -11,14 +11,23 @@ link type with the report's EdgeGuard ``source_report`` links (``src/report_link
 - ``extra``: a link to a member the record does not state;
 - ``cited_names``: a planned and linked malware family or actor whose link cites other names than the plan (the
   names a link cites follow the graph they resolved against, enrichment merges included; 2026-11-28);
-- ``unresolved``: a planned member no node stands for (links are MATCH-only; the sync counts them too).
+- ``unresolved``: a stated member that none of the report's links stands for, counted as the sync counts the report
+  node's ``unresolved_<kind>`` (``report_link_audit.unresolved_members``): per member, not per planned target, so a
+  family named with its ATT&CK software id (two planned names) is resolved when one of them is linked, and a
+  placeholder family or an actor name no node has (no planned target) is unresolved; a member whose target is a node
+  without a link is also counted as ``missing``. Counted, not judged: on links as the last sync wrote them it equals
+  the node's counter;
+- ``partner_edge``: a planned member whose node a partner's edge of the type joins to the report (one without
+  ``edgeguard_managed``) and that has no EdgeGuard link. The link writer leaves that pair to the partner on purpose,
+  so it is counted, not judged, and not counted as ``missing`` (its member counts as unresolved, as the sync counts
+  it; 2026-11-28).
 
 The records on the collectors' ``report_pending`` and ``report_not_in_misp`` lists (``--report-state``) are left out.
-For an unresolved url, filename, registry key or bitcoin member it also counts the Indicator nodes of the same type
-whose value equals it in another case and that share a MISP event with the pulse's attributes (the events of the
-Indicators the record's links reach, and the report node's own): MISP drops a value from an event that holds it in
-another case already, so the record's spelling has no node of its own. The script never links on such
-a match. Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
+For a url, filename, registry key or bitcoin member that no node stands for it also counts the Indicator nodes of the
+same type whose value equals it in another case and that share a MISP event with the pulse's attributes (the events
+of the Indicators the record's links reach, and the report node's own): MISP drops a value from an event that holds it
+in another case already, so the record's spelling has no node of its own. The script never links on such a match.
+Nothing is written; the output holds record refs, link types and counts only (no member value, name or text).
 
 Env: the Neo4j HTTP Query API of ``scripts/verify_fresh_baseline.py`` (``NEO4J_HTTP_URL``, ``NEO4J_USER``,
 ``NEO4J_PASSWORD``, ``NEO4J_DATABASE``, ``NEO4J_HTTP_USER_AGENT``) and MISP (``MISP_URL``, ``MISP_API_KEY``,
@@ -132,9 +141,10 @@ def case_fold_matches(
     events: Mapping[str, Sequence[Any]],
     post: Any = None,
 ) -> Dict[str, int]:
-    """Per record ref, its unresolved REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that an Indicator node of the
-    same type equals in another case and that shares one of the record's attribute events (*events* by ref:
-    ``attribute_events``): MISP's case-insensitive duplicate drop within an event. Diagnostic only."""
+    """Per record ref, its REPORTS_INDICATOR members of ``CASE_FOLD_TYPES`` that no node stands for (*unresolved*:
+    ``TypeDiff.without_node``) and that an Indicator node of the same type equals in another case and that shares one
+    of the record's attribute events (*events* by ref: ``attribute_events``): MISP's case-insensitive duplicate drop
+    within an event. Diagnostic only."""
     post = post or _post
     wanted: Dict[str, List[Tuple[str, str]]] = {}
     for ref, keys in unresolved.items():
@@ -233,13 +243,26 @@ def verify(
             rows = post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
             found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
         existing[rel_type] = found
+    partner_rows: Dict[str, List[Dict[str, Any]]] = {}
+    for rel_type, pairs in audit.unlinked_node_pairs(plans, links, existing).items():
+        for chunk in _chunks(pairs, _KEYS_PER_READ):
+            partner_rows.setdefault(rel_type, []).extend(
+                post(rgc.PARTNER_EDGE_QUERIES[rel_type], {"pairs": list(chunk)})
+            )
+    partner = audit.partner_edges_by_ref(partner_rows)
     diffs = {
-        p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing, cited.get(p.record_ref) or {})
+        p.record_ref: audit.compare_plan(
+            p,
+            links.get(p.record_ref) or {},
+            existing,
+            cited.get(p.record_ref) or {},
+            partner.get(p.record_ref) or {},
+        )
         for p in plans
     }
     folds = case_fold_matches(
         {
-            ref: d[report_links.REPORTS_INDICATOR].unresolved
+            ref: d[report_links.REPORTS_INDICATOR].without_node
             for ref, d in diffs.items()
             if report_links.REPORTS_INDICATOR in d
         },
@@ -262,9 +285,10 @@ def verify(
                         "linked": d.linked,
                         "missing": len(d.missing),
                         "extra": len(d.extra),
-                        "unresolved": len(d.unresolved),
+                        "unresolved": d.unresolved,
                         "stale_versions": d.stale_versions,
                         "cited_names": len(d.cited_names),
+                        "partner_edge": len(d.partner_edge),
                     }
                     for t, d in per_type.items()
                 },

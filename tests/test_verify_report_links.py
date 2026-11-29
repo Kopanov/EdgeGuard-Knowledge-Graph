@@ -18,7 +18,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -64,13 +64,18 @@ def _misp(records) -> mrr.MispReports:
 
 
 class FakeGraph:
-    """The graph as the sync left it for *records*: every planned target a node and linked, except the changes."""
+    """The graph as the sync left it for *records*: every planned target a node and linked, except the changes.
+    *partner*: a partner's edge of the type (no ``edgeguard_managed``) joins the report to the target of the dropped
+    link (*drop*)."""
 
-    def __init__(self, records, *, drop=None, extra=None, pending=(), unresolved=None, folds=(), cited=None):
+    def __init__(
+        self, records, *, drop=None, extra=None, pending=(), unresolved=None, folds=(), cited=None, partner=False
+    ):
         ctx = rl.build_link_context(reference=load_canonical_reference(), revoked=load_revoked_ids())
         self.nodes = []
         self.links: Dict[str, List[Dict[str, Any]]] = {}
         self.unresolved = set(unresolved or ())
+        self.partner: Set[Tuple[str, str, Tuple[Any, ...]]] = set()
         self.folds = list(folds)
         self.statements: List[str] = []
         for record in records:
@@ -103,6 +108,8 @@ class FakeGraph:
             if drop and drop[0] == ref:
                 gone = next(r for r in rows if r["type"] == drop[1])
                 rows = [r for r in rows if r is not gone]
+                if partner:
+                    self.partner.add((gone["type"], ref, tuple(gone["key"])))
             if extra and extra[0] == ref:
                 rows.append({"record_ref": ref, "type": extra[1], "key": extra[2], "link_version": "x"})
             self.links[ref] = rows
@@ -117,6 +124,13 @@ class FakeGraph:
         for rel_type, query in rgc.TARGETS_EXIST_QUERIES.items():
             if statement == query:
                 return [{"key": k} for k in params["keys"] if (rel_type, tuple(k)) not in self.unresolved]
+        for rel_type, query in rgc.PARTNER_EDGE_QUERIES.items():
+            if statement == query:
+                return [
+                    {"record_ref": p["ref"], "key": p["key"]}
+                    for p in params["pairs"]
+                    if (rel_type, p["ref"], tuple(p["key"])) in self.partner
+                ]
         if statement == rgc.CASE_FOLD_MATCH_QUERY:
             self.fold_params = params
             return [dict(f) for f in self.folds]
@@ -232,6 +246,24 @@ def test_the_diagnostic_reaches_the_result():
     assert result["differing_written"] == [], "a diagnostic, never a link"
 
 
+def test_the_diagnostic_asks_only_for_members_no_node_stands_for():
+    """2026-11-28: a listed url whose node exists but has no link is missing (and unresolved, as the sync counts it),
+    not a value MISP dropped as a case duplicate: the diagnostic does not count a case variant of it."""
+    records = _records()
+    ref = records[1]["record_ref"]
+    graph = FakeGraph(records)
+    url_rows = [r for r in graph.links[ref] if r["type"] == "REPORTS_INDICATOR" and r["key"][0] == "url"]
+    key = tuple(url_rows[0]["key"])
+    graph = FakeGraph(records, folds=[{"indicator_type": "url", "value": key[1].upper(), "misp_event_ids": ["137"]}])
+    graph.links[ref] = [
+        r for r in graph.links[ref] if not (r["type"] == "REPORTS_INDICATOR" and tuple(r["key"]) == key)
+    ]
+    result = _verify(graph, records)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"]["REPORTS_INDICATOR"]["missing"] == 1 and item["types"]["REPORTS_INDICATOR"]["unresolved"] == 1
+    assert item["unresolved_case_fold_matches_in_event"] == 0 and result["case_fold_matches"] == 0
+
+
 def test_the_diagnostic_looks_in_the_events_of_the_pulse_s_attributes():
     """Review fix 2026-11-28: an OTX record sits in a companion "-reports" event (here 137, as 3,021 of 3,151 live
     records) that holds no attribute; its pulse's attributes, and so MISP's case-duplicate drop, are in the OTX day
@@ -280,6 +312,7 @@ def test_a_link_citing_other_names_than_the_plan_differs_and_fails_without_namin
         "unresolved": 0,
         "stale_versions": 0,
         "cited_names": 1,
+        "partner_edge": 0,
     }
     assert result["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
     assert "PlantedName" not in json.dumps(result), "counts only"
@@ -387,7 +420,7 @@ def test_an_advisorys_links_are_compared_with_its_record_too(change):
     # every type's totals carry the cited_names counter; an advisory's link types cite no stated names, so it is 0
     assert result["by_type"]["ADVISES_ON_CVE"] == {
         "records": 1, "planned": 6, "linked": 6, "missing": 0, "extra": 0, "unresolved": 0, "stale_versions": 0,
-        "cited_names": 0,
+        "cited_names": 0, "partner_edge": 0,
     }  # fmt: skip
     assert result["by_type"]["STATES_DEPLOYMENT_SECTOR"]["cited_names"] == 0
     assert result["by_type"]["STATES_DEPLOYMENT_SECTOR"]["linked"] == 1
@@ -398,3 +431,76 @@ def test_an_advisorys_links_are_compared_with_its_record_too(change):
     assert result["differing_written"] == [ref], change
     assert "CVE-2026-99999" not in json.dumps(result)
     assert result["by_type"]["REPORTS_INDICATOR"]["missing"] == 0, "the OTX records still match"
+    if "drop" in change:
+        # review fix 2026-11-28: the member whose node has no link is missing and unresolved, as the sync counted it
+        # when its node did not exist yet (a count per planned target without a node gave 0)
+        totals = result["by_type"][change["drop"][1]]
+        assert (totals["missing"], totals["unresolved"], totals["partner_edge"]) == (1, 1, 0), totals
+    else:
+        assert result["by_type"][change["extra"][1]]["unresolved"] == 0
+
+
+@pytest.mark.parametrize(
+    "ref, rel_type",
+    [
+        ("alienvault_otx:6759e5dfca3e1d4cf399f586", "REPORTS_INDICATOR"),
+        ("alienvault_otx:6759e5dfca3e1d4cf399f586", "REPORTS_MALWARE"),
+        ("alienvault_otx:6759e5dfca3e1d4cf399f586", "REPORTS_TECHNIQUE"),
+        ("alienvault_otx:6759e5dfca3e1d4cf399f586", "STATES_TARGETED_SECTOR"),
+        ("cisa_ics:ICSA-26-281-02", "ADVISES_ON_CVE"),
+        ("cisa_ics:ICSA-26-281-02", "STATES_DEPLOYMENT_SECTOR"),
+    ],
+)
+def test_a_planned_member_a_partners_edge_joins_is_counted_apart_and_does_not_fail(ref, rel_type, monkeypatch, capsys):
+    """2026-11-28: a partner's edge of the type (no ``edgeguard_managed``) joins the report to a planned target that
+    has no EdgeGuard link: the link writer leaves that pair to the partner on purpose, and the sync counts the member
+    unresolved. The script counts the target as ``partner_edge``, not as missing, and exits 0; without the partner's
+    edge the same graph differs and exits 1."""
+    records = _with_advisory()
+    assert ref in {r["record_ref"] for r in records}
+    graph = FakeGraph(records, drop=(ref, rel_type), partner=True)
+    result = _verify(graph, records)
+    assert result["differing_written"] == [] and result["differing_pending"] == [], result["differing_written"]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    counts = item["types"][rel_type]
+    assert (counts["missing"], counts["partner_edge"], counts["unresolved"]) == (0, 1, 1), counts
+    assert result["by_type"][rel_type]["partner_edge"] == 1
+    monkeypatch.setattr(vrl, "_post", graph)
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(records))
+    assert vrl.main([]) == 0
+    capsys.readouterr()
+    without = FakeGraph(records, drop=(ref, rel_type))
+    result = _verify(without, records)
+    assert result["differing_written"] == [ref]
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert (item["types"][rel_type]["missing"], item["types"][rel_type]["partner_edge"]) == (1, 0)
+    monkeypatch.setattr(vrl, "_post", without)
+    assert vrl.main([]) == 1
+
+
+def test_the_partner_edge_read_asks_only_for_planned_targets_that_are_nodes_without_a_link():
+    """The pairs the script asks about: a planned target without a link that is a node; not a linked one, not one no
+    node stands for. Refs and keys only, the read returns nothing else."""
+    records = _records()
+    ref = records[0]["record_ref"]
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"))
+    technique = next((r["type"], tuple(r["key"])) for r in graph.links[ref] if r["type"] == "REPORTS_TECHNIQUE")
+    graph = FakeGraph(records, drop=(ref, "REPORTS_INDICATOR"), unresolved=[technique])
+    asked: List[Dict[str, Any]] = []
+    real = graph.__call__
+
+    def post(statement, params=None, timeout=180):
+        if statement in rgc.PARTNER_EDGE_QUERIES.values():
+            asked.append({"statement": statement, **(params or {})})
+        return real(statement, params, timeout)
+
+    _verify(post, records)
+    assert [a["statement"] for a in asked] == [rgc.PARTNER_EDGE_QUERIES["REPORTS_INDICATOR"]]
+    ((dropped_pair,),) = [a["pairs"] for a in asked]
+    assert dropped_pair["ref"] == ref and len(dropped_pair["key"]) == 2
+    for rel_type, query in rgc.PARTNER_EDGE_QUERIES.items():
+        spec = rgc.REPORT_REL_SPEC[rel_type]
+        assert f"MATCH (r:{spec.start} {{record_ref: pair.ref}})-[e:{rel_type}]->(t:{spec.end} {{" in query
+        assert "WHERE coalesce(e.edgeguard_managed, false) <> true " in query, "the link writer's partner guard"
+        assert query.endswith("RETURN DISTINCT pair.ref AS record_ref, pair.key AS key")

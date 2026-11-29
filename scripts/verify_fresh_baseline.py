@@ -1956,8 +1956,23 @@ def _report_links_sample_check(rep: Report, misp: Any, nodes: List[Dict[str, Any
                 rows = _post(rgc.TARGETS_EXIST_QUERIES[rel_type], {"keys": [list(k) for k in chunk]})
                 found.update(tuple(r["key"]) for r in rows if isinstance(r.get("key"), list))
             existing[rel_type] = found
+        # a planned target a partner's edge joins to the report is left to the partner by the link writer: counted
+        # apart from missing (``partner_edge``), not judged (2026-11-28)
+        partner_rows: Dict[str, List[Dict[str, Any]]] = {}
+        for rel_type, pairs in audit.unlinked_node_pairs(plans, links, existing).items():
+            for chunk in _chunks(pairs, 5000):
+                partner_rows.setdefault(rel_type, []).extend(
+                    _post(rgc.PARTNER_EDGE_QUERIES[rel_type], {"pairs": chunk})
+                )
+        partner = audit.partner_edges_by_ref(partner_rows)
         diffs = {
-            p.record_ref: audit.compare_plan(p, links.get(p.record_ref) or {}, existing, cited.get(p.record_ref) or {})
+            p.record_ref: audit.compare_plan(
+                p,
+                links.get(p.record_ref) or {},
+                existing,
+                cited.get(p.record_ref) or {},
+                partner.get(p.record_ref) or {},
+            )
             for p in plans
         }
     ok, detail = audit.sample_verdict(diffs, sample, not_planned=not_planned)
