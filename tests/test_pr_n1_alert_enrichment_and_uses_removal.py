@@ -134,8 +134,8 @@ class TestLegacyUsesEdgeTypeFullyRemoved:
             "alternation in alert_processor.py:386 was removed in PR-N1. "
             "It was dead defensive code that masked schema drift."
         )
-        # Positive pin: the bare specialized form
-        assert "OPTIONAL MATCH (a)-[:EMPLOYS_TECHNIQUE]->(t:Technique)" in src
+        # Positive pin: the bare specialized form (2026-11-29: with its link variable, read only when open)
+        assert "OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique)" in src
 
     def test_neo4j_client_no_legacy_uses_routing_shim(self) -> None:
         src = (SRC / "neo4j_client.py").read_text()

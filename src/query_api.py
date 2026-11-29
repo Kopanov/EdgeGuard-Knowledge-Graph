@@ -35,6 +35,7 @@ import access_log
 import report_links
 import report_queries
 import text_search
+from campaign_evidence import open_tlp
 from description_ranking import CVE_DESCRIPTIONS
 from ioc_normalize import (
     canonicalize_lookup,
@@ -556,20 +557,37 @@ class ActorSummaryResponse(BaseModel):
     zone: List[str] = []
     source: List[str] = []
     resolved_by: str = Field(description="How the actor was matched: 'name' (canonical) or 'alias'.")
-    malware: List[str] = Field(default=[], description="Attributed malware names (up to 10).")
+    # 2026-11-29: the four lists and their totals read open links only (no `tlp`, or white, clear or green) and
+    # open campaigns only; a restricted claim or campaign is neither listed nor counted.
+    malware: List[str] = Field(
+        default=[], description="Attributed malware names (up to 10), through open ATTRIBUTED_TO links only."
+    )
     malware_total: int = 0
     malware_used: List[str] = Field(
         default=[],
         description=(
             "Names of the malware the actor uses (USES_MALWARE: MITRE ATT&CK's 'uses', curated claims), "
             "up to 10, sorted (2026-10-16). A campaign rests on either link, so `malware` and "
-            "`malware_used` together name the malware the actor's campaigns can rest on."
+            "`malware_used` together name the malware the actor's campaigns can rest on. Open links only "
+            "(2026-11-29): a restricted curated claim is neither listed nor counted."
         ),
     )
     malware_used_total: int = 0
-    techniques: List[ActorTechniqueSummary] = Field(default=[], description="Employed techniques (up to 15).")
+    techniques: List[ActorTechniqueSummary] = Field(
+        default=[],
+        description=(
+            "Employed techniques (up to 15), through open EMPLOYS_TECHNIQUE links only (2026-11-29: a restricted "
+            "curated claim is neither listed nor counted)."
+        ),
+    )
     technique_total: int = 0
-    campaigns: List[str] = Field(default=[], description="Campaign names run by the actor (up to 5).")
+    campaigns: List[str] = Field(
+        default=[],
+        description=(
+            "Campaign names run by the actor (up to 5): open RUNS links to campaigns whose own TLP is open "
+            "(2026-11-29: a restricted campaign is neither listed nor counted)."
+        ),
+    )
     campaign_total: int = 0
     # 2026-11-28 (report nodes): the newest open threat reports that name the actor.
     reports: List[ActorReport] = Field(
@@ -998,14 +1016,26 @@ async def query_threats(request: Request, q: ThreatQuery):
 # runtime streams the unwound lists. The lookup is bound to the node the route returns
 # (``$element_id``): one value may be stored under several types, and matching on the value alone
 # mixed in the neighbours of the other types' nodes, with a direction relative to a node the
-# response does not contain.
+# response does not contain. 2026-11-29: a link counts only when it is open (``campaign_evidence.open_tlp``:
+# no ``tlp``, or white, clear or green) and a campaign only when its own ``tlp`` is open, so a restricted
+# curated or campaign link (``PART_OF_CAMPAIGN`` into an amber campaign) is neither listed nor counted. A
+# report's own link (``report_links.REPORT_LINK_TYPES``, bound as ``$report_links``) is not gated by its
+# ``tlp``: a restricted report stays a neighbour, shown through ``report_nodes.api_projection`` (ids, dates
+# and counts only).
 _SEARCH_RELATED_PER_KIND = 10
-_SEARCH_RELATED_CYPHER = """
+_SEARCH_RELATED_CYPHER = (
+    """
     MATCH (n:Indicator)-[r]-(related)
     WHERE elementId(n) = $element_id
       AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
       AND ($zone IS NULL OR $zone IN coalesce(n.zone, []))
       AND (related.edgeguard_managed = true OR related.edgeguard_enriched = true)
+      AND (type(r) IN $report_links OR """
+    + open_tlp("r")
+    + """)
+      AND (NOT related:Campaign OR """
+    + open_tlp("related")
+    + """)
     WITH DISTINCT related, type(r) AS relationship_type,
          CASE WHEN startNode(r) = n THEN 'outgoing' ELSE 'incoming' END AS direction
     WITH related, relationship_type, direction,
@@ -1041,6 +1071,7 @@ _SEARCH_RELATED_CYPHER = """
            labels(row.node) AS labels
     ORDER BY priority, kind, position
 """
+)
 
 
 @app.post("/search/indicator", response_model=IndicatorResponse, dependencies=[Depends(_verify_api_key)])
@@ -1055,7 +1086,9 @@ async def search_indicator(request: Request, s: IndicatorSearch):
     indicator (ThreatReport, VulnerabilityAdvisory; newest ``published`` first), before Technique,
     Campaign, Sector and other labels, at most ``_SEARCH_RELATED_PER_KIND`` per kind. A report
     shows only its API fields, and no text unless its TLP is white, clear or green
-    (``report_nodes.api_projection``). When the value is
+    (``report_nodes.api_projection``). 2026-11-29: a neighbour reached only through a restricted
+    link (amber, amber+strict, red), or a restricted campaign, is left out; a report's own link is
+    not gated by its TLP (the projection shows a restricted report). When the value is
     stored under several types, the indicator of the resolved type answers (``indicator_type``
     mapped to the graph type, or the type inferred from the value), otherwise the lowest type;
     ``related`` and ``relationships`` are that indicator's.
@@ -1127,6 +1160,7 @@ async def search_indicator(request: Request, s: IndicatorSearch):
                     element_id=record["element_id"],
                     zone=zone_value,
                     per_kind=_SEARCH_RELATED_PER_KIND,
+                    report_links=list(report_links.REPORT_LINK_TYPES),
                     timeout=_NEO4J_QUERY_TIMEOUT,
                 )
             )
@@ -2005,7 +2039,9 @@ async def graph_explore(
 
     Edges named after a graph relationship (``INDICATES``, ``EMPLOYS_TECHNIQUE``, ``IN_TACTIC``) point
     the way the relationship does; ``BELONGS_TO`` / ``IN_ZONE`` link a node to a sector node built
-    from its ``zone`` property and are not graph relationships.
+    from its ``zone`` property and are not graph relationships. 2026-11-29: only open links
+    (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green) are read; a restricted one
+    is neither drawn nor counted in ``stats``.
     """
     _require_neo4j()
 
@@ -2049,11 +2085,12 @@ async def graph_explore(
                 # (build_relationships, the sync's relationship batches, neo4j_client); the view
                 # matched (Malware)-[INDICATES|DROPS]->(Indicator), a direction and a DROPS type
                 # nothing writes, so the default view was always empty. The edge is drawn in
-                # graph direction, indicator → malware.
+                # graph direction, indicator → malware. 2026-11-29: open links only (``open_tlp``).
                 cypher = f"""
-                    MATCH (i:Indicator)-[:INDICATES]->(m:Malware)
+                    MATCH (i:Indicator)-[_l:INDICATES]->(m:Malware)
                     WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
                       AND (i.edgeguard_managed = true OR i.edgeguard_enriched = true)
+                      AND {open_tlp("_l")}
                     {zone_ind}
                     WITH m, i
                     LIMIT $limit
@@ -2097,13 +2134,16 @@ async def graph_explore(
                 # fallback. Pre-release fresh start has no legacy USES edges;
                 # write path emits EMPLOYS_TECHNIQUE for ThreatActor →
                 # Technique exclusively (see build_relationships.py 5/11).
+                # 2026-11-29: open links only (``open_tlp``): a restricted curated EMPLOYS_TECHNIQUE
+                # is not drawn, and a pair only such a link joins is not read.
                 cypher = f"""
-                    MATCH (a:ThreatActor)-[:EMPLOYS_TECHNIQUE]->(t:Technique)
+                    MATCH (a:ThreatActor)-[_l:EMPLOYS_TECHNIQUE]->(t:Technique)
                     WHERE t.mitre_id IS NOT NULL AND (a.edgeguard_managed = true OR a.edgeguard_enriched = true)
+                      AND {open_tlp("_l")}
                     {zone_act}
                     WITH a, t
                     LIMIT $limit
-                    OPTIONAL MATCH (t)-[:IN_TACTIC]->(tac:Tactic)
+                    OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic) WHERE {open_tlp("_tl")}
                     RETURN a.name AS actor_name,
                            coalesce(a.zone, ['global']) AS actor_zones,
                            t.mitre_id AS technique_id, t.name AS technique_name,
@@ -2544,6 +2584,10 @@ async def stix_export(
 # (node_identity.canonicalize_merge_key); aliases keep display case — hence
 # toLower(trim(…)) on both the input and each alias. $name is ALWAYS a
 # bound parameter (Cypher-injection rule), never interpolated.
+# 2026-11-29: a link counts only when it is open (``campaign_evidence.open_tlp``: no ``tlp``, or white,
+# clear or green) and a campaign only when its own ``tlp`` is open. A restricted curated claim (amber,
+# amber+strict, red) or a restricted campaign is neither listed nor counted in a total: a total per actor
+# would tell what the restricted claim says. A target an open link also joins is listed.
 _ACTOR_SUMMARY_CYPHER = (
     """
     MATCH (a:ThreatActor)
@@ -2557,22 +2601,32 @@ _ACTOR_SUMMARY_CYPHER = (
     WITH a, (CASE WHEN a.name = toLower(trim($name)) THEN 0 ELSE 1 END) AS _match_rank
     ORDER BY _match_rank, a.name
     LIMIT 1
-    OPTIONAL MATCH (m:Malware)-[:ATTRIBUTED_TO]->(a)
-      WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true)
+    OPTIONAL MATCH (m:Malware)-[_ma:ATTRIBUTED_TO]->(a)
+      WHERE (m.edgeguard_managed = true OR m.edgeguard_enriched = true) AND """
+    + open_tlp("_ma")
+    + """
     WITH a, collect(DISTINCT m.name) AS malware_names
     // 2026-10-16: the malware the actor uses (USES_MALWARE: MITRE's "uses", curated claims). A
     // campaign rests on either link (``campaign_evidence``), so a campaign of an actor with only
     // USES_MALWARE links lists its malware here; ``malware`` keeps its meaning (attributed).
     // Sorted by name, so the first ten do not depend on the order the links were created.
-    OPTIONAL MATCH (a)-[:USES_MALWARE]->(u:Malware)
-      WHERE (u.edgeguard_managed = true OR u.edgeguard_enriched = true)
+    OPTIONAL MATCH (a)-[_mu:USES_MALWARE]->(u:Malware)
+      WHERE (u.edgeguard_managed = true OR u.edgeguard_enriched = true) AND """
+    + open_tlp("_mu")
+    + """
     WITH a, malware_names, u ORDER BY u.name
     WITH a, malware_names, collect(DISTINCT u.name) AS used_names
-    OPTIONAL MATCH (a)-[:EMPLOYS_TECHNIQUE]->(t:Technique)
-      WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true)
+    OPTIONAL MATCH (a)-[_mt:EMPLOYS_TECHNIQUE]->(t:Technique)
+      WHERE (t.edgeguard_managed = true OR t.edgeguard_enriched = true) AND """
+    + open_tlp("_mt")
+    + """
     WITH a, malware_names, used_names, collect(DISTINCT t {.mitre_id, .name}) AS technique_rows
-    OPTIONAL MATCH (a)-[:RUNS]->(c:Campaign)
-      WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true)
+    OPTIONAL MATCH (a)-[_mr:RUNS]->(c:Campaign)
+      WHERE (c.edgeguard_managed = true OR c.edgeguard_enriched = true) AND """
+    + open_tlp("_mr")
+    + " AND "
+    + open_tlp("c")
+    + """
     WITH a, malware_names, used_names, technique_rows, collect(DISTINCT c.name) AS campaign_names
     RETURN a {.name, .aliases, .description, .description_source, .confidence_score, .zone, .source} AS actor,
            a.name = toLower(trim($name)) AS resolved_by_name,
@@ -2612,6 +2666,9 @@ async def actor_summary(request: Request, name: str):
     uses (2026-10-16), employed techniques, campaigns and (2026-11-28) the
     newest open threat reports that name it (top-N lists with total counts;
     a restricted report is neither listed nor counted in ``reports_total``).
+    2026-11-29: the malware, techniques and campaigns come through open links
+    only, and a campaign only when its own TLP is open; a restricted claim or
+    campaign is neither listed nor counted (``_ACTOR_SUMMARY_CYPHER``).
 
     Resolution is alias-aware and case-insensitive — ``name`` may be the
     canonical (lowercase-stored) actor name or any alias in its observed
