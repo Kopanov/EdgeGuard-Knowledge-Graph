@@ -1390,7 +1390,7 @@ It also checks the sector evidence, the description sources and the indicator ag
 | `otx_industries_only_where_otx_stated` | `otx_industries` sits on anything but a `TARGETS` link from an Indicator, ThreatActor or Malware to a sector the `alienvault_otx` edge lists in `stated_zones` (an `AFFECTS` link with it fails; `examples`), or such a link cites none of the pulses the edge records for its sector in `stated_refs` (`citing_examples`) | no link carries the label |
 | `otx_stated_sectors_linked_as_otx_industries` | a sector an OTX record stated (the `alienvault_otx` edge's `stated_zones` on an Indicator, ThreatActor or Malware) has no `TARGETS` link, or one labelled `zone_classification` (a label outside the table is not judged); with `--require-otx-industries`, also when no sector is stated although the `alienvault_otx` edges give a sector (`otx_records_with_a_sector`) | no OTX record states a sector, when `--require-otx-industries` is not given or no `alienvault_otx` edge gives a sector |
 | `sector_confidence_follows_label` | a sector link's confidence is not the label table's value (`src/sector_evidence.py`; a label outside the table is not judged) | no sector link |
-| `descriptions_name_their_source` | a node with a ranked description (CVE, Vulnerability, Malware, ThreatActor, Tool, Technique, Tactic) has no `description_source` | no description |
+| `descriptions_name_their_source` | a node with a ranked description (CVE, Malware, ThreatActor, Technique, Tactic, Tool) has no `description_source` | no description |
 | `indicators_have_aging_basis` | an Indicator has no `aging_basis` or no `source_confidence` | no Indicator |
 
 It also reports, without judging, the sector links by type and label (`sector_links_by_evidence_label`)
@@ -1605,9 +1605,9 @@ Every `Indicator` ages by one rule, whoever supplied it ([KNOWLEDGE_GRAPH.md](KN
 
 ## Descriptions and dates of CVEs and entities
 
-A `CVE`, `Vulnerability`, `Malware`, `ThreatActor`, `Tool`, `Technique` or `Tactic` node holds one description, chosen by a fixed source ranking, and names the source of its text in `description_source` ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Descriptions and their source"). A record sets the description when its source ranks at least as high as the source of the stored text, so the result does not depend on the order in which the sync merges the records. A stored description without `description_source` counts as the top-ranked source's (NVD for a CVE or Vulnerability, MITRE ATT&CK for the other labels): only that source's record replaces it, and any other record fills only an empty description.
+A `CVE`, `Malware`, `ThreatActor`, `Tool`, `Technique` or `Tactic` node holds one description, chosen by a fixed source ranking, and names the source of its text in `description_source` ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Descriptions and their source"). A record sets the description when its source ranks at least as high as the source of the stored text, so the result does not depend on the order in which the sync merges the records. A stored description without `description_source` counts as the top-ranked source's (NVD for a CVE, MITRE ATT&CK for the other labels): only that source's record replaces it, and any other record fills only an empty description.
 
-**CVE and Vulnerability.**
+**CVE.**
 
 - **Ranking.** NVD > CISA KEV > CISA ICS > any other source. A CVE without an NVD record shows the KEV's text when the KEV lists it, else CISA ICS's, else another source's, whatever the order of the events.
 - **Revised records.** The KEV text is the catalogue's latest: every KEV run edits the stored copy of an entry CISA revised ([CISA KEV revisions](#cisa-kev-revisions)), and the sync's rule, under which a source's revised record replaces its own text, carries it to the node. The CISA ICS text is that of the first record MISP stored: MISPWriter skips a CISA ICS attribute its source already holds, so a revised ICS advisory does not change the CVE's attribute or the graph. Its report record (one MISP Event Report per advisory) is revised in place ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)).
@@ -1644,8 +1644,8 @@ A `CVE`, `Vulnerability`, `Malware`, `ThreatActor`, `Tool`, `Technique` or `Tact
 ## Retrieving raw MISP data from a Neo4j node
 
 Three complementary retrieval paths exist for every MISP-sourced node
-(Indicator, CVE, Vulnerability, Malware, ThreatActor, Technique,
-Tactic, Tool). Use whichever fits your consumer.
+(Indicator, CVE, Malware, ThreatActor, Technique, Tactic,
+Tool). Use whichever fits your consumer.
 
 ### ⚠️ `n.uuid` is NOT the MISP link
 
@@ -1705,8 +1705,8 @@ attribute (its properties minus the node's key, as a JSON string) in
 need the source's record without a round-trip to MISP. On a `CVE` the
 edge holds the source's latest record, replaced on every write from a MISP
 attribute; on other labels, the record that created the edge. The
-`description` of a CVE, Vulnerability, Malware, ThreatActor, Tool, Technique
-or Tactic record is capped as the node's (1,000 or 500 characters,
+`description` of a CVE, Malware, ThreatActor, Tool, Technique or
+Tactic record is capped as the node's (1,000 or 500 characters,
 `src/text_caps.py`); MISP keeps the text the collector sent.
 
 ```cypher
@@ -1732,7 +1732,7 @@ RETURN r.raw_data, r.misp_event_ids, r.source_refs LIMIT 1;
 
 ### Whose text a description is, and every source's text
 
-A `CVE`, `Vulnerability`, `Malware`, `ThreatActor`, `Tool`, `Technique` or `Tactic` node holds one description: the text of the highest-ranked source whose record gave one (CVE and Vulnerability: NVD > CISA KEV > CISA ICS > any other source; the other labels: MITRE ATT&CK > a curated source > any other source; [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Descriptions and their source"). `n.description_source` names that source; it is null on a node without a description. Every source that named the node has its own `SOURCED_FROM` edge, with the MISP events that hold its attribute and its own record ids:
+A `CVE`, `Malware`, `ThreatActor`, `Tool`, `Technique` or `Tactic` node holds one description: the text of the highest-ranked source whose record gave one (CVE: NVD > CISA KEV > CISA ICS > any other source; the other labels: MITRE ATT&CK > a curated source > any other source; [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Descriptions and their source"). `n.description_source` names that source; it is null on a node without a description. Every source that named the node has its own `SOURCED_FROM` edge, with the MISP events that hold its attribute and its own record ids:
 
 ```cypher
 MATCH (c:CVE {cve_id: 'CVE-2025-21042'})-[r:SOURCED_FROM]->(s:Source)
@@ -1756,7 +1756,7 @@ For a CVE the comment is the record's `NVD_META:{...}` block, whose `description
 | Node label | Attribute UUID | Event IDs | Raw JSON on edge |
 |---|:-:|:-:|:-:|
 | Indicator | ✅ | ✅ | ✅ |
-| CVE / Vulnerability | ✅ | ✅ | ✅ |
+| CVE | ✅ | ✅ | ✅ |
 | Malware | ✅ | ✅ | ✅ |
 | ThreatActor | ✅ | ✅ | ✅ |
 | Technique / Tactic / Tool | ✅ | ✅ | ✅ |
@@ -1848,6 +1848,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Descriptions and raw MISP data: `Vulnerability` is not among the labels with a ranked description or MISP provenance; the check `descriptions_name_their_source` judges CVE, Malware, ThreatActor, Technique, Tactic and Tool, and `vulnerability_schema` judges the label.
 - 2026-11-28 — MISP → Neo4j sync schedule: daily at 03:00 UTC, one hour after the daily collection (was every 72 hours); the guard skips a run only when the last sync started at or after the latest 02:00 UTC (was within 24 hours of the last sync start); a `last_sync` later than now is treated as an unreadable state file; latency, deploy and alert text for the daily schedule; `EdgeGuardNeo4jSyncStale` 57 hours (was 122), `misp_to_neo4j` 33 hours (was 98) and the new `EdgeGuardNeo4jSyncRunFailed` for a failed task of a run. Baseline-day protocol: no baseline while a sync run is running, and the sync DAG is unpaused after the checks on the baseline's graph. Requesting a full sync: a request that cannot succeed fails its runs back to back.
 - 2026-11-28 — Unresolved members: a member whose pair a partner's edge joins stays unresolved, and 17p and `verify_report_links.py` count its target as `partner_edge`, not as missing.
 - 2026-11-28 — Checking the links: 17p and `verify_report_links.py` count unresolved members per stated member, as the sync counts the node's `unresolved_<kind>`.

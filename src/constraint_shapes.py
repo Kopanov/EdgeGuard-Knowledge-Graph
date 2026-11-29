@@ -6,7 +6,9 @@ declared under that name and no longer declares. A database an older build creat
 a constraint another system created under one of these names in another shape stays. A live key is never dropped:
 until 2026-11-28 the schema setup dropped the compound keys of v2026.3.28 by name, and so dropped and rebuilt the
 single keys declared under the same names at every startup (13 uniqueness indexes, 13 s for ``indicator_key`` on
-the test instance), with no uniqueness in between and a failed rebuild unnoticed.
+the test instance), with no uniqueness in between and a failed rebuild unnoticed. The read returns the live key of
+such a name too (``LIVE_CONSTRAINT_SHAPES``): it stays and is logged at DEBUG; a constraint of such a name in a shape
+EdgeGuard never declared is logged at INFO.
 
 ``Vulnerability`` is the ResilMesh scanner finding. A scanner reports the same CVE on several hosts or software
 versions, each as a finding of its own, so several findings share one ``cve_id``. EdgeGuard declares no constraint on
@@ -47,6 +49,23 @@ OBSOLETE_CONSTRAINT_SHAPES: Dict[str, Tuple[Tuple[str, Tuple[str, ...]], ...]] =
     "cvssv40_key": (("CVSSv40", ("cve_id", "tag")),),
 }
 
+# name -> the (label, properties) shape ``create_constraints`` declares today under a name of
+# ``OBSOLETE_CONSTRAINT_SHAPES``: EdgeGuard's live key, which the SHOW read returns with the obsolete shapes and which
+# stays (logged at DEBUG). Pinned to the CREATE statements by ``tests/test_constraint_shapes.py``.
+LIVE_CONSTRAINT_SHAPES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "cve_key": ("CVE", ("cve_id",)),
+    "indicator_key": ("Indicator", ("indicator_type", "value")),
+    "malware_key": ("Malware", ("name",)),
+    "actor_key": ("ThreatActor", ("name",)),
+    "technique_key": ("Technique", ("mitre_id",)),
+    "tactic_key": ("Tactic", ("mitre_id",)),
+    "campaign_key": ("Campaign", ("name",)),
+    "cvssv2_key": ("CVSSv2", ("cve_id",)),
+    "cvssv30_key": ("CVSSv30", ("cve_id",)),
+    "cvssv31_key": ("CVSSv31", ("cve_id",)),
+    "cvssv40_key": ("CVSSv40", ("cve_id",)),
+}
+
 OBSOLETE_CONSTRAINTS_QUERY = (
     "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE name IN $names "
     "RETURN name, type, labelsOrTypes AS labels, properties ORDER BY name"
@@ -54,7 +73,10 @@ OBSOLETE_CONSTRAINTS_QUERY = (
 
 VULNERABILITY = "Vulnerability"
 # The RANGE index ``Neo4jClient.create_indexes`` creates on ``Vulnerability(cve_id)``. ``CREATE INDEX ... IF NOT EXISTS``
-# creates nothing when an index of the same schema exists under another name, so the check accepts any.
+# creates nothing when an index of the same schema exists under another name, so the check accepts any name. Only
+# the schema ``(cve_id)`` serves: Neo4j plans a lookup by ``cve_id`` alone on a composite index that starts with
+# ``cve_id`` (a partner key on ``(cve_id, host)``) as a label scan, and the schema setup creates
+# ``vulnerability_cve`` beside such an index.
 VULNERABILITY_INDEX = "vulnerability_cve"
 
 VULNERABILITY_CONSTRAINTS_QUERY = (
@@ -107,12 +129,25 @@ def is_obsolete_constraint(row: Mapping[str, Any]) -> bool:
     return labels is not None and props is not None and any(labels == [lbl] and props == list(p) for lbl, p in shapes)
 
 
+def is_live_constraint(row: Mapping[str, Any]) -> bool:
+    """True when *row* is a uniqueness constraint in the shape ``LIVE_CONSTRAINT_SHAPES`` lists under its name:
+    EdgeGuard's live key, not a constraint another system created under that name."""
+    name = row.get("name")
+    shape = LIVE_CONSTRAINT_SHAPES.get(name) if isinstance(name, str) else None
+    if shape is None or str(row.get("type") or "").upper() not in UNIQUENESS_TYPES:
+        return False
+    labels, props = _str_list(row.get("labels")), _str_list(row.get("properties"))
+    return labels == [shape[0]] and props == list(shape[1])
+
+
 def obsolete_constraints(rows: Sequence[Mapping[str, Any]]) -> Tuple[List[str], List[Dict[str, Any]]]:
-    """The names to drop (rows ``is_obsolete_constraint`` accepts) and the other rows, which stay."""
+    """The names to drop (rows ``is_obsolete_constraint`` accepts) and the other rows of a name of
+    ``OBSOLETE_CONSTRAINT_SHAPES``, which stay. A row of another name (a server that ignored the WHERE) is neither."""
     drop: List[str] = []
     kept: List[Dict[str, Any]] = []
     for row in rows:
-        if not isinstance(row, Mapping):
+        name = row.get("name") if isinstance(row, Mapping) else None
+        if not isinstance(name, str) or name not in OBSOLETE_CONSTRAINT_SHAPES:
             continue
         if is_obsolete_constraint(row):
             drop.append(str(row["name"]))
@@ -135,26 +170,35 @@ def vulnerability_schema_verdict(
     node_row: Mapping[str, Any],
 ) -> Tuple[bool, Dict[str, Any]]:
     """Check ``vulnerability_schema``, always judged. Fails when EdgeGuard's old key ``vulnerability_key`` is there
-    in a shape EdgeGuard declared, when no ONLINE RANGE index on ``Vulnerability`` has ``cve_id`` as its first
-    property (under any name; a constraint's own index counts), and when a ``Vulnerability`` node carries
-    ``edgeguard_managed = true`` or the count is missing. Other constraints on the label (a partner's) are listed."""
+    in a shape EdgeGuard declared, when no ONLINE RANGE index on ``Vulnerability`` has exactly the property
+    ``cve_id`` (under any name; a constraint's own index counts; a composite index that starts with ``cve_id`` does
+    not, see ``VULNERABILITY_INDEX``), and when a ``Vulnerability`` node carries ``edgeguard_managed = true`` or the
+    count is missing. Other constraints on the label (a partner's) are listed."""
     constraints = [r for r in constraint_rows if isinstance(r, Mapping)]
     indexes = [r for r in index_rows if isinstance(r, Mapping)]
     problems: List[str] = []
     for row in constraints:
         if is_obsolete_constraint(row):
             problems.append(f"{_shape(row)}: EdgeGuard's old key, one finding per CVE")
-    on_cve_id = [
+    on_label = [
         r
         for r in indexes
-        if str(r.get("type") or "").upper() == "RANGE"
-        and _str_list(r.get("labels")) == [VULNERABILITY]
-        and (_str_list(r.get("properties")) or [""])[0] == "cve_id"
+        if str(r.get("type") or "").upper() == "RANGE" and _str_list(r.get("labels")) == [VULNERABILITY]
     ]
+    on_cve_id = [r for r in on_label if _str_list(r.get("properties")) == ["cve_id"]]
     serving = sorted(str(r.get("name")) for r in on_cve_id if str(r.get("state") or "").upper() == "ONLINE")
     if not serving:
         states = ", ".join(f"{r.get('name')}: {r.get('state')}" for r in on_cve_id)
-        problems.append("no ONLINE RANGE index on Vulnerability with cve_id first" + (f" ({states})" if states else ""))
+        composite = sorted(
+            str(r.get("name"))
+            for r in on_label
+            if (_str_list(r.get("properties")) or [""])[0] == "cve_id" and r not in on_cve_id
+        )
+        problems.append(
+            "no ONLINE RANGE index on Vulnerability(cve_id)"
+            + (f" ({states})" if states else "")
+            + (f"; a composite index serves no lookup by cve_id alone: {', '.join(composite)}" if composite else "")
+        )
     nodes, created = _count(node_row.get("nodes")), _count(node_row.get("edgeguard_created"))
     if nodes is None or created is None:
         problems.append("the Vulnerability node count is missing")

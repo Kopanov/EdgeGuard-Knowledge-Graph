@@ -142,7 +142,7 @@ ResilMesh then works on a Neo4j graph that holds **both**:
 
 ---
 
-_Last updated: 2026-11-02_
+_Last updated: 2026-11-28_
 
 ## History
 

@@ -116,8 +116,8 @@ sample of the records (per report label, advisories included: every capped and r
 again by the sync's rules differs from its links, or an uncapped report's indicator and CVE links differ from its items' citations without an explanation (17p,
 ``src/report_link_audit.py``).
 Since 2026-11-28 it fails when the ``Vulnerability`` label, ResilMesh's scanner finding (several findings share one
-``cve_id``), still holds EdgeGuard's old key ``vulnerability_key``, has no ONLINE RANGE index on ``cve_id`` under any
-name, or holds a node EdgeGuard created (8b, ``vulnerability_schema``, ``src/constraint_shapes.py``); the TLP and
+``cve_id``), still holds EdgeGuard's old key ``vulnerability_key``, has no ONLINE RANGE index on ``cve_id`` alone
+under any name (a composite index that starts with ``cve_id`` does not count), or holds a node EdgeGuard created (8b, ``vulnerability_schema``, ``src/constraint_shapes.py``); the TLP and
 ownership checks 7 and 8 no longer judge the label.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /

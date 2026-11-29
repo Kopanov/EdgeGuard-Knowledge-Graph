@@ -22,7 +22,7 @@ explains:
 - The UUID portion of a STIX 2.1 SDO id (from `src/stix_exporter.py`)
   **equals** the corresponding Neo4j `n.uuid` for the same logical
   entity (Indicator, Malware, ThreatActor → intrusion-set, Technique →
-  attack-pattern, Vulnerability, CVE, Sector, Campaign — Tool documented
+  attack-pattern, CVE → vulnerability, Sector, Campaign — Tool documented
   exception).
 
 The implementation is in [src/node_identity.py](../src/node_identity.py).
@@ -36,8 +36,8 @@ Wiring is in [src/neo4j_client.py](../src/neo4j_client.py),
 
 ### Step 1 — define the natural key
 
-For every node label, EdgeGuard's UNIQUE constraint already nominates which
-properties identify a node uniquely. `src/node_identity.py _NATURAL_KEYS` is
+For every node label EdgeGuard writes, its UNIQUE constraint already nominates
+which properties identify a node uniquely. `src/node_identity.py _NATURAL_KEYS` is
 the single Python-side mirror of those keys (`_LABEL_NATURAL_KEY_FIELDS` is
 its lowercase view). The table lists the threat-intelligence labels:
 
@@ -49,7 +49,7 @@ its lowercase view). The table lists the threat-intelligence labels:
 | Technique | `mitre_id` | `attack-pattern` |
 | Tactic | `mitre_id` | `x-mitre-tactic` |
 | Tool | `mitre_id` | `tool` (¹) |
-| CVE / Vulnerability | `cve_id` | `vulnerability` |
+| CVE | `cve_id` | `vulnerability` |
 | Sector | `name` | `identity` |
 | Campaign | `name` | `campaign` |
 | Source | `source_id` | `x-edgeguard-source` |
@@ -57,6 +57,12 @@ its lowercase view). The table lists the threat-intelligence labels:
 | ThreatReport / VulnerabilityAdvisory | `record_ref` | `report` |
 
 ¹ Tool is the documented STIX-parity exception — see "Caveats" below.
+
+`Vulnerability` is ResilMesh's scanner finding: several findings share one
+`cve_id`, EdgeGuard declares no constraint on the label, writes none and
+stamps no uuid on one ("CVE and Vulnerability nodes" below). `_NATURAL_KEYS`
+keeps `cve_id` for it only as the identity of a CVE's STIX `vulnerability`
+object, which the exporter builds under that label.
 
 `_NATURAL_KEYS` also covers the ResilMesh topology labels (IP `address`,
 Host `hostname`, Device `device_id`, Subnet `range`, NetworkService `port` +
@@ -92,7 +98,6 @@ documented order, after each field value is NFC-normalized, trimmed and has
 | ThreatActor(name="APT28") | `"intrusion-set:apt28"` |
 | Technique(mitre_id="T1059") | `"attack-pattern:t1059"` |
 | CVE(cve_id="CVE-2024-1234") | `"vulnerability:cve-2024-1234"` |
-| Vulnerability(cve_id="CVE-2024-1234") | `"vulnerability:cve-2024-1234"` (same as CVE) |
 | Sector(name="healthcare") | `"identity:healthcare"` |
 | VulnerabilityAdvisory(record_ref="cisa_ics:ICSA-26-281-01") | `"report:cisa_ics:icsa-26-281-01"` |
 
@@ -803,6 +808,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.
 - 2026-11-28 — CVE and Vulnerability nodes: EdgeGuard writes a CVE as one `CVE` node; a `Vulnerability` is ResilMesh's finding without an EdgeGuard uuid, and its `REFERS_TO` edges stay out of the delta; the twin-node design is gone.
 - 2026-11-28 — Cloud schema: the startup sequence creates 20 UNIQUE constraints, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`).
 - 2026-11-28 — Report nodes: the sync writes `ThreatReport` and `VulnerabilityAdvisory` nodes; their deltas need property replacement and sector-label removal on the cloud side (the node recipe adds properties and labels only), and a report node deleted locally is one of the deletions the reconcile finds.

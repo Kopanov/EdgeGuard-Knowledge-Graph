@@ -18,18 +18,20 @@ Auth:    Configured via environment variables
 
 ### EdgeGuard ThreatIntel Nodes
 
-#### Vulnerability
+#### CVE
+
+The `CVE` node as EdgeGuard writes it (`merge_cve`); the ResilMesh view of the same node is [CVE (ResilMesh Detailed)](#cve-resilmesh-detailed). EdgeGuard writes no `Vulnerability`, ResilMesh's scanner finding ([Vulnerability (ResilMesh)](#vulnerability-resilmesh)).
 ```cypher
-(:Vulnerability {
-  cve_id: STRING,           // CVE identifier (e.g., "CVE-2023-1234")
+(:CVE {
+  cve_id: STRING,           // CVE identifier (e.g., "CVE-2023-1234"; UNIQUE, cve_key)
   // Score: base score / rating of the CVE's first CVSS in the order v3.1 → v3.0 → v2 → v4.0.
-  // On :CVE nodes merge_cve sets all three from the CVSS sub-nodes; no CVSS → cvss_score and
+  // merge_cve sets all three from the CVSS sub-nodes; no CVSS → cvss_score and
   // cvss_version null, severity UNKNOWN (never a 0.0 placeholder, a cvss: tag band or a KEV/ICS default).
   cvss_score: FLOAT,        // CVSS base score (0-10), null without CVSS
   cvss_version: STRING,     // "3.1", "3.0", "2.0" or "4.0" — which CVSS cvss_score is
   severity: STRING,         // NONE/LOW/MEDIUM/HIGH/CRITICAL, UNKNOWN without CVSS
   // Attack vector: that of the CVSS which gives cvss_score, in NVD's words; null without
-  // CVSS. On :CVE nodes merge_cve sets it with the score from the CVSS sub-nodes (CVSS 3.x
+  // CVSS. merge_cve sets it with the score from the CVSS sub-nodes (CVSS 3.x
   // attack_vector, CVSS 2 access_vector, the AV metric of a CVSS 4.0 vector_string); never the
   // vector-string letter (N/L/A/P), UNKNOWN or a KEV/OTX default.
   attack_vector: STRING,    // NETWORK / ADJACENT_NETWORK / LOCAL / PHYSICAL, null without CVSS
@@ -40,7 +42,7 @@ Auth:    Configured via environment variables
   // (OTX_META:{...}, NVD_META:{...}) and an OTX pulse reference ("Referenced in OTX pulse: <name>")
   // are never a description. At most 1,000 characters, markup stripped, cut at a sentence or word
   // end (src/text_caps.py); MISP keeps the source's whole text (NVD_META.description).
-  description: STRING,      // Vulnerability description (at most 1,000 characters)
+  description: STRING,      // CVE description (at most 1,000 characters)
   description_source: STRING, // The source of description ("nvd", "cisa_kev", ...)
   description_truncated: BOOLEAN, // Whether the source text was cut to the cap; set with description
   description_length: INTEGER, // Length of the whole source text after markup stripping; set with description
@@ -558,7 +560,7 @@ Auth:    Configured via environment variables
                             // the node's cwe is the record's, so it always names cwe (none for NVD-CWE-noinfo)
   // EdgeGuard additions, set by merge_cve from the CVSS sub-nodes: cvss_score,
   // cvss_version, severity, and attack_vector (NVD's word for the attack vector of the CVSS that
-  // gives the score; null without CVSS). See :Vulnerability above for their rules.
+  // gives the score; null without CVSS). See :CVE above for their rules.
   attack_vector: STRING,    // NETWORK / ADJACENT_NETWORK / LOCAL / PHYSICAL, null without CVSS
   cvss_score: FLOAT,        // null without CVSS
   cvss_scored_by: STRING,   // scored_by of the CVSS sub-node that gives cvss_score (an e-mail or UUID)
@@ -571,9 +573,9 @@ Auth:    Configured via environment variables
                             // Party Advisory, other, untagged, Broken Link last), each once, at most 10, none over 500
   affected_products: LIST,  // NVD's CPE URIs only (up to 10, each starting "cpe:"; acceptance check 17t)
   known_ransomware_use: STRING, // CISA KEV knownRansomwareCampaignUse, "Known" / "Unknown"
-  epss_score: FLOAT,        // and epss_percentile, epss_score_date, epss_model_version, epss_updated_at (FIRST EPSS; see Vulnerability above)
+  epss_score: FLOAT,        // and epss_percentile, epss_score_date, epss_model_version, epss_updated_at (FIRST EPSS; see CVE above)
   ssvc_exploitation: STRING, // and ssvc_automatable, ssvc_technical_impact, ssvc_version, ssvc_timestamp (CISA's SSVC decision points from NVD's record)
-  cisa_exploit_add: STRING, // and the other CISA KEV fields (see Vulnerability above); zone, source and tlp as on every EdgeGuard node
+  cisa_exploit_add: STRING, // and the other CISA KEV fields (see CVE above); zone, source and tlp as on every EdgeGuard node
   // NVD's own facts, set from NVD's record on any node, a null removing them (docs/KNOWLEDGE_GRAPH.md, "CVE source facts"):
   nvd_vuln_status: STRING,  // NVD's analysis state (Analyzed, Deferred, ...)
   exploit_urls: LIST,       // and patch_urls, advisory_urls: NVD's references so tagged, at most 5 each
@@ -677,10 +679,13 @@ Auth:    Configured via environment variables
 ```
 
 #### Vulnerability (ResilMesh)
+
+ResilMesh's scanner finding, one per host or software version, so several findings share one `cve_id`. EdgeGuard writes none and declares no constraint on the label; it indexes `cve_id` (`vulnerability_cve`), and its job `bridge_vulnerability_cve` links each finding that carries `cve_id` to its CVE (`REFERS_TO`, one pair per finding; [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) §3.1).
 ```cypher
 (:Vulnerability {
   vuln_id: STRING,          // Vulnerability ID
-  description: STRING,      // Description; ranked as on CVE, at most 1,000 characters (src/text_caps.py)
+  cve_id: STRING,           // The CVE the finding names; several findings share one (EdgeGuard's property name)
+  description: STRING,      // Description, as the scanner writes it
   status: LIST,             // Status flags
   tag: STRING,              // Data provenance tag
   first_seen: DATETIME,     // First observed
@@ -781,7 +786,8 @@ These three bridges are planned; no pipeline path writes them today. The Vulnera
 > no longer declares (`src/constraint_shapes.py`: the compound keys of
 > v2026.3.28 that end in `tag`, and `vulnerability_key`). A constraint Neo4j
 > cannot build (nodes that break it) is logged at WARNING (`[SCHEMA]`) and
-> counted as an error.
+> counted as an error. A constraint of an old name in a shape EdgeGuard never
+> declared stays and is logged at INFO; the live key of that name, at DEBUG.
 
 ```cypher
 // EdgeGuard constraints — single-key (no tag); entities merge across sources
@@ -1176,6 +1182,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Node schema: the first block is the `CVE` node EdgeGuard writes (it was headed `Vulnerability`); `Vulnerability (ResilMesh)` is the scanner's finding, with `cve_id`, which EdgeGuard does not write or rank.
 - 2026-11-28 — Constraints: the schema setup drops the compound keys of v2026.3.28 only in their old shape, so it no longer drops and rebuilds the live keys at every startup; a constraint it cannot create is a WARNING and an error.
 - 2026-11-28 — Constraints: 20, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`); the old key `vulnerability_key` is dropped only in a shape EdgeGuard declared.
 - 2026-11-28 — Report routes: each linked node counted and listed once, edge facts from EdgeGuard's own link only; `/vulnerabilities/{cve_id}/advisories` and the actor summary count open reports only (`restricted_total` removed); the stated-value filters of `/reports` match open reports only; an identifier over 300 characters is the fixed 404; the access log keeps paths without query strings; the report view fields are typed in the OpenAPI document.

@@ -25,6 +25,7 @@ if "neo4j_client" in sys.modules and not hasattr(sys.modules["neo4j_client"], "_
     del sys.modules["neo4j_client"]
 import constraint_shapes as cs  # noqa: E402
 import neo4j_client as nc  # noqa: E402
+import run_misp_to_neo4j as rm  # noqa: E402
 
 UNIQ = "NODE_PROPERTY_UNIQUENESS"
 
@@ -162,10 +163,39 @@ class TestIsObsolete:
     def test_other_rows(self, row):
         assert cs.is_obsolete_constraint(row) is False
 
+    @pytest.mark.parametrize(
+        "row",
+        [
+            _constraint("cve_key", ["CVE"], ["cve_id"], kind="UNIQUENESS"),  # Neo4j 4.x
+            _constraint("indicator_key", ["Indicator"], ["indicator_type", "value"]),
+            _constraint("cvssv40_key", ["CVSSv40"], ["cve_id"]),
+        ],
+    )
+    def test_live_keys(self, row):
+        assert cs.is_live_constraint(row) is True and cs.is_obsolete_constraint(row) is False
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            _constraint("cve_key", ["CVE"], ["cve_id", "tag"]),  # the old shape
+            _constraint("cve_key", ["CVE"], ["cve_id"], kind="NODE_KEY"),
+            _constraint("cve_key", ["Vulnerability"], ["cve_id"]),
+            _constraint("indicator_key", ["Indicator"], ["value", "indicator_type"]),  # order counts
+            _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"]),  # no live key under this name
+            _constraint("source_key", ["Source"], ["source_id"]),  # not a name of the read
+            {"name": "cve_key", "type": UNIQ, "labels": "CVE", "properties": "cve_id"},
+            {},
+        ],
+    )
+    def test_not_live_keys(self, row):
+        assert cs.is_live_constraint(row) is False
+
     def test_split(self):
         rows = [
             _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"]),
             _constraint("vulnerability_key", ["Vulnerability"], ["finding_id"]),
+            _constraint("source_key", ["Source"], ["source_id"]),  # a name outside the table: neither
+            {"name": ["vulnerability_key"], "type": UNIQ, "labels": ["Vulnerability"], "properties": ["cve_id"]},
             "not a row",
         ]
         drop, kept = cs.obsolete_constraints(rows)
@@ -188,12 +218,33 @@ class TestDropByShape:
         assert _drops(session) == ["DROP CONSTRAINT vulnerability_key IF EXISTS"]
         assert "[SCHEMA] dropped constraint vulnerability_key" in caplog.text
 
-    def test_another_shape_is_left_and_logged(self, caplog):
-        session = _Session([_constraint("vulnerability_key", ["Vulnerability"], ["finding_id"])])
+    @pytest.mark.parametrize(
+        "row",
+        [
+            _constraint("vulnerability_key", ["Vulnerability"], ["finding_id"]),  # ResilMesh's own key
+            _constraint("cve_key", ["CVE"], ["cve_id", "source"]),  # a live name in a shape EdgeGuard never declared
+            _constraint("cve_key", ["CVE"], ["cve_id"], kind="NODE_KEY"),
+        ],
+    )
+    def test_another_shape_is_left_and_logged(self, row, caplog):
+        session = _Session([row])
         with caplog.at_level(logging.INFO, logger="neo4j_client"):
             assert nc.Neo4jClient._drop_obsolete_constraints(session) == 0
         assert _drops(session) == []
-        assert "[SCHEMA] constraint vulnerability_key kept" in caplog.text
+        assert f"[SCHEMA] constraint {row['name']} kept: " in caplog.text
+        assert "is not a shape EdgeGuard declared under that name" in caplog.text
+
+    @pytest.mark.parametrize("name", sorted(cs.LIVE_CONSTRAINT_SHAPES))
+    def test_a_live_key_is_left_and_logged_only_at_debug(self, name, caplog):
+        """The read returns EdgeGuard's live key of each name with the old shapes; at INFO the setup logged it as
+        a shape EdgeGuard never declared, 11 lines at every schema setup of a kept graph."""
+        label, props = cs.LIVE_CONSTRAINT_SHAPES[name]
+        session = _Session([_constraint(name, [label], list(props))])
+        with caplog.at_level(logging.DEBUG, logger="neo4j_client"):
+            assert nc.Neo4jClient._drop_obsolete_constraints(session) == 0
+        assert _drops(session) == []
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == []
+        assert f"[SCHEMA] constraint {name} kept: EdgeGuard's live key" in caplog.text
 
     def test_no_row_drops_nothing(self):
         session = _Session([])
@@ -282,11 +333,10 @@ class TestVulnerabilitySchemaVerdict:
         "index",
         [
             _index("partner_cve", ["cve_id"]),  # a partner's own index
-            _index("finding_key", ["cve_id", "host"]),  # cve_id first
             _index("vulnerability_cve", ["cve_id"], kind="range"),
         ],
     )
-    def test_any_online_range_index_with_cve_id_first_serves(self, index):
+    def test_any_online_range_index_on_cve_id_serves(self, index):
         assert cs.vulnerability_schema_verdict([index], [], _NO_NODES)[0] is True
 
     @pytest.mark.parametrize(
@@ -296,6 +346,7 @@ class TestVulnerabilitySchemaVerdict:
             _index("vulnerability_cve", ["cve_id"], state="FAILED"),
             _index("vulnerability_cve", ["cve_id"], kind="TEXT"),
             _index("vulnerability_cve", ["host", "cve_id"]),
+            _index("finding_key", ["cve_id", "host"]),  # Neo4j plans a lookup by cve_id alone as a label scan
             _index("vulnerability_cve", ["uuid"]),
             _index("vulnerability_cve", ["cve_id"], labels=["CVE"]),
             _index("vulnerability_cve", []),
@@ -304,7 +355,22 @@ class TestVulnerabilitySchemaVerdict:
     def test_no_serving_index_fails(self, index):
         ok, detail = cs.vulnerability_schema_verdict([index], [], _NO_NODES)
         assert ok is False
-        assert detail["problems"][0].startswith("no ONLINE RANGE index on Vulnerability with cve_id first")
+        assert detail["problems"][0].startswith("no ONLINE RANGE index on Vulnerability(cve_id)")
+        assert detail["cve_id_indexes"] == []
+
+    def test_a_partner_composite_key_is_named_and_does_not_serve(self):
+        """A partner key UNIQUE on ``(cve_id, host)`` without ``vulnerability_cve`` (the index failed or was dropped):
+        measured on Neo4j, every lookup by ``cve_id`` alone then scans the label."""
+        partner = _constraint("finding_key", ["Vulnerability"], ["cve_id", "host"])
+        ok, detail = cs.vulnerability_schema_verdict([_index("finding_key", ["cve_id", "host"])], [partner], _NO_NODES)
+        assert ok is False and detail["cve_id_indexes"] == []
+        assert detail["problems"] == [
+            "no ONLINE RANGE index on Vulnerability(cve_id); a composite index serves no lookup by cve_id alone: "
+            "finding_key"
+        ]
+        both = [_index("finding_key", ["cve_id", "host"]), _index("vulnerability_cve", ["cve_id"])]
+        ok, detail = cs.vulnerability_schema_verdict(both, [partner], _NO_NODES)
+        assert ok is True and detail["cve_id_indexes"] == ["vulnerability_cve"]
 
     def test_a_populating_index_is_named(self):
         _, detail = cs.vulnerability_schema_verdict(
@@ -427,14 +493,22 @@ class TestCompoundKeys:
         assert nc.Neo4jClient._drop_obsolete_constraints(session) == 0
         assert _drops(session) == []
 
-    def test_a_setup_on_the_live_schema_drops_nothing_of_it(self):
+    def test_the_live_table_is_what_create_constraints_declares(self):
+        declared = _declared()
+        assert set(cs.LIVE_CONSTRAINT_SHAPES) == set(cs.OBSOLETE_CONSTRAINT_SHAPES) & set(declared)
+        for name, (label, props) in cs.LIVE_CONSTRAINT_SHAPES.items():
+            assert declared[name] == (label, list(props)), name
+
+    def test_a_setup_on_the_live_schema_drops_nothing_of_it_and_logs_no_schema_line(self, caplog):
         client = nc.Neo4jClient.__new__(nc.Neo4jClient)
         rows = [_constraint(n, [lbl], props) for n, (lbl, props) in _declared().items()]
         session = _Session(rows)
         client.driver = _Driver(session)
-        assert client.create_constraints()[1] == 0
+        with caplog.at_level(logging.INFO, logger="neo4j_client"):
+            assert client.create_constraints()[1] == 0
         dropped = {s.split()[2] for s in _drops(session)}
         assert not dropped & set(_declared()), dropped
+        assert [r.getMessage() for r in caplog.records if "[SCHEMA]" in r.getMessage()] == []
 
 
 class _FailingCreateSession(_Session):
@@ -454,3 +528,76 @@ def test_a_constraint_neo4j_cannot_create_counts_as_an_error(caplog):
         made, errors = client.create_constraints()
     assert errors == 1 and made == len(_declared()) - 1
     assert "[SCHEMA] constraint not created: CREATE CONSTRAINT cve_key" in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# The order of the schema setup on every startup path (2026-11-28)
+# --------------------------------------------------------------------------- #
+
+_SCHEMA_CALLS = ("create_constraints", "create_indexes", "ensure_sources")
+
+
+class _RecordingClient:
+    """A stand-in for ``Neo4jClient`` that records the schema calls of a startup path."""
+
+    last: Optional["_RecordingClient"] = None
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.calls: List[str] = []
+        _RecordingClient.last = self
+
+    def connect(self) -> bool:
+        return True
+
+    def health_check(self) -> Dict[str, Any]:
+        return {"healthy": True}
+
+    def create_constraints(self):
+        self.calls.append("create_constraints")
+        return 20, 0
+
+    def create_indexes(self):
+        self.calls.append("create_indexes")
+        return 61, 0
+
+    def ensure_sources(self) -> bool:
+        self.calls.append("ensure_sources")
+        return True
+
+    def get_stats(self) -> Dict[str, Any]:
+        return {}
+
+    def close(self) -> None:
+        self.calls.append("close")
+
+
+class TestStartupPathsSetUpConstraintsFirst:
+    """``create_constraints`` drops EdgeGuard's old key ``vulnerability_key``, whose own index covers
+    ``Vulnerability(cve_id)``; ``create_indexes`` then creates ``vulnerability_cve``. In the other order IF NOT EXISTS
+    creates no index while the old key is there, and the next sync (up to 72 h later) is the first with one; on an
+    empty database the plain indexes take the schemas of nine keys, which then fail at every startup (measured on
+    Neo4j). Every startup path runs the constraints first."""
+
+    def test_the_stand_in_has_the_clients_names(self):
+        for name in (*_SCHEMA_CALLS, "connect", "health_check", "get_stats", "close"):
+            assert callable(getattr(nc.Neo4jClient, name, None)), name
+
+    def test_the_sync_connect(self, monkeypatch):
+        client = _RecordingClient()
+        sync = rm.MISPToNeo4jSync(neo4j_client=client)
+        monkeypatch.setattr(sync, "check_services_available", lambda: (True, "available"))
+        monkeypatch.setattr(sync, "health_check_misp", lambda: {"healthy": True})
+        assert sync.connect() is True
+        assert client.calls == list(_SCHEMA_CALLS)
+
+    def test_the_connection_check(self, monkeypatch, capsys):
+        monkeypatch.setattr(nc, "Neo4jClient", _RecordingClient)
+        _RecordingClient.last = None
+        assert nc.test_connection() is True
+        assert _RecordingClient.last is not None and _RecordingClient.last.calls == [*_SCHEMA_CALLS, "close"]
+
+    def test_bootstrap_sources(self, monkeypatch):
+        monkeypatch.setattr(nc, "Neo4jClient", _RecordingClient)
+        _RecordingClient.last = None
+        assert nc._cli_bootstrap_sources() is True
+        assert _RecordingClient.last is not None and _RecordingClient.last.calls == [*_SCHEMA_CALLS, "close"]

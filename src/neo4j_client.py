@@ -3750,8 +3750,9 @@ class Neo4jClient:
         """Drop each constraint ``SHOW CONSTRAINTS`` shows in a shape of
         ``constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES``; returns the number of errors (2026-11-28).
 
-        A constraint of such a name in another shape is logged at INFO and left. A failed read logs a
-        WARNING and drops nothing; a failed drop logs a WARNING. Each counts one error."""
+        EdgeGuard's live key of such a name (``constraint_shapes.LIVE_CONSTRAINT_SHAPES``) is left and logged
+        at DEBUG; a constraint of such a name in a shape EdgeGuard never declared is left and logged at INFO.
+        A failed read logs a WARNING and drops nothing; a failed drop logs a WARNING. Each counts one error."""
         try:
             rows = [
                 dict(record)
@@ -3768,6 +3769,9 @@ class Neo4jClient:
             return 1
         drop, kept = constraint_shapes.obsolete_constraints(rows)
         for row in kept:
+            if constraint_shapes.is_live_constraint(row):  # the key create_constraints declares under that name
+                logger.debug("[SCHEMA] constraint %s kept: EdgeGuard's live key", row.get("name"))
+                continue
             logger.info(
                 "[SCHEMA] constraint %s kept: %s on %s %s is not a shape EdgeGuard declared under that name",
                 row.get("name"),
@@ -4109,7 +4113,7 @@ class Neo4jClient:
         decorated with ``@retry_with_backoff`` so single-item merge
         paths (``merge_indicator``, ``merge_malware``, ``merge_actor``,
         ``merge_technique``, ``merge_tactic``, ``merge_tool``,
-        ``merge_cve``, ``merge_vulnerability``, topology mergers) retry
+        ``merge_cve``, topology mergers) retry
         on Neo4j transient errors (deadlock, lock timeout, GC pause,
         cluster failover) — not just the batched paths that PR-N15
         hardened. At 730-day baseline scale, single-item merges of
@@ -7475,8 +7479,8 @@ class Neo4jClient:
             # PR-N16 Fix #4 (HIGH, 2026-04-22 pre-baseline merge-audit):
             # retry on transient errors instead of silently logging a
             # WARN + dropping the batch. Sibling bug-class to PR-N15
-            # (which hardened merge_indicators_batch /
-            # merge_vulnerabilities_batch but missed this relationship
+            # (which hardened merge_indicators_batch and the other
+            # node batch writers but missed this relationship
             # batch path). At 700K-relationship baseline scale, a single
             # Neo4j GC pause mid-batch dropped up to 1000 relationships
             # with no counter, no retry, just a WARN log — the exact

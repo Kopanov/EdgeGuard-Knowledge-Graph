@@ -712,7 +712,7 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-10-23_
+_Last updated: 2026-11-28_
 
 ## History
 

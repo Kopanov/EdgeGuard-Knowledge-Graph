@@ -319,7 +319,7 @@ gives byte-identical objects:
 | Every SDO (`_producer_created_modified`) | Concept 3 (`n.first_imported_at`), else `n.created_at` (a Campaign, or a Sector created by the sync) | The later of `created` and concept 4 (`n.last_updated`) |
 | Indicator SDO (`_indicator_created_modified`) | As every SDO | The latest of `created`, `n.last_recorded_at` and `n.aging_since` |
 | Relationship SRO (`_relationship_created_modified`) | `r.created_at`, else `r.imported_at` | The later of `created` and `r.updated_at` |
-| SRO behind several graph relationships (edges to twin CVE / Vulnerability nodes; `ATTRIBUTED_TO` and `USES_MALWARE`) | The earliest `created` of the edges | The latest `modified` of the edges |
+| SRO behind several graph relationships (edges to the `CVE` and `Vulnerability` nodes of one CVE; `ATTRIBUTED_TO` and `USES_MALWARE`) | The earliest `created` of the edges | The latest `modified` of the edges |
 | Any object without one of these times | `2026-10-11T00:00:00.000Z` (`_PROVENANCE_OBJECTS_CREATED`) | The later of `created` and the `modified` source above |
 | Producer identity, extension definition | Fixed constants in the code | Fixed constants, moved forward when the object's content changes |
 
@@ -518,6 +518,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — STIX dates: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.
 - 2026-11-28 — Report SDO: the subsection describes the export's report SDO of a report node (times from the node, `modified` following `links_updated_at`, the `published` fallback). The MISP → STIX converter of `run_misp_to_neo4j.py` it described before is removed (no caller), and with it the converter's branches of the `valid_from` chain and the note on them.
 - 2026-11-28 — Layer 3: report nodes hold their record's `published` and `last_modified` on the node as DATE_TIME; `misp_report_timestamp` is MISP's write time of the report, no source claim.
