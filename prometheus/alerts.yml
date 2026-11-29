@@ -46,18 +46,21 @@ groups:
       #   edgeguard_low_freq     8 h       -> nvd
       #   edgeguard_daily        24 h      -> mitre, cisa_ics, abuseipdb, threatfox, urlhaus, feodo, sslbl
       #                                       malwarebazaar (2026-10, flag-guarded)
-      #   edgeguard_neo4j_sync   72 h      -> misp_to_neo4j (2026-10; stamped by
+      #   edgeguard_neo4j_sync   24 h      -> misp_to_neo4j (2026-10; stamped by
       #                                       src/run_misp_to_neo4j.py at connect and on a clean
       #                                       run, by the scheduled and the baseline sync). Not
-      #                                       mapped before, it fell to the 26 h catch-all below
-      #                                       and fired about 46 h of every 72 h. Two stamps are at
-      #                                       most one gap between sync starts apart: 72 h, and
-      #                                       below 96 h after a baseline's or a forced sync (the
-      #                                       24 h guard plus the 72 h interval, see
-      #                                       EdgeGuardNeo4jSyncStale), plus 32 min of
-      #                                       check_sync_needed / neo4j_health_check attempts.
-      #                                       98 h covers it with about 1.5 h for the scheduler.
-      #                                       (145 h until the 3-day cron was replaced.)
+      #                                       mapped before, it fell to the 26 h catch-all below.
+      #                                       2026-11-28, daily at 03:00 UTC: the longest gap
+      #                                       between two stamps is the rest of a run after its
+      #                                       last stamp (build_relationships and
+      #                                       run_enrichment_jobs 15 h 10 min each, every attempt
+      #                                       at its limit, check_neo4j_quality 55 min: 31 h 15 min;
+      #                                       the next run starts when it ends) plus 32 min of
+      #                                       check_sync_needed / neo4j_health_check attempts
+      #                                       before the next connect: 31 h 47 min at every limit of
+      #                                       run_neo4j_sync (two attempts connect at most one limit
+      #                                       plus 5 min apart). 33 h covers it with 1 h 13 min.
+      #                                       (98 h with the 72 h schedule, 145 h with the 3-day cron.)
       - record: edgeguard:collector_max_stale_seconds
         expr: |
           label_replace(vector(7200), "source", "otx", "", "")
@@ -72,7 +75,7 @@ groups:
           or label_replace(vector(93600), "source", "feodo", "", "")
           or label_replace(vector(93600), "source", "sslbl", "", "")
           or label_replace(vector(93600), "source", "malwarebazaar", "", "")
-          or label_replace(vector(352800), "source", "misp_to_neo4j", "", "")
+          or label_replace(vector(118800), "source", "misp_to_neo4j", "", "")
 
       - alert: EdgeGuardCollectionStale
         expr: |
@@ -441,28 +444,31 @@ groups:
         # `edgeguard_neo4j_sync_last_success_timestamp` gauge
         # stamped at end of each successful sync.
         #
-        # 2026-10: derived from the schedule (dags/edgeguard_pipeline.py). edgeguard_neo4j_sync runs
-        # every 72 h (NEO4J_SYNC_EVERY, a timedelta schedule) and check_sync_needed skips a run when
-        # the last sync started less than 24 h ago (NEO4J_SYNC_MIN_GAP). A regular run is never
-        # skipped, so two scheduled syncs start 72 h apart. A baseline's full sync and a forced sync
-        # stamp the state file and the gauge between two runs: the next scheduled sync then starts
-        # less than 24 h + 72 h = 96 h after it (a run due within the 24 h is skipped). The gauge is
-        # written when the sync succeeds, so the next sync's longest run adds to that gap: 32 min of
-        # check_sync_needed / neo4j_health_check attempts and run_neo4j_sync's three attempts of its
-        # default 8 h limit (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS) with two 5 min retry delays (24 h 10 min),
-        # 120 h 42 min in all. 122 h (439200 s) leaves about an hour for the scheduler; `for: 1h` adds the
-        # margin. The threshold follows the limit: run_neo4j_sync sets
-        # edgeguard_neo4j_sync_task_limit_seconds to its execution_timeout when an attempt starts, and each
-        # hour of limit above the default 8 h (28800 s) adds 3 h for the three attempts, so a limit of N h
-        # gives 439200 + 10800 × (N − 8) seconds (134 h at 12 h, 164 h at the 22 h cap). Without the series
-        # (no attempt recorded yet) the default 8 h applies; a limit below 8 h keeps 122 h. `max(...)` has
-        # no labels, like `vector(28800)`, so `or` adds the default only when the series is absent and
-        # scalar() always reads one sample. A failed sync is reported by its failed task; this alert
-        # reports syncs that stop happening. tests/test_monitoring_signals.py simulates the schedule
-        # through the real guard and derives the threshold from the tasks.
+        # 2026-11-28: derived from the schedule (dags/edgeguard_pipeline.py). edgeguard_neo4j_sync runs daily at
+        # 03:00 UTC (NEO4J_SYNC_SCHEDULE, one hour after edgeguard_daily), one run at a time (max_active_runs=1),
+        # and check_sync_needed skips a run only when the last sync started at or after the latest 02:00 UTC
+        # (sync_needed_since). The gauge is written when a sync succeeds (scheduled, forced or the baseline's). The
+        # longest gap between two such stamps: the rest of run N after its sync, every attempt at its limit
+        # (build_relationships and run_enrichment_jobs 15 h 10 min each, check_neo4j_quality 55 min: 31 h 15 min;
+        # run N+1 is due at the next 03:00 UTC and starts when run N ends), then run N+1's time to success: 32 min of
+        # check_sync_needed / neo4j_health_check attempts and three attempts of run_neo4j_sync at its default 8 h limit
+        # (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS) with two 5 min retry delays (24 h 10 min): 55 h 57 min in all
+        # (31 h 57 min + 3 × the limit). A skip by the guard is shorter: a sync that started at or after 02:00 UTC is
+        # followed by the 03:00 UTC run of the next day, 25 h later, plus that run's time to success. 57 h (205200 s)
+        # leaves 1 h 03 min for the scheduler; `for: 1h` adds the margin. One lost daily run does not reach it; when
+        # the next two runs fail fast it fires on the second day after the last sync. The threshold follows the limit:
+        # run_neo4j_sync sets edgeguard_neo4j_sync_task_limit_seconds to its execution_timeout when an attempt starts,
+        # and each hour of limit above the default 8 h (28800 s) adds 3 h for the three attempts, so a limit of N h
+        # gives 205200 + 10800 × (N − 8) seconds (69 h at 12 h, 99 h at the 22 h cap), with the same 1 h 03 min
+        # margin. Without the series (no attempt recorded yet) the default 8 h applies; a limit below 8 h keeps 57 h.
+        # `max(...)` has no labels, like `vector(28800)`, so `or` adds the default only when the series is absent and
+        # scalar() always reads one sample. A run with a failed task is reported by EdgeGuardNeo4jSyncRunFailed
+        # (below), Slack or not; this alert reports syncs that stop happening (the scheduler down, the DAG paused, a
+        # baseline lock left behind, a guard that keeps skipping). tests/test_monitoring_signals.py simulates the
+        # schedule through the real guard and derives the threshold from the tasks.
         expr: |
           time() - edgeguard_neo4j_sync_last_success_timestamp
-            > 439200 + 3 * scalar(clamp_min((max(edgeguard_neo4j_sync_task_limit_seconds) or vector(28800)) - 28800, 0))
+            > 205200 + 3 * scalar(clamp_min((max(edgeguard_neo4j_sync_task_limit_seconds) or vector(28800)) - 28800, 0))
           and edgeguard_neo4j_sync_last_success_timestamp > 0
         for: 1h
         labels:
@@ -470,17 +476,20 @@ groups:
           component: neo4j
         annotations:
           summary: "Neo4j sync is stale"
-          description: "No MISP to Neo4j sync has completed in over 122 hours at the default 8-hour limit of the sync task (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS), 3 hours more for each hour of limit above 8 (edgeguard_neo4j_sync_task_limit_seconds): the longest gap the 72-hour schedule leaves between two sync starts (96 hours after a baseline's or a forced sync), plus every attempt of the sync task at its limit."
+          description: "No MISP to Neo4j sync has completed in over 57 hours at the default 8-hour limit of the sync task (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS), 3 hours more for each hour of limit above 8 (edgeguard_neo4j_sync_task_limit_seconds): the longest the daily 03:00 UTC schedule leaves between two successful syncs, the rest of a run after its sync plus every attempt of the next sync at its limit. Syncs have stopped: check that edgeguard_neo4j_sync is not paused, that the scheduler runs, that no baseline lock is left behind, and the check_sync_needed and run_neo4j_sync logs of the last runs."
 
       - alert: EdgeGuardNeo4jFullSyncRequestPending
         # 2026-10: a requested full sync (Airflow Variable NEO4J_FULL_SYNC=true) that failed on its last
         # attempt leaves the Variable set: every scheduled run of edgeguard_neo4j_sync is a full sync
         # again and no incremental sync runs until one succeeds. run_neo4j_sync's failure callback
         # (_on_neo4j_sync_failure) logs it at ERROR, sends it to Slack when enabled and counts it here,
-        # once per failed run. The 3-day window is the sync's schedule interval: a request that keeps
-        # failing is reported again at the next failed run. The alert follows the counter, not the
-        # Variable: it clears 3 days after the last failure, also when the request was cleared or a
-        # later run succeeded before then (silence it once the request is resolved).
+        # once per failed run. 2026-11-28: the 3-day window is no longer the schedule interval (the sync runs
+        # daily). It covers the gap between two failures of a request that keeps failing: with the daily
+        # schedule such runs follow back to back, each with three failed attempts, 24 h 42 min apart at the
+        # default 8 h limit and 66 h 42 min at the 22 h cap, so the alert stays on while the request keeps
+        # failing. It follows the counter, not the Variable: it clears 3 days after the last failure, also
+        # when the request was cleared or a later run succeeded before then (silence it once the request is
+        # resolved).
         #
         # Second clause, as for EdgeGuardSourceAccessDenied: increase() is 0 for a series that has
         # just been created, and the first failed request creates the series. "Present now, absent 3
@@ -502,6 +511,38 @@ groups:
         annotations:
           summary: "A requested full MISP to Neo4j sync failed in the last 3 days"
           description: "A run of {{ $labels.source }} failed its requested full sync on the last attempt in the last 3 days and left NEO4J_FULL_SYNC true: while it stays true, every scheduled run is a full sync again and no incremental sync runs until one succeeds. Fix the cause named in the run_neo4j_sync log, or resume incremental syncs with `airflow variables set NEO4J_FULL_SYNC false` (docs/RUNBOOK.md, \"Requesting a full MISP → Neo4j sync\"). The alert clears 3 days after the last failure, also when the request was resolved earlier: silence it then."
+
+      - alert: EdgeGuardNeo4jSyncRunFailed
+        # 2026-11-28: a task of edgeguard_neo4j_sync failed on its last attempt, so that daily run did not complete.
+        # With the daily sync one lost run already takes the oldest record not yet in the graph to 48 h plus the run,
+        # while EdgeGuardNeo4jSyncStale fires only at 58 h and EdgeGuardCollectionStale{source="misp_to_neo4j"} stays
+        # quiet when the failed run connected to MISP (a merge error, a sync timeout, a failed build_relationships or
+        # enrichment job). The common failure callback (_on_task_failure, in default_args; run_neo4j_sync's own
+        # callback calls it first) counts edgeguard_pipeline_errors_total{error_type="task_failure"} with the DAG id
+        # as source and the task id as task, once per task after its last attempt: a task that succeeds on a retry
+        # is not counted (a retry calls no failure callback), nor is a skip (the guard, the baseline lock) or a task
+        # the dagrun_timeout cut (marked skipped without a callback; EdgeGuardNeo4jSyncStale reports that). Before
+        # this rule nothing read the series: EdgeGuardDAGRunFailures needs more than 3 failures in an hour, and Slack
+        # is off by default. 26 h is longer than the 24 h to the next run. At the default 8 h limit of run_neo4j_sync a
+        # sync that keeps timing out fails again at most 24 h 42 min after its last failure (the next run starts when
+        # the failing one ends), so the alert stays on. From a limit of 9 h on, or when a failure that came fast is
+        # followed by a run that times out, it can clear between two failures; EdgeGuardNeo4jSyncStale, which follows
+        # the limit, reports a sync that keeps failing. increase() alone: check_sync_needed creates the series of every
+        # task of the DAG at 0 at the start of each run (_start_sync_failure_series_at_zero), so the first failure of a
+        # task is a rise. A "present now, absent 26 h ago" clause would fire for every task that ever failed after any
+        # gap in the samples 26 h earlier (an outage, a failed scrape, a new Prometheus database), since the series
+        # never go away.
+        expr: |
+          sum by (source, task) (
+            increase(edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync", error_type="task_failure"}[26h])
+          ) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: neo4j
+        annotations:
+          summary: "The {{ $labels.task }} task of the MISP to Neo4j sync failed in the last 26 hours"
+          description: "{{ $labels.task }} of {{ $labels.source }} failed on its last attempt in the last 26 hours, so that daily run did not complete. Records collected since the last successful sync wait for a run that succeeds: one lost run already takes the oldest of them to 48 hours plus the run. Read the task log ([ALERT] Task FAILED), fix the cause, and to sync before the next 03:00 UTC run trigger `airflow dags trigger edgeguard_neo4j_sync --conf '{\"force_sync\": true}'` (docs/RUNBOOK.md, \"MISP → Neo4j sync schedule\"). The alert clears 26 hours after the last failure, also when a later run succeeded."
 
       - alert: EdgeGuardDAGRunFailures
         expr: |
@@ -711,9 +752,10 @@ groups:
         # not bind (its node is then held out of the pass until its event is listed again, relink_held_at), and when
         # that pass reads an event's reports index (above EDGEGUARD_REPORT_RELINK_VIEW_MAX records due) the event's
         # items that are no report rows count invalid/item on each run that reads it ([REPORT-RELINK]). The 4-day
-        # window covers the longest gap between two sync runs (72 h scheduled, up to 96 h after a baseline or a forced
-        # sync), so the alert stays on from one sync that counts the row to the next. Warning: the run stays green for
-        # single rows (a systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause:
+        # window covers the longest gap between two syncs that count the row (2026-11-28, daily at 03:00 UTC: about
+        # 64 h at the default 8 h limit of run_neo4j_sync: a sync attempt, the rest of its run and the next run's time
+        # to success), so the alert stays on from one sync that counts the row to the next. Warning: the run stays
+        # green for single rows (a systematic organisation mismatch fails it, EdgeGuardSyncReportErrors). Second clause:
         # increase() is 0 for a series that has just been created; the series start at 0
         # (metrics_server.start_series_at_zero).
         expr: |

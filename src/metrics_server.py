@@ -353,10 +353,10 @@ NEO4J_SYNC_DURATION = Histogram(
 # semantics. Either way it carried no signal. This gauge is written on
 # every successful sync completion and read by the alert as
 # ``time() - edgeguard_neo4j_sync_last_success_timestamp > <threshold>``
-# (122 h at the default 8 h limit of run_neo4j_sync: the longest gap the 72-hour schedule leaves
-# between two sync starts plus the sync task's longest run; the threshold follows the limit through
-# NEO4J_SYNC_TASK_LIMIT below, and the derivation is in prometheus/alerts.yml). The baseline DAG's
-# full sync writes it too.
+# (57 h at the default 8 h limit of run_neo4j_sync: the longest the daily schedule leaves between two
+# successful syncs, the rest of a run after its sync plus the next sync's longest run; the threshold follows
+# the limit through NEO4J_SYNC_TASK_LIMIT below, and the derivation is in prometheus/alerts.yml). The
+# baseline DAG's full sync writes it too.
 NEO4J_SYNC_LAST_SUCCESS = Gauge(
     "edgeguard_neo4j_sync_last_success_timestamp",
     "Unix timestamp (seconds) of the last successful MISP→Neo4j sync "

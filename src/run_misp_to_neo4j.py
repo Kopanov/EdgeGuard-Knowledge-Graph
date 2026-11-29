@@ -1267,9 +1267,10 @@ _RELATIONSHIP_BATCH_DEFAULT = 500
 
 
 # Default of ``EDGEGUARD_SYNC_MIN_EVENTS``: a sync window must hold at least one EdgeGuard event.
-# Scheduled syncs are at least NEO4J_SYNC_MIN_GAP (24 h) apart and the collectors write to MISP
-# every day (OTX every 30 minutes), so an empty window means nothing was collected; as a success
-# it would also move the sync cursor past the gap.
+# Scheduled syncs run daily (a window of about 25 h, from the last sync's start minus the overlap) and the
+# collectors write to MISP every day (OTX every 30 minutes), so an empty window means nothing was collected; as
+# a success it would also move the sync cursor past the gap. A day with every collector paused and the sync
+# unpaused therefore fails that sync run.
 _SYNC_MIN_EVENTS_DEFAULT = 1
 
 
@@ -7922,7 +7923,8 @@ class MISPToNeo4jSync:
             logger.info(f"Sector '{sector}' sync: fetching events since {since_str}")
             since = datetime.strptime(since_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
         elif incremental:
-            # Fetch window matches sync interval (default 3 days) + 1 day overlap for safety.
+            # The fixed window (the CLI, and the DAG task when its state file is unreadable or stamped in the
+            # future): EDGEGUARD_SYNC_INTERVAL_DAYS (default 3) + 1 day overlap, wider than the daily schedule's window.
             # Overlap is safe: MERGE is idempotent, only new data is added.
             _sync_interval_days = int(os.environ.get("EDGEGUARD_SYNC_INTERVAL_DAYS", "3"))
             _fetch_window_days = _sync_interval_days + 1  # +1 day overlap

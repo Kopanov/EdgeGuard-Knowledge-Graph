@@ -113,6 +113,13 @@ def mask_value(value: str) -> str:
     return value[:2] + "*" * (len(value) - 4) + value[-2:]
 
 
+# The MISP → Neo4j sync has no interval setting (2026-11-28): the wizard states the fixed schedule instead.
+NEO4J_SYNC_SCHEDULE_NOTE = (
+    "The MISP → Neo4j sync runs daily at 03:00 UTC, one hour after the daily collection "
+    "(fixed in dags/edgeguard_pipeline.py; no setting)"
+)
+
+
 def get_credentials_dir() -> Path:
     """Get the credentials directory path."""
     return Path(__file__).parent.parent / "credentials"
@@ -175,7 +182,6 @@ def generate_config(
     ssl_verify: bool,
     enable_metrics: bool,
     misp_interval: int,
-    neo4j_interval: int,
 ) -> str:
     """Generate YAML configuration content."""
 
@@ -230,7 +236,7 @@ def generate_config(
         "# COLLECTION INTERVALS",
         "intervals:",
         f"  misp_refresh_interval: {misp_interval}",
-        f"  neo4j_sync_interval: {neo4j_interval}",
+        f"  # {NEO4J_SYNC_SCHEDULE_NOTE}",
         "  source_intervals:",
         "    otx: 2",
         "    cisa: 0.5",
@@ -430,16 +436,9 @@ After setup, set these environment variables:
             print_error("Interval must be positive")
         except ValueError:
             print_error("Please enter a valid number")
-
-    while True:
-        neo4j_interval_str = prompt_with_default("Neo4j sync interval (hours)", "72")
-        try:
-            neo4j_interval = int(neo4j_interval_str)
-            if neo4j_interval > 0:
-                break
-            print_error("Interval must be positive")
-        except ValueError:
-            print_error("Please enter a valid number")
+    # 2026-11-28: the MISP → Neo4j sync interval is no longer asked for: nothing read it, and the sync runs daily at
+    # 03:00 UTC (fixed in dags/edgeguard_pipeline.py). The prompt still offered the former 72 hours.
+    print_info(NEO4J_SYNC_SCHEDULE_NOTE)
     print()
 
     # Build config dictionary for validation
@@ -472,7 +471,6 @@ After setup, set these environment variables:
         ssl_verify=ssl_verify,
         enable_metrics=enable_metrics,
         misp_interval=misp_interval,
-        neo4j_interval=neo4j_interval,
     )
 
     # Write config file

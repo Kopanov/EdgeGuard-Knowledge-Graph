@@ -1538,9 +1538,9 @@ SOURCE_TAGS = _source_registry.cli_to_canonical_tag_map_legacy_subset()
 MISP_REFRESH_INTERVAL = 8  # Default: 8 hours (best practice for slower sources)
 MISP_ACTIVE_FEED_INTERVAL = 0.5  # 30 minutes for OTX (high-frequency live feed)
 
-# Phase 2: MISP → Neo4j sync interval, informational: the edgeguard_neo4j_sync DAG runs every 72 hours
-# (``NEO4J_SYNC_EVERY`` in dags/edgeguard_pipeline.py, 2026-10; no setting changes it).
-NEO4J_SYNC_INTERVAL = 72
+# Phase 2: MISP → Neo4j sync interval, informational: the edgeguard_neo4j_sync DAG runs daily at 03:00 UTC, one hour
+# after the daily collectors (``NEO4J_SYNC_SCHEDULE`` in dags/edgeguard_pipeline.py, 2026-11-28; no setting changes it).
+NEO4J_SYNC_INTERVAL = 24
 
 # Source-specific collection intervals (must match the DAG schedule_interval values)
 # OTX:         every 30 min  (edgeguard_pipeline DAG — */30 * * * *)

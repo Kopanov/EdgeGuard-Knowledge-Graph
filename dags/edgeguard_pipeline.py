@@ -4,14 +4,15 @@ Comprehensive Threat Intelligence Collection
 
 MISP-as-Source-of-Truth Architecture:
 - Task Group 1: Collect sources → Push to MISP (configurable intervals)
-- Task Group 2: MISP → Neo4j sync (every 72 h, ``NEO4J_SYNC_EVERY``)
+- Task Group 2: MISP → Neo4j sync (daily at 03:00 UTC, ``NEO4J_SYNC_SCHEDULE``)
 - MISP preflight (**PythonOperator**) before collector operations
 
 Config:
 - MISP_REFRESH_INTERVAL: informational only (logged at parse time); the collector DAGs run on fixed cron schedules
-- NEO4J_SYNC_INTERVAL: no longer read (2026-10). The sync DAG runs every 72 hours (``NEO4J_SYNC_EVERY``)
-  and skips a run within 24 hours of the last sync start (``NEO4J_SYNC_MIN_GAP``); the Prometheus
-  thresholds are derived from both
+- NEO4J_SYNC_INTERVAL: no longer read (2026-10). The sync DAG runs daily at 03:00 UTC (``NEO4J_SYNC_SCHEDULE``),
+  one hour after the daily collection (``DAILY_COLLECTION_SCHEDULE``, 02:00 UTC), and skips a run only when the
+  last sync started after that day's collection was due (``sync_needed_since``); the Prometheus thresholds are derived
+  from both
 - EDGEGUARD_COLLECT_SOURCES: Optional comma-separated allowlist of collector names
   (e.g. ``otx,nvd,cisa``). Unset = all collectors run. ``none`` or ``-`` = disable all.
   Skipped collectors return ``skipped`` with ``skip_reason_class=collector_disabled_by_config``.
@@ -54,8 +55,8 @@ DAILY (Once per day):
 - Feodo Tracker: Botnet C2 IPs
 - SSLBlacklist: Malicious SSL certificates
 
-SYNC (Every 72 hours):
-- MISP → Neo4j: Full graph synchronization
+SYNC (Daily at 03:00 UTC, one hour after the daily collectors):
+- MISP → Neo4j: incremental graph synchronization
 
 ================================================================================
                            AVAILABLE COLLECTORS
@@ -148,40 +149,48 @@ except ImportError:  # pragma: no cover - Airflow 2.x / 3.2 fallback
 # and causes catchup/backfill instability.
 _DAG_START_DATE = pendulum.datetime(2025, 1, 1, tz="UTC")
 
-# 2026-10: the MISP → Neo4j sync runs at a fixed interval. The day-of-month cron ``0 3 */3 * *`` it
-# replaces fired on the 1st, 4th, ..., 28th and 31st: 24 h apart at the end of a 31-day month (and
-# after 28 February), so with the former 71 h guard the gap between two syncs was 72 h in most of a
-# month, 96 h at most month ends and 120 h after 28 February of a leap year. ``schedule=timedelta`` is
-# Airflow 3's DeltaTriggerTimetable (``[scheduler] create_delta_data_intervals`` False, the default):
-# a run is due 72 h after the logical date of the previous scheduled run, its data interval is that
-# single instant (``data_interval_end`` = the logical date), and manual runs do not move the
-# schedule. With ``catchup=False`` a run that fell due while the DAG was paused or Airflow was down
-# starts once at resumption, and the 72 h are counted from it.
-# Deployed within 72 h of the last cron run, the first run is due 72 h after it, at 03:00 UTC.
-NEO4J_SYNC_EVERY = timedelta(days=3)
-# 2026-10: ``check_sync_needed`` skips a run when the last successful sync started less than this ago
-# (the state file's ``last_sync``). It exists for the run right after another sync: the baseline's full
-# sync or a manual ``force_sync`` run, both of which stamp the state file. Of what that sync read, such a
-# run re-reads only the attributes MISP stamped in the window overlap before its start
-# (``EDGEGUARD_SYNC_WINDOW_OVERLAP_HOURS``, default 1 h; the window started a day before it until
-# 2026-10), but it would also repeat build_relationships and the enrichment jobs on the graph just built,
-# which is why the guard stays. 24 h, because:
-#   * it is longer than the rest of a baseline after its full sync starts, every task at its limit
-#     (``full_neo4j_sync`` 6 h, ``build_relationships`` 5 h, ``run_enrichment_jobs`` 5 h, no retries;
-#     ``baseline_postcheck``, ``baseline_complete`` and ``baseline_release_lock`` 49 min with their
-#     retries: 16 h 49 min), so no scheduled sync starts during or just after the baseline's own chain;
-#   * it is shorter than the shortest gap a regular run sees: the previous sync may have started as late
-#     as 16 h 10 min after its run was due (its third attempt, after two 8 h attempts at the default
-#     limit and two 5 min retry delays) plus 32 min of ``check_sync_needed`` and ``neo4j_health_check``
-#     attempts, which leaves 55 h 18 min of the 72 h. This holds for every limit up to the 22 h cap of
-#     ``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``: 44 h 10 min plus 32 min leave 27 h 18 min. A regular run
-#     is therefore never skipped; the former 71 h guard (``NEO4J_SYNC_INTERVAL`` minus
-#     ``EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN``) skipped the run after a sync that succeeded on a retry
-#     and the run at most month ends;
-#   * after a baseline or a forced sync the next scheduled sync starts at most 24 h + 72 h = 96 h later
-#     (before: up to 143 h), which with the sync task's longest run at the default limit bounds
-#     EdgeGuardNeo4jSyncStale (prometheus/alerts.yml).
-NEO4J_SYNC_MIN_GAP = timedelta(hours=24)
+# 2026-11-28: the MISP → Neo4j sync runs daily at 03:00 UTC, one hour after the daily collection (``edgeguard_daily``,
+# 02:00 UTC); both cron strings are built from the two hours below. With ``[scheduler] create_cron_data_intervals``
+# False (the default) Airflow 3 makes a cron string a CronTriggerTimetable: a run is due at the cron time and its data
+# interval is that instant. A fixed time and no trigger from the collection, because:
+#   * the daily DAG ended by 02:05 UTC in every run measured on the test instance and by 02:26 UTC in the run measured
+#     on the hosted one. The sync reads what MISP holds when it runs, and a record written later is read by the next
+#     run (the window starts at the last sync's start minus the overlap, ``_sync_window_overlap``), so a late collector
+#     costs a day at most and a stuck one never holds the sync back;
+#   * an Airflow asset fires only when the daily DAG succeeds, so it needs a time backstop anyway, and it adds runs
+#     without a fixed time; a sensor puts the Airflow API in the sync's path. A fixed time is simpler for operators,
+#     baselines and deploys, and for the alert thresholds (prometheus/alerts.yml).
+# The 72 h timedelta schedule it replaces ran at the minute of the first unpause (about 22:30 UTC hosted, 23:50 UTC on
+# the test instance), never after the collection. ``catchup=False``: a run that fell due while the DAG was paused or
+# Airflow was down starts once, for the latest 03:00 UTC, when it resumes; missed days are not replayed. The deploy
+# that replaced the 72 h schedule is such a case: the next run is the later of the latest 03:00 UTC at or before the
+# pull and the first 03:00 UTC after the last 72 h run, so a run starts at once whenever a 03:00 UTC has passed since
+# that run; a pull before 03:00 UTC waits only on the night right after it. ``max_active_runs=1``: a run that outlasts
+# the next 03:00 UTC makes that run start as soon as it ends.
+DAILY_COLLECTION_HOUR_UTC = 2
+NEO4J_SYNC_HOUR_UTC = 3
+DAILY_COLLECTION_SCHEDULE = f"0 {DAILY_COLLECTION_HOUR_UTC} * * *"
+NEO4J_SYNC_SCHEDULE = f"0 {NEO4J_SYNC_HOUR_UTC} * * *"
+# The spacing of two scheduled sync runs (the parse-time log line; the tests derive it from the timetable).
+NEO4J_SYNC_EVERY = timedelta(days=1)
+# 2026-11-28: ``check_sync_needed`` skips a run only when the last successful sync (the state file's ``last_sync``, the
+# START of that sync) started at or after the latest daily collection due time: the latest 02:00 UTC at or before the
+# wall clock when the task runs (``last_daily_collection_due``; the wall clock, not the run's logical date, so a queued
+# run that starts after the next 02:00 UTC still syncs). Such a sync was a baseline's full sync, a ``force_sync`` run or
+# a run that started late. Records written after it started are read by the next 03:00 UTC run, so a record waits at
+# most about 25 h plus that run, as on a normal day. Every other run syncs. A regular 03:00 UTC run is skipped when the
+# previous run's successful attempt started at or after 02:00 UTC the next day, 23 h after that run was due. At the
+# latest, that attempt starts 32 min of ``check_sync_needed`` / ``neo4j_health_check`` attempts and two failed attempts
+# of ``run_neo4j_sync`` at its limit L (``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``) with their 5 min retry delays after
+# that run started: D + 32 min + 2 × (L + 5 min) >= 23 h, where D is how late the run started. A run that started on
+# time (D = 0) needs L >= 11 h 9 min. A run that waited behind the tail of the run before it (``max_active_runs=1``)
+# needs less: at the default 8 h, D >= 6 h 18 min (more when its sync needed fewer attempts). The data then waits one
+# more day. The former guard skipped a run less than 24 h after the last sync start (``NEO4J_SYNC_MIN_GAP``): with a
+# daily schedule it skipped the run after a forced sync in the afternoon, and a shorter time guard cannot tell a forced
+# sync from a late regular one. A ``last_sync`` later than now (a clock that moved back) is treated as an unreadable
+# state file by the guard (a warning, and the run syncs) and by the sync window (the fixed
+# ``EDGEGUARD_SYNC_INTERVAL_DAYS`` window): a window starting in the future lists no event, and
+# ``EDGEGUARD_SYNC_MIN_EVENTS`` would fail every attempt.
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -203,9 +212,9 @@ ENABLE_PROMETHEUS_METRICS = os.getenv("EDGEGUARD_ENABLE_METRICS", "false").lower
 # Slack alerting on failures — enable with EDGEGUARD_ENABLE_SLACK_ALERTS=1
 # plus SLACK_WEBHOOK_URL (or AIRFLOW__SLACK__WEBHOOK_URL). The env var has
 # been documented in .env.example since PR #35, but this flag used to be a
-# hardcoded ``False`` that silently ignored it — for a pipeline whose key
-# DAG runs every 3 days, that meant repeated sync failures were visible
-# only to operators who opened the Airflow UI.
+# hardcoded ``False`` that silently ignored it, so repeated sync failures
+# were visible only to operators who opened the Airflow UI (2026-11-28: a
+# failed task of the daily sync is also an alert, EdgeGuardNeo4jSyncRunFailed).
 ENABLE_SLACK_ALERTS = os.getenv("EDGEGUARD_ENABLE_SLACK_ALERTS", "false").strip().lower() in (
     "1",
     "true",
@@ -695,8 +704,8 @@ default_args = {
 
 def get_intervals():
     """The intervals logged at parse time: ``MISP_REFRESH_INTERVAL`` from its Airflow Variable
-    (informational), and the sync interval ``NEO4J_SYNC_EVERY`` in hours. 2026-10: the Airflow Variable
-    ``NEO4J_SYNC_INTERVAL`` is no longer read; it set only the skip guard, never the schedule."""
+    (informational), and the spacing of the daily sync runs ``NEO4J_SYNC_EVERY`` in hours. 2026-10: the Airflow
+    Variable ``NEO4J_SYNC_INTERVAL`` is no longer read; it set only the skip guard, never the schedule."""
     try:
         # Use positional default (second arg) so the call works on both
         # Airflow 2.x (kwarg is `default_var`) and 3.x (kwarg is `default`).
@@ -716,8 +725,8 @@ MISP_REFRESH_INTERVAL, NEO4J_SYNC_INTERVAL = get_intervals()
 logger.info("EdgeGuard DAG configured:")
 logger.info(f"  MISP Refresh Interval: {MISP_REFRESH_INTERVAL}h")
 logger.info(
-    f"  Neo4j Sync Interval: {NEO4J_SYNC_INTERVAL}h "
-    f"(skipped within {int(NEO4J_SYNC_MIN_GAP.total_seconds() // 3600)}h of the last sync start)"
+    f"  Neo4j Sync Interval: {NEO4J_SYNC_INTERVAL}h, daily at {NEO4J_SYNC_HOUR_UTC:02d}:00 UTC "
+    f"(skipped when the last sync started after the {DAILY_COLLECTION_HOUR_UTC:02d}:00 UTC daily collection was due)"
 )
 
 
@@ -1497,10 +1506,70 @@ def _force_sync_requested(context: dict) -> bool:
     return isinstance(conf, dict) and _is_truthy_conf_value(conf.get("force_sync"))
 
 
+def _utcnow() -> datetime:
+    """The wall clock of the sync guard and of the sync's start stamp and window (one function, so tests pin it)."""
+    return datetime.now(timezone.utc)
+
+
+def last_daily_collection_due(now: datetime) -> datetime:
+    """The latest time the daily collection (``edgeguard_daily``) was due at or before ``now`` (an aware datetime):
+    ``DAILY_COLLECTION_HOUR_UTC`` (02:00 UTC) of the same day when ``now`` is at or after it, else of the day before."""
+    now = now.astimezone(timezone.utc)
+    due = now.replace(hour=DAILY_COLLECTION_HOUR_UTC, minute=0, second=0, microsecond=0)
+    return due if now >= due else due - timedelta(days=1)
+
+
+def sync_needed_since(last_sync: datetime, now: datetime) -> bool:
+    """Whether a run of ``edgeguard_neo4j_sync`` at ``now`` syncs after the successful sync that started at
+    ``last_sync``: True when that sync started before the latest daily collection due time
+    (``last_daily_collection_due``). The bound is justified at ``NEO4J_SYNC_SCHEDULE``."""
+    return last_sync < last_daily_collection_due(now)
+
+
+class _FutureSyncStamp(ValueError):
+    """The state file's ``last_sync`` lies after now: both readers treat the file as unreadable."""
+
+
+def _parse_last_sync(raw, now: datetime) -> datetime:
+    """The state file's ``last_sync`` as an aware datetime (a time without a zone is UTC).
+
+    Raises ``ValueError`` when it is no ISO time, and ``_FutureSyncStamp`` (a ``ValueError``) when it lies after
+    ``now``: a clock that moved back, or a file copied from another host. The guard then syncs with a warning and the
+    window falls back to the fixed ``EDGEGUARD_SYNC_INTERVAL_DAYS`` window; a window starting in the future would list
+    no event, and ``EDGEGUARD_SYNC_MIN_EVENTS`` would fail every attempt until the clock caught up."""
+    if not isinstance(raw, str):
+        raise ValueError(f"last_sync is not a time: {raw!r}")
+    last_sync = datetime.fromisoformat(raw if "+" in raw or "Z" in raw else raw + "+00:00")
+    if last_sync > now:
+        raise _FutureSyncStamp(f"last_sync {raw} is later than now ({now.isoformat()})")
+    return last_sync
+
+
+def _start_sync_failure_series_at_zero() -> None:
+    """Create at 0 the failure series of every task of ``edgeguard_neo4j_sync`` (2026-11-28).
+
+    ``EdgeGuardNeo4jSyncRunFailed`` reads ``edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync",
+    error_type="task_failure"}`` (counted by ``_on_task_failure``) with ``increase()`` alone. With each series at 0
+    before its task can fail, the first failure is a rise, and a gap in the scrapes raises nothing. ``check_sync_needed``
+    calls this at its start, the first task of every run, at least 10 minutes before a task's last attempt can fail
+    (two retries, 5 minutes apart). A series that exists keeps its value: the call adds 0."""
+    if not (ENABLE_PROMETHEUS_METRICS and PROMETHEUS_AVAILABLE):
+        return
+    try:
+        for task_id in neo4j_sync_dag.task_dict:
+            PIPELINE_ERRORS.labels(task=task_id, error_type="task_failure", source=neo4j_sync_dag.dag_id).inc(0)
+    except Exception as e:  # never let bookkeeping fail a task
+        logger.warning("Sync failure series not created at 0 (a first failure may raise no alert): %s", e)
+
+
 def should_run_neo4j_sync(**context):
     """Whether this run of ``edgeguard_neo4j_sync`` syncs: not while a baseline holds the lock, always
-    with ``force_sync``, otherwise when the last sync started ``NEO4J_SYNC_MIN_GAP`` (24 h) ago or more."""
+    with ``force_sync``, otherwise unless the last successful sync started at or after the latest daily
+    collection due time (``sync_needed_since``, 02:00 UTC). It first creates the failure series of the DAG's tasks at 0
+    (``_start_sync_failure_series_at_zero``)."""
     import json
+
+    _start_sync_failure_series_at_zero()
 
     # Baseline mutex: the scheduled Neo4j sync must never run concurrently
     # with a baseline. The edgeguard_baseline DAG run runs its own full
@@ -1525,32 +1594,48 @@ def should_run_neo4j_sync(**context):
         return True
 
     state_file = get_state_file()
+    now = _utcnow()
+    due = last_daily_collection_due(now)
 
-    # 2026-10: the run is skipped when the last successful sync started less than NEO4J_SYNC_MIN_GAP
-    # (24 h) ago; the bound is justified at its definition. It replaces the former guard of
-    # NEO4J_SYNC_INTERVAL (Airflow Variable, 72) minus EDGEGUARD_SYNC_INTERVAL_TOLERANCE_MIN (60 min),
-    # which sat an hour below the cron's spacing and so needed the tolerance against scheduler drift:
-    # 24 h is far from the 72 h interval, and neither setting is read any more. The state file stamps
-    # the sync START (run_neo4j_sync, the baseline's full_neo4j_sync; 2026-06, see sync_started_at).
+    # 2026-11-28: the run is skipped only when the last successful sync started at or after the latest daily
+    # collection due time (``sync_needed_since``; the bound is justified at NEO4J_SYNC_SCHEDULE). It replaces the
+    # 24 h guard of the 72 h schedule (NEO4J_SYNC_MIN_GAP), which with a daily schedule skipped the run after a
+    # forced sync in the afternoon. The state file stamps the sync START (run_neo4j_sync, the baseline's
+    # full_neo4j_sync; 2026-06, see sync_started_at).
     try:
         if os.path.exists(state_file):
             with open(state_file, "r") as f:
                 state = json.load(f)
-                _raw = state.get("last_sync", "2000-01-01T00:00:00+00:00")
-                last_sync = datetime.fromisoformat(_raw if "+" in _raw or "Z" in _raw else _raw + "+00:00")
-
-                if datetime.now(timezone.utc) - last_sync < NEO4J_SYNC_MIN_GAP:
-                    logger.info(
-                        "Skipping Neo4j sync - the last sync started at %s, less than %s ago "
-                        "(a baseline's full sync or a forced sync); the next scheduled run syncs",
-                        last_sync.isoformat(),
-                        NEO4J_SYNC_MIN_GAP,
-                    )
-                    return False
+            last_sync = _parse_last_sync(state.get("last_sync", "2000-01-01T00:00:00+00:00"), now)
+            if not sync_needed_since(last_sync, now):
+                logger.info(
+                    "Skipping Neo4j sync - the last sync started at %s, at or after the daily collection was due "
+                    "at %s (a baseline's full sync, a forced sync or a late run); records written after it started "
+                    "are read by the next %02d:00 UTC run",
+                    last_sync.isoformat(),
+                    due.isoformat(),
+                    NEO4J_SYNC_HOUR_UTC,
+                )
+                return False
+            logger.info(
+                "Running Neo4j sync - the last sync started at %s, before the daily collection was due at %s",
+                last_sync.isoformat(),
+                due.isoformat(),
+            )
+            return True
+    except _FutureSyncStamp as e:
+        logger.warning(
+            "Sync state file %s: %s — treated as unreadable (a clock that moved back?): running sync; the sync "
+            "window falls back to the fixed EDGEGUARD_SYNC_INTERVAL_DAYS window and the run stamps the current time",
+            state_file,
+            e,
+        )
+        return True
     except (json.JSONDecodeError, OSError, ValueError) as e:
         logger.error(f"Corrupted sync state file ({state_file}): {e} — running sync to be safe")
+        return True
 
-    logger.info("Running Neo4j sync - the last sync started %s or more ago", NEO4J_SYNC_MIN_GAP)
+    logger.info("Running Neo4j sync - no sync state file (%s)", state_file)
     return True
 
 
@@ -1735,7 +1820,7 @@ def run_neo4j_sync(**context):
         # Stamped into the state file on success INSTEAD of completion time (2026-06): a
         # completion stamp left the next run's elapsed time just under the former 72 h guard at
         # every run, so every other scheduled sync was skipped (should_run_neo4j_sync).
-        sync_started_at = datetime.now(timezone.utc)
+        sync_started_at = _utcnow()
 
         from run_misp_to_neo4j import MISPToNeo4jSync
 
@@ -1815,15 +1900,18 @@ def run_neo4j_sync(**context):
         # everything since the last successful run — across skipped runs, paused
         # DAGs, or an Airflow outage — where the fixed 3d+1d window would silently
         # drop the excess. Falls back to the fixed window when the state file is
-        # unreadable or its date leaves the datetime range once the overlap is
-        # subtracted (and a missing state file already forces a full sync).
+        # unreadable, its date lies after this sync's start (2026-11-28: a window
+        # starting in the future lists no event and EDGEGUARD_SYNC_MIN_EVENTS fails
+        # every attempt, see _parse_last_sync) or its date leaves the datetime range
+        # once the overlap is subtracted (and a missing state file already forces a
+        # full sync).
         since = None
         if incremental:
             _overlap = _sync_window_overlap()
             try:
                 with open(state_file, "r") as f:
                     _raw = json.load(f).get("last_sync", "")
-                _last_sync_dt = datetime.fromisoformat(_raw if "+" in _raw or "Z" in _raw else _raw + "+00:00")
+                _last_sync_dt = _parse_last_sync(_raw, sync_started_at)
                 since = _last_sync_dt - _overlap
                 logger.info(
                     "Incremental window derived from state file: since %s (last_sync %s − %d s overlap)",
@@ -1899,7 +1987,7 @@ def run_neo4j_sync(**context):
 #    edgeguard_low_freq     → NVD               (every 8 h)
 #    edgeguard_daily        → MITRE, AbuseIPDB, ThreatFox, URLhaus,
 #                             Feodo, SSLBlacklist  (daily @ 02:00)
-#    edgeguard_neo4j_sync   → MISP → Neo4j      (every 72 h, NEO4J_SYNC_EVERY)
+#    edgeguard_neo4j_sync   → MISP → Neo4j      (daily @ 03:00, NEO4J_SYNC_SCHEDULE)
 #
 #  Having medium/low/daily task groups inside this DAG caused every API to
 #  be called every 30 minutes, immediately exhausting rate limits.
@@ -2079,7 +2167,7 @@ daily_dag = DAG(
     "edgeguard_daily",
     default_args=default_args,
     description="EdgeGuard Daily Collectors (MITRE, AbuseIPDB, ThreatFox, etc.)",
-    schedule="0 2 * * *",  # Daily at 2 AM
+    schedule=DAILY_COLLECTION_SCHEDULE,  # Daily at 02:00 UTC; the MISP → Neo4j sync follows at 03:00 UTC
     start_date=_DAG_START_DATE,
     catchup=False,
     max_active_runs=1,
@@ -2203,15 +2291,16 @@ log_daily_summary = BashOperator(
 
 
 # ================================================================================
-#  DAG: Neo4j Sync (Every 72 hours)
+#  DAG: Neo4j Sync (Daily at 03:00 UTC)
 # ================================================================================
 
 neo4j_sync_dag = DAG(
     "edgeguard_neo4j_sync",
     default_args=default_args,
     description="EdgeGuard MISP to Neo4j Synchronization",
-    # 2026-10: every 72 h (was the cron "0 3 */3 * *"); semantics and reasons at NEO4J_SYNC_EVERY.
-    schedule=NEO4J_SYNC_EVERY,
+    # 2026-11-28: daily at 03:00 UTC, one hour after the daily collection (was every 72 h, a timedelta schedule);
+    # semantics and reasons at NEO4J_SYNC_SCHEDULE.
+    schedule=NEO4J_SYNC_SCHEDULE,
     start_date=_DAG_START_DATE,
     catchup=False,
     max_active_runs=1,
@@ -2224,10 +2313,11 @@ neo4j_sync_dag = DAG(
     # the limit through edgeguard_neo4j_sync_task_limit_seconds). Above
     # 12 h a run in which every task of the chain fails on all attempts exceeds 68 h, so a late
     # build_relationships or run_enrichment_jobs is then cut (marked skipped, without a failure
-    # callback), while the 22 h cap keeps all three sync attempts and the 24 h guard inside the limits
-    # (see _NEO4J_SYNC_TIMEOUT_MAX_HOURS).
-    # A requested full sync keeps its flag until it succeeds, so it may need all three attempts. 68 h
-    # is below the 72 h interval, so a run has ended before the next one is due.
+    # callback), while the 22 h cap keeps all three sync attempts inside it (see _NEO4J_SYNC_TIMEOUT_MAX_HOURS).
+    # A requested full sync keeps its flag until it succeeds, so it may need all three attempts. 2026-11-28: 68 h is
+    # longer than the 24 h between two runs (run_neo4j_sync alone may need 24 h 10 min at the default limit), so it is
+    # not cut to fit the interval: with max_active_runs=1 the run due meanwhile starts as soon as this one ends, missed
+    # 03:00 UTC slots collapse into that one run (catchup=False), and EdgeGuardNeo4jSyncStale counts that wait.
     dagrun_timeout=timedelta(hours=68),
     tags=["threat-intel", "edgeguard", "neo4j", "sync"],
 )
@@ -2278,8 +2368,10 @@ neo4j_preflight_task = PythonOperator(
 
 # The limit of one run_neo4j_sync attempt. 22 h at most: three attempts, two 5 min retry delays and the
 # worst case of check_sync_needed and neo4j_health_check (32 min) must end inside the 68 h dagrun_timeout
-# (3 × 22 h + 10 min + 32 min = 66 h 42 min; 23 h would need 69 h 42 min), and the 24 h skip guard must
-# stay below the gap to the next 72 h run (72 h − (2 × (22 h + 5 min) + 32 min) = 27 h 18 min).
+# (3 × 22 h + 10 min + 32 min = 66 h 42 min; 23 h would need 69 h 42 min). 2026-11-28: a run whose successful attempt
+# started at or after the next 02:00 UTC makes the next run skip (``sync_needed_since``): from 11 h 9 min on also a run
+# that started on time, and at the default 8 h a run that started 6 h 18 min or more late (NEO4J_SYNC_SCHEDULE); the
+# data then waits at most one more day.
 _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS = 8
 _NEO4J_SYNC_TIMEOUT_MAX_HOURS = 22
 
@@ -2335,7 +2427,7 @@ run_neo4j_sync_task = PythonOperator(
     # value uses 22, an invalid one 8, both with a warning). The 68 h arithmetic is derived from the default 8 h (the stale-sync alert
     # follows the limit); above 12 h a run in which every task of the chain fails on all attempts exceeds 68 h, so a
     # late build_relationships or run_enrichment_jobs is then cut (marked skipped, without a failure
-    # callback), while the 22 h cap keeps all three sync attempts and the 24 h guard inside the limits.
+    # callback), while the 22 h cap keeps all three sync attempts inside it.
     execution_timeout=timedelta(hours=_neo4j_sync_timeout_hours()),
     # 2026-10: after the last attempt, alert when NEO4J_FULL_SYNC is still set (incremental syncs suspended).
     on_failure_callback=_on_neo4j_sync_failure,

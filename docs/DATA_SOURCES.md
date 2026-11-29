@@ -269,7 +269,7 @@ MISP is the staging hub every collector pushes into (361,546 attributes after th
 | URL | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` (the address FIRST documents; it redirects to the day's file; override `EPSS_URL`) — per `src/cve_feed_enrichment.py` |
 | Format | gzip CSV, first line `#model_version:...,score_date:...`, header `cve,epss,percentile` (~2.7 MB) |
 | Auth | None (public) |
-| Update | FIRST publishes a file every day. The enrichment job `enrich_cve_epss` reads the current file after every Neo4j sync (`edgeguard_neo4j_sync`, every 72 hours) and after the baseline, when `EDGEGUARD_ENABLE_EPSS=true` (default). The download is bounded by `EPSS_MAX_BYTES` (64 MiB) and `EPSS_DOWNLOAD_DEADLINE_SEC` (300 s) |
+| Update | FIRST publishes a file every day. The enrichment job `enrich_cve_epss` reads the current file after every Neo4j sync (`edgeguard_neo4j_sync`, daily at 03:00 UTC) and after the baseline, when `EDGEGUARD_ENABLE_EPSS=true` (default). The download is bounded by `EPSS_MAX_BYTES` (64 MiB) and `EPSS_DOWNLOAD_DEADLINE_SEC` (300 s) |
 | Classification | n/a |
 
 **What we get:**
@@ -340,6 +340,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — FIRST EPSS (§ 8b): the enrichment job reads FIRST's daily file after every sync, which now runs daily at 03:00 UTC (was every 72 hours).
 - 2026-11-28 — CISA KEV (§ 4), NVD (§ 6), MITRE ATT&CK (§ 5), CWE list (§ 9b): the source facts MISP holds are node properties: KEV's texts, ids and names, NVD's analysis state, tagged URLs, CNA names and CVSS scorers, ATT&CK's platforms, domains and page URL; a CISA ICS record's CWE names come from the pinned list at sync.
 - 2026-11-28 — SSL Blacklist, URLhaus, MalwareBazaar, Feodo Tracker and AbuseIPDB: the source's own facts are on its `SOURCED_FROM` edge (time-variant values as of `values_as_of`), the md5 and sha1 of a sample on the hash Indicator; the lure file name stays in MISP (the text said the sync did not read these keys).
 - 2026-11-28 — Report nodes: the MISP → Neo4j sync writes each OTX report record as a `ThreatReport` node and each CISA ICS record as a `VulnerabilityAdvisory` node.

@@ -163,7 +163,7 @@ A run fails on collector errors, on a MISP push success rate below its threshold
 **Sync DAG guardrails**
 
 - Node counts are recorded per label and alerted on a drop; relationships are counted only in the logs. Planned: a per-type relationship total, and a drop check that fails the post-sync task when a type loses more than half its edges.
-- The sync state file (`edgeguard_last_neo4j_sync.json` in the state directory) is written in place, and an unreadable file falls back to the fixed `EDGEGUARD_SYNC_INTERVAL_DAYS` window. Planned: an atomic write, and a full sync after an unreadable file or a `last_sync` in the future.
+- The sync state file (`edgeguard_last_neo4j_sync.json` in the state directory) is written in place, and an unreadable file, or one whose `last_sync` lies in the future, falls back to the fixed `EDGEGUARD_SYNC_INTERVAL_DAYS` window (the guard syncs, with a warning). Planned: an atomic write, and a full sync after an unreadable file or a `last_sync` in the future.
 
 **Alerting**
 
@@ -225,6 +225,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Sync state file: a `last_sync` in the future is treated as an unreadable file (fixed window, the guard syncs); the full sync after it stays planned.
 - 2026-11-28 — Curated packages: a full sync on an empty graph attaches a package's claims (the sync writes them after every other event of its run); the item keeps the import after every wipe.
 - 2026-11-28 — SoftwareVersion bridge: the version ranges are in MISP only, not on the CVE node.
 - 2026-11-08 — Energy and healthcare placeholders: the `cisa_ics` collector they point to is on by default.
