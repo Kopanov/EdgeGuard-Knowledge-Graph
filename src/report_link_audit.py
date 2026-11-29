@@ -10,7 +10,10 @@ Two independent ways to see whether a report's links are right:
   but has no link is ``missing``, a link to a target the plan does not name is ``extra``, and a planned and linked
   REPORTS_ACTOR / REPORTS_MALWARE target whose link's ``cited_names`` are not the plan's (the list, its order included;
   none and an empty list alike) is a ``cited_names`` difference (2026-11-28: the names resolve against the graph, so an
-  enrichment merge that moved the link must cite what the plan cites after it). A link whose ``link_version`` is not
+  enrichment merge that moved the link must cite what the plan cites after it). Such a link counts as compared
+  (``cited_names_compared``) when the plan or the link cites a name; a link where neither does compares none against
+  none and is not counted, so a run that compared no name shows 0 (a restricted report's plan cites none: its links
+  count only when one holds names, which is also a difference). A link whose ``link_version`` is not
   the plan's is counted (``stale_versions``: the rules or the record moved since the link write; the next sync
   rebuilds it), not judged. ``unresolved`` is counted, not judged: the stated members of the type that none of the
   report's links stands for, counted as the sync counts the node's ``unresolved_<kind>`` (``unresolved_members``:
@@ -84,6 +87,9 @@ class TypeDiff(NamedTuple):
     # 2026-11-28: the planned targets without an EdgeGuard link that a partner's edge of the type joins to the report
     # (the link writer leaves the pair to the partner); counted apart from ``missing``, not judged.
     partner_edge: Tuple[Key, ...] = ()
+    # 2026-11-29: the planned and linked targets whose ``cited_names`` were compared with names on at least one side
+    # (the plan's or the link's; ``CITED_NAME_TYPES`` only): a run that compared no name shows 0.
+    cited_names_compared: int = 0
 
 
 # The link types whose ``cited_names`` 17p and ``verify_report_links.py`` compare with the plan: the stated names a
@@ -125,6 +131,12 @@ def _cited(value: Any) -> Any:
     if value is None or (isinstance(value, (list, tuple)) and not value):
         return None
     return list(value) if isinstance(value, (list, tuple)) else value
+
+
+def names_compared(stored: Any, planned: Any) -> bool:
+    """Whether comparing a link's ``cited_names`` (*stored*) with the plan's (*planned*) compares a name: one side or
+    both cite one. Both none (or empty) is no comparison of names, only of none against none."""
+    return _cited(stored) is not None or _cited(planned) is not None
 
 
 def unresolved_members(links: report_links.TypeLinks, linked: Set[Key]) -> int:
@@ -194,7 +206,8 @@ def compare_plan(
     *cited*: the links' ``cited_names`` (``cited_names_by_type``), compared for ``CITED_NAME_TYPES`` when given;
     *partner*: per type, the targets a partner's edge joins to the report (``partner_edges_by_ref`` of the record),
     counted as ``partner_edge`` and not as ``missing`` when the report has no EdgeGuard link to them.
-    ``unresolved``: the type's members no link stands for, as the sync counts them (``unresolved_members``)."""
+    ``unresolved``: the type's members no link stands for, as the sync counts them (``unresolved_members``).
+    ``cited_names_compared``: the planned and linked targets whose comparison compared a name (``names_compared``)."""
     out: Dict[str, TypeDiff] = {}
     for rel_type, keys in planned_keys(plan).items():
         have = links.get(rel_type) or []
@@ -206,11 +219,16 @@ def compare_plan(
         missing_nodes = sorted((k for k in missing if k in nodes and k not in joined), key=repr)
         without_node = sorted((k for k in missing if k not in nodes and k not in joined), key=repr)
         cited_differ: List[Key] = []
+        names_seen = 0
         if cited is not None and rel_type in CITED_NAME_TYPES:
             stored = cited.get(rel_type) or {}
             for row in plan.types[rel_type].rows:
                 key = target_key(rel_type, row)
-                if key in linked and _cited(stored.get(key)) != _cited(row.get("cited_names")):
+                if key not in linked:
+                    continue
+                if names_compared(stored.get(key), row.get("cited_names")):
+                    names_seen += 1
+                if _cited(stored.get(key)) != _cited(row.get("cited_names")):
                     cited_differ.append(key)
         out[rel_type] = TypeDiff(
             planned=len(keys),
@@ -222,6 +240,7 @@ def compare_plan(
             cited_names=tuple(sorted(cited_differ, key=repr)),
             without_node=tuple(without_node),
             partner_edge=tuple(partner_edge),
+            cited_names_compared=names_seen,
         )
     return out
 
@@ -279,35 +298,49 @@ def plan_record(
     return report_links.plan_links(record, ctx, tlp=node.get("tlp"), misp_event_ids=node.get("misp_event_ids") or ())
 
 
+def type_counts(rel_type: str, d: TypeDiff) -> Dict[str, int]:
+    """One type of one record as counts: planned targets, links, missing, extra, unresolved members (as the sync
+    counts them), stale versions, ``cited_names`` differences, planned targets a partner's edge joins
+    (``partner_edge``) and, for ``CITED_NAME_TYPES`` only, the links whose names were compared
+    (``cited_names_compared``). Counts only."""
+    counts = {
+        "planned": d.planned,
+        "linked": d.linked,
+        "missing": len(d.missing),
+        "extra": len(d.extra),
+        "unresolved": d.unresolved,
+        "stale_versions": d.stale_versions,
+        "cited_names": len(d.cited_names),
+        "partner_edge": len(d.partner_edge),
+    }
+    if rel_type in CITED_NAME_TYPES:
+        counts["cited_names_compared"] = d.cited_names_compared
+    return counts
+
+
+def cited_names_compared(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, int]:
+    """Per ``CITED_NAME_TYPES`` type (each present, 0 when none), the links whose ``cited_names`` were compared with a
+    name on one side at least, over every record: 0 means the run compared no name, so its ``cited_names`` of 0 says
+    nothing. Never fewer than the ``cited_names`` differences: a difference has a name on one side."""
+    out = dict.fromkeys(CITED_NAME_TYPES, 0)
+    for per_type in diffs.values():
+        for rel_type, d in per_type.items():
+            if rel_type in out:
+                out[rel_type] += d.cited_names_compared
+    return out
+
+
 def diff_totals(diffs: Mapping[str, Mapping[str, TypeDiff]]) -> Dict[str, Dict[str, int]]:
-    """Per type: records compared, planned targets, links, missing, extra, unresolved members (as the sync counts
-    them), stale versions, ``cited_names`` differences, planned targets a partner's edge joins (``partner_edge``)."""
+    """Per type: records compared and the sums of ``type_counts`` (``cited_names_compared`` on ``CITED_NAME_TYPES``
+    only)."""
     totals: Dict[str, Dict[str, int]] = {}
     for per_type in diffs.values():
         for rel_type, d in per_type.items():
-            t = totals.setdefault(
-                rel_type,
-                {
-                    "records": 0,
-                    "planned": 0,
-                    "linked": 0,
-                    "missing": 0,
-                    "extra": 0,
-                    "unresolved": 0,
-                    "stale_versions": 0,
-                    "cited_names": 0,
-                    "partner_edge": 0,
-                },
-            )
+            counts = type_counts(rel_type, d)
+            t = totals.setdefault(rel_type, {"records": 0, **dict.fromkeys(counts, 0)})
             t["records"] += 1
-            t["planned"] += d.planned
-            t["linked"] += d.linked
-            t["missing"] += len(d.missing)
-            t["extra"] += len(d.extra)
-            t["unresolved"] += d.unresolved
-            t["stale_versions"] += d.stale_versions
-            t["cited_names"] += len(d.cited_names)
-            t["partner_edge"] += len(d.partner_edge)
+            for name, value in counts.items():
+                t[name] += value
     return totals
 
 
@@ -323,12 +356,14 @@ def sample_verdict(
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
     """17p, the plan half: fails when a sampled record has a missing or an extra link of a type, or a link citing
     other names than its plan (``cited_names``), or a record could not be planned (*not_planned*); informational when
-    nothing was sampled. A planned target a partner's edge joins (``partner_edge``) is counted, not judged. Ids and
-    counts only."""
+    nothing was sampled. A planned target a partner's edge joins (``partner_edge``) is counted, not judged.
+    ``cited_names_compared`` (before ``by_type``, so the acceptance script's 300-character text line shows it): per
+    ``CITED_NAME_TYPES`` type, the links whose names were compared. Ids and counts only."""
     differing = records_with_differences(diffs)
     detail: Dict[str, Any] = {
         "sampled": {group: len(refs) for group, refs in sample.items()},
         "compared": len(diffs),
+        "cited_names_compared": cited_names_compared(diffs),
         "by_type": diff_totals(diffs),
         "records_with_differences": len(differing),
         "examples": [
@@ -487,10 +522,12 @@ __all__ = [
     "compare_plan",
     "diff_totals",
     "cited_names_by_type",
+    "cited_names_compared",
     "differs",
     "explain_cited_not_linked",
     "explain_linked_not_cited",
     "links_by_type",
+    "names_compared",
     "oracle_verdict",
     "partner_edges_by_ref",
     "plan_record",
@@ -501,6 +538,7 @@ __all__ = [
     "select_label_samples",
     "select_sample",
     "target_key",
+    "type_counts",
     "unlinked_node_pairs",
     "unlinked_planned",
     "unresolved_members",

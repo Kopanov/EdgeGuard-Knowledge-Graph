@@ -11,6 +11,10 @@ link type with the report's EdgeGuard ``source_report`` links (``src/report_link
 - ``extra``: a link to a member the record does not state;
 - ``cited_names``: a planned and linked malware family or actor whose link cites other names than the plan (the
   names a link cites follow the graph they resolved against, enrichment merges included; 2026-11-28);
+- ``cited_names_compared`` (REPORTS_MALWARE and REPORTS_ACTOR only): the planned and linked families or actors whose
+  names were compared, the plan or the link citing a name. A link where neither cites one is not counted, so 0 shows
+  a run that compared no name (a restricted report's plan cites none). Per record, per type and in all (the JSON's
+  top-level ``cited_names_compared``, and a line of its own in the text output);
 - ``unresolved``: a stated member that none of the report's links stands for, counted as the sync counts the report
   node's ``unresolved_<kind>`` (``report_link_audit.unresolved_members``): per member, not per planned target, so a
   family named with its ATT&CK software id (two planned names) is resolved when one of them is linked, and a
@@ -205,7 +209,13 @@ def verify(
         if ref not in misp.records or rgc.LABEL_SOURCES[n["label"]] == misp.records[ref].source
     }
     chosen, left_out = choose_records(misp, nodes, excluded=excluded, records=records, sample=sample)
-    out: Dict[str, Any] = {"records": len(chosen), "left_out": left_out, "results": [], "not_planned": 0}
+    out: Dict[str, Any] = {
+        "records": len(chosen),
+        "left_out": left_out,
+        "results": [],
+        "not_planned": 0,
+        "cited_names_compared": audit.cited_names_compared({}),
+    }
     if not chosen:
         out["differing_written"] = []
         out["differing_pending"] = []
@@ -279,23 +289,12 @@ def verify(
             {
                 "record_ref": ref,
                 "links_pending": is_pending,
-                "types": {
-                    t: {
-                        "planned": d.planned,
-                        "linked": d.linked,
-                        "missing": len(d.missing),
-                        "extra": len(d.extra),
-                        "unresolved": d.unresolved,
-                        "stale_versions": d.stale_versions,
-                        "cited_names": len(d.cited_names),
-                        "partner_edge": len(d.partner_edge),
-                    }
-                    for t, d in per_type.items()
-                },
+                "types": {t: audit.type_counts(t, d) for t, d in per_type.items()},
                 "unresolved_case_fold_matches_in_event": folds.get(ref, 0),
             }
         )
     out["by_type"] = audit.diff_totals(diffs)
+    out["cited_names_compared"] = audit.cited_names_compared(diffs)
     out["differing_written"] = written
     out["differing_pending"] = pending
     out["case_fold_matches"] = sum(folds.values())
@@ -351,6 +350,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     f"case-fold matches in its event: {item['unresolved_case_fold_matches_in_event']}"
                 )
         print(f"\nby type: {json.dumps(result.get('by_type', {}))}")
+        print(f"cited_names compared on links: {json.dumps(result['cited_names_compared'])}")
         print(f"left out: {json.dumps(result['left_out'])}; not planned: {result['not_planned']}")
         print(
             f"RESULT: {result['records']} records compared; {len(result['differing_written'])} differ with their links "
