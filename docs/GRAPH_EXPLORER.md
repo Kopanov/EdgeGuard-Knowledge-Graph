@@ -77,6 +77,10 @@ If your deployment uses Neo4j Enterprise or Aura, Bloom can be used alongside or
 
 The explorer offers four pre-built views, each running a different Cypher query against the live Neo4j database.
 
+The views that follow links read a link only when it is open: no `tlp`, or white, clear or green
+(`campaign_evidence.open_tlp`). A curated claim at amber, amber+strict or red carries its level on the link,
+so the explorer neither draws it nor counts it in `stats`.
+
 ### Malware (API enum value: `attacks` — the default)
 
 **What it shows:** Indicators (IOCs) linked to the malware families they indicate, and each indicator's sectors.
@@ -90,7 +94,7 @@ the malware families and sector triangles the row below.
 **Cypher pattern:**
 ```cypher
 MATCH (i:Indicator)-[:INDICATES]->(m:Malware)
-// Both ends EdgeGuard-created or enriched; zone filter on the indicator.
+// Both ends EdgeGuard-created or enriched; zone filter on the indicator; the link open.
 // Every writer (build_relationships, the MISP → Neo4j sync, the alert path)
 // creates (Indicator)-[:INDICATES]->(Malware), the direction matched here.
 ```
@@ -107,6 +111,7 @@ MATCH (i:Indicator)-[:INDICATES]->(m:Malware)
 ```cypher
 MATCH (a:ThreatActor)-[:EMPLOYS_TECHNIQUE]->(t:Technique)
 OPTIONAL MATCH (t)-[:IN_TACTIC]->(tac:Tactic)
+// Both links open: a restricted curated claim is not drawn.
 // EMPLOYS_TECHNIQUE is the actor→technique edge. For malware/tool
 // capability instead, use IMPLEMENTS_TECHNIQUE.
 ```
@@ -250,10 +255,11 @@ All Cytoscape.js styles are defined inline in the `cy` initialization. Node colo
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — The views read open links only (no `tlp`, or white, clear or green); a restricted curated claim is neither drawn nor counted.
 - 2026-11-28 — CVE view: the description of the `:CVE` node, or of a `:Vulnerability` EdgeGuard created or enriched; no twin nodes.
 - 2026-11-28 — CVE query: a `Vulnerability` node is ResilMesh's finding, which EdgeGuard does not write.
 - 2026-11-02 — Response format: `family` is null on every malware node, as no writer sets `Malware.family` (the example showed a family name).

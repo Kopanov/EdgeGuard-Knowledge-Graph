@@ -217,7 +217,7 @@ curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" -H "Content-Type: application/json" \
      http://localhost:4001/graphql
 ```
 
-The root fields are `cve`, `vulnerabilities`, `indicators`, `threatActors`, `malware`, `tools`, `techniques`, `tactics`, `campaigns`, `threatReports`, `vulnerabilityAdvisories`, `threatReport` and `vulnerabilityAdvisory`; every type carries its node's `tlp`, and a report below green shows no text ([docs/RESILMESH_INTEROPERABILITY.md § 8.3](docs/RESILMESH_INTEROPERABILITY.md#83-isim-graphql-schema-coverage-for-edgeguard-data)). GraphiQL is served only with `EDGEGUARD_GRAPHQL_PLAYGROUND=true`.
+The root fields are `cve`, `vulnerabilities`, `indicators`, `threatActors`, `malware`, `tools`, `techniques`, `tactics`, `campaigns`, `threatReports`, `vulnerabilityAdvisories`, `threatReport` and `vulnerabilityAdvisory`; every type carries its node's `tlp`, `campaigns` lists only a campaign whose own TLP is open (none, white, clear or green), and a report below green shows no text ([docs/RESILMESH_INTEROPERABILITY.md § 8.3](docs/RESILMESH_INTEROPERABILITY.md#83-isim-graphql-schema-coverage-for-edgeguard-data)). GraphiQL is served only with `EDGEGUARD_GRAPHQL_PLAYGROUND=true`.
 
 ### STIX 2.1 example
 
@@ -627,4 +627,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_

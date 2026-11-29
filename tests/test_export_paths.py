@@ -72,7 +72,9 @@ from neo4j.time import Time as Neo4jTime  # noqa: E402
 import graphql_api  # noqa: E402
 import ioc_normalize  # noqa: E402
 import query_api  # noqa: E402
+import report_links  # noqa: E402
 import stix_exporter  # noqa: E402
+from campaign_evidence import open_tlp  # noqa: E402
 from source_truthful_timestamps import iso_str  # noqa: E402
 from stix_exporter import StixExporter, _stix_ts  # noqa: E402
 
@@ -414,7 +416,7 @@ def _assert_cytoscape_shape(data):
 
 class TestGraphExplorer:
     def test_default_view_matches_the_direction_the_writers_create(self, monkeypatch):
-        session = _Session([("(i:Indicator)-[:INDICATES]->(m:Malware)", _Result(_ATTACK_ROWS))])
+        session = _Session([("(i:Indicator)-[_l:INDICATES]->(m:Malware)", _Result(_ATTACK_ROWS))])
         resp = _rest(monkeypatch, session).get("/graph/explore")
         assert resp.status_code == 200, resp.text
         data = resp.json()
@@ -432,10 +434,12 @@ class TestGraphExplorer:
         (query, params), *_ = session.calls
         assert "DROPS" not in query and "(m:Malware)-[" not in query
         assert "(i.edgeguard_managed = true OR i.edgeguard_enriched = true)" in query
+        # 2026-11-29: an open link only (``campaign_evidence.open_tlp``).
+        assert f"AND {open_tlp('_l')}" in query
         assert params["limit"] == 100
 
     def test_zone_filter_applies_to_the_indicator(self, monkeypatch):
-        session = _Session([("(i:Indicator)-[:INDICATES]->(m:Malware)", _Result(_ATTACK_ROWS[:1]))])
+        session = _Session([("(i:Indicator)-[_l:INDICATES]->(m:Malware)", _Result(_ATTACK_ROWS[:1]))])
         resp = _rest(monkeypatch, session).get("/graph/explore?view=attacks&zone=energy")
         assert resp.status_code == 200 and resp.json()["stats"]["edges"] == 3
         query, params = session.calls[0]
@@ -455,10 +459,12 @@ class TestGraphExplorer:
             }
             for a in ("apt28", "apt29")
         ]
-        marker = "MATCH (a:ThreatActor)-[:EMPLOYS_TECHNIQUE]->(t:Technique)"
+        marker = "MATCH (a:ThreatActor)-[_l:EMPLOYS_TECHNIQUE]->(t:Technique)"
         session = _Session([(marker, _Result(rows))])
         data = _rest(monkeypatch, session).get("/graph/explore?view=actors").json()
-        assert "OPTIONAL MATCH (t)-[:IN_TACTIC]->(tac:Tactic)" in session.calls[0][0]
+        # 2026-11-29: open links only (``campaign_evidence.open_tlp``), the technique's and the tactic's.
+        assert f"AND {open_tlp('_l')}" in session.calls[0][0]
+        assert f"OPTIONAL MATCH (t)-[_tl:IN_TACTIC]->(tac:Tactic) WHERE {open_tlp('_tl')}" in session.calls[0][0]
         _assert_cytoscape_shape(data)
         edges = sorted((e["data"]["source"], e["data"]["target"], e["data"]["type"]) for e in data["edges"])
         assert edges == [
@@ -592,7 +598,7 @@ _TLP_NODES = {
     "malware": ("Malware", {"name": "emotet", "tlp": "green"}),
     "techniques": ("Technique", {"mitre_id": "T1059", "name": "CLI", "tlp": "white"}),
     "tactics": ("Tactic", {"mitre_id": "TA0002", "name": "Execution", "tlp": "clear"}),
-    "campaigns": ("Campaign", {"name": "apt28 campaign", "tlp": "red"}),
+    "campaigns": ("Campaign", {"name": "apt28 campaign", "tlp": "green"}),  # a restricted campaign is not listed
     "tools": ("Tool", {"mitre_id": "S0002", "name": "mimikatz", "tlp": "amber+strict"}),
     "indicators": ("Indicator", {"value": "203.0.113.5", "indicator_type": "ipv4", "tlp": "amber"}),
     "vulnerabilities": ("CVE", {"cve_id": "CVE-2021-44228", "tlp": "white"}),
@@ -883,6 +889,8 @@ class TestSearchRelated:
             "element_id": _SEED_ID,
             "zone": "energy",
             "per_kind": 10,
+            # 2026-11-29: a report's own links are not gated by their TLP (the projection shows the report).
+            "report_links": list(report_links.REPORT_LINK_TYPES),
             "timeout": query_api._NEO4J_QUERY_TIMEOUT,
         }
 

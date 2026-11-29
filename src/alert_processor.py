@@ -29,6 +29,7 @@ from neo4j import READ_ACCESS
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import indicator_seen_dates
+from campaign_evidence import open_tlp
 from ioc_normalize import canonicalize_lookup
 from neo4j_client import Neo4jClient
 from package_meta import package_version
@@ -274,6 +275,11 @@ class AlertProcessor:
       - the indicator's ``zone`` list
       - (Alert)-[:TARGETS]->(Asset) and (Alert)-[:INVOLVES_USER]->(User): no code path writes
         these, so ``assets`` and ``users`` are always empty
+
+    2026-11-29: the INDICATES, ATTRIBUTED_TO, EMPLOYS_TECHNIQUE and EXPLOITS links count only when
+    they are open (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green). A
+    restricted link (a curated claim at amber, amber+strict or red) adds no malware, actor,
+    technique or CVE, and so no count: the enriched alert goes to partners.
     """
 
     VERSION = package_version()
@@ -481,7 +487,8 @@ class AlertProcessor:
         6. Find related Assets and Users from Alert context
 
         Every statement here only reads. ``read_only`` (2026-10, ``enrich_alert_read_only``) also
-        opens the session in read access mode.
+        opens the session in read access mode. Steps 2-5 follow open links only (2026-11-29,
+        ``campaign_evidence.open_tlp``).
         """
         enrichment = {
             "indicator": indicator,
@@ -563,13 +570,16 @@ class AlertProcessor:
                 # Also check if malware name matches the one in the alert
                 alert_malware = alert.threat.get("malware")
 
+                # 2026-11-29: every link the enrichment follows counts only when it is open
+                # (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green); an enriched
+                # alert goes to partners, so a restricted link is neither listed nor counted.
                 malware_result = session.run(
-                    """
-                    MATCH (i:Indicator {value: $indicator})
-                    OPTIONAL MATCH (i)-[:INDICATES]->(m:Malware)
-                    RETURN collect(DISTINCT m {
+                    f"""
+                    MATCH (i:Indicator {{value: $indicator}})
+                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}
+                    RETURN collect(DISTINCT m {{
                         .name, .family, .malware_types, .description
-                    }) as malware_list
+                    }}) as malware_list
                 """,
                     indicator=indicator,
                 )
@@ -606,18 +616,20 @@ class AlertProcessor:
                 # ``neo4j_client.create_misp_relationships_batch`` in
                 # this PR (no callers emit ``rel_type="USES"`` anywhere
                 # in the codebase).
+                # 2026-11-29: open links only (``open_tlp``): a restricted ATTRIBUTED_TO or curated
+                # EMPLOYS_TECHNIQUE adds no actor and no technique.
                 actors_result = session.run(
-                    """
-                    MATCH (i:Indicator {value: $indicator})
-                    OPTIONAL MATCH (i)-[:INDICATES]->(m:Malware)
-                    OPTIONAL MATCH (m)-[:ATTRIBUTED_TO]->(a:ThreatActor)
-                    OPTIONAL MATCH (a)-[:EMPLOYS_TECHNIQUE]->(t:Technique)
-                    RETURN collect(DISTINCT a {
+                    f"""
+                    MATCH (i:Indicator {{value: $indicator}})
+                    OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}
+                    OPTIONAL MATCH (m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp("_ma")}
+                    OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}
+                    RETURN collect(DISTINCT a {{
                         .name, .aliases, .description
-                    }) as actors,
-                    collect(DISTINCT t {
+                    }}) as actors,
+                    collect(DISTINCT t {{
                         .mitre_id, .name, .description
-                    }) as techniques
+                    }}) as techniques
                 """,
                     indicator=indicator,
                 )
@@ -649,16 +661,17 @@ class AlertProcessor:
                 # ``Vulnerability``, ``create_indicator_vulnerability_relationship``, has no caller.
                 # ``_graph_cves`` gives one entry per CVE id, with the links it has (``evidence``).
                 cve_result = session.run(
-                    """
-                    MATCH (i:Indicator {value: $indicator})
+                    f"""
+                    MATCH (i:Indicator {{value: $indicator}})
                     OPTIONAL MATCH (i)-[r:EXPLOITS|INDICATES]->(v)
-                    WHERE (type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability))
-                       OR (type(r) = "INDICATES" AND v:CVE)
-                    RETURN collect(DISTINCT v {
+                    WHERE ((type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability))
+                       OR (type(r) = "INDICATES" AND v:CVE))
+                      AND {open_tlp("r")}
+                    RETURN collect(DISTINCT v {{
                         .cve_id, .cvss_score, .severity,
                         node_label: CASE WHEN v:CVE THEN "CVE" ELSE "Vulnerability" END,
                         relationship: type(r), match_type: r.match_type
-                    }) as cves
+                    }}) as cves
                 """,
                     indicator=indicator,
                 )

@@ -119,6 +119,11 @@ Since 2026-11-28 it fails when the ``Vulnerability`` label, ResilMesh's scanner 
 ``cve_id``), still holds EdgeGuard's old key ``vulnerability_key``, has no ONLINE RANGE index on ``cve_id`` alone
 under any name (a composite index that starts with ``cve_id`` does not count), or holds a node EdgeGuard created (8b, ``vulnerability_schema``, ``src/constraint_shapes.py``); the TLP and
 ownership checks 7 and 8 no longer judge the label.
+Since 2026-11-29 it judges the records a link cites against their report nodes (a record is open when its node's
+``tlp`` is white, clear or green): it fails when a feed link (no curated claim) is open while only restricted records
+assert it (17z1, ``feed_links_rest_on_an_open_record``), and when any ``source_refs`` entry of an EdgeGuard link names
+a restricted record (17z2, ``source_refs_name_open_records_only``); a node's ``SOURCED_FROM`` and a report's own links
+are not judged. Both are informational while no report record is restricted.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -221,11 +226,13 @@ from attack_software_names import (  # noqa: E402
 )
 from campaign_evidence import (  # noqa: E402
     CAMPAIGN_EVIDENCE_CHECK_QUERY,
+    CURATED_SOURCES,
     INDICATOR_MEMBERSHIP_CHECK_QUERY,
     MALWARE_MEMBERSHIP_CHECK_QUERY,
     RECORDED_SHARED_MALWARE_QUERY,
     SHARED_MALWARE_ACTORS_SETTING,
     SHARED_MALWARE_QUERY,
+    open_tlp,
     shared_malware_actors,
     shared_malware_names,
 )
@@ -287,7 +294,7 @@ from graph_shape_checks import (  # noqa: E402
 )
 from relationship_provenance import as_list as _as_list  # noqa: E402
 from relationship_provenance import zone_prov_with  # noqa: E402
-from report_records import report_uuid  # noqa: E402
+from report_records import PUBLIC_TLP, report_uuid  # noqa: E402
 from sector_evidence import (  # noqa: E402
     ADVISORY_SECTOR,
     LABEL_CONFIDENCE,
@@ -1883,6 +1890,150 @@ def _report_node_checks(
     )
 
 
+# Checks 17z1 and 17z2 (2026-11-29): the links that cite a report record that is not open. A record is open when its
+# report node's ``tlp`` is white, clear or green (``report_records.PUBLIC_TLP``); a missing or unknown ``tlp`` is not
+# open, as 17f judges a report node. The restricted records are read first; without one both checks are informational
+# and the link scan does not run.
+RESTRICTED_RECORDS_QUERY = (
+    "MATCH (n) WHERE (n:ThreatReport OR n:VulnerabilityAdvisory) AND n.record_ref IS NOT NULL "
+    "AND NOT coalesce(toLower(toString(n.tlp)) IN $public, false) "
+    "RETURN count(n) AS restricted_records, collect(DISTINCT n.record_ref) AS refs"
+)
+# The links the scan judges: every EdgeGuard link but a node's SOURCED_FROM edge to its Source (it cites every record
+# of its node, restricted ones too, and the node carries the level: 17g judges its copy) and a report's own links
+# (each names its record alone and carries its TLP: 17j).
+LINK_RECORD_TLP_SKIPPED_TYPES: Tuple[str, ...] = ("SOURCED_FROM",) + rgc.REPORT_REL_TYPES
+# The record references of the report sources (``alienvault_otx:<pulse id>``, ``cisa_ics:<advisory id>``), and whether
+# one names an open record: it is not restricted and its report node exists.
+_REPORT_REF_PREFIXES: Tuple[str, ...] = tuple(f"{source}:" for source in sorted(rgc.REPORT_LABELS))
+_NAMES_OPEN_RECORD = " OR ".join(
+    f"(x STARTS WITH '{source}:' AND EXISTS {{ MATCH (:{label} {{record_ref: x}}) }})"
+    for source, label in sorted(rgc.REPORT_LABELS.items())
+)
+# One row per link type with a link that names a restricted record in ``source_refs``. Per link: whether it is open
+# (``campaign_evidence.open_tlp``), carries a curated claim (``campaign_evidence.CURATED_SOURCES`` in ``sources``), is
+# asserted by a source that is neither curated nor a report source (ATT&CK, another feed: open, no report node) and
+# names an open record of a report source too. A feed link (no curated claim) that is open while only restricted
+# records assert it (no other source, no open record) rests only on restricted records (17z1). Every link here names
+# a restricted record (17z2).
+LINK_RECORD_TLP_QUERY = (
+    "MATCH ()-[r]->() WHERE r.edgeguard_managed = true AND NOT type(r) IN $skip_types "
+    f"WITH r, {_as_list('r.source_refs')} AS refs "
+    "WITH r, refs, [x IN refs WHERE x IN $restricted] AS hits WHERE size(hits) > 0 "
+    f"WITH r, hits, {_as_list('r.sources')} AS sources, "
+    "[x IN refs WHERE any(p IN $report_prefixes WHERE x STARTS WITH p) AND NOT x IN $restricted] AS others "
+    "WITH r, hits, " + open_tlp("r") + " AS open_link, "
+    "any(s IN sources WHERE toLower(toString(s)) IN $curated) AS curated, "
+    "any(s IN sources WHERE NOT toLower(toString(s)) IN $curated AND NOT toLower(toString(s)) IN $report_sources) "
+    "AS other_source, "
+    "any(x IN others WHERE " + _NAMES_OPEN_RECORD + ") AS open_record "
+    "WITH type(r) AS type, hits, open_link, curated, other_source, open_record, "
+    "open_link AND NOT curated AND NOT other_source AND NOT open_record AS only_restricted "
+    "RETURN type, count(*) AS links_naming_restricted, sum(size(hits)) AS restricted_refs_named, "
+    "sum(CASE WHEN curated THEN 1 ELSE 0 END) AS curated_links, "
+    "sum(CASE WHEN NOT curated THEN 1 ELSE 0 END) AS feed_links, "
+    "sum(CASE WHEN NOT curated AND NOT open_link THEN 1 ELSE 0 END) AS feed_links_restricted, "
+    "sum(CASE WHEN NOT curated AND open_link AND (other_source OR open_record) THEN 1 ELSE 0 END) "
+    "AS feed_links_open_also_asserted, "
+    "sum(CASE WHEN only_restricted THEN 1 ELSE 0 END) AS feed_links_resting_only_on_restricted, "
+    "collect(CASE WHEN only_restricted THEN hits[0] END)[..5] AS only_restricted_examples, "
+    "collect(hits[0])[..5] AS examples "
+    "ORDER BY type"
+)
+
+
+def link_record_tlp_params(restricted: List[str]) -> Dict[str, Any]:
+    """The parameters of ``LINK_RECORD_TLP_QUERY`` for the restricted record references *restricted*."""
+    return {
+        "restricted": sorted({x for x in restricted if isinstance(x, str)}),
+        "skip_types": list(LINK_RECORD_TLP_SKIPPED_TYPES),
+        "report_prefixes": list(_REPORT_REF_PREFIXES),
+        "report_sources": sorted(rgc.REPORT_LABELS),
+        "curated": list(CURATED_SOURCES),
+    }
+
+
+def _sum_column(rows: List[Dict[str, Any]], column: str) -> Optional[int]:
+    """The sum of *column* over *rows*, or None when a row lacks it as a whole number."""
+    total = 0
+    for row in rows:
+        value = row.get(column)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None
+        total += value
+    return total
+
+
+def link_record_tlp_verdicts(
+    records: Mapping[str, Any], rows: Optional[List[Dict[str, Any]]]
+) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
+    """17z1 and 17z2 from the ``RESTRICTED_RECORDS_QUERY`` row *records* and the ``LINK_RECORD_TLP_QUERY`` *rows*
+    (None when the scan did not run). Each is informational without a restricted record; a missing count fails.
+
+    17z1 (``feed_links_rest_on_an_open_record``): fails when a feed link (no curated claim) is open while only
+    restricted records assert it; informational when no feed link names a restricted record.
+    17z2 (``source_refs_name_open_records_only``): fails when any judged link names a restricted record in
+    ``source_refs``; passes when restricted records exist and no link names one."""
+    restricted = records.get("restricted_records") if isinstance(records, Mapping) else None
+    if not isinstance(restricted, int) or isinstance(restricted, bool):
+        missing: Dict[str, Any] = {"error": "the restricted record count is missing", "row": dict(records or {})}
+        return (False, dict(missing)), (False, dict(missing))
+    if restricted == 0:
+        note: Dict[str, Any] = {
+            "restricted_records": 0,
+            "note": "not exercised: no report record is restricted (amber, amber+strict, red, a missing or unknown tlp)",
+        }
+        return (None, dict(note)), (None, dict(note))
+    if rows is None:
+        unscanned = {
+            "restricted_records": restricted,
+            "error": "restricted records exist and the link scan did not run",
+        }
+        return (False, dict(unscanned)), (False, dict(unscanned))
+    rows = [dict(r) for r in rows]
+    by_type = {str(r.get("type")): r for r in rows}
+    named = _sum_column(rows, "links_naming_restricted")
+    feed = _sum_column(rows, "feed_links")
+    only = _sum_column(rows, "feed_links_resting_only_on_restricted")
+    a_detail: Dict[str, Any] = {
+        "restricted_records": restricted,
+        "judged_edges": feed,
+        "feed_links_resting_only_on_restricted": only,
+        "feed_links_restricted": _sum_column(rows, "feed_links_restricted"),
+        "feed_links_open_also_asserted": _sum_column(rows, "feed_links_open_also_asserted"),
+        "by_type": by_type,
+    }
+    if feed == 0:
+        a_detail["note"] = "not exercised: no feed link names a restricted record"
+    b_detail: Dict[str, Any] = {
+        "restricted_records": restricted,
+        "links_naming_restricted": named,
+        "restricted_refs_named": _sum_column(rows, "restricted_refs_named"),
+        "curated_links": _sum_column(rows, "curated_links"),
+        "skipped_types": list(LINK_RECORD_TLP_SKIPPED_TYPES),
+        "by_type": by_type,
+    }
+    a_verdict = rgc.set_verdict(only, feed)
+    b_verdict = rgc.set_verdict(named, restricted)
+    return (a_verdict, a_detail), (b_verdict, b_detail)
+
+
+def _link_record_tlp_checks(rep: Report) -> None:
+    """Checks 17z1 and 17z2 (2026-11-29): the TLP of the records a link cites. A link built from feed records takes no
+    TLP today; the APIs read a link only when it is open (no ``tlp``, or white, clear or green). So a feed link must
+    not stay open when only restricted records assert it (17z1), and no ``source_refs`` entry may name a restricted
+    record (17z2), since the STIX export and the campaign links pass ``source_refs`` on. The scan runs only when a
+    restricted record exists (none on the graphs of 2026-11-29)."""
+    records = _one(RESTRICTED_RECORDS_QUERY, {"public": sorted(PUBLIC_TLP)})
+    refs = records.get("refs") if isinstance(records.get("refs"), list) else []
+    rows: Optional[List[Dict[str, Any]]] = None
+    if refs:
+        rows = _post(LINK_RECORD_TLP_QUERY, link_record_tlp_params(refs))
+    (a_ok, a_detail), (b_ok, b_detail) = link_record_tlp_verdicts(records, rows)
+    rep.add("feed_links_rest_on_an_open_record", a_ok, a_detail)
+    rep.add("source_refs_name_open_records_only", b_ok, b_detail)
+
+
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
     """The ``--sync-state`` cutoff (ISO 8601 with a zone) as epoch seconds, the unit of a report timestamp."""
     return int(datetime.fromisoformat(sync_cutoff).timestamp()) if sync_cutoff else None
@@ -2943,6 +3094,8 @@ def run_checks(
         sync_cutoff=sync_cutoff,
         misp=misp,
     )
+    # 17z1, 17z2. The TLP of the records a link cites (2026-11-29).
+    _link_record_tlp_checks(rep)
 
     # 17w. The CVE and ATT&CK source facts (2026-11-28).
     _cve_attack_source_fact_checks(rep, require_cve_source_facts, all_nodes["judged_nodes"])

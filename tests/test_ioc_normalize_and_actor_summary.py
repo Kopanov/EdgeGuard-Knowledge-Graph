@@ -753,7 +753,7 @@ class TestActorSummary:
         assert (data["malware_used"], data["malware_used_total"]) == (["carbanak", "griffon"], 2)
         assert data["campaigns"] == ["fin7 campaign"]
         cypher, _params = session.calls[0]
-        assert "OPTIONAL MATCH (a)-[:USES_MALWARE]->(u:Malware)" in cypher
+        assert "OPTIONAL MATCH (a)-[_mu:USES_MALWARE]->(u:Malware)" in cypher
         assert "WITH a, malware_names, u ORDER BY u.name" in cypher
         assert "used_names[0..10] AS malware_used" in cypher and "size(used_names) AS malware_used_total" in cypher
 

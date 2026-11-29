@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import access_log
 import report_nodes
 import report_queries
+from campaign_evidence import open_tlp
 from graphql_schema import (
     CVE,
     AdvisoryCveLink,
@@ -675,8 +676,9 @@ def _str_or_none(value) -> Optional[str]:
 _MAX_GRAPHQL_LIMIT = 500
 
 
-def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper):
-    conditions = []
+def _resolve_list(client: Neo4jClient, label: str, f: NodeFilter, cls, mapper, gate: Optional[str] = None):
+    """The nodes of *label* that pass *f*, and *gate* (a Cypher predicate on ``n``) when one is given."""
+    conditions = [gate] if gate else []
     params: dict = {"limit": _clamp_limit(f.limit), "offset": _clamp_offset(f.offset)}
 
     if f.edgeguard_managed_only:
@@ -1061,12 +1063,20 @@ class Query:
             ),
         )
 
-    @strawberry.field(description="List inferred campaign nodes built by the campaign enrichment job.")
+    @strawberry.field(
+        description=(
+            "List inferred campaign nodes built by the campaign enrichment job. Only a campaign whose own TLP is open "
+            "(none, white, clear or green) is listed."
+        )
+    )
     def campaigns(
         self,
         filter: Optional[NodeFilter] = strawberry.UNSET,
     ) -> List[Campaign]:
         f = filter if (filter is not strawberry.UNSET and filter is not None) else NodeFilter()
+        # 2026-11-29: a campaign takes the most restrictive level of the links it rests on, so one whose own TLP is
+        # restricted (amber, amber+strict, red) would tell what a restricted claim says: it is not listed, as on the
+        # REST routes (``campaign_evidence.open_tlp``).
         return _resolve_list(
             _get_client(),
             "Campaign",
@@ -1083,6 +1093,7 @@ class Query:
                 edgeguard_managed=n.get("edgeguard_managed"),
                 uuid=n.get("uuid"),
             ),
+            gate=open_tlp("n"),
         )
 
     @strawberry.field(

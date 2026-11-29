@@ -40,6 +40,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "src"))
 
 from alert_processor import AlertProcessor, ResilMeshAlert, _graph_cves, _invalid_payload_reason  # noqa: E402
+from campaign_evidence import open_tlp  # noqa: E402
 
 _DEMO_PATH = _ROOT / "demo" / "alert_enrichment_demo.py"
 _spec = importlib.util.spec_from_file_location("alert_enrichment_demo", _DEMO_PATH)
@@ -61,9 +62,14 @@ _OLD_CVE_QUERY = """
 _INDICATOR = "198.51.100.7"
 
 # The CVE statement's link conditions (2026-10-18): EXPLOITS to either node of a CVE id, INDICATES to the
-# CVE node.
+# CVE node; 2026-11-29: an open link only (``campaign_evidence.open_tlp``).
 _CVE_READ = "OPTIONAL MATCH (i)-[r:EXPLOITS|INDICATES]->(v)"
-_CVE_WHERE = 'WHERE (type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability)) OR (type(r) = "INDICATES" AND v:CVE)'
+_CVE_WHERE = 'WHERE ((type(r) = "EXPLOITS" AND (v:CVE OR v:Vulnerability)) OR (type(r) = "INDICATES" AND v:CVE))'
+_CVE_OPEN = f"AND {open_tlp('r')}"
+# The malware, actor and technique reads (2026-11-29: each link read only when open), as the statements run.
+_MALWARE_READ = f"OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp('_im')}"
+_ACTOR_READ = f"(m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp('_ma')}"
+_TECHNIQUE_READ = f"(a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp('_at')}"
 _EXPLOITS_EVIDENCE = {"relationship": "EXPLOITS", "match_type": "cve_tag", "meaning": "the indicator's own CVE tag"}
 _SAME_REPORT_EVIDENCE = {
     "relationship": "INDICATES",
@@ -134,7 +140,7 @@ class _Graph:
             )
         if "AS cves" in query or "as cves" in query:
             flat = " ".join(query.split())
-            if known and _CVE_READ in flat and _CVE_WHERE in flat:
+            if known and _CVE_READ in flat and f"{_CVE_WHERE} {_CVE_OPEN}" in flat:
                 exploits = {"relationship": "EXPLOITS", "match_type": "cve_tag"}
                 rows = [
                     {"cve_id": "CVE-2024-3400", "cvss_score": 7.5, "severity": "HIGH", "node_label": "Vulnerability"}
@@ -153,14 +159,10 @@ class _Graph:
                 return _Result([{"cves": rows}])
             return _Result([{"cves": []}])
         if "as malware_list" in query:
-            ok = known and "OPTIONAL MATCH (i)-[:INDICATES]->(m:Malware)" in query
+            ok = known and _MALWARE_READ in query
             return _Result([{"malware_list": [{"name": "cobalt strike"}] if ok else []}])
         if "as actors" in query:
-            ok = (
-                known
-                and "(m)-[:ATTRIBUTED_TO]->(a:ThreatActor)" in query
-                and "(a)-[:EMPLOYS_TECHNIQUE]->(t:Technique)" in query
-            )
+            ok = known and _MALWARE_READ in query and _ACTOR_READ in query and _TECHNIQUE_READ in query
             return _Result(
                 [
                     {
@@ -304,6 +306,7 @@ class TestCveEnrichmentFollowsExploits:
         cve_statements = [" ".join(q.split()) for q in graph.statements if "as cves" in q]
         assert len(cve_statements) == 1
         assert _CVE_READ in cve_statements[0] and _CVE_WHERE in cve_statements[0]
+        assert _CVE_OPEN in " ".join(cve_statements[0].split())
         # INDICATES only to the CVE node: nothing writes INDICATES to a Vulnerability.
         assert 'type(r) = "INDICATES" AND v:CVE)' in cve_statements[0]
         assert "relationship: type(r), match_type: r.match_type" in cve_statements[0]
@@ -702,29 +705,30 @@ class TestReadsHaveWriters:
     or retargeting a writer must fail here, not only empty the enrichment."""
 
     _READS_AND_WRITERS = [
+        # 2026-11-29: each read with its link variable, read only when open (``open_tlp``).
         (
-            "OPTIONAL MATCH (i)-[:INDICATES]->(m:Malware)",
+            'OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}',
             r"MATCH \(m:Malware[^)]*\)[^;]{0,200}?MERGE \(i\)-\[r:INDICATES\]->\(m\)",
         ),
         (
-            "OPTIONAL MATCH (m)-[:ATTRIBUTED_TO]->(a:ThreatActor)",
+            'OPTIONAL MATCH (m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp("_ma")}',
             r"MATCH \(m:Malware\)[^;]{0,200}?MATCH \(a:ThreatActor\)[^;]{0,200}?MERGE \(m\)-\[r:ATTRIBUTED_TO\]->\(a\)",
         ),
         (
-            "OPTIONAL MATCH (a)-[:EMPLOYS_TECHNIQUE]->(t:Technique)",
+            'OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}',
             r"MATCH \(a:ThreatActor[^)]*\)[^;]{0,200}?MATCH \(t:Technique[^)]*\) MERGE \(a\)-\[r:EMPLOYS_TECHNIQUE\]->\(t\)",
         ),
         (
-            f"{_CVE_READ} {_CVE_WHERE}",
+            f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             re.escape("MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)"),
         ),
         (
-            f"{_CVE_READ} {_CVE_WHERE}",
+            f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             re.escape("MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)"),
         ),
         # 2026-10-18: the sync's same-report rows (``create_misp_relationships_batch``, an f-string template).
         (
-            f"{_CVE_READ} {_CVE_WHERE}",
+            f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             r"MATCH \(i:Indicator \{\{?value: row\.value\}?\}\) MATCH \(c:CVE \{\{?cve_id: row\.cve_id\}?\}\) "
             r"MERGE \(i\)-\[r:INDICATES\]->\(c\)",
         ),
@@ -747,7 +751,9 @@ class TestReadsHaveWriters:
         always empty)."""
         reader = inspect.getsource(AlertProcessor._enrich_indicator)
         # 2026-10-18: one pattern may follow several types (``[r:EXPLOITS|INDICATES]``).
-        followed = {t for group in re.findall(r"\((?:i|m|a)\)-\[r?:([A-Z_|]+)\]->", reader) for t in group.split("|")}
+        followed = {
+            t for group in re.findall(r"\((?:i|m|a)\)-\[(?:r|_\w+)?:([A-Z_|]+)\]->", reader) for t in group.split("|")
+        }
         alert_side = {"TARGETS", "INVOLVES_USER"}
         assert alert_side <= followed and "MATCH (a:Alert {alert_id: $alert_id})" in reader
         tabled = set()
