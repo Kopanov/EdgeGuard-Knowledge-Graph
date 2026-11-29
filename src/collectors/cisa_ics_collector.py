@@ -875,10 +875,15 @@ class CISAICSCollector:
         undated.sort(reverse=True)
         return [p for _, p in dated] + undated, cutoff
 
+    @staticmethod
+    def _stored_cursor() -> Tuple[Optional[str], Optional[datetime]]:
+        """The stored incremental cursor (``cisa_ics_last_change_ts``) as written and as a UTC datetime."""
+        cursor = (get_source_incremental(SOURCE_ID).get("cisa_ics_last_change_ts") or "").strip() or None
+        return cursor, (_parse_dt(cursor) if cursor else None)
+
     def _select_incremental_paths(self) -> Tuple[List[str], Dict[str, str]]:
         """Paths changed since the stored cursor (minus overlap), oldest first, with their change timestamps."""
-        cursor = (get_source_incremental(SOURCE_ID).get("cisa_ics_last_change_ts") or "").strip() or None
-        cursor_dt = _parse_dt(cursor) if cursor else None
+        cursor, cursor_dt = self._stored_cursor()
         if cursor_dt is not None:
             since = cursor_dt - timedelta(seconds=CISA_ICS_INCREMENTAL_OVERLAP_SEC)
             logger.info(f"CISA ICS incremental: cursor={cursor} (overlap {CISA_ICS_INCREMENTAL_OVERLAP_SEC}s)")
@@ -1098,6 +1103,17 @@ class CISAICSCollector:
         (``_pending_paths``) for their records only. A record failure does not hold the cursor: the list keeps the
         record. The cursor stays only while a record is neither in MISP nor saved on the list (the list could not
         be saved).
+
+        Item limit (2026-11-08): ``limit`` (``EDGEGUARD_MAX_ENTRIES`` on a scheduled run, or a baseline's limit; the
+        DAG passes none, ``cisa_ics`` being in ``config.OWN_RUN_CAP_SOURCES``) counts (advisory, CVE) items and is
+        checked before each advisory is read: once the count reaches it, the run reads no more advisories for their
+        items, and every advisory it read keeps all of its items. The cursor moves to the newest change time among
+        the advisories read, so it never passes an item the limit left out. On a scheduled run, the advisories
+        changed at or before the stored cursor do not count, whether a run read them before or not: those the 24 h
+        overlap reads again, and those that share the cursor's change time. Many advisories share one change time,
+        so the limit can stop a run inside such a group; the next run then reads the rest of the group, uncounted,
+        on top of its limit. Counted, the advisory at the cursor could use up every later run's limit. The counted
+        items pass the limit by at most one advisory's items.
         """
         if not self.is_enabled():
             logger.info(
@@ -1133,6 +1149,12 @@ class CISAICSCollector:
         record_failures: List[Dict[str, Any]] = []
         change_ts: Dict[str, str] = {}
         processed_max_ts: Optional[str] = None
+        # The stored cursor of a scheduled run; the advisories changed at or before it do not count toward the limit.
+        cursor_dt: Optional[datetime] = None
+        # The (advisory, CVE) items the item limit counts: every item of a baseline; on a scheduled run, those of
+        # the advisories changed after the stored cursor.
+        counted_items = 0
+        left_by_limit = 0
 
         try:
             if not CISA_ICS_CIRCUIT_BREAKER.can_execute():
@@ -1144,6 +1166,7 @@ class CISAICSCollector:
                 paths, cutoff = self._select_baseline_paths(baseline_days)
             else:
                 paths, change_ts = self._select_incremental_paths()
+                cursor_dt = self._stored_cursor()[1]
                 cutoff = None
             stats["candidates"] = len(paths)
 
@@ -1185,18 +1208,27 @@ class CISAICSCollector:
             def _pending_reads_left(start: int) -> int:
                 """The reads for report_pending records from *start* on: the queued ones and, once the item limit is
                 reached, the run's own advisories still to come whose record is on the list."""
-                limit_reached = limit is not None and len(processed) >= limit
+                limit_reached = limit is not None and counted_items >= limit
                 return sum(
                     1 for p in order[start:] if p in pending_paths or (limit_reached and _listed_ref(p) in pending_refs)
                 )
 
+            def _own_left_after(position: int) -> int:
+                """The run's own advisories after *position*. A stop of the pending reads comes only once the item limit
+                is reached (or after the run's own advisories), so the limit's log counts them as not read for their
+                items."""
+                return sum(1 for p in order[position + 1 :] if p not in pending_paths)
+
             for position, path in enumerate(order):
                 pending_ref = pending_paths.get(path)
-                if pending_ref is None and limit is not None and len(processed) >= limit:
-                    # The item limit is reached: the run reads no more advisories for their items. One whose record
-                    # waits on report_pending is still read for its record (``_pending_paths`` left it out as an
-                    # advisory the run selected), so its entry is tried: settled when the record is written, given
-                    # up in the end only if the advisory keeps failing.
+                if pending_ref is None and limit is not None and counted_items >= limit:
+                    # The item limit is reached at the end of an advisory: the run reads no more advisories for their
+                    # items, and the last one read keeps all of its items (they are never cut, so the cursor never
+                    # passes an item the limit left out). One whose record waits on report_pending is still read for
+                    # its record (``_pending_paths`` left it out as an advisory the run selected), so its entry is
+                    # tried: settled when the record is written, given up in the end only if the advisory keeps
+                    # failing. Either way the advisory is not read for its items, and the log counts it.
+                    left_by_limit += 1
                     if _listed_ref(path) not in pending_refs:
                         continue
                     pending_ref = _listed_ref(path)
@@ -1207,6 +1239,7 @@ class CISAICSCollector:
                         pending_failures,
                         _pending_reads_left(position),
                     )
+                    left_by_limit += _own_left_after(position)
                     break
                 if not CISA_ICS_CIRCUIT_BREAKER.can_execute():
                     if pending_ref:
@@ -1220,6 +1253,7 @@ class CISAICSCollector:
                             else "since the reads for report_pending records",
                             _pending_reads_left(position),
                         )
+                        left_by_limit += _own_left_after(position)
                         break
                     raise CISAICSTransientError("CISA ICS circuit breaker opened mid-run — aborting before push")
                 stats["pending_fetched" if pending_ref else "attempted"] += 1
@@ -1320,9 +1354,22 @@ class CISAICSCollector:
                         continue
                 self._keep_record(records, record_failures, record, failure)
                 processed.extend(items)
+                # The advisories changed at or before the stored cursor do not count toward the item limit, whether a
+                # run read them before (the overlap) or not (the rest of a group sharing the cursor's change time that
+                # the limit stopped the last run inside): counted, the advisory at the cursor alone could reach it and
+                # stop every later run at itself.
+                changed = _parse_dt(change_ts.get(path))
+                if cursor_dt is None or changed is None or changed > cursor_dt:
+                    counted_items += len(items)
 
-            if limit is not None:
-                processed = processed[:limit]
+            if left_by_limit:
+                logger.info(
+                    "CISA ICS: the item limit of %d is reached: %d (advisory, CVE) items counted, every advisory read "
+                    "kept whole; %d advisory file(s) not read for their items",
+                    limit,
+                    counted_items,
+                    left_by_limit,
+                )
             # 2026-10-16: one item per CVE, whatever the order of the advisories (newest first in a
             # baseline, oldest first in an incremental run). MISPWriter keeps the first item of a value,
             # so before this a CVE named by several advisories kept one advisory's sectors only.

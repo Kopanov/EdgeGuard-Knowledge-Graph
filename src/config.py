@@ -1037,10 +1037,12 @@ NO_LIMIT_SOURCES = set()  # Empty for now - feature available but not active
 #   the stored MISP copies; a cut at 200 left revisions of older entries unseen.
 #   EDGEGUARD_KEV_MAX_EDITS_PER_RUN caps the edits; additions are not capped.
 #   cisa_ics (2026-10): a run reads the advisories changed since its cursor (minus 24 h), oldest
-#   first; the 200 limit counted (advisory, CVE) items and stopped inside the window, so an advisory
-#   naming 200 or more CVEs (350-378 on three advisories of the 2026-10-16 baseline) held the cursor
-#   at itself for good while every run succeeded. EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN (default
-#   1200 advisory files; at most 46 changed on one day in two years) is the per-run limit here.
+#   first. The 200 limit counts (advisory, CVE) items, and one advisory can name hundreds of CVEs
+#   (352 to 493 on five of the 1,030 advisories of the 2026-11-27 collection), so a run cut at 200
+#   leaves the advisories changed after a large one to later runs. Until 2026-11-28 an item limit
+#   also cut that advisory's CVEs and held the cursor at it for good while every run succeeded.
+#   EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN (default 1200 advisory files; at most 46 changed on
+#   one day in two years) is the per-run limit here.
 #   mitre (2026-10): a run downloads the ATT&CK bundle only when it changed (ETag) and pushes every
 #   technique, group, software and tactic in it. Cut at 200, a run kept about 140 of them and stored
 #   the new ETag, so every later run was answered "not modified" and the rest never arrived. The

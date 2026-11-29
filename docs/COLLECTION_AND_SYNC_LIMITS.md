@@ -34,7 +34,7 @@ Several numbers (**200**, **500**) appear across EdgeGuard docs and code. They c
 - Feodo Tracker and SSL Blacklist: `EDGEGUARD_FEODO_MAX_PER_RUN` (15,000) and `EDGEGUARD_SSLBL_MAX_PER_RUN` (20,000).
 - AbuseIPDB: `EDGEGUARD_ABUSEIPDB_MAX_PER_RUN` (10,000), the request limit of its one blacklist request per run.
 - CISA KEV: the whole catalogue every run; entries are added without a cap, and at most `EDGEGUARD_KEV_MAX_EDITS_PER_RUN` (500) stored copies are edited.
-- CISA ICS: the advisories changed since its cursor, at most `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1,200) advisory files.
+- CISA ICS: the advisories changed since its cursor, at most `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN` (1,200) advisory files. `EDGEGUARD_MAX_ENTRIES` counts the (advisory, CVE) items of the advisories changed after the cursor and is reached at the end of an advisory, which keeps all of its items ([COLLECTORS.md § 12](COLLECTORS.md#12-cisa-ics-advisories-collector)).
 - MITRE ATT&CK: the whole bundle when it changed, with no item cap.
 
 VirusTotal stays within `EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN` (60) lookups per run, below the 200, so in effect `EDGEGUARD_INCREMENTAL_LIMIT` cuts OTX, where it counts the distinct pulses modified after the cursor, oldest first, and leaves the rest to the next run ([COLLECTORS.md](COLLECTORS.md#scheduled-runs-limit-and-cursor)). `docker-compose.yml` forwards the eight source caps above (the seven `*_MAX_PER_RUN` caps and `EDGEGUARD_CISA_ICS_MAX_ADVISORIES_PER_RUN`) and `EDGEGUARD_KEV_MAX_EDITS_PER_RUN`, but not `EDGEGUARD_INCREMENTAL_LIMIT` or `EDGEGUARD_MAX_ENTRIES`, so on that deployment `.env` does not change the two generic limits.
@@ -109,6 +109,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — CISA ICS: `EDGEGUARD_MAX_ENTRIES` is reached at the end of an advisory and does not count the advisories changed at or before the cursor.
 - 2026-11-28 — Other text budgets: the 1,000-character cap is that of `CVE` descriptions; the sync writes no `Vulnerability`.
 - 2026-11-28 — `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` row: with the daily sync, `EdgeGuardNeo4jSyncStale` is 57 h at the default limit (was 122 h), and from 12 h a successful attempt that started after the next 02:00 UTC makes the next daily run skip (the 24 h skip guard is gone).
 - 2026-11-28 — Readers of a part: the sync takes an attribute's source from its tags and binds report records with `report_event_info_pattern` (the text said the sync read the source from the event name).
