@@ -523,21 +523,19 @@ groups:
         # is not counted (a retry calls no failure callback), nor is a skip (the guard, the baseline lock) or a task
         # the dagrun_timeout cut (marked skipped without a callback; EdgeGuardNeo4jSyncStale reports that). Before
         # this rule nothing read the series: EdgeGuardDAGRunFailures needs more than 3 failures in an hour, and Slack
-        # is off by default. 26 h is longer than the 24 h to the next run, so the alert stays on until about the next
-        # run's outcome, and a run that keeps failing keeps it on. Second clause, as for
-        # EdgeGuardNeo4jFullSyncRequestPending: increase() is 0 for a series that has just been created (these series
-        # are not started at zero), and the first failure of a task creates its series; "present now, absent 26 h
-        # ago" covers that first failure.
+        # is off by default. 26 h is longer than the 24 h to the next run. At the default 8 h limit of run_neo4j_sync a
+        # sync that keeps timing out fails again at most 24 h 42 min after its last failure (the next run starts when
+        # the failing one ends), so the alert stays on. From a limit of 9 h on, or when a failure that came fast is
+        # followed by a run that times out, it can clear between two failures; EdgeGuardNeo4jSyncStale, which follows
+        # the limit, reports a sync that keeps failing. increase() alone: check_sync_needed creates the series of every
+        # task of the DAG at 0 at the start of each run (_start_sync_failure_series_at_zero), so the first failure of a
+        # task is a rise. A "present now, absent 26 h ago" clause would fire for every task that ever failed after any
+        # gap in the samples 26 h earlier (an outage, a failed scrape, a new Prometheus database), since the series
+        # never go away.
         expr: |
           sum by (source, task) (
             increase(edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync", error_type="task_failure"}[26h])
           ) > 0
-          or
-          (
-            sum by (source, task) (edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync", error_type="task_failure"})
-              unless
-            sum by (source, task) (edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync", error_type="task_failure"} offset 26h)
-          )
         for: 0m
         labels:
           severity: warning

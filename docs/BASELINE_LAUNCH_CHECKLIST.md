@@ -525,8 +525,8 @@ See RUNBOOK § "Baseline launch path" for the full procedure:
 3. Watch `baseline_complete` and `baseline_release_lock`; unpause the 5
    scheduled DAGs after the lock is released, `edgeguard_neo4j_sync` last,
    after the checks on the baseline's graph (acceptance, benchmarks): it runs
-   daily at 03:00 UTC, so its first run can come an hour after the baseline
-   ends. After a failed run the lock
+   daily at 03:00 UTC, and its first run after the baseline comes at the next
+   03:00 UTC, which can be minutes after the baseline ends. After a failed run the lock
    stays until the run is resumed and succeeds or 48 h have passed, and
    until then the scheduled DAGs skip. `baseline_postcheck`, before them,
    fails the run when the graph lacks the ATT&CK links of the claims on the

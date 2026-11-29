@@ -183,9 +183,11 @@ def check_disk_space():
 
 
 # 2026-11-28: the MISP → Neo4j sync runs daily (03:00 UTC). The state file holds the start of the last successful
-# sync until the next one succeeds: at the default 8 h limit of run_neo4j_sync at most about 64 h (the successful
-# attempt, the rest of its run, the next run's two failed attempts and its third), so a start more than 3 days ago means
-# syncs have stopped. It was 7 days with the 72 h schedule. A warning only: doctor does not fail on it.
+# sync until the next one succeeds: at most 4 × L + 31 h 57 min at the limit L of run_neo4j_sync (the successful
+# attempt, the rest of its run, the next run's two failed attempts and its third), 63 h 57 min at the default 8 h. Up to
+# a limit of 10 h (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS) a start more than 3 days ago means syncs have stopped; above it a
+# run on its slowest retry path can pass 3 days, and the warning can come early. It was 7 days with the 72 h schedule.
+# A warning only: doctor does not fail on it.
 LAST_SYNC_WARN_AFTER = timedelta(days=3)
 
 

@@ -502,7 +502,8 @@ EdgeGuard-Knowledge-Graph/
 - **`edgeguard_neo4j_sync`** runs daily at 03:00 UTC, one hour after `edgeguard_daily`, and uses a `ShortCircuitOperator`
   (`check_sync_needed` / `should_run_neo4j_sync`) that skips the chain when the last sync started at or after the latest
   02:00 UTC (a baseline's or a forced sync after that day's collection) and while a baseline holds the baseline lock; at
-  the default limit a regular run is never skipped by the guard. `run_neo4j_sync`, `build_relationships` and
+  the default limit a regular run is skipped only after a run that started late, behind a long run before it (from
+  6 h 18 min late when its sync needed three attempts). `run_neo4j_sync`, `build_relationships` and
   `run_enrichment_jobs` check the lock again at their start and skip while a baseline holds it
   ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md#neo4j-sync)).
 - All `python_callable` values are direct function references (no lambdas) — lambda functions

@@ -162,9 +162,11 @@ _DAG_START_DATE = pendulum.datetime(2025, 1, 1, tz="UTC")
 #     baselines and deploys, and for the alert thresholds (prometheus/alerts.yml).
 # The 72 h timedelta schedule it replaces ran at the minute of the first unpause (about 22:30 UTC hosted, 23:50 UTC on
 # the test instance), never after the collection. ``catchup=False``: a run that fell due while the DAG was paused or
-# Airflow was down starts once, for the latest 03:00 UTC, when it resumes (also right after the deploy that replaced
-# the 72 h schedule, when that day's 03:00 UTC has passed); missed days are not replayed. ``max_active_runs=1``: a run
-# that outlasts the next 03:00 UTC makes that run start as soon as it ends.
+# Airflow was down starts once, for the latest 03:00 UTC, when it resumes; missed days are not replayed. The deploy
+# that replaced the 72 h schedule is such a case: the next run is the later of the latest 03:00 UTC at or before the
+# pull and the first 03:00 UTC after the last 72 h run, so a run starts at once whenever a 03:00 UTC has passed since
+# that run; a pull before 03:00 UTC waits only on the night right after it. ``max_active_runs=1``: a run that outlasts
+# the next 03:00 UTC makes that run start as soon as it ends.
 DAILY_COLLECTION_HOUR_UTC = 2
 NEO4J_SYNC_HOUR_UTC = 3
 DAILY_COLLECTION_SCHEDULE = f"0 {DAILY_COLLECTION_HOUR_UTC} * * *"
@@ -176,16 +178,19 @@ NEO4J_SYNC_EVERY = timedelta(days=1)
 # wall clock when the task runs (``last_daily_collection_due``; the wall clock, not the run's logical date, so a queued
 # run that starts after the next 02:00 UTC still syncs). Such a sync was a baseline's full sync, a ``force_sync`` run or
 # a run that started late. Records written after it started are read by the next 03:00 UTC run, so a record waits at
-# most about 25 h plus that run, as on a normal day. Every other run syncs. A regular 03:00 UTC run is skipped only when
-# the previous run's successful attempt started at or after 02:00 UTC the next day, 23 h after that run was due:
-# 32 min of ``check_sync_needed`` / ``neo4j_health_check`` attempts plus two failed attempts of ``run_neo4j_sync`` at
-# its limit L (``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``) with their 5 min retry delays, 32 min + 2 × (L + 5 min) >= 23 h,
-# so L >= 11 h 9 min: never at the default 8 h, and above it the data waits one more day. The former guard skipped a run
-# less than 24 h after the last sync start (``NEO4J_SYNC_MIN_GAP``): with a daily schedule it skipped the run after a
-# forced sync in the afternoon, and a shorter time guard cannot tell a forced sync from a late regular one. A
-# ``last_sync`` later than now (a clock that moved back) is treated as an unreadable state file by the guard (a
-# warning, and the run syncs) and by the sync window (the fixed ``EDGEGUARD_SYNC_INTERVAL_DAYS`` window): a window
-# starting in the future lists no event, and ``EDGEGUARD_SYNC_MIN_EVENTS`` would fail every attempt.
+# most about 25 h plus that run, as on a normal day. Every other run syncs. A regular 03:00 UTC run is skipped when the
+# previous run's successful attempt started at or after 02:00 UTC the next day, 23 h after that run was due. At the
+# latest, that attempt starts 32 min of ``check_sync_needed`` / ``neo4j_health_check`` attempts and two failed attempts
+# of ``run_neo4j_sync`` at its limit L (``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``) with their 5 min retry delays after
+# that run started: D + 32 min + 2 × (L + 5 min) >= 23 h, where D is how late the run started. A run that started on
+# time (D = 0) needs L >= 11 h 9 min. A run that waited behind the tail of the run before it (``max_active_runs=1``)
+# needs less: at the default 8 h, D >= 6 h 18 min (more when its sync needed fewer attempts). The data then waits one
+# more day. The former guard skipped a run less than 24 h after the last sync start (``NEO4J_SYNC_MIN_GAP``): with a
+# daily schedule it skipped the run after a forced sync in the afternoon, and a shorter time guard cannot tell a forced
+# sync from a late regular one. A ``last_sync`` later than now (a clock that moved back) is treated as an unreadable
+# state file by the guard (a warning, and the run syncs) and by the sync window (the fixed
+# ``EDGEGUARD_SYNC_INTERVAL_DAYS`` window): a window starting in the future lists no event, and
+# ``EDGEGUARD_SYNC_MIN_EVENTS`` would fail every attempt.
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -1540,11 +1545,31 @@ def _parse_last_sync(raw, now: datetime) -> datetime:
     return last_sync
 
 
+def _start_sync_failure_series_at_zero() -> None:
+    """Create at 0 the failure series of every task of ``edgeguard_neo4j_sync`` (2026-11-28).
+
+    ``EdgeGuardNeo4jSyncRunFailed`` reads ``edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync",
+    error_type="task_failure"}`` (counted by ``_on_task_failure``) with ``increase()`` alone. With each series at 0
+    before its task can fail, the first failure is a rise, and a gap in the scrapes raises nothing. ``check_sync_needed``
+    calls this at its start, the first task of every run, at least 10 minutes before a task's last attempt can fail
+    (two retries, 5 minutes apart). A series that exists keeps its value: the call adds 0."""
+    if not (ENABLE_PROMETHEUS_METRICS and PROMETHEUS_AVAILABLE):
+        return
+    try:
+        for task_id in neo4j_sync_dag.task_dict:
+            PIPELINE_ERRORS.labels(task=task_id, error_type="task_failure", source=neo4j_sync_dag.dag_id).inc(0)
+    except Exception as e:  # never let bookkeeping fail a task
+        logger.warning("Sync failure series not created at 0 (a first failure may raise no alert): %s", e)
+
+
 def should_run_neo4j_sync(**context):
     """Whether this run of ``edgeguard_neo4j_sync`` syncs: not while a baseline holds the lock, always
     with ``force_sync``, otherwise unless the last successful sync started at or after the latest daily
-    collection due time (``sync_needed_since``, 02:00 UTC)."""
+    collection due time (``sync_needed_since``, 02:00 UTC). It first creates the failure series of the DAG's tasks at 0
+    (``_start_sync_failure_series_at_zero``)."""
     import json
+
+    _start_sync_failure_series_at_zero()
 
     # Baseline mutex: the scheduled Neo4j sync must never run concurrently
     # with a baseline. The edgeguard_baseline DAG run runs its own full
@@ -2343,9 +2368,10 @@ neo4j_preflight_task = PythonOperator(
 
 # The limit of one run_neo4j_sync attempt. 22 h at most: three attempts, two 5 min retry delays and the
 # worst case of check_sync_needed and neo4j_health_check (32 min) must end inside the 68 h dagrun_timeout
-# (3 × 22 h + 10 min + 32 min = 66 h 42 min; 23 h would need 69 h 42 min). 2026-11-28: from 11 h 9 min on, a run
-# whose successful attempt started at or after the next 02:00 UTC makes the next run skip (``sync_needed_since``);
-# the data then waits at most one more day.
+# (3 × 22 h + 10 min + 32 min = 66 h 42 min; 23 h would need 69 h 42 min). 2026-11-28: a run whose successful attempt
+# started at or after the next 02:00 UTC makes the next run skip (``sync_needed_since``): from 11 h 9 min on also a run
+# that started on time, and at the default 8 h a run that started 6 h 18 min or more late (NEO4J_SYNC_SCHEDULE); the
+# data then waits at most one more day.
 _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS = 8
 _NEO4J_SYNC_TIMEOUT_MAX_HOURS = 22
 

@@ -1131,7 +1131,10 @@ class TestSyncStaleness:
 
     def test_the_switch_from_the_72_hour_schedule(self, dags, monkeypatch):
         """After the deploy, the DAG processor computes the next run from the last run of the 72 h schedule (22:30
-        UTC hosted). When that day's 03:00 UTC has passed, the run for it is due at once; before 03:00 it waits."""
+        UTC hosted): the later of the latest 03:00 UTC at or before now and the first 03:00 UTC after that run. A run is
+        due at once whenever a 03:00 UTC has passed since the last 72 h run. A pull before 03:00 UTC waits only on the
+        night right after that run; on the second and third night it starts a run at once, for the day before's 03:00
+        UTC (2026-11-29 review: the docs said a pull before that day's 03:00 UTC started none)."""
         sync_dag = dags["edgeguard_neo4j_sync"]
         last_delta_run = datetime(2027, 1, 4, 22, 30, tzinfo=timezone.utc)
         deploy = datetime(2027, 1, 5, 10, 0, tzinfo=timezone.utc)
@@ -1141,16 +1144,37 @@ class TestSyncStaleness:
         early = datetime(2027, 1, 5, 1, 0, tzinfo=timezone.utc)
         assert _next_run(sync_dag, monkeypatch, last=last_delta_run, now=early).run_after == datetime(
             2027, 1, 5, 3, 0, tzinfo=timezone.utc
+        ), "the night right after the 72 h run: it waits for 03:00 UTC"
+        for evenings_back in (2, 3):
+            last = last_delta_run - timedelta(days=evenings_back - 1)
+            info = _next_run(sync_dag, monkeypatch, last=last, now=early)
+            assert info.run_after == datetime(2027, 1, 4, 3, 0, tzinfo=timezone.utc) < early, evenings_back
+        # Every half hour of the three days after a 72 h run: due at once exactly when a 03:00 UTC has passed since it.
+        first_after = datetime(2027, 1, 5, 3, 0, tzinfo=timezone.utc)
+        for step in range(1, 3 * 48 + 1):
+            now = last_delta_run + timedelta(minutes=30 * step)
+            due_at_once = _next_run(sync_dag, monkeypatch, last=last_delta_run, now=now).run_after <= now
+            assert due_at_once is (first_after <= now), now
+        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
+        note = runbook.split("- **Deploying the daily schedule.**", 1)[1].split("\n- **", 1)[0]
+        assert "a run starts within a minute of the pull whenever a 03:00 UTC has passed since the last 72-hour" in (
+            " ".join(note.split())
         )
+        assert "pause `edgeguard_neo4j_sync` before it" in note
+        dag_text = " ".join((_DAGS / "edgeguard_pipeline.py").read_text().replace("#", " ").split())
+        assert "a run starts at once whenever a 03:00 UTC has passed since that run" in dag_text
+        for text in (runbook, dag_text):
+            assert "when that day's 03:00 UTC has passed" not in " ".join(text.split())
 
     @pytest.mark.parametrize("hours", range(1, 23))
     def test_a_regular_run_is_skipped_only_from_a_limit_of_12_hours(
         self, dag_module, dags, compose_metrics, monkeypatch, tmp_path, hours
     ):
-        """The previous run's sync started on its third attempt, every attempt before it at the limit: 32 min of
-        check_sync_needed / neo4j_health_check attempts plus two attempts and two retry delays after its run was due.
-        The next run (24 h later) syncs unless that start is at or after its 02:00 UTC: 32 min + 2 × (L + 5 min) >=
-        23 h, L >= 11 h 9 min. The real guard decides."""
+        """The previous run started on time and its sync started on its third attempt, every attempt before it at the
+        limit: 32 min of check_sync_needed / neo4j_health_check attempts plus two attempts and two retry delays after
+        its run was due. The next run (24 h later) syncs unless that start is at or after its 02:00 UTC: 32 min +
+        2 × (L + 5 min) >= 23 h, L >= 11 h 9 min. The real guard decides. A run that started late needs less (next
+        test)."""
         dag = dags["edgeguard_neo4j_sync"]
         sync = dag.get_task("run_neo4j_sync")
         before = _worst_run(dag.get_task("check_sync_needed")) + _worst_run(dag.get_task("neo4j_health_check"))
@@ -1165,6 +1189,49 @@ class TestSyncStaleness:
         bound = (timedelta(hours=23) - before) / sync.retries - sync.retry_delay
         assert bound == timedelta(hours=11, minutes=9)
         assert (limit < bound) is bool(starts)
+
+    def test_after_a_run_that_started_late_a_regular_run_can_be_skipped_at_the_default_limit(
+        self, dag_module, dags, compose_metrics, monkeypatch, tmp_path
+    ):
+        """2026-11-29 review: the bound above assumes the previous run started at its 03:00 UTC. Run A's sync succeeds
+        at once and the tasks after it run to their limits; run B, due at the next 03:00 UTC, starts when A ends, 7 h
+        16 min late (max_active_runs=1, the real timetable). B's guard lets it sync; with two failed attempts at the
+        default 8 h limit its third attempt starts after the next 02:00 UTC, and the real guard skips run C. Any start
+        D + 32 min + 2 × (L + 5 min) >= 23 h late does this, D >= 6 h 18 min at 8 h. The docs no longer say "never"."""
+        dag = dags["edgeguard_neo4j_sync"]
+        sync = dag.get_task("run_neo4j_sync")
+        assert sync.execution_timeout == timedelta(hours=8)
+        before = _worst_run(dag.get_task("check_sync_needed")) + _worst_run(dag.get_task("neo4j_health_check"))
+        failed = sync.retries * (sync.execution_timeout + sync.retry_delay)
+        state = tmp_path / "state"
+        a_sync = _FIRST_SYNC_RUN + timedelta(minutes=1)
+        a_end = a_sync + _tail(dag)
+        b_due = _next_run(dag, monkeypatch, last=_FIRST_SYNC_RUN, now=a_end).run_after
+        assert b_due == _FIRST_SYNC_RUN + timedelta(days=1) < a_end, "B starts when A ends"
+        assert a_end - b_due == timedelta(hours=7, minutes=16)
+        assert _sync_starts(dag_module, monkeypatch, state, [a_end], a_sync), "B syncs"
+        b_stamp = a_end + before + failed
+        c_due = b_due + timedelta(days=1)
+        assert dag_module.last_daily_collection_due(c_due) <= b_stamp < c_due, "after C's 02:00 UTC"
+        assert _sync_starts(dag_module, monkeypatch, state, [c_due + timedelta(minutes=40)], b_stamp) == [], "C skips"
+        assert _sync_starts(dag_module, monkeypatch, state, [c_due + timedelta(days=1)], b_stamp), "the next run syncs"
+
+        late = timedelta(hours=23) - before - failed
+        assert late == timedelta(hours=6, minutes=18)
+        for delay, skipped in ((late, True), (late - timedelta(minutes=1), False)):
+            stamp = b_due + delay + before + failed
+            starts = _sync_starts(dag_module, monkeypatch, state, [max(c_due, stamp + timedelta(minutes=1))], stamp)
+            assert (not starts) is skipped, delay
+        assert late < _tail(dag) - timedelta(days=1), "the tail of a run makes such a delay possible"
+        for name in (
+            "dags/edgeguard_pipeline.py",
+            "docs/RUNBOOK.md",
+            "docs/AIRFLOW_DAGS.md",
+            "docs/AIRFLOW_DAG_DESIGN.md",
+        ):
+            flat = " ".join((_ROOT / name).read_text().split("\n## History", 1)[0].replace("#", " ").split())
+            assert "6 h 18 min" in flat, name
+            assert "never at the default 8 h" not in flat and "is never skipped by the guard" not in flat, name
 
     def test_threshold_covers_the_longest_gap_of_the_schedule(
         self, dag_module, dags, compose_metrics, monkeypatch, tmp_path
@@ -1291,6 +1358,54 @@ class TestSyncStaleness:
         limit = timedelta(seconds=_label_map("edgeguard:collector_max_stale_seconds", "source")["misp_to_neo4j"])
         assert longest < limit <= longest + timedelta(hours=3), "covers the longest gap, with at most 3 h margin"
 
+    def test_the_deploy_note_warns_that_the_new_thresholds_apply_to_the_last_72_hour_sync(self):
+        """2026-11-29 review: Prometheus applies the new rules to the stamps of the last sync of the 72 h schedule,
+        and with the DAGs paused for a wipe and baseline nothing stamps them until the baseline's full sync. The 72 h
+        spacing passes both new thresholds (it stayed under the former 98 h and 122 h), so the deploy note says how
+        to silence the two alerts."""
+        spacing = timedelta(hours=72)
+        misp = timedelta(seconds=_label_map("edgeguard:collector_max_stale_seconds", "source")["misp_to_neo4j"])
+        assert misp < spacing and _stale_threshold(None) < spacing
+        assert _rule("EdgeGuardCollectionStale")["labels"]["severity"] == "critical"
+        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
+        section = runbook.split("## MISP → Neo4j sync schedule", 1)[1].split("\n## ", 1)[0]
+        assert section.index("- **Deploying the daily schedule.**") < section.index("- **Alerts at the deploy.**")
+        note = section.split("- **Alerts at the deploy.**", 1)[1].split("\n- **", 1)[0]
+        assert '`EdgeGuardCollectionStale{source="misp_to_neo4j"}` (critical)' in note
+        assert "`EdgeGuardNeo4jSyncStale`" in note and "Before you restart `prometheus`, silence both" in note
+        flat = " ".join(note.replace("\\\n", " ").split())
+        assert "amtool silence add alertname=EdgeGuardCollectionStale source=misp_to_neo4j" in flat
+        assert "amtool silence add alertname=EdgeGuardNeo4jSyncStale" in flat
+
+    def test_the_doctor_threshold_covers_the_longest_wait_between_two_stamps_up_to_a_10_hour_limit(
+        self, dag_module, dags
+    ):
+        """2026-11-29 review: ``edgeguard doctor`` warns when the state file's stamp (the start of the last successful
+        sync) is older than LAST_SYNC_WARN_AFTER. The next successful sync replaces it when it ends: at the latest the
+        stamped attempt at its limit, the rest of its run (the next run starts when it ends) and the next run's time to
+        success, 4 L + 31 h 57 min, derived from the DAG's tasks. Under 3 days up to a 10 h limit; above it a run on its
+        slowest path passes it, which the code comment and docs/CLI.md state."""
+        import edgeguard
+
+        dag = dags["edgeguard_neo4j_sync"]
+        sync = dag.get_task("run_neo4j_sync")
+        before = _worst_run(dag.get_task("check_sync_needed")) + _worst_run(dag.get_task("neo4j_health_check"))
+
+        def longest(limit: timedelta) -> timedelta:
+            time_to_success = before + (sync.retries + 1) * limit + sync.retries * sync.retry_delay
+            return limit + _tail(dag) + time_to_success
+
+        default = sync.execution_timeout
+        assert longest(default) == default + _tail(dag) + _time_to_success(dag) == timedelta(hours=63, minutes=57)
+        assert longest(default) < edgeguard.LAST_SYNC_WARN_AFTER == timedelta(days=3)
+        cap = dag_module._NEO4J_SYNC_TIMEOUT_MAX_HOURS
+        held = [h for h in range(1, cap + 1) if longest(timedelta(hours=h)) < edgeguard.LAST_SYNC_WARN_AFTER]
+        assert held == list(range(1, 11)), held
+        source = (_SRC / "edgeguard.py").read_text().split("LAST_SYNC_WARN_AFTER =", 1)[0]
+        assert "Up to a limit of 10 h" in " ".join(source.replace("#", " ").split())
+        cli = " ".join((_ROOT / "docs" / "CLI.md").read_text().split("\n## History", 1)[0].split())
+        assert "up to a limit of `run_neo4j_sync` of 10 hours" in cli
+
 
 class TestSyncRunFailedAlert:
     """2026-11-28: with the daily sync one lost run already takes the oldest record not yet in the graph to 48 h plus
@@ -1299,25 +1414,47 @@ class TestSyncRunFailedAlert:
 
     _SELECTOR = 'edgeguard_pipeline_errors_total{source="edgeguard_neo4j_sync", error_type="task_failure"}'
 
-    def test_the_rule_reads_the_series_the_failure_callbacks_count(
-        self, dag_module, dags, compose_metrics, monkeypatch
-    ):
-        sync_dag = dags["edgeguard_neo4j_sync"]
-        monkeypatch.setattr(dag_module, "PIPELINE_ERRORS", metrics_server.PIPELINE_ERRORS, raising=False)
+    @pytest.fixture()
+    def errors(self, dag_module, compose_metrics, monkeypatch):
+        """The failure counter in a registry of its own, bound where the DAG module reads it (Slack off), so every
+        value starts from nothing whatever the suite ran before. ``value(task)`` reads one series."""
+        from prometheus_client import CollectorRegistry, Counter
+
+        registry = CollectorRegistry()
+        counter = Counter(
+            "edgeguard_pipeline_errors_total",
+            "Total pipeline errors",
+            ["task", "error_type", "source"],
+            registry=registry,
+        )
+        monkeypatch.setattr(dag_module, "PIPELINE_ERRORS", counter, raising=False)
         monkeypatch.setattr(dag_module, "ENABLE_SLACK_ALERTS", False)
+
+        def value(task_id: str, error_type: str = "task_failure"):
+            labels = {"task": task_id, "error_type": error_type, "source": "edgeguard_neo4j_sync"}
+            return registry.get_sample_value("edgeguard_pipeline_errors_total", labels)
+
+        return SimpleNamespace(counter=counter, value=value)
+
+    @staticmethod
+    def _fail(sync_dag, task) -> None:
+        """Each of the task's own failure callbacks, as Airflow calls them once the task has failed for good."""
+        context = {"dag": sync_dag, "task_instance": SimpleNamespace(task_id=task.task_id), "exception": "scripted"}
+        callback = task.on_failure_callback
+        assert callback, task.task_id
+        for cb in callback if isinstance(callback, list) else [callback]:
+            cb(context)
+
+    def test_the_rule_reads_the_series_the_failure_callbacks_count(self, dag_module, dags, errors):
+        sync_dag = dags["edgeguard_neo4j_sync"]
         for task_id in ("build_relationships", "run_neo4j_sync"):
-            labels = {"task": task_id, "error_type": "task_failure", "source": sync_dag.dag_id}
-            before = _sample("edgeguard_pipeline_errors_total", labels) or 0
-            context = {"dag": sync_dag, "task_instance": SimpleNamespace(task_id=task_id), "exception": "scripted"}
-            # Each task's own failure callback, as Airflow calls it once the task has failed for good.
-            callback = sync_dag.get_task(task_id).on_failure_callback
-            for cb in callback if isinstance(callback, list) else [callback]:
-                cb(context)
-            assert _sample("edgeguard_pipeline_errors_total", labels) == before + 1, task_id
+            before = errors.value(task_id) or 0
+            self._fail(sync_dag, sync_dag.get_task(task_id))
+            assert errors.value(task_id) == before + 1, task_id
 
         rule = _rule("EdgeGuardNeo4jSyncRunFailed")
         selectors = re.findall(r"\b(edgeguard_\w+)\{([^}]*)\}", rule["expr"])
-        assert len(selectors) == 3, "the increase clause and both sides of the first-failure clause"
+        assert len(selectors) == 1, "the increase clause alone"
         for metric, matchers in selectors:
             assert metric == "edgeguard_pipeline_errors_total"
             assert dict(re.findall(r'(\w+)="([^"]*)"', matchers)) == {
@@ -1325,29 +1462,85 @@ class TestSyncRunFailedAlert:
                 "error_type": "task_failure",
             }
 
-    def test_every_task_of_the_sync_dag_counts_its_failure_and_a_retry_does_not(self, dags):
-        """The common callback runs once per task after its last attempt (a retry calls on_retry_callback, which no
-        task sets), so a task that succeeds on a retry raises no alert."""
+    def test_every_task_of_the_sync_dag_counts_its_failure_and_a_retry_does_not(self, dag_module, dags, errors):
+        """Every task's failure callbacks add 1 to its own series once it has failed for good (2026-11-29 review: the
+        test checked only that a callback was set, so a callback that counts nothing passed). A retry calls
+        on_retry_callback, which no task sets, so a task that succeeds on a retry raises no alert."""
         sync_dag = dags["edgeguard_neo4j_sync"]
+        assert len(sync_dag.tasks) == 6
         for task in sync_dag.tasks:
-            callback = task.on_failure_callback
-            assert callback, task.task_id
             assert not task.on_retry_callback, task.task_id
-        source = (_DAGS / "edgeguard_pipeline.py").read_text()
-        body = source.split("def _on_neo4j_sync_failure(", 1)[1].split("\ndef ", 1)[0]
-        assert "_on_task_failure(context)" in body, "run_neo4j_sync's own callback counts the failure first"
+            before = errors.value(task.task_id) or 0
+            self._fail(sync_dag, task)
+            assert errors.value(task.task_id) == before + 1, task.task_id
+            assert errors.value(task.task_id, "full_sync_request_pending") in (None, 0), task.task_id
 
-    def test_the_first_failure_fires_and_the_window_outlasts_the_next_run(self, dag_module, dags, monkeypatch):
+    def test_check_sync_needed_creates_the_failure_series_of_every_task_at_zero(
+        self, dag_module, dags, errors, monkeypatch, tmp_path
+    ):
+        """2026-11-29 review: the rule reads the series with increase() alone, so each must exist at 0 before its task
+        can fail. The first task of every run creates them, also in a run the guard skips; a series that exists keeps
+        its value. The former "present now, absent 26 h ago" clause fired for every task that ever failed after any gap
+        in the samples 26 h earlier, since the series never go away."""
+        sync_dag = dags["edgeguard_neo4j_sync"]
+        task_ids = [t.task_id for t in sync_dag.tasks]
+        check = sync_dag.get_task("check_sync_needed")
+        assert sync_dag.roots == [check], "the first task of every run"
+        assert [errors.value(t) for t in task_ids] == [None] * len(task_ids)
+        monkeypatch.setattr(dag_module, "_utcnow", lambda: _FIRST_SYNC_RUN)
+        _write_state(tmp_path / "state", _FIRST_SYNC_RUN - timedelta(minutes=30))
+        assert check.python_callable() is False, "a run the guard skips"
+        assert {t: errors.value(t) for t in task_ids} == dict.fromkeys(task_ids, 0.0)
+        self._fail(sync_dag, sync_dag.get_task("build_relationships"))
+        assert check.python_callable() is False
+        assert errors.value("build_relationships") == 1, "a series that exists keeps its value"
+        retries = {t.task_id: t.retries for t in sync_dag.tasks}
+        assert min(retries.values()) >= 1, "a last attempt fails at least one retry delay after the series exist"
+
+    def test_the_first_failure_fires_and_the_window_outlasts_the_next_failure_at_the_default_limit(
+        self, dag_module, dags, monkeypatch
+    ):
+        """26 h outlast the 24 h to the next run. A sync that keeps timing out: its run ends at the last failure, and
+        the next run, due at a 03:00 UTC that has passed, starts at once (the real timetable), so two failures are one
+        failing run apart, or 24 h when that run ends before the next 03:00 UTC. That stays inside the window up to the
+        default 8 h limit only (2026-11-29 review: the comment said a run that keeps failing keeps it on at any limit);
+        the comment and the docs say so."""
         rule = _rule("EdgeGuardNeo4jSyncRunFailed")
         selector = self._SELECTOR
-        assert _norm(rule["expr"]) == (
-            f"sum by (source, task) ( increase({selector}[26h]) ) > 0 or "
-            f"( sum by (source, task) ({selector}) unless sum by (source, task) ({selector} offset 26h) )"
-        ), "increase() is 0 for a new series: the second clause catches the first failure"
+        assert _norm(rule["expr"]) == f"sum by (source, task) ( increase({selector}[26h]) ) > 0", (
+            "increase() alone: the series start at 0 (check_sync_needed)"
+        )
         assert rule["for"] == "0m" and rule["labels"] == {"severity": "warning", "component": "neo4j"}
-        runs = _timetable_runs(dags["edgeguard_neo4j_sync"], monkeypatch, _FIRST_SYNC_RUN, 2)
-        window = timedelta(hours=26)
-        assert runs[1] - runs[0] < window < 2 * (runs[1] - runs[0]), "on until about the next run's outcome"
+        window = timedelta(hours=int(re.search(r"\[(\d+)h\]", rule["expr"]).group(1)))
+        dag = dags["edgeguard_neo4j_sync"]
+        runs = _timetable_runs(dag, monkeypatch, _FIRST_SYNC_RUN, 2)
+        assert runs[1] - runs[0] < window, "longer than the 24 h to the next run"
+        sync = dag.get_task("run_neo4j_sync")
+        before = _worst_run(dag.get_task("check_sync_needed")) + _worst_run(dag.get_task("neo4j_health_check"))
+
+        def between_failures(limit: timedelta) -> timedelta:
+            end = _FIRST_SYNC_RUN + before + (sync.retries + 1) * limit + sync.retries * sync.retry_delay
+            nxt = _next_run(dag, monkeypatch, last=_FIRST_SYNC_RUN, now=end).run_after
+            return max(nxt, end) - _FIRST_SYNC_RUN
+
+        assert between_failures(sync.execution_timeout) == timedelta(hours=24, minutes=42) < window
+        cap = dag_module._NEO4J_SYNC_TIMEOUT_MAX_HOURS
+        held = [h for h in range(1, cap + 1) if between_failures(timedelta(hours=h)) < window]
+        assert held == list(range(1, 9)), held
+        comment = (_ROOT / "prometheus" / "alerts.yml").read_text().split("- alert: EdgeGuardNeo4jSyncRunFailed", 1)[1]
+        comment = " ".join(comment.split("expr:", 1)[0].replace("#", " ").split())
+        assert "At the default 8 h limit of run_neo4j_sync a sync that keeps timing out fails again" in comment
+        assert "From a limit of 9 h on" in comment and "keeps it on" not in comment
+        row = next(
+            line
+            for line in (_ROOT / "docs" / "PROMETHEUS_SETUP.md").read_text().splitlines()
+            if line.startswith("| `EdgeGuardNeo4jSyncRunFailed` |")
+        )
+        runbook = (_ROOT / "docs" / "RUNBOOK.md").read_text()
+        schedule = runbook.split("## MISP → Neo4j sync schedule", 1)[1].split("\n## ", 1)[0]
+        for text in (row, schedule):
+            assert "from a limit of 9 hours" in text
+        assert "appeared for the first time" not in row
         assert "{{ $labels.task }}" in rule["annotations"]["summary"]
         assert "clears 26 hours after the last failure" in rule["annotations"]["description"]
 

@@ -270,6 +270,44 @@ class TestShouldRunNeo4jSyncCadence:
         (isolated_state / "edgeguard_last_neo4j_sync.json").write_text("{not json")
         assert dag_module.should_run_neo4j_sync() is True
 
+    def test_runs_when_last_sync_is_not_a_time(self, dag_module, isolated_state, clock, caplog):
+        """2026-11-28: a ``last_sync`` that is no string (a hand-edited or damaged file that is still JSON) counts as an
+        unreadable state file: an error line, and the run syncs. It raised TypeError, which failed every attempt of
+        every daily run (2026-11-29 review: no test wrote such a file)."""
+        isolated_state.mkdir(mode=0o700, exist_ok=True)
+        for value in (None, 1732838400, ["2026-11-20T03:00:00+00:00"]):
+            (isolated_state / "edgeguard_last_neo4j_sync.json").write_text(json.dumps({"last_sync": value}))
+            caplog.clear()
+            with caplog.at_level(logging.ERROR):
+                assert dag_module.should_run_neo4j_sync() is True, value
+            assert any("last_sync is not a time" in r.getMessage() for r in caplog.records), value
+
+    def test_the_first_sync_after_a_baseline_can_come_minutes_after_it_ends(
+        self, dag_module, isolated_state, clock, monkeypatch
+    ):
+        """2026-11-29 review: the docs said the first daily sync can come an hour after the baseline ends. The
+        baseline's full sync started at 01:59 UTC and its lock was released at 02:58 UTC (59 min from the full sync to
+        the release on the test instance's 730-day baselines): while the lock is held the guard skips, and the 03:00
+        UTC run, two minutes after the end, syncs. Nothing holds a sync back after the lock is released."""
+        import baseline_lock
+
+        monkeypatch.delenv("EDGEGUARD_BASELINE_LOCK_MAX_AGE_SEC", raising=False)
+        _write_state(isolated_state, _at(0, 1, 59))
+        assert baseline_lock.acquire_baseline_lock()
+        try:
+            clock.now = _at(0, 2, 30)
+            assert dag_module.should_run_neo4j_sync() is False, "the lock is held"
+        finally:
+            baseline_lock.release_baseline_lock()
+        baseline_end = _at(0, 2, 58)
+        clock.now = _at(0, dag_module.NEO4J_SYNC_HOUR_UTC)
+        assert dag_module.should_run_neo4j_sync() is True
+        assert clock.now - baseline_end == timedelta(minutes=2)
+        for path in ("README.md", "docs/RUNBOOK.md", "docs/BASELINE_LAUNCH_CHECKLIST.md"):
+            flat = " ".join(_read(path).split("\n## History", 1)[0].split())
+            assert "an hour after the baseline ends" not in flat, path
+            assert "which can be minutes after the baseline ends" in flat, path
+
 
 # ---------------------------------------------------------------------------
 # Fix 1b — run_neo4j_sync stamps START time and derives `since` from state
@@ -560,6 +598,22 @@ class TestRunNeo4jSyncWindowAndStamp:
             (args, kwargs) = jobs[-1]
             assert len(args) == 1 and isinstance(args[0], _Client) and kwargs == {}, due
         assert not [k for k in keys if "AGING" in str(k).upper()], keys
+
+    def test_a_last_sync_that_is_not_a_time_falls_back_to_the_fixed_window(
+        self, dag_module, isolated_state, fake_sync_module, monkeypatch
+    ):
+        """2026-11-28: the window reads a ``last_sync`` that is no string as an unreadable file: the fixed window. The
+        ``report_nodes`` marker is in the file, since without it the run is a full sync before the window is read
+        (2026-11-29 review: it raised TypeError, which the window's fallback did not catch)."""
+        isolated_state.mkdir(mode=0o700, exist_ok=True)
+        for value in (None, 1732838400):
+            state_file = isolated_state / "edgeguard_last_neo4j_sync.json"
+            state_file.write_text(json.dumps({"last_sync": value, "report_nodes": 3}))
+            _FakeSync.captured = {}
+            self._run(dag_module, monkeypatch)
+            assert _FakeSync.captured["incremental"] is True, value
+            assert _FakeSync.captured["since"] is None, value
+            assert isinstance(json.loads(state_file.read_text())["last_sync"], str), "the run stamps its start"
 
     def test_corrupt_state_file_falls_back_to_fixed_window(
         self, dag_module, isolated_state, fake_sync_module, monkeypatch
