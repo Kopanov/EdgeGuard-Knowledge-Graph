@@ -284,6 +284,13 @@ _INDICATOR_RECENCY = "coalesce(n.last_reported_at, n.first_imported_at)"
 # rewritten above an indicator reported in the latest run: the two clocks cannot be compared.
 _ZONE_RECENCY = "coalesce(n.last_reported_at, n.first_imported_at, n.created_at)"
 
+# 2026-11-29: the node lists that read ``Campaign`` nodes (``/zone/{zone}`` and the default branch of the
+# natural-language ``/query``) read a campaign only when its own ``tlp`` is open (``campaign_evidence.open_tlp``: no
+# ``tlp``, or white, clear or green). A campaign takes the most restrictive level of the links it rests on, and its
+# counts per actor (``malware_count``, ``indicator_count``) and dates would tell what a restricted claim says; so a
+# restricted campaign is neither listed nor counted in a total. Nodes of the other labels keep their own ``tlp``.
+_OPEN_CAMPAIGN_NODE = "(NOT n:Campaign OR " + open_tlp("n") + ")"
+
 # 2026-10-16: of a CVE's nodes (``:CVE`` from ``merge_cve``; a ``:Vulnerability`` that EdgeGuard created
 # before 2026-04 or enriched, ResilMesh's finding otherwise, which the readers' filter leaves out), the description the source ranking keeps
 # (``description_ranking.CVE_DESCRIPTIONS``), as ``[rank, description_source, description]``: the
@@ -941,7 +948,9 @@ async def query_threats(request: Request, q: ThreatQuery):
     """
     Natural language query endpoint.
 
-    Translates natural language queries to Cypher and returns enriched results.
+    Translates natural language queries to Cypher and returns enriched results. 2026-11-29: a
+    campaign whose own TLP is restricted (amber, amber+strict, red) is never returned
+    (``_OPEN_CAMPAIGN_NODE``).
 
     Examples:
     - "Show me all high severity CVEs"
@@ -1201,14 +1210,19 @@ async def get_zone_threats(
     """
     Get threats for a specific zone/sector.
 
-    Returns all threat intelligence relevant to the specified zone.
+    Returns all threat intelligence relevant to the specified zone. 2026-11-29: a campaign whose own
+    TLP is restricted (amber, amber+strict, red) is neither listed nor counted in ``summary``
+    (``_OPEN_CAMPAIGN_NODE``).
     """
     _require_neo4j()
 
     try:
         with neo4j_client.driver.session() as session:
-            # Build query with optional severity filter
-            where_clause = "$zone IN n.zone AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+            # Build query with optional severity filter; a restricted campaign is left out (``_OPEN_CAMPAIGN_NODE``).
+            where_clause = (
+                "$zone IN n.zone AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true) AND "
+                + _OPEN_CAMPAIGN_NODE
+            )
             if severity:
                 where_clause += " AND n.severity = $severity"
 
@@ -1232,10 +1246,11 @@ async def get_zone_threats(
             threats = [_node_props(r["n"]) for r in result]
 
             # Get summary stats
-            summary_query = """
+            summary_query = f"""
                 MATCH (n)
                 WHERE (n:Indicator OR n:Vulnerability OR n:CVE OR n:Malware OR n:ThreatActor OR n:Technique OR n:Campaign)
                   AND $zone IN n.zone AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)
+                  AND {_OPEN_CAMPAIGN_NODE}
                 RETURN
                     count(n) as total,
                     count(CASE WHEN n.severity = 'CRITICAL' THEN 1 END) as critical,
@@ -2865,10 +2880,12 @@ def _parse_natural_language(query: str, zone: Optional[str] = None) -> str:
 
         return base_query + " RETURN n LIMIT $limit"
 
-    # Default: search across labeled threat-intel nodes (avoid full-graph scan)
+    # Default: search across labeled threat-intel nodes (avoid full-graph scan); a campaign only when its own TLP
+    # is open (``_OPEN_CAMPAIGN_NODE``, 2026-11-29).
     base_query = (
         "MATCH (n) WHERE (n:Indicator OR n:Vulnerability OR n:CVE OR n:Malware OR "
         "n:ThreatActor OR n:Technique OR n:Campaign) AND (n.edgeguard_managed = true OR n.edgeguard_enriched = true)"
+        " AND " + _OPEN_CAMPAIGN_NODE
     )
     if zone:
         base_query += " AND $zone IN n.zone"

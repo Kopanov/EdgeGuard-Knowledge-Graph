@@ -598,7 +598,7 @@ _TLP_NODES = {
     "malware": ("Malware", {"name": "emotet", "tlp": "green"}),
     "techniques": ("Technique", {"mitre_id": "T1059", "name": "CLI", "tlp": "white"}),
     "tactics": ("Tactic", {"mitre_id": "TA0002", "name": "Execution", "tlp": "clear"}),
-    "campaigns": ("Campaign", {"name": "apt28 campaign", "tlp": "red"}),
+    "campaigns": ("Campaign", {"name": "apt28 campaign", "tlp": "green"}),  # a restricted campaign is not listed
     "tools": ("Tool", {"mitre_id": "S0002", "name": "mimikatz", "tlp": "amber+strict"}),
     "indicators": ("Indicator", {"value": "203.0.113.5", "indicator_type": "ipv4", "tlp": "amber"}),
     "vulnerabilities": ("CVE", {"cve_id": "CVE-2021-44228", "tlp": "white"}),

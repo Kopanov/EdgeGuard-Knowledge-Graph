@@ -68,7 +68,9 @@ only ``SHARED_MALWARE_QUERY`` reads here), so they also run inside the double-qu
 
 ``open_tlp`` is also the API's rule for links and campaigns (2026-11-29): the REST actor summary, the actors and
 attacks views of ``/graph/explore``, ``/search/indicator`` (``query_api``) and the alert enrichment
-(``alert_processor``) read a link only when it is open, and a campaign only when its own ``tlp`` is open.
+(``alert_processor``) read a link only when it is open, and a campaign only when its own ``tlp`` is open; the node
+lists that read campaigns (``/zone/{zone}``, the natural-language ``/query`` and the GraphQL ``campaigns`` list) list
+and count a campaign only when its own ``tlp`` is open.
 """
 
 from __future__ import annotations
@@ -225,8 +227,8 @@ def open_tlp(link: str) -> str:
     ``report_records.PUBLIC_TLP`` (white, clear, green), compared without case as ``neo4j_client`` ranks
     levels. Amber, amber+strict, red and any other value are not open. It holds quotes, so it is never read
     by a statement of ``apoc.periodic.iterate``: ``SHARED_MALWARE_QUERY`` reads it, and (2026-11-29) the API
-    readers (``query_api``, ``alert_processor``) gate links and campaigns with it, a node variable in place of
-    a link."""
+    readers (``query_api``, ``alert_processor``, ``graphql_api``) gate links and campaigns with it, a node variable
+    in place of a link."""
     levels = ", ".join(f"'{level}'" for level in sorted(PUBLIC_TLP))
     return f"({link}.tlp IS NULL OR toLower(toString({link}.tlp)) IN [{levels}])"
 

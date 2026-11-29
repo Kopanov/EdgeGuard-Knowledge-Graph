@@ -10,7 +10,9 @@ report projection shows a restricted report with ids, dates and counts only.
 These tests read the statements as they run: a relationship pattern without a variable, or a variable that no
 ``open_tlp`` reads, fails, so a traversal added later must take the gate. What the gate does on a graph is in
 ``tests/test_api_restricted_links_gate_neo4j.py``. GraphQL follows none of these links: a test pins the
-relationship types its resolvers read.
+relationship types its resolvers read. The node lists that read ``Campaign`` nodes (``/zone/{zone}``, the
+natural-language ``/query`` and the GraphQL ``campaigns`` list) list and count a campaign only when its own level is
+open.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ os.environ.setdefault("EDGEGUARD_ENV", "dev")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import graphql_api  # noqa: E402
 import query_api  # noqa: E402
 import report_links  # noqa: E402
 import report_records  # noqa: E402
@@ -249,10 +252,73 @@ def test_the_alert_enrichment_gates_every_link_it_follows_to_a_fact():
 
 
 def test_graphql_follows_no_link_that_carries_a_tlp():
-    """GraphQL serves nodes with their own ``tlp``; its report lists come from ``report_queries`` (open reports only,
-    B61). Its own statements follow only a CVE's CVSS sub-nodes, which carry no level. A traversal added later needs
-    the gate of the REST routes and a line here."""
+    """GraphQL serves nodes with their own ``tlp`` and lists open campaigns only (section 6). Its report statements
+    come from ``report_queries``, and a restricted report's link lists are null. Its own statements follow only a
+    CVE's CVSS sub-nodes, which carry no level. A traversal added later needs the gate of the REST routes and a line
+    here."""
     source = (_ROOT / "src" / "graphql_api.py").read_text(encoding="utf-8")
     types = {t for _var, ts in _patterns(source) for t in ts}
     assert types == {"HAS_CVSS_v40", "HAS_CVSS_v31", "HAS_CVSS_v30", "HAS_CVSS_v2"}
     assert not [var for var, ts in _patterns(source) if not ts], "an untyped traversal in GraphQL"
+
+
+# ---------------------------------------------------------------------------
+# 6. The node lists that read campaigns: /zone/{zone}, the natural-language /query, GraphQL campaigns
+# ---------------------------------------------------------------------------
+
+_OPEN_CAMPAIGN = f"(NOT n:Campaign OR {open_tlp('n')})"
+
+
+def _reads_campaigns(statement: str) -> bool:
+    """The statement reads ``Campaign`` nodes other than in the gate itself."""
+    return "n:Campaign" in statement.replace(_OPEN_CAMPAIGN, "")
+
+
+class _ZoneSession(_Session):
+    def run(self, query, **params):
+        self.calls.append((query, params))
+        if "count(n) as total" in query:
+            return _Result([{"total": 0, "critical": 0, "high": 0, "medium": 0, "low": 0}])
+        return _Result()
+
+
+@pytest.mark.parametrize("severity", ["", "?severity=high"])
+def test_the_zone_route_lists_and_counts_a_campaign_only_when_its_own_tlp_is_open(monkeypatch, severity):
+    """The list and the summary both read campaigns; each reads one only when its own level is open, so a restricted
+    campaign is neither listed nor counted in ``summary``."""
+    session = _ZoneSession()
+    assert _rest(monkeypatch, session).get(f"/zone/energy{severity}").status_code == 200
+    statements = [query for query, _params in session.calls]
+    assert len(statements) == 2
+    for statement in statements:
+        assert _reads_campaigns(statement), "the premise of the test is wrong: the statement reads no campaign"
+        assert _OPEN_CAMPAIGN in statement
+
+
+@pytest.mark.parametrize(
+    "text, zone", [("show campaigns", None), ("show campaigns", "energy"), ("finance threats", "finance")]
+)
+def test_the_natural_language_query_returns_a_campaign_only_when_its_own_tlp_is_open(text, zone):
+    cypher = query_api._parse_natural_language(text, zone)
+    assert _reads_campaigns(cypher)
+    assert _OPEN_CAMPAIGN in cypher
+
+
+@pytest.mark.parametrize(
+    "text", ["critical cves", "apt actors", "malicious ip", "domain list", "hash list", "indicators"]
+)
+def test_the_other_natural_language_branches_read_no_campaign(text):
+    assert "Campaign" not in query_api._parse_natural_language(text, "energy")
+
+
+@pytest.mark.parametrize(
+    "query", ["{ campaigns { name } }", '{ campaigns(filter: {zone: "energy", limit: 500}) { name tlp } }']
+)
+def test_graphql_lists_a_campaign_only_when_its_own_tlp_is_open(monkeypatch, query):
+    session = _Session()
+    monkeypatch.setattr(graphql_api, "_client", _Client(session))
+    result = graphql_api.schema.execute_sync(query)
+    assert result.errors is None, result.errors
+    ((statement, _params),) = session.calls
+    assert "MATCH (n:Campaign)" in statement
+    assert open_tlp("n") in statement

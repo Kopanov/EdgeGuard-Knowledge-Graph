@@ -18,6 +18,11 @@ threat actors those families are attributed to and the ATT&CK techniques the act
 confidence, first / last seen and zones, and recommendations generated from those fields. The demo
 hands alerts to that code and prints the response as JSON.
 
+**Open links only.** Each link counts only when it has no `tlp` or is white, clear or green. A
+restricted link (amber, amber+strict, red, such as a curated claim at that level) adds no item and
+no count. So an actor can show fewer techniques than its `EMPLOYS_TECHNIQUE` links
+([TECHNICAL_SPEC.md](TECHNICAL_SPEC.md), "Restricted links").
+
 **CVEs from the graph: named in the same report.** The enrichment also lists the CVEs the graph
 links to the indicator, each with the `evidence` of its links. An indicator and a CVE named in the
 same OTX report are linked as `(Indicator)-[:INDICATES]->(CVE)` (`match_type` `otx_pulse`, meaning
@@ -57,7 +62,8 @@ LIMIT 5
   `(Indicator)-[:INDICATES]->(Malware)`, `(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)`,
   `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)`, `(Indicator)-[:EXPLOITS]->(CVE | Vulnerability)`,
   `(Indicator)-[:INDICATES]->(CVE)`, the indicator's `SOURCED_FROM` edges (first / last seen as the
-  sources report them) and its `zone` list. Techniques are those of the attributed actors; the
+  sources report them) and its `zone` list. Each of the five fact patterns is read through open
+  links only (above). Techniques are those of the attributed actors; the
   indicator's own `USES_TECHNIQUE` links and the malware's `IMPLEMENTS_TECHNIQUE` links are not part
   of the enrichment. The `EXPLOITS` pattern finds nothing on a graph the collectors built; the CVEs
   come from `INDICATES` (see "CVEs from the graph: named in the same report" above).
@@ -283,7 +289,8 @@ curl -H "X-API-Key: $EDGEGUARD_API_KEY" \
 
 The profile, attributed malware (up to 10), the malware the actor uses (`malware_used`, up to 10;
 a campaign rests on either link), employed techniques (up to 15) and the campaigns the actor runs
-(up to 5), each with its total count. The name is matched case-insensitively and
+(up to 5), each with its total count. Only open links and campaigns whose own TLP is open count;
+a restricted one is neither listed nor counted. The name is matched case-insensitively and
 through aliases; URL-encode spaces (`Lazarus%20Group`).
 
 ### 5. GraphQL: vulnerabilities
@@ -339,10 +346,11 @@ lines were written, how many keys were skipped (URL and IPv6 keys contain `:`) a
 
 ---
 
-_Last updated: 2026-11-02_
+_Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — Alert enrichment and actor summary: open links only (no `tlp`, or white, clear or green); a restricted link or campaign adds no item and no count.
 - 2026-11-02 — Alert enrichment sample: `last_updated` takes per source its own date first (last-seen claim, else a report earlier than the MISP record time, else the first-seen claim, else the latest report; it named the last-seen claim, else the latest report), and `known_malware[].family` is null, as no writer sets `Malware.family` (it showed a family value).
 - 2026-11-02 — `edgeguard stats --misp` counts each event once on a MISP that answers the whole listing on every page (with 500 or more EdgeGuard events it would have counted the listing once per page, up to 200 pages).
 - 2026-10-25 — `edgeguard stats --misp`: a `-part<N>` event (`EDGEGUARD_MISP_EVENT_SPLIT_ABOVE`) counts under its source.

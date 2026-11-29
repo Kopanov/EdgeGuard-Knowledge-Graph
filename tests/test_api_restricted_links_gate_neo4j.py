@@ -1,22 +1,25 @@
 """Restricted links and campaigns stay out of the API answers, on a real Neo4j (2026-11-29).
 
-Only curated claims and the campaign links built on them carry ``r.tlp`` today. A link counts in an answer only
-when it is open (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green, compared without case), and a
-campaign only when its own ``tlp`` is open. A restricted link (amber, amber+strict, red) or campaign is neither
-listed nor counted in four places: the REST actor summary, the ``/graph/explore`` views, ``/search/indicator`` and
-the alert enrichment. A report's own link stays in ``/search/indicator``: the report projection shows a restricted
-report with ids, dates and counts only.
+Curated claims, the campaign links built on them and a report's own links carry ``r.tlp``; a link built from a feed
+record carries none. A link counts in an answer only when it is open (``campaign_evidence.open_tlp``: no ``tlp``, or
+white, clear or green, compared without case), and a campaign only when its own ``tlp`` is open. A restricted link
+(amber, amber+strict, red) or campaign is neither listed nor counted in four places: the REST actor summary, the
+``/graph/explore`` views, ``/search/indicator`` and the alert enrichment. A report's own link stays in
+``/search/indicator``: the report projection shows a restricted report with ids, dates and counts only. The node lists
+that read campaigns (``/zone/{zone}``, the natural-language ``/query``, the GraphQL ``campaigns`` list) list and count
+a campaign only when its own ``tlp`` is open.
 
 The fixture puts an open link next to each restricted one: open, white and green techniques beside amber,
 amber+strict and RED ones (a technique an open partner edge also joins stays listed), a green and an amber
 ``USES_MALWARE``, an open and an amber ``ATTRIBUTED_TO``, an open and a white campaign beside an amber campaign
 (amber ``RUNS`` and ``PART_OF_CAMPAIGN``), an amber campaign behind open links and an open campaign behind red links,
 an open and an amber ``INDICATES`` (the amber one leads on to an actor through an open ``ATTRIBUTED_TO``), an open and
-a red ``EXPLOITS``, and an amber report that lists the indicator.
+a red ``EXPLOITS``, an amber report that lists the indicator, and an amber ``IN_TACTIC`` beside the open one (no writer
+gives one today; the actors view must neither draw nor count it). Every campaign is in the zone ``energy``.
 
 The acceptance checks 17z1 and 17z2 (``scripts/verify_fresh_baseline.py``) run here on their own fixture: an amber,
-a red and a report node without ``tlp`` beside a white one, and links that cite them in each way the checks tell
-apart.
+a red and a report node without ``tlp`` beside a white report and a white advisory, and links that cite them in each
+way the checks tell apart.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes only
 nodes labelled ``EdgeGuardIT``, refuses any other node.
@@ -45,18 +48,20 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 SCRIPT = TESTS.parent / "scripts" / "verify_fresh_baseline.py"
 
 
-def _query_api():
-    """``query_api`` refuses to import as production without an API key; the CI job sets no ``EDGEGUARD_ENV``."""
+def _api_modules():
+    """``query_api`` and ``graphql_api`` refuse to import as production without an API key; the CI job sets no
+    ``EDGEGUARD_ENV``."""
     previous = os.environ.get("EDGEGUARD_ENV")
     os.environ["EDGEGUARD_ENV"] = "dev"
     try:
+        import graphql_api
         import query_api
     finally:
         if previous is None:
             os.environ.pop("EDGEGUARD_ENV", None)
         else:
             os.environ["EDGEGUARD_ENV"] = previous
-    return query_api
+    return query_api, graphql_api
 
 
 @pytest.fixture(scope="module")
@@ -79,19 +84,22 @@ CREATE (ug:Malware:{LABEL} {{name: 'used green', uuid: 'g-ug', edgeguard_managed
 CREATE (ua:Malware:{LABEL} {{name: 'used amber', uuid: 'g-ua', edgeguard_managed: true}})
 CREATE (mx:Malware:{LABEL} {{name: 'amber indicated', uuid: 'g-mx', edgeguard_managed: true}})
 CREATE (ta:Tactic:{LABEL} {{mitre_id: 'TA0001', name: 'Initial Access', uuid: 'g-ta', edgeguard_managed: true}})
+CREATE (ta2:Tactic:{LABEL} {{mitre_id: 'TA0002', name: 'Execution', uuid: 'g-ta2', edgeguard_managed: true}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: 'gate.example', uuid: 'g-i', edgeguard_managed: true,
         zone: ['energy'], active: true}})
 CREATE (cvo:CVE:{LABEL} {{cve_id: 'CVE-2024-0001', uuid: 'g-cvo', edgeguard_managed: true, cvss_score: 7.5,
         severity: 'HIGH'}})
 CREATE (cva:CVE:{LABEL} {{cve_id: 'CVE-2024-0002', uuid: 'g-cva', edgeguard_managed: true, cvss_score: 9.8,
         severity: 'CRITICAL'}})
-CREATE (co:Campaign:{LABEL} {{name: 'gate actor campaign', uuid: 'g-co', edgeguard_managed: true}})
-CREATE (cw:Campaign:{LABEL} {{name: 'gate actor white campaign', uuid: 'g-cw', edgeguard_managed: true, tlp: 'white'}})
+CREATE (co:Campaign:{LABEL} {{name: 'gate actor campaign', uuid: 'g-co', edgeguard_managed: true, zone: ['energy']}})
+CREATE (cw:Campaign:{LABEL} {{name: 'gate actor white campaign', uuid: 'g-cw', edgeguard_managed: true, tlp: 'white',
+        zone: ['energy']}})
 CREATE (cam:Campaign:{LABEL} {{name: 'gate actor amber campaign', uuid: 'g-cam', edgeguard_managed: true,
-        tlp: 'amber'}})
+        tlp: 'amber', zone: ['energy'], actor_name: 'gate actor', malware_count: 7, indicator_count: 42}})
 CREATE (cn:Campaign:{LABEL} {{name: 'gate actor amber node campaign', uuid: 'g-cn', edgeguard_managed: true,
-        tlp: 'AMBER'}})
-CREATE (cr:Campaign:{LABEL} {{name: 'gate actor red link campaign', uuid: 'g-cr', edgeguard_managed: true}})
+        tlp: 'AMBER', zone: ['energy']}})
+CREATE (cr:Campaign:{LABEL} {{name: 'gate actor red link campaign', uuid: 'g-cr', edgeguard_managed: true,
+        zone: ['energy']}})
 CREATE (ia:ThreatActor:{LABEL} {{name: 'indicated actor', uuid: 'g-ia', edgeguard_managed: true}})
 CREATE (rep:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:aaaaaaaaaaaaaaaaaaaaaaaa',
         record_id: 'aaaaaaaaaaaaaaaaaaaaaaaa', uuid: '11111111-1111-4111-8111-111111111111', edgeguard_managed: true,
@@ -103,7 +111,7 @@ CREATE (ma)-[:ATTRIBUTED_TO {{sources: ['coreideas'], match_type: 'coreideas_cur
 CREATE (a)-[:USES_MALWARE {{sources: ['coreideas'], match_type: 'coreideas_curated', tlp: 'green'}}]->(ug)
 CREATE (a)-[:USES_MALWARE {{sources: ['coreideas'], match_type: 'coreideas_curated', tlp: 'amber'}}]->(ua)
 CREATE (mx)-[:ATTRIBUTED_TO {{sources: ['alienvault_otx'], match_type: 'otx_pulse'}}]->(ia)
-WITH a, h, mo, ma, mx, ta, i, cvo, cva, co, cw, cam, cn, cr, rep
+WITH a, h, mo, ma, mx, ta, ta2, i, cvo, cva, co, cw, cam, cn, cr, rep
 UNWIND [['T1001', null], ['T1002', 'amber'], ['T1003', 'amber'], ['T1004', 'white'], ['T1005', 'amber+strict'],
         ['T1006', 'RED'], ['T1007', 'green']] AS row
 CREATE (t:Technique:{LABEL} {{mitre_id: row[0], name: 'technique ' + row[0], uuid: 'g-' + row[0],
@@ -111,10 +119,13 @@ CREATE (t:Technique:{LABEL} {{mitre_id: row[0], name: 'technique ' + row[0], uui
 CREATE (a)-[e:EMPLOYS_TECHNIQUE {{sources: ['coreideas'], match_type: 'coreideas_curated'}}]->(t)
 SET e.tlp = row[1]
 CREATE (t)-[:IN_TACTIC {{match_type: 'kill_chain_phase'}}]->(ta)
-WITH a, mo, ma, mx, i, cvo, cva, co, cw, cam, cn, cr, rep, collect(t) AS techniques
+WITH a, mo, ma, mx, ta2, i, cvo, cva, co, cw, cam, cn, cr, rep, collect(t) AS techniques
 // T1003: a partner's open edge beside EdgeGuard's amber one keeps the technique listed.
-WITH a, mo, ma, mx, i, cvo, cva, co, cw, cam, cn, cr, rep, [t IN techniques WHERE t.mitre_id = 'T1003'][0] AS t3
+WITH a, mo, ma, mx, i, cvo, cva, co, cw, cam, cn, cr, rep, [t IN techniques WHERE t.mitre_id = 'T1003'][0] AS t3,
+     ta2, [t IN techniques WHERE t.mitre_id = 'T1001'][0] AS t1
 CREATE (a)-[:EMPLOYS_TECHNIQUE]->(t3)
+// T1001 also IN_TACTIC TA0002, by an amber link: the actors view neither draws nor counts that tactic.
+CREATE (t1)-[:IN_TACTIC {{match_type: 'kill_chain_phase', tlp: 'amber'}}]->(ta2)
 CREATE (a)-[:RUNS {{match_type: 'campaign_grouping'}}]->(co)
 CREATE (a)-[:RUNS {{match_type: 'campaign_grouping', tlp: 'white'}}]->(cw)
 CREATE (a)-[:RUNS {{match_type: 'campaign_grouping', tlp: 'amber'}}]->(cam)
@@ -138,6 +149,9 @@ OPEN_TECHNIQUES = ["T1001", "T1003", "T1004", "T1007"]
 RESTRICTED_TECHNIQUES = ["T1002", "T1005", "T1006"]
 OPEN_CAMPAIGNS = ["gate actor campaign", "gate actor white campaign"]
 RESTRICTED_CAMPAIGNS = ["gate actor amber campaign", "gate actor amber node campaign", "gate actor red link campaign"]
+# The node lists judge a campaign by its own ``tlp`` alone: the campaign behind red links carries none, so it is listed.
+OPEN_CAMPAIGN_NODES = ["gate actor campaign", "gate actor red link campaign", "gate actor white campaign"]
+RESTRICTED_CAMPAIGN_NODES = ["gate actor amber campaign", "gate actor amber node campaign"]
 
 
 @pytest.fixture
@@ -164,7 +178,7 @@ def client(raw_driver):
 def rest(client, monkeypatch):
     from fastapi.testclient import TestClient
 
-    query_api = _query_api()
+    query_api, _graphql_api = _api_modules()
     monkeypatch.setattr(query_api, "neo4j_client", client)
     monkeypatch.setattr(query_api, "_API_KEY", None)
     return TestClient(query_api.app)
@@ -206,6 +220,10 @@ def test_the_actors_view_draws_open_technique_links_only(rest):
     assert drawn == OPEN_TECHNIQUES
     nodes = {n["data"]["id"] for n in data["nodes"]}
     assert not {f"technique:{t}" for t in RESTRICTED_TECHNIQUES} & nodes
+    # The amber IN_TACTIC from T1001 to Execution is neither drawn nor named on the technique.
+    assert "tactic:Execution" not in nodes and "tactic:Initial Access" in nodes
+    t1001 = next(n["data"] for n in data["nodes"] if n["data"]["id"] == "technique:T1001")
+    assert t1001["tactics"] == ["Initial Access"]
     assert data["stats"] == {"nodes": len(data["nodes"]), "edges": len(data["edges"])}
     # One actor, four techniques, one tactic: 6 nodes; 4 technique edges and 4 tactic edges.
     assert data["stats"] == {"nodes": 6, "edges": 8}
@@ -281,12 +299,16 @@ _C = "alienvault_otx:" + "c" * 24  # no tlp: restricted, as 17f judges a report 
 _D = "alienvault_otx:" + "d" * 24  # no report node
 _R = "cisa_ics:ICSA-26-001-01"  # red
 _E = "alienvault_otx:" + "e" * 24  # white, the report whose own link names the amber record
+_W = "cisa_ics:ICSA-26-002-02"  # white advisory
+_N = "cisa_ics:ICSA-26-003-03"  # no advisory node
 
 CHECK_FIXTURE = f"""
 CREATE (:ThreatReport:{LABEL} {{record_ref: '{_A}', tlp: 'amber', edgeguard_managed: true}})
 CREATE (:ThreatReport:{LABEL} {{record_ref: '{_B}', tlp: 'white', edgeguard_managed: true}})
 CREATE (:ThreatReport:{LABEL} {{record_ref: '{_C}', edgeguard_managed: true}})
 CREATE (:VulnerabilityAdvisory:{LABEL} {{record_ref: '{_R}', tlp: 'red', edgeguard_managed: true}})
+CREATE (:VulnerabilityAdvisory:{LABEL} {{record_ref: '{_W}', tlp: 'white', edgeguard_managed: true}})
+CREATE (cv1:CVE:{LABEL} {{cve_id: 'CVE-2026-0001', edgeguard_managed: true}})
 CREATE (i1:Indicator:{LABEL} {{value: 'i1.example', edgeguard_managed: true}})
 CREATE (i2:Indicator:{LABEL} {{value: 'i2.example', edgeguard_managed: true}})
 CREATE (m1:Malware:{LABEL} {{name: 'm1', edgeguard_managed: true}})
@@ -323,6 +345,12 @@ CREATE (i2)-[:EXPLOITS {{edgeguard_managed: true, sources: ['alienvault_otx'], s
 // L12: the amber record and one without a report node: no open record, both checks.
 CREATE (i1)-[:USES_TECHNIQUE {{edgeguard_managed: true, sources: ['alienvault_otx'],
         source_refs: ['{_A}', '{_D}']}}]->(t1)
+// L13: the amber record and the white advisory (an open record looked up as a VulnerabilityAdvisory): 17z2 only.
+CREATE (cv1)-[:AFFECTS {{edgeguard_managed: true, sources: ['alienvault_otx', 'cisa_ics'],
+        source_refs: ['{_A}', '{_W}']}}]->(s1)
+// L14: the amber record and an advisory without a node: no open record, both checks.
+CREATE (i2)-[:TARGETS {{edgeguard_managed: true, sources: ['alienvault_otx', 'cisa_ics'],
+        source_refs: ['{_A}', '{_N}']}}]->(s1)
 """
 
 
@@ -358,23 +386,29 @@ def test_17z_fails_on_feed_links_that_rest_on_restricted_records_and_on_named_re
     a, b = checks["feed_links_rest_on_an_open_record"], checks["source_refs_name_open_records_only"]
     assert a["ok"] is False and a["mandatory"] is True
     assert a["detail"]["restricted_records"] == 3
-    # L1, L2, L3, L4, L8, L9, L12 are feed links that name a restricted record; L1, L8, L9, L12 rest only on them.
-    assert a["detail"]["judged_edges"] == 7
-    assert a["detail"]["feed_links_resting_only_on_restricted"] == 4
+    # L1, L2, L3, L4, L8, L9, L12, L13, L14 are feed links that name a restricted record; L1, L8, L9, L12, L14 rest
+    # only on them.
+    assert a["detail"]["judged_edges"] == 9
+    assert a["detail"]["feed_links_resting_only_on_restricted"] == 5
     assert a["detail"]["feed_links_restricted"] == 1
-    assert a["detail"]["feed_links_open_also_asserted"] == 2
+    assert a["detail"]["feed_links_open_also_asserted"] == 3
     by_type = a["detail"]["by_type"]
     assert {t: r["feed_links_resting_only_on_restricted"] for t, r in by_type.items()} == {
+        "AFFECTS": 0,
         "ATTRIBUTED_TO": 0,
         "EMPLOYS_TECHNIQUE": 0,
         "INDICATES": 1,
-        "TARGETS": 1,
+        "TARGETS": 2,
         "USES_MALWARE": 0,
         "USES_TECHNIQUE": 2,
     }
+    # L13: the white advisory is an open record (a CISA ICS reference is looked up as a VulnerabilityAdvisory); L14:
+    # an advisory reference without a node is not one.
+    assert by_type["AFFECTS"]["feed_links_open_also_asserted"] == 1
+    assert by_type["TARGETS"]["feed_links_open_also_asserted"] == 0
     assert b["ok"] is False and b["mandatory"] is True
-    # Every judged link that names one: L1-L5, L8, L9, L12 (never L6, L7, L10, L11).
-    assert b["detail"]["links_naming_restricted"] == 8
+    # Every judged link that names one: L1-L5, L8, L9, L12, L13, L14 (never L6, L7, L10, L11).
+    assert b["detail"]["links_naming_restricted"] == 10
     assert b["detail"]["curated_links"] == 1
 
 
@@ -401,3 +435,39 @@ def test_17z_is_informational_without_a_restricted_record(raw_driver, monkeypatc
     checks = _link_record_tlp(raw_driver, monkeypatch)
     for name in ("feed_links_rest_on_an_open_record", "source_refs_name_open_records_only"):
         assert checks[name]["ok"] is None and checks[name]["detail"]["restricted_records"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 6. The node lists that read campaigns: /zone/{zone}, the natural-language /query, GraphQL campaigns
+# ---------------------------------------------------------------------------
+
+
+def _campaign_names(nodes):
+    return sorted(n["name"] for n in nodes if "campaign" in (n.get("name") or ""))
+
+
+def test_the_zone_route_neither_lists_nor_counts_a_restricted_campaign(rest):
+    body = rest.get("/zone/energy?limit=100").json()
+    assert _campaign_names(body["threats"]) == OPEN_CAMPAIGN_NODES
+    assert not [n for n in body["threats"] if n.get("malware_count") is not None]
+    # The actor, the indicator and the three open campaigns; the two amber campaigns are not counted.
+    assert body["total"] == len(body["threats"]) == 5
+    assert body["summary"]["total"] == 5
+
+
+@pytest.mark.parametrize("zone", ["energy", None])
+def test_the_natural_language_query_returns_no_restricted_campaign(rest, zone):
+    payload = {"query": "show campaigns", "limit": 100, **({"zone": zone} if zone else {})}
+    body = rest.post("/query", json=payload).json()
+    assert _campaign_names(body["results"]) == OPEN_CAMPAIGN_NODES
+    assert body["total"] == len(body["results"])
+    assert not set(RESTRICTED_CAMPAIGN_NODES) & {n.get("name") for n in body["results"]}
+
+
+@pytest.mark.parametrize("node_filter", ["{limit: 500}", '{zone: "energy", limit: 500}'])
+def test_graphql_lists_a_campaign_only_when_its_own_tlp_is_open(client, monkeypatch, node_filter):
+    _query_api, graphql_api = _api_modules()
+    monkeypatch.setattr(graphql_api, "_client", client)
+    result = graphql_api.schema.execute_sync(f"{{ campaigns(filter: {node_filter}) {{ name tlp }} }}")
+    assert result.errors is None, result.errors
+    assert _campaign_names(result.data["campaigns"]) == OPEN_CAMPAIGN_NODES

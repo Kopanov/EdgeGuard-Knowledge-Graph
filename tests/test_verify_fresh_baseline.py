@@ -6003,6 +6003,15 @@ class TestLinkRecordTlpChecks:
             assert check["ok"] is None and check["mandatory"] is True
             assert check["detail"]["restricted_records"] == 0 and "not exercised" in check["detail"]["note"]
 
+    def test_a_record_reference_is_looked_up_under_its_own_report_label(self, vfb):
+        """A cited record is open when its report node exists under its source's label (an OTX pulse a ThreatReport,
+        a CISA ICS advisory a VulnerabilityAdvisory); a reference without a node is not open. On a real Neo4j:
+        ``tests/test_api_restricted_links_gate_neo4j.py`` (links L13 and L14)."""
+        assert rgc.REPORT_LABELS == {"alienvault_otx": "ThreatReport", "cisa_ics": "VulnerabilityAdvisory"}
+        for source, label in sorted(rgc.REPORT_LABELS.items()):
+            lookup = f"(x STARTS WITH '{source}:' AND EXISTS {{ MATCH (:{label} {{record_ref: x}}) }})"
+            assert lookup in vfb.LINK_RECORD_TLP_QUERY
+
     def test_feed_links_resting_on_restricted_records_fail_both(self, vfb, monkeypatch):
         records = {"restricted_records": 2, "refs": [_RED_REF, _AMBER_REF]}
         checks, seen = self._run(vfb, monkeypatch, records, _LINK_TLP_ROWS)
