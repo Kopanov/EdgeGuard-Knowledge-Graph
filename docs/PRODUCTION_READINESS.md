@@ -64,7 +64,7 @@ Planned work is listed in [ROADMAP.md](ROADMAP.md).
 | Retry and rate limiting | Shared retry and rate-limit helpers |
 | TLS verification | On by default |
 | MISP preflight | API and database checked before collection |
-| Graph keys | UNIQUE constraint per node label |
+| Graph keys | UNIQUE constraints on EdgeGuard's keys, none on partner-owned labels |
 | Provenance timestamps | `imported_at` set on create only |
 | Malware → technique edges | Explicit ATT&CK `uses` rows only |
 | Feed values | ThreatFox `ip:port` reduced to the IP, the port kept in `TF_META.ports` |
@@ -81,7 +81,7 @@ Planned work is listed in [ROADMAP.md](ROADMAP.md).
 - **Retry and rate limiting:** the `retry_with_backoff()` decorator and the `RateLimiter` class in `src/collectors/collector_utils.py`, and the `rate_limited()` decorator in `src/collectors/misp_writer.py`.
 - **TLS verification:** `config.SSL_VERIFY` defaults to on; set `EDGEGUARD_SSL_VERIFY=false` for a development MISP with a self-signed certificate (or `SSL_VERIFY=false`, read only when `EDGEGUARD_SSL_VERIFY` is unset). `SSL_CERT_VERIFY` is not read ([CONFIGURATION.md § TLS and trust](CONFIGURATION.md#tls-and-trust)).
 - **MISP preflight:** in `src/misp_health.py`, `healthy` means the API and the database answer (workers optional); `EDGEGUARD_MISP_HEALTH_REQUIRE_WORKERS=true` also requires the workers.
-- **Graph keys:** `src/neo4j_client.py` creates a UNIQUE constraint per node label, among them `Indicator` (`indicator_type`, `value`) and `Vulnerability` (`cve_id`).
+- **Graph keys:** `src/neo4j_client.py` creates 20 UNIQUE constraints, among them `Indicator` (`indicator_type`, `value`) and `CVE` (`cve_id`). The partner-owned labels get none: `Device`, `NetworkService`, `SoftwareVersion`, `Application`, `Role`, `User` and `Vulnerability`, ResilMesh's scanner finding, of which several share one `cve_id` (EdgeGuard indexes `cve_id`; [TECHNICAL_SPEC.md § Constraints](TECHNICAL_SPEC.md#constraints)).
 - **Provenance timestamps:** `SOURCED_FROM.imported_at` is set with `ON CREATE SET` only.
 - **Malware → technique edges:** `(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` is built only from explicit ATT&CK STIX `uses` rows: the collector writes `MITRE_USES_TECHNIQUES:` into MISP, the sync sets `uses_techniques` on the `Malware` node, and `src/build_relationships.py` matches the exact `mitre_id`, as for `ThreatActor`; there is no `CONTAINS` inference and no fuzzy matching ([KNOWLEDGE_GRAPH.md § Technique edges](KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)).
 - **Feed values:** ThreatFox `ip:port` values are reduced to the IP before the MISP push, because MISP `ip-dst` takes no port; the records of one value in a run are merged into one attribute whose `TF_META.ports` keeps every port of those records (`threatfox_merge_iocs` in `src/collectors/global_feed_collector.py`); a port a later run reports for a value MISP already holds does not reach the stored attribute.
@@ -196,6 +196,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Graph keys: 20 UNIQUE constraints, none on the partner-owned labels; `Vulnerability`, ResilMesh's scanner finding, has none.
 - 2026-11-28 — Airflow DAGs: the sync runs daily at 03:00 UTC (was every 72 hours), and a failed task of it raises `EdgeGuardNeo4jSyncRunFailed`.
 - 2026-11-28 — MISP integration: the sync writes report nodes from the Event Reports. Monitoring and metrics: the report-record metrics have four alert rules (`EdgeGuardReportPendingWaiting`, `EdgeGuardReportPendingGivenUp`, `EdgeGuardSyncReportRecordsRejected`, `EdgeGuardSyncReportErrors`).
 - 2026-11-08 — Data collectors: CISA ICS writes to MISP by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns it off). The collectors count 11 sources by default and 2 opt-in. MISP integration names the Event Reports kept per OTX pulse and CISA ICS advisory, which the sync does not read yet; Monitoring states that the report-record metrics have no alert rule and no Grafana panel.

@@ -336,12 +336,6 @@ class TestRefactorCoverage:
         src = self._source_of(neo4j_client.Neo4jClient.merge_indicators_batch)
         assert "apoc.coll.toSet(coalesce(" not in src
 
-    def test_merge_vulnerabilities_batch_has_no_literal_apoc(self):
-        import neo4j_client
-
-        src = self._source_of(neo4j_client.Neo4jClient.merge_vulnerabilities_batch)
-        assert "apoc.coll.toSet(coalesce(" not in src
-
     def test_merge_node_with_source_has_no_literal_apoc(self):
         import neo4j_client
 

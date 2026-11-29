@@ -218,7 +218,6 @@ We use UNIQUE constraints as deduplication keys. No key includes `tag`, so the s
 | Node Type | UNIQUE Constraint Key |
 |-----------|----------------------|
 | CVE | `(cve_id)` |
-| Vulnerability | `(cve_id)` |
 | Indicator | `(indicator_type, value)` |
 | Technique | `(mitre_id)` |
 | ThreatActor | `(name)` |
@@ -227,6 +226,9 @@ We use UNIQUE constraints as deduplication keys. No key includes `tag`, so the s
 | Tool | `(mitre_id)` |
 | Campaign | `(name)` |
 | Sector | `(name)` |
+
+`Vulnerability`, ResilMesh's scanner finding, has no constraint: several findings share one
+`cve_id`, and EdgeGuard writes no finding.
 
 **Note:** no EdgeGuard threat-intel constraint includes `tag`; the keys
 are single-key `(name)` / `(cve_id)` / `(mitre_id)` or
@@ -460,7 +462,7 @@ def enrich_alert_with_rag(ip_address):
 
 ```cypher
 // Constraints (unique)
-CREATE CONSTRAINT vulnerability_key IF NOT EXISTS FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE
+CREATE CONSTRAINT cve_key IF NOT EXISTS FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE
 
 // Indexes (for speed)
 CREATE INDEX indicator_value IF NOT EXISTS FOR (i:Indicator) ON (i.value)
@@ -500,6 +502,8 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — §4.1: the table of deduplication keys has no `Vulnerability`; EdgeGuard declares no constraint on ResilMesh's finding.
+- 2026-11-28 — §8.2: the constraint example is `cve_key`; EdgeGuard declares none on `Vulnerability`.
 - 2026-11-28 — Report nodes: the sync makes each report record bound to EdgeGuard one `ThreatReport` (OTX pulse) or `VulnerabilityAdvisory` (CISA ICS advisory) node, with its text only when the record is white, clear or green, and deletes the node when the record leaves MISP; it read none of the records before.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off). Collection: MISP also keeps one report record per OTX pulse and CISA ICS advisory as a MISP Event Report; the sync does not read the records yet.
 - 2026-11-02 — `ATTRIBUTED_TO`: no collector, sync path or merge writes `Malware.attributed_to`, so `build_relationships.py` step 2 runs no query and no link carries this label.

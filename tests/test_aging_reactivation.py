@@ -222,7 +222,7 @@ class TestOtherLabelsGetNoLifecycleOnMatch:
         for prop in _LIFECYCLE_PROPS:
             assert f"{var}.{prop}" not in rest, prop
 
-    def test_actor_cve_malware_technique_vulnerability(self):
+    def test_actor_cve_malware_technique(self):
         client, session = _client()
         client.merge_actor({"name": "apt28", "tag": "mitre_attck", "zone": ["global"]}, source_id="mitre_attck")
         self._assert_create_only(_node_merge(session, "ThreatActor"))
@@ -230,32 +230,17 @@ class TestOtherLabelsGetNoLifecycleOnMatch:
         self._assert_create_only(_node_merge(session, "CVE"))
         client.merge_malware({"name": "emotet", "zone": ["global"]}, source_id="mitre_attck")
         self._assert_create_only(_node_merge(session, "Malware"))
-        client.merge_vulnerability({"cve_id": "CVE-2024-3400"}, source_id="nvd")
-        self._assert_create_only(_node_merge(session, "Vulnerability"))
-
-    def test_vulnerability_batch(self):
-        client, session = _client()
-        nc_exec = nc._execute_batch_with_retry
-        seen = []
-        try:
-            nc._execute_batch_with_retry = lambda driver, query, **kw: seen.append(query) or (True, kw["batch_len"])
-            client.merge_vulnerabilities_batch([{"cve_id": "CVE-2024-3400", "zone": ["global"]}], source_id="nvd")
-        finally:
-            nc._execute_batch_with_retry = nc_exec
-        self._assert_create_only(seen[0])
 
     def test_partner_label_helpers_write_no_lifecycle(self):
         """The ResilMesh-model helpers (no caller in the pipeline) write no EdgeGuard lifecycle
-        property: an IP, Host or partner Vulnerability / CVE keeps the partner's own lifecycle."""
+        property: an IP, Host or partner CVE keeps the partner's own lifecycle (2026-11-28: EdgeGuard writes no
+        ``Vulnerability``, ResilMesh's finding)."""
         client, session = _client()
         client.merge_ip({"address": "203.0.113.40", "version": 4, "tag": ["dmz"], "status": "known"})
         client.merge_host({"hostname": "gw01"})
-        client.merge_resilmesh_vulnerability(
-            {"cve_id": "CVE-2023-4966", "description": "Citrix Bleed", "status": ["estimated"]}
-        )
         client.merge_resilmesh_cve({"cve_id": "CVE-2023-4966", "description": "Citrix Bleed"})
         writes = [c.args[0] for c in session.run.call_args_list if c.args and "MERGE" in c.args[0]]
-        assert len(writes) >= 4
+        assert len(writes) >= 3
         for query in writes:
             for prop in _LIFECYCLE_PROPS:
                 assert f".{prop}" not in query, (prop, query[:80])

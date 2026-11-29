@@ -20,7 +20,7 @@ External Sources → Collectors → MISP (single source of truth) → Neo4j Know
 - **GraphQL API** (`src/graphql_api.py`) — Strawberry-based API on port 4001 mirroring ISIM's interface
 - **Airflow DAGs** (`dags/`) orchestrate scheduled collection and sync
 - **Sector zones**: `global`, `healthcare`, `energy`, `finance` — only valid values
-- **Node types**: Indicator, Vulnerability, CVE, CVSSv40 / CVSSv31 / CVSSv30 / CVSSv2 (CVE sub-nodes), Malware, ThreatActor, Technique, Tactic, Campaign, Tool, Sector, Source, Alert — `Tool` represents MITRE ATT&CK software tools (distinct from Malware)
+- **Node types**: Indicator, CVE, CVSSv40 / CVSSv31 / CVSSv30 / CVSSv2 (CVE sub-nodes), Malware, ThreatActor, Technique, Tactic, Campaign, Tool, Sector, Source, Alert — `Tool` represents MITRE ATT&CK software tools (distinct from Malware)
 - **MISP/PyMISP version compatibility**: `src/misp_health.py` performs a version detection check; flag any code that assumes a specific PyMISP API without guarding against version differences
 - **Historical windows**: the same for every sector — `baseline_days` (default 730 days = 24 months) for a baseline, the source's incremental window otherwise; CISA KEV and the NVD KEV sweep take the whole catalogue on purpose. No collector filters by sector (see "Historical window / collection limit exceeded")
 - **Resilience**: circuit breakers and retry logic protect all external calls
@@ -510,7 +510,8 @@ The sync links a `ThreatReport` to the members its record states, and a `Vulnera
 - a report check statement (`src/report_graph_checks.py`, `src/report_link_audit.py`) or a line of `scripts/verify_report_links.py` that returns or prints a report's text (title, summary, stated names, `cited_names` / `cited_industries` / `cited_sectors`, an advisory's deployment sector values, product names or link summary, a member's value): checks project ids, keys, types, lengths and counts only (the sentinel tests in `tests/test_report_graph_checks_neo4j.py`, `tests/test_report_link_checks_neo4j.py` and `tests/test_advisory_checks_neo4j.py`); and a MISP read in those scripts that uses anything but `src/misp_report_reader.py` (standard library, the per-event named report index, never the instance-wide index or `?event_id=`, exit 2 on any answer other than HTTP 200 with JSON).
 
 ### UNIQUE constraint missing for new node type
-If a new EdgeGuard-owned node label is added, flag a missing `CREATE CONSTRAINT` in `Neo4jClient.create_constraints`. Missing constraints allow race-condition duplicates. Never add a UNIQUE constraint on a partner-owned label (`SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT`: Device, NetworkService, SoftwareVersion, Application, Role, User): such a constraint makes the partner's scanner writes fail, and `create_constraints` drops any such constraint on every run.
+If a new EdgeGuard-owned node label is added, flag a missing `CREATE CONSTRAINT` in `Neo4jClient.create_constraints`. Missing constraints allow race-condition duplicates. Never add a UNIQUE constraint on a partner-owned label (`SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT`: Device, NetworkService, SoftwareVersion, Application, Role, User, Vulnerability): such a constraint makes the partner's scanner writes fail, and `create_constraints` drops any such constraint an older build declared.
+`Vulnerability` is ResilMesh's scanner finding, one per host or software version, so several findings share one `cve_id`; ResilMesh sets and declares the key of its findings, and EdgeGuard keeps a plain index on `cve_id` (`vulnerability_cve`). Flag any UNIQUE, NODE KEY or composite key on `Vulnerability` in EdgeGuard code, a removal of `vulnerability_cve`, and a drop of `vulnerability_key` that is not shape-checked: an old constraint whose name another system may reuse is dropped only when `SHOW CONSTRAINTS` shows it in a shape EdgeGuard declared under that name (`src/constraint_shapes.py`, `OBSOLETE_CONSTRAINT_SHAPES`, one read before any CREATE; a failed read drops nothing and counts an error). Flag any EdgeGuard write that creates, merges or labels a `Vulnerability` node (a node pattern anywhere in a `MERGE`/`CREATE` clause, a relationship pattern's end included, `SET n:Vulnerability`, `apoc.create.addLabels`, `merge_node_with_source("Vulnerability", ...)`, an APOC node write), any MATCH of one finding by `cve_id` to attach a finding-level fact (`IN`, `ON`, a property), and a writer keyed on `cve_id` as a finding's identity: EdgeGuard writes no finding, and the REFERS_TO job (`bridge_vulnerability_cve`) links every finding to its CVE, one pair each, and sets nothing on the finding (`tests/test_vulnerability_findings.py`). Flag a name-only `DROP CONSTRAINT` of a name `create_constraints` still declares (it drops and rebuilds the live key at every schema setup, with no uniqueness in between): to change a key, add the old shape to `OBSOLETE_CONSTRAINT_SHAPES`. Flag a `DatabaseError` on `CREATE CONSTRAINT` counted as a success. Flag a check of the label's index by its name alone: `CREATE INDEX ... IF NOT EXISTS` creates nothing when ResilMesh's index or constraint is on `cve_id` alone, so `vulnerability_schema` accepts any ONLINE RANGE index on exactly `(cve_id)`. Flag a check that accepts a composite index starting with `cve_id`: Neo4j plans a lookup by `cve_id` alone on it as a label scan. Flag a schema setup that logs EdgeGuard's live key of an old name at INFO as a foreign shape (`constraint_shapes.LIVE_CONSTRAINT_SHAPES`), and a startup path that runs `create_indexes` before `create_constraints`: while the old key's own index covers `Vulnerability(cve_id)`, `IF NOT EXISTS` creates no index, and on an empty database the plain indexes take the schemas of nine keys.
 
 ### Direct string formatting in Cypher
 Never build Cypher queries using `%` formatting, `.format()`, or f-strings with external data.
@@ -521,7 +522,7 @@ Relationships between nodes must also use `MERGE` to avoid duplicate edges on re
 Flag `CREATE (a)-[:REL]->(b)` patterns that are not inside a `MERGE` block.
 
 ### Empty or null identifier written as node key
-Never write `None`, `""`, `"unknown"`, or `"N/A"` as the primary identifier of a node (e.g., `Indicator.value`, `Vulnerability.cve_id`, `ThreatActor.name`).
+Never write `None`, `""`, `"unknown"`, or `"N/A"` as the primary identifier of a node (e.g., `Indicator.value`, `CVE.cve_id`, `ThreatActor.name`).
 Flag any path where the key property could be empty before the `MERGE` is executed.
 
 ### `MATCH (n)` full-graph scan
@@ -529,20 +530,19 @@ Flag any path where the key property could be empty before the `MERGE` is execut
 Flag any Cypher query that uses `MATCH (n)` without a label constraint.
 
 ### `active`: set by the aging rule on Indicators, on create only elsewhere
-A node that does not age gets `active = true` on its create path only (`neo4j_client._create_active`, in `merge_node_with_source` and `merge_vulnerabilities_batch`); a node write never changes `active` of a matched node, so a node another system created keeps its own lifecycle. An Indicator's `active`, `retired_at` and `retired_by` come only from `indicator_aging.aging_map` (`aging_set_clause`): a newer report reactivates a decay retirement in the same write; a manual decommission is kept. A Campaign's `active` follows its active indicators (`enrichment_jobs.build_campaign_nodes`: Step 1 sets it true, Step 4 false). Flag any other `active` write on the match path of a non-aging label, and an Indicator write that sets `active` / `retired_at` / `retired_by` other than through `aging_set_clause`.
+A node that does not age gets `active = true` on its create path only (`neo4j_client._create_active`, in `merge_node_with_source`); a node write never changes `active` of a matched node, so a node another system created keeps its own lifecycle. An Indicator's `active`, `retired_at` and `retired_by` come only from `indicator_aging.aging_map` (`aging_set_clause`): a newer report reactivates a decay retirement in the same write; a manual decommission is kept. A Campaign's `active` follows its active indicators (`enrichment_jobs.build_campaign_nodes`: Step 1 sets it true, Step 4 false). Flag any other `active` write on the match path of a non-aging label, and an Indicator write that sets `active` / `retired_at` / `retired_by` other than through `aging_set_clause`.
 
 ### Merge functions must promote queryable properties to `extra_props`
-Every merge function (`merge_cve`, `merge_vulnerability`, `merge_malware`, `merge_actor`, `merge_technique`, `merge_tactic`, `merge_tool`) must promote analyst-relevant fields to `extra_props` (or `fill_props`, for a field the current record only fills where the node has none) so they become queryable Neo4j node properties. Fields NOT in `key_props`, `extra_props` or `fill_props` go to `raw_data` on the SOURCED_FROM edge (a JSON blob invisible to Cypher queries).
+Every merge function (`merge_cve`, `merge_malware`, `merge_actor`, `merge_technique`, `merge_tactic`, `merge_tool`) must promote analyst-relevant fields to `extra_props` (or `fill_props`, for a field the current record only fills where the node has none) so they become queryable Neo4j node properties. Fields NOT in `key_props`, `extra_props` or `fill_props` go to `raw_data` on the SOURCED_FROM edge (a JSON blob invisible to Cypher queries).
 
 Required promotions by node type:
 - **CVE**: `known_ransomware_use`; `published`, `last_modified`, `cwe`, `ref_tags`, `cpe_type`, `result_impacts`, `reference_urls` (set by NVD's record, filled by any other); `affected_products` (NVD's CPE strings only: set by NVD's record, never set or filled by any other record; the guard is in `_cve_node_props`' list loop, which `merge_cve` and the batched `_prepare_cve_write` both read). Flag any write of `CVE.affected_products` from a record that is not NVD's (a CISA ICS, KEV, OTX, MISP or partner record, a fill path, a new merge function, a batch statement that sets it from another row): a CISA ICS advisory's product names belong on its `ADVISES_ON_CVE` link (`affected_product_names`), and acceptance check 17t fails on an entry without the `cpe:` prefix; 17t and the RUNBOOK clean-up judge every CVE EdgeGuard created or enriched (`edgeguard_managed` or `edgeguard_enriched`), so flag a narrowing to `edgeguard_managed` alone (a partner's CVE an EdgeGuard item wrote onto took CISA ICS product names before); `status`; the four KEV-owned `cisa_*` fields (set by CISA KEV's record, filled by any other). `cvss_score`, `severity`, `cvss_version` and `attack_vector` are NOT promoted from the record: `merge_cve` sets them from the CVSS sub-nodes (`_set_cve_score_from_cvss`). Flag any code that writes a CVE score from the record, from a `cvss:` tag, from a 0.0 placeholder or from another field (CISA KEV ransomware use, a collector default), because such a value gives an unscored CVE a score and severity it does not have (on the hosted 730-day baseline, a 0.0 placeholder showed 14,451 unscored CVEs as 3.0 / LOW). Likewise flag any code that writes a CVE's `attack_vector` from the record or invents one (`NETWORK`, `UNKNOWN`, a vector-string letter): it is NVD's word for the attack vector of the CVSS that gives the score, null without CVSS (`cvss_selection`); with mixed values, `attack_vector = 'NETWORK'` matched 3,305 of about 100,000 network-exploitable CVEs on the hosted graph of 2026-10-15.
-- **Vulnerability**: `cvss_score`, `severity`, `attack_vector`
 - **Technique / Tactic**: `name`
 - **Tool**: `name`, `aliases`
 - **Malware**: `malware_types`, `aliases`, `uses_techniques`
 - **ThreatActor**: `aliases`, `uses_techniques`, `sophistication`, `primary_motivation`, `resource_level`
 
-`description` and `description_source` are never in `extra_props` or `fill_props` of a CVE, Vulnerability, Malware, ThreatActor, Tool, Technique or Tactic merge (`merge_node_with_source` raises `ValueError`): the merge passes `description=CVE_DESCRIPTIONS.record(...)` / `ENTITY_DESCRIPTIONS.record(...)`, so the fixed source ranking of `src/description_ranking.py` decides (CVE / Vulnerability: NVD > CISA KEV > CISA ICS > any other source; the other labels: MITRE ATT&CK > a curated source > any other source). A record replaces the text only when its source ranks at least as high as the stored text's, and `description_source` names that source. Flag a description written outside `DescriptionRanking.set_cypher` / `best_of_cypher` (alias and twin merges), and a new label with a description but no ranking.
+`description` and `description_source` are never in `extra_props` or `fill_props` of a CVE, Malware, ThreatActor, Tool, Technique or Tactic merge (`merge_node_with_source` raises `ValueError`): the merge passes `description=CVE_DESCRIPTIONS.record(...)` / `ENTITY_DESCRIPTIONS.record(...)`, so the fixed source ranking of `src/description_ranking.py` decides (CVE: NVD > CISA KEV > CISA ICS > any other source; the other labels: MITRE ATT&CK > a curated source > any other source). A record replaces the text only when its source ranks at least as high as the stored text's, and `description_source` names that source. Flag a description written outside `DescriptionRanking.set_cypher` / `best_of_cypher` (alias and twin merges), and a new label with a description but no ranking.
 
 Flag any new merge function that leaves `name` in raw_data only. Flag any change to a merge function that removes a field from `extra_props`.
 
@@ -774,8 +774,8 @@ Flag any new relationship type that is a case-insensitive match for an existing 
 ### `cve_id` written in uppercase
 The ResilMesh schema defines `cve_id` as lowercase. Flag any code that writes `CVE_id`, `CVE_ID`, or `CveId` as a Neo4j property name. The canonical form is `cve_id`.
 
-### `Vulnerability.status` written as a string instead of a list
-The ResilMesh schema defines `Vulnerability.status` as `LIST OF STRING` (e.g., `["active"]`, `["rejected"]`).
+### `status` written as a string instead of a list
+The ResilMesh schema defines `status` as `LIST OF STRING` (e.g., `["active"]`, `["rejected"]`): on `CVE`, which EdgeGuard writes, and on `Vulnerability`, which only ResilMesh writes.
 Flag any path that writes `status = "active"` (a scalar string) instead of `status = ["active"]` (a list).
 
 ### EdgeGuard relationship direction deviates from ResilMesh canonical model
@@ -814,7 +814,7 @@ SET n.first_imported_at = datetime()
 Flag any `SET n.first_imported_at` that is not inside an `ON CREATE SET` block.
 
 ### MISP id lists replaced instead of accumulated
-In `merge_node_with_source`, `merge_indicators_batch` and `merge_vulnerabilities_batch`, `misp_event_ids` / `misp_attribute_ids` accumulate (`_dedup_concat_clause` / `_dedup_concat_optional_clause`); nodes have no scalar `misp_event_id` / `misp_attribute_id` property.
+In `merge_node_with_source` and `merge_indicators_batch`, `misp_event_ids` / `misp_attribute_ids` accumulate (`_dedup_concat_clause` / `_dedup_concat_optional_clause`); nodes have no scalar `misp_event_id` / `misp_attribute_id` property.
 Flag a write that replaces either list, or writes a scalar `misp_event_id` / `misp_attribute_id` node property.
 
 ### `misp_event_url` persisted to Neo4j
@@ -873,7 +873,7 @@ The enrichment job that creates `REFERS_TO` links between `Vulnerability` and `C
 MERGE (v)-[:REFERS_TO]->(c)
 MERGE (c)-[:REFERS_TO]->(v)
 ```
-This matches the ResilMesh schema. Flag any version that only creates the `(v)-[:REFERS_TO]->(c)` direction.
+This matches the ResilMesh schema. Flag any version that only creates the `(v)-[:REFERS_TO]->(c)` direction. The job links each finding separately (several findings may share one `cve_id`): flag a version that groups findings by `cve_id`, collapses them or sets a property on a finding.
 
 ### Enrichment job failure not counted or raised
 Every enrichment job returns a dict of counts. A failure either counts in `errors` (the alias and twin merges, per batch) or raises so the task fails (`decay_ioc_confidence`, `build_campaign_nodes` and `bridge_vulnerability_cve`); only `enrich_cve_epss` logs and skips a feed outage by design.
@@ -992,15 +992,15 @@ The `default_args` dict must include `on_success_callback` pointing to `_on_task
 
 ### Neo4j merge return values must be checked before incrementing stats
 
-In `src/run_misp_to_neo4j.py`, every call to `merge_indicator()`, `merge_vulnerability()`, `merge_cve()`, `merge_malware()`, `merge_actor()`, `merge_technique()` must check the boolean return value before incrementing the stats counter. Flag any pattern like:
+In `src/run_misp_to_neo4j.py`, every call to `merge_indicator()`, `merge_cve()`, `merge_malware()`, `merge_actor()`, `merge_technique()` must check the boolean return value before incrementing the stats counter. Flag any pattern like:
 ```python
-self.neo4j.merge_vulnerability(item, ...)
-self.stats["vulnerabilities_synced"] += 1  # BUG: not checking return value
+self.neo4j.merge_malware(item, ...)
+self.stats["malware_synced"] += 1  # BUG: not checking return value
 ```
 The correct pattern is:
 ```python
-if self.neo4j.merge_vulnerability(item, ...):
-    self.stats["vulnerabilities_synced"] += 1
+if self.neo4j.merge_malware(item, ...):
+    self.stats["malware_synced"] += 1
 ```
 CVEs are written through `merge_cves_batch()` (`_merge_cves`), which returns one outcome per CVE: True, False or the exception `merge_cve` raised. The CVE loops must raise an exception outcome again and count `vulnerabilities_synced` only for True; the `merge_cve()` results `_merge_cves` collects in its fallback are counted by those loops, not where they are collected.
 
@@ -1078,6 +1078,10 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Vulnerability rules: only an index on exactly `(cve_id)` serves; flag a live key logged as foreign, a startup path that creates the indexes first, and a finding written at the end of a relationship pattern or by `apoc.create.addLabels`.
+- 2026-11-28 — Constraint setup: flag a name-only drop of a live key and a failed CREATE counted as a success.
+- 2026-11-28 — Vulnerability writers removed: flag a write that creates, merges or labels a `Vulnerability`, a MATCH of one finding by `cve_id` for a finding-level fact, and a bridge that groups findings; the examples name `CVE` and `merge_malware`.
+- 2026-11-28 — Vulnerability key: `Vulnerability` joins the partner labels without a UNIQUE constraint; flag a key on it, a drop of `vulnerability_key` that is not shape-checked and a check of its index by name.
 - 2026-11-28 — Neo4j sync schedule and guard: the daily 03:00 UTC cron after the 02:00 UTC collection, the collection-anchored guard on one clock, a future `last_sync` unreadable for the guard and the window, and the alert rules that derive from them.
 - 2026-11-28 — Restricted links do not shape unmarked derived data: a rule (anything that decides the shape of derived data without a TLP counts open links only: open TLP, or asserted by ATT&CK or a feed beside a curated claim; a group's names come from the nodes; a value restricted evidence gave goes when the level falls); the shared-malware count reads open links only.
 - 2026-11-28 — Report links, STIX: Query A and Query B read `cited_ids`, `match_type` and the pair facts from EdgeGuard's own edges only, as REST and GraphQL do.

@@ -523,10 +523,10 @@ def test_cve_and_vulnerability_share_uuid_intentionally():
     map to STIX type ``vulnerability``, so ``compute_node_uuid("CVE", …)`` ==
     ``compute_node_uuid("Vulnerability", …)`` for the same cve_id.
 
-    This is INTENTIONAL — they're twin Neo4j-side views of the same logical
-    CVE (CVE = NVD-canonical, Vulnerability = EdgeGuard-managed) connected
-    by REFERS_TO, and STIX has only one `vulnerability` SDO per CVE so uuid
-    parity holds.
+    This is INTENTIONAL: STIX has only one `vulnerability` SDO per CVE, which
+    the exporter builds from the CVE node under the label ``Vulnerability``, so
+    uuid parity holds. (2026-11-28: a ``Vulnerability`` node is ResilMesh's
+    scanner finding; EdgeGuard writes none and stamps no uuid on one.)
 
     Operational consequence: cloud-sync recipes MUST use label-scoped MATCH
     when resolving src_uuid / trg_uuid back to a node. Documented in
@@ -551,14 +551,14 @@ def test_cve_and_vulnerability_share_uuid_intentionally():
 def test_node_identity_documents_twin_node_design():
     """The intentional CVE/Vulnerability uuid sharing is documented inline in
     NEO4J_TO_STIX_TYPE so a future maintainer doesn't accidentally 'fix' it
-    without understanding why."""
+    without understanding why (2026-11-28: with the label-scoped MATCH rule)."""
     import node_identity
 
     with open(node_identity.__file__) as fh:
         source = fh.read()
 
     # Must reference the twin-node design and the label-scoped MATCH workaround.
-    assert "twin-node" in source.lower() or "two Neo4j-side views" in source, (
+    assert 'BOTH map to STIX type "vulnerability"' in source and "scopes\n    # MATCH-by-uuid to the label" in source, (
         "node_identity.py must document the intentional CVE/Vulnerability uuid sharing inline at NEO4J_TO_STIX_TYPE"
     )
     assert "CLOUD_SYNC.md" in source, "node_identity.py must reference docs/CLOUD_SYNC.md for the recipe"
@@ -877,12 +877,6 @@ def test_resilmesh_cve_and_vulnerability_paths_stamp_uuid(monkeypatch):
     assert 'compute_node_uuid("CVE"' in src_cve, "merge_resilmesh_cve does not compute the canonical CVE uuid"
     assert "c.uuid = $cve_uuid" in src_cve, "merge_resilmesh_cve does not stamp c.uuid"
 
-    src_v = inspect.getsource(neo4j_client.Neo4jClient.merge_resilmesh_vulnerability)
-    assert 'compute_node_uuid("Vulnerability"' in src_v, (
-        "merge_resilmesh_vulnerability does not compute the canonical Vulnerability uuid"
-    )
-    assert "v.uuid = $vuln_uuid" in src_v, "merge_resilmesh_vulnerability does not stamp v.uuid"
-
 
 def test_topology_relationship_helpers_stamp_endpoint_uuids(monkeypatch):
     """The 11 topology relationship helpers whose endpoints are both in
@@ -1082,64 +1076,9 @@ def test_standalone_cvss_mergers_were_deleted(monkeypatch):
 #    nodes are MERGEd by cve_id everywhere else)
 #  - MED:  merge_missiondependency used the same ``str(id(data))`` non-
 #    deterministic fallback that merge_device round-8 had eliminated
-
-
-_VULN_HELPERS_FIXED = (
-    "create_softwareversion_in_vulnerability",
-    "create_vulnerability_refers_to_cve",
-    "create_vulnerability_in_softwareversion",
-    "create_cve_refers_to_vulnerability",
-)
-
-
-def test_vulnerability_helpers_match_by_cve_id_not_name(monkeypatch):
-    """The 4 ResilMesh-side relationship helpers must MATCH Vulnerability by
-    ``cve_id`` (canonical natural key) — not by ``name``. Vulnerability nodes
-    are MERGEd by cve_id everywhere (merge_vulnerabilities_batch line 1724,
-    merge_resilmesh_vulnerability line 3471), so MATCH-by-name finds nothing
-    and the helper silently fails to create the relationship."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    for fn_name in _VULN_HELPERS_FIXED:
-        fn = getattr(neo4j_client.Neo4jClient, fn_name)
-        src = inspect.getsource(fn)
-        # The bug pattern that must be gone.
-        assert "Vulnerability {name:" not in src, (
-            f"{fn_name} still MATCHes Vulnerability by name — silent failure "
-            f"because Vulnerability natural key is cve_id"
-        )
-        # The fix pattern that must be present.
-        assert "Vulnerability {cve_id:" in src, f"{fn_name} does not MATCH Vulnerability by cve_id"
-
-
-def test_vulnerability_helpers_stamp_endpoint_uuids(monkeypatch):
-    """Now that the 4 helpers MATCH valid uuid-stamped endpoints, they must
-    also stamp r.src_uuid / r.trg_uuid via Mechanism B (bound endpoint .uuid)
-    so cross-environment delta sync covers these edges."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    for fn_name in _VULN_HELPERS_FIXED:
-        fn = getattr(neo4j_client.Neo4jClient, fn_name)
-        src = inspect.getsource(fn)
-        assert "src_uuid =" in src and "trg_uuid =" in src, (
-            f"{fn_name} does not stamp r.src_uuid / r.trg_uuid via bound endpoint .uuid"
-        )
-        assert "coalesce(" in src, f"{fn_name} missing coalesce — re-runs would NOT repair NULL src/trg_uuid"
-
-
-# (Removed) test_backfill_includes_software_version_in_vulnerability_edges
-# Pinned EDGES_TO_BACKFILL in scripts/backfill_node_uuids.py, deleted in
-# the PR #41 cleanup pass. The write-time guarantee (the IN helper between
-# SoftwareVersion and Vulnerability stamps r.src_uuid / r.trg_uuid) is
-# pinned by test_vulnerability_helpers_stamp_endpoint_uuids above.
+#
+# 2026-11-28: the four Vulnerability helpers are gone (EdgeGuard writes no
+# finding; the REFERS_TO bridge job links each finding to its CVE).
 
 
 # ---------------------------------------------------------------------------
@@ -1187,35 +1126,6 @@ def test_strawberry_optional_fields_have_explicit_default(monkeypatch):
             assert f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING, (
                 f"{cls_name}.{f.name}: Optional field has no explicit default — "
                 "relies on Strawberry's kw_only handling instead of standard dataclass semantics"
-            )
-
-
-def test_vulnerability_helpers_are_keyword_only(monkeypatch):
-    """Bugbot (round 11, MED): the 4 vulnerability relationship helpers
-    were given keyword-only signatures so the round-9 positional reorder
-    cannot silently swap a stale caller's ``vuln_name`` into the ``cve_id``
-    slot. Pin the keyword-only contract via inspect.signature."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    helpers = (
-        "create_softwareversion_in_vulnerability",
-        "create_vulnerability_refers_to_cve",
-        "create_vulnerability_in_softwareversion",
-        "create_cve_refers_to_vulnerability",
-    )
-    for name in helpers:
-        fn = getattr(neo4j_client.Neo4jClient, name)
-        sig = inspect.signature(fn)
-        # Skip self; every other parameter must be KEYWORD_ONLY.
-        non_self = [p for p in sig.parameters.values() if p.name != "self"]
-        for p in non_self:
-            assert p.kind is inspect.Parameter.KEYWORD_ONLY, (
-                f"{name}({p.name}={p.kind.name}) — parameter must be KEYWORD_ONLY so "
-                "positional callers fail loudly instead of silently swapping cve_id and vuln_name"
             )
 
 
@@ -2467,13 +2377,11 @@ def test_all_merge_sites_use_zone_override_helper(monkeypatch):
 
     merge_node = _code_only(inspect.getsource(neo4j_client.Neo4jClient.merge_node_with_source))
     merge_ind_batch = _code_only(inspect.getsource(neo4j_client.Neo4jClient.merge_indicators_batch))
-    merge_vuln_batch = _code_only(inspect.getsource(neo4j_client.Neo4jClient.merge_vulnerabilities_batch))
     merge_resil_ind = _code_only(inspect.getsource(neo4j_client.Neo4jClient.create_indicator_from_alert))
 
     for name, src in (
         ("merge_node_with_source", merge_node),
         ("merge_indicators_batch", merge_ind_batch),
-        ("merge_vulnerabilities_batch", merge_vuln_batch),
         ("create_indicator_from_alert", merge_resil_ind),
     ):
         assert "_zone_override_global_clause" in src, (

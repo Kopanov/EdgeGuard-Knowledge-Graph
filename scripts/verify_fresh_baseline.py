@@ -115,6 +115,10 @@ digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in M
 sample of the records (per report label, advisories included: every capped and restricted one, 50 others) planned
 again by the sync's rules differs from its links, or an uncapped report's indicator and CVE links differ from its items' citations without an explanation (17p,
 ``src/report_link_audit.py``).
+Since 2026-11-28 it fails when the ``Vulnerability`` label, ResilMesh's scanner finding (several findings share one
+``cve_id``), still holds EdgeGuard's old key ``vulnerability_key``, has no ONLINE RANGE index on ``cve_id`` alone
+under any name (a composite index that starts with ``cve_id`` does not count), or holds a node EdgeGuard created (8b, ``vulnerability_schema``, ``src/constraint_shapes.py``); the TLP and
+ownership checks 7 and 8 no longer judge the label.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -235,6 +239,13 @@ from canonical_threat_actors import (  # noqa: E402
     load_canonical_reference,
     several_actor_reports,
 )
+from constraint_shapes import (  # noqa: E402  — 2026-11-28, check 8b
+    VULNERABILITY_CONSTRAINTS_QUERY,
+    VULNERABILITY_INDEXES_QUERY,
+    VULNERABILITY_NODES_QUERY,
+    vulnerability_params,
+    vulnerability_schema_verdict,
+)
 
 # 2026-10-16: the description ranking (which labels name the source of their description, check 16a),
 # the sector evidence table and the per-sector provenance rule of build_relationships steps 7a-7d
@@ -291,11 +302,12 @@ from sector_labels import check_verdict as sector_labels_verdict  # noqa: E402
 from source_registry import SOURCE_REF_SEPARATOR, all_sources, get_source  # noqa: E402
 
 # Labels and relationship types EdgeGuard writes. Anything else on a shared
-# database belongs to ResilMesh and is reported, never failed on.
+# database belongs to ResilMesh and is reported, never failed on. 2026-11-28: ``Vulnerability`` is
+# ResilMesh's scanner finding, judged by check 8b (``vulnerability_schema``), which fails on a
+# Vulnerability node EdgeGuard created.
 EDGEGUARD_LABELS = (
     "Indicator",
     "CVE",
-    "Vulnerability",
     "CVSSv2",
     "CVSSv30",
     "CVSSv31",
@@ -426,11 +438,11 @@ _REL_PROVENANCE_SCAN = (
 # with the attribute). Source/Sector/CVSS* and the ResilMesh-model nodes written on alert
 # ingestion (Host, IP, Alert, …) are marker-stamped when EdgeGuard creates them but never have
 # a TLP, and a Campaign carries one only when a link it rests on has one (2026-10), so the
-# check is an allowlist, not a skip-list. 2026-11-28: a report node carries the TLP its record is gated at.
+# check is an allowlist, not a skip-list. 2026-11-28: a report node carries the TLP its record is gated at;
+# ``Vulnerability`` (ResilMesh's scanner finding, check 8b) is not parsed from a MISP attribute.
 _TLP_LABELS = (
     "Indicator",
     "CVE",
-    "Vulnerability",
     "Malware",
     "ThreatActor",
     "Technique",
@@ -2194,6 +2206,18 @@ def run_checks(
     )
     eg_edges_missing = [x for x in edges if x["type"] in EDGEGUARD_REL_TYPES]
     rep.add("ownership_marker_on_edges", not eg_edges_missing, {"missing_by_type": edges, **edgeguard_edges})
+
+    # 8b. The Vulnerability label (2026-11-28, ``constraint_shapes``): ResilMesh's scanner finding, of which several
+    #     share one cve_id. EdgeGuard's old key on it (``vulnerability_key``) is gone, a RANGE index on
+    #     ``Vulnerability(cve_id)`` is ONLINE under any name, and no Vulnerability node is EdgeGuard's
+    #     (``edgeguard_managed``): a build of 2026-03-28 to 2026-04-01 wrote CVEs under the label, which checks 7
+    #     and 8 no longer judge. Always judged.
+    ok, detail = vulnerability_schema_verdict(
+        _post(VULNERABILITY_INDEXES_QUERY, vulnerability_params()),
+        _post(VULNERABILITY_CONSTRAINTS_QUERY, vulnerability_params()),
+        _one(VULNERABILITY_NODES_QUERY),
+    )
+    rep.add("vulnerability_schema", ok, detail)
 
     # 9. ATT&CK for ICS: domain-consistent tactic links (always); presence (opt-in). 2026-11-02: informational
     #    without an IN_TACTIC link (``judged_edges``); whether the links exist is judged by 9c.

@@ -271,8 +271,7 @@ ENTITY_DESCRIPTIONS = DescriptionRanking(
     emphasis=True,
 )
 
-# The source a ResilMesh-native write (``Neo4jClient.merge_resilmesh_cve`` / ``merge_resilmesh_vulnerability``)
-# names: the ResilMesh platform, the source the alert path writes as well. Not a registered feed, so it
+# The source a ResilMesh-native write (``Neo4jClient.merge_resilmesh_cve``) names: the ResilMesh platform, the source the alert path writes as well. Not a registered feed, so it
 # ranks below every one; its text is not in MISP.
 RESILMESH_NATIVE_SOURCE = "resilmesh"
 

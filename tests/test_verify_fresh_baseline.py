@@ -907,6 +907,15 @@ def _feed_fact_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, A
     return None
 
 
+_VULNERABILITY_INDEX_ROW = {
+    "name": "vulnerability_cve",
+    "type": "RANGE",
+    "state": "ONLINE",
+    "labels": ["Vulnerability"],
+    "properties": ["cve_id"],
+}
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
@@ -915,6 +924,15 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     report_rows = _report_rows(s, params)
     if report_rows is not None:
         return report_rows
+    # 2026-11-28: check 8b, the Vulnerability label: the plain index of the new build, no constraint, no finding.
+    if "WHERE entityType = 'NODE' AND $label IN labelsOrTypes" in s:
+        assert params == {"label": "Vulnerability"}
+        return [dict(_VULNERABILITY_INDEX_ROW)]
+    if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in s:
+        assert params == {"label": "Vulnerability"}
+        return []
+    if "AS edgeguard_created" in s:
+        return [{"nodes": 0, "edgeguard_created": 0, "edgeguard_enriched": 0}]
     source_fact_rows = _source_fact_rows_of(s, params)
     if source_fact_rows is not None:
         return source_fact_rows
@@ -1203,7 +1221,6 @@ class TestNoFalsePositives:
         assert set(vfb._TLP_LABELS) == {
             "Indicator",
             "CVE",
-            "Vulnerability",
             "Malware",
             "ThreatActor",
             "Technique",
@@ -1213,8 +1230,80 @@ class TestNoFalsePositives:
             "ThreatReport",
             "VulnerabilityAdvisory",
         }
-        for not_required in ("Source", "Sector", "Campaign", "CVSSv31", "Host", "Alert", "IP"):
+        # 2026-11-28: nor Vulnerability, ResilMesh's scanner finding (check 8b judges the label)
+        for not_required in ("Source", "Sector", "Campaign", "CVSSv31", "Host", "Alert", "IP", "Vulnerability"):
             assert not_required not in vfb._TLP_LABELS
+
+
+class TestVulnerabilitySchemaCheck:
+    """Check 8b (2026-11-28): ``Vulnerability`` is ResilMesh's scanner finding. EdgeGuard's old key on its cve_id is
+    gone, a RANGE index on cve_id is ONLINE (any name) and no node is EdgeGuard's. Always judged, mandatory."""
+
+    def test_passes_on_the_new_schema(self, vfb, monkeypatch):
+        check = _check(_run(vfb, monkeypatch), "vulnerability_schema")
+        assert check["ok"] is True and check["mandatory"] is True
+        assert check["detail"]["cve_id_indexes"] == ["vulnerability_cve"]
+        assert check["detail"]["judged_nodes"] == 0
+
+    def test_fails_on_the_old_key(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in st:
+                return [
+                    {
+                        "name": "vulnerability_key",
+                        "type": "NODE_PROPERTY_UNIQUENESS",
+                        "labels": ["Vulnerability"],
+                        "properties": ["cve_id"],
+                    }
+                ]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+        assert "create_constraints" in _check(rep, "vulnerability_schema")["detail"]["hint"]
+
+    def test_fails_without_the_index(self, vfb, monkeypatch):
+        rep = _run(vfb, monkeypatch, override=lambda st, rows: [] if "entityType = 'NODE'" in st else rows)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+
+    def test_fails_on_a_vulnerability_node_edgeguard_created(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "AS edgeguard_created" in st:
+                return [{"nodes": 3, "edgeguard_created": 3, "edgeguard_enriched": 0}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert [c["check"] for c in rep.failed] == ["vulnerability_schema"]
+
+    def test_partner_findings_and_their_constraint_pass(self, vfb, monkeypatch):
+        def override(st, rows):
+            if "SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties WHERE $label IN labelsOrTypes" in st:
+                return [
+                    {
+                        "name": "finding_key",
+                        "type": "NODE_PROPERTY_UNIQUENESS",
+                        "labels": ["Vulnerability"],
+                        "properties": ["cve_id", "host"],
+                    }
+                ]
+            if "AS edgeguard_created" in st:
+                return [{"nodes": 12, "edgeguard_created": 0, "edgeguard_enriched": 0}]
+            return rows
+
+        check = _check(_run(vfb, monkeypatch, override=override), "vulnerability_schema")
+        assert check["ok"] is True and len(check["detail"]["other_constraints"]) == 1
+
+    def test_the_ownership_checks_no_longer_judge_the_label(self, vfb, monkeypatch):
+        """A partner finding has neither marker: check 8 reports it and fails on none of it."""
+
+        def override(st, rows):
+            if "n.edgeguard_managed IS NULL AND n.edgeguard_enriched IS NULL" in st:
+                return rows + [{"label": "Vulnerability", "c": 4}]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert rep.failed == []
+        assert "Vulnerability" not in vfb.EDGEGUARD_LABELS
 
 
 class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
@@ -1704,8 +1793,8 @@ class TestContractIsWhatTheWritersWrite:
     """The script's contract must equal what the writers of the baseline DAG put on each type:
     stricter fails a correct graph, looser misses a defect. Derived from the writers' own Cypher —
     every ``build_relationships`` step (rendered without a database), the sync's batch writer, the
-    campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the three ``SOURCED_FROM``
-    writers of the items, and (2026-11-28) the report node writes of both labels, which give a report
+    campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the ``SOURCED_FROM``
+    writers of the items (2026-11-28: no Vulnerability batch writer), and (2026-11-28) the report node writes of both labels, which give a report
     node its ``SOURCED_FROM``. A property counts for a type when every writer of that type assigns it
     after its MERGE. Single-pair writers outside the baseline DAG are left out. The report link types
     join the contract with their writer."""
@@ -1762,7 +1851,6 @@ class TestContractIsWhatTheWritersWrite:
         key = {"value": "1.2.3.4", "indicator_type": "ipv4"}
         assert client._upsert_sourced_relationship("Indicator", key, "threatfox", "{}", 0.7, misp_event_id="13")
         client.merge_indicators_batch([dict(key, tag="threatfox", misp_event_id="13")], source_id="threatfox")
-        client.merge_vulnerabilities_batch([{"cve_id": "CVE-2024-1", "tag": "nvd", "misp_event_id": "13"}], "nvd")
         # 2026-11-28: the report nodes' SOURCED_FROM, one statement per label, from rows of real records.
         for label, row in _report_node_rows().items():
             assert client.merge_reports_batch(label, [row]).written == {row.record_ref}, label
@@ -1810,8 +1898,8 @@ class TestContractIsWhatTheWritersWrite:
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
-        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 5, (
-            "single + two batch writers + the report node writes of both labels"
+        assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 4, (
+            "single + the Indicator batch writer + the report node writes of both labels"
         )
         # 2026-11-28: the report link writer, one template per type; REPORTS_INDICATOR also by the two capped joins
         assert merged["report_links"] == set(_REPORT_LINK_TYPES)
@@ -3428,7 +3516,6 @@ class TestRankedDescriptionsAndAging:
 
         assert set(vfb._RANKED_DESCRIPTION_LABELS) == {
             "CVE",
-            "Vulnerability",
             "Malware",
             "ThreatActor",
             "Tool",

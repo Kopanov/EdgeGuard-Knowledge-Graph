@@ -96,11 +96,6 @@ class TestMergeKeyProps:
         data = {"mitre_id": "S0154", "name": "Cobalt Strike", "tag": "mitre_attck", "zone": ["global"]}
         self._assert_merge_called_without_tag_in_key(client, session, client.merge_tool, data, "Tool")
 
-    def test_merge_vulnerability_no_tag_in_key(self):
-        client, session = _make_neo4j_mock()
-        data = {"cve_id": "CVE-2021-44228", "tag": "nvd", "zone": ["global"]}
-        self._assert_merge_called_without_tag_in_key(client, session, client.merge_vulnerability, data, "Vulnerability")
-
     def test_merge_cve_no_tag_in_key(self):
         client, session = _make_neo4j_mock()
         data = {"cve_id": "CVE-2021-44228", "tag": "nvd", "zone": ["global"]}
@@ -171,28 +166,6 @@ class TestTagAccumulation:
 
 class TestBatchMergeKeys:
     """Verify batch MERGE Cypher uses correct keys."""
-
-    def test_vulnerability_batch_no_tag_in_merge(self):
-        client, session = _make_neo4j_mock()
-        items = [
-            {"cve_id": "CVE-2021-44228", "tag": "nvd", "zone": ["global"]},
-            {"cve_id": "CVE-2021-44228", "tag": "cisa_kev", "zone": ["energy"]},
-        ]
-        client.merge_vulnerabilities_batch(items, source_id="misp")
-        calls = session.run.call_args_list
-        assert len(calls) >= 1
-        cypher = calls[0][0][0]
-        merge_line = [ln for ln in cypher.split("\n") if "MERGE" in ln][0]
-        assert "tag" not in merge_line, f"Vulnerability batch MERGE has tag: {merge_line}"
-        # Same CVE from different tags should produce ONE batch item key
-        assert "item.cve_id" in merge_line
-
-    def test_vulnerability_batch_accumulates_tags(self):
-        client, session = _make_neo4j_mock()
-        items = [{"cve_id": "CVE-2021-44228", "tag": "nvd", "zone": ["global"]}]
-        client.merge_vulnerabilities_batch(items, source_id="misp")
-        cypher = session.run.call_args_list[0][0][0]
-        assert "n.tags = apoc.coll.toSet(coalesce(n.tags, []) + [item.tag])" in cypher
 
     def test_indicator_batch_no_tag_in_merge(self):
         client, session = _make_neo4j_mock()
@@ -354,7 +327,6 @@ class TestSourceIdRouting:
         syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
         syncer.neo4j = MagicMock()
         syncer.neo4j.merge_indicators_batch.return_value = (2, 0)
-        syncer.neo4j.merge_vulnerabilities_batch.return_value = (0, 0)
         syncer.stats = {
             "events_processed": 0,
             "events_failed": 0,

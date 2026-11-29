@@ -129,9 +129,9 @@ the BYPASS semantics for unconfigured operators.
 
 Stale-import + regression protection
 ------------------------------------
-The MIN/MAX CASE pattern on the edge (applied in 3 Cypher sites:
-``merge_indicators_batch``, ``merge_vulnerabilities_batch``,
-``_upsert_sourced_relationship``) handles every realistic scenario:
+The MIN/MAX CASE pattern on the edge (applied in the Cypher of
+``merge_indicators_batch`` and ``_upsert_sourced_relationship``, which the
+batched CVE write shares) handles every realistic scenario:
 
 * Baseline writes 2019-01-15 (NVD); incremental tomorrow re-writes
   same value → MIN keeps 2019.

@@ -555,16 +555,6 @@ class TestSourcedFromRecordsTheZones:
                 "merge_indicators_batch",
                 {"indicator_type": "ipv4", "value": "203.0.113.7", "zone": ["energy"], "tag": "nvd"},
             ),
-            (
-                "merge_vulnerabilities_batch",
-                {
-                    "cve_id": "CVE-2026-32645",
-                    "zone": ["energy"],
-                    "tag": "cisa_ics",
-                    "stated_zones": ["energy"],
-                    "stated_refs": ["energy|cisa_ics:ICSA-26-281-01"],
-                },
-            ),
         ],
     )
     def test_batch_writers_send_the_zones_and_the_stated_zones(self, method, item):

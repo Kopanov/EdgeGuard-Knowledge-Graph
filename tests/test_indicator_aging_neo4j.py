@@ -12,8 +12,8 @@ arithmetic and the forward-only CASEs. This module runs the production writers a
 * an ``edgeguard_enriched`` indicator ages like an ``edgeguard_managed`` one;
 * a CVE gets no lifecycle property when EdgeGuard matches it and is never retired; CASM-shaped CVE /
   CVSS / Vulnerability and ISIM-shaped IP / Host / SoftwareVersion nodes are unchanged after the job
-  and after a sync, and ``merge_cve`` / ``merge_vulnerabilities_batch`` matching a partner CVE or
-  Vulnerability add no lifecycle property;
+  and after a sync, and ``merge_cve`` matching a partner CVE adds no lifecycle property and leaves the
+  partner's Vulnerability finding untouched;
 * the ``SOURCED_FROM`` edge keeps its source's report forward only in any order; ``source_confidence``
   keeps the highest incoming value in either order; the aged confidence stops at the 0.10 floor;
 * a write, the sync's and the alert's, evaluates the rule at the database's current time and stores
@@ -608,25 +608,23 @@ def test_partner_nodes_are_unchanged_after_the_job_and_a_sync(client, raw_driver
     assert _aging(raw_driver, "203.0.113.40")["retired_by"] == "decay", "the indicator itself aged"
 
 
-def test_a_sync_that_matches_partner_cve_and_vulnerability_nodes_adds_no_lifecycle(client, raw_driver):
-    """The writers that do MATCH partner nodes: ``merge_cve`` on a CASM-created CVE and
-    ``merge_vulnerabilities_batch`` on a ``cve_id``-keyed Vulnerability EdgeGuard did not create. They
-    add EdgeGuard's own properties (sources, ``edgeguard_enriched``), but no ``active``, ``retired_*``
-    or aging property, and they change none of the partner's properties; neither does the job."""
+def test_a_sync_that_matches_a_partner_cve_adds_no_lifecycle_and_leaves_its_finding(client, raw_driver):
+    """The writer that does MATCH a partner node: ``merge_cve`` on a CASM-created CVE. It adds EdgeGuard's own
+    properties (sources, ``edgeguard_enriched``), but no ``active``, ``retired_*`` or aging property, and it changes
+    none of the partner's properties; neither does the job. The partner's finding of that CVE (``Vulnerability``,
+    keyed by ``cve_id``) is left exactly as it was: EdgeGuard writes no finding (2026-11-28)."""
     with raw_driver.session() as session:
         session.run(PARTNER_GRAPH)
     cve_before = _props(raw_driver, "CVE", "cve_id", "CVE-2023-4966")
-    twin_before = _props(raw_driver, "Vulnerability", "cve_id", "CVE-2023-4966")
+    finding_before = _props(raw_driver, "Vulnerability", "cve_id", "CVE-2023-4966")
     assert client.merge_cve({"cve_id": "CVE-2023-4966", "zone": ["global"]}, source_id="nvd")
-    assert client.merge_vulnerabilities_batch(
-        [{"cve_id": "CVE-2023-4966", "zone": ["global"], "tag": "nvd"}], source_id="nvd"
-    ) == (1, 0)
     enrichment_jobs.decay_ioc_confidence(client, as_of=_now() + timedelta(days=2000))
-    for label, before in (("CVE", cve_before), ("Vulnerability", twin_before)):
-        after = _props(raw_driver, label, "cve_id", "CVE-2023-4966")
-        assert after["edgeguard_enriched"] is True, label
-        assert {k: after.get(k) for k in before} == before, f"the partner's {label} properties are unchanged"
-        assert not [p for p in LIFECYCLE_PROPS if p in after and p != "confidence_score"], (label, after)
+    after = _props(raw_driver, "CVE", "cve_id", "CVE-2023-4966")
+    assert after["edgeguard_enriched"] is True
+    assert {k: after.get(k) for k in cve_before} == cve_before, "the partner's CVE properties are unchanged"
+    assert not [p for p in LIFECYCLE_PROPS if p in after and p != "confidence_score"], after
+    assert _props(raw_driver, "Vulnerability", "cve_id", "CVE-2023-4966") == finding_before, "the finding is untouched"
+    assert "edgeguard_enriched" not in finding_before and "edgeguard_managed" not in finding_before
 
 
 def test_a_cve_gets_no_lifecycle_on_match_and_is_never_retired(client, raw_driver):

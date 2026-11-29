@@ -6,8 +6,8 @@ properties, and the ``reduce`` an alias or twin merge uses to pick the descripti
 holds the Cypher of ``description_ranking`` to its Python mirror, which the path tests use
 (``tests/test_description_ranking.py``), on every stored state against every incoming source, and runs the
 write paths with the real records of ``tests/test_cve_description_source.py`` and
-``tests/test_entity_description_source.py`` in every order: ``merge_cve``, ``merge_vulnerabilities_batch``,
-``merge_resilmesh_cve``, ``merge_malware`` and ``merge_technique``. A node holds the ranked text as the write
+``tests/test_entity_description_source.py`` in every order: ``merge_cve``, ``merge_resilmesh_cve``,
+``merge_malware`` and ``merge_technique``. A node holds the ranked text as the write
 paths cap it (``text_caps``: ATT&CK's markup stripped, at most 500 characters on these labels; the CVE texts are
 shorter than 1,000 characters and have no markup), which ``as_stored`` gives.
 
@@ -232,16 +232,6 @@ def test_a_partner_write_fills_an_empty_cve_and_yields_to_a_feed(client, raw_dri
         "description": kev["description"],
         "description_source": "cisa_kev",
     }
-
-
-@pytest.mark.parametrize("first", ["nvd", "cisa_kev"])
-def test_the_batch_path_keeps_nvds_text_in_both_orders(client, raw_driver, first):
-    _reset(raw_driver, "Vulnerability", "cve_id", "CVE-2025-21042")
-    nvd, kev = _cve("CVE-2025-21042__source:NVD"), _cve("CVE-2025-21042__source:CISA-KEV")
-    for item in (nvd, kev) if first == "nvd" else (kev, nvd):
-        assert client.merge_vulnerabilities_batch([dict(item)], source_id=item["tag"]) == (1, 0)
-    node = _described(raw_driver, "Vulnerability", "cve_id", "CVE-2025-21042")
-    assert node == {"description": nvd["description"], "description_source": "nvd"}
 
 
 def test_merge_malware_keeps_the_highest_ranked_text_in_every_order(client, raw_driver):

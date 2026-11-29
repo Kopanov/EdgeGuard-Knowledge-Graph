@@ -34,6 +34,7 @@ except ImportError:
 # Deterministic per-node UUIDs for cross-environment traceability — see
 # src/node_identity.py for the namespace, canonicalization rules, and the
 # per-label natural-key map.
+import constraint_shapes  # noqa: E402  — 2026-11-28: the constraints EdgeGuard no longer declares (stdlib)
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
@@ -191,8 +192,8 @@ def _record_batch_counters(
     can confirm the flag took effect without reading every per-batch
     DEBUG line.
 
-    **The bug this closes:** ``merge_indicators_batch`` and
-    ``merge_vulnerabilities_batch`` historically used ``len(batch)``
+    **The bug this closes:** ``merge_indicators_batch`` and the
+    Vulnerability batch writer (removed 2026-11-28) historically used ``len(batch)``
     as the success_count regardless of what Neo4j actually wrote. If
     the MATCH-into-SOURCED_FROM silently failed (e.g. Source node
     missing, constraint violation, schema mismatch), the outer
@@ -316,7 +317,7 @@ def _execute_batch_with_retry(
     MERGE with retry-on-transient semantics, inspect result counters,
     and emit a Prometheus counter on permanent failure.
 
-    Pre-PR-N15, ``merge_indicators_batch`` and ``merge_vulnerabilities_batch``
+    Pre-PR-N15, ``merge_indicators_batch`` and the Vulnerability batch writer (removed 2026-11-28)
     both had a bare ``except Exception: error_count += len(batch)`` that
     logged an ERROR and silently counted the entire batch as failed.
     A 5-second Neo4j GC pause or a brief deadlock dropped 1000 nodes
@@ -783,8 +784,9 @@ _CLEAR_RETRYABLE_ERRORS: Tuple[type, ...] = (
 )
 
 
-# The threat-intelligence labels EdgeGuard writes, counted by ``get_stats`` (one count each) and,
-# with ``Source``, by ``count_nodes_by_label`` for the ``edgeguard_neo4j_nodes`` gauge (2026-10).
+# The threat-intelligence labels, counted by ``get_stats`` (one count each) and, with ``Source``, by
+# ``count_nodes_by_label`` for the ``edgeguard_neo4j_nodes`` gauge (2026-10). EdgeGuard writes every one but
+# ``Vulnerability``, ResilMesh's scanner finding (2026-11-28), whose count shows the findings in a shared graph.
 # The ResilMesh topology labels in _ALLOWED_NODE_LABELS belong to the shared graph and are not
 # counted here.
 _STATS_NODE_LABELS: Tuple[str, ...] = (
@@ -1336,16 +1338,6 @@ _KEV_ONLY_CVE_PROPS = (
 )
 
 
-def _batch_record_date_clauses(node: str, row: str) -> List[str]:
-    """SET items for ``_CVE_RECORD_DATE_PROPS`` in an UNWIND batch (2026-10): a row from NVD's record
-    (``<row>.nvd_record``) sets the property when it carries a value, any other row fills it."""
-    return [
-        f"{node}.{prop} = CASE WHEN {row}.nvd_record THEN coalesce({row}.{prop}, {node}.{prop}) "
-        f"ELSE {_set_if_absent_clause(f'{node}.{prop}', f'{row}.{prop}')} END"
-        for prop in _CVE_RECORD_DATE_PROPS
-    ]
-
-
 def _cve_node_props(data: Dict, source_id: str) -> Tuple[Dict, Dict]:
     """The properties a CVE record sets on its node (``extra_props`` of ``merge_node_with_source``) and
     those it only fills where the node has none (``fill_props``), for ``Neo4jClient.merge_cve`` and the
@@ -1450,20 +1442,6 @@ _RANKED_DESCRIPTION_PROPS = frozenset(
     {"description", "description_source", "description_truncated", "description_length"}
 )
 
-# 2026-10-16: the description of a ``merge_vulnerabilities_batch`` row by the source ranking. Rows of one
-# batch come from one source; two rows of one batch for one node are decided against the node as the
-# statement found it, and the later row's text is kept when both win (the same source revising itself).
-_BATCH_RANKED_DESCRIPTION = CVE_DESCRIPTIONS.set_cypher(
-    "n",
-    "n, item",
-    "item.description",
-    "item.description_source",
-    "item.description_rank",
-    "item.description_truncated",
-    "item.description_length",
-)
-
-
 # 2026-10: CISA's SSVC decision points, which only NVD's record supplies (``nvd_collector.cisa_ssvc``):
 # the record's key -> (node property, allowed values; None = a bounded string).
 _NVD_SSVC_PROPERTIES: Dict[str, Tuple[str, Optional[FrozenSet[str]]]] = {
@@ -1527,8 +1505,7 @@ def clamp_confidence_score(value: Any) -> Optional[float]:
 def _clamp_confidence_with_log(raw: Any, label: str, source_id: str, default: float = 0.5) -> float:
     """PR-N14 follow-up (cursor-bugbot 2026-04-21 Medium):
     single evaluation of ``clamp_confidence_score`` + WARN-on-reject,
-    so the batch paths in ``merge_indicators_batch`` and
-    ``merge_vulnerabilities_batch`` don't (a) call the clamp twice per
+    so the batch path in ``merge_indicators_batch`` doesn't (a) call the clamp twice per
     row in the hot loop, and (b) silently swallow rejects — the
     single-item ``merge_node_with_source`` path emits a WARN and the
     batch paths MUST emit the same signal so operators can identify
@@ -1565,7 +1542,7 @@ def normalize_cve_id_for_graph(value: Any) -> Optional[str]:
 
 def resolve_vulnerability_cve_id(item: Dict[str, Any]) -> Optional[str]:
     """
-    Resolve CVE identifier for Vulnerability MERGE keys and cross-item relationships.
+    Resolve CVE identifier for CVE MERGE keys and cross-item relationships.
 
     MISP vulnerability attributes often carry the CVE only in ``value``; some ingestion
     paths omit ``cve_id``. Returns an uppercase string (e.g. CVE-2025-32432) or None.
@@ -1581,7 +1558,7 @@ def resolve_vulnerability_cve_id(item: Dict[str, Any]) -> Optional[str]:
 # Source definitions, derived from ``src/source_registry.py``: one entry per registered source,
 # keyed by its canonical id. ``ensure_sources`` creates one ``Source`` node per entry. The
 # ``SOURCED_FROM`` writers (``_upsert_sourced_relationship``, ``merge_indicators_batch``,
-# ``merge_vulnerabilities_batch``, ``link_to_source``) MATCH the ``Source`` node and never create
+# ``link_to_source``) MATCH the ``Source`` node and never create
 # it, so each resolves the id it is given with ``source_registry.canonical_source_id`` first: an
 # alias (``otx``, ``cisa``, ``feodo``, ``sslbl``, ...) writes to the canonical node, and an id the
 # registry does not know matches no node (the batch writers refuse it).
@@ -1767,7 +1744,7 @@ def retry_with_backoff(max_retries: int = MAX_RETRIES, base_delay: float = RETRY
     is ~40 call sites; deferred
     pending post-baseline stability validation. Not a baseline
     blocker because the batched paths (``merge_indicators_batch``,
-    ``merge_vulnerabilities_batch``, ``_execute_batch_with_retry``,
+    ``_execute_batch_with_retry``,
     ``_run_rows``) now retry and PR-N9 B6 + PR-N15 permanent-failure
     counter detect silent-write failures. But for max safety the
     ``execute_write`` migration should land in a post-baseline PR.
@@ -2122,7 +2099,7 @@ def _alert_default_tlp() -> str:
 
 # 2026-10 shared-database contract. ``edgeguard_managed = true`` means EdgeGuard CREATED the
 # node, so every node MERGE stamps it on the create path only. When EdgeGuard writes onto a node
-# another system created first (ResilMesh topology, a CRUSOE scanner's CVE / Vulnerability), the
+# another system created first (ResilMesh topology, a CRUSOE scanner's CVE), the
 # MATCH path stamps ``edgeguard_enriched = true`` instead. ``clear_edgeguard_managed`` deletes the
 # first set and never the second; the REST / GraphQL / STIX readers expose both. The clause is
 # spliced literally into each query (same convention as ``indicator_aging``); this helper is
@@ -2140,10 +2117,16 @@ def _enriched_on_match_clause(var: str) -> str:
 # legitimately there (the same SoftwareVersion.version per product, the same NetworkService
 # port/protocol per host, …); CRUSOE's own client refuses a UNIQUE on SoftwareVersion.version.
 # A constraint created by EdgeGuard made the partner's scanner writes fail with
-# ConstraintValidationFailed. ``node_identity._NATURAL_KEYS`` still defines their deterministic
-# uuid; ``create_constraints`` drops any instance an older EdgeGuard build created.
+# ConstraintValidationFailed. ``node_identity._NATURAL_KEYS`` keeps an entry for each;
+# ``create_constraints`` drops any instance an older EdgeGuard build created. EdgeGuard's own
+# writers of the six labels (``merge_device`` and the others) have no caller in the pipeline.
+# 2026-11-28: ``Vulnerability`` is the ResilMesh scanner finding. A scanner reports the same CVE on
+# several hosts or software versions, each a finding of its own, so ``cve_id`` recurs; ResilMesh
+# sets and declares the key of its findings. EdgeGuard writes no finding and indexes ``cve_id``
+# (``vulnerability_cve``); its old key ``vulnerability_key`` is dropped by shape
+# (``constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES``).
 SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT = frozenset(
-    {"Device", "NetworkService", "SoftwareVersion", "Application", "Role", "User"}
+    {"Device", "NetworkService", "SoftwareVersion", "Application", "Role", "User", "Vulnerability"}
 )
 
 
@@ -3624,26 +3607,25 @@ class Neo4jClient:
             logger.error("Cannot create constraints: no connection")
             return 0, 0
 
-        # Migration: drop old compound (name/cve_id, tag) constraints before creating
-        # single-key ones. Harmless if they don't exist (IF EXISTS).
+        success_count = 0
+        error_count = 0
+
+        # 2026-11-28: the constraints EdgeGuard declared and no longer declares, dropped only in a shape EdgeGuard
+        # declared under that name (``constraint_shapes``): one SHOW read, then a drop per match. A constraint
+        # another system created under such a name in another shape stays. A failed read leaves every
+        # constraint as it is and counts one error; the next schema setup tries again.
+        with self.driver.session() as session:
+            error_count += self._drop_obsolete_constraints(session)
+
+        # 2026-11-28: the compound (name/cve_id, tag) keys of v2026.3.28 are dropped by shape above, so the
+        # single keys declared under the same names are never dropped; until 2026-11-28 a name-only drop here
+        # dropped and rebuilt them at every schema setup.
         old_constraints = [
-            "DROP CONSTRAINT cve_key IF EXISTS",
-            "DROP CONSTRAINT vulnerability_key IF EXISTS",
-            "DROP CONSTRAINT malware_key IF EXISTS",
-            "DROP CONSTRAINT actor_key IF EXISTS",
-            "DROP CONSTRAINT technique_key IF EXISTS",
-            "DROP CONSTRAINT tactic_key IF EXISTS",
-            "DROP CONSTRAINT campaign_key IF EXISTS",
-            "DROP CONSTRAINT tool_key IF EXISTS",
-            "DROP CONSTRAINT indicator_key IF EXISTS",
-            # Drop old compound CVSS constraints (cve_id, tag) → single-key (cve_id)
-            "DROP CONSTRAINT cvssv31_key IF EXISTS",
-            "DROP CONSTRAINT cvssv2_key IF EXISTS",
-            "DROP CONSTRAINT cvssv30_key IF EXISTS",
-            "DROP CONSTRAINT cvssv40_key IF EXISTS",
             # 2026-10 shared-database contract: UNIQUE constraints EdgeGuard used to declare on
             # partner-owned labels (SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT). Dropped on every run
             # so a database created by an older build converges without manual DDL; a no-op once absent.
+            # Deliberately by name, unlike the drops by shape above (2026-11-28): these six have been dropped
+            # by name on every schema setup since 2026-10.
             "DROP CONSTRAINT device_key IF EXISTS",
             "DROP CONSTRAINT networkservice_key IF EXISTS",
             "DROP CONSTRAINT softwareversion_key IF EXISTS",
@@ -3699,10 +3681,9 @@ class Neo4jClient:
         constraints = [
             # Source nodes
             "CREATE CONSTRAINT source_key IF NOT EXISTS FOR (s:Source) REQUIRE (s.source_id) IS UNIQUE",
-            # CVE / Vulnerability — separate labels kept for backward compat
             "CREATE CONSTRAINT cve_key IF NOT EXISTS FOR (c:CVE) REQUIRE (c.cve_id) IS UNIQUE",
-            # Vulnerability: match the 2-field MERGE key used in merge_vulnerabilities_batch
-            "CREATE CONSTRAINT vulnerability_key IF NOT EXISTS FOR (v:Vulnerability) REQUIRE (v.cve_id) IS UNIQUE",
+            # 2026-11-28: none on the ResilMesh finding label, whose cve_id recurs (one finding per host or
+            # software version; SHARED_LABELS_WITHOUT_UNIQUE_CONSTRAINT); create_indexes indexes its cve_id.
             # Indicator: match the 2-field MERGE key used in merge_indicators_batch
             "CREATE CONSTRAINT indicator_key IF NOT EXISTS FOR (i:Indicator) REQUIRE (i.indicator_type, i.value) IS UNIQUE",
             # Threat-graph node types
@@ -3745,9 +3726,6 @@ class Neo4jClient:
             "CREATE CONSTRAINT vulnerabilityadvisory_key IF NOT EXISTS FOR (r:VulnerabilityAdvisory) REQUIRE (r.record_ref) IS UNIQUE",
         ]
 
-        success_count = 0
-        error_count = 0
-
         with self.driver.session() as session:
             for constraint in constraints:
                 try:
@@ -3755,15 +3733,63 @@ class Neo4jClient:
                     logger.info(f"Constraint created: {constraint[:50]}...")
                     success_count += 1
                 except neo4j_exceptions.DatabaseError as e:
-                    # Constraint may already exist or be unsupported
-                    logger.debug(f"Constraint (may exist): {e}")
-                    success_count += 1  # Not a failure if it exists
+                    # 2026-11-28: an error, not a success. ``IF NOT EXISTS`` makes an existing constraint a no-op;
+                    # a DatabaseError is a constraint Neo4j could not build (``ConstraintCreationFailed``: nodes
+                    # that break it), so the key is missing until the data is fixed.
+                    logger.warning("[SCHEMA] constraint not created: %s (%s: %s)", constraint[:90], type(e).__name__, e)
+                    error_count += 1
                 except Exception as e:
                     logger.warning(f"Constraint error: {e}")
                     error_count += 1
 
         logger.info(f"Constraints: {success_count} succeeded, {error_count} failed")
         return success_count, error_count
+
+    @staticmethod
+    def _drop_obsolete_constraints(session: Any) -> int:
+        """Drop each constraint ``SHOW CONSTRAINTS`` shows in a shape of
+        ``constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES``; returns the number of errors (2026-11-28).
+
+        EdgeGuard's live key of such a name (``constraint_shapes.LIVE_CONSTRAINT_SHAPES``) is left and logged
+        at DEBUG; a constraint of such a name in a shape EdgeGuard never declared is left and logged at INFO.
+        A failed read logs a WARNING and drops nothing; a failed drop logs a WARNING. Each counts one error."""
+        try:
+            rows = [
+                dict(record)
+                for record in session.run(
+                    constraint_shapes.OBSOLETE_CONSTRAINTS_QUERY,
+                    constraint_shapes.obsolete_constraints_params(),
+                    timeout=NEO4J_READ_TIMEOUT,
+                )
+            ]
+        except Exception as e:  # noqa: BLE001 - every constraint stays; the next schema setup tries again
+            logger.warning(
+                "[SCHEMA] could not read the constraints to drop (%s: %s); none dropped", type(e).__name__, e
+            )
+            return 1
+        drop, kept = constraint_shapes.obsolete_constraints(rows)
+        for row in kept:
+            if constraint_shapes.is_live_constraint(row):  # the key create_constraints declares under that name
+                logger.debug("[SCHEMA] constraint %s kept: EdgeGuard's live key", row.get("name"))
+                continue
+            logger.info(
+                "[SCHEMA] constraint %s kept: %s on %s %s is not a shape EdgeGuard declared under that name",
+                row.get("name"),
+                row.get("type"),
+                row.get("labels"),
+                row.get("properties"),
+            )
+        errors = 0
+        for name in drop:
+            if name not in constraint_shapes.OBSOLETE_CONSTRAINT_SHAPES:  # only names of the table reach Cypher
+                continue
+            try:
+                session.run(f"DROP CONSTRAINT {name} IF EXISTS", timeout=NEO4J_READ_TIMEOUT).consume()
+                logger.info("[SCHEMA] dropped constraint %s: a shape EdgeGuard no longer declares", name)
+            except Exception as e:  # noqa: BLE001 - counted; the next schema setup tries again
+                logger.warning("[SCHEMA] could not drop constraint %s (%s: %s)", name, type(e).__name__, e)
+                errors += 1
+        return errors
 
     @retry_with_backoff(max_retries=3)
     def create_indexes(self) -> Tuple[int, int]:
@@ -3779,6 +3805,10 @@ class Neo4jClient:
 
         indexes = [
             "CREATE INDEX source_id_idx IF NOT EXISTS FOR (s:Source) ON (s.source_id)",
+            # 2026-11-28: the ResilMesh findings' cve_id, read by the REFERS_TO bridge (bridge_vulnerability_cve)
+            # and every lookup of a CVE's findings; a plain index, since several findings share one cve_id. While
+            # an index of the same schema exists under another name (a partner's, or a constraint's own), IF NOT
+            # EXISTS creates nothing; create_constraints drops EdgeGuard's old key on that schema first.
             "CREATE INDEX vulnerability_cve IF NOT EXISTS FOR (v:Vulnerability) ON (v.cve_id)",
             "CREATE INDEX indicator_value IF NOT EXISTS FOR (i:Indicator) ON (i.value)",
             "CREATE INDEX indicator_type IF NOT EXISTS FOR (i:Indicator) ON (i.indicator_type)",
@@ -3937,7 +3967,7 @@ class Neo4jClient:
             with self.driver.session() as session:
                 for source_id, info in SOURCES.items():
                     # Deterministic Source uuid — referenced by SOURCED_FROM edges'
-                    # trg_uuid stamping in merge_indicators_batch / merge_vulnerabilities_batch.
+                    # trg_uuid stamping in merge_indicators_batch.
                     source_uuid = compute_node_uuid("Source", {"source_id": source_id})
                     query = """
                     MERGE (s:Source {source_id: $source_id})
@@ -4083,7 +4113,7 @@ class Neo4jClient:
         decorated with ``@retry_with_backoff`` so single-item merge
         paths (``merge_indicator``, ``merge_malware``, ``merge_actor``,
         ``merge_technique``, ``merge_tactic``, ``merge_tool``,
-        ``merge_cve``, ``merge_vulnerability``, topology mergers) retry
+        ``merge_cve``, topology mergers) retry
         on Neo4j transient errors (deadlock, lock timeout, GC pause,
         cluster failover) — not just the batched paths that PR-N15
         hardened. At 730-day baseline scale, single-item merges of
@@ -4092,7 +4122,7 @@ class Neo4jClient:
         `create_misp_relationships_batch` INDICATES edge referencing it.
 
         Args:
-            label: Node label (e.g., 'Indicator', 'Vulnerability')
+            label: Node label (e.g., 'Indicator', 'CVE')
             key_props: Dict of key properties for MERGE
             data: Dict of all properties to store
             source_id: The source providing this data
@@ -4819,48 +4849,6 @@ class Neo4jClient:
                 e,
             )
             return False
-
-    def merge_vulnerability(self, data: Dict, source_id: str = "nvd") -> bool:
-        """MERGE a Vulnerability node with source tracking."""
-        cve_id = resolve_vulnerability_cve_id(data)
-        if not cve_id:
-            logger.warning(
-                "merge_vulnerability: missing resolvable cve_id (expected cve_id or type=vulnerability with value)"
-            )
-            return False
-        data = dict(data)
-        data["cve_id"] = cve_id
-        key_props = {"cve_id": cve_id}
-        extra_props: Dict[str, Any] = {}
-        if data.get("cvss_score") is not None:
-            extra_props["cvss_score"] = data["cvss_score"]
-        if data.get("severity"):
-            extra_props["severity"] = data["severity"]
-        if data.get("attack_vector"):
-            extra_props["attack_vector"] = data["attack_vector"]
-        # PR-N20 follow-up to PR-N19 Fix #1: preserve symmetry with
-        # ``merge_cve``. The single-row NVD path (``merge_vulnerability``)
-        # is used by alert-pipeline callers and the ``_sync_single_item``
-        # fallback; the batch path (``merge_vulnerabilities_batch``) writes
-        # dates via SOURCED_FROM edges, but the node itself would drop
-        # ``published`` / ``last_modified`` without this promotion — exactly
-        # the same bug shape PR-N19 Fix #1 closed for ``merge_cve``.
-        # 2026-10: dates as in ``merge_cve`` — set by NVD's record, filled by any other; the description
-        # by the source ranking (2026-10-16).
-        fill_props: Dict[str, Any] = {}
-        record_dates = extra_props if data.get("nvd_record") else fill_props
-        for prop in _CVE_RECORD_DATE_PROPS:
-            if data.get(prop):
-                record_dates[prop] = data[prop]
-        return self.merge_node_with_source(
-            "Vulnerability",
-            key_props,
-            data,
-            source_id,
-            extra_props=extra_props or None,
-            fill_props=fill_props or None,
-            description=CVE_DESCRIPTIONS.record(data.get("description"), source_id),
-        )
 
     def merge_indicator(self, data: Dict, source_id: str = "alienvault_otx") -> bool:
         """MERGE one Indicator through ``merge_indicators_batch`` (2026-11-28): the batch's statement and its one
@@ -6491,331 +6479,6 @@ class Neo4jClient:
             )
         return ReportDeleteResult(tuple(deleted), ok)
 
-    def merge_vulnerabilities_batch(self, items: List[Dict], source_id: str = "misp") -> Tuple[int, int]:
-        """
-        Batch merge vulnerabilities using UNWIND for better performance.
-
-        Args:
-            items: List of vulnerability dicts
-            source_id: Source identifier
-
-        Returns:
-            Tuple of (success_count, error_count)
-        """
-        if not self.driver or not items:
-            return 0, len(items) if items else 0
-
-        success_count = 0
-        error_count = 0
-        # The Source node is keyed by the canonical id; an alias writes to it (``SOURCES`` above).
-        source_id = source_registry.canonical_source_id(source_id) or source_id
-
-        # PR (S5) (Red Team v3 H1+H2): same defensive
-        # pre-validation as merge_indicators_batch — see that function
-        # for the rationale (silent-orphan + trg_uuid mismatch
-        # protection).
-        for item in items:
-            if "source_id" in item and source_registry.canonical_source_id(item["source_id"]) != source_id:
-                logger.warning(
-                    "merge_vulnerabilities_batch: item source_id=%r differs from "
-                    "batch source_id=%r — overriding to batch value",
-                    item.get("source_id"),
-                    source_id,
-                )
-            item["source_id"] = source_id
-        if source_id not in SOURCES:
-            logger.error(
-                "merge_vulnerabilities_batch refused: source_id=%r is not in "
-                "SOURCES dict — would create %d orphan Vulnerability nodes "
-                "with no SOURCED_FROM edges. Add the source to SOURCES + "
-                "run ensure_sources(), then retry.",
-                source_id,
-                len(items),
-            )
-            return 0, len(items)
-
-        # Source node uuid is stable for the whole batch — see merge_indicators_batch.
-        source_node_uuid = compute_node_uuid("Source", {"source_id": source_id})
-
-        for i in range(0, len(items), BATCH_SIZE):
-            batch = items[i : i + BATCH_SIZE]
-
-            try:
-                batch_data = []
-                skipped = 0
-                for item in batch:
-                    cve_id = resolve_vulnerability_cve_id(item)
-                    if not cve_id:
-                        logger.warning(
-                            "Skipping vulnerability batch item: no resolvable cve_id (misp_event_id=%s, type=%s)",
-                            item.get("misp_event_id"),
-                            item.get("type"),
-                        )
-                        skipped += 1
-                        continue
-
-                    raw_data = {k: v for k, v in item.items() if k not in ["cve_id", "tag"]}
-                    if "description" in raw_data:  # 2026-11-07: capped as the node's (``text_caps``)
-                        raw_data["description"] = CVE_DESCRIPTIONS.capped(raw_data["description"])
-                    # Extract zone from item (always a list — defensive coercion)
-                    zone = item.get("zone", ["global"])
-                    if isinstance(zone, str):
-                        zone = [zone] if zone else ["global"]
-                    # Extract source as array (like zone)
-                    source_list = _canonical_source_list(item.get("source", [source_id]))
-
-                    # Per-row Vulnerability uuid; same logic as Indicator batch.
-                    node_uuid = compute_node_uuid("Vulnerability", {"cve_id": cve_id})
-
-                    batch_item = {
-                        "cve_id": cve_id,
-                        "tag": item.get("tag", "default"),
-                        "source_id": source_id,
-                        "source_array": source_list,
-                        # PR-N14 Fix #2 (follow-up 2026-04-21): clamp confidence to
-                        # [0,1]; fall back to 0.5 on inf/nan/negative/>1. Use the
-                        # single-evaluation helper so (a) the clamp doesn't run
-                        # twice per row in this hot loop, and (b) the batch path
-                        # emits the same WARN-on-reject that
-                        # merge_node_with_source does (cursor-bugbot Medium).
-                        "confidence": _clamp_confidence_with_log(
-                            item.get("confidence_score"),
-                            label="Vulnerability",
-                            source_id=source_id,
-                        ),
-                        "zone": zone,
-                        # 2026-10-16: the zones the source stated itself, and which record stated
-                        # which zone (``sector_evidence``)
-                        "stated_zones": _zone_param(item.get("stated_zones")) or [],
-                        "stated_refs": _zone_param(item.get("stated_refs")) or [],
-                        "raw_data": json.dumps(raw_data, default=str),
-                        "node_uuid": node_uuid,
-                        # PR (S5): source-truthful timestamps; see indicator
-                        # batch above for the rationale + per-source allowlist.
-                        "first_seen_at_source": item.get("first_seen_at_source"),
-                        "last_seen_at_source": item.get("last_seen_at_source"),
-                    }
-
-                    # Add MISP IDs if present
-                    if item.get("misp_event_id"):
-                        batch_item["misp_event_id"] = item.get("misp_event_id")
-                    if item.get("source_refs"):
-                        batch_item["source_refs"] = [str(x) for x in item["source_refs"] if x]
-                    if item.get("misp_attribute_id"):
-                        batch_item["misp_attribute_id"] = item.get("misp_attribute_id")
-                    # ResilMesh requires status (LIST OF STRING)
-                    batch_item["status"] = item.get("status", ["active"])
-
-                    # NVD / CISA enrichment fields (2026-11-28: no ``version_constraints``; MISP keeps the ranges)
-                    if item.get("cisa_cwes"):
-                        batch_item["cisa_cwes"] = item["cisa_cwes"]
-                    if item.get("cisa_notes"):
-                        batch_item["cisa_notes"] = item["cisa_notes"]
-
-                    # PR-N23 BLOCKER #2 (proactive audit 2026-04-22):
-                    # the batch path was dropping every Vulnerability
-                    # enrichment field on the floor. PR-N19 Fix #1 closed
-                    # this gap for the ``merge_cve``/``merge_vulnerability``
-                    # single-row paths but the BATCH path (used by the
-                    # ResilMesh delta, alert-pipeline bulk imports, and
-                    # test harnesses) was never updated. Result:
-                    # Vulnerability nodes ingested via batch had NULL
-                    # for ``cvss_score``, ``severity``, ``attack_vector``,
-                    # ``cisa_*``, ``published``, ``last_modified``,
-                    # ``cwe``, ``ref_tags``, ``reference_urls``, and
-                    # ``affected_products`` — even though the upstream
-                    # collector item had all of them. Same symptom as
-                    # Bravo's 2026-04-22 findings, just a different
-                    # code path.
-                    #
-                    # Fix: mirror ``merge_cve`` / ``merge_vulnerability``
-                    # extra_props builder shape. Each field is conditional
-                    # on presence so the batch_item stays compact for
-                    # items that don't carry enrichment.
-                    # 2026-10-16: the description with its source and that source's rank (the batch's
-                    # source), applied by the source ranking below (``description_ranking``).
-                    ranked = CVE_DESCRIPTIONS.record(item.get("description"), source_id)
-                    if ranked is not None:
-                        batch_item["description"] = ranked.text
-                        batch_item["description_source"] = ranked.source
-                        batch_item["description_rank"] = ranked.rank
-                        batch_item["description_truncated"] = ranked.truncated
-                        batch_item["description_length"] = ranked.length
-                    if item.get("cvss_score") is not None:
-                        batch_item["cvss_score"] = item["cvss_score"]
-                    if item.get("severity"):
-                        batch_item["severity"] = item["severity"]
-                    if item.get("attack_vector"):
-                        batch_item["attack_vector"] = item["attack_vector"]
-                    if item.get("published"):
-                        batch_item["published"] = item["published"]
-                    if item.get("last_modified"):
-                        batch_item["last_modified"] = item["last_modified"]
-                    if item.get("cisa_exploit_add"):
-                        batch_item["cisa_exploit_add"] = item["cisa_exploit_add"]
-                    if item.get("cisa_action_due"):
-                        batch_item["cisa_action_due"] = item["cisa_action_due"]
-                    if item.get("cisa_required_action"):
-                        batch_item["cisa_required_action"] = item["cisa_required_action"]
-                    if item.get("cisa_vulnerability_name"):
-                        batch_item["cisa_vulnerability_name"] = item["cisa_vulnerability_name"]
-                    # PR-N23 Bugbot round 1 (PR #107, MEDIUM): the original
-                    # PR-N23 fix promoted 10 fields but missed 4 that
-                    # ``parse_attribute`` in run_misp_to_neo4j.py:2497-2502
-                    # writes on every NVD vulnerability item: ``cwe``,
-                    # ``ref_tags``, ``reference_urls``, ``affected_products``.
-                    # The ``merge_cve`` single-row path (post-PR-N19 Fix #1)
-                    # writes none of these either — they're carried in
-                    # the SOURCED_FROM edge's raw_data only. But the
-                    # PR-N23 fix's own comment claimed they were among the
-                    # batch-path drop set ("13+ fields"). Close the docs/
-                    # behavior gap: stage them on the batch_item and SET
-                    # them in the Cypher below for parity with what
-                    # operators expect after the PR-N23 changelog.
-                    if item.get("cwe"):
-                        batch_item["cwe"] = item["cwe"]
-                    if item.get("ref_tags"):
-                        batch_item["ref_tags"] = item["ref_tags"]
-                    if item.get("reference_urls"):
-                        batch_item["reference_urls"] = item["reference_urls"]
-                    if item.get("affected_products"):
-                        batch_item["affected_products"] = item["affected_products"]
-                    if item.get("tlp"):
-                        batch_item["tlp"] = str(item["tlp"])  # 2026-10: TLP level from the tlp:<level> MISP tag
-                    # 2026-10: NVD's record sets the dates; any other record only fills them.
-                    batch_item["nvd_record"] = bool(item.get("nvd_record"))
-
-                    batch_data.append(batch_item)
-
-                if not batch_data:
-                    error_count += skipped
-                    continue
-
-                # PR #34 round 24: zone-accumulation applies the
-                # specifics-override-global rule on write.
-                _zone_clause = _zone_override_global_clause("n", "item.zone")
-                # PR (S5) (architecture redesign): source-truthful
-                # timestamps live on the per-source SOURCED_FROM edge,
-                # not the node. See merge_indicators_batch above for the
-                # full rationale (preserves per-source provenance for
-                # multi-source IOCs; honest naming; STIX-Sighting friendly).
-                query = f"""
-                UNWIND $batch as item
-                MERGE (n:Vulnerability {{cve_id: item.cve_id}})
-                ON CREATE SET n.first_imported_at = datetime(),
-                    n.status = item.status,
-                    n.uuid = item.node_uuid,
-                    n.edgeguard_managed = true,
-                    {_create_active("n")}
-                ON MATCH SET n.edgeguard_enriched = CASE WHEN n.edgeguard_managed = true THEN n.edgeguard_enriched ELSE true END
-                SET n.confidence_score = CASE
-                        WHEN n.confidence_score IS NULL OR item.confidence > n.confidence_score
-                        THEN item.confidence
-                        ELSE n.confidence_score END,
-                    n.source = {_dedup_concat_clause("n.source", "item.source_array")},
-                    {_zone_clause},
-                    n.tags = {_dedup_concat_clause("n.tags", "[item.tag]")},
-                    n.tag = coalesce(n.tag, item.tag),
-                    n.last_updated = datetime(),
-                    n.last_imported_from = item.source_id,
-                    n.tlp = {_tlp_most_restrictive_clause("n.tlp", "item.tlp")},
-                    n.uuid = coalesce(n.uuid, item.node_uuid),
-                    n.misp_event_ids = {_dedup_concat_optional_clause("n.misp_event_ids", "item.misp_event_id")},
-                    n.misp_attribute_ids = {_dedup_concat_optional_clause("n.misp_attribute_ids", "item.misp_attribute_id")},
-                    n.cisa_cwes = {_dedup_concat_clause("n.cisa_cwes", "coalesce(item.cisa_cwes, [])")},
-                    n.cisa_notes = coalesce(item.cisa_notes, n.cisa_notes),
-                    // PR-N23 BLOCKER #2: promote Vulnerability enrichment
-                    // fields (was silently dropped in the batch path pre-N23).
-                    // ``coalesce(item.X, n.X)`` shape so partial-item
-                    // batches don't clobber previously-set values with
-                    // NULL — matches merge_cve's extra_props semantics.
-                    // 2026-10: dates as in merge_cve — NVD's record sets them, any other record
-                    // fills them where the node has none; the description follows below.
-                    {", ".join(_batch_record_date_clauses("n", "item"))},
-                    n.cvss_score = coalesce(item.cvss_score, n.cvss_score),
-                    n.severity = coalesce(item.severity, n.severity),
-                    n.attack_vector = coalesce(item.attack_vector, n.attack_vector),
-                    n.cisa_exploit_add = coalesce(item.cisa_exploit_add, n.cisa_exploit_add),
-                    n.cisa_action_due = coalesce(item.cisa_action_due, n.cisa_action_due),
-                    n.cisa_required_action = coalesce(item.cisa_required_action, n.cisa_required_action),
-                    n.cisa_vulnerability_name = coalesce(item.cisa_vulnerability_name, n.cisa_vulnerability_name),
-                    // PR-N23 Bugbot round 1 (PR #107 MEDIUM): four fields
-                    // the original PR-N23 fix's comment described as
-                    // "silently dropped" but didn't actually promote.
-                    // Now they land on the node when the upstream item
-                    // carries them.
-                    n.cwe = coalesce(item.cwe, n.cwe),
-                    n.ref_tags = coalesce(item.ref_tags, n.ref_tags),
-                    n.reference_urls = coalesce(item.reference_urls, n.reference_urls),
-                    n.affected_products = coalesce(item.affected_products, n.affected_products)
-                {_BATCH_RANKED_DESCRIPTION}
-                WITH n, item
-                MATCH (s:Source {{source_id: item.source_id}})
-                MERGE (n)-[r:SOURCED_FROM]->(s)
-                ON CREATE SET r.imported_at = datetime(),
-                    r.raw_data = item.raw_data,
-                    r.src_uuid = item.node_uuid,
-                    r.trg_uuid = $source_node_uuid,
-                    r.source_reported_first_at = CASE WHEN item.first_seen_at_source IS NULL THEN NULL ELSE datetime(item.first_seen_at_source) END,
-                    r.source_reported_last_at = CASE WHEN item.last_seen_at_source IS NULL THEN NULL ELSE datetime(item.last_seen_at_source) END
-                SET r.confidence = item.confidence,
-                    r.source = item.source_id,
-                    // 2026-10 (relationship provenance): per source, the MISP events and the
-                    // source's own record ids; build_relationships copies both onto built links.
-                    r.misp_event_ids = {_dedup_concat_optional_clause("r.misp_event_ids", "item.misp_event_id", require_nonempty_string=True)},
-                    r.source_refs = {_dedup_concat_clause("r.source_refs", "coalesce(item.source_refs, [])")},
-                    // 2026-10-16 (sector evidence): this source's zones, those it stated, and which record stated which
-                    {_sourced_zone_items("r", "item.zone", "item.stated_zones", "item.stated_refs")},
-                    r.updated_at = datetime(),
-                    r.edgeguard_managed = true,
-                    r.src_uuid = coalesce(r.src_uuid, item.node_uuid),
-                    r.trg_uuid = coalesce(r.trg_uuid, $source_node_uuid),
-                    // Nested-CASE for explicit short-circuit (see
-                    // _upsert_sourced_relationship for rationale).
-                    r.source_reported_first_at = CASE
-                        WHEN item.first_seen_at_source IS NULL THEN r.source_reported_first_at
-                        WHEN r.source_reported_first_at IS NULL THEN datetime(item.first_seen_at_source)
-                        WHEN datetime(item.first_seen_at_source) < r.source_reported_first_at
-                            THEN datetime(item.first_seen_at_source)
-                        ELSE r.source_reported_first_at END,
-                    r.source_reported_last_at = CASE
-                        WHEN item.last_seen_at_source IS NULL THEN r.source_reported_last_at
-                        WHEN r.source_reported_last_at IS NULL THEN datetime(item.last_seen_at_source)
-                        WHEN datetime(item.last_seen_at_source) > r.source_reported_last_at
-                            THEN datetime(item.last_seen_at_source)
-                        ELSE r.source_reported_last_at END
-                """
-
-                # PR-N15 Fix #3: mirror merge_indicators_batch — retry
-                # transient errors + emit permanent-failure counter.
-                # See merge_indicators_batch above for full rationale.
-                ok, rows_attempted = _execute_batch_with_retry(
-                    self.driver,
-                    query,
-                    label="Vulnerability",
-                    source_id=source_id,
-                    batch_len=len(batch_data),
-                    query_kwargs={
-                        "batch": batch_data,
-                        "source_node_uuid": source_node_uuid,
-                    },
-                )
-                if ok:
-                    success_count += rows_attempted
-                    error_count += skipped
-                else:
-                    error_count += rows_attempted + skipped
-
-            except Exception as e:
-                # Outer unexpected (construction bug). Same invariant
-                # as indicators batch: don't crash the whole sync, but
-                # emit the counter so operators see it.
-                logger.error(f"Batch vulnerability merge error (outer): {type(e).__name__}: {e}")
-                _emit_batch_permanent_failure(label="Vulnerability", source_id=source_id, reason="non_retryable")
-                error_count += len(batch)
-
-        return success_count, error_count
-
     def link_to_source(self, node_label: str, node_key: Dict, source_id: str) -> bool:
         """Create SOURCED_FROM relationship to Source node."""
         if not self.driver:
@@ -7816,8 +7479,8 @@ class Neo4jClient:
             # PR-N16 Fix #4 (HIGH, 2026-04-22 pre-baseline merge-audit):
             # retry on transient errors instead of silently logging a
             # WARN + dropping the batch. Sibling bug-class to PR-N15
-            # (which hardened merge_indicators_batch /
-            # merge_vulnerabilities_batch but missed this relationship
+            # (which hardened merge_indicators_batch and the other
+            # node batch writers but missed this relationship
             # batch path). At 700K-relationship baseline scale, a single
             # Neo4j GC pause mid-batch dropped up to 1000 relationships
             # with no counter, no retry, just a WARN log — the exact
@@ -9084,82 +8747,11 @@ class Neo4jClient:
             logger.error(f"Error creating User: {e}")
             return False
 
-    def merge_resilmesh_vulnerability(self, data: dict) -> bool:
-        """MERGE a ResilMesh Vulnerability node. Properties: status, description, name, cve_id.
-
-        This is the ResilMesh-native path used when data arrives from the
-        ResilMesh platform directly (e.g., via ISIM GraphQL or NATS).
-        The MISP pipeline uses ``merge_vulnerabilities_batch()`` instead,
-        which keys on ``cve_id`` — both produce compatible nodes.
-
-        Stamps the same deterministic n.uuid as the MISP path so a node MERGEd
-        through either path gets the same uuid.
-
-        ``description`` follows the source ranking of the MISP path (2026-10-16,
-        ``description_ranking.CVE_DESCRIPTIONS``) with ``description_source`` ``resilmesh``, a source the
-        registry does not know: it fills a node without a description and replaces only the text of
-        another unregistered source whose id sorts after it, never a feed's. Until 2026-10 it replaced the
-        stored text and a call without one removed it. ``status`` is set when the call carries one and kept
-        when it does not (2026-10).
-        """
-        # PR #37 (Bug Hunter Tier S A3): refuse to merge when ``cve_id`` is
-        # missing. Previously this defaulted to the sentinel
-        # ``"CVE-0000-00000"`` — every ResilMesh vuln payload missing a
-        # CVE then collapsed onto the SAME ``Vulnerability {cve_id:
-        # "CVE-0000-00000"}`` node, with ``name``/``status``/``description``
-        # overwritten on every call. Single poisoned node accumulated
-        # hundreds of unrelated vulnerability identities; last writer
-        # always won. ResilMesh users with vendor advisories or internal
-        # scan findings (no CVE assigned) hit this path silently.
-        # Caller MUST pass a real cve_id; refuse rather than corrupt.
-        cve_id = data.get("cve_id")
-        if not cve_id or (isinstance(cve_id, str) and not cve_id.strip()):
-            logger.warning(
-                "merge_resilmesh_vulnerability refused: missing 'cve_id' — "
-                "vendor advisories without a CVE need their own node type, "
-                "not the CVE-0000-00000 sentinel that silently collapses unrelated rows."
-            )
-            return False
-        # Default name only after cve_id validation
-        name = data.get("name", "unknown")
-        vuln_uuid = compute_node_uuid("Vulnerability", {"cve_id": cve_id})
-        # PR (S5) (sanity-check audit): same fix as the alert-path
-        # Indicator + IP merges. Use ``first_imported_at`` (ON CREATE only,
-        # never overwritten) instead of the legacy ``first_seen`` field.
-        # Source-truthful per-source claims live on SOURCED_FROM edges.
-        query = f"""
-        MERGE (v:Vulnerability {{cve_id: $cve_id}})
-        ON CREATE SET v.uuid = $vuln_uuid,
-                      v.first_imported_at = datetime(),
-                      v.edgeguard_managed = true
-        ON MATCH SET v.edgeguard_enriched = CASE WHEN v.edgeguard_managed = true THEN v.edgeguard_enriched ELSE true END
-        SET v.name = coalesce(v.name, $name)
-        SET v.status = coalesce($status, v.status),
-            v.last_updated = datetime(),
-            v.uuid = coalesce(v.uuid, $vuln_uuid)
-        {CVE_DESCRIPTIONS.set_cypher("v", "v", "$description", "$description_source", "$description_rank", "$description_truncated", "$description_length")}
-        """
-        ranked = CVE_DESCRIPTIONS.record(data.get("description"), RESILMESH_NATIVE_SOURCE)
-        try:
-            with self.driver.session() as session:
-                session.run(
-                    query,
-                    name=name,
-                    cve_id=cve_id,
-                    vuln_uuid=vuln_uuid,
-                    status=data.get("status"),
-                    description=ranked.text if ranked else None,
-                    description_source=RESILMESH_NATIVE_SOURCE,
-                    description_rank=ranked.rank if ranked else 0,
-                    description_truncated=ranked.truncated if ranked else None,
-                    description_length=ranked.length if ranked else None,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-            logger.info(f"Created/updated ResilMesh Vulnerability: {name}")
-            return True
-        except Exception as e:
-            logger.error(f"Error creating Vulnerability: {e}")
-            return False
+    # 2026-11-28: no writer of ``Vulnerability``, ResilMesh's scanner finding, of which several share one cve_id
+    # (one per host or software version; ResilMesh sets their key). The writers keyed on cve_id
+    # (merge_vulnerability, merge_vulnerabilities_batch, merge_resilmesh_vulnerability) and the single-pair IN /
+    # REFERS_TO helpers that matched a finding by cve_id are gone; enrichment_jobs.bridge_vulnerability_cve links
+    # every finding to its CVE.
 
     def merge_resilmesh_cve(self, data: dict) -> bool:
         """MERGE a ResilMesh CVE node with full ResilMesh-spec properties.
@@ -9402,33 +8994,6 @@ class Neo4jClient:
             return True
         except Exception as e:
             logger.warning(f"Failed to create Device HAS_IDENTITY Host: {e}")
-            return False
-
-    # 7. SoftwareVersion IN Vulnerability
-    def create_softwareversion_in_vulnerability(self, *, version: str, cve_id: str) -> bool:
-        """Create IN relationship: SoftwareVersion -> Vulnerability.
-
-        Vulnerability's natural key is cve_id (per node_identity._NATURAL_KEYS).
-        Keyword-only signature (PR #33 round 11) prevents positional swaps;
-        round 12 dropped the unused ``vuln_name`` log-only kwarg.
-        """
-        query = """
-        MATCH (sv:SoftwareVersion {version: $version})
-        MATCH (v:Vulnerability {cve_id: $cve_id})
-        MERGE (sv)-[r:IN]->(v)
-        ON CREATE SET r.src_uuid = sv.uuid, r.trg_uuid = v.uuid
-        SET r.created_at = datetime(),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, sv.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, v.uuid)
-        """
-        try:
-            with self.driver.session() as session:
-                session.run(query, version=version, cve_id=cve_id, timeout=NEO4J_READ_TIMEOUT).consume()
-            logger.info(f"Linked SoftwareVersion {version} IN Vulnerability {cve_id}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to create SoftwareVersion IN Vulnerability: {e}")
             return False
 
     # 8. IP HAS_ASSIGNED Node
@@ -10009,87 +9574,6 @@ class Neo4jClient:
             logger.warning(f"Failed to create Component HAS_IDENTITY Application: {e}")
             return False
 
-    # 35. Vulnerability REFERS_TO CVE
-    def create_vulnerability_refers_to_cve(self, *, cve_id: str) -> bool:
-        """Create REFERS_TO relationship: Vulnerability -> CVE.
-
-        Vulnerability's natural key is cve_id (per node_identity._NATURAL_KEYS).
-        Keyword-only signature (PR #33 round 11) prevents positional swaps;
-        round 12 dropped the unused ``vuln_name`` log-only kwarg. Note: the
-        canonical bridge_vulnerability_cve query in enrichment_jobs.py creates
-        the same REFERS_TO edge — this helper is a single-pair convenience.
-        """
-        query = """
-        MATCH (v:Vulnerability {cve_id: $cve_id})
-        MATCH (c:CVE {cve_id: $cve_id})
-        MERGE (v)-[r:REFERS_TO]->(c)
-        ON CREATE SET r.src_uuid = v.uuid, r.trg_uuid = c.uuid
-        SET r.created_at = datetime(),
-            r.updated_at = datetime(),
-            r.edgeguard_managed = true,
-            r.src_uuid = coalesce(r.src_uuid, v.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, c.uuid)
-        """
-        try:
-            with self.driver.session() as session:
-                session.run(query, cve_id=cve_id, timeout=NEO4J_READ_TIMEOUT).consume()
-            logger.info(f"Linked Vulnerability {cve_id} REFERS_TO CVE {cve_id}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to create Vulnerability REFERS_TO CVE: {e}")
-            return False
-
-    # 36. Vulnerability IN SoftwareVersion
-    def create_vulnerability_in_softwareversion(self, *, cve_id: str, version: str) -> bool:
-        """Create IN relationship: Vulnerability -> SoftwareVersion.
-
-        Keyword-only (PR #33 round 11). Round 12 dropped vuln_name kwarg.
-        """
-        query = """
-        MATCH (v:Vulnerability {cve_id: $cve_id})
-        MATCH (sv:SoftwareVersion {version: $version})
-        MERGE (v)-[r:IN]->(sv)
-        ON CREATE SET r.src_uuid = v.uuid, r.trg_uuid = sv.uuid
-        SET r.created_at = datetime(),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, v.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, sv.uuid)
-        """
-        try:
-            with self.driver.session() as session:
-                session.run(query, cve_id=cve_id, version=version, timeout=NEO4J_READ_TIMEOUT).consume()
-            logger.info(f"Linked Vulnerability {cve_id} IN SoftwareVersion {version}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to create Vulnerability IN SoftwareVersion: {e}")
-            return False
-
-    # 37. CVE REFERS_TO Vulnerability
-    def create_cve_refers_to_vulnerability(self, *, cve_id: str) -> bool:
-        """Create REFERS_TO relationship: CVE -> Vulnerability.
-
-        Keyword-only (PR #33 round 11). Round 12 dropped vuln_name kwarg.
-        """
-        query = """
-        MATCH (c:CVE {cve_id: $cve_id})
-        MATCH (v:Vulnerability {cve_id: $cve_id})
-        MERGE (c)-[r:REFERS_TO]->(v)
-        ON CREATE SET r.src_uuid = c.uuid, r.trg_uuid = v.uuid
-        SET r.created_at = datetime(),
-            r.updated_at = datetime(),
-            r.edgeguard_managed = true,
-            r.src_uuid = coalesce(r.src_uuid, c.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, v.uuid)
-        """
-        try:
-            with self.driver.session() as session:
-                session.run(query, cve_id=cve_id, timeout=NEO4J_READ_TIMEOUT).consume()
-            logger.info(f"Linked CVE {cve_id} REFERS_TO Vulnerability {cve_id}")
-            return True
-        except Exception as e:
-            logger.warning(f"Failed to create CVE REFERS_TO Vulnerability: {e}")
-            return False
-
     # PR #33 round 12: deleted the 8 vector_string-keyed CVSS edge helpers
     # (create_cve_has_cvss_v2/30/31/40 + create_cvssv*_has_cvssv*_cve) along
     # with the 4 standalone CVSS mergers above. The canonical _merge_cvss_node
@@ -10538,7 +10022,7 @@ def scrape_list_dedup_sizes(client: "Neo4jClient", *, sample_size: int = 200) ->
         # NOT included: SOURCED_FROM. That edge has only the SCALAR
         # ``r.source = item.source_id`` (singular, not a list) — see
         # ``_upsert_sourced_relationship`` and the SET clauses in
-        # ``merge_indicators_batch`` / ``merge_vulnerabilities_batch``. A
+        # ``merge_indicators_batch``. A
         # ``size(r.sources)`` query on SOURCED_FROM would silently return
         # zero observations because the WHERE filter excludes every edge
         # (bugbot LOW on PR #46 caught this — was a copy-paste from the

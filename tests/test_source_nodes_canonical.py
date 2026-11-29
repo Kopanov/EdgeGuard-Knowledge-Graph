@@ -6,7 +6,7 @@ Until 2026-10-25 ``source_registry.to_neo4j_sources_dict`` had one entry per ali
 730-day baseline of 2026-10-22, 10 of them holding data, and none of the alias nodes holding a
 ``SOURCED_FROM`` edge. Now ``SOURCES`` holds the canonical ids only, and every writer that matches a
 ``Source`` node (``_upsert_sourced_relationship``, ``merge_indicators_batch``,
-``merge_vulnerabilities_batch``, ``link_to_source``) resolves the id it is given with
+``link_to_source``) resolves the id it is given with
 ``canonical_source_id`` first, so an alias still writes its edge, to the canonical node. These tests
 drive each writer with an alias and read the statement parameters it sends.
 """
@@ -251,16 +251,6 @@ class TestWritersResolveAliases:
         assert client.merge_indicators_batch(items, source_id="not_a_registered_source") == (0, 1)
         assert not [r for r in client.driver.runs if "UNWIND $batch as item" in r[0]]
 
-    def test_merge_vulnerabilities_batch(self):
-        client = _client()
-        items = [{"type": "vulnerability", "cve_id": "CVE-2026-1000", "tag": "cisa", "zone": ["global"]}]
-        success, errors = client.merge_vulnerabilities_batch(items, source_id="cisa")
-        assert (success, errors) == (1, 0)
-        ((query, params),) = [r for r in client.driver.runs if "UNWIND $batch as item" in r[0]]
-        assert "MATCH (s:Source {source_id: item.source_id})" in query
-        assert {row["source_id"] for row in params["batch"]} == {"cisa_kev"}
-        assert params["source_node_uuid"] == _source_uuid("cisa_kev")
-
     def test_single_item_write_through_upsert_sourced_relationship(self):
         client = _client()
         assert client._upsert_sourced_relationship(
@@ -376,13 +366,6 @@ class TestNodeSourceListsAreCanonical:
         assert client.merge_indicators_batch(items, source_id="ssl_blacklist") == (1, 0)
         ((_, params),) = [r for r in client.driver.runs if "UNWIND $batch as item" in r[0]]
         assert [row["source_array"] for row in params["batch"]] == [["ssl_blacklist"]]
-
-    def test_vulnerability_batch_with_an_explicit_source_list(self):
-        client = _client()
-        items = [{"type": "vulnerability", "cve_id": "CVE-2026-1001", "zone": ["global"], "source": "cisa"}]
-        assert client.merge_vulnerabilities_batch(items, source_id="cisa_kev") == (1, 0)
-        ((_, params),) = [r for r in client.driver.runs if "UNWIND $batch as item" in r[0]]
-        assert [row["source_array"] for row in params["batch"]] == [["cisa_kev"]]
 
 
 class TestMetricSourceLabels:

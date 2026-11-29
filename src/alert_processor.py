@@ -138,7 +138,7 @@ def _graph_cves(rows: List[Optional[Dict[str, Any]]]) -> List[Dict[str, Any]]:
     ``CVE`` node whenever it states either, including the null score and ``UNKNOWN`` severity of a
     CVE without CVSS; from the ``Vulnerability`` node only when no ``CVE`` node of that id states
     them. Mixing the two would print a pair no node holds, e.g. a score the ``CVE`` node dropped
-    (a ``Vulnerability`` node keeps an older score, ``merge_vulnerabilities_batch`` coalesces)
+    (a ``Vulnerability`` node, ResilMesh's finding, carries a score of its own)
     beside the ``CVE`` node's ``UNKNOWN``. Entries are ordered by CVE id.
     """
 

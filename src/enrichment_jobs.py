@@ -1282,8 +1282,10 @@ def bridge_vulnerability_cve(neo4j_client) -> Dict:
     results: Dict = {"linked": 0, "errors": 0}
 
     # Both REFERS_TO edges carry src_uuid + trg_uuid for cross-environment
-    # traceability — endpoints (Vulnerability + CVE) already have n.uuid set
-    # by their respective MERGE paths (merge_vulnerabilities_batch / merge_cve).
+    # traceability: the CVE's uuid from merge_cve, the finding's when ResilMesh
+    # stamped one. EdgeGuard writes no Vulnerability (2026-11-28: ResilMesh's
+    # scanner finding, several per cve_id), so a finding without a uuid leaves its
+    # end null. The job MERGEs one pair per finding and sets nothing on the finding.
     #
     # The inner apoc.periodic.iterate action MUST be a single Cypher string
     # literal. Python implicit-concat does NOT apply inside a triple-quoted

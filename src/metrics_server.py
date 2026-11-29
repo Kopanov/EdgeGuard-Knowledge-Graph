@@ -615,7 +615,7 @@ NEO4J_QUERY_DURATION = Histogram(
 )
 
 # PR-N9 B6 (audit 09 Prod Readiness #2): ineffective-batch counter —
-# fires when ``merge_indicators_batch`` / ``merge_vulnerabilities_batch``
+# fires when ``merge_indicators_batch`` (and, until 2026-11-28, the Vulnerability batch writer)
 # runs a non-empty batch that produces ZERO counter-visible writes
 # (no nodes_created, nodes_updated, properties_set, rels_created or
 # rels_updated). The typical silent-failure causes are:
@@ -641,7 +641,7 @@ NEO4J_MERGE_INEFFECTIVE_BATCH = Counter(
 )
 
 # PR-N15 (2026-04-21 pre-baseline audit Fix #2 + #3): permanent-failure
-# counter for ``merge_indicators_batch`` / ``merge_vulnerabilities_batch``
+# counter for ``merge_indicators_batch`` (until 2026-11-28 also the Vulnerability batch writer)
 # batches that either (a) raised a non-retryable exception or (b)
 # exhausted the retry budget on transient errors. Pre-PR-N15 these
 # counted as anonymous error_count + one WARN log line — no metric,
