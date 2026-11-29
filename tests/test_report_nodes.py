@@ -99,14 +99,16 @@ SPEC_LINK_PHASE = {
         "unresolved_actors", "technique_ids", "techniques_linked", "unresolved_techniques", "revoked_ids_translated",
         "invalid_attack_ids", "cited_tactic_ids", "sectors_linked", "unresolved_sectors", "unresolved_total",
         "link_versions", "link_rules", "links_write_id_indicators", "links_pending", "links_retry_count",
-        "links_retry_after", "links_updated_at",
+        "links_retry_after", "links_updated_at", "link_tlp_settled",
     },
     VA: {
         "cves_linked", "unresolved_cves", "cves_without_entry", "cves_with_several_entries", "sectors_linked",
         "unresolved_sectors", "unresolved_total", "link_versions", "link_rules", "links_pending", "links_retry_count",
-        "links_retry_after", "links_updated_at",
+        "links_retry_after", "links_updated_at", "link_tlp_settled",
     },
 }  # fmt: skip
+# 2026-11-29: ``link_tlp_settled`` is the settler's stamp (build spec L1-7): a node write and the restricted rewrite
+# keep it like the link state.
 # 2026-11-28 (review): the re-link hold of a node whose row does not bind; kept by a restricted node, kept by no node
 # write.
 SPEC_RELINK_HOLD = {"relink_held_at"}

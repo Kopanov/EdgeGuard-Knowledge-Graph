@@ -28,6 +28,7 @@ from link_tlp_fixtures import (  # noqa: E402
     GREEN_OTX,
     WHITE_ICS,
     WHITE_OTX,
+    assert_link_checks_pass,
     assert_split_invariants,
     derived_record,
     link_report,
@@ -539,12 +540,14 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
         assert r["tlp"] == "amber" and r["edgeguard_managed"] is True
     expected_label = "cve_tag" if template == "exploits_indicator" else "otx_pulse"
     assert {r["match_type"] for r in props} == {expected_label}
+    assert_link_checks_pass(raw_driver, pattern)  # L1-T17: 17z1, 17z2, 18a, 18b on the amber link
     # Then an open record: the link opens, the amber ref stays restricted.
     open_ref, open_feed = (IW, "cisa_ics") if template == "affects" else (W, "alienvault_otx")
     _write(client, [dict(row, source=open_feed, source_refs=[open_ref], misp_event_id="11", tlp="white")], reports)
     for r in rel_props(raw_driver, pattern):
         assert_split_invariants(r)
         assert r["source_refs"] == [open_ref] and r["restricted_refs"] == [f"amber|{ref}"] and r.get("tlp") is None
+    assert_link_checks_pass(raw_driver, pattern)
 
 
 @pytest.mark.parametrize("template", sorted(_CURATED_TEMPLATES))
@@ -555,6 +558,7 @@ def test_every_curated_template_keeps_an_amber_claim_out_of_the_open_lists(clien
     assert (r["source_refs"], r["sources"], r["misp_event_ids"]) == ([], [], [])
     assert r["restricted_refs"] == ["amber|coreideas:c9"] and r["claim_tlps"] == ["amber|coreideas:c9"]
     assert r["tlp"] == "amber"
+    assert_link_checks_pass(raw_driver, pattern)  # L1-T17
 
 
 @pytest.mark.parametrize(
@@ -584,6 +588,7 @@ def test_the_single_item_writers_take_a_level(client, raw_driver, reports, write
     for r in props:
         assert_split_invariants(r)
         assert (r["sources"], r["restricted_refs"], r["tlp"]) == ([], ["amber|misp"], "amber")
+    assert_link_checks_pass(raw_driver, pattern)  # L1-T17
     assert call(None)  # EDGEGUARD_DEFAULT_TLP, white in the tests
     for r in rel_props(raw_driver, pattern):
         assert_split_invariants(r)

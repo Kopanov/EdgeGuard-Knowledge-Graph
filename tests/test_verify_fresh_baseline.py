@@ -916,16 +916,71 @@ _VULNERABILITY_INDEX_ROW = {
 }
 
 
+# 2026-11-29, checks 17z1, 17z2, 18a and 18b (``link_tlp``): the rebuilt iMac graph of the build spec (N7). The levels
+# map holds 3 green OTX records; the scan sees the 545 curated links (341 EMPLOYS_TECHNIQUE: 35 mixed, 234 amber-only,
+# 72 white; 145 EXPLOITS, 27 USES_MALWARE, 32 USES_TOOL, all amber-only), no defect.
+_GREEN_REFS = ["alienvault_otx:" + c * 24 for c in "abc"]
+
+
+def _link_level_row(rel_type: str, scanned: int, z1: int, restricted: int, **changes: Any) -> Dict[str, Any]:
+    row: Dict[str, Any] = {"type": rel_type, "scanned": scanned}
+    for prefix, judged in (("z1", z1), ("z2", restricted), ("a", scanned), ("b", scanned)):
+        row.update({f"{prefix}_judged": judged, f"{prefix}_defects": 0, f"{prefix}_examples": []})
+    row.update(z2_restricted_refs_named=0, z2_refs_in_both_lists=0)
+    for key in (
+        "bad_entries",
+        "level_mismatch",
+        "duplicate_keys",
+        "empty_lists",
+        "events_without_refs",
+        "too_many_events",
+        "bad_claims",
+        "duplicate_claims",
+    ):
+        row[f"a_{key}"] = 0
+    row.update(b_unclaimed=0, b_misplaced_claims=0, b_curated_sources_disagree=0)
+    row.update(changes)
+    return row
+
+
+_LINK_LEVEL_ROWS = [
+    _link_level_row("EMPLOYS_TECHNIQUE", 341, 35, 269),
+    _link_level_row("EXPLOITS", 145, 0, 145),
+    _link_level_row("USES_MALWARE", 27, 0, 27),
+    _link_level_row("USES_TOOL", 32, 0, 32),
+]
+
+
+def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """The statements of checks 17z1, 17z2, 18a, 18b and check 12's restricted breakdown, by equality; None for any
+    other statement."""
+    import link_tlp
+
+    if s == link_tlp.FEEDS_WITH_NODES_QUERY:
+        return [{"feed": "alienvault_otx", "nodes": 3089}, {"feed": "cisa_ics", "nodes": 982}]
+    if s in link_tlp.MISSING_REFS_QUERIES.values():
+        return [{"refs": []}]
+    if s == link_tlp.LEVELS_QUERY:
+        return [{"record_ref": ref, "tlp": "green"} for ref in _GREEN_REFS]
+    if s == link_tlp.CHECK_LINK_LEVELS_QUERY:
+        assert params["restricted_keys"] == [] and sorted(params["link_levels"]) == _GREEN_REFS
+        return [dict(r) for r in _LINK_LEVEL_ROWS]
+    if s == link_tlp.CHECK_RESTRICTED_BREAKDOWN_QUERY:
+        return [
+            {"type": "EMPLOYS_TECHNIQUE", "feed": "coreideas", "level": "amber", "c": 269},
+            {"type": "EXPLOITS", "feed": "coreideas", "level": "amber", "c": 145},
+        ]
+    return None
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
-    # 2026-11-29: checks 17z1 / 17z2. A correct graph of today holds no restricted report record, so the link scan
-    # never runs (it also reads ``apoc.meta.cypher.type(r.sources)``, a fragment answered below).
-    if "AS restricted_records" in s:
-        assert params == {"public": ["clear", "green", "white"]}
-        return [{"restricted_records": 0, "refs": []}]
-    if "AS links_naming_restricted" in s:
-        raise AssertionError("the 17z link scan ran without a restricted record")
+    # 2026-11-29: the link level statements first, by equality: the scan reads ``apoc.meta.cypher.type(r.sources)``,
+    # a fragment answered below.
+    link_level_rows = _link_level_rows(s, params)
+    if link_level_rows is not None:
+        return link_level_rows
     # 2026-11-28: the report statements first: ``_report_rows`` answers only a statement equal to one of
     # ``report_graph_checks`` and so shadows nothing, while the 17w fragment ``AS over_`` also occurs in 17e's.
     report_rows = _report_rows(s, params)
@@ -5941,127 +5996,3 @@ class TestReportMispChecks:
         assert capsys.readouterr().err.strip() == (
             "ERROR: cannot read MISP's report records: GET /users/view/me: HTTP 403"
         )
-
-
-# 2026-11-29, checks 17z1 and 17z2: the links that cite a report record that is not open. Two rows of the link scan:
-# INDICATES links, two resting only on the amber record and one an open record also asserts; EMPLOYS_TECHNIQUE links
-# that ATT&CK also asserts, and one curated claim.
-_AMBER_REF = "alienvault_otx:" + "a" * 24
-_RED_REF = "cisa_ics:ICSA-26-001-01"
-_LINK_TLP_ROWS = [
-    {
-        "type": "EMPLOYS_TECHNIQUE",
-        "links_naming_restricted": 3,
-        "restricted_refs_named": 3,
-        "curated_links": 1,
-        "feed_links": 2,
-        "feed_links_restricted": 0,
-        "feed_links_open_also_asserted": 2,
-        "feed_links_resting_only_on_restricted": 0,
-        "only_restricted_examples": [],
-        "examples": [_AMBER_REF],
-    },
-    {
-        "type": "INDICATES",
-        "links_naming_restricted": 3,
-        "restricted_refs_named": 3,
-        "curated_links": 0,
-        "feed_links": 3,
-        "feed_links_restricted": 0,
-        "feed_links_open_also_asserted": 1,
-        "feed_links_resting_only_on_restricted": 2,
-        "only_restricted_examples": [_AMBER_REF],
-        "examples": [_AMBER_REF],
-    },
-]
-
-
-class TestLinkRecordTlpChecks:
-    _NAMES = ("feed_links_rest_on_an_open_record", "source_refs_name_open_records_only")
-
-    def _run(self, vfb, monkeypatch, records, rows):
-        seen: List[Tuple[str, Dict[str, Any]]] = []
-
-        def fake_post(statement, params=None, timeout=180):
-            seen.append((statement, dict(params or {})))
-            if statement == vfb.RESTRICTED_RECORDS_QUERY:
-                return [dict(records)]
-            if statement == vfb.LINK_RECORD_TLP_QUERY:
-                return [dict(r) for r in rows]
-            raise AssertionError(f"unexpected statement: {statement[:80]}")
-
-        monkeypatch.setattr(vfb, "_post", fake_post)
-        rep = vfb.Report()
-        vfb._link_record_tlp_checks(rep)
-        return {c["check"]: c for c in rep.checks}, seen
-
-    def test_both_run_in_a_full_run_and_are_informational_without_a_restricted_record(self, vfb, monkeypatch):
-        """The healthy dispatcher answers no restricted record and refuses the link scan, so the scan did not run."""
-        rep = _run(vfb, monkeypatch)
-        for name in self._NAMES:
-            check = _check(rep, name)
-            assert check["ok"] is None and check["mandatory"] is True
-            assert check["detail"]["restricted_records"] == 0 and "not exercised" in check["detail"]["note"]
-
-    def test_a_record_reference_is_looked_up_under_its_own_report_label(self, vfb):
-        """A cited record is open when its report node exists under its source's label (an OTX pulse a ThreatReport,
-        a CISA ICS advisory a VulnerabilityAdvisory); a reference without a node is not open. On a real Neo4j:
-        ``tests/test_api_restricted_links_gate_neo4j.py`` (links L13 and L14)."""
-        assert rgc.REPORT_LABELS == {"alienvault_otx": "ThreatReport", "cisa_ics": "VulnerabilityAdvisory"}
-        for source, label in sorted(rgc.REPORT_LABELS.items()):
-            lookup = f"(x STARTS WITH '{source}:' AND EXISTS {{ MATCH (:{label} {{record_ref: x}}) }})"
-            assert lookup in vfb.LINK_RECORD_TLP_QUERY
-
-    def test_feed_links_resting_on_restricted_records_fail_both(self, vfb, monkeypatch):
-        records = {"restricted_records": 2, "refs": [_RED_REF, _AMBER_REF]}
-        checks, seen = self._run(vfb, monkeypatch, records, _LINK_TLP_ROWS)
-        a, b = (checks[n] for n in self._NAMES)
-        assert a["ok"] is False and a["detail"]["feed_links_resting_only_on_restricted"] == 2
-        assert a["detail"]["judged_edges"] == 5
-        assert b["ok"] is False and b["detail"]["links_naming_restricted"] == 6
-        assert b["detail"]["curated_links"] == 1
-        # The records are read with the one open-TLP list; the scan gets the restricted refs, sorted.
-        assert seen[0] == (vfb.RESTRICTED_RECORDS_QUERY, {"public": ["clear", "green", "white"]})
-        params = seen[1][1]
-        assert params["restricted"] == [_AMBER_REF, _RED_REF]
-        assert params["skip_types"][0] == "SOURCED_FROM" and set(params["skip_types"][1:]) == set(rgc.REPORT_REL_TYPES)
-        assert params["report_prefixes"] == ["alienvault_otx:", "cisa_ics:"]
-        assert params["report_sources"] == ["alienvault_otx", "cisa_ics"]
-        import campaign_evidence
-
-        assert params["curated"] == list(campaign_evidence.CURATED_SOURCES)
-
-    def test_a_named_restricted_record_that_open_records_also_assert_fails_17z2_only(self, vfb, monkeypatch):
-        rows = [dict(_LINK_TLP_ROWS[0])]
-        checks, _seen = self._run(vfb, monkeypatch, {"restricted_records": 1, "refs": [_AMBER_REF]}, rows)
-        a, b = (checks[n] for n in self._NAMES)
-        assert a["ok"] is True and a["detail"]["judged_edges"] == 2
-        assert b["ok"] is False and b["detail"]["links_naming_restricted"] == 3
-
-    def test_restricted_records_no_link_naming_one_passes_17z2_and_leaves_17z1_informational(self, vfb, monkeypatch):
-        checks, _seen = self._run(vfb, monkeypatch, {"restricted_records": 1, "refs": [_AMBER_REF]}, [])
-        a, b = (checks[n] for n in self._NAMES)
-        assert a["ok"] is None and a["detail"]["note"] == "not exercised: no feed link names a restricted record"
-        assert b["ok"] is True and b["detail"]["links_naming_restricted"] == 0
-
-    @pytest.mark.parametrize(
-        "records, rows",
-        [
-            ({"refs": [_AMBER_REF]}, []),  # the restricted count is missing
-            ({"restricted_records": 1, "refs": None}, []),  # restricted records and no refs: the scan cannot run
-            ({"restricted_records": 1, "refs": [_AMBER_REF]}, [{"type": "INDICATES", "feed_links": 1}]),
-        ],
-    )
-    def test_a_missing_count_fails_both(self, vfb, monkeypatch, records, rows):
-        checks, _seen = self._run(vfb, monkeypatch, records, rows)
-        assert [checks[n]["ok"] for n in self._NAMES] == [False, False]
-
-    def test_the_scan_reads_the_one_open_tlp_rule_and_names_no_link_text(self, vfb):
-        import campaign_evidence
-
-        statement = vfb.LINK_RECORD_TLP_QUERY
-        assert campaign_evidence.open_tlp("r") + " AS open_link" in statement
-        assert "WHERE r.edgeguard_managed = true AND NOT type(r) IN $skip_types" in statement
-        # Only types, counts and record references leave the statement: it returns no property of a node or a link.
-        returned = statement[statement.index("RETURN type") :]
-        assert re.search(r"[A-Za-z_]\.[A-Za-z_]", returned) is None

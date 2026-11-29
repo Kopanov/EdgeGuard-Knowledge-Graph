@@ -75,6 +75,7 @@ from neo4j_client import (
     _PROP_NAME_RE,
     CURATED_MISSING_SAMPLE,
     CVSS_PAYLOAD_RESERVED_NAMES,
+    LinkTlpSettleResult,
     Neo4jClient,
     RelationshipBatchResult,
     _emit_cve_batch_fallback,
@@ -111,6 +112,7 @@ try:
         record_misp_fetch_fallback,
         record_pipeline_duration,
         record_sync_event_accounting,
+        record_sync_link_tlp,
         record_sync_report_records,
     )
 
@@ -2023,9 +2025,17 @@ def _report_phase_stats() -> Dict[str, Any]:
         "report_items_unreadable": dict.fromkeys(REPORT_STAT_SOURCES, 0),
         "report_tlp_tag_mismatch": 0,
         # 2026-11-29 (``link_tlp``): link rows of a report feed that name no record of it (written as F), and the
-        # failed steps of the feed-link levels (the levels map read; a value above 0 fails the run).
+        # failed steps of the feed-link levels (the levels map read at the start, the settler's reads, visits and
+        # stamp; a value above 0 fails the run). The settler (``_settle_link_tlp``): the links it visited by type, the
+        # refs it moved to the restricted list and back to the open list, the refs without a report node by feed, and
+        # the visited links of a report-joined kind whose level failed closed (no stating report among their refs).
         "link_rows_report_feed_without_ref": 0,
         "link_tlp_errors": 0,
+        "link_tlp_links_settled": {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES},
+        "link_tlp_refs_restricted": 0,
+        "link_tlp_refs_opened": 0,
+        "link_tlp_missing_refs": dict.fromkeys(link_tlp.REPORT_FEEDS, 0),
+        "link_tlp_unjoined": 0,
         # Records gated without their report tags (read through the reports index, no level carried), by source.
         "report_tags_unread": {source: 0 for source in report_records.REPORT_SOURCES},
         # EdgeGuard report nodes left on another node rule version after the writes (a full sync rewrites them).
@@ -5864,9 +5874,7 @@ class MISPToNeo4jSync:
         try:
             levels = reader()
         except Exception as exc:  # noqa: BLE001 — named by its type only
-            logger.error("[LINK-TLP-FAILED] stage=levels %s", type(exc).__name__)
-            stats = self.__dict__.setdefault("stats", {})
-            stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
+            self._link_tlp_failed("levels", type(exc).__name__)
             return link_tlp.EMPTY_LINK_LEVELS
         if not isinstance(levels, link_tlp.LinkLevels):
             return link_tlp.EMPTY_LINK_LEVELS
@@ -5878,6 +5886,91 @@ class MISPToNeo4jSync:
             ", ".join(levels.feeds_without_nodes) or "none",
         )
         return levels
+
+    def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
+        """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
+        ``[LINK-TLP-FAILED] stage=<levels|visit|stamp> <error type>`` (and the link type of a visit), never a
+        message."""
+        stats = self.__dict__.setdefault("stats", {})
+        stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
+        if rel_type:
+            logger.error("[LINK-TLP-FAILED] stage=%s %s rel_type=%s", stage, error_type, rel_type)
+        else:
+            logger.error("[LINK-TLP-FAILED] stage=%s %s", stage, error_type)
+
+    def _settle_link_tlp(self) -> None:
+        """The settler (2026-11-29, build spec L1-6): carry each report record's current level to the feed and
+        campaign links that cite it. Runs once per sync, after the report phase and before the sector labels, in a
+        full and in an incremental run alike.
+
+        1. Read again, after the report phase: the levels map (``Neo4jClient.read_link_levels``: a report node the
+           reconcile deleted this run is now missing, so its ref counts as amber), the report nodes whose level was not
+           yet carried to their links (``read_link_tlp_changed``: the stamp ``link_tlp_settled`` differs from ``tlp``),
+           and, for each report feed without report nodes, whether it has refs: such a feed is logged
+           ``[LINK-TLP-NO-REPORT-NODES]`` (ERROR) and its refs keep their write level.
+        2. Visit (``Neo4jClient.settle_link_tlp``) every feed and campaign link with a restricted R entry or a ref of a
+           changed node or a missing ref in ``source_refs``: each R ref takes its level from the map and moves between
+           the lists; ``sources``, the events and ``tlp`` follow. F and C entries are never re-levelled.
+        3. Stamp the changed nodes and every node without a stamp (``stamp_link_tlp_settled``), only when every type
+           was settled.
+
+        A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
+        again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. The counts go to
+        ``stats`` (``link_tlp_*``) and one INFO line ``[LINK-TLP] settled ...``. A Neo4j client without the settler (a
+        test double) is skipped."""
+        neo4j = getattr(self, "neo4j", None)
+        reader = getattr(neo4j, "read_link_levels", None)
+        settle = getattr(neo4j, "settle_link_tlp", None)
+        if not callable(reader) or not callable(settle):
+            return
+        stats = self.__dict__.setdefault("stats", {})
+        try:
+            levels = reader()
+            if not isinstance(levels, link_tlp.LinkLevels):
+                return
+            changed = neo4j.read_link_tlp_changed()
+            if not isinstance(changed, list):
+                return
+            without_nodes = [feed for feed in levels.feeds_without_nodes if neo4j.report_feed_has_refs(feed) is True]
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            self._link_tlp_failed("levels", type(exc).__name__)
+            return
+        for feed in without_nodes:
+            logger.error("[LINK-TLP-NO-REPORT-NODES] %s: its refs keep their write level", feed)
+        missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
+        stats["link_tlp_missing_refs"] = missing
+        visit = sorted(set(changed) | {ref for refs in levels.missing.values() for ref in refs})
+        try:
+            result = settle(levels, visit)
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            self._link_tlp_failed("visit", type(exc).__name__)
+            return
+        if not isinstance(result, LinkTlpSettleResult):
+            return
+        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
+        settled.update({str(k): int(v or 0) for k, v in result.settled.items()})
+        stats["link_tlp_links_settled"] = settled
+        stats["link_tlp_refs_restricted"] = int(result.refs_restricted or 0)
+        stats["link_tlp_refs_opened"] = int(result.refs_opened or 0)
+        stats["link_tlp_unjoined"] = int(result.unjoined or 0)
+        for rel_type, error_type in result.failed:
+            self._link_tlp_failed("visit", error_type, rel_type)
+        logger.info(
+            "[LINK-TLP] settled %d link(s); %d ref(s) restricted; %d opened; %d missing ref(s) by feed (%s); "
+            "%d link(s) without a stating report (fail closed)",
+            sum(settled.values()),
+            stats["link_tlp_refs_restricted"],
+            stats["link_tlp_refs_opened"],
+            sum(missing.values()),
+            ", ".join(f"{feed} {missing[feed]}" for feed in link_tlp.REPORT_FEEDS),
+            stats["link_tlp_unjoined"],
+        )
+        if result.failed:
+            return
+        try:
+            neo4j.stamp_link_tlp_settled(changed)
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            self._link_tlp_failed("stamp", type(exc).__name__)
 
     def _note_report_levels(
         self,
@@ -7617,7 +7710,8 @@ class MISPToNeo4jSync:
 
     def _export_report_metrics(self) -> None:
         """Export the run's report counters (``metrics_server.record_sync_report_records``): every (source, outcome),
-        (source, reason) and (source, kind) pair, 0 included, and the rejected rows to their counter."""
+        (source, reason) and (source, kind) pair, 0 included, and the rejected rows to their counter; and
+        (2026-11-29) the feed-link level counters (``metrics_server.record_sync_link_tlp``)."""
         if not _METRICS_AVAILABLE:
             return
         stats = self.stats
@@ -7631,6 +7725,19 @@ class MISPToNeo4jSync:
             )
         except Exception:
             logger.debug("Report metrics export failed", exc_info=True)
+        # 2026-11-29: the feed-link level counters (``_settle_link_tlp``), 0 for every type and feed the run did not
+        # reach.
+        try:
+            record_sync_link_tlp(
+                stats.get("link_tlp_links_settled") or {},
+                int(stats.get("link_tlp_refs_restricted", 0) or 0),
+                int(stats.get("link_tlp_refs_opened", 0) or 0),
+                stats.get("link_tlp_missing_refs") or {},
+                int(stats.get("link_tlp_unjoined", 0) or 0),
+                int(stats.get("link_tlp_errors", 0) or 0),
+            )
+        except Exception:
+            logger.debug("Feed-link level metrics export failed", exc_info=True)
 
     def _is_curated_package_event(self, event: Dict[str, Any]) -> bool:
         """True when a row of the event listing is a curated package's event (2026-11-28).
@@ -8240,6 +8347,9 @@ class MISPToNeo4jSync:
             # listed, their links, and the reconcile of records deleted or gone (build spec PR4-4).
             report_mode = "listed" if sector else ("full" if since is None else "incremental")
             self._run_report_phase(report_mode)
+            # 2026-11-29 (``link_tlp``): the settler, after the report phase and before the sector labels: each report
+            # record's current level reaches the feed links that cite it (build spec L1-6).
+            self._settle_link_tlp()
 
             logger.info(
                 "Sync totals: %s parsed items across events; %s cross-item rel defs built (pre-Neo4j)",

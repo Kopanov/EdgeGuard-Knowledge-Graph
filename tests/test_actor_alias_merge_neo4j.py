@@ -346,13 +346,13 @@ class TestMergeOnNeo4j:
         with driver.session() as session:
             session.run(
                 "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
+                "SET r.misp_event_ids = ['3'], r.attribute_tlp = 'green', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
-                "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c9']"
+                "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c8', 'amber|coreideas:c9']"
             )
             session.run(
                 "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
+                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
                 "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated'"
             )
@@ -369,7 +369,13 @@ class TestMergeOnNeo4j:
         assert r["sources"] == ["alienvault_otx"] and r["source_refs"] == ["alienvault_otx:p3"]
         # The entries are united, one per key at the most restrictive level, sorted.
         assert r["restricted_refs"] == ["amber|alienvault_otx:p9", "amber|coreideas:c8", "red|coreideas:c9"]
-        assert r["claim_tlps"] == ["amber|coreideas:c9"] and r["restricted_event_ids"] == ["9"]
+        assert r["claim_tlps"] == ["amber|coreideas:c8", "amber|coreideas:c9"] and r["restricted_event_ids"] == ["9"]
+        # L1-T17: 17z1, 17z2, 18a and 18b find no defect on the collapsed link.
+        from link_tlp_fixtures import assert_link_checks_pass
+
+        assert_link_checks_pass(
+            driver, "(:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'})"
+        )
 
     def test_the_merged_node_keeps_the_ranked_description_with_its_source(self, graph):
         """2026-10-16: the merged node keeps the description the source ranking keeps among the group, with

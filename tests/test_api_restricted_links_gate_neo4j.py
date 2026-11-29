@@ -17,9 +17,7 @@ an open and an amber ``INDICATES`` (the amber one leads on to an actor through a
 a red ``EXPLOITS``, an amber report that lists the indicator, and an amber ``IN_TACTIC`` beside the open one (no writer
 gives one today; the actors view must neither draw nor count it). Every campaign is in the zone ``energy``.
 
-The acceptance checks 17z1 and 17z2 (``scripts/verify_fresh_baseline.py``) run here on their own fixture: an amber,
-a red and a report node without ``tlp`` beside a white report and a white advisory, and links that cite them in each
-way the checks tell apart.
+The acceptance checks 17z1, 17z2, 18a and 18b run on their own fixtures in ``tests/test_link_tlp_settler_neo4j.py``.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes only
 nodes labelled ``EdgeGuardIT``, refuses any other node.
@@ -27,7 +25,6 @@ nodes labelled ``EdgeGuardIT``, refuses any other node.
 
 from __future__ import annotations
 
-import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -44,8 +41,6 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 import neo4j_client  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
-
-SCRIPT = TESTS.parent / "scripts" / "verify_fresh_baseline.py"
 
 
 def _api_modules():
@@ -290,155 +285,7 @@ def test_the_alert_enrichment_neither_lists_nor_counts_a_restricted_link(client)
 
 
 # ---------------------------------------------------------------------------
-# 5. Acceptance checks 17z1 and 17z2
-# ---------------------------------------------------------------------------
-
-_A = "alienvault_otx:" + "a" * 24  # amber
-_B = "alienvault_otx:" + "b" * 24  # white
-_C = "alienvault_otx:" + "c" * 24  # no tlp: restricted, as 17f judges a report node
-_D = "alienvault_otx:" + "d" * 24  # no report node
-_R = "cisa_ics:ICSA-26-001-01"  # red
-_E = "alienvault_otx:" + "e" * 24  # white, the report whose own link names the amber record
-_W = "cisa_ics:ICSA-26-002-02"  # white advisory
-_N = "cisa_ics:ICSA-26-003-03"  # no advisory node
-
-CHECK_FIXTURE = f"""
-CREATE (:ThreatReport:{LABEL} {{record_ref: '{_A}', tlp: 'amber', edgeguard_managed: true}})
-CREATE (:ThreatReport:{LABEL} {{record_ref: '{_B}', tlp: 'white', edgeguard_managed: true}})
-CREATE (:ThreatReport:{LABEL} {{record_ref: '{_C}', edgeguard_managed: true}})
-CREATE (:VulnerabilityAdvisory:{LABEL} {{record_ref: '{_R}', tlp: 'red', edgeguard_managed: true}})
-CREATE (:VulnerabilityAdvisory:{LABEL} {{record_ref: '{_W}', tlp: 'white', edgeguard_managed: true}})
-CREATE (cv1:CVE:{LABEL} {{cve_id: 'CVE-2026-0001', edgeguard_managed: true}})
-CREATE (i1:Indicator:{LABEL} {{value: 'i1.example', edgeguard_managed: true}})
-CREATE (i2:Indicator:{LABEL} {{value: 'i2.example', edgeguard_managed: true}})
-CREATE (m1:Malware:{LABEL} {{name: 'm1', edgeguard_managed: true}})
-CREATE (m2:Malware:{LABEL} {{name: 'm2', edgeguard_managed: true}})
-CREATE (a1:ThreatActor:{LABEL} {{name: 'a1', edgeguard_managed: true}})
-CREATE (t1:Technique:{LABEL} {{mitre_id: 'T1001', edgeguard_managed: true}})
-CREATE (s1:Sector:{LABEL} {{name: 'energy', edgeguard_managed: true}})
-CREATE (src:Source:{LABEL} {{source_id: 'alienvault_otx', edgeguard_managed: true}})
-CREATE (rep:ThreatReport:{LABEL} {{record_ref: '{_E}', tlp: 'white', edgeguard_managed: true}})
-// L1: a feed link only the amber record asserts: both checks.
-CREATE (i1)-[:INDICATES {{edgeguard_managed: true, sources: ['alienvault_otx'], source_refs: ['{_A}']}}]->(m1)
-// L2: the amber and the white record: 17z2 only.
-CREATE (i2)-[:INDICATES {{edgeguard_managed: true, sources: ['alienvault_otx'], source_refs: ['{_A}', '{_B}']}}]->(m1)
-// L3: ATT&CK asserts it too: 17z2 only.
-CREATE (a1)-[:EMPLOYS_TECHNIQUE {{edgeguard_managed: true, sources: ['mitre_attck', 'alienvault_otx'],
-        source_refs: ['mitre_attck:G0001', '{_A}']}}]->(t1)
-// L4: already restricted: 17z2 only.
-CREATE (m1)-[:ATTRIBUTED_TO {{edgeguard_managed: true, sources: ['alienvault_otx'], source_refs: ['{_A}'],
-        tlp: 'amber'}}]->(a1)
-// L5: a curated claim: not a feed link (17z1 does not judge it); 17z2.
-CREATE (a1)-[:USES_MALWARE {{edgeguard_managed: true, sources: ['coreideas'], tlp: 'white',
-        source_refs: ['CURATED_CLAIMS:x', '{_A}']}}]->(m1)
-// L6, L7: a node's SOURCED_FROM and a report's own link are not judged.
-CREATE (i1)-[:SOURCED_FROM {{edgeguard_managed: true, source: 'alienvault_otx', source_refs: ['{_A}']}}]->(src)
-CREATE (rep)-[:REPORTS_INDICATOR {{edgeguard_managed: true, source_refs: ['{_A}'], tlp: 'amber'}}]->(i1)
-// L8: only the red advisory: both checks.
-CREATE (i1)-[:TARGETS {{edgeguard_managed: true, sources: ['cisa_ics'], source_refs: ['{_R}']}}]->(s1)
-// L9: only the record without tlp: both checks.
-CREATE (i2)-[:USES_TECHNIQUE {{edgeguard_managed: true, sources: ['alienvault_otx'], source_refs: ['{_C}']}}]->(t1)
-// L10: a partner's edge is not judged.
-CREATE (i2)-[:INDICATES {{sources: ['alienvault_otx'], source_refs: ['{_A}']}}]->(m2)
-// L11: only the white record: not judged.
-CREATE (i2)-[:EXPLOITS {{edgeguard_managed: true, sources: ['alienvault_otx'], source_refs: ['{_B}']}}]->(m2)
-// L12: the amber record and one without a report node: no open record, both checks.
-CREATE (i1)-[:USES_TECHNIQUE {{edgeguard_managed: true, sources: ['alienvault_otx'],
-        source_refs: ['{_A}', '{_D}']}}]->(t1)
-// L13: the amber record and the white advisory (an open record looked up as a VulnerabilityAdvisory): 17z2 only.
-CREATE (cv1)-[:AFFECTS {{edgeguard_managed: true, sources: ['alienvault_otx', 'cisa_ics'],
-        source_refs: ['{_A}', '{_W}']}}]->(s1)
-// L14: the amber record and an advisory without a node: no open record, both checks.
-CREATE (i2)-[:TARGETS {{edgeguard_managed: true, sources: ['alienvault_otx', 'cisa_ics'],
-        source_refs: ['{_A}', '{_N}']}}]->(s1)
-"""
-
-
-def _script():
-    spec = importlib.util.spec_from_file_location("verify_fresh_baseline_link_tlp", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _link_record_tlp(raw_driver, monkeypatch):
-    """Checks 17z1 and 17z2 as the script runs them, its statements sent to this database."""
-    vfb = _script()
-
-    def post(statement, params=None, timeout=180):
-        with raw_driver.session() as session:
-            return [dict(r) for r in session.run(statement, params or {})]
-
-    monkeypatch.setattr(vfb, "_post", post)
-    rep = vfb.Report()
-    vfb._link_record_tlp_checks(rep)
-    return {c["check"]: c for c in rep.checks}
-
-
-def test_17z_fails_on_feed_links_that_rest_on_restricted_records_and_on_named_restricted_records(
-    raw_driver, monkeypatch
-):
-    with raw_driver.session() as session:
-        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
-        session.run(CHECK_FIXTURE).consume()
-    checks = _link_record_tlp(raw_driver, monkeypatch)
-    a, b = checks["feed_links_rest_on_an_open_record"], checks["source_refs_name_open_records_only"]
-    assert a["ok"] is False and a["mandatory"] is True
-    assert a["detail"]["restricted_records"] == 3
-    # L1, L2, L3, L4, L8, L9, L12, L13, L14 are feed links that name a restricted record; L1, L8, L9, L12, L14 rest
-    # only on them.
-    assert a["detail"]["judged_edges"] == 9
-    assert a["detail"]["feed_links_resting_only_on_restricted"] == 5
-    assert a["detail"]["feed_links_restricted"] == 1
-    assert a["detail"]["feed_links_open_also_asserted"] == 3
-    by_type = a["detail"]["by_type"]
-    assert {t: r["feed_links_resting_only_on_restricted"] for t, r in by_type.items()} == {
-        "AFFECTS": 0,
-        "ATTRIBUTED_TO": 0,
-        "EMPLOYS_TECHNIQUE": 0,
-        "INDICATES": 1,
-        "TARGETS": 2,
-        "USES_MALWARE": 0,
-        "USES_TECHNIQUE": 2,
-    }
-    # L13: the white advisory is an open record (a CISA ICS reference is looked up as a VulnerabilityAdvisory); L14:
-    # an advisory reference without a node is not one.
-    assert by_type["AFFECTS"]["feed_links_open_also_asserted"] == 1
-    assert by_type["TARGETS"]["feed_links_open_also_asserted"] == 0
-    assert b["ok"] is False and b["mandatory"] is True
-    # Every judged link that names one: L1-L5, L8, L9, L12, L13, L14 (never L6, L7, L10, L11).
-    assert b["detail"]["links_naming_restricted"] == 10
-    assert b["detail"]["curated_links"] == 1
-
-
-def test_17z_passes_when_restricted_records_exist_and_no_link_names_one(raw_driver, monkeypatch):
-    with raw_driver.session() as session:
-        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
-        session.run(CHECK_FIXTURE).consume()
-        # Keep the skipped and the unjudged links (L6, L7, L10, L11) only.
-        session.run(
-            f"MATCH (:{LABEL})-[r]->(:{LABEL}) WHERE r.edgeguard_managed = true "
-            "AND NOT type(r) IN ['SOURCED_FROM', 'REPORTS_INDICATOR', 'EXPLOITS'] DELETE r"
-        ).consume()
-    checks = _link_record_tlp(raw_driver, monkeypatch)
-    a, b = checks["feed_links_rest_on_an_open_record"], checks["source_refs_name_open_records_only"]
-    assert a["ok"] is None and "no feed link names a restricted record" in a["detail"]["note"]
-    assert b["ok"] is True and b["detail"]["links_naming_restricted"] == 0
-
-
-def test_17z_is_informational_without_a_restricted_record(raw_driver, monkeypatch):
-    with raw_driver.session() as session:
-        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
-        session.run(CHECK_FIXTURE).consume()
-        session.run(f"MATCH (n:{LABEL}) WHERE n:ThreatReport OR n:VulnerabilityAdvisory SET n.tlp = 'white'").consume()
-    checks = _link_record_tlp(raw_driver, monkeypatch)
-    for name in ("feed_links_rest_on_an_open_record", "source_refs_name_open_records_only"):
-        assert checks[name]["ok"] is None and checks[name]["detail"]["restricted_records"] == 0
-
-
-# ---------------------------------------------------------------------------
-# 6. The node lists that read campaigns: /zone/{zone}, the natural-language /query, GraphQL campaigns
+# 5. The node lists that read campaigns: /zone/{zone}, the natural-language /query, GraphQL campaigns
 # ---------------------------------------------------------------------------
 
 

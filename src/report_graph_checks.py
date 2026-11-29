@@ -184,6 +184,8 @@ _LINK_STATE_KEYS = (
     "links_retry_count",
     "links_retry_after",
     "links_updated_at",
+    # 2026-11-29: written by the sync's settler, not by the report link writer (``report_nodes.LINK_TLP_SETTLED``).
+    "link_tlp_settled",
 )
 LINK_PHASE_KEYS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(

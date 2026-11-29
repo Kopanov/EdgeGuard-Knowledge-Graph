@@ -104,3 +104,41 @@ def assert_split_invariants(props: Mapping[str, Any]) -> None:
     assert props["sources"] == sorted(set(props["sources"]))
     if props.get("tlp") is not None:
         assert props["tlp"] in ("green", "amber", "amber+strict", "red"), props["tlp"]
+
+
+def link_check_counts(raw_driver: Any, pattern: str, **params: Any) -> Dict[str, Dict[str, Any]]:
+    """Checks 17z1, 17z2, 18a and 18b (``link_tlp.CHECK_LINK_LEVELS_QUERY``, the acceptance script's statement) on
+    the links ``r`` of *pattern* only: the same rule, with the scan narrowed to their element ids. Returns, per
+    check, ``judged`` and ``defects`` summed over the types and the ``examples``."""
+    import link_tlp
+    import report_graph_checks as rgc
+
+    def run(statement: str, values: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        with raw_driver.session() as session:
+            return [dict(r) for r in session.run(statement, dict(values))]
+
+    with raw_driver.session() as session:
+        ids = [r["id"] for r in session.run(f"MATCH {pattern} RETURN elementId(r) AS id", **params)]
+    head = "MATCH ()-[r]->() WHERE "
+    statement = link_tlp.CHECK_LINK_LEVELS_QUERY
+    assert statement.startswith(head)
+    narrowed = head + "elementId(r) IN $only AND " + statement[len(head) :]
+    levels = link_tlp.load_link_levels(run)
+    values = link_tlp.check_link_levels_params(levels, ["SOURCED_FROM", *rgc.REPORT_REL_TYPES])
+    rows = run(narrowed, {**values, "only": ids})
+    out: Dict[str, Dict[str, Any]] = {}
+    for prefix in ("z1", "z2", "a", "b"):
+        out[prefix] = {
+            "judged": sum(int(r[f"{prefix}_judged"]) for r in rows),
+            "defects": sum(int(r[f"{prefix}_defects"]) for r in rows),
+            "examples": [x for r in rows for x in r[f"{prefix}_examples"]],
+        }
+    return out
+
+
+def assert_link_checks_pass(raw_driver: Any, pattern: str, **params: Any) -> Dict[str, Dict[str, Any]]:
+    """L1-T17: no defect of 17z1, 17z2, 18a or 18b on the links of *pattern*, and at least one check judged them."""
+    counts = link_check_counts(raw_driver, pattern, **params)
+    assert all(c["defects"] == 0 for c in counts.values()), counts
+    assert any(c["judged"] for c in counts.values()), counts
+    return counts

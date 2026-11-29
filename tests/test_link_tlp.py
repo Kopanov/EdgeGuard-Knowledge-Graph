@@ -632,11 +632,436 @@ class TestAFailedLevelsReadFailsTheRun:
             raise RuntimeError("down")
 
         sync, ok = self._run(monkeypatch, fail)
-        assert ok is False and sync.stats["link_tlp_errors"] == 1
-        assert "[LINK-TLP-FAILED] stage=levels RuntimeError" in caplog.text
+        # The read at the start of the run and the settler's read after the report phase both fail.
+        assert ok is False and sync.stats["link_tlp_errors"] == 2
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
         assert "feed-link level step(s) failed" in (sync._last_sync_failure_reason or "")
 
     def test_a_good_read_reaches_the_run(self, monkeypatch):
         levels = link_tlp.LinkLevels({"alienvault_otx:a": "amber"}, {}, ())
         sync, ok = self._run(monkeypatch, lambda: levels)
         assert ok is True and sync._link_levels is levels and sync.stats["link_tlp_errors"] == 0
+
+
+# --------------------------------------------------------------------------- L1-6: the settler's statements
+_SETTLED_TYPES = link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES
+
+
+class TestSettlerStatements:
+    @pytest.mark.parametrize("rel_type", _SETTLED_TYPES)
+    def test_every_type_reads_and_writes_by_element_id(self, rel_type):
+        read = rp.settle_visit_query(rel_type)
+        write = rp.settle_write_statement(rel_type)
+        assert "'" not in read and "'" not in write
+        assert read.startswith(f"MATCH (s)-[r:{rel_type}]->(t) WHERE {rp.settle_visit_predicate('r')} ")
+        # The type in the pattern gives the planner the seek by element id (tests/test_link_tlp_settler_neo4j.py).
+        assert write.startswith(f"MATCH (s)-[r:{rel_type}]->(t) WHERE elementId(r) = _id ")
+        assert "RETURN collect(elementId(r)) AS ids" in read
+        for column in ("refs_restricted", "refs_opened", "unjoined"):
+            assert f"AS {column}" in read
+        # Only the R refs of a feed that has report nodes are re-levelled; F and C entries stay as they are.
+        assert write.count("IN $settle_feeds") >= 2 and "$link_levels" in write
+        assert "r.attribute_tlp =" not in write and "r.claim_tlps =" not in write
+        assert "r.match_type" not in write and "r.updated_at" not in write
+
+    def test_the_visit_reads_restricted_r_entries_and_the_visit_refs(self):
+        predicate = rp.settle_visit_predicate("r")
+        assert predicate.startswith("r.edgeguard_managed = true AND ((r.restricted_refs IS NOT NULL AND size(")
+        assert "(size($visit_refs) > 0 AND any(_sv_x IN" in predicate and "WHERE _sv_x IN $visit_refs" in predicate
+
+    def test_a_campaign_link_level_only_tightens_and_a_feed_link_level_is_recomputed(self):
+        for rel_type in link_tlp.CAMPAIGN_LINK_TYPES:
+            write = rp.settle_write_statement(rel_type)
+            assert "r.tlp = CASE WHEN _st_tlp IS NULL THEN r.tlp WHEN r.tlp IS NULL THEN _st_tlp" in write
+        for rel_type in link_tlp.FEED_LINK_TYPES:
+            assert rp.settle_write_statement(rel_type).endswith("SET r.tlp = _st_tlp")
+
+    def test_the_report_join_follows_the_end_labels_of_each_kind(self):
+        write = rp.settle_write_statement("INDICATES")
+        assert "WHEN s:Indicator AND t:Malware THEN" in write and "WHEN s:Indicator AND t:CVE THEN" in write
+        assert "REPORTS_MALWARE" in write and "REPORTS_CVE" in write
+        read = rp.settle_visit_query("INDICATES")
+        assert "WHEN s:Indicator AND t:Malware THEN" in read and "sum(0) AS unjoined" not in read
+        assert "sum(0) AS unjoined" in rp.settle_visit_query("TARGETS")
+        assert "REPORTS_" not in rp.settle_write_statement("TARGETS")
+
+    @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
+    def test_a_type_must_be_a_plain_identifier(self, bad):
+        with pytest.raises(ValueError):
+            rp.settle_write_statement(bad)
+
+    def test_the_stamp_and_the_change_statements(self):
+        assert set(link_tlp.STAMP_QUERIES) == set(report_records.REPORT_LABELS.values())
+        for label, statement in link_tlp.STAMP_QUERIES.items():
+            assert statement.startswith(
+                f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND n.edgeguard_managed = true"
+            )
+            assert "(n.link_tlp_settled IS NULL OR n.record_ref IN $changed)" in statement
+            assert 'SET n.link_tlp_settled = coalesce(n.tlp, "")' in statement
+        assert 'n.link_tlp_settled <> coalesce(n.tlp, "")' in link_tlp.CHANGED_QUERY
+        for feed, statement in link_tlp.FEED_REFS_EXIST_QUERIES.items():
+            assert f'source_id: "{feed}"' in statement and f'STARTS WITH "{feed}:"' in statement
+        assert link_tlp.MAX_RESTRICTED_EVENT_IDS == rp.MAX_EVENT_IDS_PER_EDGE
+
+
+class _Record(dict):
+    """A neo4j record double: ``record["x"]`` and ``record.get("x")``."""
+
+
+class _FakeSession:
+    def __init__(self, script):
+        self.script = script
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def run(self, query, params=None, timeout=None):
+        return self.script(query, dict(params or {}))
+
+
+class _FakeResult(list):
+    def single(self):
+        return self[0] if self else None
+
+
+class TestSettlerClient:
+    def _client(self, script):
+        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
+        client.driver = MagicMock()
+        client.driver.session.side_effect = lambda *a, **k: _FakeSession(script)
+        return client
+
+    def test_a_failed_type_is_listed_and_the_others_still_run(self):
+        seen = []
+
+        def script(query, params):
+            if query.startswith("MATCH (s)-[r:"):
+                rel_type = query.split("[r:", 1)[1].split("]", 1)[0]
+                seen.append(("read", rel_type))
+                if rel_type == "USES_TOOL":
+                    raise RuntimeError("boom")
+                ids = ["e1", "e2"] if rel_type in ("INDICATES", "TARGETS") else []
+                return _FakeResult([_Record(ids=ids, refs_restricted=1, refs_opened=2, unjoined=3)])
+            assert query.startswith("CALL apoc.periodic.iterate($outer, $inner")
+            rel_type = params["inner"].split("[r:", 1)[1].split("]", 1)[0]
+            seen.append(("write", rel_type))
+            assert params["params"]["ids"] == ["e1", "e2"] and params["batch"] == rp.SETTLE_BATCH_SIZE
+            assert params["params"]["settle_feeds"] == ["alienvault_otx"]
+            failed = 1 if rel_type == "INDICATES" else 0
+            return _FakeResult([_Record(failedBatches=failed, errorMessages={})])
+
+        client = self._client(script)
+        levels = link_tlp.LinkLevels(
+            {"alienvault_otx:a": "amber"}, {"alienvault_otx": ["alienvault_otx:x"]}, ("cisa_ics",)
+        )
+        result = client.settle_link_tlp(levels, ["alienvault_otx:x", "alienvault_otx:a"])
+        assert [t for kind, t in seen if kind == "read"] == list(_SETTLED_TYPES)
+        assert [t for kind, t in seen if kind == "write"] == ["INDICATES", "TARGETS"]
+        assert result.failed == [("INDICATES", "BatchFailed"), ("USES_TOOL", "RuntimeError")]
+        # Only the type that succeeded counts its moves.
+        assert (result.refs_restricted, result.refs_opened, result.unjoined) == (1, 2, 3)
+        assert result.settled["INDICATES"] == 2 and result.settled["TARGETS"] == 2 and "USES_TOOL" not in result.settled
+
+    def test_the_reads_raise_instead_of_reading_nothing(self):
+        def script(query, params):
+            raise RuntimeError("down")
+
+        client = self._client(script)
+        for call in (client.read_link_tlp_changed, lambda: client.report_feed_has_refs("cisa_ics")):
+            with pytest.raises(RuntimeError):
+                call()
+        with pytest.raises(RuntimeError):
+            client.stamp_link_tlp_settled(["alienvault_otx:a"])
+        client.driver = None
+        with pytest.raises(RuntimeError):
+            client.read_link_tlp_changed()
+
+
+class _SettlerDouble:
+    """A Neo4j client double with the settler's methods; records the calls."""
+
+    def __init__(self, levels, changed=(), has_refs=(), failed=(), raise_on=None):
+        self.levels, self.changed, self.has_refs = levels, list(changed), set(has_refs)
+        self.failed, self.raise_on = list(failed), raise_on
+        self.calls = []
+
+    def _maybe(self, name):
+        self.calls.append(name)
+        if self.raise_on == name:
+            raise RuntimeError(name)
+
+    def read_link_levels(self):
+        self._maybe("levels")
+        return self.levels
+
+    def read_link_tlp_changed(self):
+        self._maybe("changed")
+        return list(self.changed)
+
+    def report_feed_has_refs(self, feed):
+        self._maybe("has_refs")
+        return feed in self.has_refs
+
+    def settle_link_tlp(self, levels, visit):
+        self._maybe("settle")
+        self.visit = visit
+        return neo4j_client.LinkTlpSettleResult({"INDICATES": 4, "RUNS": 1}, 2, 1, 1, list(self.failed))
+
+    def stamp_link_tlp_settled(self, changed):
+        self._maybe("stamp")
+        self.stamped = list(changed)
+        return len(changed)
+
+
+def _settler_sync(double):
+    import run_misp_to_neo4j
+
+    sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
+    sync.neo4j = double
+    sync.stats = dict(run_misp_to_neo4j._report_phase_stats())
+    return sync
+
+
+class TestSettlerRun:
+    LEVELS = link_tlp.LinkLevels(
+        {"alienvault_otx:a": "amber"}, {"alienvault_otx": ["alienvault_otx:x"], "cisa_ics": []}, ()
+    )
+
+    def test_it_visits_the_changed_and_the_missing_refs_then_stamps(self, caplog):
+        double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a", "alienvault_otx:g"])
+        sync = _settler_sync(double)
+        with caplog.at_level("INFO"):
+            sync._settle_link_tlp()
+        assert double.calls == ["levels", "changed", "settle", "stamp"]
+        assert double.visit == ["alienvault_otx:a", "alienvault_otx:g", "alienvault_otx:x"]
+        assert double.stamped == ["alienvault_otx:a", "alienvault_otx:g"]
+        stats = sync.stats
+        assert stats["link_tlp_errors"] == 0
+        assert stats["link_tlp_links_settled"]["INDICATES"] == 4 and stats["link_tlp_links_settled"]["USES_TOOL"] == 0
+        assert (stats["link_tlp_refs_restricted"], stats["link_tlp_refs_opened"], stats["link_tlp_unjoined"]) == (
+            2,
+            1,
+            1,
+        )
+        assert stats["link_tlp_missing_refs"] == {"alienvault_otx": 1, "cisa_ics": 0}
+        assert (
+            "[LINK-TLP] settled 5 link(s); 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
+            "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed)"
+        ) in caplog.text
+
+    def test_a_failed_type_writes_no_stamp_and_fails_the_run_until_the_next_settle(self, caplog):
+        # L1-T12
+        double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"], failed=[("INDICATES", "BatchFailed")])
+        sync = _settler_sync(double)
+        sync._settle_link_tlp()
+        assert "stamp" not in double.calls and sync.stats["link_tlp_errors"] == 1
+        assert "[LINK-TLP-FAILED] stage=visit BatchFailed rel_type=INDICATES" in caplog.text
+        # The next run reads the same unstamped nodes and settles everything.
+        retry = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"])
+        sync = _settler_sync(retry)
+        sync._settle_link_tlp()
+        assert retry.calls[-1] == "stamp" and retry.stamped == ["alienvault_otx:a"]
+        assert sync.stats["link_tlp_errors"] == 0
+
+    @pytest.mark.parametrize(
+        "raise_on, stage, calls",
+        [
+            ("levels", "levels", ["levels"]),
+            ("changed", "levels", ["levels", "changed"]),
+            ("settle", "visit", ["levels", "changed", "settle"]),
+            ("stamp", "stamp", ["levels", "changed", "settle", "stamp"]),
+        ],
+    )
+    def test_each_failed_stage_counts_one_error_and_names_its_type_only(self, caplog, raise_on, stage, calls):
+        double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"], raise_on=raise_on)
+        sync = _settler_sync(double)
+        sync._settle_link_tlp()
+        assert double.calls == calls and sync.stats["link_tlp_errors"] == 1
+        assert f"[LINK-TLP-FAILED] stage={stage} RuntimeError" in caplog.text
+        assert raise_on not in caplog.text.replace(f"stage={stage}", ""), "never the message"
+
+    def test_a_feed_without_report_nodes_is_logged_only_when_it_has_refs(self, caplog):
+        levels = link_tlp.LinkLevels({}, {"alienvault_otx": []}, ("cisa_ics",))
+        sync = _settler_sync(_SettlerDouble(levels, has_refs=["cisa_ics"]))
+        sync._settle_link_tlp()
+        assert "[LINK-TLP-NO-REPORT-NODES] cisa_ics: its refs keep their write level" in caplog.text
+        assert sync.stats["link_tlp_errors"] == 0, "an ERROR line, not a failed step"
+        caplog.clear()
+        sync = _settler_sync(_SettlerDouble(levels))
+        sync._settle_link_tlp()
+        assert "[LINK-TLP-NO-REPORT-NODES]" not in caplog.text
+
+    def test_a_client_without_the_settler_is_skipped(self):
+        sync = _settler_sync(MagicMock())
+        sync._settle_link_tlp()
+        assert sync.stats["link_tlp_errors"] == 0
+        sync = _settler_sync(object())
+        sync._settle_link_tlp()
+        assert sync.stats["link_tlp_errors"] == 0
+
+
+class TestTheSettlerRunsAfterTheReportPhase:
+    def test_the_order_is_report_phase_settler_sector_labels(self, monkeypatch):
+        order = []
+        monkeypatch.setattr(MISPToNeo4jSync, "_run_report_phase", lambda self, mode: order.append("report"))
+        monkeypatch.setattr(MISPToNeo4jSync, "_settle_link_tlp", lambda self: order.append("settle"))
+        levels = link_tlp.LinkLevels({}, {}, ())
+
+        def reader():
+            return levels
+
+        import run_misp_to_neo4j
+
+        original = run_misp_to_neo4j.MISPToNeo4jSync.__init__
+
+        def init(self, *a, **k):
+            original(self, *a, **k)
+            self.neo4j.apply_sector_labels.side_effect = lambda *a, **k: order.append("sectors")
+
+        monkeypatch.setattr(run_misp_to_neo4j.MISPToNeo4jSync, "__init__", init)
+        _sync, ok = TestAFailedLevelsReadFailsTheRun()._run(monkeypatch, reader)
+        assert ok is True and order == ["report", "settle", "sectors"]
+
+
+# --------------------------------------------------------------------------- L1-9: the export
+class TestLinkTlpMetrics:
+    def test_the_recorder_sets_every_value_and_the_docs_name_them(self):
+        metrics_server = pytest.importorskip("metrics_server")
+        from prometheus_client import REGISTRY
+
+        def sample(name, **labels):
+            return REGISTRY.get_sample_value(name, labels)
+
+        metrics_server.record_sync_link_tlp({"INDICATES": 4, "RUNS": 0}, 2, 1, {"alienvault_otx": 3}, 5, 1)
+        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 4
+        assert sample("edgeguard_sync_link_tlp_refs", outcome="restricted") == 2
+        assert sample("edgeguard_sync_link_tlp_refs", outcome="opened") == 1
+        assert sample("edgeguard_sync_link_tlp_missing_refs", source="alienvault_otx") == 3
+        assert sample("edgeguard_sync_link_tlp_unjoined_links") == 5
+        assert sample("edgeguard_sync_link_tlp_errors") == 1
+        metrics_server.record_sync_link_tlp({"INDICATES": 0}, 0, 0, {"alienvault_otx": 0}, 0, 0)
+        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 0, "reset each run"
+        assert sample("edgeguard_sync_link_tlp_errors") == 0
+        setup = (TESTS.parent / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]
+        for metric in (
+            "edgeguard_sync_link_tlp_links_settled",
+            "edgeguard_sync_link_tlp_refs",
+            "edgeguard_sync_link_tlp_missing_refs",
+            "edgeguard_sync_link_tlp_unjoined_links",
+            "edgeguard_sync_link_tlp_errors",
+        ):
+            assert f"| `{metric}` |" in setup, metric
+
+    def test_the_run_exports_the_counters(self, monkeypatch):
+        import run_misp_to_neo4j
+
+        seen = []
+        monkeypatch.setattr(run_misp_to_neo4j, "_METRICS_AVAILABLE", True)
+        monkeypatch.setattr(run_misp_to_neo4j, "record_sync_report_records", lambda *a, **k: None)
+        monkeypatch.setattr(run_misp_to_neo4j, "record_sync_link_tlp", lambda *a: seen.append(a))
+        sync = _settler_sync(_SettlerDouble(TestSettlerRun.LEVELS, changed=["alienvault_otx:a"]))
+        sync._settle_link_tlp()
+        sync._export_report_metrics()
+        settled, restricted, opened, missing, unjoined, errors = seen[0]
+        assert settled["INDICATES"] == 4 and (restricted, opened, unjoined, errors) == (2, 1, 1, 0)
+        assert missing == {"alienvault_otx": 1, "cisa_ics": 0}
+
+
+# --------------------------------------------------------------------------- L1-10: checks 17z1, 17z2, 18a, 18b
+def _vfb():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "verify_fresh_baseline_l1", TESTS.parent / "scripts" / "verify_fresh_baseline.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _level_row(rel_type="INDICATES", **changes):
+    row = {"type": rel_type, "scanned": 3}
+    for prefix in ("z1", "z2", "a", "b"):
+        row.update({f"{prefix}_judged": 2, f"{prefix}_defects": 0, f"{prefix}_examples": []})
+    row.update(z2_restricted_refs_named=0, z2_refs_in_both_lists=0)
+    for key in ("bad_entries", "level_mismatch", "duplicate_keys", "empty_lists", "events_without_refs",
+                "too_many_events", "bad_claims", "duplicate_claims"):  # fmt: skip
+        row[f"a_{key}"] = 0
+    row.update(b_unclaimed=0, b_misplaced_claims=0, b_curated_sources_disagree=0)
+    row.update(changes)
+    return row
+
+
+class TestLinkLevelChecks:
+    LEVELS = link_tlp.LinkLevels(
+        {"alienvault_otx:a": "amber", "alienvault_otx:g": "green"}, {"cisa_ics": ["cisa_ics:x"]}, ()
+    )
+    NAMES = ("feed_links_rest_on_an_open_record", "source_refs_name_open_records_only", "restricted_lists_well_formed",
+             "curated_claim_levels")  # fmt: skip
+
+    def test_pass(self):
+        vfb = _vfb()
+        out = vfb.link_level_verdicts(self.LEVELS, [_level_row(), _level_row("EMPLOYS_TECHNIQUE")])
+        assert [out[n][0] for n in self.NAMES] == [True] * 4
+        detail = out["source_refs_name_open_records_only"][1]
+        # The amber record and the ref without a node are not open; the green record is.
+        assert detail["records_not_open"] == 2 and detail["missing_refs"] == {"cisa_ics": 1}
+        assert detail["judged_edges"] == 4 and detail["skipped_types"][0] == "SOURCED_FROM"
+
+    @pytest.mark.parametrize(
+        "prefix, name, counter",
+        [
+            ("z1", "feed_links_rest_on_an_open_record", None),
+            ("z2", "source_refs_name_open_records_only", "z2_restricted_refs_named"),
+            ("a", "restricted_lists_well_formed", "a_level_mismatch"),
+            ("b", "curated_claim_levels", "b_unclaimed"),
+        ],
+    )
+    def test_one_defect_fails_only_its_check(self, prefix, name, counter):
+        vfb = _vfb()
+        changes = {f"{prefix}_defects": 1, f"{prefix}_examples": ["u1 -> u2"]}
+        if counter:
+            changes[counter] = 1
+        out = vfb.link_level_verdicts(self.LEVELS, [_level_row(**changes)])
+        assert [out[n][0] for n in self.NAMES] == [n != name for n in self.NAMES]
+        assert out[name][1]["defects"] == 1 and out[name][1]["examples"] == ["u1 -> u2"]
+        if counter:
+            assert out[name][1][counter[len(prefix) + 1 :]] == 1
+
+    def test_not_exercised_and_a_missing_count(self):
+        vfb = _vfb()
+        empty = {f"{p}_judged": 0 for p in ("z1", "z2", "a", "b")}
+        out = vfb.link_level_verdicts(self.LEVELS, [_level_row(**empty)])
+        assert [out[n][0] for n in self.NAMES] == [None] * 4
+        assert out["curated_claim_levels"][1]["note"].startswith("not exercised")
+        out = vfb.link_level_verdicts(self.LEVELS, [])
+        assert [out[n][0] for n in self.NAMES] == [None] * 4, "no link carries anything to judge"
+        broken = _level_row()
+        del broken["a_judged"]
+        out = vfb.link_level_verdicts(self.LEVELS, [broken])
+        assert out["restricted_lists_well_formed"][0] is False and out["curated_claim_levels"][0] is True
+
+    def test_the_scan_projects_counts_and_link_ids_only(self):
+        statement = link_tlp.CHECK_LINK_LEVELS_QUERY
+        returned = statement[statement.index("RETURN type(r) AS type") :]
+        assert re.search(r"[A-Za-z_]\.[A-Za-z_]", returned.replace("type(r)", "")) is None
+        assert 'coalesce(r.src_uuid + " -> " + r.trg_uuid, elementId(r)) AS ex' in statement
+        assert "'" not in statement and "'" not in link_tlp.CHECK_RESTRICTED_BREAKDOWN_QUERY
+
+    def test_the_parameters(self):
+        vfb = _vfb()
+        params = link_tlp.check_link_levels_params(self.LEVELS, vfb.LINK_LEVEL_SKIPPED_TYPES)
+        assert params["restricted_keys"] == ["alienvault_otx:a", "cisa_ics:x"]
+        assert params["settle_feeds"] == ["alienvault_otx", "cisa_ics"]
+        assert params["link_types"] == list(_SETTLED_TYPES)
+        assert params["campaign_types"] == ["RUNS", "PART_OF_CAMPAIGN"]
+        assert "NOT type(r) IN $campaign_types AND" in link_tlp.CHECK_LINK_LEVELS_QUERY, "18b judges feed links only"
+        assert params["restricted_levels"] == ["amber", "amber+strict", "red"]
+        assert params["curated"] == list(campaign_evidence.CURATED_SOURCES)
+        assert params["max_events"] == 200 and params["public"] == ["clear", "green", "white"]
+        assert set(params["skip_types"]) == {"SOURCED_FROM", *vfb.rgc.REPORT_REL_TYPES}
+        no_ics = link_tlp.LinkLevels({}, {"alienvault_otx": []}, ("cisa_ics",))
+        assert link_tlp.check_link_levels_params(no_ics, ())["settle_feeds"] == ["alienvault_otx"]

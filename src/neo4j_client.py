@@ -585,6 +585,18 @@ def apoc_iterate_failures(row) -> list:
     return failures
 
 
+class LinkTlpSettleResult(NamedTuple):
+    """What ``Neo4jClient.settle_link_tlp`` did (2026-11-29): the links visited by type, the refs moved to the
+    restricted list and back to the open list, the visited links of a ``STATING_JOIN`` kind whose R level failed
+    closed (no stating report among their cited refs), and the types that failed as ``(type, error type)``."""
+
+    settled: Dict[str, int]
+    refs_restricted: int
+    refs_opened: int
+    unjoined: int
+    failed: List[Tuple[str, str]]
+
+
 class RelationshipBatchResult(int):
     """Return value of ``Neo4jClient.create_misp_relationships_batch``.
 
@@ -3357,6 +3369,91 @@ class Neo4jClient:
                 return [dict(record) for record in session.run(query, params, timeout=NEO4J_READ_TIMEOUT)]
 
             return link_tlp.load_link_levels(_run)
+
+    def _strict_rows(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """The records of one read, raising on any error (2026-11-29: the settler's reads; ``run`` answers an error
+        with no rows)."""
+        if not self.driver:
+            raise RuntimeError("no connection to Neo4j")
+        with self.driver.session() as session:
+            return [dict(record) for record in session.run(query, params or {}, timeout=NEO4J_READ_TIMEOUT)]
+
+    def read_link_tlp_changed(self) -> List[str]:
+        """The refs of the report nodes whose level the settler has not carried to their links yet
+        (``link_tlp.CHANGED_QUERY``). Raises on any error (2026-11-29)."""
+        return sorted({str(r["record_ref"]) for r in self._strict_rows(link_tlp.CHANGED_QUERY) if r.get("record_ref")})
+
+    def report_feed_has_refs(self, feed: str) -> bool:
+        """Whether the report feed *feed* has a ref on a ``SOURCED_FROM`` edge of the graph's items
+        (``link_tlp.FEED_REFS_EXIST_QUERIES``). Raises on any error (2026-11-29)."""
+        rows = self._strict_rows(link_tlp.FEED_REFS_EXIST_QUERIES[feed])
+        return bool(rows and rows[0].get("has_refs"))
+
+    def settle_link_tlp(self, levels: link_tlp.LinkLevels, visit_refs: Sequence[str]) -> "LinkTlpSettleResult":
+        """Carry the report records' current levels to the feed and campaign links that cite them (2026-11-29, build
+        spec L1-6): the sync's settler, after the report phase.
+
+        For each type of ``link_tlp.FEED_LINK_TYPES`` and ``CAMPAIGN_LINK_TYPES``, one read
+        (``relationship_provenance.settle_visit_query``) gives the links to visit (a restricted R entry, or a ref of
+        *visit_refs* in ``source_refs``) and the counts; one ``apoc.periodic.iterate`` over their element ids
+        (``settle_write_statement``, batches of ``SETTLE_BATCH_SIZE``) re-levels them with *levels*. Only the feeds
+        that have report nodes are re-levelled (``levels.feeds_without_nodes`` keep their write level). A type that
+        fails is listed in ``failed`` (its name and the error type, never a message) and the others still run; the
+        caller writes no stamp then. Logs nothing (the caller logs the counts)."""
+        param = levels.as_param()
+        settle_feeds = [feed for feed in link_tlp.REPORT_FEEDS if feed not in levels.feeds_without_nodes]
+        visit = sorted({str(ref) for ref in visit_refs if ref})
+        settled: Dict[str, int] = {}
+        failed: List[Tuple[str, str]] = []
+        restricted = opened = unjoined = 0
+        for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES:
+            try:
+                rows = self._strict_rows(
+                    _rel_prov.settle_visit_query(rel_type),
+                    {"link_levels": param, "visit_refs": visit, "settle_feeds": settle_feeds},
+                )
+                row = rows[0] if rows else {}
+                ids = [str(x) for x in (row.get("ids") or []) if x]
+                settled[rel_type] = len(ids)
+                if not ids:
+                    continue
+                with self.driver.session() as session:
+                    record = session.run(
+                        "CALL apoc.periodic.iterate($outer, $inner, {batchSize: $batch, parallel: false, "
+                        f"params: $params}}) YIELD {APOC_ITERATE_YIELD} RETURN {APOC_ITERATE_YIELD}",
+                        {
+                            "outer": "UNWIND $ids AS _id RETURN _id",
+                            "inner": _rel_prov.settle_write_statement(rel_type),
+                            "batch": _rel_prov.SETTLE_BATCH_SIZE,
+                            "params": {"ids": ids, "link_levels": param, "settle_feeds": settle_feeds},
+                        },
+                        timeout=NEO4J_READ_TIMEOUT,
+                    ).single()
+                if record is None or apoc_iterate_failures(record):
+                    failed.append((rel_type, "BatchFailed"))
+                    continue
+                restricted += int(row.get("refs_restricted") or 0)
+                opened += int(row.get("refs_opened") or 0)
+                unjoined += int(row.get("unjoined") or 0)
+            except Exception as e:  # noqa: BLE001 — named by its type only
+                failed.append((rel_type, type(e).__name__))
+        return LinkTlpSettleResult(settled, restricted, opened, unjoined, failed)
+
+    def stamp_link_tlp_settled(self, changed: Sequence[str]) -> int:
+        """Stamp ``link_tlp_settled`` with the node's ``tlp`` on the EdgeGuard report nodes of *changed* and on every
+        one without a stamp (``link_tlp.STAMP_QUERIES``; 2026-11-29). Raises on any error; returns the nodes
+        stamped."""
+        if not self.driver:
+            raise RuntimeError("no connection to Neo4j")
+        stamped = 0
+        refs = sorted({str(ref) for ref in changed if ref})
+        with self.driver.session() as session:
+            for label in sorted(link_tlp.STAMP_QUERIES):
+                record = session.run(
+                    link_tlp.STAMP_QUERIES[label], {"changed": refs}, timeout=NEO4J_READ_TIMEOUT
+                ).single()
+                stamped += int((record["stamped"] if record is not None else 0) or 0)
+        return stamped
 
     @retry_with_backoff(max_retries=3)
     def run(self, query: str, parameters: Dict = None, timeout: int = None) -> List[Dict]:

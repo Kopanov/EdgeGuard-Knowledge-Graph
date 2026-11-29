@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from link_tlp import (
+    CAMPAIGN_LINK_TYPES,
     ENTRY_SEPARATOR,
     PUBLIC_TLP,
     REPORT_FEEDS,
@@ -375,6 +376,12 @@ _NO_RANK = max(TLP_RANK.values()) + 1
 _LEVEL_BY_RANK: Dict[int, str] = {}
 for _lvl in TLP_LEVELS:
     _LEVEL_BY_RANK.setdefault(TLP_RANK[_lvl], _lvl)
+
+
+def _check_identifier(name: str) -> None:
+    """A relationship type or label put into a statement: letters, digits and underscores only."""
+    if not name or not name.replace("_", "").isalnum() or not name[0].isalpha():
+        raise ValueError(f"not a plain identifier: {name!r}")
 
 
 def _norm(expr: str) -> str:
@@ -758,6 +765,173 @@ def link_tlp_set(rel_var: str = "r", kind: Optional[Kind] = None, src: str = "",
     """``SET`` item: ``tlp`` from the stored lists (``link_tlp_expr``). It goes in a ``SET`` clause after the one
     that writes the lists, so it reads them as written."""
     return f"{rel_var}.tlp = {link_tlp_expr(rel_var, kind, src, trg)}"
+
+
+def link_tlp_unjoined_expr(rel_var: str, kind: Kind, src: str, trg: str) -> str:
+    """Cypher: 1 when a link of the ``STATING_JOIN`` ``kind`` cites a ref in the levels map and no report among its
+    cited refs states it through its report links (its R level then fails closed to the most restrictive cited level,
+    counted as unjoined), else 0."""
+    r = rel_var
+    refs = as_list(f"{r}.source_refs")
+    entries = as_list(f"{r}.restricted_refs")
+    cited = (
+        f"([_uj_x IN {refs} WHERE {is_report_ref('_uj_x', '_uj_p1')}] + "
+        f"[_uj_f IN {entries} WHERE {is_report_ref(entry_key('_uj_f'), '_uj_p2')} | {entry_key('_uj_f')}])"
+    )
+    pattern = stated_pair_match(kind, src, trg, report="_uj_rp", start_link="_uj_ja", end_link="_uj_jb")
+    return (
+        f"CASE WHEN any(_uj_c IN {cited} WHERE $link_levels[_uj_c] IS NOT NULL) "
+        f"AND size([{pattern} AND _uj_rp.record_ref IN {cited} | 1]) = 0 THEN 1 ELSE 0 END"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The settler (2026-11-29, build spec L1-6)
+# ---------------------------------------------------------------------------
+# After the sync's report phase, the settler carries each report record's current level to the feed and campaign
+# links that cite it: every R ref of a feed that has report nodes (``$settle_feeds``) is re-levelled with the levels
+# map (``ref_level``) and moved between ``source_refs`` and ``restricted_refs``; ``sources`` and the event lists follow
+# the split rule; ``tlp`` is recomputed (``link_tlp_set``; a campaign link's only tightens, its builder recomputes it).
+# F and C entries are never re-levelled. ``settle_visit_query`` reads the links to visit and the counts,
+# ``settle_write_statement`` is the write for one batch of them (``apoc.periodic.iterate`` over their element ids).
+SETTLE_BATCH_SIZE = 5000
+
+
+def _settle_r_refs(rel_var: str, var: str) -> str:
+    """Cypher: the R refs of a settled feed in ``source_refs``."""
+    return (
+        f"[{var} IN {as_list(rel_var + '.source_refs')} WHERE {is_report_ref(var, var + '_p')} "
+        f"AND {ref_feed(var)} IN $settle_feeds]"
+    )
+
+
+def _settle_r_entries(rel_var: str, var: str) -> str:
+    """Cypher: the entries of ``restricted_refs`` whose key is an R ref of a settled feed."""
+    return (
+        f"[{var} IN {as_list(rel_var + '.restricted_refs')} WHERE {is_report_ref(entry_key(var), var + '_p')} "
+        f"AND {ref_feed(entry_key(var))} IN $settle_feeds]"
+    )
+
+
+def native_as_list(expr: str) -> str:
+    """``as_list`` with Cypher's own ``valueType`` (Neo4j 5.13 and later): the visit scan reads every link of a type,
+    and the native function costs less per link than ``apoc.meta.cypher.type``."""
+    return f'CASE WHEN {expr} IS NULL THEN [] WHEN valueType({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
+
+
+def settle_visit_predicate(rel_var: str = "r") -> str:
+    """Cypher: whether the settler visits the link: an EdgeGuard link with a restricted R entry of a settled feed (it
+    may open), or one that cites a ref of ``$visit_refs`` in ``source_refs`` (the refs of the report nodes whose level
+    changed, and the refs without a node). A link whose restricted entries are all F or C entries is not visited:
+    the settler never re-levels them."""
+    r = rel_var
+    return (
+        f"{r}.edgeguard_managed = true AND (({r}.restricted_refs IS NOT NULL AND size({_settle_r_entries(r, '_sv_e')}) > 0) "
+        f"OR (size($visit_refs) > 0 AND any(_sv_x IN {native_as_list(r + '.source_refs')} WHERE _sv_x IN $visit_refs)))"
+    )
+
+
+def _settle_kinds(rel_type: str) -> Sequence[Kind]:
+    return [kind for kind in STATING_JOIN if kind[0] == rel_type]
+
+
+def _kind_match(kind: Kind, src: str, trg: str) -> str:
+    return f"{src}:{kind[1]} AND {trg}:{kind[2]}"
+
+
+def settle_visit_query(rel_type: str) -> str:
+    """The settler's read for one link type: the element ids of the links it visits (``settle_visit_predicate``), and
+    the refs it will move to the restricted list and back to the open list, and the links of a ``STATING_JOIN`` kind
+    whose R level fails closed (unjoined). Projects ids and counts only. Double quotes only."""
+    _check_identifier(rel_type)
+    open_ = _OPEN_LEVELS
+    kinds = _settle_kinds(rel_type)
+    unjoined = (
+        "CASE "
+        + " ".join(
+            f"WHEN {_kind_match(kind, 's', 't')} THEN {link_tlp_unjoined_expr('r', kind, 's', 't')}" for kind in kinds
+        )
+        + " ELSE 0 END"
+        if kinds
+        else "0"
+    )
+    return (
+        f"MATCH (s)-[r:{rel_type}]->(t) WHERE {settle_visit_predicate('r')} "
+        f"WITH s, r, t, {_settle_r_refs('r', '_sq_x')} AS _sq_open, "
+        f"[_sq_e IN {_settle_r_entries('r', '_sq_f')} | {entry_key('_sq_e')}] AS _sq_closed "
+        "RETURN collect(elementId(r)) AS ids, "
+        f"sum(size([_sq_y IN _sq_open WHERE NOT {ref_level('_sq_y')} IN {open_}])) AS refs_restricted, "
+        f"sum(size([_sq_k IN _sq_closed WHERE {ref_level('_sq_k')} IN {open_}])) AS refs_opened, "
+        f"sum({unjoined}) AS unjoined"
+    )
+
+
+def _settle_tlp_expr(rel_type: str, rel_var: str, src: str, trg: str) -> str:
+    """Cypher: the ``tlp`` the settler computes for a link of ``rel_type`` from its lists: by the kind of its end
+    labels for a ``STATING_JOIN`` type (the join needs them), ``link_tlp_expr`` without the join for any other."""
+    plain = link_tlp_expr(rel_var)
+    kinds = _settle_kinds(rel_type)
+    if not kinds:
+        return plain
+    whens = " ".join(
+        f"WHEN {_kind_match(kind, src, trg)} THEN {link_tlp_expr(rel_var, kind, src, trg)}" for kind in kinds
+    )
+    return f"CASE {whens} ELSE {plain} END"
+
+
+def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
+    """The settler's write of one link, the inner statement of ``apoc.periodic.iterate`` over ``_id`` (an element id
+    from ``settle_visit_query``). Every R ref of a settled feed, open or restricted, takes its level in the levels map:
+    an open level puts it in ``source_refs``, any other in ``restricted_refs`` as ``"<level>|<ref>"`` (one entry per
+    key). ``sources`` loses a feed whose ref moved out when no open ref of it is left, and gains the feed of every open
+    ref. Events: a link left with no open assertion keeps all of its events in ``restricted_event_ids``, a link left
+    with no restricted entry all of them in ``misp_event_ids``, otherwise they stay. ``tlp`` is recomputed from the
+    lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only tightens. F and C entries
+    are kept as they are. Double quotes only."""
+    _check_identifier(rel_type)
+    open_ = _OPEN_LEVELS
+    keep = "s, r, t"
+    entries = as_list("r.restricted_refs")
+    tlp = _settle_tlp_expr(rel_type, "r", "s", "t")
+    if rel_type in CAMPAIGN_LINK_TYPES:
+        tlp_set = (
+            "r.tlp = CASE WHEN _st_tlp IS NULL THEN r.tlp WHEN r.tlp IS NULL THEN _st_tlp "
+            f"WHEN {level_rank('_st_tlp')} > {level_rank('r.tlp')} THEN _st_tlp ELSE r.tlp END"
+        )
+    else:
+        tlp_set = "r.tlp = _st_tlp"
+    no_open_left = f"NOT any(_st_y IN _st_n_refs WHERE _st_y STARTS WITH _st_s + {_COLON})"
+    all_events = "_st_ev + _st_rev"
+    return (
+        # The type in the pattern gives the planner the seek by element id (without it: a scan of every link).
+        f"MATCH (s)-[r:{rel_type}]->(t) WHERE elementId(r) = _id "
+        f"WITH {keep}, {_settle_r_refs('r', '_st_x')} AS _st_ro, {_settle_r_entries('r', '_st_f')} AS _st_re "
+        f"WITH {keep}, _st_ro, _st_re, apoc.coll.toSet(_st_ro + [_st_e IN _st_re | {entry_key('_st_e')}]) AS _st_keys "
+        f"WITH {keep}, _st_ro, _st_re, "
+        f"[_st_k IN _st_keys WHERE {ref_level('_st_k')} IN {open_}] AS _st_open, "
+        f"[_st_k IN _st_keys WHERE NOT {ref_level('_st_k')} IN {open_} | {ref_level('_st_k')} + {_SEP} + _st_k] "
+        "AS _st_closed "
+        f"WITH {keep}, _st_open, "
+        f"{sorted_set(f'[_st_x IN {as_list("r.source_refs")} WHERE NOT _st_x IN _st_ro] + _st_open')} AS _st_n_refs, "
+        f"{_dedupe_entries(f'[_st_e IN {entries} WHERE NOT _st_e IN _st_re] + _st_closed', '_st_d')} AS _st_n_entries, "
+        f"[_st_x IN _st_ro WHERE NOT _st_x IN _st_open | {ref_feed('_st_x')}] AS _st_moved, "
+        f"[_st_v IN {as_list('r.misp_event_ids')} WHERE _st_v IS NOT NULL] AS _st_ev, "
+        f"[_st_v IN {as_list('r.restricted_event_ids')} WHERE _st_v IS NOT NULL] AS _st_rev "
+        f"WITH {keep}, _st_n_refs, _st_n_entries, _st_ev, _st_rev, "
+        f"{sorted_set(f'[_st_s IN {as_list("r.sources")} WHERE NOT (_st_s IN _st_moved AND {no_open_left})] + [_st_k IN _st_open | {ref_feed("_st_k")}]')} "
+        "AS _st_n_sources "
+        "SET r.source_refs = _st_n_refs, "
+        "r.restricted_refs = CASE WHEN size(_st_n_entries) = 0 THEN null ELSE _st_n_entries END, "
+        "r.sources = _st_n_sources, "
+        "r.misp_event_ids = CASE WHEN size(_st_n_sources) = 0 THEN [] "
+        f"WHEN size(_st_n_entries) = 0 THEN {capped_event_ids(all_events, max_events)} "
+        f"ELSE {capped_event_ids('_st_ev', max_events)} END, "
+        "r.restricted_event_ids = CASE WHEN size(_st_n_entries) = 0 THEN null "
+        f"WHEN size(_st_n_sources) = 0 THEN {capped_event_ids(all_events, max_events)} "
+        f"WHEN size(_st_rev) = 0 THEN null ELSE {capped_event_ids('_st_rev', max_events)} END "
+        f"WITH {keep}, {tlp} AS _st_tlp "
+        f"SET {tlp_set}"
+    )
 
 
 def row_candidates(row: str = "row") -> str:
