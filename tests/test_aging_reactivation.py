@@ -25,6 +25,7 @@ if str(_SRC) not in sys.path:
 
 import indicator_aging as ia  # noqa: E402
 import neo4j_client as nc  # noqa: E402
+import relationship_provenance as rp  # noqa: E402
 from enrichment_jobs import _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY as _STRATEGY  # noqa: E402
 
 _CLIENT_SRC = (_SRC / "neo4j_client.py").read_text()
@@ -263,28 +264,29 @@ class TestOtherLabelsGetNoLifecycleOnMatch:
 
 
 class TestSyncEdgesNeverDowngrade:
-    def _set_clause(self):
-        start = _CLIENT_SRC.index('f"SET r.sources = {sources_dedup},')
-        return _CLIENT_SRC[start : start + 1800]
+    # 2026-11-29: the sync's write clause sets the label and the confidence under the open-view rule
+    # (``relationship_provenance.open_view_set``, mode ``max``): among the writes that may set them, a weaker later
+    # row never lowers an edge. Both items read the stored values bound before the SET (``_old_confidence``,
+    # ``_old_match_type``), so their order does not matter.
+    MAX = rp.open_view_set(
+        "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
+    )
 
     def test_confidence_keeps_the_maximum(self):
-        body = self._set_clause()
         assert (
-            "r.confidence_score = CASE WHEN r.confidence_score IS NULL OR {confidence_expr} > r.confidence_score"
-            in body
-        )
-        assert "THEN {confidence_expr} ELSE r.confidence_score END" in body
-        assert 'f"            r.confidence_score = {confidence_expr},' not in body, (
-            "the unconditional overwrite is gone"
-        )
+            "r.confidence_score = CASE WHEN (_write_open AND NOT _was_open) THEN coalesce(row.confidence, _old_confidence) "
+            "WHEN (_write_open OR NOT _was_open) AND (_old_confidence IS NULL OR row.confidence > _old_confidence) "
+            "THEN coalesce(row.confidence, _old_confidence) ELSE _old_confidence END"
+        ) in self.MAX
+        assert "r.confidence_score = row.confidence" not in self.MAX, "the unconditional overwrite is gone"
 
-    def test_label_follows_the_stronger_evidence_and_is_evaluated_first(self):
-        body = self._set_clause()
-        assert "r.match_type = CASE WHEN r.confidence_score IS NULL OR {confidence_expr} >= r.confidence_score" in body
-        assert "THEN coalesce(row.match_type, r.match_type) ELSE r.match_type END" in body
-        assert body.index("r.match_type = CASE") < body.index("r.confidence_score = CASE"), (
-            "match_type must read the previous confidence"
-        )
+    def test_label_follows_the_stronger_evidence_and_reads_the_previous_confidence(self):
+        assert (
+            "r.match_type = CASE WHEN (_write_open AND NOT _was_open) THEN coalesce(row.match_type, _old_match_type) "
+            "WHEN (_write_open OR NOT _was_open) AND (_old_confidence IS NULL OR row.confidence >= _old_confidence) "
+            "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END"
+        ) in self.MAX
+        assert "r.confidence_score IS NULL" not in self.MAX, "the label reads the confidence bound before the SET"
 
     def test_rendered_query_carries_both_ladders(self):
         client, session = _client()
@@ -304,4 +306,4 @@ class TestSyncEdgesNeverDowngrade:
             source_id="misp",
         )
         cy = _cyphers(session)
-        assert "ELSE r.confidence_score END" in cy and "ELSE r.match_type END" in cy
+        assert self.MAX in cy

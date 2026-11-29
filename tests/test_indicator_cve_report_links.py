@@ -245,6 +245,9 @@ class TestBuilder:
             "source": "alienvault_otx",
             "source_refs": [f"alienvault_otx:{PULSE_A}"],
             "misp_event_id": "4127",
+            # 2026-11-29 (``link_tlp``): a report record's row and its provisional level
+            "kind": "R",
+            "tlp": "white",
         }
 
     def test_the_label_and_confidence_are_the_same_report_ones(self):
@@ -687,6 +690,9 @@ class TestRelationshipWriter:
                 "source_refs": [f"alienvault_otx:{PULSE_A}"],
                 "confidence": 0.6,
                 "misp_event_id": "4127",
+                # 2026-11-29: the row's level and kind (``link_tlp``)
+                "tlp": "white",
+                "kind": "R",
                 "match_type": "otx_pulse",
             }
         ]

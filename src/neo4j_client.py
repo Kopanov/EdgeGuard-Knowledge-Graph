@@ -37,6 +37,8 @@ except ImportError:
 import constraint_shapes  # noqa: E402  — 2026-11-28: the constraints EdgeGuard no longer declares (stdlib)
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
+import link_tlp  # noqa: E402  — 2026-11-29: the level model of feed links (stdlib at import)
+import relationship_provenance as _rel_prov  # noqa: E402  — 2026-11-29: the split and level fragments
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
 import report_nodes  # noqa: E402  — 2026-11-28: the closed schema of the report nodes (stdlib at import)
 import report_records  # noqa: E402  — 2026-11-28: report sources and labels (stdlib at import)
@@ -1020,21 +1022,42 @@ def _sourced_zone_items(rel_var: str, zones_expr: str, stated_expr: str, stated_
     )
 
 
-def _unstated_sector_link_items(rel_var: str = "r") -> str:
-    """``SET`` items of a link to a Sector written without a record of its own (2026-10-18,
-    ``create_indicator_sector_relationship`` / ``create_vulnerability_sector_relationship``): the label and
-    confidence ``$label`` / ``$confidence`` (``sector_evidence.link_evidence`` of no statement:
-    ``zone_classification`` at the table's 0.5) by the batched writer's rule, so a stored stronger label and
-    its confidence stay (an ``otx_industries`` or ``advisory_sector`` link was reset to 0.5 before)."""
-    if not _PROP_NAME_RE.match(rel_var):
-        raise ValueError(f"_unstated_sector_link_items: invalid rel_var {rel_var!r}")
-    r = rel_var
+def _single_link_write(
+    src: str,
+    trg: str,
+    *,
+    label: str,
+    confidence: str,
+    mode: str,
+    kind: Optional[Tuple[str, str, str]] = None,
+) -> str:
+    """The write of a link by one of the single-item writers (2026-11-29; ``create_indicator_vulnerability_relationship``,
+    ``create_indicator_sector_relationship``, ``create_vulnerability_sector_relationship``): the batch writer's
+    clause (``relationship_provenance.split_with`` and its ``SET`` items) for one assertion of ``$source_id``
+    without a ref, at ``$tlp`` and of kind ``$kind``; the label and confidence under the open-view rule in ``mode``.
+    Its parameters: ``$source_id``, ``$tlp``, ``$kind``, ``$link_levels`` and those ``label`` / ``confidence``
+    name."""
+    candidates = "[{feed: $source_id, refs: [], events: [], kind: $kind, level: $tlp}]"
     return (
-        f"{r}.match_type = CASE WHEN {r}.confidence_score IS NULL OR $confidence >= {r}.confidence_score "
-        f"THEN $label ELSE {r}.match_type END,\n"
-        f"            {r}.confidence_score = CASE WHEN {r}.confidence_score IS NULL OR $confidence > {r}.confidence_score "
-        f"THEN $confidence ELSE {r}.confidence_score END"
+        _rel_prov.split_with(candidates, "r", f"{src}, {trg}")
+        + "\n        SET "
+        + _rel_prov.open_view_set("r", label, confidence, mode, times=("imported_at",))
+        + ",\n            "
+        + _rel_prov.split_prov_set("r")
+        + ",\n            "
+        + _rel_prov.attribute_tlp_set("r")
+        + ",\n            r.edgeguard_managed = true,\n"
+        "            r.updated_at = datetime(),\n"
+        f"            r.src_uuid = coalesce(r.src_uuid, {src}.uuid),\n"
+        f"            r.trg_uuid = coalesce(r.trg_uuid, {trg}.uuid)\n"
+        "        SET " + _rel_prov.link_tlp_set("r", kind, src, trg)
     )
+
+
+def _single_link_params(source_id: str, tlp: Optional[str]) -> Dict[str, Any]:
+    """The level parameters of a single-item link write: the row's level (``EDGEGUARD_DEFAULT_TLP`` when
+    none), its kind (``link_tlp.row_kind`` of a row without a ref) and an empty levels map."""
+    return {"tlp": _row_link_tlp(tlp), "kind": link_tlp.row_kind(source_id, []), "link_levels": {}}
 
 
 def _zone_param(zones: Any) -> Optional[List[str]]:
@@ -1843,12 +1866,20 @@ def _batch_row_param(name: str) -> str:
     return f"row.{name}"
 
 
+def _sourced_tlp_item(rel: str, value: str) -> str:
+    """The ``SET`` item of ``SOURCED_FROM.tlp`` (2026-11-29): the most restrictive item level this source gave the
+    node; it only tightens, and a null ``value`` (an item without a level) leaves it as it is. The build reads it as
+    the level of the source's assertion on the links it derives from the node (``link_tlp``, kind F)."""
+    return f"{rel}.tlp = CASE WHEN {value} IS NULL THEN {rel}.tlp ELSE {_tlp_most_restrictive_clause(f'{rel}.tlp', value)} END"
+
+
 def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: bool) -> str:
     """The ``MERGE`` of the ``SOURCED_FROM`` edge ``r`` from ``n`` to ``s`` and its ``SET`` items, reading
     each value through ``p`` (``_statement_param`` or ``_batch_row_param``): the statement of
     ``Neo4jClient._upsert_sourced_relationship`` after its two ``MATCH`` clauses, and of the batched CVE
     write (``merge_cves_batch``, 2026-11), so the two cannot differ. ``refresh_raw_data`` appends the
-    replacement of ``r.raw_data``; the caller may append further items after a comma."""
+    replacement of ``r.raw_data``; the caller may append further items after a comma. ``tlp`` is the item's level
+    (``_sourced_tlp_param``; 2026-11-29, ``_sourced_tlp_item``)."""
     first, last = p("source_reported_first_at"), p("source_reported_last_at")
     clauses = f"""MERGE (n)-[r:SOURCED_FROM]->(s)
         ON CREATE SET r.imported_at = datetime(),
@@ -1862,6 +1893,7 @@ def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: b
             r.misp_event_ids = {_dedup_concat_optional_clause("r.misp_event_ids", p("misp_event_id"), require_nonempty_string=True)},
             r.source_refs = {_dedup_concat_clause("r.source_refs", f"coalesce({p('source_refs')}, [])")},
             {_sourced_zone_items("r", p("zones"), p("stated_zones"), p("stated_refs"))},
+            {_sourced_tlp_item("r", p("tlp"))},
             r.updated_at = datetime(),
             r.edgeguard_managed = true,
             r.src_uuid = coalesce(r.src_uuid, {p("src_uuid")}),
@@ -2095,6 +2127,23 @@ def _alert_default_tlp() -> str:
         return str(EDGEGUARD_DEFAULT_TLP or "white")
     except Exception:  # noqa: BLE001 - never let a config import problem break an alert write
         return "white"
+
+
+def _row_link_tlp(value: Any) -> str:
+    """The level of a link row (2026-11-29, ``link_tlp``): a row without one is at the deployment default
+    (``EDGEGUARD_DEFAULT_TLP``, the level an attribute without a ``tlp:`` tag gets); a value of no known level
+    counts as amber."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return link_tlp.level_of(_alert_default_tlp())
+    return link_tlp.level_of(value)
+
+
+def _sourced_tlp_param(value: Any) -> Optional[str]:
+    """The item level a ``SOURCED_FROM`` edge takes (2026-11-29): None leaves ``r.tlp`` as it is; a value of no
+    known level counts as amber."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return link_tlp.level_of(value)
 
 
 # 2026-10 shared-database contract. ``edgeguard_managed = true`` means EdgeGuard CREATED the
@@ -2388,6 +2437,7 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         "zones": _zone_param(zone),
         "stated_zones": _zone_param(data.get("stated_zones")) or [],
         "stated_refs": _zone_param(data.get("stated_refs")) or [],
+        "tlp": _sourced_tlp_param(tlp),
     }
 
     # _replace_cve_cwe_names
@@ -3294,6 +3344,19 @@ class Neo4jClient:
         except Exception as e:
             logger.error(f"Health check failed: {e}")
             return {"healthy": False, "error": str(e)}
+
+    def read_link_levels(self) -> link_tlp.LinkLevels:
+        """The levels map of feed links (2026-11-29, ``link_tlp.load_link_levels``): the report nodes above white
+        and, per report feed that has report nodes, the refs on ``SOURCED_FROM`` edges without a node. Raises on any
+        error (``run`` would answer a terminal error with no rows, which reads as "no level")."""
+        if not self.driver:
+            raise RuntimeError("no connection to Neo4j")
+        with self.driver.session() as session:
+
+            def _run(query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+                return [dict(record) for record in session.run(query, params, timeout=NEO4J_READ_TIMEOUT)]
+
+            return link_tlp.load_link_levels(_run)
 
     @retry_with_backoff(max_retries=3)
     def run(self, query: str, parameters: Dict = None, timeout: int = None) -> List[Dict]:
@@ -4606,6 +4669,7 @@ class Neo4jClient:
                 stated_zones=data.get("stated_zones"),
                 stated_refs=data.get("stated_refs"),
                 refresh_raw_data=refresh_raw_data,
+                tlp=data.get("tlp"),
             )
 
         except (
@@ -4692,9 +4756,14 @@ class Neo4jClient:
         stated_zones: Optional[List[str]] = None,
         stated_refs: Optional[List[str]] = None,
         refresh_raw_data: bool = False,
+        tlp: Optional[str] = None,
     ) -> bool:
         """Create or update SOURCED_FROM relationship with raw data + per-source
         timestamps on the edge.
+
+        2026-11-29 (feed-link levels): ``r.tlp`` keeps the most restrictive level of the items this source gave the
+        node (``tlp``, the item's level; None leaves it), so a link the build derives from the node knows the level
+        of the source's assertion (``link_tlp``).
 
         2026-10 (source revisions): ``r.raw_data`` is written when the edge is created and, with
         ``refresh_raw_data`` (a CVE write from a MISP attribute, ``merge_cve``), replaced on every write,
@@ -4800,6 +4869,7 @@ class Neo4jClient:
                     "zones": _zone_param(zones),
                     "stated_zones": _zone_param(stated_zones) or [],
                     "stated_refs": _zone_param(stated_refs) or [],
+                    "tlp": _sourced_tlp_param(tlp),
                 }
                 if report is not None:
                     params["report"] = dict(report)
@@ -5929,6 +5999,8 @@ class Neo4jClient:
                         batch_item["indicator_role"] = item["indicator_role"]
                     if item.get("tlp"):
                         batch_item["tlp"] = str(item["tlp"])  # 2026-10: TLP level from the tlp:<level> MISP tag
+                    # 2026-11-29: the item's level on its SOURCED_FROM edge (``_sourced_tlp_item``)
+                    batch_item["edge_tlp"] = _sourced_tlp_param(item.get("tlp"))
                     # 2026-11-28: ``url_status`` follows the URLhaus edge (``feed_facts.NODE_FOLLOWS_EDGE``), and
                     # ``abuse_categories`` is not written (no MISP key holds it).
                     if item.get("last_online"):
@@ -6056,6 +6128,8 @@ class Neo4jClient:
                     r.source_refs = {_dedup_concat_clause("r.source_refs", "coalesce(item.source_refs, [])")},
                     // 2026-10-16 (sector evidence): this source's zones, those it stated, and which record stated which
                     {_sourced_zone_items("r", "item.zone", "item.stated_zones", "item.stated_refs")},
+                    // 2026-11-29: the most restrictive level of this source's items, read as the level of its assertion
+                    {_sourced_tlp_item("r", "item.edge_tlp")},
                     r.updated_at = datetime(),
                     r.edgeguard_managed = true,
                     r.src_uuid = coalesce(r.src_uuid, item.node_uuid),
@@ -6514,6 +6588,7 @@ class Neo4jClient:
         cve_id: str,
         source_id: str = "misp",
         indicator_type: Optional[str] = None,
+        tlp: Optional[str] = None,
     ) -> bool:
         """Create INDICATES/EXPLOITS relationship: Indicator -> Vulnerability or CVE.
 
@@ -6528,6 +6603,10 @@ class Neo4jClient:
         dropped. When ``indicator_type`` is None, the raw value is used (backward-
         compat for callers that haven't been migrated; NOT safe for case-sensitive
         types — caller takes responsibility).
+
+        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the link is written with
+        the batch writer's clause (``_single_link_write``): the level splits the provenance, and the confidence (0.5)
+        follows the open-view rule.
         """
         if not self.driver:
             return False
@@ -6550,31 +6629,24 @@ class Neo4jClient:
         MATCH (i:Indicator {{value: $value}})
         MATCH (v:Vulnerability {{cve_id: $cve_id}})
         MERGE (i)-[r:INDICATES]->(v)
-        SET r.sources = {_dedup_concat_clause("r.sources", "[$source_id]")},
-            r.confidence_score = 0.5,
-            r.imported_at = coalesce(r.imported_at, datetime()),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, i.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, v.uuid)
+        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit")}
         """
         # Link to CVE nodes (NVD-sourced, ResilMesh schema)
         query_cve = f"""
         MATCH (i:Indicator {{value: $value}})
         MATCH (v:CVE {{cve_id: $cve_id}})
         MERGE (i)-[r:INDICATES]->(v)
-        SET r.sources = {_dedup_concat_clause("r.sources", "[$source_id]")},
-            r.confidence_score = 0.5,
-            r.imported_at = coalesce(r.imported_at, datetime()),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, i.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, v.uuid)
+        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit", kind=("INDICATES", "Indicator", "CVE"))}
         """
+        levels = _single_link_params(source_id, tlp)
         try:
             with self.driver.session() as session:
                 session.run(
-                    query_vuln, value=ind, cve_id=cve, source_id=source_id, timeout=NEO4J_READ_TIMEOUT
+                    query_vuln, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
                 ).consume()
-                session.run(query_cve, value=ind, cve_id=cve, source_id=source_id, timeout=NEO4J_READ_TIMEOUT).consume()
+                session.run(
+                    query_cve, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
+                ).consume()
                 logger.debug(f"Indicator-vulnerability relationship created: {ind} -> {cve}")
             return True
         except Exception as e:
@@ -6587,12 +6659,16 @@ class Neo4jClient:
         sector_name: str,
         source_id: str = "misp",
         indicator_type: Optional[str] = None,
+        tlp: Optional[str] = None,
     ) -> bool:
         """Create TARGETS relationship: Indicator -> Sector.
 
         PR-M3a §5-MD-C1: Indicator value canonicalization when
         ``indicator_type`` is provided. See
         ``create_indicator_vulnerability_relationship`` for the rationale.
+
+        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
+        clause (``_single_link_write``), the label and confidence by the stronger evidence under the open-view rule.
         """
         if not self.driver:
             return False
@@ -6629,13 +6705,7 @@ class Neo4jClient:
         MATCH (i:Indicator {{value: $indicator_value}})
         MATCH (s:Sector {{name: $sector_name}})
         MERGE (i)-[r:TARGETS]->(s)
-        SET r.sources = {_dedup_concat_clause("r.sources", "[$source_id]")},
-            {_unstated_sector_link_items("r")},
-            r.edgeguard_managed = true,
-            r.imported_at = coalesce(r.imported_at, datetime()),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, i.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, s.uuid)
+        {_single_link_write("i", "s", label="$label", confidence="$confidence", mode="max")}
         """
 
         try:
@@ -6653,6 +6723,7 @@ class Neo4jClient:
                     source_id=source_id,
                     label=label,
                     confidence=confidence,
+                    **_single_link_params(source_id, tlp),
                     timeout=NEO4J_READ_TIMEOUT,
                 ).consume()
             return True
@@ -6660,7 +6731,9 @@ class Neo4jClient:
             logger.warning(f"Indicator-sector relationship error: {e}")
             return False
 
-    def create_vulnerability_sector_relationship(self, cve_id: str, sector_name: str, source_id: str = "misp") -> bool:
+    def create_vulnerability_sector_relationship(
+        self, cve_id: str, sector_name: str, source_id: str = "misp", tlp: Optional[str] = None
+    ) -> bool:
         """Create AFFECTS relationship: Vulnerability/CVE -> Sector.
 
         PR #33 round 11 (bugbot LOW): edge type changed from TARGETS to
@@ -6671,6 +6744,9 @@ class Neo4jClient:
         Handles both label variants:
         - Vulnerability: items from MISP/non-NVD sources
         - CVE: items from NVD (stored via merge_cve for ResilMesh compatibility)
+
+        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
+        clause (``_single_link_write``).
         """
         if not self.driver:
             return False
@@ -6699,15 +6775,7 @@ class Neo4jClient:
         """
 
         label, confidence = sector_link_evidence(source_id, sec, None, "AFFECTS")
-        rel_props = f"""
-        SET r.sources = {_dedup_concat_clause("r.sources", "[$source_id]")},
-            {_unstated_sector_link_items("r")},
-            r.edgeguard_managed = true,
-            r.imported_at = coalesce(r.imported_at, datetime()),
-            r.updated_at = datetime(),
-            r.src_uuid = coalesce(r.src_uuid, v.uuid),
-            r.trg_uuid = coalesce(r.trg_uuid, s.uuid)
-        """
+        rel_props = _single_link_write("v", "s", label="$label", confidence="$confidence", mode="max")
 
         # Vulnerability label (MISP/non-NVD) — AFFECTS per canonical schema.
         vuln_query = f"""
@@ -6740,6 +6808,7 @@ class Neo4jClient:
                         source_id=source_id,
                         label=label,
                         confidence=confidence,
+                        **_single_link_params(source_id, tlp),
                         timeout=NEO4J_READ_TIMEOUT,
                     ).consume()
             return True
@@ -6748,7 +6817,10 @@ class Neo4jClient:
             return False
 
     def create_misp_relationships_batch(
-        self, relationships: List[Dict], source_id: str = "misp"
+        self,
+        relationships: List[Dict],
+        source_id: str = "misp",
+        link_levels: Optional[Mapping[str, str]] = None,
     ) -> "RelationshipBatchResult":
         """
         Create MISP-derived relationships in bulk via UNWIND.
@@ -6762,6 +6834,17 @@ class Neo4jClient:
         Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
         and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR
         ``[REL-UNKNOWN-TYPE] <rel_type>/<to_type>: N rows dropped`` (2026-11-28).
+        2026-11-29 (feed-link levels, ``link_tlp``): every row carries its level (``tlp``; a row without one is at
+        ``EDGEGUARD_DEFAULT_TLP``, an unknown value counts as amber) and its kind (``kind``: ``"C"`` for a curated
+        claim, ``"R"`` for a report record, ``"F"`` otherwise; ``link_tlp.row_kind`` when the row has none). Every
+        template splits the row's assertion by level (``relationship_provenance.split_with``): an open one goes to
+        ``sources`` / ``source_refs`` / ``misp_event_ids``, any other to ``restricted_refs`` /
+        ``restricted_event_ids``; a report ref is at the more restrictive of the row's level and its level in
+        ``link_levels`` (the run's levels map, ``link_tlp.load_link_levels``; a ref not in it is white). The label,
+        confidence, ``cited_ids`` and ``imported_at`` follow the open-view rule (``open_view_set``), and ``tlp`` is
+        the least level among the link's assertions (``link_tlp_set``, with the report join for the kinds of
+        ``link_tlp.STATING_JOIN``). A curated claim's level goes to ``claim_tlps``.
+
         Each UNWIND query runs in its own try/except so earlier groups still commit if a
         later group fails. Returns a ``RelationshipBatchResult``: as an ``int`` it is the
         sum of row counts for the groups that were written; its ``failed`` attribute is the
@@ -6771,6 +6854,7 @@ class Neo4jClient:
         """
         if not self.driver or not relationships:
             return RelationshipBatchResult(0)
+        levels_param: Dict[str, str] = {str(k): str(v) for k, v in (link_levels or {}).items()}
 
         # Specialized technique edge types (the legacy generic ``USES`` bucket
         # was retired in 2026-04 PR #41; the backward-compat ``rt == "USES"``
@@ -6844,9 +6928,10 @@ class Neo4jClient:
             # ``r.sources`` / ``r.source_refs``.
             row_source = source_registry.canonical_source_id(rel.get("source") or source_id) or "misp"
             row_refs = [str(x) for x in (rel.get("source_refs") or []) if x is not None and str(x).strip()]
-            # 2026-10 (curated packages): the package's TLP level, which the curated templates
-            # write to ``r.tlp`` (most restrictive wins); the feed templates do not read it.
-            row_tlp = str(rel.get("tlp") or "").strip().lower() or None
+            # 2026-11-29 (feed-link levels): the row's level and kind (``link_tlp``); a curated row is "C" whatever
+            # it states (the curated groups below set it).
+            row_tlp = _row_link_tlp(rel.get("tlp"))
+            row_kind = str(rel.get("kind") or "") or link_tlp.row_kind(row_source, row_refs)
             # 2026-10 (explainability): the technique ids the source cited that ATT&CK revoked into
             # the row's technique (``attack_revoked``); written to ``r.cited_ids`` by ``_set_clause``.
             row_cited = sorted({c.strip() for c in (rel.get("cited_ids") or []) if isinstance(c, str) and c.strip()})
@@ -6899,8 +6984,9 @@ class Neo4jClient:
                                 "source_refs": row_refs,
                                 "confidence": conf,
                                 "misp_event_id": mev,
-                                "match_type": rel.get("match_type"),
                                 "tlp": row_tlp,
+                                "kind": row_kind,
+                                "match_type": rel.get("match_type"),
                                 "cited_ids": row_cited,
                             }
                         )
@@ -6917,6 +7003,8 @@ class Neo4jClient:
                                 "source_refs": row_refs,
                                 "confidence": conf,
                                 "misp_event_id": mev,
+                                "tlp": row_tlp,
+                                "kind": row_kind,
                                 "match_type": rel.get("match_type"),
                                 "cited_ids": row_cited,
                             }
@@ -6936,8 +7024,9 @@ class Neo4jClient:
                                 "source_refs": row_refs,
                                 "confidence": conf,
                                 "misp_event_id": mev,
-                                "match_type": rel.get("match_type"),
                                 "tlp": row_tlp,
+                                "kind": row_kind,
+                                "match_type": rel.get("match_type"),
                                 "cited_ids": row_cited,
                             }
                         )
@@ -6961,6 +7050,8 @@ class Neo4jClient:
                                 "source_refs": row_refs,
                                 "confidence": conf,
                                 "misp_event_id": mev,
+                                "tlp": row_tlp,
+                                "kind": row_kind,
                                 "match_type": rel.get("match_type"),
                                 "cited_ids": row_cited,
                             }
@@ -6981,6 +7072,8 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
                             # 2026-10: report-scoped edges say what asserted them.
                             "match_type": rel.get("match_type"),
                         }
@@ -6999,6 +7092,8 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
                             # 2026-10: report-scoped edges say what asserted them.
                             "match_type": rel.get("match_type"),
                         }
@@ -7019,6 +7114,8 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
                             "match_type": rel.get("match_type"),
                         }
                     )
@@ -7046,6 +7143,8 @@ class Neo4jClient:
                                 "source_refs": row_refs,
                                 "confidence": conf,
                                 "misp_event_id": mev,
+                                "tlp": row_tlp,
+                                "kind": row_kind,
                                 "match_type": rel.get("match_type"),
                                 "sector_uuid": sec_uuid,
                             }
@@ -7077,6 +7176,8 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
                             "match_type": rel.get("match_type"),
                             "sector_uuid": sec_uuid,
                         }
@@ -7106,8 +7207,9 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
-                            "match_type": rel.get("match_type"),
                             "tlp": row_tlp,
+                            "kind": row_kind,
+                            "match_type": rel.get("match_type"),
                         }
                     )
                 else:
@@ -7127,6 +7229,8 @@ class Neo4jClient:
                             "source_refs": row_refs,
                             "confidence": conf,
                             "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
                             "match_type": rel.get("match_type"),
                         }
                     )
@@ -7169,73 +7273,65 @@ class Neo4jClient:
         # (``RelationshipBatchResult.created``).
         created = 0
 
-        # Canonical SET clause shared by every batch-relationship template
-        # below. Eleven queries used to duplicate the same r.sources /
-        # r.misp_event_ids / timestamp / src_uuid / trg_uuid block — they now
-        # splice this helper. The dedup-concat fragments come from
-        # _dedup_concat_clause / _dedup_concat_optional_clause so the eventual
-        # native-Cypher migration changes those two functions only.
-        def _set_clause(src_var: str, trg_var: str, extra_set: str = "", curated: bool = False) -> str:
-            sources_dedup = _dedup_concat_clause("r.sources", "[row.source]")
-            refs_dedup = _dedup_concat_clause("r.source_refs", "coalesce(row.source_refs, [])")
-            misp_dedup = _dedup_concat_optional_clause(
-                "r.misp_event_ids", "row.misp_event_id", require_nonempty_string=True
+        # Curated rows are "C" whatever the dispatch computed.
+        for _curated_rows in (
+            actor_employs_exact_rows,
+            malware_implements_exact_rows,
+            uses_malware_rows,
+            uses_tool_rows,
+            actor_exploits_rows,
+            malware_exploits_rows,
+        ):
+            for _row in _curated_rows:
+                _row["kind"] = "C"
+
+        # Canonical write clause shared by every batch-relationship template below (2026-11-29, ``link_tlp``):
+        # ``split_with`` splits the row's assertion by level and computes the link's new lists; the first SET writes
+        # them with the label, confidence, ``cited_ids`` and ``imported_at`` under the open-view rule and the
+        # ownership marker; the second SET computes ``tlp`` from the lists just written. Every list is a sorted set
+        # and the events are capped by the fixed rule (``relationship_provenance.capped_event_ids``).
+        #
+        # 2026-10 (curated packages, label takeover fix): a curated claim never relabels a link that already has an
+        # open assertion: it sets its label and 0.85 on a link it creates (open-view mode ``create``). The feed
+        # templates keep the stronger evidence (mode ``max``: a weaker later row never lowers an edge). The curated
+        # most-restrictive ``r.tlp`` (2026-10) is gone: a claim's level is its ``claim_tlps`` entry, and ``tlp`` is the
+        # least level among all assertions. ``fixed_label`` (``cve_tag`` on the indicator EXPLOITS) is set by every
+        # write that may set the label.
+        def _set_clause(
+            src_var: str,
+            trg_var: str,
+            merge: str,
+            *,
+            kind: Optional[Tuple[str, str, str]] = None,
+            curated: bool = False,
+            fixed_label: Optional[str] = None,
+        ) -> str:
+            view = _rel_prov.open_view_set(
+                "r",
+                fixed_label or "row.match_type",
+                "row.confidence",
+                "create" if curated else "max",
+                label_mode="explicit" if fixed_label else None,
+                cited="row.cited_ids",
+                times=("imported_at",),
             )
-            extra = f"\n            {extra_set}," if extra_set else ""
-            # 2026-10 (curated packages, label takeover fix): a curated claim never relabels a link
-            # that already exists. It sets its label and 0.85 ON CREATE only, on a link the claim
-            # itself creates; on an existing link it adds its provenance and leaves ``match_type``
-            # and ``confidence_score`` as they are. Under the maximum rule below, a 0.85 claim
-            # turned an ``otx_pulse`` (0.6) link into a curated one, and the OTX label is written on
-            # creation only, so it never came back.
-            on_create = (
-                "ON CREATE SET r.match_type = row.match_type, r.confidence_score = row.confidence\n        "
-                if curated
-                else ""
-            )
-            confidence_expr = "row.confidence"
-            # 2026-10 (fresh-baseline PR): every EdgeGuard edge carries the
-            # ownership marker (shared-database contract with ResilMesh) and the
-            # kind of evidence behind it (``match_type``, when the producer
-            # states one — a constant ``extra_set`` such as ``cve_tag`` still
-            # wins because it is applied after this line).
-            # 2026-10 (relationship provenance): who asserts it and where to find
-            # it — ``r.sources`` (feed names), ``r.source_refs`` (the feeds' own
-            # record ids, which replaced the OTX-only ``r.report_ids``) and
-            # ``r.misp_event_ids`` (the MISP events that carried it). Each write
-            # adds to the lists and never replaces them; the single
-            # ``r.source_id`` (last writer wins) was dropped.
-            return (
-                on_create + f"SET r.sources = {sources_dedup},\n"
-                f"            r.source_refs = {refs_dedup},\n"
-                + (
-                    # 2026-10 (curated packages, TLP fix): the link carries the package's TLP level,
-                    # most restrictive wins (as ``n.tlp`` on nodes) — on an existing link too, since
-                    # the provenance the claim adds is as restricted as the package. The STIX SRO
-                    # takes the most restrictive of its endpoints' markings and ``r.tlp``.
-                    f"            r.tlp = {_tlp_most_restrictive_clause('r.tlp', 'row.tlp')},\n"
-                    if curated
-                    # 2026-10 (aging logic check): a weaker later row never lowers an edge — the label
-                    # follows the stronger evidence and the confidence keeps the maximum (same rule as
-                    # the TLP ladder on nodes). ``match_type`` is evaluated first so it still sees the
-                    # previous confidence.
-                    else (
-                        f"            r.match_type = CASE WHEN r.confidence_score IS NULL OR {confidence_expr} >= r.confidence_score "
-                        f"THEN coalesce(row.match_type, r.match_type) ELSE r.match_type END,\n"
-                        f"            r.confidence_score = CASE WHEN r.confidence_score IS NULL OR {confidence_expr} > r.confidence_score "
-                        f"THEN {confidence_expr} ELSE r.confidence_score END,\n"
-                    )
-                )
-                + f"            r.edgeguard_managed = true,{extra}\n"
-                f"            r.misp_event_ids = {misp_dedup},\n"
-                # 2026-10 (explainability): a technique row reached through a revoked ATT&CK id adds
-                # the ids the source cited; every other row leaves ``r.cited_ids`` as it is.
-                f"            r.cited_ids = CASE WHEN size(coalesce(row.cited_ids, [])) = 0 THEN r.cited_ids "
-                f"ELSE {_dedup_concat_clause('r.cited_ids', 'row.cited_ids')} END,\n"
-                f"            r.imported_at = coalesce(r.imported_at, datetime()),\n"
+            return _rel_prov.per_row(
+                f"row, {src_var}, {trg_var}",
+                merge
+                + "\n        "
+                + _rel_prov.split_with(_rel_prov.row_candidates("row"), "r", f"row, {src_var}, {trg_var}")
+                + "\n        SET "
+                + view
+                + ",\n            "
+                + _rel_prov.split_prov_set("r")
+                + ",\n            "
+                + _rel_prov.attribute_tlp_set("r")
+                + ",\n            r.edgeguard_managed = true,\n"
                 f"            r.updated_at = datetime(),\n"
                 f"            r.src_uuid = coalesce(r.src_uuid, {src_var}.uuid),\n"
-                f"            r.trg_uuid = coalesce(r.trg_uuid, {trg_var}.uuid)"
+                f"            r.trg_uuid = coalesce(r.trg_uuid, {trg_var}.uuid)\n"
+                "        SET " + _rel_prov.link_tlp_set("r", kind, src_var, trg_var),
+                returns="r" if curated else None,
             )
 
         # Attribution edge: ThreatActor → Technique
@@ -7244,8 +7340,7 @@ class Neo4jClient:
         MATCH (a:ThreatActor)
         WHERE a.name = row.actor OR row.actor IN coalesce(a.aliases, [])
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)
-        {_set_clause("a", "t")}
+        {_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)", kind=("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"))}
         """
         # Attribution edge: Campaign → Technique. Separate from the
         # ThreatActor query so the planner hits a single label index.
@@ -7257,8 +7352,7 @@ class Neo4jClient:
         MATCH (c:Campaign)
         WHERE c.name = row.campaign OR row.campaign IN coalesce(c.aliases, [])
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)
-        {_set_clause("c", "t")}
+        {_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)")}
         """
         # Capability edge: Malware or Tool → Technique. Single query handles
         # both labels via CALL ... apoc.do.case-style branching; we run one
@@ -7269,8 +7363,7 @@ class Neo4jClient:
         MATCH (m:Malware)
         WHERE (m.name = row.entity OR row.entity IN coalesce(m.aliases, []))
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)
-        {_set_clause("m", "t")}
+        {_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)", kind=("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"))}
         """
         # Tool's natural key (and UNIQUE constraint) is mitre_id, NOT name —
         # the dispatch loop above puts the Tool's mitre_id into row.entity for
@@ -7282,8 +7375,7 @@ class Neo4jClient:
         UNWIND $rows AS row
         MATCH (tool:Tool {{mitre_id: row.entity}})
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)
-        {_set_clause("tool", "t")}
+        {_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)")}
         """
         q_attr = f"""
         UNWIND $rows AS row
@@ -7291,16 +7383,14 @@ class Neo4jClient:
         WHERE (m.name = row.malware OR row.malware IN coalesce(m.aliases, []))
         MATCH (a:ThreatActor)
         WHERE (a.name = row.actor OR row.actor IN coalesce(a.aliases, []))
-        MERGE (m)-[r:ATTRIBUTED_TO]->(a)
-        {_set_clause("m", "a")}
+        {_set_clause("m", "a", "MERGE (m)-[r:ATTRIBUTED_TO]->(a)", kind=("ATTRIBUTED_TO", "Malware", "ThreatActor"))}
         """
         q_ind_mal = f"""
         UNWIND $rows AS row
         MATCH (i:Indicator {{value: row.value}})
         MATCH (m:Malware)
         WHERE (m.name = row.malware OR row.malware IN coalesce(m.aliases, []))
-        MERGE (i)-[r:INDICATES]->(m)
-        {_set_clause("i", "m")}
+        {_set_clause("i", "m", "MERGE (i)-[r:INDICATES]->(m)", kind=("INDICATES", "Indicator", "Malware"))}
         """
         # 2026-10-18: Indicator -> CVE named in the same report. Both ends are MATCHed (the CVE by
         # ``cve_id``, its key); only the link is MERGEd, so the link never creates a CVE node.
@@ -7308,8 +7398,7 @@ class Neo4jClient:
         UNWIND $rows AS row
         MATCH (i:Indicator {{value: row.value}})
         MATCH (c:CVE {{cve_id: row.cve_id}})
-        MERGE (i)-[r:INDICATES]->(c)
-        {_set_clause("i", "c")}
+        {_set_clause("i", "c", "MERGE (i)-[r:INDICATES]->(c)", kind=("INDICATES", "Indicator", "CVE"))}
         """
         q_tgt_ind = f"""
         UNWIND $rows AS row
@@ -7322,8 +7411,7 @@ class Neo4jClient:
             s.uuid = coalesce(s.uuid, row.sector_uuid)
         WITH row, s
         MATCH (i:Indicator {{value: row.value}})
-        MERGE (i)-[r:TARGETS]->(s)
-        {_set_clause("i", "s")}
+        {_set_clause("i", "s", "MERGE (i)-[r:TARGETS]->(s)")}
         """
         # PR #33 round 11 (bugbot LOW): Vulnerability/CVE → Sector edges use
         # AFFECTS, not TARGETS. TARGETS is reserved for Indicator → Sector
@@ -7340,8 +7428,7 @@ class Neo4jClient:
             s.uuid = coalesce(s.uuid, row.sector_uuid)
         WITH row, s
         MATCH (v:Vulnerability {{cve_id: row.cve_id}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {_set_clause("v", "s")}
+        {_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)")}
         """
         q_aff_cve = f"""
         UNWIND $rows AS row
@@ -7354,22 +7441,19 @@ class Neo4jClient:
             s.uuid = coalesce(s.uuid, row.sector_uuid)
         WITH row, s
         MATCH (v:CVE {{cve_id: row.cve_id}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {_set_clause("v", "s")}
+        {_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)")}
         """
         q_expl_vuln = f"""
         UNWIND $rows AS row
         MATCH (i:Indicator {{value: row.value}})
         MATCH (v:Vulnerability {{cve_id: row.cve_id}})
-        MERGE (i)-[r:EXPLOITS]->(v)
-        {_set_clause("i", "v", extra_set="r.match_type = 'cve_tag'")}
+        {_set_clause("i", "v", "MERGE (i)-[r:EXPLOITS]->(v)", fixed_label='"cve_tag"')}
         """
         q_expl_cve = f"""
         UNWIND $rows AS row
         MATCH (i:Indicator {{value: row.value}})
         MATCH (v:CVE {{cve_id: row.cve_id}})
-        MERGE (i)-[r:EXPLOITS]->(v)
-        {_set_clause("i", "v", extra_set="r.match_type = 'cve_tag'")}
+        {_set_clause("i", "v", "MERGE (i)-[r:EXPLOITS]->(v)", fixed_label='"cve_tag"')}
         """
 
         # 2026-10 (curated packages): exact canonical names on both ends — never aliases (aliases
@@ -7382,48 +7466,42 @@ class Neo4jClient:
         UNWIND $rows AS row
         MATCH (a:ThreatActor {{name: row.actor}})
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)
-        {_set_clause("a", "t", curated=True)}
+        {_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)", kind=("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"), curated=True)}
         RETURN count(r) AS matched
         """
         q_malware_implements_exact = f"""
         UNWIND $rows AS row
         MATCH (m:Malware {{name: row.entity}})
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)
-        {_set_clause("m", "t", curated=True)}
+        {_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)", kind=("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"), curated=True)}
         RETURN count(r) AS matched
         """
         q_actor_uses_malware = f"""
         UNWIND $rows AS row
         MATCH (a:ThreatActor {{name: row.subject}})
         MATCH (m:Malware {{name: row.malware}})
-        MERGE (a)-[r:USES_MALWARE]->(m)
-        {_set_clause("a", "m", curated=True)}
+        {_set_clause("a", "m", "MERGE (a)-[r:USES_MALWARE]->(m)", curated=True)}
         RETURN count(r) AS matched
         """
         q_actor_uses_tool = f"""
         UNWIND $rows AS row
         MATCH (a:ThreatActor {{name: row.subject}})
         MATCH (t:Tool {{mitre_id: row.tool}})
-        MERGE (a)-[r:USES_TOOL]->(t)
-        {_set_clause("a", "t", curated=True)}
+        {_set_clause("a", "t", "MERGE (a)-[r:USES_TOOL]->(t)", curated=True)}
         RETURN count(r) AS matched
         """
         q_actor_exploits = f"""
         UNWIND $rows AS row
         MATCH (a:ThreatActor {{name: row.subject}})
         MATCH (c:CVE {{cve_id: row.cve_id}})
-        MERGE (a)-[r:EXPLOITS]->(c)
-        {_set_clause("a", "c", curated=True)}
+        {_set_clause("a", "c", "MERGE (a)-[r:EXPLOITS]->(c)", curated=True)}
         RETURN count(r) AS matched
         """
         q_malware_exploits = f"""
         UNWIND $rows AS row
         MATCH (m:Malware {{name: row.subject}})
         MATCH (c:CVE {{cve_id: row.cve_id}})
-        MERGE (m)-[r:EXPLOITS]->(c)
-        {_set_clause("m", "c", curated=True)}
+        {_set_clause("m", "c", "MERGE (m)-[r:EXPLOITS]->(c)", curated=True)}
         RETURN count(r) AS matched
         """
 
@@ -7496,7 +7574,7 @@ class Neo4jClient:
             last_exc: Optional[BaseException] = None
             for attempt in range(max_retries + 1):
                 try:
-                    result = session.run(query, rows=rows, timeout=_REL_QUERY_TIMEOUT)
+                    result = session.run(query, rows=rows, link_levels=levels_param, timeout=_REL_QUERY_TIMEOUT)
                     if label not in curated_ends:
                         # 2026-10-16: read this group's result here. The groups share one session:
                         # unread, its execution error was raised by the next group's run() (and

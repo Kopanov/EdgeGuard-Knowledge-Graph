@@ -273,17 +273,25 @@ class TestMergeBehaviour:
         in_block = query.index(enrichment_jobs._strongest_on_parallel_edges("in"))
         assert out_block < merge_call and in_block < merge_call
         block = enrichment_jobs._strongest_on_parallel_edges("out")
-        assert "ORDER BY coalesce(e.confidence_score, -1.0) DESC" in block
+        # 2026-11-29: a feed link's strongest evidence is taken among the edges with an open assertion first.
+        assert (
+            f"ORDER BY CASE WHEN rel_type IN {enrichment_jobs._FEED_LINK_TYPES} AND size(coalesce(e.sources, [])) > 0 "
+            "THEN 0 ELSE 1 END,\n             coalesce(e.confidence_score, -1.0) DESC"
+        ) in block
         assert "SET e.confidence_score = best.confidence_score, e.match_type = best.match_type" in block
-        # TLP (2026-10): never loosened by a merge. The canonical takes the most restrictive level of
-        # the group before mergeNodes (whose "discard" then keeps it), and so does every edge of a
-        # collapsing group; the ranking is the writers' own (_tlp_most_restrictive_clause).
+        # TLP (2026-10): never loosened on a node by a merge. The canonical takes the most restrictive level of
+        # the group before mergeNodes (whose "discard" then keeps it); the ranking is the writers' own
+        # (_tlp_most_restrictive_clause). An edge group of a report or campaign link type takes the most restrictive
+        # level too; a feed link type (2026-11-29, ``link_tlp``) the least restrictive ``tlp`` and ``attribute_tlp``.
         tlp_set = query.index("c.tlp = reduce(_t = c.tlp, _d IN dups | ")
         assert tlp_set < merge_call
         assert neo4j_client._tlp_most_restrictive_clause("_t", "_d.tlp") in query
         assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["tlp"] == "discard"
+        assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["attribute_tlp"] == "discard"
         assert neo4j_client._tlp_most_restrictive_clause("_t", "_e.tlp") in block
-        assert "e.tlp = tlp" in block
+        least = enrichment_jobs._least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
+        assert f"CASE WHEN rel_type IN {enrichment_jobs._FEED_LINK_TYPES} THEN {least}" in block
+        assert "e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END" in block
 
     def test_every_list_property_is_wrapped_back_into_a_list_in_the_merge_statement(self):
         # 2026-10: "combine" stores equal values as one string (two OTX nodes of one actor both hold

@@ -2,7 +2,7 @@
 
 ``neo4j_client._PROP_NAME_RE`` guards every relationship type, property and variable name that EdgeGuard writes
 into a Cypher statement: ``_validate_rel_type``, ``_validate_prop_name``, ``_zone_override_global_clause``,
-``_sourced_zone_items``, ``_unstated_sector_link_items``, ``_dedup_concat_clause``, and the names of a CVSS
+``_sourced_zone_items``, ``_dedup_concat_clause``, and the names of a CVSS
 payload, which come from the ``NVD_META`` comment of a MISP attribute (``_prepare_cve_write`` for the batched CVE
 write, ``run_misp_to_neo4j._meta_cvss_payload`` when the sync reads the attribute). It was anchored with ``$``,
 which also matches before a final newline, so ``baseScore\\n`` passed: the single CVE write then referenced
@@ -33,7 +33,6 @@ GUARDS = {
     "_zone_override_global_clause node_var": lambda name: nc._zone_override_global_clause(name, "$zone"),
     "_zone_override_global_clause prop": lambda name: nc._zone_override_global_clause("n", "$zone", prop=name),
     "_sourced_zone_items": lambda name: nc._sourced_zone_items(name, "$zones", "$stated", "$refs"),
-    "_unstated_sector_link_items": lambda name: nc._unstated_sector_link_items(name),
     "_dedup_concat_clause var": lambda name: nc._dedup_concat_clause(f"{name}.source", "$source"),
     "_dedup_concat_clause name": lambda name: nc._dedup_concat_clause(f"n.{name}", "$source"),
 }

@@ -33,6 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import campaign_evidence  # noqa: E402
 import config  # noqa: E402
 import indicator_seen_dates  # noqa: E402
+import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
+import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
 from attack_software_names import (  # noqa: E402
@@ -1438,8 +1440,11 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "primary_motivation": "discard",
     "resource_level": "discard",
     # ``discard`` keeps the canonical's value, which the merge statement first sets to the most
-    # restrictive level of the group (2026-10): TLP is never loosened by a merge.
+    # restrictive level of the group (2026-10): TLP is never loosened on a node by a merge. On a collapsing group of
+    # parallel feed links every edge first takes the group's least restrictive ``tlp`` and ``attribute_tlp``
+    # (2026-11-29, ``_strongest_on_parallel_edges``), so ``discard`` keeps that.
     "tlp": "discard",
+    "attribute_tlp": "discard",
     # node lists (accumulators)
     "aliases": "combine",
     "source": "combine",
@@ -1462,6 +1467,12 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "source_refs": "combine",
     # 2026-10 (explainability): the revoked ATT&CK ids a technique link was cited by
     "cited_ids": "combine",
+    # 2026-11-29 (feed-link levels, ``link_tlp``): the restricted assertions of a link and the level of each curated
+    # claim; two parallel links that collapse keep the union (``attribute_tlp`` and ``tlp`` stay scalars through the
+    # wildcard: every link of a group first takes the group's value, ``_strongest_on_parallel_edges``)
+    "restricted_refs": "combine",
+    "restricted_event_ids": "combine",
+    "claim_tlps": "combine",
     # 2026-11-28 (report links): the names a report stated for a malware family or an actor, and the industries it
     # stated for a sector; two report links that collapse keep the union (``link_version`` and ``links_write_id``
     # stay scalars through the wildcard)
@@ -1530,7 +1541,10 @@ _ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS: Tuple[str, ...] = (
     "cited_ids",
     "cited_industries",
     "cited_names",
+    "claim_tlps",
     "misp_event_ids",
+    "restricted_event_ids",
+    "restricted_refs",
     "source_refs",
     "sources",
     "stated_refs",
@@ -1547,6 +1561,9 @@ _ALIAS_MERGE_EDGE_ONLY_PROPS: Tuple[str, ...] = (
     "zones",
     "stated_zones",
     "stated_refs",
+    "restricted_refs",
+    "restricted_event_ids",
+    "claim_tlps",
 )
 _ACTOR_ALIAS_MERGE_LIST_PROPS: Tuple[str, ...] = tuple(
     sorted(
@@ -1568,16 +1585,43 @@ def _list_or_wrapped(ref: str) -> str:
     )
 
 
+_FEED_LINK_TYPES = _rel_prov._cy_list(link_tlp.FEED_LINK_TYPES)
+
+
+def _least_tlp_of_group(values: str, var: str, *, null_as_white: bool) -> str:
+    """Cypher: the least restrictive level among the list ``values`` (``link_tlp``): null for white or clear (a
+    link's ``tlp``) or the level itself (``attribute_tlp``, white kept). With ``null_as_white`` a null value counts as
+    white (a link without ``tlp`` is open); otherwise a null value is left out, and an empty list gives null."""
+    items = (
+        f"[{var}_v IN {values} | coalesce({var}_v, 'white')]"
+        if null_as_white
+        else (f"[{var}_v IN {values} WHERE {var}_v IS NOT NULL]")
+    )
+    least = _rel_prov._min_rank(items, var)
+    level = _rel_prov._level_of_rank(least)
+    if null_as_white:
+        return f"CASE WHEN {least} <= 1 THEN null ELSE {level} END"
+    return level
+
+
 def _strongest_on_parallel_edges(direction: str) -> str:
     """Cypher ``CALL`` block: before ``mergeNodes`` collapses parallel edges (same type, same other
     node, same direction) of the canonical and its duplicates, every edge of a group takes the
     strongest evidence of the group: the highest ``confidence_score`` and its ``match_type`` (on a
     tie the alphabetically first label). ``mergeNodes`` keeps one edge's scalars ("discard"), so
     without this a weaker canonical edge would replace a stronger duplicate edge, against the rule
-    every writer follows (the stronger evidence keeps the label and the confidence). Every edge of a
-    group also takes the most restrictive ``r.tlp`` of the group (2026-10; curated-package links carry
-    one), so a collapsed edge is never marked less restrictively than one of the edges it replaces."""
+    every writer follows (the stronger evidence keeps the label and the confidence).
+
+    The level of a group (2026-11-29, ``link_tlp``): a feed link type (``link_tlp.FEED_LINK_TYPES``) is one fact
+    that each record states, so its group takes the least restrictive ``tlp`` (a link without one counts as white)
+    and the least ``attribute_tlp`` of its edges (a link without one has no open assertion of another feed), and its
+    label and confidence are the strongest among the edges that have an open assertion (``size(sources) > 0``), when
+    one has. Any other type (a report link, a campaign link) keeps the most restrictive ``tlp`` of the group (2026-10),
+    so a collapsed edge is never marked less restrictively than one of the edges it replaces."""
     pattern = "(n)-[r]->(x)" if direction == "out" else "(n)<-[r]-(x)"
+    feed = f"rel_type IN {_FEED_LINK_TYPES}"
+    least_tlp = _least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
+    least_attribute = _least_tlp_of_group("[_g IN group | _g.attribute_tlp]", "_la", null_as_white=False)
     return (
         "CALL (c, dups) {\n"
         "    UNWIND [c] + dups AS n\n"
@@ -1586,13 +1630,17 @@ def _strongest_on_parallel_edges(direction: str) -> str:
         "    WITH x, type(r) AS rel_type, collect(r) AS group\n"
         "    WHERE size(group) > 1\n"
         "    UNWIND group AS e\n"
-        "    WITH group, e\n"
-        "    ORDER BY coalesce(e.confidence_score, -1.0) DESC,\n"
+        "    WITH rel_type, group, e\n"
+        f"    ORDER BY CASE WHEN {feed} AND size(coalesce(e.sources, [])) > 0 THEN 0 ELSE 1 END,\n"
+        "             coalesce(e.confidence_score, -1.0) DESC,\n"
         "             CASE WHEN e.match_type IS NULL THEN 1 ELSE 0 END, e.match_type\n"
-        "    WITH group, head(collect(e)) AS best\n"
-        f"    WITH group, best, reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause('_t', '_e.tlp')}) AS tlp\n"
+        "    WITH rel_type, group, head(collect(e)) AS best\n"
+        f"    WITH group, best, {feed} AS feed,\n"
+        f"         CASE WHEN {feed} THEN {least_tlp}\n"
+        f"         ELSE reduce(_t = null, _e IN group | {_tlp_most_restrictive_clause('_t', '_e.tlp')}) END AS tlp,\n"
+        f"         CASE WHEN {feed} THEN {least_attribute} ELSE null END AS attribute_tlp\n"
         "    FOREACH (e IN group | SET e.confidence_score = best.confidence_score, e.match_type = best.match_type,\n"
-        "        e.tlp = tlp)\n"
+        "        e.tlp = tlp, e.attribute_tlp = CASE WHEN feed THEN attribute_tlp ELSE e.attribute_tlp END)\n"
         f"    RETURN count(*) AS parallel_groups_{direction}\n"
         "}\n"
     )
@@ -1764,12 +1812,22 @@ RETURN sum(n_dups) AS merged, count(node) AS canonicals
 _SOURCED_FROM_ZONE_LISTS = frozenset({"zones", "stated_zones", "stated_refs"})
 
 
+_RESTRICTED_ENTRY_LISTS = frozenset({"restricted_refs", "claim_tlps"})
+
+
 def _edge_list_normalised(prop: str) -> str:
     """Cypher: the edge list ``r.<prop>`` as a list after a merge. The zone lists of a ``SOURCED_FROM`` edge
     (2026-10-16) also get the writer's form back: sorted sets, and ``zones`` without ``global`` once a
-    sector is present (``Neo4jClient._sourced_zone_items``), so a folded edge reads as one the sync wrote."""
+    sector is present (``Neo4jClient._sourced_zone_items``), so a folded edge reads as one the sync wrote.
+    The entry lists of a link (2026-11-29, ``restricted_refs`` and ``claim_tlps``) keep one entry per key, at the
+    most restrictive level among the merged links', sorted; ``restricted_event_ids`` is capped by the fixed rule
+    (``relationship_provenance.capped_event_ids``)."""
     ref = f"r.{prop}"
     wrapped = _list_or_wrapped(ref)
+    if prop in _RESTRICTED_ENTRY_LISTS:
+        return f"CASE WHEN {ref} IS NULL THEN NULL ELSE {_rel_prov._dedupe_entries(wrapped, '_ne')} END"
+    if prop == "restricted_event_ids":
+        return f"CASE WHEN {ref} IS NULL THEN NULL ELSE {_rel_prov.capped_event_ids(wrapped)} END"
     if prop not in _SOURCED_FROM_ZONE_LISTS:
         return wrapped
     if prop == "zones":

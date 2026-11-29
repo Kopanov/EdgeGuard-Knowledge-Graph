@@ -239,12 +239,14 @@ class TestFix2CalibratorGuardRemoved:
     def test_helper_sites_write_their_confidence(self):
         src = self._src()
         assert src.count("r.confidence_score = 0.7,") == 0
-        # create_indicator_vulnerability_relationship (two branches); the two sector helpers take the
-        # label table's value and never lower a stored link (2026-10-18, ``_unstated_sector_link_items``)
-        assert src.count("r.confidence_score = 0.5,") == 2
-        assert src.count('{_unstated_sector_link_items("r")},') == 2
+        # create_indicator_vulnerability_relationship (two branches) writes 0.5; the two sector helpers take the
+        # label table's value and never lower a stored link (2026-10-18). 2026-11-29: all three write with the batch
+        # writer's clause (``_single_link_write``), the confidence under the open-view rule.
+        assert src.count('confidence="0.5", mode="explicit"') == 2
+        assert src.count('_single_link_write("i", "s", label="$label", confidence="$confidence", mode="max")') == 1
+        assert src.count('_single_link_write("v", "s", label="$label", confidence="$confidence", mode="max")') == 1
         assert src.count("r.confidence_score = 0.6,") == 0
-        assert 'confidence_expr = "row.confidence"' in src
+        assert '"row.confidence",' in src
 
 
 # ===========================================================================

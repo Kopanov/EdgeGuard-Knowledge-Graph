@@ -92,6 +92,7 @@ def test_an_otx_indicator_reaches_the_sync_without_a_malware_family():
 
 def test_q9_reads_the_family_label_feeds_and_9b_credits_otx():
     q9 = assigned_query("_q9_inner")
-    assert f"WHERE s IN {rp.FAMILY_LABEL_FEEDS}" in q9 and "alienvault_otx" not in q9
+    # 2026-11-29: ``prov_with`` names the report feeds once, to tell an R assertion from an F one (``_prov_cands``).
+    assert f"WHERE s IN {rp.FAMILY_LABEL_FEEDS}" in q9 and "alienvault_otx" not in q9.replace(rp._REPORT_FEEDS, "")
     q9b = assigned_query("_q9b_inner")
     assert f"{rp.OTX_FEEDS} AS _feeds" in q9b and "i.pulse_malware_families" in q9b

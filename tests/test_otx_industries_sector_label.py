@@ -699,8 +699,10 @@ class TestSingleLinkWritersFollowTheTable:
         assert getattr(client, method)(*args)
         rel_queries = [(q, p) for q, p in calls if "MERGE (i)-[r:TARGETS]->(s)" in q or "-[r:AFFECTS]->(s)" in q]
         assert rel_queries
+        import relationship_provenance as rp
+
         for query, params in rel_queries:
             assert "r.confidence_score = 0.5" not in query
-            assert "$confidence >= r.confidence_score THEN $label ELSE r.match_type END" in query
-            assert "$confidence > r.confidence_score THEN $confidence ELSE r.confidence_score END" in query
+            # 2026-11-29: the batch writer's open-view rule, mode ``max`` (the stronger evidence keeps the link).
+            assert rp.open_view_set("r", "$label", "$confidence", "max", times=("imported_at",)) in query
             assert (params["label"], params["confidence"]) == ("zone_classification", 0.5)

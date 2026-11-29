@@ -31,6 +31,7 @@ os.environ.setdefault("NEO4J_PASSWORD", "test-pw-curated-packages")
 os.environ.setdefault("MISP_API_KEY", "test-key-curated-packages")
 
 import neo4j_client  # noqa: E402
+import relationship_provenance as rp  # noqa: E402
 import source_registry  # noqa: E402
 from neo4j_client import Neo4jClient, RelationshipBatchResult  # noqa: E402
 from relationship_provenance import CURATED_CLAIMS_PREFIX, CURATED_PREDICATES  # noqa: E402
@@ -214,8 +215,10 @@ class TestWriter:
                 "MATCH (a:ThreatActor {name: row.subject})" in query or "MATCH (m:Malware {name: row.subject})" in query
             )
             assert "aliases" not in query, "exact canonical names only — never alias matching"
-            assert "r.sources = apoc.coll.toSet(coalesce(r.sources, []) + [row.source])" in query
+            # 2026-11-29 (``link_tlp``): the row's assertion is split by level (``split_with``) into the lists.
+            assert rp.row_candidates("row") in query and "r.sources = _n_sources" in query
             assert all(r["match_type"] == "coreideas_curated" and r["source"] == "coreideas" for r in batch)
+            assert all(r["kind"] == "C" for r in batch)
         assert by_merge["(a)-[r:EXPLOITS]->(c)"][0]["source_refs"] == ["coreideas:c"]
 
     def test_curated_technique_claims_match_exact_names_only(self):
@@ -291,68 +294,20 @@ def _one_claim_of_each_kind():
     return actor + malware
 
 
-def _split_top_level(text, sep=","):
-    """``text`` split on ``sep`` outside parentheses / brackets / braces."""
-    parts, depth, current = [], 0, []
-    for ch in text:
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        if ch == sep and depth == 0:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-    parts.append("".join(current))
-    return parts
-
-
-def _assignments(clause):
-    """``{property: expression}`` for every ``r.<property> = <expression>`` of a SET clause."""
-    out = {}
-    for part in _split_top_level(clause):
-        name, sep, expr = part.strip().partition("=")
-        if sep and name.strip().startswith("r."):
-            out[name.strip()[2:]] = " ".join(expr.split())
-    return out
-
-
-def _merge_clauses(query):
-    """``(on_create, set_)``: the assignments of the ``ON CREATE SET`` (empty when the template has
-    none) and of the plain ``SET`` that follow the template's ``MERGE``."""
-    after_merge = query.split("MERGE ", 1)[1].split("\n", 1)[1]
-    body = after_merge.split("RETURN ", 1)[0]
-    on_create = {}
-    if body.lstrip().startswith("ON CREATE SET "):
-        first, body = body.lstrip()[len("ON CREATE SET ") :].split("\n", 1)
-        on_create = _assignments(first)
-    set_text = body.lstrip()
-    assert set_text.startswith("SET "), set_text[:80]
-    return on_create, _assignments(set_text[len("SET ") :])
-
-
-def _after_write(link, query, created):
-    """The link's properties after the template's write; written properties hold ``<written>``.
-
-    On a link MERGE creates, ``ON CREATE SET`` and ``SET`` both run; on an existing link only
-    ``SET`` does. ``row.<field>`` expressions are read as the row's value.
-    """
-    on_create, set_ = _merge_clauses(query)
-    out = dict(link)
-    for assignments in (on_create, set_) if created else (set_,):
-        for prop, expr in assignments.items():
-            out[prop] = expr if expr.startswith("row.") else "<written>"
-    return out
-
-
 class TestCuratedClaimsNeverRelabel:
     """Label takeover fix (2026-10): a curated claim writes its label and 0.85 only on a link it
     creates; on an existing link (an OTX ``otx_pulse`` 0.6 link, say) it adds its provenance and
-    leaves ``match_type`` and ``confidence_score`` as they are. The OTX label is written on
-    creation only, so a curated label written over it never came back."""
+    leaves ``match_type`` and ``confidence_score`` as they are. 2026-11-29: the rule is the open-view rule in mode
+    ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that has no open
+    assertion when it is the first open one. The behaviour is run on a real Neo4j in
+    ``tests/test_link_tlp_sync_neo4j.py``."""
 
-    OTX_LINK = {"match_type": "otx_pulse", "confidence_score": 0.6, "sources": ["alienvault_otx"]}
+    CREATE = rp.open_view_set(
+        "r", "row.match_type", "row.confidence", "create", cited="row.cited_ids", times=("imported_at",)
+    )
+    MAX = rp.open_view_set(
+        "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
+    )
 
     def _curated_queries(self):
         _, captured = _client_and_run(_one_claim_of_each_kind())
@@ -360,24 +315,25 @@ class TestCuratedClaimsNeverRelabel:
         assert len(queries) == 6, sorted(queries)
         return queries
 
-    def test_an_existing_link_keeps_its_label_and_confidence(self):
+    def test_every_curated_template_sets_its_label_in_create_mode(self):
         for merge, query in self._curated_queries().items():
-            after = _after_write(self.OTX_LINK, query, created=False)
-            assert (after["match_type"], after["confidence_score"]) == ("otx_pulse", 0.6), merge
-            assert after["sources"] == "<written>", f"{merge}: the curated source is still added"
-            assert {"source_refs", "misp_event_ids"} <= set(after), merge
-
-    def test_a_link_the_claim_creates_gets_the_curated_label_and_confidence(self):
-        for merge, query in self._curated_queries().items():
-            after = _after_write({}, query, created=True)
-            assert (after["match_type"], after["confidence_score"]) == ("row.match_type", "row.confidence"), merge
+            assert self.CREATE in query, merge
+            assert self.MAX not in query, merge
         rows = _one_claim_of_each_kind()
         assert {(r["match_type"], r["confidence"]) for r in rows} == {("coreideas_curated", 0.85)}
 
-    def test_on_create_follows_the_merge_directly(self):
-        """Cypher accepts ``ON CREATE SET`` only immediately after ``MERGE``."""
+    def test_the_create_mode_sets_the_label_only_on_a_new_link_or_the_first_open_assertion(self):
+        item = self.CREATE.split(", r.confidence_score = ")[0]
+        assert item == (
+            "r.match_type = CASE WHEN (_write_open AND NOT _was_open) OR (NOT _was_open AND _old_match_type IS NULL) "
+            "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END"
+        )
+
+    def test_no_template_has_an_on_create_clause(self):
+        """The open-view rule replaces ``ON CREATE SET``: the link write runs in a ``CALL`` subquery per row."""
         for merge, query in self._curated_queries().items():
-            assert f"MERGE {merge}\n        ON CREATE SET r.match_type = row.match_type" in query, merge
+            assert "ON CREATE" not in query, merge
+            assert "CALL (row, " in query, merge
 
     def test_feed_templates_keep_the_stronger_evidence_rule(self):
         """Control: non-curated rows still move a link's label and confidence to stronger evidence."""
@@ -391,11 +347,7 @@ class TestCuratedClaimsNeverRelabel:
             "match_type": "misp_attribute_tag",
         }
         ((query, _rows),) = _client_and_run([rel])[1]
-        on_create, set_ = _merge_clauses(query)
-        assert on_create == {}
-        assert set_["match_type"].startswith("CASE WHEN r.confidence_score IS NULL OR")
-        assert set_["confidence_score"].startswith("CASE WHEN r.confidence_score IS NULL OR")
-        assert _after_write(self.OTX_LINK, query, created=False)["match_type"] == "<written>"
+        assert self.MAX in query and self.CREATE not in query
 
 
 # --------------------------------------------------------------------------- import script
@@ -704,7 +656,7 @@ class TestClaimsThatDoNotAttach:
 
     def test_sync_logs_at_info_when_every_claim_attached(self, caplog):
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-        sync.neo4j.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp": (
+        sync.neo4j.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: (
             RelationshipBatchResult(len(chunk), curated_sent=len(chunk), curated_matched=len(chunk))
         )
         rows = _curated_claim_rows(self.CLAIMS[:1], "ThreatActor", {"name": "apt29"}, "coreideas", "5")
@@ -759,20 +711,20 @@ class TestCuratedLinkTlp:
         _, rels = _syncer().parse_attribute(attr, event)
         assert [r["tlp"] for r in rels] == ["amber"]
 
-    def test_writer_sends_the_level_and_every_curated_template_writes_r_tlp(self):
+    def test_writer_sends_the_level_and_every_curated_template_writes_the_claim_level(self):
+        """2026-11-29 (``link_tlp``): a claim's level goes to ``claim_tlps`` and splits its ref; ``r.tlp`` is the least
+        level among the link's assertions (``link_tlp_set``), never the most restrictive."""
         rows = [dict(r, tlp="AMBER") for r in _one_claim_of_each_kind()]
         _, captured = _client_and_run(rows)
         assert len(captured) == 6
         for query, batch in captured:
-            assert {row["tlp"] for row in batch} == {"amber"}
-            _on_create, set_ = _merge_clauses(query)
-            assert set_["tlp"].startswith("CASE WHEN CASE toLower(toString(row.tlp))"), "most restrictive wins"
-            assert set_["tlp"].endswith("THEN row.tlp ELSE r.tlp END")
-            # an existing link is marked too: the provenance the claim adds is as restricted
-            assert _after_write(TestCuratedClaimsNeverRelabel.OTX_LINK, query, created=False)["tlp"] == "<written>"
+            assert {row["tlp"] for row in batch} == {"amber"} and {row["kind"] for row in batch} == {"C"}
+            assert rp.split_prov_set("r") in query and "r.claim_tlps = " in query
+            assert "SET r.tlp = CASE " in query
+            assert "THEN row.tlp ELSE r.tlp END" not in query, "no most restrictive clause"
 
-    def test_feed_templates_write_no_relationship_tlp(self):
-        """Control: only curated links carry ``r.tlp``."""
+    def test_feed_templates_write_the_least_level_too(self):
+        """2026-11-29: every template writes ``r.tlp`` from the link's assertions; the row carries its level."""
         rel = {
             "rel_type": "INDICATES",
             "from_type": "Indicator",
@@ -783,8 +735,9 @@ class TestCuratedLinkTlp:
             "match_type": "otx_pulse",
             "tlp": "red",
         }
-        ((query, _rows),) = _client_and_run([rel])[1]
-        assert "tlp" not in _merge_clauses(query)[1]
+        ((query, rows),) = _client_and_run([rel])[1]
+        assert rows[0]["tlp"] == "red"
+        assert "SET r.tlp = CASE " in query and "THEN row.tlp ELSE r.tlp END" not in query
 
 
 # --------------------------------------------------------------------------- who may assert a claim

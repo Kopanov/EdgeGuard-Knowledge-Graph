@@ -277,7 +277,7 @@ def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, cap
     """NVD part 8 of the 730-day run: 179 definitions, logged as 358 cross rels and returned as such."""
     monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, reports=None: _defs(179)
+    syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: _defs(179)
     # a writer that reports more rows than definitions (as the replay did: 358 for 179)
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(5)]
@@ -294,7 +294,7 @@ def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, cap
 
 def test_the_small_event_path_returns_definitions():
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, reports=None: _defs(7)
+    syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: _defs(7)
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(3)]
     assert syncer._process_event_attributes("7", {"Event": {"id": "7"}}, attributes) == (3, 7, 0)
@@ -322,8 +322,8 @@ def test_the_run_reports_definitions_rows_and_created_and_the_sector_labels_once
     attributes = {"53": 2, "63": 5}
     defs = {2: 7, 5: 179}
     neo4j = MagicMock()
-    neo4j.create_misp_relationships_batch.side_effect = lambda rows, source_id="misp": RelationshipBatchResult(
-        2 * len(rows), created=len(rows)
+    neo4j.create_misp_relationships_batch.side_effect = lambda rows, source_id="misp", link_levels=None: (
+        RelationshipBatchResult(2 * len(rows), created=len(rows))
     )
     sync = MISPToNeo4jSync(neo4j_client=neo4j)
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
@@ -342,7 +342,9 @@ def test_the_run_reports_definitions_rows_and_created_and_the_sector_labels_once
         sync, "parse_attribute", lambda attr, event: ({"type": "vulnerability", "cve_id": attr["value"]}, [])
     )
     monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
-    monkeypatch.setattr(sync, "_build_cross_item_relationships", lambda items, reports=None: _defs(defs[len(items)]))
+    monkeypatch.setattr(
+        sync, "_build_cross_item_relationships", lambda items, reports=None, event_tags=None: _defs(defs[len(items)])
+    )
     try:
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             assert sync.run(incremental=False) is True

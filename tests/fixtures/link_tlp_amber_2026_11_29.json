@@ -1,0 +1,250 @@
+{
+ "_provenance": {
+  "derived": true,
+  "derived_with": "report_records.build_record at 622f5bc (tests/fixtures/report_records_live_2026_11_27)",
+  "why": "live data has no amber or red record (build spec L1 fixture rule): each record here is a real white or green record rebuilt at another level, with a new record id and a neutral title and description",
+  "writer_commit": "13ec0ee"
+ },
+ "records": {
+  "ics_amber": {
+   "from": "cisa_ics:ICSMA-25-148-01 (cisa_ics_ics_medical_kind)",
+   "misp_event_id": "152",
+   "misp_report_timestamp": 1794152044,
+   "record": {
+    "csaf_url": "https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/OT/white/2025/icsma-25-148-01.json",
+    "cve_ids": [
+     "CVE-2025-5307"
+    ],
+    "deployment_countries": [
+     "Worldwide"
+    ],
+    "deployment_sectors": [
+     "Healthcare and Public Health"
+    ],
+    "description": "A neutral description written for the tests; it states nothing about any real record.",
+    "digest": "563aee1de902c300e810178a78c831086b656d0d8517a1393108244d03e1ecf2",
+    "kind": "ICSMA",
+    "last_modified": "2025-05-29T06:00:00+00:00",
+    "products": [
+     "Santesoft Sante DICOM Viewer Pro"
+    ],
+    "published": "2025-05-29T06:00:00+00:00",
+    "publisher": "CISA",
+    "record_id": "ICSMA-99-148-01",
+    "record_ref": "cisa_ics:ICSMA-99-148-01",
+    "revision": 1,
+    "schema": "edgeguard.report.v1",
+    "source": "cisa_ics",
+    "title": "Neutral test record",
+    "tlp": "amber",
+    "url": "https://www.cisa.gov/news-events/ics-medical-advisories/icsma-25-148-01",
+    "vendor_headquarters": "Cyprus",
+    "vendors": [
+     "Santesoft"
+    ],
+    "version": "1",
+    "vulnerabilities": [
+     {
+      "affected_products": [
+       "Santesoft Sante DICOM Viewer Pro: <=14.2.1"
+      ],
+      "cve_id": "CVE-2025-5307",
+      "cwes": [
+       {
+        "id": "CWE-125",
+        "name": "Out-of-bounds Read"
+       }
+      ],
+      "remediations": [
+       {
+        "category": "vendor_fix",
+        "details": "Santesoft recommends users upgrade Sante DICOM Viewer Pro to version v14.2.2."
+       }
+      ],
+      "summary": "The affected product contains a memory corruption vulnerability. A local attacker could exploit this issue to potentially disclose information and to execute arbitrary code on affected installations of Sante DICOM Viewer Pro."
+     }
+    ]
+   }
+  },
+  "otx_amber": {
+   "from": "alienvault_otx:54bd4b0411d4087235fb7130 (alienvault_otx_otx_tlp_green)",
+   "misp_event_id": "137",
+   "misp_report_timestamp": 1794145922,
+   "record": {
+    "adversary": null,
+    "attack_ids": [],
+    "author": "AlienVault",
+    "cve_ids": [],
+    "description": "A neutral description written for the tests; it states nothing about any real record.",
+    "digest": "76af72aea46adcd7b88bd4ccef5b62068638709439889d2e48048f02a9af538f",
+    "indicator_count": 3,
+    "indicators": [
+     [
+      "domain",
+      "aa.gm352.com"
+     ],
+     [
+      "sha256",
+      "b337162fbaab9bb910fd9d03cafafafba91525b22a3658baed6bf15e58271b7e"
+     ],
+     [
+      "url",
+      "http://121.12.173.173:9521"
+     ]
+    ],
+    "industries": [],
+    "last_modified": "2025-06-18T12:04:49.166000+00:00",
+    "malware_families": [],
+    "published": "2015-01-19T18:20:52.140000+00:00",
+    "record_id": "aaaaaaaaaaaaaaaaaaaa0001",
+    "record_ref": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+    "references": [
+     "http://blog.malwaremustdie.org/2015/01/mmd-0030-2015-new-elf-malware-on.html"
+    ],
+    "revision": 3,
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "tags": [],
+    "targeted_countries": [],
+    "title": "Neutral test record",
+    "tlp": "amber",
+    "url": "https://otx.alienvault.com/pulse/54bd4b0411d4087235fb7130"
+   }
+  },
+  "otx_amber_strict": {
+   "from": "alienvault_otx:54bd4b0411d4087235fb7130 (alienvault_otx_otx_tlp_green)",
+   "misp_event_id": "137",
+   "misp_report_timestamp": 1794145922,
+   "record": {
+    "adversary": null,
+    "attack_ids": [],
+    "author": "AlienVault",
+    "cve_ids": [],
+    "description": "A neutral description written for the tests; it states nothing about any real record.",
+    "digest": "ac2dc46e6e5343dd95c5c17ea2cc938cab2555951345a6d58fda1abbe143305a",
+    "indicator_count": 3,
+    "indicators": [
+     [
+      "domain",
+      "aa.gm352.com"
+     ],
+     [
+      "sha256",
+      "b337162fbaab9bb910fd9d03cafafafba91525b22a3658baed6bf15e58271b7e"
+     ],
+     [
+      "url",
+      "http://121.12.173.173:9521"
+     ]
+    ],
+    "industries": [],
+    "last_modified": "2025-06-18T12:04:49.166000+00:00",
+    "malware_families": [],
+    "published": "2015-01-19T18:20:52.140000+00:00",
+    "record_id": "aaaaaaaaaaaaaaaaaaaa0003",
+    "record_ref": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0003",
+    "references": [
+     "http://blog.malwaremustdie.org/2015/01/mmd-0030-2015-new-elf-malware-on.html"
+    ],
+    "revision": 3,
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "tags": [],
+    "targeted_countries": [],
+    "title": "Neutral test record",
+    "tlp": "amber+strict",
+    "url": "https://otx.alienvault.com/pulse/54bd4b0411d4087235fb7130"
+   }
+  },
+  "otx_amber_twin": {
+   "from": "alienvault_otx:54bd4b0411d4087235fb7130 (alienvault_otx_otx_tlp_green)",
+   "misp_event_id": "137",
+   "misp_report_timestamp": 1794145922,
+   "record": {
+    "adversary": null,
+    "attack_ids": [],
+    "author": "AlienVault",
+    "cve_ids": [],
+    "description": "A neutral description written for the tests; it states nothing about any real record.",
+    "digest": "0503dd150897a260fd86757d42bc91d00c905e65d1885bf29b98ed4eb885e9a6",
+    "indicator_count": 3,
+    "indicators": [
+     [
+      "domain",
+      "aa.gm352.com"
+     ],
+     [
+      "sha256",
+      "b337162fbaab9bb910fd9d03cafafafba91525b22a3658baed6bf15e58271b7e"
+     ],
+     [
+      "url",
+      "http://121.12.173.173:9521"
+     ]
+    ],
+    "industries": [],
+    "last_modified": "2025-06-18T12:04:49.166000+00:00",
+    "malware_families": [],
+    "published": "2015-01-19T18:20:52.140000+00:00",
+    "record_id": "aaaaaaaaaaaaaaaaaaaa0002",
+    "record_ref": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002",
+    "references": [
+     "http://blog.malwaremustdie.org/2015/01/mmd-0030-2015-new-elf-malware-on.html"
+    ],
+    "revision": 3,
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "tags": [],
+    "targeted_countries": [],
+    "title": "Neutral test record",
+    "tlp": "amber",
+    "url": "https://otx.alienvault.com/pulse/54bd4b0411d4087235fb7130"
+   }
+  },
+  "otx_red": {
+   "from": "alienvault_otx:54bd4b0411d4087235fb7130 (alienvault_otx_otx_tlp_green)",
+   "misp_event_id": "137",
+   "misp_report_timestamp": 1794145922,
+   "record": {
+    "adversary": null,
+    "attack_ids": [],
+    "author": "AlienVault",
+    "cve_ids": [],
+    "description": "A neutral description written for the tests; it states nothing about any real record.",
+    "digest": "8857b9e5cf5b9590c98bbd90cefd43bd502b9ac88d8cce9a7a0e41e74398372a",
+    "indicator_count": 3,
+    "indicators": [
+     [
+      "domain",
+      "aa.gm352.com"
+     ],
+     [
+      "sha256",
+      "b337162fbaab9bb910fd9d03cafafafba91525b22a3658baed6bf15e58271b7e"
+     ],
+     [
+      "url",
+      "http://121.12.173.173:9521"
+     ]
+    ],
+    "industries": [],
+    "last_modified": "2025-06-18T12:04:49.166000+00:00",
+    "malware_families": [],
+    "published": "2015-01-19T18:20:52.140000+00:00",
+    "record_id": "aaaaaaaaaaaaaaaaaaaa0004",
+    "record_ref": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0004",
+    "references": [
+     "http://blog.malwaremustdie.org/2015/01/mmd-0030-2015-new-elf-malware-on.html"
+    ],
+    "revision": 3,
+    "schema": "edgeguard.report.v1",
+    "source": "alienvault_otx",
+    "tags": [],
+    "targeted_countries": [],
+    "title": "Neutral test record",
+    "tlp": "red",
+    "url": "https://otx.alienvault.com/pulse/54bd4b0411d4087235fb7130"
+   }
+  }
+ }
+}

@@ -289,7 +289,10 @@ class TestBatchRowsCarryMatchType:
         client, captured = _capturing_client()
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         for query, _ in captured:
-            assert "THEN coalesce(row.match_type, r.match_type) ELSE r.match_type END" in query, query[:200]
+            # 2026-11-29: the label item of the open-view rule reads the row's label.
+            assert "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END" in query or (
+                'coalesce("cve_tag", _old_match_type)' in query
+            ), query[:200]
 
     def test_q7_label_edges_the_sync_created_without_a_label(self):
         """2026-10-16: an edge the sync created first gets the label the step computes when it has none

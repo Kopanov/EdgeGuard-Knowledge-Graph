@@ -77,8 +77,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
+from link_tlp import CURATED_SOURCES
 from report_records import PUBLIC_TLP
-from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
 # The relationship types a campaign rests on, between its actor and a malware.
 CAMPAIGN_EVIDENCE_TYPES: Tuple[str, ...] = ("ATTRIBUTED_TO", "USES_MALWARE")
@@ -233,10 +233,8 @@ def open_tlp(link: str) -> str:
     return f"({link}.tlp IS NULL OR toLower(toString({link}.tlp)) IN [{levels}])"
 
 
-# 2026-11-28: the names under which the sync records a curated claim in ``r.sources``: the registered curated
-# sources and ``CURATED_OTHER_LABEL`` (a claim from a source that is not registered). Only these write
-# ``r.tlp``; every other source of a link is a feed or ATT&CK, whose assertion has no level of its own.
-CURATED_SOURCES: Tuple[str, ...] = tuple(sorted(set(curated_source_ids()) | {CURATED_OTHER_LABEL}))
+# ``CURATED_SOURCES`` (imported above): the names under which the sync records a curated claim in ``r.sources``.
+# It is defined in ``link_tlp`` since 2026-11-29 and stays importable from this module.
 
 
 def open_source(link: str) -> str:

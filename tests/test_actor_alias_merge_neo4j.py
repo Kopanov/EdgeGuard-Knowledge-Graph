@@ -289,11 +289,12 @@ class TestMergeOnNeo4j:
         assert (attributed["n"], attributed["match_type"], attributed["confidence"]) == (1, "malware_family", 0.7)
         assert sorted(attributed["sources"]) == ["alienvault_otx", "threatfox"]
 
-    def test_the_merge_keeps_the_most_restrictive_tlp(self, graph):
-        """TLP is never loosened by a merge (2026-10): an amber duplicate folded into a white
-        canonical leaves it amber, a canonical stricter than its duplicate keeps its level, and a
-        collapsed edge takes the most restrictive ``r.tlp`` of its group; an edge group without one
-        stays without."""
+    def test_the_merge_keeps_the_most_restrictive_node_tlp_and_the_least_restrictive_feed_link_tlp(self, graph):
+        """TLP is never loosened on a node by a merge (2026-10): an amber duplicate folded into a white
+        canonical leaves it amber, a canonical stricter than its duplicate keeps its level. A collapsed feed link
+        (2026-11-29, ``link_tlp``) takes the least restrictive ``r.tlp`` of its group, since each edge is one record's
+        statement of the same fact; a campaign link keeps the most restrictive. An edge group without one stays
+        without."""
         client, driver = graph
         with driver.session() as session:
             session.run("MATCH (a:ThreatActor {name: 'clop'}) SET a.tlp = 'white'")
@@ -308,6 +309,12 @@ class TestMergeOnNeo4j:
                 "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
                 "SET r.tlp = 'amber'"
             )
+            session.run(
+                f"MATCH (c:ThreatActor {{name: 'clop'}}), (d:ThreatActor {{name: 'cl0p'}}) "
+                f"CREATE (k:Campaign:{LABEL} {{name: 'it campaign', uuid: 'u-k'}}) "
+                "CREATE (c)-[:RUNS {tlp: 'green', sources: ['alienvault_otx']}]->(k) "
+                "CREATE (d)-[:RUNS {tlp: 'amber', sources: ['coreideas']}]->(k)"
+            )
         enrichment_jobs.merge_alias_duplicate_actors(client)
         tlp = {r["name"]: r["tlp"] for r in _rows(driver, "MATCH (a:ThreatActor) RETURN a.name AS name, a.tlp AS tlp")}
         assert (tlp["clop"], tlp["apt28"]) == ("amber", "amber+strict")
@@ -317,12 +324,52 @@ class TestMergeOnNeo4j:
             "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
             "RETURN count(r) AS n, head(collect(r.tlp)) AS tlp",
         )
-        assert employs == {"n": 1, "tlp": "amber"}
+        assert employs == {"n": 1, "tlp": "green"}
+        runs = _one(
+            driver,
+            "MATCH (:ThreatActor {name: 'clop'})-[r:RUNS]->(:Campaign) RETURN count(r) AS n, head(collect(r.tlp)) AS tlp",
+        )
+        assert runs == {"n": 1, "tlp": "amber"}
         attributed = _one(
             driver,
             "MATCH (:Malware {name: 'clop dropper'})-[r:ATTRIBUTED_TO]->(:ThreatActor {name: 'clop'}) RETURN r.tlp AS tlp",
         )
         assert attributed == {"tlp": None}
+
+    def test_an_amber_only_link_and_an_open_link_collapse_into_an_open_link(self, graph):
+        """2026-11-29 (L1-T18): the duplicate's link rests only on an amber claim, the canonical's on an open OTX
+        record. The collapsed link keeps both splits (lists combined, one entry per key), has no ``tlp``, takes the
+        least ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is
+        stronger. Two equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two
+        entries of one key keep the most restrictive."""
+        client, driver = graph
+        with driver.session() as session:
+            session.run(
+                "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
+                "SET r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
+                "r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
+                "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c9']"
+            )
+            session.run(
+                "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
+                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', "
+                "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
+                "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated'"
+            )
+        enrichment_jobs.merge_alias_duplicate_actors(client)
+        employs = _rows(
+            driver,
+            "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
+            "RETURN properties(r) AS p",
+        )
+        assert len(employs) == 1
+        r = employs[0]["p"]
+        assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
+        assert r.get("tlp") is None and r["attribute_tlp"] == "green"
+        assert r["sources"] == ["alienvault_otx"] and r["source_refs"] == ["alienvault_otx:p3"]
+        # The entries are united, one per key at the most restrictive level, sorted.
+        assert r["restricted_refs"] == ["amber|alienvault_otx:p9", "amber|coreideas:c8", "red|coreideas:c9"]
+        assert r["claim_tlps"] == ["amber|coreideas:c9"] and r["restricted_event_ids"] == ["9"]
 
     def test_the_merged_node_keeps_the_ranked_description_with_its_source(self, graph):
         """2026-10-16: the merged node keeps the description the source ranking keeps among the group, with
