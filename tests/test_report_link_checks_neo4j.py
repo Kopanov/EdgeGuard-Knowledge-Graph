@@ -748,6 +748,89 @@ def test_the_oracle_explains_a_stale_citation_and_a_dedup_and_fails_otherwise(li
     assert ok is True and detail["explained"]["revision"] == 1
 
 
+def test_the_compared_names_are_counted_on_the_written_links(linked, client, raw_driver, monkeypatch):
+    """2026-11-29 (the iMac run of 2026-11-27): 17p and ``verify_report_links.py`` count, per REPORTS_MALWARE /
+    REPORTS_ACTOR type, the links whose names were compared, on links the link writer wrote. The fixture's two records
+    state their family and actor by the nodes' names: links compared, 0 names. A third record states the family with
+    its ATT&CK software id and the actor by a name the alias merge folded into the node: its links cite those names,
+    1 each. A fourth, amber, states the same: its links hold no name, 0. No difference in any run."""
+    rm, ra = rl.REPORTS_MALWARE, rl.REPORTS_ACTOR
+    uncapped, capped = linked["uncapped"], linked["capped"]
+
+    def post(statement, params=None, timeout=180):
+        return _rows(raw_driver, statement, params)
+
+    spec = importlib.util.spec_from_file_location("verify_report_links_cited_count", VERIFY_LINKS_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    vrl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrl)
+
+    plan = _checks(raw_driver, monkeypatch, _misp(uncapped, capped))["report_links_match_misp_sample"]["detail"]["plan"]
+    assert plan["records_with_differences"] == 0 and plan["cited_names_compared"] == {rm: 0, ra: 0}, plan
+    assert plan["by_type"][rm]["linked"] == 1 and plan["by_type"][ra]["linked"] == 1, "links compared, no name"
+    result = vrl.verify(_misp(uncapped, capped), post=post)
+    assert result["differing_written"] == [] and result["cited_names_compared"] == {rm: 0, ra: 0}
+
+    _run(raw_driver, "MATCH (a:ThreatActor {name: 'sandworm'}) SET a.merged_from = ['testbear group']")
+    stated = dict(malware_families=["TestMal - S0154"], adversary="Testbear Group")
+    named = _record("0000000000000000000000d1", **stated)
+    amber = _record("0000000000000000000000d2", tlp="amber", **stated)
+    assert amber["tlp"] == "amber"
+    for record in (named, amber):
+        _write_node(client, raw_driver, record)
+    ctx = _ctx(actors=[{"name": "sandworm", "merged_from": ["testbear group"]}])
+    assert client.write_report_links([rl.plan_links(r, ctx, misp_event_ids=["137"]) for r in (named, amber)]).written
+    cited = _rows(
+        raw_driver,
+        "MATCH (r:ThreatReport)-[e:REPORTS_MALWARE|REPORTS_ACTOR]->() WHERE e.cited_names IS NOT NULL "
+        "RETURN r.record_ref AS ref, type(e) AS type ORDER BY type",
+    )
+    assert cited == [{"ref": named["record_ref"], "type": ra}, {"ref": named["record_ref"], "type": rm}], cited
+
+    records = (uncapped, capped, named, amber)
+    sample = _checks(raw_driver, monkeypatch, _misp(*records))["report_links_match_misp_sample"]
+    plan = sample["detail"]["plan"]
+    assert sample["ok"] is True and plan["records_with_differences"] == 0, sample["detail"]
+    assert plan["sampled"] == {"capped": 1, "restricted": 1, "others": 2}, plan["sampled"]
+    assert plan["cited_names_compared"] == {rm: 1, ra: 1}, plan["cited_names_compared"]
+    assert (plan["by_type"][rm]["linked"], plan["by_type"][rm]["cited_names_compared"]) == (3, 1), plan["by_type"][rm]
+    assert (plan["by_type"][ra]["linked"], plan["by_type"][ra]["cited_names_compared"]) == (3, 1), plan["by_type"][ra]
+    assert "testbear" not in json.dumps(sample, default=str).lower(), "counts only"
+    result = vrl.verify(_misp(*records), post=post)
+    assert result["differing_written"] == [] and result["cited_names_compared"] == {rm: 1, ra: 1}
+    per_record = {item["record_ref"]: item["types"] for item in result["results"]}
+    assert (
+        per_record[named["record_ref"]][rm]["cited_names_compared"],
+        per_record[named["record_ref"]][ra]["cited_names_compared"],
+    ) == (1, 1)
+    for ref in (uncapped["record_ref"], capped["record_ref"], amber["record_ref"]):
+        assert (per_record[ref][rm]["cited_names_compared"], per_record[ref][ra]["cited_names_compared"]) == (0, 0), ref
+    assert per_record[amber["record_ref"]][rm]["linked"] == 1 and per_record[amber["record_ref"]][ra]["linked"] == 1
+    assert "testbear" not in json.dumps(result).lower(), "counts only"
+
+    # a name planted on the amber report's actor link and the names taken off the named report's family link (two
+    # defects): each is compared and a difference, both counted, none named
+    _run(
+        raw_driver,
+        "MATCH (:ThreatReport {record_ref: $ref})-[e:REPORTS_ACTOR]->() SET e.cited_names = ['plantedalias']",
+        ref=amber["record_ref"],
+    )
+    _run(
+        raw_driver,
+        "MATCH (:ThreatReport {record_ref: $ref})-[e:REPORTS_MALWARE]->() SET e.cited_names = null",
+        ref=named["record_ref"],
+    )
+    sample = _checks(raw_driver, monkeypatch, _misp(*records))["report_links_match_misp_sample"]
+    plan = sample["detail"]["plan"]
+    assert sample["ok"] is False and plan["cited_names_compared"] == {rm: 1, ra: 2}, plan["cited_names_compared"]
+    assert (plan["by_type"][ra]["cited_names"], plan["by_type"][ra]["cited_names_compared"]) == (1, 2)
+    assert (plan["by_type"][rm]["cited_names"], plan["by_type"][rm]["cited_names_compared"]) == (1, 1)
+    assert "plantedalias" not in json.dumps(sample, default=str), "counts only"
+    result = vrl.verify(_misp(*records), post=post)
+    assert sorted(result["differing_written"]) == sorted([named["record_ref"], amber["record_ref"]])
+    assert result["cited_names_compared"] == {rm: 1, ra: 2} and "plantedalias" not in json.dumps(result)
+
+
 # ---------------------------------------------------------------------------------------------------- the sentinel
 
 

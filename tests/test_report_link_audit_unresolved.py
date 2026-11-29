@@ -532,3 +532,35 @@ def test_17p_reports_the_sync_s_unresolved_counts(monkeypatch):
         assert totals["unresolved"] == _stored(t), t
         assert totals["stale_versions"] == 0 and totals["partner_edge"] == 0, t
     assert plan["by_type"][RM]["unresolved"] == 3 and plan["by_type"][RT]["unresolved"] == 1
+
+
+def test_the_compared_names_count_on_the_trial_graph(monkeypatch):
+    """2026-11-29, real data: of the fixture's links only the family named with its ATT&CK software id cites a name
+    (its base name's link cites the stated spelling, as the sync wrote it); its actor link and every other record's
+    family links cite none. ``verify_report_links.py`` and 17p count 1 compared malware name and 0 actor names, per
+    record and in all, with no difference."""
+    with_names = [
+        (ref, link[0]) for ref, entry in RECORDS.items() for link in entry["links"] if link[0] in (RM, RA) and link[2]
+    ]
+    assert with_names == [(WITH_ID, RM)], "the fixture's one link with names"
+    result = vrl.verify(_misp(), post=LiveGraph())
+    assert result["differing_written"] == [] and result["cited_names_compared"] == {RM: 1, RA: 0}
+    assert result["by_type"][RM]["cited_names_compared"] == 1 and result["by_type"][RA]["cited_names_compared"] == 0
+    assert result["by_type"][RA]["linked"] == 1, "an actor link compared, no actor name"
+    for item in result["results"]:
+        types = item["types"]
+        expected = 1 if item["record_ref"] == WITH_ID else 0
+        if RM in types:
+            assert types[RM]["cited_names_compared"] == expected and types[RM]["cited_names"] == 0, item
+        if RA in types:
+            assert types[RA]["cited_names_compared"] == 0, item
+    vfb = _acceptance_script()
+    graph = LiveGraph()
+    monkeypatch.setattr(vfb, "_post", graph)
+    rep = vfb.Report()
+    vfb._report_links_sample_check(rep, _misp(), graph(rgc.MISP_MATCH_NODES_QUERY), cutoff=None)
+    (check,) = rep.checks
+    plan = check["detail"]["plan"]
+    assert plan["records_with_differences"] == 0 and plan["cited_names_compared"] == {RM: 1, RA: 0}, plan
+    assert plan["by_type"][RM]["cited_names_compared"] == 1
+    assert "Cobalt" not in json.dumps(check, default=str), "counts only"

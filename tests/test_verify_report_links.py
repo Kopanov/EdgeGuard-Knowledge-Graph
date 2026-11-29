@@ -313,8 +313,11 @@ def test_a_link_citing_other_names_than_the_plan_differs_and_fails_without_namin
         "stale_versions": 0,
         "cited_names": 1,
         "partner_edge": 0,
+        # 2026-11-29: the plan cites no name, the link one: its names were compared
+        "cited_names_compared": 1,
     }
     assert result["by_type"][rl.REPORTS_MALWARE]["cited_names"] == 1
+    assert result["cited_names_compared"] == {rl.REPORTS_MALWARE: 1, rl.REPORTS_ACTOR: 0}
     assert "PlantedName" not in json.dumps(result), "counts only"
     monkeypatch.setattr(vrl, "_post", graph)
     monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
@@ -324,6 +327,73 @@ def test_a_link_citing_other_names_than_the_plan_differs_and_fails_without_namin
     assert f"[DIFF] {ref}" in printed and '"cited_names": 1' in printed and "PlantedName" not in printed
     pending = FakeGraph(records, cited={(ref, rl.REPORTS_MALWARE): ["PlantedName"]}, pending={ref})
     assert _verify(pending, records)["differing_pending"] == [ref], "a pending record is rebuilt by the next sync"
+
+
+def _twin_spelled(record: Dict[str, Any], tlp: str = "white") -> Dict[str, Any]:
+    """Constructed: *record* stating its family with an ATT&CK software id (two planned targets; the base name's link
+    cites the stated spelling), at *tlp*."""
+    given = {k: v for k, v in record.items() if k not in ("schema", "source", "record_ref", "digest")}
+    given.update(malware_families=["IOCONTROL - S1234"], tlp=tlp)
+    return rr.build_record(rr.SOURCE_OTX, given, max_indicators=rr.INDICATORS_HARD_MAX)
+
+
+def test_the_output_counts_the_links_whose_names_were_compared(monkeypatch, capsys):
+    """2026-11-29 (the iMac run of 2026-11-27, whose capped and green runs compared no name and looked like the run
+    that compared hundreds): per record, per type and in all, the REPORTS_MALWARE / REPORTS_ACTOR links whose names
+    were compared (the plan or the link citing one). The two records of the test MISP state their family by its
+    node's name and no actor a node has: 0. A family stated with its software id: 1 (its base name's link). The same
+    record amber: 0 (its plan cites none). Counts only; the verdict and the exit code are unchanged."""
+    rm, ra = rl.REPORTS_MALWARE, rl.REPORTS_ACTOR
+    records = _records()
+    result = _verify(FakeGraph(records), records)
+    assert result["differing_written"] == [] and result["cited_names_compared"] == {rm: 0, ra: 0}
+    assert result["by_type"][rm]["linked"] == 2 and result["by_type"][rm]["cited_names_compared"] == 0
+    for item in result["results"]:
+        assert item["types"][rm]["linked"] == 1 and item["types"][rm]["cited_names_compared"] == 0
+        assert item["types"][ra]["cited_names_compared"] == 0
+        assert "cited_names_compared" not in item["types"]["REPORTS_INDICATOR"]
+    assert "cited_names_compared" not in result["by_type"]["REPORTS_INDICATOR"]
+
+    twin = [_twin_spelled(records[0]), records[1]]
+    ref = twin[0]["record_ref"]
+    result = _verify(FakeGraph(twin), twin)
+    assert result["differing_written"] == [] and result["cited_names_compared"] == {rm: 1, ra: 0}
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"][rm] == {
+        "planned": 2, "linked": 2, "missing": 0, "extra": 0, "unresolved": 0, "stale_versions": 0,
+        "cited_names": 0, "partner_edge": 0, "cited_names_compared": 1,
+    }  # fmt: skip
+    assert result["by_type"][rm]["cited_names_compared"] == 1 and result["by_type"][rm]["records"] == 2
+    amber = [_twin_spelled(records[0], "amber"), records[1]]
+    result = _verify(FakeGraph(amber), amber)
+    (item,) = [r for r in result["results"] if r["record_ref"] == ref]
+    assert item["types"][rm]["linked"] == 2 and item["types"][rm]["cited_names_compared"] == 0
+    assert result["cited_names_compared"] == {rm: 0, ra: 0}, "a restricted report's plan cites no name"
+
+    monkeypatch.setattr(vrl.misp_report_reader, "settings_from_env", lambda: mrr.MispSettings("https://m", "k"))
+    monkeypatch.setattr(vrl.misp_report_reader, "read_report_records", lambda reader: _misp(twin))
+    monkeypatch.setattr(vrl, "_post", FakeGraph(twin))
+    assert vrl.main([]) == 0
+    out = capsys.readouterr().out
+    assert f'cited_names compared on links: {{"{rm}": 1, "{ra}": 0}}' in out, out
+    assert '"cited_names_compared": 1' in out.split("by type: ", 1)[1].splitlines()[0]
+    assert "IOCONTROL" not in out and "S1234" not in out, "counts only"
+    assert vrl.main(["--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["cited_names_compared"] == {rm: 1, ra: 0} and "S1234" not in json.dumps(printed)
+    # a record whose names differ: listed with the count of its compared names; exit 1 as before
+    monkeypatch.setattr(vrl, "_post", FakeGraph(twin, cited={(ref, rm): ["Planted"]}))
+    assert vrl.main([]) == 1
+    out = capsys.readouterr().out
+    diff_line = next(line for line in out.splitlines() if line.startswith(f"[DIFF] {ref}"))
+    assert '"cited_names": 2' in diff_line and '"cited_names_compared": 2' in diff_line, diff_line
+    # no record compared: the count is there, 0 per type
+    monkeypatch.setattr(vrl, "_post", FakeGraph(twin))
+    assert vrl.main(["--record", "alienvault_otx:000000000000000000000000", "--json"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["records"] == 0 and printed["cited_names_compared"] == {rm: 0, ra: 0}
+    assert vrl.main(["--record", "alienvault_otx:000000000000000000000000"]) == 0
+    assert f'cited_names compared on links: {{"{rm}": 0, "{ra}": 0}}' in capsys.readouterr().out
 
 
 def test_the_link_read_returns_the_indicator_events_as_ids_only():

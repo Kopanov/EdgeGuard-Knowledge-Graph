@@ -5748,9 +5748,58 @@ class TestReportMispChecks:
         assert plan["examples"] == [
             {"record_ref": ref, rl.REPORTS_MALWARE: {"missing": 0, "extra": 0, "cited_names": 1}}
         ]
+        # 2026-11-29: the plan cites no name, the link one: one link's names compared
+        assert plan["cited_names_compared"] == {rl.REPORTS_MALWARE: 1, rl.REPORTS_ACTOR: 0}
         assert "PlantedName" not in json.dumps(_check(rep, "report_links_match_misp_sample")), "counts only"
         clean = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
         assert _check(clean, "report_links_match_misp_sample")["ok"] is True
+        clean_plan = _check(clean, "report_links_match_misp_sample")["detail"]["plan"]
+        assert clean_plan["cited_names_compared"] == {rl.REPORTS_MALWARE: 0, rl.REPORTS_ACTOR: 0}, "no name cited"
+
+    def test_17p_counts_the_links_whose_names_were_compared(self, vfb, monkeypatch, capsys):
+        """2026-11-29 (the iMac run of 2026-11-27, whose capped and green runs compared no name): 17p's plan detail
+        counts per REPORTS_MALWARE / REPORTS_ACTOR type the links whose names were compared, right after
+        ``compared`` so the text line shows it. A family stated with its ATT&CK software id: its base name's link
+        cites the stated spelling, 1. The same record amber (sampled as restricted): its plan cites no name, 0. The
+        verdict is unchanged."""
+        import report_links as rl
+
+        base, event, ts = _live_records()[0]
+        fields = {k: v for k, v in base.items() if k not in ("schema", "source", "record_ref", "digest")}
+        twin = _rr.build_record(_rr.SOURCE_OTX, {**fields, "malware_families": ["IOCONTROL - S1234"]})
+        amber = _rr.build_record(
+            _rr.SOURCE_OTX,
+            {**fields, "malware_families": ["IOCONTROL - S1234"], "tlp": "amber", "record_id": f"{0xA3:024x}"},
+        )
+        assert amber["tlp"] == "amber" and amber["record_ref"] != twin["record_ref"]
+        records = [(twin, event, ts), (amber, event, ts), _live_records()[2]]
+        rep = self._run(vfb, monkeypatch, _LinkedGraph(vfb, records), _misp_reports(records))
+        check = _check(rep, "report_links_match_misp_sample")
+        plan = check["detail"]["plan"]
+        assert check["ok"] is True and plan["records_with_differences"] == 0, check["detail"]
+        assert plan["sampled"] == {"capped": 0, "restricted": 1, "others": 2}, plan["sampled"]
+        assert plan["cited_names_compared"] == {rl.REPORTS_MALWARE: 1, rl.REPORTS_ACTOR: 0}
+        malware = plan["by_type"][rl.REPORTS_MALWARE]
+        assert (malware["records"], malware["linked"], malware["cited_names"], malware["cited_names_compared"]) == (
+            2,
+            4,
+            0,
+            1,
+        ), malware
+        assert "cited_names_compared" not in plan["by_type"]["ADVISES_ON_CVE"]
+        assert "IOCONTROL" not in json.dumps(check, default=str), "counts only"
+        # the acceptance script's text line (the first 300 characters of the detail) shows the count
+
+        def fake_run_checks(*args, **kwargs):
+            return rep
+
+        monkeypatch.setattr(vfb, "run_checks", fake_run_checks)
+        monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py"])
+        vfb.main()
+        line = next(
+            ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("[PASS] report_links_match_misp_sample:")
+        )
+        assert '"cited_names_compared": {"REPORTS_MALWARE": 1, "REPORTS_ACTOR": 0}' in line, line
 
     def test_17ps_hint_names_the_causes_of_the_label_whose_links_differ(self, vfb, monkeypatch):
         """Review fix 2026-11-28: 17p's hint gives the ThreatReport causes (the enrichment merges, ``cited_names``) only
