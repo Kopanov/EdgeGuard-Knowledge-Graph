@@ -9,7 +9,7 @@ directory comes from the shared ``collector_utils.state_dir``, and the suite kee
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -22,8 +22,10 @@ from collectors.collector_utils import state_dir
 
 API = {"data": [{"ipAddress": "1.2.3.4", "abuseConfidenceScore": 100, "countryCode": "US"}]}
 REPO_STATE_DIR = Path(__file__).resolve().parents[1] / "state"
-# The UTC time, read once at import; the cache's clock is pinned to it (``_cache_clock_is_now``).
-NOW = datetime.now(timezone.utc)
+# A fixed UTC time; the cache's clock is pinned to it (``_cache_clock_is_now``). At 22:00 UTC a fetch 21 h
+# earlier and one 10 min later fall on the same UTC day, so the maximum age and the future bound reject them,
+# not the day. The real clock is checked in test_utc_clock_reads.
+NOW = datetime(2026, 11, 28, 22, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +104,9 @@ def test_stale_cache_calls_api(col, tmp_path):
         col.collect(baseline=True)
     path = tmp_path / "abuseipdb_blacklist_cache.json"
     cached = json.loads(path.read_text())
-    cached["fetched_at"] = NOW.timestamp() - 21 * 3600
+    fetched = NOW - timedelta(hours=21)
+    assert fetched.date() == NOW.date(), "same UTC day: only the 20 h maximum age rejects the answer"
+    cached["fetched_at"] = fetched.timestamp()
     path.write_text(json.dumps(cached))
     with _patch(_resp(200, API)) as req:
         col.collect(baseline=True)
@@ -166,7 +170,9 @@ def test_cache_from_an_earlier_utc_day_is_not_reused(col, tmp_path, monkeypatch,
 
 
 def test_cache_with_a_fetch_time_in_the_future_is_not_reused(col, tmp_path, caplog):
-    _write_cache(tmp_path, NOW.timestamp() + 600)
+    fetched = NOW + timedelta(minutes=10)
+    assert fetched.date() == NOW.date(), "same UTC day: only the lower age bound rejects the answer"
+    _write_cache(tmp_path, fetched.timestamp())
     with caplog.at_level(logging.INFO, logger="collectors.abuseipdb_collector"), _patch(_resp(200, API)) as req:
         col.collect(baseline=True)
     assert req.call_count == 1
