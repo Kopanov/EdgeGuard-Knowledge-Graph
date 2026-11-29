@@ -950,13 +950,17 @@ whose result counts errors adds `<job>_errors=N` when N is not 0.
 Before it builds, the campaign job logs the malware many actors share, whose
 indicators count for a campaign only through a link that a record reporting them
 cites (`EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS`, default 7;
-[KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), `Campaign`):
+[KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), `Campaign`). The actors are counted over
+open links only: a link with no `tlp` or white, clear or green, or one that ATT&CK
+or a feed asserts beside a curated claim. A link that only curated claims at amber,
+amber+strict or red assert does not count. Every spelling of a shared malware is
+shared, linked or not. The link counts are over every link:
 
 ```bash
 docker logs edgeguard_airflow 2>&1 | grep -F '[CAMPAIGN] shared malware'
-# expected: [CAMPAIGN] shared malware: N with 7 or more actors (EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS; M names
-#           with their spellings); S of L actor links are to one and count only for the indicators of their own
-#           records (...); most shared: cobalt strike/cobaltstrike (64), ...
+# expected: [CAMPAIGN] shared malware: N with 7 or more actors on open links (EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS;
+#           M names with their spellings); S of L actor links are to one and count only for the indicators of their
+#           own records (...); most shared: cobalt strike/cobaltstrike (64), ...
 # with the setting 0: [CAMPAIGN] shared malware: rule off (EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS=0): ...
 ```
 
@@ -966,11 +970,30 @@ no active indicator that counts now have indicator_count 0 and no zone`), and th
 campaigns record the rule the run judged with (`shared_malware_actors`,
 `shared_malware`), which the acceptance checks judge them with.
 
+On a graph whose campaigns were built while every link counted toward sharing
+(before 2026-11-28), a malware that restricted claims lifted to the threshold is
+in the list the campaigns recorded, and the list computed now leaves it out. Until
+the next enrichment run, the checks `campaign_malware_has_evidence`,
+`campaigns_have_evidence` and `campaign_indicators_have_evidence` judge each
+campaign with its recorded list and pass; their detail names that malware under
+`shared_since_build` (`"removed": [...]`). The open count never shares a malware
+family the old count did not; `"added"` can name a spelling of a shared family that
+no actor link reaches, which the list now holds too. The next enrichment run
+rebuilds the campaigns: an actor with a restricted claim of that malware gets it
+and its indicators as members, at the claim's level; campaigns that carry no TLP
+get back the indicators of it that the old list held back (counts, sample, zones
+and sector labels can change); every campaign records the new list, and
+`shared_since_build` is gone. No wipe is needed. A campaign's dates move only
+outward, as every build moves them, but for a campaign whose `tlp` falls from
+amber, amber+strict or red: it takes the dates of the indicators it counts now, and
+none when no active indicator counts.
+
 On a graph whose campaigns were built without the rule (`shared_malware_actors`
 is null on them), the first enrichment run with it settles their links, counts
 and zones, but not their dates: `first_seen` only moves earlier and `last_seen`
-only later, so they keep the dates of the indicators the rule no longer counts,
-and a campaign left without an indicator that counts stays, inactive, where a
+only later (not on a campaign whose `tlp` falls from a restricted level), so they
+keep the dates of the indicators the rule no longer counts, and a campaign left
+without an indicator that counts stays, inactive, where a
 fresh build creates none. A wipe and a fresh baseline (`edgeguard fresh-baseline`)
 gives the graph of a build with the rule. Short of that, delete EdgeGuard's
 campaigns with the statement below, then clear `run_enrichment_jobs` of the latest
@@ -1795,6 +1818,7 @@ _Last updated: 2026-11-28_
 
 ## History
 
+- 2026-11-28 — Shared malware: the campaign job counts the actors over open links only (no `tlp` or white, clear, green, or asserted by ATT&CK or a feed beside a curated claim; the `[CAMPAIGN] shared malware:` line says so), and every spelling of a shared malware is shared; a campaign whose `tlp` falls from a restricted level takes the dates of the indicators it counts now; what the acceptance checks show on a graph built while every link counted, until the next enrichment run rebuilds the campaigns.
 - 2026-11-28 — Report records, reading them: the access log keeps paths without query strings; an unusable `EDGEGUARD_MISP_PUBLIC_URL` gives no report links and one WARNING.
 - 2026-11-28 — Report records: how to read them through REST, GraphQL, STIX and the full-text search, and how to count the reports with no link; a report's MISP page as a ready-made link.
 - 2026-11-28 — Ready-made MISP links: built from `EDGEGUARD_MISP_PUBLIC_URL` when it is set, else from `MISP_URL`.
