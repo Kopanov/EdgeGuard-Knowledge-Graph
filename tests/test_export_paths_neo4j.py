@@ -1252,6 +1252,119 @@ def _index_names(raw_driver):
         return {r["name"] for r in session.run("SHOW INDEXES YIELD name RETURN name")}
 
 
+def _t9_7_texts():
+    from test_text_search import LUCENE_TABLE
+
+    extras = ["IOCONTROL\u200b", "\\u0041", "\\u00", "\\", '"', '""', "a" * 200, "-".join(["a"] * 100),
+              "\\" * 199 + '"', " ".join(["w"] * 16), "TO", "AND", "-", "~", "a^3"]  # fmt: skip
+    return [text for text, _query in LUCENE_TABLE] + extras
+
+
+# T9-7: every text runs on both real indexes without a Lucene parse error; these are refused with 422 first.
+_T9_7_TEXTS = _t9_7_texts()
+_T9_7_REFUSED = ["", " ", "\u200b", "\u200b\u200c\u200d\u2060\ufeff", "a" * 201, " ".join(["w"] * 17)]
+
+
+def _t9_7_runs_without_a_parse_error(rest):
+    """Every T9-7 text answers 200 on both indexes, every refused one 422. The read limit (60 requests a minute per
+    client) is reset first: the table alone holds more than 50 requests."""
+    query_api, _graphql_api = _api_modules()
+    query_api.limiter.reset()
+    for text in _T9_7_TEXTS:
+        resp = rest.get("/search", params={"q": text})
+        assert resp.status_code == 200, (text, resp.text)
+    for text in _T9_7_REFUSED:
+        assert rest.get("/search", params={"q": text}).status_code == 422, text
+    query_api.limiter.reset()
+
+
+# 2026-11-29: report and entity text holding ids and words the index analyzer splits into several tokens, beside
+# decoys that hold the same tokens apart or in part. {key: (label, title or name, summary or description)}.
+_SPLIT_TERM_REPORTS = {
+    "cve_id": ("ThreatReport", "Advisory on CVE-2021-41617 in OpenSSH", "privilege escalation"),
+    "cve_parts": ("ThreatReport", "CVE 2021 roundup", "41617 bytes leaked from the cve list"),
+    "cve_other": ("ThreatReport", "CVE-2021-44228 Log4Shell", "remote code execution, 2021"),
+    "icsa_id": ("VulnerabilityAdvisory", "ICSA-26-295-11 industrial switch", "firmware update"),
+    "icsa_other": ("VulnerabilityAdvisory", "ICSA-26-295-12 other advisory", "fixed in 26.1"),
+    "slash": ("ThreatReport", "Ships with a/b testing", "experiment"),
+    "slash_apart": ("ThreatReport", "b before a", "plain letters"),
+    "hyph": ("ThreatReport", "A zero-day exploit", "in the wild"),
+    "hyph_apart": ("ThreatReport", "Day zero", "the first day"),
+    "dot": ("ThreatReport", "The foo.bar domain", "seen in a pulse"),
+    "dot_apart": ("ThreatReport", "foo and bar", "two words"),
+}
+_SPLIT_TERM_ENTITIES = {
+    "storm": ("ThreatActor", "storm-0558", "cloud intrusions"),
+    "storm_apart": ("ThreatActor", "storm group", "tracked since 0558"),
+    "aptc36": ("ThreatActor", "apt-c-36", "espionage group"),
+    "aptc_apart": ("Malware", "apt 36 loader", "c variant"),
+}
+
+
+def test_full_text_search_finds_each_term_whole(client, raw_driver, rest):
+    """2026-11-29: on the real indexes (their definitions, so the analyzer every deployment uses) a CVE id, an advisory
+    id, an actor id and a hyphenated, slashed or dotted word find, through ``GET /search``, only the records that hold
+    the term: not those holding some of its tokens (``CVE-2021-44228``, ``2021``), nor all of them apart. Terms are
+    still all required, and a term without a token (``*``) is left out beside others. The indexes this test creates
+    are dropped again."""
+    import text_search
+
+    with raw_driver.session() as session:
+        for key, (label, title, summary) in _SPLIT_TERM_REPORTS.items():
+            prefix = "alienvault_otx:it-" if label == "ThreatReport" else "cisa_ics:IT-"
+            session.run(
+                f"CREATE (:{label}:{LABEL} {{record_ref: $ref, uuid: $uuid, title: $title, summary: $summary, "
+                "tlp: 'white', edgeguard_managed: true})",
+                ref=prefix + key,
+                uuid="u-ft-" + key,
+                title=title,
+                summary=summary,
+            ).consume()
+        for key, (label, name, description) in _SPLIT_TERM_ENTITIES.items():
+            session.run(
+                f"CREATE (:{label}:{LABEL} {{name: $name, uuid: $uuid, description: $description, "
+                "edgeguard_managed: true})",
+                name=name,
+                uuid="u-fe-" + key,
+                description=description,
+            ).consume()
+    before = _index_names(raw_driver)
+
+    def reports(q):
+        resp = rest.get("/search", params={"q": q, "kind": "reports", "limit": 50})
+        assert resp.status_code == 200, (q, resp.text)
+        return sorted(h["record_ref"].split(":", 1)[1].lower().removeprefix("it-") for h in resp.json()["reports"])
+
+    def entities(q):
+        resp = rest.get("/search", params={"q": q, "kind": "entities", "limit": 50})
+        assert resp.status_code == 200, (q, resp.text)
+        return sorted(h["name"] for h in resp.json()["entities"])
+
+    try:
+        with raw_driver.session() as session:
+            for definition in text_search.FULLTEXT_INDEX_DEFINITIONS.values():
+                session.run(definition).consume()
+            session.run("CALL db.awaitIndexes(120)").consume()
+        assert reports("CVE-2021-41617") == ["cve_id"]
+        assert reports("cve-2021-41617") == ["cve_id"]  # the analyzer lower-cases both sides
+        assert reports("ICSA-26-295-11") == ["icsa_id"]
+        assert reports("a/b") == ["slash"]
+        assert reports("zero-day") == ["hyph"]
+        assert reports("foo.bar") == ["dot"]
+        assert reports("CVE-2021-41617 OpenSSH") == ["cve_id"]
+        assert reports("CVE-2021-41617 Log4Shell") == []  # every term required
+        assert reports("zero-day *") == ["hyph"]  # a term without a token is left out beside others
+        assert reports("*") == []
+        assert entities("Storm-0558") == ["storm-0558"]
+        assert entities("APT-C-36") == ["apt-c-36"]
+        _t9_7_runs_without_a_parse_error(rest)
+    finally:
+        with raw_driver.session() as session:
+            for name in sorted(_index_names(raw_driver) - before):
+                session.run(f"DROP INDEX `{name}` IF EXISTS").consume()
+    assert _index_names(raw_driver) == before
+
+
 def test_full_text_search_on_the_real_indexes(client, raw_driver, rest):
     """``GET /search`` on the two full-text indexes created from their definitions (``text_search``): every term is
     required; the open reports that hold the words are found, the amber copy of the same record holds no text and is
@@ -1279,10 +1392,7 @@ def test_full_text_search_on_the_real_indexes(client, raw_driver, rest):
         entities = rest.get("/search?q=emotet&kind=entities").json()
         assert entities["reports"] == [] and entities["entities"][0]["name"] == "emotet"
         assert entities["entities"][0]["node_label"] == "Malware" and entities["entities"][0]["tlp"] == "white"
-        for text in ("title:x", "*", "foo~2", '"unbalanced', "(a", "a AND OR b", "NOT x", "x\\", "a/b", "&&", "||",
-                     "🔥", "IOCONTROL​"):  # fmt: skip
-            resp = rest.get("/search", params={"q": text})
-            assert resp.status_code == 200, (text, resp.text)
+        _t9_7_runs_without_a_parse_error(rest)
         assert len(rest.get("/search", params={"q": "IOCONTROL​"}).json()["reports"]) == 2
         with raw_driver.session() as session:
             session.run(f"DROP INDEX {text_search.REPORT_TEXT_INDEX} IF EXISTS").consume()

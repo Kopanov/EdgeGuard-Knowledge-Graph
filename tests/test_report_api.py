@@ -1011,10 +1011,21 @@ def test_both_indexes_are_searched_with_bound_values(monkeypatch):
     assert rq_stmt == text_search.REPORT_SEARCH_STATEMENT and en_stmt == text_search.ENTITY_SEARCH_STATEMENT
     assert (rq_params["index"], en_params["index"]) == ("report_text", "entity_text")
     for params in (rq_params, en_params):
-        assert params["lucene"] == "IOCONTROL AND title\\:x"
+        assert params["lucene"] == '"IOCONTROL" AND "title:x"'
         assert params["limit"] == 7 and params["open"] == ["clear", "green", "white"]
         assert params["default_tlp"] == "white" and params["timeout"] == query_api._NEO4J_QUERY_TIMEOUT
     assert "IOCONTROL" not in rq_stmt
+
+
+def test_an_id_the_analyzer_splits_is_searched_as_one_phrase(monkeypatch):
+    """2026-11-29: the index analyzer splits ``CVE-2021-41617`` into ``cve``, ``2021`` and ``41617``, and Lucene ORs
+    the tokens of an unquoted term; the route sends each term as a quoted phrase, so every token is required in order.
+    The real analyzer's answer is in ``tests/test_export_paths_neo4j.py``."""
+    client, session = _rest(monkeypatch, _search_answer())
+    body = client.get("/search", params={"q": 'CVE-2021-41617 ICSA-26-295-11 a/b x\\ "q'}).json()
+    assert body["terms"] == ["CVE-2021-41617", "ICSA-26-295-11", "a/b", "x\\", '"q']
+    expected = '"CVE-2021-41617" AND "ICSA-26-295-11" AND "a/b" AND "x\\\\" AND "\\"q"'
+    assert [p["lucene"] for _s, p in session.calls] == [expected, expected]
 
 
 def test_the_default_level_follows_the_deployment_setting(monkeypatch):

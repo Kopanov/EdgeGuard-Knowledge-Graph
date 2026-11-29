@@ -1737,14 +1737,15 @@ def _entity_hit(row: Any) -> SearchEntityHit:
 @limiter.limit(_RATE_LIMIT_READ)
 async def search_text(
     request: Request,
-    q: str = Query(..., min_length=1, max_length=200, description="Words to find; every one must occur"),
+    q: str = Query(..., min_length=1, max_length=200, description="Words to find; every one must occur as a whole"),
     kind: SearchKind = Query(SearchKind.all, description="reports, entities or all"),
     limit: int = Query(20, ge=1, le=50, description="Hits per list"),
 ):
     """Full-text search over the report records' title and summary (``report_text``) and the name and description of
     threat actors, malware, tools, techniques and tactics (``entity_text``).
 
-    The text is taken as plain words, all required: every Lucene operator character is escaped and the words AND,
+    The text is taken as plain words, all required, each matched as a whole: every word is a quoted phrase, so an id
+    such as CVE-2021-41617 finds the records that hold the id, Lucene operator characters are text and the words AND,
     OR, NOT and TO are searched as words (``text_search.lucene_query``; at most 200 characters and 16 words, 422
     otherwise). Report hits are white, clear or green reports only, through the API projection, with their score;
     entity hits name their label, name, ATT&CK id, TLP and score (an entity without a TLP counts at the deployment
