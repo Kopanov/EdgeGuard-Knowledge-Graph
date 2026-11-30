@@ -650,6 +650,15 @@ class TestAttackShape:
                 "link (e.g. u-m -> T1566). build_relationships did not link them" in out.violations
             )
 
+    def test_a_missing_count_fails(self, ep, monkeypatch):
+        # A row with report nodes but without the count of pairs without their link cannot be judged: it fails.
+        malware = {"report_nodes": 3089, "pairs": 70145, "links_missing_a_stating_record": 0, "examples": []}
+        out = _postcheck(ep, monkeypatch, _rows(otx_actor=self.REPORTED["otx_actor"], otx_malware=malware))
+        assert out.error is not None and "(1 violations) — INV-4." in out.message
+        assert "[INV-4] IMPLEMENTS_TECHNIQUE (otx_pulse): 0 of the 70,145 technique pairs OTX reports state" in (
+            out.violations
+        )
+
     def test_not_judged_without_report_nodes(self, ep, monkeypatch):
         rows = _rows(otx_malware={"report_nodes": 0, "pairs": 0, "pairs_without_link": 5})
         out = _postcheck(ep, monkeypatch, rows)

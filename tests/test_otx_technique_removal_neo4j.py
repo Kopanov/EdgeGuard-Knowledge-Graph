@@ -51,6 +51,7 @@ from test_otx_technique_links_neo4j import (  # noqa: E402  (the fixtures and he
     _claim_row,
     _one,
     _reports,
+    _retag,
     _settle,
     _sourced_from,
     _state,
@@ -305,7 +306,7 @@ def test_a_record_deleted_in_misp_holds_its_node_and_its_link_turns_amber(client
 # --------------------------------------------------------------------------- L2-T19: the coverage and share guards
 
 
-@pytest.mark.parametrize("cause", ["no_report_node", "links_pending", "not_linked"])
+@pytest.mark.parametrize("cause", ["no_report_node", "links_pending", "not_linked", "partner_edge"])
 def test_an_uncovered_node_keeps_its_unsupported_link(client, raw_driver, monkeypatch, cause):
     monkeypatch.setenv(SHARE, "1")
     refs = [W] if cause == "no_report_node" else [W, W2]
@@ -320,6 +321,16 @@ def test_an_uncovered_node_keeps_its_unsupported_link(client, raw_driver, monkey
         _state(raw_driver, W2, "T1059")  # it names the node, but its links are pending
     elif cause == "not_linked":
         _done(raw_driver, [W2])  # its links are written, and none reaches the node
+    elif cause == "partner_edge":
+        # Its links are written, and only a partner's report edge (no marker) reaches the node: guard 1 counts an
+        # EdgeGuard REPORTS_MALWARE / REPORTS_ACTOR only (build spec L2-5).
+        _done(raw_driver, [W2])
+        _create(
+            raw_driver,
+            f"MATCH (rp:ThreatReport:{LABEL} {{record_ref: $ref}}), (m:Malware:{LABEL} {{name: 'itmalware'}}) "
+            "MERGE (rp)-[:REPORTS_MALWARE]->(m)",
+            ref=W2,
+        )
     _build(monkeypatch)
     _drop_technique(raw_driver, W, "T1566")
     _state(raw_driver, W, "T1685")  # a new pair of the node: the upsert still writes it
@@ -1168,3 +1179,124 @@ def test_18c_judges_a_link_that_carries_claim_levels_only(client, raw_driver, mo
     assert (detail["judged_links"], detail["defects"]) == (2, 0)
     assert detail["by_type"]["EMPLOYS_TECHNIQUE"]["judged_links"] == 1
     assert detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["judged_links"] == 1
+
+
+# --------------------------------------------------------------------------- completeness (2026-11-30)
+
+
+def test_18c_judges_an_attack_link_above_white(client, raw_driver, monkeypatch):
+    """18c's judged set holds a link whose only level is an ``attribute_tlp`` above white (build spec L2 18c): steps
+    5 and 6 write the ATT&CK links of a green ``mitre_attck`` edge at green, with no restricted entry, no claim and no
+    report ref; 18c judges both kinds and passes. A white edge gives no level, and its link is not judged."""
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", ["T1566"], "mitre_attck:S0001", "21", "green")
+    _attack(raw_driver, f"(x:ThreatActor:{LABEL} {{name: 'itactor'}})", ["T1566"], "mitre_attck:G0001", "22", "green")
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware2'}})", ["T1566"], "mitre_attck:S0002", "23", "white")
+    _build(monkeypatch)
+    for pattern, params in ((MAL_TECH, {"name": "itmalware", "tid": "T1566"}), (ACT_TECH, {"tid": "T1566"})):
+        r = _one(raw_driver, pattern, **params)
+        assert (r["tlp"], r["attribute_tlp"], r.get("restricted_refs"), r.get("claim_tlps")) == (
+            "green",
+            "green",
+            None,
+            None,
+        )
+    r = _one(raw_driver, MAL_TECH, name="itmalware2", tid="T1566")
+    assert (r.get("tlp"), r["attribute_tlp"]) == (None, "white")
+    ok, detail = _otx_checks(raw_driver)["18c"]
+    assert ok is True, detail
+    assert (detail["judged_links"], detail["defects"], detail["tlp_without_cause"]) == (2, 0, 0)
+    assert detail["by_type"]["EMPLOYS_TECHNIQUE"]["judged_links"] == 1
+    assert detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["judged_links"] == 1
+
+
+def test_the_upsert_keeps_the_parts_that_are_neither_otx_nor_attack(client, raw_driver, monkeypatch):
+    """Build spec L2-4 and O-15: steps 5b and 6b replace the link's OTX part only. A partner's open tag row (no ref,
+    so only its feed in ``sources`` and its level in ``attribute_tlp``) and an amber curated claim stay as stored, with
+    their events, beside a white and an amber stating report; the label the tag row gave stays (mode ``create``). The
+    rows come from the sync's writer. A second build changes nothing."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W, A])
+    _done(raw_driver, [W, A])
+    tag = {
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Malware",
+        "from_key": {"name": "itmalware"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1566"},
+        "confidence": 0.5,
+        "match_type": "misp_attribute_tag",
+        "source": "misp",
+        "source_refs": [],
+        "misp_event_id": "61",
+        "tlp": "white",
+        "kind": link_tlp.row_kind("misp", []),
+    }
+    claim = dict(_claim_row("amber"), rel_type="IMPLEMENTS_TECHNIQUE", from_type="Malware")
+    claim.update(from_key={"name": "itmalware"}, to_key={"mitre_id": "T1566"})
+    assert client.create_misp_relationships_batch([tag, claim], link_levels={}).failed == 0
+    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (r["sources"], r["source_refs"], r["restricted_refs"], r["attribute_tlp"]) == (
+        ["misp"],
+        [],
+        ["amber|coreideas:claim-1"],
+        "white",
+    )
+    _state(raw_driver, W, "T1566", cited=["T1001"])
+    _state(raw_driver, A, "T1566", cited=["T1002"])
+    _build(monkeypatch, steps=MALWARE_STEPS)
+    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (r["sources"], r["source_refs"]) == (["alienvault_otx", "misp"], [W])
+    assert r["restricted_refs"] == sorted([f"amber|{A}", "amber|coreideas:claim-1"])
+    assert (r["claim_tlps"], r["attribute_tlp"], r.get("tlp")) == (["amber|coreideas:claim-1"], "white", None)
+    assert sorted(r["misp_event_ids"]) == sorted(["61", EVENT[W]])
+    assert sorted(r["restricted_event_ids"]) == sorted(["41", EVENT[A]])
+    assert (r["match_type"], r["confidence_score"]) == ("misp_attribute_tag", 0.5)
+    _assert_checks_pass(raw_driver, judged=("19a", "19b", "18c"))
+    before = _technique_links(raw_driver)
+    _build(monkeypatch, steps=MALWARE_STEPS)
+    after = _technique_links(raw_driver)
+    assert {k: {p: v for p, v in d.items() if p != "updated_at"} for k, d in after.items()} == {
+        k: {p: v for p, v in d.items() if p != "updated_at"} for k, d in before.items()
+    }
+
+
+def test_an_attack_link_stays_open_when_its_report_turns_amber(client, raw_driver, monkeypatch):
+    """L1's accepted in-between state (the level rule sees ATT&CK only through ``attribute_tlp``, L1 deviation 41)
+    ends for steps 5, 5b, 6 and 6b: steps 5 and 6 write ``attribute_tlp``, so when the white report that also states
+    an ATT&CK link turns amber, the settler and the next build move its ref to ``restricted_refs`` and the link stays
+    open (``mitre_explicit``, no ``tlp``), for both kinds."""
+    _reports(client, raw_driver, [W])
+    _state(raw_driver, W, "T1566", cited=["T1001"])
+    _state(raw_driver, W, "T1566", actor=True)
+    _done(raw_driver, [W])
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", ["T1566"], "mitre_attck:S0001", "21")
+    _attack(raw_driver, f"(x:ThreatActor:{LABEL} {{name: 'itactor'}})", ["T1566"], "mitre_attck:G0001", "22")
+    links = (
+        (MAL_TECH, {"name": "itmalware", "tid": "T1566"}, "mitre_attck:S0001"),
+        (ACT_TECH, {"tid": "T1566"}, "mitre_attck:G0001"),
+    )
+    _build(monkeypatch)
+    for pattern, params, ref in links:
+        r = _one(raw_driver, pattern, **params)
+        assert (r["sources"], r["source_refs"], r.get("tlp"), r["attribute_tlp"], r["match_type"]) == (
+            ["alienvault_otx", "mitre_attck"],
+            sorted([ref, W]),
+            None,
+            "white",
+            "mitre_explicit",
+        )
+
+    def assert_open_with_the_report_apart():
+        for pattern, params, ref in links:
+            r = _one(raw_driver, pattern, **params)
+            assert (r["sources"], r["source_refs"], r["restricted_refs"]) == (["mitre_attck"], [ref], [f"amber|{W}"])
+            assert (r.get("tlp"), r["attribute_tlp"], r["match_type"]) == (None, "white", "mitre_explicit")
+
+    _retag(client, raw_driver, W, "amber")
+    _done(raw_driver, [W])
+    _settle(client)
+    assert_open_with_the_report_apart()
+    _build(monkeypatch)
+    assert_open_with_the_report_apart()
+    assert _amber_refs_in_open_lists(raw_driver) == 0
+    _assert_checks_pass(raw_driver, judged=("19a", "19b", "18c"))

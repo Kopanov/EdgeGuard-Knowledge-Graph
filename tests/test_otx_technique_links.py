@@ -978,6 +978,49 @@ class TestTheOtxTechniqueVerdicts:
         )
         assert ok is False
 
+    @pytest.mark.parametrize("stored", ["white", "WHITE", "clear", "green"])
+    def test_18c_fails_any_stored_tlp_outside_the_judged_set(self, stored):
+        """18c: a link outside the judged set fails when it carries a ``tlp`` at all. A stored ``white`` or ``clear``
+        counts too: the model stores none for white, so such a value is left from an older writer (the 341 curated
+        links of today's graph, deviation 20)."""
+        vfb = _vfb()
+        row = {"judged": False, "source_refs": ["mitre_attck:S1"], "restricted_refs": None, "claim_tlps": None,
+               "attribute_tlp": None, "tlp": stored, "joined": [], "ex": "u-m -> T1566"}  # fmt: skip
+        ok, detail = vfb.feed_link_levels_verdict(
+            link_tlp.LinkLevels({}, {}, ()), {"ThreatActor": [], "Malware": [row]}
+        )
+        assert ok is False and detail["tlp_without_cause"] == 1 and detail["mismatched"] == 0
+        assert detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["tlp_without_cause"] == 1
+        assert detail["examples"] == ["u-m -> T1566"]
+
+    def test_at_most_five_examples_per_check(self):
+        """Build spec 0.9: at most 5 examples per check, over both start labels together (each label's statement
+        gives up to 5), and per source in 17o's clause."""
+        import report_graph_checks as rgc
+
+        vfb = _vfb()
+        many = [f"u-{i} -> T1566" for i in range(5)]
+        rows = {label: _complete_row(pairs_without_link=5, examples=list(many)) for label in LABELS}
+        ok, detail = vfb.otx_technique_complete_verdict(rows)
+        assert ok is False and detail["defects"] == 10 and detail["examples"] == many
+        rows = {
+            label: _supported_row(
+                defects=5, unsupported=5, examples=list(many), held_links=5, held_defects=5, held_examples=list(many)
+            )
+            for label in LABELS
+        }
+        (ok, detail), (held_ok, held) = vfb.otx_technique_supported_verdicts(rows)
+        assert (ok, held_ok) == (False, False) and detail["examples"] == many and held["examples"] == many
+        outside = [{"judged": False, "tlp": "amber", "ex": f"u-{i} -> T1566"} for i in range(4)]
+        ok, detail = vfb.feed_link_levels_verdict(
+            link_tlp.LinkLevels({}, {}, ()), {"ThreatActor": outside, "Malware": outside}
+        )
+        assert ok is False and detail["tlp_without_cause"] == 8 and len(detail["examples"]) == 5
+        newer = [{"event_id": "362", "uuid": f"u-{i}"} for i in range(7)]
+        ok, detail = rgc.report_event_timestamps_verdict({"alienvault_otx": 7}, {"alienvault_otx": newer}, {})
+        assert ok is False and detail["alienvault_otx"]["rows_newer_than_event"] == 7
+        assert detail["alienvault_otx"]["examples"] == newer[:5]
+
     def test_the_statements_project_no_text(self):
         for label in LABELS:
             for text in (
@@ -1116,3 +1159,81 @@ class TestTheDocsAndTheReviewRule:
             assert "report links" in text, path
         assert "An edited report moves its event." in _main_text("docs/MISP_SOURCES.md")
         assert "an OTX technique link no report" in " ".join(_main_text("docs/CLOUD_SYNC.md").split())
+
+    # The documents of build spec "L2 docs" (and the metric's): a term of each line the spec names in the current
+    # text, ``_Last updated: 2026-11-30_``, and one History bullet of 2026-11-30 on the topic, newest first.
+    L2_DOCS = {
+        "docs/KNOWLEDGE_GRAPH.md": (
+            ("**OTX technique links.**", "an amber pulse alone gives an amber link with empty open lists",
+             "Steps 5b and 6b translate nothing themselves: they read the report links, whose `REPORTS_TECHNIQUE` "
+             "already ends at the successor", "the never-sum rule above holds unchanged"),
+            "OTX technique links: steps 5b and 6b",
+        ),
+        "docs/RESILMESH_INTEROPERABILITY.md": (
+            ("so an amber link has empty `sources`, `source_refs` and `misp_event_ids` and carries `r.tlp`",
+             "`otx_pulse` (0.6, when one OTX report states the actor and the technique through its report links"),
+            "OTX technique links (`otx_pulse`",
+        ),
+        "docs/ARCHITECTURE.md": (
+            ("steps 5b and 6b link an actor or a malware to a technique when one OTX report states both through its "
+             "report links",),
+            "OTX technique links: steps 5b and 6b derive",
+        ),
+        "docs/TECHNICAL_SPEC.md": (
+            ("Q5, Q5b, Q6 and Q6b write `restricted_refs`, `restricted_event_ids`, `attribute_tlp` and `tlp`",),
+            "Relationship schema: the `otx_pulse`",
+        ),
+        "docs/DATA_QUALITY.md": (
+            ("step 6b, `otx_pulse`, 0.6; a link no report states any more loses its OTX part",),
+            "The family of an OTX technique link",
+        ),
+        "docs/AIRFLOW_DAG_DESIGN.md": (
+            ("one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and "
+             "`REPORTS_TECHNIQUE`, Q5b)",),
+            "`EMPLOYS_TECHNIQUE` (Q5b): from the report links",
+        ),
+        "docs/COLLECTORS.md": (
+            ("`rt` stays in MISP; the graph takes a pulse's techniques from its report record",),
+            "OTX: `rt` stays in MISP",
+        ),
+        "docs/NEO4J_SAMPLE_QUERIES.md": (
+            ("their `source_refs` are the OTX reports that state the pair",
+             "WHERE r.match_type = 'otx_pulse' AND (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])"),
+            "filter on `r.tlp` for open links",
+        ),
+        "docs/MISP_SOURCES.md": (("**An edited report moves its event.**",), "editing a report moves its event's"),
+        "docs/RUNBOOK.md": (("## OTX technique links (the report pairs)",), "OTX technique links: new section"),
+        "docs/CONFIGURATION.md": (
+            ("| `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` | `0.05` |",),
+            "`EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` (0.05",
+        ),
+        "docs/BASELINE_LAUNCH_CHECKLIST.md": (
+            ("link of a pair an OTX report states through its report links",
+             "OTX technique links (`otx_technique_links_complete`, `otx_technique_links_supported`, "
+             "`otx_technique_links_on_held_nodes`, `feed_link_levels_follow_records`)"),
+            "OTX technique links: new row for 19a",
+        ),
+        "docs/CLOUD_SYNC.md": (
+            ("an OTX technique link no report states any more (steps 5b and 6b)",),
+            "a link `build_relationships` removes (an OTX technique link",
+        ),
+        "docs/PROMETHEUS_SETUP.md": (
+            ("| `edgeguard_otx_technique_link_removal_refused_total` | Counter | `rel_type` |",),
+            "the counter `edgeguard_otx_technique_link_removal_refused_total",
+        ),
+    }  # fmt: skip
+
+    @pytest.mark.parametrize("path", sorted(L2_DOCS))
+    def test_every_l2_doc_states_the_rule_and_its_history(self, path):
+        terms, topic = self.L2_DOCS[path]
+        text = (TESTS.parent / path).read_text(encoding="utf-8")
+        main, _sep, history = text.partition("\n## History")
+        flat = " ".join(main.split())
+        for term in terms:
+            assert term in flat, (path, term)
+        assert "_Last updated: 2026-11-30_" in main, path
+        bullets = [line for line in history.splitlines() if line.startswith("- ")]
+        assert bullets and bullets[0].startswith("- 2026-11-30 — "), (path, bullets[:1])
+        assert topic in bullets[0], (path, bullets[0][:120])
+        assert sum(1 for line in bullets if line.startswith("- 2026-11-30 — ")) == 1, path
+        assert not re.search(r"#\d{2,}", bullets[0]), "no PR numbers"
