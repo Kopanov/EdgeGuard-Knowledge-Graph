@@ -477,6 +477,55 @@ SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
     multiprocess_mode="mostrecent",
 )
 
+# 2026-11-29: the settler of the feed-link levels (``MISPToNeo4jSync._settle_link_tlp``, ``link_tlp``), per run, every
+# pair set, 0 when absent: the feed and campaign links it visited by type; the refs it moved to the restricted list
+# and back to the open list; the refs on ``SOURCED_FROM`` edges without a report node, by report feed (they count as
+# amber); the visited links of a report-joined kind whose level failed closed; and the failed steps (the levels map
+# read, the settler's reads, visits and stamp), which fail the run.
+SYNC_LINK_TLP_LINKS_SETTLED = Gauge(
+    "edgeguard_sync_link_tlp_links_settled",
+    "Feed and campaign links the settler of the most recent MISP->Neo4j sync run visited, by relationship type",
+    ["rel_type"],
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_LINK_TLP_REFS = Gauge(
+    "edgeguard_sync_link_tlp_refs",
+    "Record refs the settler of the most recent MISP->Neo4j sync run moved, by outcome (restricted: to "
+    "restricted_refs; opened: back to source_refs)",
+    ["outcome"],
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_LINK_TLP_MISSING_REFS = Gauge(
+    "edgeguard_sync_link_tlp_missing_refs",
+    "Record refs on SOURCED_FROM edges without a report node in the most recent MISP->Neo4j sync run, by report "
+    "feed; they count as amber",
+    ["source"],
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_LINK_TLP_UNJOINED = Gauge(
+    "edgeguard_sync_link_tlp_unjoined_links",
+    "Links the settler of the most recent MISP->Neo4j sync run visited whose level failed closed: no report among "
+    "the records they cite states them through its report links",
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_LINK_TLP_ERRORS = Gauge(
+    "edgeguard_sync_link_tlp_errors",
+    "Feed-link level steps that failed in the most recent MISP->Neo4j sync run (levels map, settler reads, visits, "
+    "stamp); a value above 0 fails the run",
+    multiprocess_mode="mostrecent",
+)
+
+SYNC_LINK_ROWS_REPORT_FEED_WITHOUT_REF = Gauge(
+    "edgeguard_sync_link_rows_report_feed_without_ref",
+    "Link rows of a report feed (OTX, CISA ICS) that named no record of that feed in the most recent MISP->Neo4j "
+    "sync run; they are written as assertions at their attribute's level, not at a report node's level",
+    multiprocess_mode="mostrecent",
+)
+
 # A counter, read with a window of the sync cadence (4 days, EdgeGuardSyncReportRecordsRejected): it grows once per
 # sync that lists the row, so the alert stays on from one such sync to the next. A row in an event the next
 # incremental run does not list is not counted again until a full sync or a change to the event, or until the re-link
@@ -1362,6 +1411,29 @@ def record_sync_report_records(
         for reason, value in reasons.items():
             if int(value or 0) > 0:
                 SYNC_REPORT_RECORDS_REJECTED.labels(source=source, reason=reason).inc(int(value))
+
+
+def record_sync_link_tlp(
+    links_settled: Mapping[str, int],
+    refs_restricted: int,
+    refs_opened: int,
+    missing_refs: Mapping[str, int],
+    unjoined: int,
+    errors: int,
+    report_feed_rows_without_ref: int = 0,
+) -> None:
+    """Export the feed-link level counters of one MISP->Neo4j sync run (2026-11-29, ``link_tlp``): every type and
+    feed the mappings hold is set, 0 included, so a value of the previous run is reset. *report_feed_rows_without_ref*
+    is the sync's ``link_rows_report_feed_without_ref``."""
+    for rel_type, value in links_settled.items():
+        SYNC_LINK_TLP_LINKS_SETTLED.labels(rel_type=rel_type).set(max(int(value or 0), 0))
+    SYNC_LINK_TLP_REFS.labels(outcome="restricted").set(max(int(refs_restricted or 0), 0))
+    SYNC_LINK_TLP_REFS.labels(outcome="opened").set(max(int(refs_opened or 0), 0))
+    for source, value in missing_refs.items():
+        SYNC_LINK_TLP_MISSING_REFS.labels(source=source).set(max(int(value or 0), 0))
+    SYNC_LINK_TLP_UNJOINED.set(max(int(unjoined or 0), 0))
+    SYNC_LINK_TLP_ERRORS.set(max(int(errors or 0), 0))
+    SYNC_LINK_ROWS_REPORT_FEED_WITHOUT_REF.set(max(int(report_feed_rows_without_ref or 0), 0))
 
 
 def record_neo4j_sync_task_limit(seconds: float) -> None:

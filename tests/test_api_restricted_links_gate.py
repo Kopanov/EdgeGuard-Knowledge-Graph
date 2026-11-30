@@ -1,7 +1,8 @@
 """Every link the API answers follow is read only when it is open (2026-11-29).
 
-A curated claim at amber, amber+strict or red, and the campaign links built on one, carry ``r.tlp``; a campaign
-carries its own ``tlp``. Four places answer from such links: the REST actor summary, the ``/graph/explore`` views,
+A link's ``r.tlp`` is the least level of its assertions, so a link that only records or curated claims at amber,
+amber+strict or red assert carries a restricted level, and so do the campaign links built on one; a campaign carries
+its own ``tlp``. Four places answer from such links: the REST actor summary, the ``/graph/explore`` views,
 ``/search/indicator`` and the alert enrichment, whose answers go to partners. Each reads a link only through
 ``campaign_evidence.open_tlp`` (no ``tlp``, or white, clear or green), and a campaign only when its own level is open,
 so a restricted item is neither listed nor counted. ``/search/indicator`` does not gate a report's own link: the

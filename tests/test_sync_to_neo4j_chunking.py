@@ -115,7 +115,7 @@ def test_sync_to_neo4j_single_pass_zero(monkeypatch):
 def test_create_relationships_respects_rel_batch_size(monkeypatch):
     monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
     neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp": len(chunk)
+    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: len(chunk)
 
     syncer = MISPToNeo4jSync(neo4j_client=neo)
     rels = [

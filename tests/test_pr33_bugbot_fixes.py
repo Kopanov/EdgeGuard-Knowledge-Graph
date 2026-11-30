@@ -67,9 +67,14 @@ def test_standalone_helpers_use_bound_endpoint_vars_not_row():
         "broken `row.trg_uuid` reference in a non-UNWIND helper — would crash at runtime"
     )
 
-    # Bound-variable form must be present (one of these per query).
-    assert "coalesce(r.src_uuid, i.uuid)" in helper_block, "expected i.uuid endpoint stamp (indicator_*)"
-    assert "coalesce(r.src_uuid, v.uuid)" in helper_block, "expected v.uuid endpoint stamp (vulnerability_sector)"
+    # Bound-variable form must be present (one of these per query). 2026-11-29: the helpers build their write with
+    # ``_single_link_write(src, trg, ...)``, whose template stamps ``{src}.uuid`` / ``{trg}.uuid``.
+    assert '_single_link_write("i", "v"' in helper_block, "expected i.uuid endpoint stamp (indicator_vulnerability)"
+    assert '_single_link_write("i", "s"' in helper_block, "expected i.uuid endpoint stamp (indicator_sector)"
+    assert '_single_link_write("v", "s"' in helper_block, "expected v.uuid endpoint stamp (vulnerability_sector)"
+    write = neo4j_client._single_link_write("i", "v", label="null", confidence="0.5", mode="explicit")
+    assert "coalesce(r.src_uuid, i.uuid)" in write and "coalesce(r.trg_uuid, v.uuid)" in write
+    assert "row." not in write
 
 
 def test_create_misp_relationships_batch_still_uses_row_vars_for_other_fields():
@@ -91,10 +96,16 @@ def test_create_misp_relationships_batch_still_uses_row_vars_for_other_fields():
 
     # These must remain — they're needed for the UNWIND row contract.
     # 2026-10 (relationship provenance): ``row.source`` / ``row.source_refs`` replaced ``row.source_id``.
-    assert "row.source]" in batch_block, "row.source removed (regression)"
-    assert "row.source_refs" in batch_block, "row.source_refs removed (regression)"
-    assert "row.confidence" in batch_block, "row.confidence removed (regression)"
-    assert "row.misp_event_id" in batch_block, "row.misp_event_id removed (regression)"
+    # 2026-11-29: the row's feed, refs, MISP event and level reach the split as one assertion
+    # (``relationship_provenance.row_candidates``).
+    import relationship_provenance as rp
+
+    candidates = rp.row_candidates("row")
+    assert "rp.row_candidates" in batch_block or "_rel_prov.row_candidates" in batch_block
+    assert "feed: row.source," in candidates, "row.source removed (regression)"
+    assert "row.source_refs" in candidates, "row.source_refs removed (regression)"
+    assert '"row.confidence"' in batch_block, "row.confidence removed (regression)"
+    assert "row.misp_event_id" in candidates, "row.misp_event_id removed (regression)"
 
 
 # ---------------------------------------------------------------------------
@@ -397,14 +408,26 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     )
     # Spot-check that the 11 _set_clause call sites pass the expected
     # endpoint variable names — these match the bound vars in each MATCH.
-    assert '_set_clause("a", "t")' in block, "actor_employs template (a:ThreatActor → t:Technique)"
-    assert '_set_clause("c", "t")' in block, "campaign_employs template (c:Campaign → t:Technique)"
-    assert '_set_clause("m", "t")' in block, "malware_implements template (m:Malware → t:Technique)"
-    assert '_set_clause("tool", "t")' in block, "tool_implements template (tool:Tool → t:Technique)"
-    assert '_set_clause("m", "a")' in block, "attr template (m:Malware → a:ThreatActor)"
-    assert '_set_clause("i", "m")' in block, "ind_mal template (i:Indicator → m:Malware)"
-    assert '_set_clause("i", "s")' in block, "tgt_ind template (i:Indicator → s:Sector)"
-    assert '_set_clause("v", "s")' in block, "aff_vuln / aff_cve template (v:Vulnerability/CVE → s:Sector)"
+    assert '_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
+        "actor_employs template (a:ThreatActor → t:Technique)"
+    )
+    assert '_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
+        "campaign_employs template (c:Campaign → t:Technique)"
+    )
+    assert '_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
+        "malware_implements template (m:Malware → t:Technique)"
+    )
+    assert '_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
+        "tool_implements template (tool:Tool → t:Technique)"
+    )
+    assert '_set_clause("m", "a", "MERGE (m)-[r:ATTRIBUTED_TO]->(a)"' in block, (
+        "attr template (m:Malware → a:ThreatActor)"
+    )
+    assert '_set_clause("i", "m", "MERGE (i)-[r:INDICATES]->(m)"' in block, "ind_mal template (i:Indicator → m:Malware)"
+    assert '_set_clause("i", "s", "MERGE (i)-[r:TARGETS]->(s)"' in block, "tgt_ind template (i:Indicator → s:Sector)"
+    assert '_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)"' in block, (
+        "aff_vuln / aff_cve template (v:Vulnerability/CVE → s:Sector)"
+    )
     assert '_set_clause("i", "v"' in block, "expl_vuln / expl_cve template (i:Indicator → v:Vulnerability/CVE)"
 
 

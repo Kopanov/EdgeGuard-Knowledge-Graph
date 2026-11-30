@@ -19,8 +19,8 @@ confidence, first / last seen and zones, and recommendations generated from thos
 hands alerts to that code and prints the response as JSON.
 
 **Open links only.** Each link counts only when it has no `tlp` or is white, clear or green. A
-restricted link (amber, amber+strict, red, such as a curated claim at that level) adds no item and
-no count. So an actor can show fewer techniques than its `EMPLOYS_TECHNIQUE` links
+restricted link (amber, amber+strict, red, such as a link that only a curated claim at that level
+asserts) adds no item and no count. So an actor can show fewer techniques than its `EMPLOYS_TECHNIQUE` links
 ([TECHNICAL_SPEC.md](TECHNICAL_SPEC.md), "Restricted links").
 
 **CVEs from the graph: named in the same report.** The enrichment also lists the CVEs the graph
@@ -350,6 +350,7 @@ _Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — Open links only: a link's `tlp` is the least level of its assertions, so a link that an open record or claim also asserts counts (a restricted curated claim set its level on the link).
 - 2026-11-29 — Alert enrichment and actor summary: open links only (no `tlp`, or white, clear or green); a restricted link or campaign adds no item and no count.
 - 2026-11-02 — Alert enrichment sample: `last_updated` takes per source its own date first (last-seen claim, else a report earlier than the MISP record time, else the first-seen claim, else the latest report; it named the last-seen claim, else the latest report), and `known_malware[].family` is null, as no writer sets `Malware.family` (it showed a family value).
 - 2026-11-02 — `edgeguard stats --misp` counts each event once on a MISP that answers the whole listing on every page (with 500 or more EdgeGuard events it would have counted the listing once per page, up to 200 pages).

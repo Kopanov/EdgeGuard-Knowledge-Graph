@@ -596,7 +596,13 @@ _CVE_KEV = {
 class TestCvePathsUnchanged:
     @pytest.mark.parametrize("name", sorted(_PIN_CALLS))
     def test_the_shared_sourced_from_builder_is_byte_equal_to_6959f33(self, name):
-        assert _PIN_CALLS[name]() == PINNED[name]
+        # 2026-11-29: plus exactly one line, the item level of the edge (``SOURCED_FROM.tlp``, ``_sourced_tlp_item``),
+        # right after the zone items.
+        lines = _PIN_CALLS[name]().split("\n")
+        tlp_lines = [i for i, line in enumerate(lines) if line.strip().startswith("r.tlp = CASE WHEN ")]
+        assert len(tlp_lines) == 1, tlp_lines
+        assert lines[tlp_lines[0] - 1].strip().startswith("r.stated_refs = ")
+        assert "\n".join(lines[: tlp_lines[0]] + lines[tlp_lines[0] + 1 :]) == PINNED[name]
         assert _fact_tokens(_PIN_CALLS[name]()) == []
 
     def test_the_token_match_is_not_a_substring_match(self):

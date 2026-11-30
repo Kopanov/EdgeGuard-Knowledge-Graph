@@ -295,6 +295,12 @@ that; a run that stops earlier fails and keeps the previous values.
 | `edgeguard_sync_report_errors` | Gauge | - | Report steps of the last sync that failed; above 0 the run failed. Read by `EdgeGuardSyncReportErrors` |
 | `edgeguard_sync_report_members_unresolved` | Gauge | `source`, `kind` | Members the report records of the last sync name that the graph does not hold (counters, not errors) |
 | `edgeguard_sync_report_records_rejected_total` | Counter | `source`, `reason` | Report rows the sync rejected (`rejected/<step>`) or could not read (`invalid/<step>`; `invalid/item` for an item of the answer that is no report row, which is in no outcome of `edgeguard_sync_report_records`). It grows once per sync that lists the row; a row in an event the next incremental run does not list is not counted again until a full sync or a change to the event, or until the re-link pass reads it again: a record due for re-linking that no listed event holds is read again from MISP and counted once when its row does not bind (its node is then held out of the re-link pass until its event is listed again, `relink_held_at`), and when that pass reads an event's reports index (more records due than `EDGEGUARD_REPORT_RELINK_VIEW_MAX`) the event's items that are no report rows count as `invalid/item` on each run that reads it (`[REPORT-RELINK]`, `[REPORT-SYNC-ITEM]`). Read by `EdgeGuardSyncReportRecordsRejected` over 4 days, the longest gap between two sync runs, so the alert stays on from one sync that counts the row to the next |
+| `edgeguard_sync_link_tlp_links_settled` | Gauge | `rel_type` | Feed and campaign links the settler of the last sync visited (after the report phase it carries each report record's current level to the links that cite it; `[LINK-TLP]`) |
+| `edgeguard_sync_link_tlp_refs` | Gauge | `outcome` | Record refs the settler of the last sync moved: `restricted` (to `restricted_refs`) and `opened` (back to `source_refs`) |
+| `edgeguard_sync_link_tlp_missing_refs` | Gauge | `source` | Record refs on `SOURCED_FROM` edges that have no report node, by report feed; they count as amber (0 for a feed without report nodes, whose refs keep their write level) |
+| `edgeguard_sync_link_tlp_unjoined_links` | Gauge | - | Links the settler visited whose level failed closed: no report among the records they cite states them through its report links |
+| `edgeguard_sync_link_tlp_errors` | Gauge | - | Feed-link level steps of the last sync that failed (levels map, settler reads, visits, stamp); above 0 the run failed and `last_sync` stays (`[LINK-TLP-FAILED]`) |
+| `edgeguard_sync_link_rows_report_feed_without_ref` | Gauge | - | Link rows of a report feed (OTX, CISA ICS) in the last sync that named no record of that feed: they are written at their attribute's level, not at a report node's level. Expected 0 |
 
 ### Source-truthful Timestamp Pipeline
 
@@ -862,10 +868,11 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — Feed-link levels: the gauges `edgeguard_sync_link_tlp_links_settled`, `edgeguard_sync_link_tlp_refs`, `edgeguard_sync_link_tlp_missing_refs`, `edgeguard_sync_link_tlp_unjoined_links`, `edgeguard_sync_link_tlp_errors` and `edgeguard_sync_link_rows_report_feed_without_ref` (set every run; no alert: a failed step fails the run, which the sync alerts already read).
 - 2026-11-28 — The MISP→Neo4j sync runs daily at 03:00 UTC: `EdgeGuardNeo4jSyncStale` 57 hours at the default limit (was 122), the `misp_to_neo4j` staleness 33 hours (was 98), and the new `EdgeGuardNeo4jSyncRunFailed` (warning) for a task of the sync DAG that failed on its last attempt in the last 26 hours, which no rule read before (the failure series of the DAG's tasks start at 0); 51 alert rules. The 3-day window of `EdgeGuardNeo4jFullSyncRequestPending` and the 4-day window of `EdgeGuardSyncReportRecordsRejected` stay.
 - 2026-11-28 — `edgeguard_sync_report_records` gains the outcome `duplicate` (a row whose record another listed row also holds; it counted `unchanged`), and an item of MISP's answer that is no report row is in no outcome (it counted `listed` and `invalid`; the counter still counts it as `invalid/item`).
 - 2026-11-28 — New counter `edgeguard_sync_feed_fact_values_dropped_total{source,reason}` (list-source values the sync did not lift; no alert).

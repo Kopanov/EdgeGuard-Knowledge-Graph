@@ -122,7 +122,9 @@ MARKERS: FrozenSet[str] = frozenset(
 )
 
 # Written only by the link writer; a node write keeps them (``links_pending`` is also set to true by a node write
-# whose content changed).
+# whose content changed). ``link_tlp_settled`` (2026-11-29) is written by the sync's settler, not by the link writer:
+# the level the settler last carried to the feed links that cite the record (``LINK_TLP_SETTLED``).
+LINK_TLP_SETTLED = "link_tlp_settled"
 _LINK_STATE_KEYS: Tuple[str, ...] = (
     "link_versions",
     "link_rules",
@@ -130,6 +132,7 @@ _LINK_STATE_KEYS: Tuple[str, ...] = (
     "links_retry_count",
     "links_retry_after",
     "links_updated_at",
+    LINK_TLP_SETTLED,
 )
 LINK_PHASE_NODE_PROPS: Dict[str, FrozenSet[str]] = {
     THREAT_REPORT: frozenset(

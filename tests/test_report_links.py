@@ -826,7 +826,9 @@ def test_the_type_counters_are_the_link_phase_keys_of_a_threat_report():
     for label, types in rl.LINK_TYPES.items():
         owned = [key for t in types for key in rl.TYPE_NODE_COUNTERS[t]] + list(rl.NODE_LINK_STATE)
         assert len(owned) == len(set(owned)), f"{label}: each key belongs to one type"
-        assert set(owned) == rn.LINK_PHASE_NODE_PROPS[label], label
+        # 2026-11-29: the settler's stamp is the one link-phase key the link writer does not write.
+        assert rn.LINK_TLP_SETTLED not in owned
+        assert set(owned) | {rn.LINK_TLP_SETTLED} == rn.LINK_PHASE_NODE_PROPS[label], label
     for rel_type, keys in rl.TYPE_NODE_COUNTERS.items():
         kind = rl.MEMBER_KINDS[rel_type]
         assert {f"{kind}_linked", f"unresolved_{kind}"} <= set(keys)

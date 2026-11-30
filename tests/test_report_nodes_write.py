@@ -199,7 +199,9 @@ def test_the_node_write_statement_contract(label):
             assert f"e.{prop} = CASE WHEN row.restricted THEN null ELSE e.{prop} END" in restamp, prop
     else:
         assert restamp == "" and "FOREACH (e IN" not in query
-    rest = query.replace(restamp, "").replace("n.tlp AS old_tlp", "")
+    # 2026-11-29: the keep projection carries the settler's stamp ``link_tlp_settled`` (a key, not a level rule)
+    rest = query.replace(restamp, "").replace("n.tlp AS old_tlp", "").replace(".link_tlp_settled", "")
+    assert ".link_tlp_settled" in query
     assert "tlp" not in rest
     assert not re.search(r"\bn\.tlp\s*=", query), "the node's tlp comes from row.props alone"
     # the SOURCED_FROM edge
@@ -789,6 +791,10 @@ def _report_statements():
     statements.update({f"hold {label}": nc.REPORT_RELINK_HOLD_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
     statements.update({f"delete {label}": nc.report_delete_query(label) for label in rn.REPORT_NODE_LABELS})
     statements.update({f"links {name}": statement for name, statement in rl.REPORT_LINK_STATEMENTS.items()})
+    # 2026-11-29: the settler's stamp (``link_tlp.STAMP_QUERIES``).
+    import link_tlp
+
+    statements.update({f"stamp {label}": link_tlp.STAMP_QUERIES[label] for label in rn.REPORT_NODE_LABELS})
     for module in ("neo4j_client.py", "enrichment_jobs.py", "report_links.py"):
         tree = ast.parse((TESTS.parent / "src" / module).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -849,6 +855,7 @@ def test_every_report_writer_sets_only_allowed_keys():
         assert set(rl.TYPE_NODE_COUNTERS[rel_type]) == judged[f"links counters {rel_type}"], rel_type
     for label in rn.REPORT_NODE_LABELS:
         assert set(rl.NODE_LINK_STATE) == judged[f"links state {label}"], label
+        assert judged[f"stamp {label}"] == {rn.LINK_TLP_SETTLED}, "2026-11-29: the settler sets its stamp only"
     assert {"indicators_beyond_list", "indicators_beyond_cap_unlinked", "links_updated_at"} == judged[
         "links capped join update"
     ]

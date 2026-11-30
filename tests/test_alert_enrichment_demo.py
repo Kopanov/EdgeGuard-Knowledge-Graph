@@ -716,7 +716,8 @@ class TestReadsHaveWriters:
         ),
         (
             'OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}',
-            r"MATCH \(a:ThreatActor[^)]*\)[^;]{0,200}?MATCH \(t:Technique[^)]*\) MERGE \(a\)-\[r:EMPLOYS_TECHNIQUE\]->\(t\)",
+            # 2026-11-29: the sync's template names its MERGE in the shared write clause (``_set_clause``).
+            r"MATCH \(a:ThreatActor[^)]*\)[^;]{0,200}?MATCH \(t:Technique[^)]*\)[^;]{0,40}?MERGE \(a\)-\[r:EMPLOYS_TECHNIQUE\]->\(t\)",
         ),
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
@@ -729,8 +730,8 @@ class TestReadsHaveWriters:
         # 2026-10-18: the sync's same-report rows (``create_misp_relationships_batch``, an f-string template).
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
-            r"MATCH \(i:Indicator \{\{?value: row\.value\}?\}\) MATCH \(c:CVE \{\{?cve_id: row\.cve_id\}?\}\) "
-            r"MERGE \(i\)-\[r:INDICATES\]->\(c\)",
+            r"MATCH \(i:Indicator \{\{?value: row\.value\}?\}\) MATCH \(c:CVE \{\{?cve_id: row\.cve_id\}?\}\)"
+            r"[^;]{0,40}?MERGE \(i\)-\[r:INDICATES\]->\(c\)",
         ),
         (
             "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)",

@@ -278,8 +278,9 @@ class AlertProcessor:
 
     2026-11-29: the INDICATES, ATTRIBUTED_TO, EMPLOYS_TECHNIQUE and EXPLOITS links count only when
     they are open (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green). A
-    restricted link (a curated claim at amber, amber+strict or red) adds no malware, actor,
-    technique or CVE, and so no count: the enriched alert goes to partners.
+    restricted link (one that only records or curated claims at amber, amber+strict or red
+    assert) adds no malware, actor, technique or CVE, and so no count: the enriched alert goes
+    to partners.
     """
 
     VERSION = package_version()

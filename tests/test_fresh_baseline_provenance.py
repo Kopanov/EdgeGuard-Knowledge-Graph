@@ -213,6 +213,10 @@ class TestCrossItemBuilderReportScope:
             "source": "alienvault_otx",
             "source_refs": ["alienvault_otx:pulse-1"],
             "misp_event_id": "777",
+            # 2026-11-29 (``link_tlp``): a report record's row (R) at its provisional level, here the default (the
+            # items and the event state none)
+            "kind": "R",
+            "tlp": "white",
         }
         assert by_type["ATTRIBUTED_TO"] == {
             "rel_type": "ATTRIBUTED_TO",
@@ -226,6 +230,10 @@ class TestCrossItemBuilderReportScope:
             "source": "alienvault_otx",
             "source_refs": ["alienvault_otx:pulse-1"],
             "misp_event_id": "777",
+            # 2026-11-29 (``link_tlp``): a report record's row (R) at its provisional level, here the default (the
+            # items and the event state none)
+            "kind": "R",
+            "tlp": "white",
         }
 
     def test_two_pulses_never_pair_across(self, syncer):
@@ -553,7 +561,7 @@ class TestPagedPathKeepsReportProvenance:
         syncer = self._syncer_with_parsed()
         captured: dict = {}
 
-        def fake_builder(items, reports=None):
+        def fake_builder(items, reports=None, event_tags=None):
             captured["items"] = items
             return []
 
@@ -574,7 +582,9 @@ class TestPagedPathKeepsReportProvenance:
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 10)  # single page → in-page dedupe
         syncer = self._syncer_with_parsed()
         captured: dict = {}
-        syncer._build_cross_item_relationships = lambda items, reports=None: captured.setdefault("items", items) and []
+        syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: (
+            captured.setdefault("items", items) and []
+        )
         syncer._create_relationships = MagicMock(return_value=0)
 
         syncer._process_large_event_paged("99", {"Event": {"id": "99"}}, self._attrs())
@@ -1242,17 +1252,22 @@ class TestBatchRelationshipSetClause:
         return captured
 
     def test_set_clause_writes_ownership_match_type_and_provenance(self):
+        import relationship_provenance as rp
+
         for query, _rows in self._run([_indicates_rel(), _attributed_rel()]):
             assert "r.edgeguard_managed = true" in query
-            assert "THEN coalesce(row.match_type, r.match_type) ELSE r.match_type END" in query, (
-                "label follows the stronger evidence"
-            )
-            # 2026-10 (relationship provenance): feeds, their record ids and the MISP events
-            # accumulate; the single last-writer-wins ``r.source_id`` and ``r.report_ids`` are gone.
-            assert "r.sources = apoc.coll.toSet(coalesce(r.sources, []) + [row.source])" in query
+            # 2026-11-29 (``link_tlp``): the label follows the stronger evidence under the open-view rule.
             assert (
-                "r.source_refs = apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce(row.source_refs, []))" in query
+                rp.open_view_set(
+                    "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
+                )
+                in query
             )
+            # 2026-10 (relationship provenance): feeds, their record ids and the MISP events accumulate, split by the
+            # row's level (2026-11-29); the single last-writer-wins ``r.source_id`` and ``r.report_ids`` are gone.
+            assert rp.row_candidates("row") in query
+            assert rp.split_prov_set("r") in query
+            assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
             assert "r.source_id" not in query and "r.report_ids" not in query
 
     def test_indicates_rows_carry_match_type_and_report_id(self):
@@ -1298,9 +1313,12 @@ class TestBatchRelationshipSetClause:
         queries = [q for q, _ in self._run([rel], source_id="misp") if "[r:EXPLOITS]" in q]
         assert queries
         for q in queries:
-            coalesce_idx = q.find("THEN coalesce(row.match_type, r.match_type) ELSE r.match_type END")
-            constant_idx = q.find("r.match_type = 'cve_tag'")
-            assert 0 <= coalesce_idx < constant_idx, "the constant cve_tag SET must be applied after the coalesce"
+            # 2026-11-29: the constant label is the only label of the template, set by every write that may set it
+            # (the open-view rule); the row's label is not read.
+            assert (
+                'r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("cve_tag", _old_match_type)' in q
+            )
+            assert "coalesce(row.match_type" not in q
 
 
 class TestMergeCvePromotesResilmeshListProps:

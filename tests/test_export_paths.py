@@ -1257,7 +1257,7 @@ class TestDocumentation:
         assert "MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)" in build
         assert "MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)" in build
         client = " ".join((ROOT / "src" / "neo4j_client.py").read_text().split())
-        assert "MATCH (c:CVE {{cve_id: row.cve_id}}) MERGE (i)-[r:INDICATES]->(c)" in client
+        assert 'MATCH (c:CVE {{cve_id: row.cve_id}}) {_set_clause("i", "c", "MERGE (i)-[r:INDICATES]->(c)"' in client
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):
         """The route's OpenAPI description and ``/stix/types`` describe the same neighbourhoods."""

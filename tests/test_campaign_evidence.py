@@ -111,7 +111,9 @@ def _module_imports(name: str, top_level_only: bool = False) -> set:
 
 def test_standard_library_only():
     # 2026-11-28: the open TLP levels come from ``report_records`` (one list) and the curated sources from
-    # ``source_registry`` (the registry), which import the standard library only when they are loaded.
-    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records", "source_registry"}
+    # ``source_registry`` (the registry), which import the standard library only when they are loaded. 2026-11-29:
+    # the curated sources are defined in ``link_tlp``, which imports those two only.
+    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records", "link_tlp"}
+    assert _module_imports("link_tlp") <= {"__future__", "typing", "report_records", "source_registry"}
     assert _module_imports("report_records", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}
     assert _module_imports("source_registry", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}

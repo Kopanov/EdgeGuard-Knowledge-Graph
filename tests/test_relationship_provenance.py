@@ -290,11 +290,11 @@ class TestWriters:
         client.create_misp_relationships_batch(rows, source_id="misp")
         assert calls, "the batch writer ran no query"
         for query, _params in calls:
-            assert "r.sources = apoc.coll.toSet(coalesce(r.sources, []) + [row.source])" in query
-            assert (
-                "r.source_refs = apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce(row.source_refs, []))" in query
-            )
-            assert "r.misp_event_ids" in query
+            # 2026-11-29 (``link_tlp``): the row's assertion is split by level and the lists recomputed
+            # (``split_with``): they accumulate, open and restricted apart.
+            assert rp.row_candidates("row") in query
+            assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
+            assert "r.misp_event_ids = _n_events" in query
             assert "r.source_id" not in query and "r.report_ids" not in query
         sent = [row for _, params in calls for row in params.get("rows", [])]
         assert any(r["source"] == "alienvault_otx" and r["source_refs"] == ["alienvault_otx:P1"] for r in sent), sent
@@ -547,6 +547,10 @@ class TestEnrichment:
             "zones",
             "stated_zones",
             "stated_refs",
+            # 2026-11-29 (``link_tlp``): the restricted assertions and the claim levels of a link
+            "restricted_refs",
+            "restricted_event_ids",
+            "claim_tlps",
         }
         assert "source_ids" not in enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY
         cypher = enrichment_jobs._ACTOR_ALIAS_MERGE_NORMALISE_CYPHER

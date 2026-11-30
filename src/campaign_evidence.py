@@ -44,20 +44,21 @@ Open links only (2026-11-28). The shared list decides the members of campaigns t
 restricted claim must not move it: a reader of the unmarked campaigns could tell that such a claim exists. A
 link counts toward sharing only when an open source asserts it (``open_link``): it is at an open TLP (no
 ``tlp``, or one of ``report_records.PUBLIC_TLP``: white, clear, green; ``open_tlp``), or a source that is not
-a curated source is among its ``sources`` beside a curated one (``open_source``). Only the curated layer
-writes ``r.tlp`` (``neo4j_client``, most restrictive of the claims on the link), and a curated claim on a link
-that ATT&CK or a feed already asserts is the same link (one unkeyed ``MERGE``): the claim raises the link's
-``tlp``, and the feed's assertion still counts. A link that only restricted curated claims assert (amber,
-amber+strict, red) does not count. Every Malware node of a shared name's spellings is shared, read from the
+a curated source is among its ``sources`` beside a curated claim (``open_source``). A link's ``tlp`` is the least
+level of its assertions (2026-11-29, ``link_tlp``): a curated claim that is not open goes to ``restricted_refs``,
+its level to ``claim_tlps``, and its source leaves ``sources``. A curated claim on a link that ATT&CK or a feed
+already asserts is the same link (one unkeyed ``MERGE``). The build steps that write ATT&CK's links set no level
+of their own yet, so a restricted claim on such a link sets its ``tlp``; the feed's assertion still counts,
+because ``open_source`` reads the claim in ``claim_tlps``. A link that only restricted curated claims assert
+(amber, amber+strict, red) does not count. Every Malware node of a shared name's spellings is shared, read from the
 nodes, not from the links: a spelling that only a restricted claim reaches is shared with its family, so the
 claim is no campaign evidence for the family's indicators, and the list does not depend on that claim. A
 restricted claim to a malware that is not shared is campaign evidence like any other link, and the campaign
 that rests on it takes its level (``_campaign_tlp`` in ``enrichment_jobs``); a restricted claim to a shared
-malware is no campaign evidence, as above. Two cases are not judged by the level of their own assertion (open
-points of 2026-11-28): a link that an open curated claim (white, clear, green) and a restricted one both
-assert does not count, because the link holds one level; a link from an amber or red OTX pulse or MISP
-attribute counts, because the sync writes no ``tlp`` on such links (nor does a campaign that rests on it take
-one).
+malware is no campaign evidence, as above. One case is not judged by the level of its own assertion (open
+point of 2026-11-28): a link the build derives from an amber or red OTX pulse or MISP attribute counts, because
+the build writes no ``tlp`` on such links yet (nor does a campaign that rests on it take one). A link the sync
+writes carries its level (``link_tlp``).
 
 Standard library only: the acceptance script imports it without the driver or the configuration
 (``report_records``, for the open TLP levels, and ``source_registry``, for the curated sources, import the
@@ -77,8 +78,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, List, Mapping, Optional, Tuple
 
+from link_tlp import CURATED_SOURCES
 from report_records import PUBLIC_TLP
-from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
 # The relationship types a campaign rests on, between its actor and a malware.
 CAMPAIGN_EVIDENCE_TYPES: Tuple[str, ...] = ("ATTRIBUTED_TO", "USES_MALWARE")
@@ -233,24 +234,25 @@ def open_tlp(link: str) -> str:
     return f"({link}.tlp IS NULL OR toLower(toString({link}.tlp)) IN [{levels}])"
 
 
-# 2026-11-28: the names under which the sync records a curated claim in ``r.sources``: the registered curated
-# sources and ``CURATED_OTHER_LABEL`` (a claim from a source that is not registered). Only these write
-# ``r.tlp``; every other source of a link is a feed or ATT&CK, whose assertion has no level of its own.
-CURATED_SOURCES: Tuple[str, ...] = tuple(sorted(set(curated_source_ids()) | {CURATED_OTHER_LABEL}))
+# ``CURATED_SOURCES`` (imported above): the names under which the sync records a curated claim in ``r.sources``.
+# It is defined in ``link_tlp`` since 2026-11-29 and stays importable from this module.
 
 
 def open_source(link: str) -> str:
     """Cypher predicate (2026-11-28): a source that is not a curated source (``CURATED_SOURCES``) asserts the
-    link ``link`` beside a curated claim: its ``sources``, compared without case, hold both. A curated claim on a
-    link ATT&CK or a feed wrote raises the link's ``tlp`` (``neo4j_client``, curated SET; only curated claims
-    write it), so the level is the claim's and the feed's assertion is still open. A link at a restricted level
-    with no curated source did not get it from a claim, and does not count. It holds quotes, so only
-    ``SHARED_MALWARE_QUERY`` reads it."""
+    link ``link`` beside a curated claim: its ``sources``, compared without case, hold a source that is not curated,
+    and a curated claim is on the link (a curated source in ``sources``, or, 2026-11-29, an entry in ``claim_tlps``:
+    the sync records every claim there, and a claim that is not open leaves ``sources``). A restricted curated claim
+    on a link ATT&CK or a feed wrote sets the link's ``tlp`` while the build writes no level of its own on such a
+    link, so the level is the claim's and the feed's assertion is still open. A link at a restricted level with no
+    curated claim did not get it from a claim, and does not count. It holds quotes, so only ``SHARED_MALWARE_QUERY``
+    reads it."""
     curated = ", ".join(f"'{source}'" for source in CURATED_SOURCES)
     sources = f"coalesce({link}.sources, [])"
     return (
         f"(any(_os IN {sources} WHERE NOT toLower(toString(_os)) IN [{curated}]) AND "
-        f"any(_os IN {sources} WHERE toLower(toString(_os)) IN [{curated}]))"
+        f"(any(_os IN {sources} WHERE toLower(toString(_os)) IN [{curated}]) "
+        f"OR size(coalesce({link}.claim_tlps, [])) > 0))"
     )
 
 

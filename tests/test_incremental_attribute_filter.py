@@ -64,9 +64,9 @@ def _syncer(attributes, since=SINCE):
 
     real_build = MISPToNeo4jSync._build_cross_item_relationships
 
-    def build(items, reports=None):
+    def build(items, reports=None, event_tags=None):
         syncer.cross_input.extend(items)
-        return real_build(syncer, items, reports=reports)
+        return real_build(syncer, items, reports=reports, event_tags=event_tags)
 
     syncer._build_cross_item_relationships = build
     syncer.rels = []

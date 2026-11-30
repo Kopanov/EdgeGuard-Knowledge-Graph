@@ -1,0 +1,543 @@
+"""Feed-link TLP levels (2026-11-29): one model for the level of a link that several records state.
+
+A link built from source records (a feed link, ``FEED_LINK_TYPES``, or a campaign link, ``CAMPAIGN_LINK_TYPES``)
+holds what each record asserts, kept apart by the record's level:
+
+* ``sources``, ``source_refs`` and ``misp_event_ids`` name the open assertions only (white, clear or green,
+  ``PUBLIC_TLP``). They are always lists, possibly empty, kept as sorted sets;
+* ``restricted_refs`` holds one ``"<level>|<key>"`` entry per assertion that is not open (``entry``); the key is
+  the record's ref (``"<feed>:<id>"``), or the source for an assertion without a ref. ``restricted_event_ids``
+  holds the MISP events of those assertions. Both are null when there is none;
+* ``claim_tlps`` holds ``"<level>|<key>"`` for each curated claim, open or not; null on a link without a claim;
+* ``attribute_tlp`` is the least level among the open assertions of other feeds (ATT&CK, the feeds without
+  report records, a partner's attribute), white included; null when there is none;
+* ``tlp`` is the least level among all assertions, null when that level is white or clear (green is kept).
+
+There are three kinds of assertion. A report record (R: an ``alienvault_otx:`` pulse or a ``cisa_ics:``
+advisory) is at the current level of its report node (``REPORT_LABELS``), which the sync reads into the levels
+map (``load_link_levels``); a record with no node counts as amber for a feed that has report nodes. A curated
+claim (C) is at its package's level. Every other assertion (F) is at its attribute's level, fixed when it is
+written. A level the model does not know counts as amber (``report_records.UNKNOWN_TLP_GATES_AS``).
+
+The ranks and the open levels are ``report_records``' own (``TLP_RANK``, ``PUBLIC_TLP``): this module adds no
+second table. The Cypher fragments that write the lists are in ``relationship_provenance``; this module holds the
+Python side, the report-link join that tells which records state a link (``STATING_JOIN``,
+``stated_pair_match``) and the reads of the levels map.
+
+Standard library only (``report_records`` and ``source_registry`` import the standard library only), so the
+acceptance script imports it without the driver.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+
+from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS, tlp_level
+from source_registry import CURATED_OTHER_LABEL, curated_source_ids
+
+__all__ = [
+    "CAMPAIGN_LINK_TYPES",
+    "CHANGED_QUERY",
+    "CHECK_LINK_LEVELS_QUERY",
+    "CHECK_RESTRICTED_BREAKDOWN_QUERY",
+    "CURATED_SOURCES",
+    "ENTRY_SEPARATOR",
+    "F_TLP_KEY",
+    "FEEDS_WITH_NODES_QUERY",
+    "FEED_REFS_EXIST_QUERIES",
+    "LEVELS_QUERY",
+    "MAX_RESTRICTED_EVENT_IDS",
+    "MISSING_REFS_QUERIES",
+    "STAMP_QUERIES",
+    "FEED_LINK_TYPES",
+    "PUBLIC_TLP",
+    "REPORT_FEEDS",
+    "REPORT_LABELS",
+    "REPORT_REF_PREFIXES",
+    "STATING_JOIN",
+    "TLP_LEVELS",
+    "TLP_RANK",
+    "UNKNOWN_TLP_GATES_AS",
+    "LinkLevels",
+    "check_link_levels_params",
+    "entry",
+    "expected_level",
+    "is_open",
+    "is_report_ref",
+    "least_level",
+    "least_of",
+    "level_of",
+    "load_link_levels",
+    "most_restrictive",
+    "parse_entry",
+    "rank",
+    "ref_feed",
+    "row_kind",
+    "stated_pair_match",
+]
+
+# The feeds whose records have report nodes, and the ref prefix of each (``"<feed>:"``).
+REPORT_FEEDS: Tuple[str, ...] = tuple(sorted(REPORT_LABELS))
+REPORT_REF_PREFIXES: Tuple[str, ...] = tuple(f"{feed}:" for feed in REPORT_FEEDS)
+
+# The names under which the sync records a curated claim in ``r.sources``: the registered curated sources and
+# ``CURATED_OTHER_LABEL`` (a claim from a source that is not registered). ``campaign_evidence`` re-exports it.
+CURATED_SOURCES: Tuple[str, ...] = tuple(sorted(set(curated_source_ids()) | {CURATED_OTHER_LABEL}))
+
+# The separator of a ``"<level>|<key>"`` entry; an entry is split on its first one.
+ENTRY_SEPARATOR = "|"
+# At most this many ``restricted_event_ids`` per link (``relationship_provenance.MAX_EVENT_IDS_PER_EDGE``, the cap of
+# every event list; pinned by a test).
+MAX_RESTRICTED_EVENT_IDS = 200
+
+# The link types built from source records, and the campaign link types built on them.
+FEED_LINK_TYPES: Tuple[str, ...] = (
+    "EMPLOYS_TECHNIQUE",
+    "IMPLEMENTS_TECHNIQUE",
+    "USES_TECHNIQUE",
+    "ATTRIBUTED_TO",
+    "INDICATES",
+    "EXPLOITS",
+    "TARGETS",
+    "AFFECTS",
+    "IN_TACTIC",
+    "SUBTECHNIQUE_OF",
+    "USES_MALWARE",
+    "USES_TOOL",
+    "REFERS_TO",
+)
+CAMPAIGN_LINK_TYPES: Tuple[str, ...] = ("RUNS", "PART_OF_CAMPAIGN")
+
+# A kind of link: (type, start label, end label).
+Kind = Tuple[str, str, str]
+
+# The kinds a report states through two of its links, with the report link type to the start and to the end
+# (build spec 0.4). Only EdgeGuard-managed report links of a ``ThreatReport`` count.
+STATING_JOIN: Dict[Kind, Tuple[str, str]] = {
+    ("USES_TECHNIQUE", "Indicator", "Technique"): ("REPORTS_INDICATOR", "REPORTS_TECHNIQUE"),
+    ("INDICATES", "Indicator", "Malware"): ("REPORTS_INDICATOR", "REPORTS_MALWARE"),
+    ("INDICATES", "Indicator", "CVE"): ("REPORTS_INDICATOR", "REPORTS_CVE"),
+    ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"): ("REPORTS_ACTOR", "REPORTS_TECHNIQUE"),
+    ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"): ("REPORTS_MALWARE", "REPORTS_TECHNIQUE"),
+    ("ATTRIBUTED_TO", "Malware", "ThreatActor"): ("REPORTS_MALWARE", "REPORTS_ACTOR"),
+}
+# The label of the report nodes the join reads.
+STATING_REPORT_LABEL = REPORT_LABELS["alienvault_otx"]
+
+# The item key that holds an item's F level (build spec 0.1): the most restrictive ``tlp:`` tag of the attribute and
+# its event, never below the item's own ``tlp``. The sync sets it on every item with a level and folds it over the
+# copies of one value in one event. The writers store it on the item's ``SOURCED_FROM`` edge (``r.tlp``) and keep it
+# out of ``raw_data``; the node's own ``tlp`` keeps its rule (the first ``tlp:`` tag of the attribute).
+F_TLP_KEY = "f_tlp"
+
+
+# --------------------------------------------------------------------------- #
+# Levels
+# --------------------------------------------------------------------------- #
+
+
+def level_of(value: Any) -> str:
+    """The level *value* names (case and a ``tlp:`` prefix ignored); a value of no known level, None included,
+    counts as amber (``UNKNOWN_TLP_GATES_AS``)."""
+    return tlp_level(value) or UNKNOWN_TLP_GATES_AS
+
+
+def rank(value: Any) -> int:
+    """The rank of *value*'s level (``TLP_RANK``): white and clear 1 up to red 5; an unknown level ranks as amber.
+    ``neo4j_client._tlp_rank_case`` ranks an unknown level 0 instead, on purpose: the node rule keeps a known level
+    over an unknown one, while a link counts an unknown record as amber."""
+    return TLP_RANK[level_of(value)]
+
+
+def is_open(value: Any) -> bool:
+    """Whether *value*'s level is open: white, clear or green (``PUBLIC_TLP``)."""
+    return level_of(value) in PUBLIC_TLP
+
+
+def least_of(values: Iterable[Any]) -> Optional[str]:
+    """The least restrictive level among *values* (each read by ``level_of``), white kept; None for no value.
+    Of two levels of one rank the first is kept."""
+    best: Optional[str] = None
+    for value in values:
+        level = level_of(value)
+        if best is None or TLP_RANK[level] < TLP_RANK[best]:
+            best = level
+    return best
+
+
+def least_level(values: Iterable[Any]) -> Optional[str]:
+    """A link's ``tlp`` from its assertions' levels: the least restrictive one, None when that is white or clear or
+    when there is none; green is kept."""
+    best = least_of(values)
+    return None if best is None or TLP_RANK[best] <= TLP_RANK["white"] else best
+
+
+def most_restrictive(values: Iterable[Any]) -> Optional[str]:
+    """The most restrictive level among *values* (each read by ``level_of``); None for no value."""
+    worst: Optional[str] = None
+    for value in values:
+        level = level_of(value)
+        if worst is None or TLP_RANK[level] > TLP_RANK[worst]:
+            worst = level
+    return worst
+
+
+def entry(level: Any, key: str) -> str:
+    """A ``"<level>|<key>"`` entry; the level in lower case (``level_of``)."""
+    return f"{level_of(level)}{ENTRY_SEPARATOR}{key}"
+
+
+def parse_entry(text: Any) -> Optional[Tuple[str, str]]:
+    """``(level, key)`` of an entry, split on its first ``|``, the level in lower case as stored; None when *text*
+    is not a string with a non-empty level and key around a ``|``. The level is not judged here."""
+    if not isinstance(text, str) or ENTRY_SEPARATOR not in text:
+        return None
+    level, key = text.split(ENTRY_SEPARATOR, 1)
+    level = level.strip().lower()
+    if not level or not key:
+        return None
+    return level, key
+
+
+def is_report_ref(ref: Any) -> bool:
+    """Whether *ref* is the ref of a report record (``REPORT_REF_PREFIXES``)."""
+    return isinstance(ref, str) and ref.startswith(REPORT_REF_PREFIXES)
+
+
+def ref_feed(key: str) -> str:
+    """The feed of an entry key: the part of a ref before its first ``:``; a key without one is the feed itself."""
+    return key.split(":", 1)[0]
+
+
+def row_kind(source: Optional[str], refs: Sequence[Any], curated: bool = False) -> str:
+    """The kind of a link row: ``"C"`` for a curated claim, ``"R"`` when its source is a report feed and it names
+    at least one record of that feed, ``"F"`` otherwise (a report-feed row without a ref is F, counted by the sync
+    as ``link_rows_report_feed_without_ref``)."""
+    if curated:
+        return "C"
+    if source in REPORT_FEEDS and any(isinstance(r, str) and r.startswith(f"{source}:") for r in refs or ()):
+        return "R"
+    return "F"
+
+
+def expected_level(
+    row: Mapping[str, Any], levels: Mapping[str, str], joined: Optional[Sequence[str]] = None
+) -> Optional[str]:
+    """The ``tlp`` a link must carry by the model (build spec 0.3, 0.4), from its stored lists.
+
+    *row*: the link's ``source_refs``, ``restricted_refs``, ``claim_tlps`` and ``attribute_tlp``. *levels*: the
+    levels map (``LinkLevels.as_param``): a report ref not in it is white. *joined*: for a ``STATING_JOIN`` kind,
+    the refs among the cited report refs whose report states the link through its report links; None for any other
+    kind. The R part is the cited report refs' levels (an open ref at its map level, a restricted one at its entry's
+    level); for a ``STATING_JOIN`` kind that cites a ref in the map it is the joined reports' levels, or, when no
+    joined report remains, the most restrictive cited level (fail closed, counted as unjoined). ``tlp`` is the least
+    of the R part, the restricted entries of other kinds, the claim levels and ``attribute_tlp``."""
+    open_r = [ref for ref in row.get("source_refs") or [] if is_report_ref(ref)]
+    entries = [p for p in (parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None]
+    r_levels = [levels.get(ref, "white") for ref in open_r] + [lvl for lvl, key in entries if is_report_ref(key)]
+    cited = open_r + [key for _lvl, key in entries if is_report_ref(key)]
+    if joined is not None and any(ref in levels for ref in cited):
+        stating = [ref for ref in joined if ref in cited]
+        if stating:
+            r_levels = [levels.get(ref, "white") for ref in stating]
+        else:
+            worst = most_restrictive(r_levels)
+            r_levels = [worst] if worst is not None else []
+    other = [lvl for lvl, key in entries if not is_report_ref(key)]
+    claims = [p[0] for p in (parse_entry(e) for e in row.get("claim_tlps") or []) if p is not None]
+    attribute = [row["attribute_tlp"]] if row.get("attribute_tlp") else []
+    return least_level(r_levels + other + claims + attribute)
+
+
+# --------------------------------------------------------------------------- #
+# The report-link join
+# --------------------------------------------------------------------------- #
+
+
+def stated_pair_match(
+    kind: Kind,
+    src: str,
+    trg: str,
+    *,
+    report: str = "_sj_rp",
+    start_link: str = "_sj_a",
+    end_link: str = "_sj_b",
+    ref_prefix: Optional[str] = None,
+) -> str:
+    """Cypher pattern and predicates (``<pattern> WHERE <predicates>``) of the reports that state a link of *kind*
+    from *src* to *trg*: a ``ThreatReport`` with an EdgeGuard-managed report link of each of the kind's two types to
+    the two ends (``STATING_JOIN``). It serves as a ``MATCH`` and inside a pattern comprehension. *ref_prefix*
+    limits it to one feed's records (``"alienvault_otx:"``). Double quotes only."""
+    if kind not in STATING_JOIN:
+        raise ValueError(f"stated_pair_match: no report join for {kind!r}")
+    start_type, end_type = STATING_JOIN[kind]
+    predicates = [f"{start_link}.edgeguard_managed = true", f"{end_link}.edgeguard_managed = true"]
+    if ref_prefix is not None:
+        if '"' in ref_prefix or "\\" in ref_prefix:
+            raise ValueError("stated_pair_match: ref_prefix holds a quote or backslash")
+        predicates.append(f'{report}.record_ref STARTS WITH "{ref_prefix}"')
+    return (
+        f"({src})<-[{start_link}:{start_type}]-({report}:{STATING_REPORT_LABEL})-[{end_link}:{end_type}]->({trg}) "
+        f"WHERE {' AND '.join(predicates)}"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# The levels map
+# --------------------------------------------------------------------------- #
+
+
+def _cy_list(values: Iterable[str]) -> str:
+    return "[" + ", ".join(f'"{v}"' for v in values) + "]"
+
+
+_WHITE_LEVELS = _cy_list(sorted(level for level in TLP_LEVELS if TLP_RANK[level] == TLP_RANK["white"]))
+
+# The report nodes whose level is not white, as ``record_ref`` and ``tlp`` (a null or unknown level included: it
+# counts as amber), one statement per label.
+LEVELS_QUERY = "\nUNION ALL\n".join(
+    f'MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND NOT coalesce(toLower(toString(n.tlp)), "") IN '
+    f"{_WHITE_LEVELS} RETURN n.record_ref AS record_ref, n.tlp AS tlp"
+    for label in sorted(set(REPORT_LABELS.values()))
+)
+# The number of report nodes of each report feed.
+FEEDS_WITH_NODES_QUERY = "\nUNION ALL\n".join(
+    f'MATCH (n:{REPORT_LABELS[feed]}) RETURN "{feed}" AS feed, count(n) AS nodes' for feed in REPORT_FEEDS
+)
+
+
+def missing_refs_query(feed: str) -> str:
+    """The distinct refs of *feed* on the ``SOURCED_FROM`` edges of the graph's items (report nodes left out) that
+    have no report node: what the levels map counts as amber. One statement per feed."""
+    if feed not in REPORT_LABELS:
+        raise ValueError(f"missing_refs_query: {feed!r} is not a report feed")
+    label = REPORT_LABELS[feed]
+    return (
+        f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
+        "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
+        "UNWIND coalesce(sf.source_refs, []) AS ref "
+        f'WITH DISTINCT ref WHERE ref STARTS WITH "{feed}:" '
+        f"AND NOT EXISTS {{ MATCH (:{label} {{record_ref: ref}}) }} "
+        "RETURN collect(ref) AS refs"
+    )
+
+
+MISSING_REFS_QUERIES: Dict[str, str] = {feed: missing_refs_query(feed) for feed in REPORT_FEEDS}
+
+# The report nodes whose level the settler has not yet carried to their links: the stamp ``link_tlp_settled``
+# differs from ``tlp``; a node without a stamp counts only when its level is not white.
+CHANGED_QUERY = "\nUNION ALL\n".join(
+    f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND ("
+    f'(n.link_tlp_settled IS NULL AND NOT coalesce(toLower(toString(n.tlp)), "") IN {_WHITE_LEVELS}) '
+    'OR (n.link_tlp_settled IS NOT NULL AND n.link_tlp_settled <> coalesce(n.tlp, ""))) '
+    "RETURN n.record_ref AS record_ref"
+    for label in sorted(set(REPORT_LABELS.values()))
+)
+
+
+def feed_refs_exist_query(feed: str) -> str:
+    """Whether *feed* has a ref on a ``SOURCED_FROM`` edge of the graph's items (report nodes left out): a report
+    feed without report nodes is reported (``[LINK-TLP-NO-REPORT-NODES]``) only when it has refs whose links keep
+    their write level."""
+    if feed not in REPORT_LABELS:
+        raise ValueError(f"feed_refs_exist_query: {feed!r} is not a report feed")
+    return (
+        f'RETURN EXISTS {{ MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
+        "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
+        f'AND any(ref IN coalesce(sf.source_refs, []) WHERE ref STARTS WITH "{feed}:") }} AS has_refs'
+    )
+
+
+FEED_REFS_EXIST_QUERIES: Dict[str, str] = {feed: feed_refs_exist_query(feed) for feed in REPORT_FEEDS}
+
+# The settler's stamp (build spec L1-6 item 6): ``link_tlp_settled`` takes the node's ``tlp`` on every EdgeGuard
+# report node the settler visited (``$changed``, the refs ``CHANGED_QUERY`` read) and on every one without a stamp.
+# Written only after every link type was settled; a node without ``tlp`` is stamped "" (``CHANGED_QUERY`` compares
+# with ``coalesce(tlp, "")``).
+STAMP_QUERIES: Dict[str, str] = {
+    label: (
+        f"MATCH (n:{label}) WHERE n.record_ref IS NOT NULL AND n.edgeguard_managed = true "
+        "AND (n.link_tlp_settled IS NULL OR n.record_ref IN $changed) "
+        'SET n.link_tlp_settled = coalesce(n.tlp, "") RETURN count(n) AS stamped'
+    )
+    for label in sorted(set(REPORT_LABELS.values()))
+}
+
+
+class LinkLevels(NamedTuple):
+    """The levels map of one run (``load_link_levels``).
+
+    ``levels``: report ref -> level, for every report node whose level is not white (an unknown level as amber).
+    ``missing``: per report feed that has report nodes, the refs on ``SOURCED_FROM`` edges without a node.
+    ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level."""
+
+    levels: Dict[str, str]
+    missing: Dict[str, List[str]]
+    feeds_without_nodes: Tuple[str, ...]
+
+    def as_param(self) -> Dict[str, str]:
+        """The ``$link_levels`` parameter: ``levels`` plus ``"amber"`` for every missing ref. A ref not in it is
+        white."""
+        out = dict(self.levels)
+        for refs in self.missing.values():
+            for ref in refs:
+                out.setdefault(ref, UNKNOWN_TLP_GATES_AS)
+        return out
+
+
+EMPTY_LINK_LEVELS = LinkLevels({}, {}, ())
+
+Run = Callable[[str, Dict[str, Any]], Sequence[Mapping[str, Any]]]
+
+
+def load_link_levels(run: Run) -> LinkLevels:
+    """Read the levels map: the report nodes above white, and, for each report feed that has report nodes, the refs
+    without a node. *run* executes one statement with its parameters and returns its records (``Neo4jClient.run``).
+    Raises what *run* raises: the caller decides what a failed read means."""
+    counts = {str(r.get("feed")): int(r.get("nodes") or 0) for r in run(FEEDS_WITH_NODES_QUERY, {})}
+    with_nodes = [feed for feed in REPORT_FEEDS if counts.get(feed, 0) > 0]
+    missing: Dict[str, List[str]] = {}
+    for feed in with_nodes:
+        refs: List[str] = []
+        for record in run(MISSING_REFS_QUERIES[feed], {}):
+            refs.extend(str(x) for x in (record.get("refs") or []) if x)
+        missing[feed] = sorted(set(refs))
+    levels: Dict[str, str] = {}
+    for record in run(LEVELS_QUERY, {}):
+        ref = record.get("record_ref")
+        if isinstance(ref, str) and ref:
+            levels[ref] = level_of(record.get("tlp"))
+    return LinkLevels(levels, missing, tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes))
+
+
+# --------------------------------------------------------------------------- #
+# Acceptance checks 17z1, 17z2, 18a and 18b (build spec L1-10)
+# --------------------------------------------------------------------------- #
+# One scan over every EdgeGuard link but the skipped types (``$skip_types``: a node's ``SOURCED_FROM`` edge and a
+# report's own links), limited to the links that carry a restricted list, ``claim_tlps``, a curated source or a ref of
+# a record that is not open. It projects types, counts and link ids (``src_uuid -> trg_uuid``), never a property
+# value of a node or a link. ``check_link_levels_params`` gives its parameters from the levels map.
+
+
+def _cy_as_list(expr: str) -> str:
+    """*expr* as a list (null as [], a scalar as a one-element list), with Cypher's own ``valueType``."""
+    return f'CASE WHEN {expr} IS NULL THEN [] WHEN valueType({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
+
+
+def _cy_parsed(var: str) -> str:
+    """Cypher map of a ``"<level>|<key>"`` entry: ``ok`` (a string with a level and a key around its first ``|``),
+    ``l`` (the level, lower case) and ``k`` (the key)."""
+    text = f"toString({var})"
+    level = f'split({text}, "{ENTRY_SEPARATOR}")[0]'
+    key = f"substring({text}, size({level}) + 1)"
+    return (
+        f'{{ok: {var} IS NOT NULL AND {text} CONTAINS "{ENTRY_SEPARATOR}" AND size(trim({level})) > 0 '
+        f"AND size({key}) > 0, l: toLower(trim({level})), k: {key}}}"
+    )
+
+
+_IS_R = "any(_ck_p IN $report_prefixes WHERE {x} STARTS WITH _ck_p)"
+_FEED = 'split({x}, ":")[0]'
+
+CHECK_LINK_LEVELS_QUERY = (
+    "MATCH ()-[r]->() WHERE r.edgeguard_managed = true AND NOT type(r) IN $skip_types "
+    "AND (r.restricted_refs IS NOT NULL OR r.restricted_event_ids IS NOT NULL OR r.claim_tlps IS NOT NULL "
+    f"OR (size($restricted_keys) > 0 AND any(x IN {_cy_as_list('r.source_refs')} WHERE x IN $restricted_keys)) "
+    f"OR any(s IN {_cy_as_list('r.sources')} WHERE s IN $curated)) "
+    f"WITH r, {_cy_as_list('r.source_refs')} AS refs, {_cy_as_list('r.restricted_refs')} AS entries, "
+    f"{_cy_as_list('r.claim_tlps')} AS claims, {_cy_as_list('r.sources')} AS sources, "
+    f"{_cy_as_list('r.restricted_event_ids')} AS revents "
+    f"WITH r, refs, entries, claims, sources, revents, [e IN entries | {_cy_parsed('e')}] AS pe, "
+    f"[c IN claims | {_cy_parsed('c')}] AS pc "
+    "WITH r, refs, entries, claims, sources, revents, pe, pc, [e IN pe | e.k] AS ekeys, [c IN pc | c.k] AS ckeys, "
+    "[c IN pc WHERE c.ok AND NOT c.l IN $public | c.k] AS closed_claims, "
+    "[c IN pc WHERE c.ok AND c.l IN $public | c.k] AS open_claims, "
+    "(r.tlp IS NULL OR toLower(toString(r.tlp)) IN $public) AS open_link "
+    "WITH r, refs, entries, claims, sources, revents, pe, pc, ekeys, ckeys, closed_claims, open_claims, open_link, "
+    f"[x IN refs WHERE {_IS_R.format(x='x')}] + [k IN ekeys WHERE {_IS_R.format(x='k')}] AS cited_r, "
+    "[x IN refs WHERE x IN $restricted_keys OR x IN closed_claims] AS named, [x IN refs WHERE x IN ekeys] AS both "
+    # 17z1: an open feed or campaign link that carries restricted_refs or cites a record that is not open
+    "WITH r, refs, entries, claims, sources, revents, pe, pc, ekeys, ckeys, closed_claims, open_claims, named, both, "
+    "type(r) IN $link_types AND open_link AND (r.restricted_refs IS NOT NULL OR any(x IN refs WHERE x IN "
+    "$restricted_keys)) AS z1, "
+    # (a campaign link carries no attribute_tlp or claim_tlps: its sources are those of the open evidence it rests on)
+    "(size(sources) = 0 OR (NOT type(r) IN $campaign_types AND all(x IN cited_r WHERE x IN $restricted_keys) "
+    "AND r.attribute_tlp IS NULL AND size(open_claims) = 0)) AS no_open, "
+    # 18a: the restricted lists and claim_tlps are well formed
+    "size([e IN pe WHERE NOT e.ok OR NOT e.l IN $restricted_levels]) AS bad_entries, "
+    f"size([e IN pe WHERE e.ok AND {_IS_R.format(x='e.k')} AND {_FEED.format(x='e.k')} IN $settle_feeds "
+    'AND e.l <> coalesce($link_levels[e.k], "white")]) AS level_mismatch, '
+    "size(ekeys) - size(apoc.coll.toSet(ekeys)) AS duplicate_keys, "
+    "((r.restricted_refs IS NOT NULL AND size(entries) = 0) OR (r.restricted_event_ids IS NOT NULL "
+    "AND size(revents) = 0) OR (r.claim_tlps IS NOT NULL AND size(claims) = 0)) AS empty_list, "
+    "(r.restricted_event_ids IS NOT NULL AND r.restricted_refs IS NULL) AS events_alone, "
+    "size(revents) > $max_events AS too_many_events, "
+    "size([c IN pc WHERE NOT c.ok OR NOT c.l IN $known_levels]) AS bad_claims, "
+    "size(ckeys) - size(apoc.coll.toSet(ckeys)) AS duplicate_claims, "
+    # 18b: the curated claims of a feed link (a campaign link carries its evidence's curated sources, not claims)
+    f'size([x IN refs WHERE {_FEED.format(x="x")} IN $curated AND x CONTAINS ":" AND NOT x IN ckeys]) + '
+    f"size([k IN ekeys WHERE {_FEED.format(x='k')} IN $curated AND NOT k IN ckeys]) AS unclaimed, "
+    'size([c IN pc WHERE c.ok AND ((c.l IN $public AND NOT (c.k IN refs OR (NOT c.k CONTAINS ":" '
+    "AND c.k IN sources))) OR (NOT c.l IN $public AND NOT c.k IN ekeys))]) AS misplaced_claims, "
+    f"size([s IN $curated WHERE (s IN sources) <> any(k IN open_claims WHERE {_FEED.format(x='k')} = s)]) "
+    "AS curated_sources_disagree, "
+    "(NOT type(r) IN $campaign_types AND (any(s IN sources WHERE s IN $curated) OR any(k IN ekeys WHERE "
+    f"{_FEED.format(x='k')} IN $curated) OR r.claim_tlps IS NOT NULL)) AS b, "
+    'coalesce(r.src_uuid + " -> " + r.trg_uuid, elementId(r)) AS ex '
+    "WITH r, ex, z1, z1 AND no_open AS z1_defect, named, both, "
+    "(size(entries) > 0 OR size(closed_claims) > 0 OR size(named) > 0) AS z2, "
+    "size(named) + size(both) > 0 AS z2_defect, "
+    "(r.restricted_refs IS NOT NULL OR r.restricted_event_ids IS NOT NULL OR r.claim_tlps IS NOT NULL) AS a, "
+    "bad_entries, level_mismatch, duplicate_keys, empty_list, events_alone, too_many_events, bad_claims, "
+    "duplicate_claims, b, unclaimed, misplaced_claims, curated_sources_disagree, "
+    "bad_entries + level_mismatch + size(both) + duplicate_keys + bad_claims + duplicate_claims > 0 OR empty_list "
+    "OR events_alone OR too_many_events AS a_defect, "
+    "unclaimed + misplaced_claims + duplicate_claims + curated_sources_disagree > 0 AS b_defect "
+    "RETURN type(r) AS type, count(*) AS scanned, "
+    "sum(CASE WHEN z1 THEN 1 ELSE 0 END) AS z1_judged, sum(CASE WHEN z1_defect THEN 1 ELSE 0 END) AS z1_defects, "
+    "collect(CASE WHEN z1_defect THEN ex END)[..5] AS z1_examples, "
+    "sum(CASE WHEN z2 THEN 1 ELSE 0 END) AS z2_judged, sum(CASE WHEN z2_defect THEN 1 ELSE 0 END) AS z2_defects, "
+    "sum(size(named)) AS z2_restricted_refs_named, sum(size(both)) AS z2_refs_in_both_lists, "
+    "collect(CASE WHEN z2_defect THEN ex END)[..5] AS z2_examples, "
+    "sum(CASE WHEN a THEN 1 ELSE 0 END) AS a_judged, sum(CASE WHEN a_defect THEN 1 ELSE 0 END) AS a_defects, "
+    "sum(bad_entries) AS a_bad_entries, sum(level_mismatch) AS a_level_mismatch, "
+    "sum(duplicate_keys) AS a_duplicate_keys, sum(CASE WHEN empty_list THEN 1 ELSE 0 END) AS a_empty_lists, "
+    "sum(CASE WHEN events_alone THEN 1 ELSE 0 END) AS a_events_without_refs, "
+    "sum(CASE WHEN too_many_events THEN 1 ELSE 0 END) AS a_too_many_events, sum(bad_claims) AS a_bad_claims, "
+    "sum(duplicate_claims) AS a_duplicate_claims, collect(CASE WHEN a_defect THEN ex END)[..5] AS a_examples, "
+    "sum(CASE WHEN b THEN 1 ELSE 0 END) AS b_judged, sum(CASE WHEN b AND b_defect THEN 1 ELSE 0 END) AS b_defects, "
+    "sum(CASE WHEN b THEN unclaimed ELSE 0 END) AS b_unclaimed, "
+    "sum(CASE WHEN b THEN misplaced_claims ELSE 0 END) AS b_misplaced_claims, "
+    "sum(CASE WHEN b THEN curated_sources_disagree ELSE 0 END) AS b_curated_sources_disagree, "
+    "collect(CASE WHEN b AND b_defect THEN ex END)[..5] AS b_examples "
+    "ORDER BY type"
+)
+
+# Check 12's breakdown: the restricted entries per link type, feed and level (counts only).
+CHECK_RESTRICTED_BREAKDOWN_QUERY = (
+    'MATCH ()-[r]->() WHERE r.restricted_refs IS NOT NULL AND type(r) <> "SOURCED_FROM" '
+    f"UNWIND {_cy_as_list('r.restricted_refs')} AS e "
+    f"WITH type(r) AS type, {_cy_parsed('e')} AS p "
+    f"RETURN type, {_FEED.format(x='p.k')} AS feed, p.l AS level, count(*) AS c ORDER BY type, feed, level"
+)
+
+
+def check_link_levels_params(levels: LinkLevels, skip_types: Sequence[str]) -> Dict[str, Any]:
+    """The parameters of ``CHECK_LINK_LEVELS_QUERY``: the levels map (``LinkLevels.as_param``), the refs it holds
+    at a level that is not open (the missing refs included, at amber), the report feeds that have report nodes, the
+    link types, the curated sources and the levels."""
+    param = levels.as_param()
+    return {
+        "skip_types": list(skip_types),
+        "link_levels": param,
+        "restricted_keys": sorted(ref for ref, level in param.items() if level not in PUBLIC_TLP),
+        "settle_feeds": [feed for feed in REPORT_FEEDS if feed not in levels.feeds_without_nodes],
+        "report_prefixes": list(REPORT_REF_PREFIXES),
+        "link_types": list(FEED_LINK_TYPES + CAMPAIGN_LINK_TYPES),
+        "campaign_types": list(CAMPAIGN_LINK_TYPES),
+        "curated": list(CURATED_SOURCES),
+        "public": sorted(PUBLIC_TLP),
+        "restricted_levels": sorted(level for level in TLP_LEVELS if level not in PUBLIC_TLP),
+        "known_levels": sorted(TLP_LEVELS),
+        "max_events": MAX_RESTRICTED_EVENT_IDS,
+    }

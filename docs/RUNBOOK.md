@@ -1418,13 +1418,13 @@ python scripts/import_curated_package.py PACKAGE.json --check-graph   # + per pr
 python scripts/import_curated_package.py PACKAGE.json --push          # create the MISP event (MISP_URL / MISP_API_KEY)
 ```
 
-The validation refuses the package (errors block `--push`) when its `source` is not a registered curated source (`source_type="curated"` in `src/source_registry.py`) or when it has no `tlp`. It rejects a single claim — listed as a warning, counted under `claims_skipped_by_reason` in the summary, never written to MISP — when the claim's source is not a registered curated source, its object id is malformed (technique `T1234` / `T1234.123`, tool `S1234`, CVE `CVE-YYYY-NNNN`), its predicate does not fit its subject, or it has no object. The package's TLP level is tagged on the event and on every attribute; it marks each claim's link (`r.tlp`) and the STIX relationship exported from it.
+The validation refuses the package (errors block `--push`) when its `source` is not a registered curated source (`source_type="curated"` in `src/source_registry.py`) or when it has no `tlp`. It rejects a single claim — listed as a warning, counted under `claims_skipped_by_reason` in the summary, never written to MISP — when the claim's source is not a registered curated source, its object id is malformed (technique `T1234` / `T1234.123`, tool `S1234`, CVE `CVE-YYYY-NNNN`), its predicate does not fit its subject, or it has no object. The package's TLP level is tagged on the event and on every attribute; it is each claim's level on its link (`claim_tlps`). The link's `tlp` is the least level of all its assertions (null for white or clear), and the STIX relationship exported from it is marked by the most restrictive of that `tlp` and its two ends.
 
 `--check-graph` only reads Neo4j (`NEO4J_URI` / `NEO4J_USER` / `NEO4J_PASSWORD`, optionally `NEO4J_DATABASE`). For each predicate it reports how many valid claims find both ends by the exact name or id the sync matches on, how many lack their subject or their object, and a sample of the missing names, so the package can be aligned with the graph before `--push`.
 
 The event is unpublished and visible to the creating organisation only. A fresh baseline removes it with the other EdgeGuard events: import it again afterwards.
 
-**After the sync.** A claim attaches only when both its subject and its object exist by exact canonical name or id. A link the claim creates gets the package's curated label (`curated_other` for a source without one) at 0.85; a link that already exists keeps its label and confidence and gains the claim's provenance. Each write logs `[CURATED] <attached> of <sent> curated claim(s) attached` (WARNING, with a sample of the missing names, when some did not attach), and the run summary adds `Curated package claims: <n> attached, <m> not attached`. Claims that did not attach are not errors and are not counted as relationships created. A run that lists a package event logs `[EVENT-ORDER] <n> curated package event(s) (<event ids>) are synced after the run's <m> other event(s), whose nodes their claims link`. A package event whose row in the MISP event listing carries no registered curated source tag is synced among the other events instead, in their size order: it logs `[CURATED-ORDER] event <id> sent <n> curated claim(s), <k> not attached, without being held back to the end of the run: …` (WARNING) and the run summary adds `Curated package claims sent by events not held back to the end of the run: <n>, <k> of them not attached`. Check the event's tags in MISP (the importer tags the event with the package source's `source:*` tag): without it, a rebuild of Neo4j from MISP can write the claims before the nodes they link. When some claims did not attach (`<k>` above 0), request a full sync, which attaches those whose ends now exist.
+**After the sync.** A claim attaches only when both its subject and its object exist by exact canonical name or id. A link the claim creates gets the package's curated label (`curated_other` for a source without one) at 0.85; a link that already has an open assertion keeps its label and confidence and gains the claim's provenance. An open claim (white, clear, green) goes to `sources` / `source_refs`, a claim at amber, amber+strict or red to `restricted_refs`; each claim's level is in `claim_tlps`, and the link's `tlp` is the least level of its assertions ([KNOWLEDGE_GRAPH.md § Relationship provenance](KNOWLEDGE_GRAPH.md#relationship-provenance-who-asserts-a-link)). Each write logs `[CURATED] <attached> of <sent> curated claim(s) attached` (WARNING, with a sample of the missing names, when some did not attach), and the run summary adds `Curated package claims: <n> attached, <m> not attached`. Claims that did not attach are not errors and are not counted as relationships created. A run that lists a package event logs `[EVENT-ORDER] <n> curated package event(s) (<event ids>) are synced after the run's <m> other event(s), whose nodes their claims link`. A package event whose row in the MISP event listing carries no registered curated source tag is synced among the other events instead, in their size order: it logs `[CURATED-ORDER] event <id> sent <n> curated claim(s), <k> not attached, without being held back to the end of the run: …` (WARNING) and the run summary adds `Curated package claims sent by events not held back to the end of the run: <n>, <k> of them not attached`. Check the event's tags in MISP (the importer tags the event with the package source's `source:*` tag): without it, a rebuild of Neo4j from MISP can write the claims before the nodes they link. When some claims did not attach (`<k>` above 0), request a full sync, which attaches those whose ends now exist.
 
 **Removing the layer without a re-feed.** Delete the package's event in MISP, then run on Neo4j (replace `<event id>` with the package's MISP event id, printed by `--push`):
 
@@ -1434,21 +1434,36 @@ MATCH ()-[r:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE|USES_MALWARE|USES_TOOL|EXPLOI
 WHERE r.match_type IN ['coreideas_curated', 'curated_other']
 DELETE r;
 
-// 2. Its entries on the links it did not create (those keep another source's label).
+// 2. Its entries on the links it did not create (those keep another source's label), open and restricted.
 MATCH ()-[r:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE|USES_MALWARE|USES_TOOL|EXPLOITS]->()
-WHERE any(s IN coalesce(r.sources, []) WHERE s IN ['coreideas', 'misp_galaxy', 'curated_other'])
-SET r.sources = [s IN r.sources WHERE NOT s IN ['coreideas', 'misp_galaxy', 'curated_other']],
+WHERE r.claim_tlps IS NOT NULL
+   OR any(s IN coalesce(r.sources, []) WHERE s IN ['coreideas', 'misp_galaxy', 'curated_other'])
+WITH r, [e IN coalesce(r.restricted_refs, [])
+         WHERE NOT split(substring(e, size(split(e, '|')[0]) + 1), ':')[0]
+                   IN ['coreideas', 'misp_galaxy', 'curated_other']] AS kept,
+     [s IN coalesce(r.sources, []) WHERE NOT s IN ['coreideas', 'misp_galaxy', 'curated_other']] AS open_sources
+WITH r, kept, open_sources,
+     [e IN coalesce(r.restricted_event_ids, []) WHERE e <> '<event id>'] AS kept_events,
+     [e IN kept | toLower(split(e, '|')[0])] AS kept_levels
+SET r.sources = open_sources,
     r.source_refs = [x IN coalesce(r.source_refs, [])
                      WHERE NOT split(x, ':')[0] IN ['coreideas', 'misp_galaxy', 'curated_other']],
-    r.misp_event_ids = [e IN coalesce(r.misp_event_ids, []) WHERE e <> '<event id>']
-REMOVE r.tlp;
+    r.misp_event_ids = [e IN coalesce(r.misp_event_ids, []) WHERE e <> '<event id>'],
+    r.restricted_refs = CASE WHEN size(kept) = 0 THEN null ELSE kept END,
+    r.restricted_event_ids = CASE WHEN size(kept) = 0 OR size(kept_events) = 0 THEN null ELSE kept_events END,
+    r.tlp = CASE WHEN size(kept) > 0 AND size(open_sources) = 0 AND r.attribute_tlp IS NULL
+                 THEN CASE WHEN 'amber' IN kept_levels THEN 'amber'
+                           WHEN 'amber+strict' IN kept_levels THEN 'amber+strict'
+                           ELSE 'red' END
+                 ELSE r.tlp END
+REMOVE r.claim_tlps;
 ```
 
-Only curated claims set `r.tlp` on these five types, so step 2 removes it. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
+Step 2 never makes a link looser than before. A link whose only open assertion was a package claim, and that still carries another source's restricted record, takes the least level of those records, so the API does not list it as open. Every other link keeps its `r.tlp`: another source's record may still give it a level. A restricted list left empty is removed, not stored as `[]`. Then request a full sync ([Requesting a full MISP → Neo4j sync](#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)): it writes every link row again and computes each link's `tlp` from what remains. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
 
 A claim may name a technique id ATT&CK revoked (`T1086`): the validation accepts it, lists it under `revoked_technique_ids` with its successor and warns, the claim goes to MISP as written, and the sync links it to the successor (see "Rebuilding the ATT&CK revoked-id map" below).
 
-In Neo4j the claims are relationships like any other: the API routes that traverse relationships (for example `GET /actors/{name}/summary` and `/graph/explore`) and the STIX bundles expose them (a STIX relationship names the curated source in `x_edgeguard_sources` and is marked with at least the package's TLP level; `x_edgeguard_match_type` shows the curated label only on a link the package created). No export filter by source exists, so import a package only on an instance whose API consumers may receive its claims.
+In Neo4j the claims are relationships like any other: the API routes that traverse relationships (for example `GET /actors/{name}/summary` and `/graph/explore`) and the STIX bundles expose them (a STIX relationship names an open claim's curated source in `x_edgeguard_sources`; a claim at amber, amber+strict or red is not named there, and the relationship is marked by the most restrictive of the link's `tlp` and its two ends, so a link that a white claim also asserts is exported white without the restricted claim; `x_edgeguard_match_type` shows the curated label only on a link the package created). No export filter by source exists, so import a package only on an instance whose API consumers may receive its claims.
 
 ## Canonical threat-actor reference
 
@@ -1817,6 +1832,19 @@ The sync reads every event's Event Reports right after the event's fetch (the ev
   ```
 - **DEBUG logging.** A DEBUG root level does not open the `pymisp` logger: PyMISP's DEBUG lines hold whole MISP answers (Event Report contents, amber records) and the request headers (the API key), so EdgeGuard pins it to WARNING. `EDGEGUARD_PYMISP_DEBUG=1` lifts it for a debug session whose logs stay private.
 
+## Feed-link levels (the settler)
+
+A link built from records keeps its open and restricted records apart ([KNOWLEDGE_GRAPH.md § Relationship provenance](KNOWLEDGE_GRAPH.md#relationship-provenance-who-asserts-a-link)). After the report phase, each sync runs the settler: it reads the levels map again (the report nodes above white, and the refs on the items' `SOURCED_FROM` edges whose report node is missing, which count as amber), visits every feed and campaign link with a restricted report entry or a ref of a report node whose level changed since the last settle (or of a missing node), moves each report ref between `source_refs` and `restricted_refs` by its node's level, recomputes `tlp`, and stamps those report nodes (`link_tlp_settled`). Full and incremental runs work the same way.
+
+- **Signals.** INFO `[LINK-TLP] levels map: <n> report ref(s) above white; <m> ref(s) without a report node; feeds without report nodes: <feeds>` at the start of the run, and after the report phase INFO `[LINK-TLP] settled <n> link(s); <r> ref(s) restricted; <o> opened; <m> missing ref(s) by feed (alienvault_otx <n>, cisa_ics <n>); <u> link(s) without a stating report (fail closed); <k> report-feed row(s) without a ref (attribute level)`. The last count is the link rows of OTX or CISA ICS that named no record of their feed (expected 0); such a row is kept at its attribute's level. The gauges `edgeguard_sync_link_tlp_*` and `edgeguard_sync_link_rows_report_feed_without_ref` hold the same counts ([PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md)). Lines hold counts, refs, uuids and error types only, never a title, a description or a node name.
+- **`[LINK-TLP-FAILED] stage=<levels|visit|stamp> <error type>`** (ERROR; a visit names its link type, `rel_type=<type>`). The step counts in `link_tlp_errors` and the run fails: `last_sync` stays, no report node is stamped, and the next run settles every link again. A `BatchFailed` visit is an `apoc.periodic.iterate` batch that failed (the error text stays out of the log; Neo4j's own log has it). Check that Neo4j is up and has heap to spare, then let the next scheduled run retry; a failure at `stage=levels` at the start of the run leaves every row at its own provisional level, which the settler of a later run corrects.
+- **`[LINK-TLP-NO-REPORT-NODES] <feed>: its refs keep their write level`** (ERROR, the run does not fail). The feed has refs on the items' `SOURCED_FROM` edges but no report node, so a missing node cannot mean a deleted record: its links keep the levels the sync wrote. After a fresh baseline every report feed must have report nodes first (INV-7, checks 17h and 17c); look at the `[REPORT-SYNC]` line of the same run for rows that did not bind, and fix that.
+- **A record deleted in MISP** loses its report node in the report phase; its ref stays on the items' `SOURCED_FROM` edges, so the settler of the same run names it `amber|<ref>` on every link, and a link with no other assertion turns amber. It stays so until the next wipe and fresh baseline.
+- **Where to look.**
+  ```bash
+  docker logs edgeguard_airflow 2>&1 | grep -F -e '[LINK-TLP' | tail -20
+  ```
+
 ---
 
 ## Report text in MISP's logs
@@ -1844,10 +1872,12 @@ MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with i
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — Removing the curated layer: step 2 removes a restricted event list it leaves empty (it stored `[]`, which 18a fails), and a link whose only open assertion was a package claim and that keeps another source's restricted record takes the least level of those records (it kept a null `tlp`, so the API listed it as open until the full sync).
+- 2026-11-29 — Feed-link levels: new section "Feed-link levels (the settler)" (`[LINK-TLP]`, with the report-feed rows without a ref, `[LINK-TLP-FAILED]`, `[LINK-TLP-NO-REPORT-NODES]`). Importing a curated package: a claim at amber, amber+strict or red goes to `restricted_refs`, and the STIX relationship is marked by the link's least level (it was at least the package's level); removing the layer also drops the curated entries of `restricted_refs` and `claim_tlps`, keeps `tlp`, and a full sync computes it again.
 - 2026-11-29 — Checking the links: 17p and `verify_report_links.py` count per type the malware family and actor links whose names they compared (`cited_names_compared`).
 - 2026-11-28 — Descriptions and raw MISP data: `Vulnerability` is not among the labels with a ranked description or MISP provenance; the check `descriptions_name_their_source` judges CVE, Malware, ThreatActor, Technique, Tactic and Tool, and `vulnerability_schema` judges the label.
 - 2026-11-28 — MISP → Neo4j sync schedule: daily at 03:00 UTC, one hour after the daily collection (was every 72 hours); the guard skips a run only when the last sync started at or after the latest 02:00 UTC (was within 24 hours of the last sync start); a `last_sync` later than now is treated as an unreadable state file; latency, deploy and alert text for the daily schedule; `EdgeGuardNeo4jSyncStale` 57 hours (was 122), `misp_to_neo4j` 33 hours (was 98) and the new `EdgeGuardNeo4jSyncRunFailed` for a failed task of a run. Baseline-day protocol: no baseline while a sync run is running, and the sync DAG is unpaused after the checks on the baseline's graph. Requesting a full sync: a request that cannot succeed fails its runs back to back.

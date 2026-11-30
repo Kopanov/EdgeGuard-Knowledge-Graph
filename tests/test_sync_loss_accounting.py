@@ -278,8 +278,8 @@ def test_fully_successful_relationship_batch_reports_zero_failed():
 def test_sync_records_relationships_failed_with_a_warning(monkeypatch, caplog):
     monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
     neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp": RelationshipBatchResult(
-        len(chunk) - 1, 1
+    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: (
+        RelationshipBatchResult(len(chunk) - 1, 1)
     )
     sync = rm.MISPToNeo4jSync(neo4j_client=neo)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
@@ -296,7 +296,7 @@ def test_plain_int_batch_results_record_no_relationship_failures(monkeypatch, ca
     """Control: an ``int`` return (older client or test double) carries no failure information."""
     monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
     neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp": len(chunk)
+    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: len(chunk)
     sync = rm.MISPToNeo4jSync(neo4j_client=neo)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
         assert sync._create_relationships([_actor_employs(i) for i in range(5)], "misp") == 5
