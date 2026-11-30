@@ -518,6 +518,7 @@ def test_the_checks_find_each_defect(client, raw_driver, monkeypatch):
     for name, tid, props in (
         ("itmalware2", "T1566", {"sources": ["alienvault_otx"], "source_refs": [W2]}),  # W missing, W2 not stating
         ("itmalware3", "T1059", {"sources": ["alienvault_otx"], "source_refs": [W]}),  # no report states it
+        ("itmalware2", "T1059", {"sources": ["alienvault_otx"], "source_refs": [W]}),  # W states another technique
         ("itmalware4", "T1566", {"sources": [], "source_refs": [W]}),  # an open stating report, no OTX in sources
         ("itmalware5", "T1566", {"sources": ["alienvault_otx"], "source_refs": [G]}),  # green alone, no tlp
     ):
@@ -548,9 +549,9 @@ def test_the_checks_find_each_defect(client, raw_driver, monkeypatch):
     )
     assert sorted(detail["examples"]) == ["u-m -> T1566", "u-m2 -> T1566"]
     ok, detail = checks["19b"]
-    assert ok is False and detail["judged_links"] == 4 and detail["defects"] == 3
-    assert (detail["unsupported"], detail["cites_a_non_stating_record"], detail["sources_disagree"]) == (1, 2, 2)
-    assert sorted(detail["examples"]) == ["u-m2 -> T1566", "u-m3 -> T1059", "u-m4 -> T1566"]
+    assert ok is False and detail["judged_links"] == 5 and detail["defects"] == 4
+    assert (detail["unsupported"], detail["cites_a_non_stating_record"], detail["sources_disagree"]) == (2, 3, 3)
+    assert sorted(detail["examples"]) == ["u-m2 -> T1059", "u-m2 -> T1566", "u-m3 -> T1059", "u-m4 -> T1566"]
     assert checks["held"][0] is None
     ok, detail = checks["18c"]
     assert ok is False and (detail["mismatched"], detail["tlp_without_cause"]) == (1, 1)
