@@ -465,11 +465,13 @@ def _reported_cited_set(rel_var: str = "r") -> str:
     OTX assertions: the union of the stating report links' ``cited_ids`` of the open reports, of every stating report
     when no open one states it; null when empty. On a link with other assertions: the stored ids plus the open reports'
     (never removed: ATT&CK's, the curated rows' and the reports' cannot be told apart); the first open assertion on a
-    link that had none replaces them."""
+    link that had none replaces them. The technique's own id is never one of them (``r.cited_ids`` names the revoked
+    ids the sources cited): a report that states a revoked id and its successor carries both in its report link's
+    ``cited_ids``."""
     r = rel_var
 
     def union(stated: str) -> str:
-        return f"reduce(_ca = [], _cs IN {stated} | _ca + _cs.cited)"
+        return f"reduce(_ca = [], _cs IN {stated} | _ca + [_cx IN _cs.cited WHERE _cx <> t.mitre_id])"
 
     def nullable(values: str) -> str:
         return f"CASE WHEN size({values}) = 0 THEN null ELSE {_sorted_set(values)} END"

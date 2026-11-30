@@ -654,12 +654,16 @@ def test_a_report_that_stops_stating_the_pair_leaves_the_link(client, raw_driver
 
 
 def test_a_revoked_id_reaches_the_successor_with_its_cited_id(client, raw_driver, monkeypatch):
-    _reports(client, raw_driver, [W3, A, W])
+    _reports(client, raw_driver, [W3, A, W, W4])
     # The report link writer translates T1562.001 to T1685 and keeps the stated id (report_links._techniques).
     _state(raw_driver, W3, "T1685", cited=["T1562.001"])
+    # A report that states the revoked id and its successor: its report link cites both, the derived link only the
+    # revoked id (r.cited_ids names the revoked ids the sources cited).
+    _state(raw_driver, W4, "T1685", malware="itmalware3", cited=["T1562.001", "T1685"])
     _build(monkeypatch)
     r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1685")
     assert (r["source_refs"], r["cited_ids"], r.get("tlp")) == ([W3], ["T1562.001"], None)
+    assert _one(raw_driver, MAL_TECH, name="itmalware3", tid="T1685")["cited_ids"] == ["T1562.001"]
     # An amber report states T1562.001 and a white one T1685 itself: the open link names no cited id.
     _state(raw_driver, A, "T1685", malware="itmalware2", cited=["T1562.001"])
     _state(raw_driver, W, "T1685", malware="itmalware2", cited=None)

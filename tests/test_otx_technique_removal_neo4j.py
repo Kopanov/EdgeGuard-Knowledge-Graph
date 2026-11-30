@@ -415,6 +415,14 @@ def test_what_the_removal_never_touches(client, raw_driver, monkeypatch):
         "CREATE (s)-[r:IMPLEMENTS_TECHNIQUE]->(t) SET r += $props",
         props={**otx, "edgeguard_managed": True, "match_type": "misp_attribute_tag", "confidence_score": 0.5},
     )
+    # A report of another source with EdgeGuard report links states (itmalware2, T1566): it does not count.
+    _create(
+        raw_driver,
+        f"CREATE (rp:ThreatReport:{LABEL} {{record_ref: 'other_feed:r1', tlp: 'white', links_pending: false}}) "
+        f"WITH rp MATCH (m:Malware:{LABEL} {{name: 'itmalware2'}}), (t:Technique:{LABEL} {{mitre_id: 'T1566'}}) "
+        "MERGE (rp)-[:REPORTS_MALWARE {edgeguard_managed: true}]->(m) "
+        "MERGE (rp)-[:REPORTS_TECHNIQUE {edgeguard_managed: true}]->(t)",
+    )
     partner_before = rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
     with _caplog_info() as records:
         _build(monkeypatch)
