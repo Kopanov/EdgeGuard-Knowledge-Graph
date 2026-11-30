@@ -1440,18 +1440,26 @@ WHERE r.claim_tlps IS NOT NULL
    OR any(s IN coalesce(r.sources, []) WHERE s IN ['coreideas', 'misp_galaxy', 'curated_other'])
 WITH r, [e IN coalesce(r.restricted_refs, [])
          WHERE NOT split(substring(e, size(split(e, '|')[0]) + 1), ':')[0]
-                   IN ['coreideas', 'misp_galaxy', 'curated_other']] AS kept
-SET r.sources = [s IN coalesce(r.sources, []) WHERE NOT s IN ['coreideas', 'misp_galaxy', 'curated_other']],
+                   IN ['coreideas', 'misp_galaxy', 'curated_other']] AS kept,
+     [s IN coalesce(r.sources, []) WHERE NOT s IN ['coreideas', 'misp_galaxy', 'curated_other']] AS open_sources
+WITH r, kept, open_sources,
+     [e IN coalesce(r.restricted_event_ids, []) WHERE e <> '<event id>'] AS kept_events,
+     [e IN kept | toLower(split(e, '|')[0])] AS kept_levels
+SET r.sources = open_sources,
     r.source_refs = [x IN coalesce(r.source_refs, [])
                      WHERE NOT split(x, ':')[0] IN ['coreideas', 'misp_galaxy', 'curated_other']],
     r.misp_event_ids = [e IN coalesce(r.misp_event_ids, []) WHERE e <> '<event id>'],
     r.restricted_refs = CASE WHEN size(kept) = 0 THEN null ELSE kept END,
-    r.restricted_event_ids = CASE WHEN size(kept) = 0 THEN null
-                             ELSE [e IN coalesce(r.restricted_event_ids, []) WHERE e <> '<event id>'] END
+    r.restricted_event_ids = CASE WHEN size(kept) = 0 OR size(kept_events) = 0 THEN null ELSE kept_events END,
+    r.tlp = CASE WHEN size(kept) > 0 AND size(open_sources) = 0 AND r.attribute_tlp IS NULL
+                 THEN CASE WHEN 'amber' IN kept_levels THEN 'amber'
+                           WHEN 'amber+strict' IN kept_levels THEN 'amber+strict'
+                           ELSE 'red' END
+                 ELSE r.tlp END
 REMOVE r.claim_tlps;
 ```
 
-Step 2 leaves each link's `r.tlp` as it is, so no link is looser than before; another source's record may still give a link a level. Then request a full sync ([Requesting a full MISP → Neo4j sync](#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)): it writes every link row again and computes each link's `tlp` from what remains. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
+Step 2 never makes a link looser than before. A link whose only open assertion was a package claim, and that still carries another source's restricted record, takes the least level of those records, so the API does not list it as open. Every other link keeps its `r.tlp`: another source's record may still give it a level. A restricted list left empty is removed, not stored as `[]`. Then request a full sync ([Requesting a full MISP → Neo4j sync](#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)): it writes every link row again and computes each link's `tlp` from what remains. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
 
 A claim may name a technique id ATT&CK revoked (`T1086`): the validation accepts it, lists it under `revoked_technique_ids` with its successor and warns, the claim goes to MISP as written, and the sync links it to the successor (see "Rebuilding the ATT&CK revoked-id map" below).
 
@@ -1864,10 +1872,11 @@ MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with i
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — Removing the curated layer: step 2 removes a restricted event list it leaves empty (it stored `[]`, which 18a fails), and a link whose only open assertion was a package claim and that keeps another source's restricted record takes the least level of those records (it kept a null `tlp`, so the API listed it as open until the full sync).
 - 2026-11-29 — Feed-link levels: new section "Feed-link levels (the settler)" (`[LINK-TLP]`, with the report-feed rows without a ref, `[LINK-TLP-FAILED]`, `[LINK-TLP-NO-REPORT-NODES]`). Importing a curated package: a claim at amber, amber+strict or red goes to `restricted_refs`, and the STIX relationship is marked by the link's least level (it was at least the package's level); removing the layer also drops the curated entries of `restricted_refs` and `claim_tlps`, keeps `tlp`, and a full sync computes it again.
 - 2026-11-29 — Checking the links: 17p and `verify_report_links.py` count per type the malware family and actor links whose names they compared (`cited_names_compared`).
 - 2026-11-28 — Descriptions and raw MISP data: `Vulnerability` is not among the labels with a ranked description or MISP provenance; the check `descriptions_name_their_source` judges CVE, Malware, ThreatActor, Technique, Tactic and Tool, and `vulnerability_schema` judges the label.

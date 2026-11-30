@@ -18,6 +18,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -971,3 +972,114 @@ def test_check_12_accepts_a_link_whose_only_assertions_are_restricted(client, ra
     assert [r for r in unsourced if r["type"] == "INDICATES"] == []
     assert [r for r in bare if r["type"] == "INDICATES"] == [{"type": "INDICATES", "c": 1}]
     assert breakdown == [{"type": "INDICATES", "feed": "alienvault_otx", "level": "amber", "c": 1}]
+
+
+# --------------------------------------------------------------------------- RUNBOOK: removing the curated layer
+
+RUNBOOK = TESTS.parent / "docs" / "RUNBOOK.md"
+PACKAGE_EVENT = "31"  # _claim's event
+
+
+def _runbook_layer_removal():
+    """The two statements of the RUNBOOK's "Removing the layer without a re-feed", as the document gives them, for
+    the package event of the fixture."""
+    text = RUNBOOK.read_text(encoding="utf-8")
+    start = text.index("**Removing the layer without a re-feed.**")
+    block = re.search(r"```cypher\n(.*?)```", text[start:], re.S)
+    assert block is not None
+    statements = [s.strip() for s in block.group(1).replace("<event id>", PACKAGE_EVENT).split(";") if s.strip()]
+    assert len(statements) == 2, statements
+    return statements
+
+
+def _remove_layer(raw_driver):
+    with raw_driver.session() as session:
+        for statement in _runbook_layer_removal():
+            session.run(statement).consume()
+
+
+def test_removing_the_curated_layer_closes_a_link_left_with_restricted_records_only(client, raw_driver, monkeypatch):
+    """A link an open OTX record and a white package claim assert keeps the OTX label. The record then turns amber
+    (the settler moves it to the restricted lists; the white claim keeps the link open). After the RUNBOOK removal
+    only the amber record is left: the link takes its level, so the API gates and 17z1 see it as restricted."""
+    from test_link_tlp_sync_neo4j import _claim
+
+    from campaign_evidence import open_tlp
+
+    _reports(client, raw_driver)
+    _write(client, [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "11", "white")])
+    _write(client, [_claim("coreideas", "c1", "white", event=PACKAGE_EVENT)])
+    actor_tech = f"(:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
+    before = _one(raw_driver, actor_tech)
+    assert before["match_type"] == "otx_pulse" and before.get("tlp") is None
+    _retag(client, raw_driver, "ThreatReport", WHITE, _we, _wt, "amber")
+    _settle(client)
+    settled = _one(raw_driver, actor_tech)
+    assert settled["restricted_refs"] == [f"amber|{W}"] and settled["source_refs"] == ["coreideas:c1"]
+    assert settled.get("tlp") is None, "the white claim keeps the link open"
+
+    _remove_layer(raw_driver)
+    after = _one(raw_driver, actor_tech)
+    assert after["tlp"] == "amber"
+    assert (after["sources"], after["source_refs"]) == ([], [])
+    assert after["restricted_refs"] == [f"amber|{W}"]
+    assert "claim_tlps" not in after
+    assert PACKAGE_EVENT not in after["misp_event_ids"]
+    assert PACKAGE_EVENT not in (after.get("restricted_event_ids") or [])
+    with raw_driver.session() as session:
+        listed = session.run(f"MATCH {actor_tech} WHERE {open_tlp('r')} RETURN count(r) AS c").single()["c"]
+    assert listed == 0, "the API gates leave the link out"
+    assert_checks_pass(raw_driver, monkeypatch)
+
+
+def test_removing_the_curated_layer_stores_no_empty_restricted_list(client, raw_driver, monkeypatch):
+    """A restricted record of another source stays, but the package event was the only restricted event left: the
+    list is removed, not stored as [] (18a fails an empty list). An open record of another source keeps the link's
+    level as it was; a red and an amber+strict record leave amber+strict."""
+    from test_link_tlp_sync_neo4j import _claim
+
+    _reports(client, raw_driver)
+    _write(
+        client,
+        [
+            _row("IMPLEMENTS_TECHNIQUE", "itmalware", TECHNIQUE, A, "12", "amber"),
+            _claim("coreideas", "c1", "amber", rel_type="IMPLEMENTS_TECHNIQUE", event=PACKAGE_EVENT),
+        ],
+    )
+    _write(
+        client,
+        [
+            _row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, G, "13", "green"),
+            _claim("coreideas", "c2", "white", event=PACKAGE_EVENT),
+        ],
+    )
+    partner_rows = [
+        dict(
+            _row("EMPLOYS_TECHNIQUE", None, MALWARE, None, ev, level, source=src, match_type="x"),
+            rel_type="USES_MALWARE",
+        )
+        for ev, level, src in (("14", "red", "misp"), ("15", "amber+strict", "threatfox"))
+    ]
+    _write(client, [*partner_rows, _claim("coreideas", "c3", "white", rel_type="USES_MALWARE", event=PACKAGE_EVENT)])
+    mal_tech = MAL_TECH
+    actor_tech = f"(:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
+    actor_mal = f"(:ThreatActor:{LABEL})-[r:USES_MALWARE]->(:Malware:{LABEL} {{name: 'itmalware'}})"
+    with raw_driver.session() as session:
+        # The amber record's own event is not on the link (as for a row whose event the writer did not know).
+        session.run(f"MATCH {mal_tech} SET r.restricted_event_ids = [$e]", e=PACKAGE_EVENT).consume()
+        # The white claim was the first open assertion, so it gave the curated label; a link another source labelled
+        # first keeps that label (step 1 would delete a link with the curated label).
+        session.run(f"MATCH {actor_mal} SET r.match_type = 'x'").consume()
+    level_before = _one(raw_driver, actor_tech).get("tlp")
+
+    _remove_layer(raw_driver)
+    mal = _one(raw_driver, mal_tech)
+    assert mal["restricted_refs"] == [f"amber|{A}"]
+    assert "restricted_event_ids" not in mal, "removed, not stored as []"
+    assert mal["tlp"] == "amber"
+    actor = _one(raw_driver, actor_tech)
+    assert actor["sources"] == ["alienvault_otx"] and actor["source_refs"] == [G]
+    assert actor.get("tlp") == level_before, "an open record of another source is left: the level is kept"
+    uses = _one(raw_driver, actor_mal)
+    assert uses["tlp"] == "amber+strict"
+    assert_checks_pass(raw_driver, monkeypatch)
