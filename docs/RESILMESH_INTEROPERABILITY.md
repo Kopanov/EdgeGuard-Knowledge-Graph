@@ -230,7 +230,9 @@ record ids, e.g. `alienvault_otx:<pulse id>`, `threatfox:<IOC id>`, `mitre_attck
 link (`source_report`, `otx_pulse_attribute`) names its one record instead (`r.source_refs = [record_ref]`, SET on every
 write), and is replaced when the record is revised. An OTX technique link (`otx_pulse` `EMPLOYS_TECHNIQUE` /
 `IMPLEMENTS_TECHNIQUE`) names exactly the reports that state its pair; a record that is not open is in `r.restricted_refs`, never in the
-open lists, so an amber link has empty `sources`, `source_refs` and `misp_event_ids` and carries `r.tlp`.
+open lists, so an amber link has empty `sources`, `source_refs` and `misp_event_ids` and carries `r.tlp`. A partner's own
+`EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` link (without `edgeguard_managed`) on a pair an OTX report states is left to the
+partner: the build never changes or deletes it and writes no EdgeGuard link beside it.
 No edge EdgeGuard writes carries the label `misp_cooccurrence`.
 
 ### 3.2.x STIX 2.1 timestamp semantics
@@ -847,7 +849,7 @@ _Last updated: 2026-11-30_
 
 ## History
 
-- 2026-11-30 — OTX technique links (`otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE`, §3.2 and §3.2.2): derived from the report links of one OTX report (not from `reported_techniques`); their OTX refs are exactly the stating reports, and a link only restricted reports state is amber with empty open lists.
+- 2026-11-30 — OTX technique links (`otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE`, §3.2 and §3.2.2): derived from the report links of one OTX report (not from `reported_techniques`); their OTX refs are exactly the stating reports, and a link only restricted reports state is amber with empty open lists; a partner's technique link on such a pair is left to the partner.
 - 2026-11-29 — TLP: a link the sync writes from feed records or curated claims carries `r.tlp`, the least level of its assertions (none when one is white or clear; a restricted curated claim raised the link's level); the links the relationship build derives set none of their own yet. A relationship the merges collapse from links built from records takes the least restrictive `r.tlp` of the group (it took the most restrictive).
 - 2026-11-29 — §3.3 and the REST endpoints: the actor summary, `/graph/explore`, `/search/indicator` and the alert enrichment read open links and open campaigns only; a restricted claim or campaign is neither listed nor counted. `/zone/{zone}`, `POST /query` and the GraphQL `campaigns` list leave out a restricted campaign. A report's own links carry `r.tlp` too.
 - 2026-11-28 — §3.4: only an index on `Vulnerability(cve_id)` alone serves the `REFERS_TO` job and passes `vulnerability_schema`, a composite one does not; STIX coverage: a finding and its CVE share one `vulnerability`.

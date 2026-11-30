@@ -305,21 +305,26 @@ def _cited_set(var: str) -> str:
 #   so does a write on a link with no open assertion.
 # * Steps 5b and 6b (OTX): a pair (n, t) is linked when one ``alienvault_otx`` ``ThreatReport`` has an EdgeGuard
 #   ``REPORTS_ACTOR`` (``REPORTS_MALWARE``) to n and an EdgeGuard ``REPORTS_TECHNIQUE`` to t
-#   (``link_tlp.stated_pair_match``). A partner's report edge (no marker) states nothing. The report link already ends
-#   at the successor of a revoked id and keeps the stated id in its ``cited_ids``, so these steps read neither
-#   ``reported_techniques`` nor ``$revoked``. Each build replaces the link's OTX part with the stating reports, one R
-#   assertion per report at its level in the levels map: the stored OTX refs, OTX restricted entries and the events of
-#   ``otx_ev(n)`` (the events on n's ``alienvault_otx`` ``SOURCED_FROM`` edges, the events of every report linked to n,
-#   and the events of the reports the link cites now) go first; on a link with an ATT&CK part the ATT&CK assertions are
-#   added again (``prov_with(n, MITRE_FEEDS)``), so an event both feeds carry stays. Curated claims and tag rows stay as
-#   stored.
-# * The removal (build spec L2-5, after each upsert of 5b and 6b): a link of the kind with an OTX part that no report
-#   states any more loses that part, on a covered node only (``link_tlp.otx_node_covered``). A link with only OTX
-#   provenance and the ``otx_pulse`` label, no curated claim and no other open feed assertion is deleted (B1); every
-#   other such link keeps its other parts and loses the OTX part (B2, the upsert's pieces with no stating report), and
-#   an ``otx_pulse`` label is replaced from what remains. A link with only OTX provenance that B1 may not delete is left
-#   alone and counted. The removal runs only when the upsert succeeded, and not when it would remove more than
-#   ``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` of the kind's OTX links (the step then fails).
+#   (``link_tlp.stated_pair_match``). A partner's report edge (no marker) states nothing, and a pair a partner's link
+#   of the kind already joins (no marker) is left to the partner: never matched, changed or deleted, and it gets no
+#   EdgeGuard link (check 19a counts it apart). The report link already ends at the successor of a revoked id and keeps
+#   the stated id in its ``cited_ids``, so these steps read neither ``reported_techniques`` nor ``$revoked``. Each build
+#   replaces the link's OTX part with the stating reports, one R assertion per report at its level in the levels map:
+#   the stored OTX refs, OTX restricted entries (``alienvault_otx:`` keys; an OTX row without a ref stays) and the
+#   events of ``otx_ev(n)`` (the events on n's ``alienvault_otx`` ``SOURCED_FROM`` edges, the events of every report
+#   linked to n, and the events of the reports the link cites now) go first; on a link with an ATT&CK part the ATT&CK
+#   assertions are added again (``prov_with(n, MITRE_FEEDS)``), so an event both feeds carry stays. Curated claims and
+#   tag rows stay as stored. The events of a dropped restricted entry never move to the open list
+#   (``split_with``'s ``restricted_events_follow_entries``).
+# * The removal (build spec L2-5, after each upsert of 5b and 6b): a link of the kind with an OTX part
+#   (``link_tlp.otx_part``) that no report states any more loses that part, on a covered node only
+#   (``link_tlp.otx_node_covered``). A link with only OTX report assertions and the ``otx_pulse`` label, no curated
+#   claim and no other feed assertion is deleted (B1); every other such link keeps its other parts and loses the OTX
+#   part (B2, the upsert's pieces with no stating report), and an ``otx_pulse`` label is replaced from what remains. A
+#   link with only OTX provenance and another label, and a link whose strip would change nothing (its OTX part is an
+#   OTX row without a ref), are left alone and counted. The removal runs only when the upsert succeeded, and not when
+#   it would remove more than ``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` of the kind's OTX links (the step then
+#   fails).
 _OTX_FEED = "alienvault_otx"
 _OTX_PREFIX = OTX_REPORT_REF_PREFIX
 # The technique link of each start label (its ``link_tlp.STATING_JOIN`` kind), and the prefix of its step keys: steps
@@ -492,7 +497,7 @@ def _reported_technique_inner(label: str) -> str:
     ``replace_feeds`` and ``drop_events``, see the note above ``_TECHNIQUE_KINDS``); ``otx_pulse`` 0.6 and
     ``created_at`` under the open-view rule (mode ``create``); ``cited_ids`` by ``_reported_cited_set``; ``tlp`` from
     the stored lists (``link_tlp_set``, with the report join). The open lists are always lists, ``[]`` when nothing open
-    is left."""
+    is left. A pair a partner's link of the kind joins (``_partner_link``) gets no row: its link is the partner's."""
     kind = _TECHNIQUE_KINDS[label]
     stated_r = (
         f'[_c IN _stated | {{feed: "{_OTX_FEED}", refs: [_c.ref], events: _c.events, kind: "R", level: "white"}}]'
@@ -505,7 +510,14 @@ def _reported_technique_inner(label: str) -> str:
     body = (
         f"MERGE (n)-[r:{kind[0]}]->(t) "
         f"WITH n, t, _stated, _prov_cands, r, _otx_node_ev + {_cited_report_events('r')} AS _otx_ev "
-        + _split_with(candidates, "r", carry, replace_feeds=[_OTX_FEED], drop_events="_otx_ev")
+        + _split_with(
+            candidates,
+            "r",
+            carry,
+            replace_feeds=[_OTX_FEED],
+            drop_events="_otx_ev",
+            restricted_events_follow_entries=True,
+        )
         + f"WITH {carry}, r, {', '.join(_SPLIT_VARS)}, {_only_otx('_oo')} AS _only_otx, "
         f"[_c IN _stated WHERE {_ref_level('_c.ref')} IN {open_levels}] AS _open_stated "
         "SET "
@@ -527,7 +539,18 @@ def _reported_technique_inner(label: str) -> str:
         + f"MATCH {_stated_pairs(label)} "
         "WITH n, t, _prov_cands, _otx_node_ev, collect(DISTINCT {ref: rp.record_ref, "
         f"events: {_as_list('rp.misp_event_ids')}, cited: {_as_list('rt.cited_ids')}}}) AS _stated "
-        + _per_row("n, t, _stated, _otx_node_ev, _prov_cands", body)
+        f"WHERE NOT {_partner_link(label)} " + _per_row("n, t, _stated, _otx_node_ev, _prov_cands", body)
+    )
+
+
+def _partner_link(label: str, node: str = "n", technique: str = "t") -> str:
+    """Cypher predicate: a partner's link of the kind (no ``edgeguard_managed``) joins (*node*, *technique*). Such a
+    pair is left to the partner, as a report link's pair is (``report_links``): steps 5b and 6b never match, change or
+    delete that link, and the pair gets no EdgeGuard link (check 19a counts it as ``pairs_with_partner_link``)."""
+    kind = _TECHNIQUE_KINDS[label]
+    return (
+        f"EXISTS {{ MATCH ({node})-[_pl:{kind[0]}]->({technique}) "
+        "WHERE coalesce(_pl.edgeguard_managed, false) <> true }"
     )
 
 
@@ -585,12 +608,14 @@ def _log_reported_techniques(client, stats: dict, label: str, params: Dict[str, 
 
 
 # --------------------------------------------------------------------------- the removal (build spec L2-5)
-# A link of the kind with an OTX part that no OTX report states any more (``_removal_candidate``) loses that part, on a
-# covered node only. B1 deletes a link with only OTX assertions, the ``otx_pulse`` label, no curated claim and no open
-# assertion of another feed (``attribute_tlp`` null). B2 strips the OTX part of every other candidate that holds
-# another feed's assertion. A candidate with only OTX assertions that B1 may not delete (another label, or an OTX
-# assertion without a ref behind ``attribute_tlp``) is left alone and counted. The starts are pinned to
-# ``(:ThreatActor)`` and ``(:Malware)``: the sync's ``Campaign`` and ``Tool`` links of the same types are never touched.
+# A link of the kind with an OTX part (``link_tlp.otx_part``) that no OTX report states any more loses that part, on a
+# covered node only. B1 deletes a link with only OTX report assertions, the ``otx_pulse`` label, no curated claim and
+# no OTX assertion without a ref (``attribute_tlp`` null, no ``<level>|alienvault_otx`` entry). B2 strips the OTX part
+# of every other candidate. Two kinds of candidate are left alone and counted: one with only OTX provenance and another
+# label (build spec L2-5), and one whose strip would change nothing (``_strip_changes``: no OTX ref or OTX restricted
+# entry is left, and L1's rule keeps ``alienvault_otx`` in ``sources`` for an open OTX row without a ref). The starts
+# are pinned to ``(:ThreatActor)`` and ``(:Malware)``: the sync's ``Campaign`` and ``Tool`` links of the same types are
+# never touched.
 _REMOVAL_LABELS: Dict[str, Tuple[str, str]] = {
     label: (
         f"{label} → Technique (reported): removed, no report states it",
@@ -618,24 +643,55 @@ def _stored_otx_only(rel_var: str) -> str:
     )
 
 
+def _otx_report_entries_only(rel_var: str) -> str:
+    """Cypher predicate: every restricted entry of the link is keyed by an OTX report ref (``alienvault_otx:``); an
+    entry keyed by the feed alone is an OTX row without a ref, a record the build cannot recompute."""
+    r = rel_var
+    return f'all(_sr_e IN {_as_list(r + ".restricted_refs")} WHERE {_entry_key("_sr_e")} STARTS WITH "{_OTX_PREFIX}")'
+
+
 def _removal_b1(rel_var: str) -> str:
-    """Cypher predicate: B1, a candidate that is deleted (build spec L2-5 and O-20)."""
+    """Cypher predicate: B1, a candidate that is deleted (build spec L2-5 and O-20): only OTX report assertions, the
+    ``otx_pulse`` label, no curated claim and no OTX assertion without a ref (``attribute_tlp``, a bare entry)."""
     r = rel_var
     return (
-        f'{_stored_otx_only(r)} AND {r}.match_type = "otx_pulse" AND {r}.claim_tlps IS NULL '
-        f"AND {r}.attribute_tlp IS NULL"
+        f"{_stored_otx_only(r)} AND {_otx_report_entries_only(r)} "
+        f'AND coalesce({r}.match_type, "") = "otx_pulse" AND {r}.claim_tlps IS NULL AND {r}.attribute_tlp IS NULL'
+    )
+
+
+def _strip_changes(rel_var: str) -> str:
+    """Cypher predicate: the strip would remove something of the link's OTX part: an OTX ref, an OTX restricted entry
+    (``alienvault_otx:`` keys), or ``alienvault_otx`` in ``sources`` that L1's bare-feed rule would not keep (it keeps
+    the feed for an open OTX row without a ref, ``attribute_tlp``, when every other source is a curated one;
+    ``relationship_provenance._bare_report_feeds_kept``)."""
+    r = rel_var
+    sources = _as_list(r + ".sources")
+    bare_kept = (
+        f"({r}.attribute_tlp IS NOT NULL "
+        f'AND all(_sc_s IN {sources} WHERE _sc_s = "{_OTX_FEED}" OR _sc_s IN {_CURATED_LIST}))'
+    )
+    return (
+        f'(any(_sc_x IN {_as_list(r + ".source_refs")} WHERE toString(_sc_x) STARTS WITH "{_OTX_PREFIX}") '
+        f'OR any(_sc_e IN {_as_list(r + ".restricted_refs")} WHERE {_entry_key("_sc_e")} STARTS WITH "{_OTX_PREFIX}") '
+        f'OR ("{_OTX_FEED}" IN {sources} AND NOT {bare_kept}))'
+    )
+
+
+def _removal_left(rel_var: str) -> str:
+    """Cypher predicate: a candidate B1 does not delete that is left alone (counted): one with only OTX provenance and
+    another label than ``otx_pulse`` (build spec L2-5), or one whose strip would change nothing (``_strip_changes``;
+    it would be stripped again at every build)."""
+    r = rel_var
+    return (
+        f"NOT ({_removal_b1(r)}) AND (NOT {_strip_changes(r)} "
+        f'OR ({_stored_otx_only(r)} AND coalesce({r}.match_type, "") <> "otx_pulse"))'
     )
 
 
 def _removal_b2(rel_var: str) -> str:
-    """Cypher predicate: B2, a candidate that holds another feed's assertion or a curated claim (its OTX part is
-    stripped)."""
-    return f"NOT {_stored_otx_only(rel_var)}"
-
-
-def _removal_left(rel_var: str) -> str:
-    """Cypher predicate: a candidate with only OTX assertions that B1 may not delete (left alone, counted)."""
-    return f"{_stored_otx_only(rel_var)} AND NOT ({_removal_b1(rel_var)})"
+    """Cypher predicate: B2, every other candidate (its OTX part is stripped)."""
+    return f"NOT ({_removal_b1(rel_var)}) AND NOT ({_removal_left(rel_var)})"
 
 
 def _stated_techniques(label: str, node: str = "n") -> str:
@@ -652,11 +708,11 @@ def _stated_techniques(label: str, node: str = "n") -> str:
 
 def _candidate_links(label: str) -> str:
     """Cypher: ``MATCH`` and ``WITH`` clauses binding, per node of *label*, ``_links`` (its EdgeGuard links of the kind
-    with an OTX part, as ``[link, technique]``) and ``_sts`` (``_stated_techniques``)."""
+    with an OTX part, ``link_tlp.otx_part``, as ``[link, technique]``) and ``_sts`` (``_stated_techniques``)."""
     kind = _TECHNIQUE_KINDS[label]
     return (
         f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
-        f"AND {_has_feed_part('r', _OTX_FEED)} "
+        f"AND {link_tlp.otx_part('r')} "
         f"WITH n, collect([r, t]) AS _links WITH n, _links, {_stated_techniques(label)} AS _sts "
     )
 
@@ -698,15 +754,68 @@ def _removal_outer(label: str, part: str) -> str:
 _REMOVAL_DELETE_INNER = "WITH $r AS r DELETE r"
 
 
-def _relabel_label(evidence: str) -> str:
+# The labels the sync gives a curated claim (``curated_label_for(<package source>)``, one per curated source), and the
+# read of the label of each curated package's MISP event: the links of the two kinds that curated claims alone assert
+# (every source, ref and restricted entry a curated one) carry the label the sync gave the claims of their event. The
+# link keeps each claim's own source, not its package's: a ``misp_galaxy`` claim names ``misp_galaxy`` whatever package
+# it came in, and only its package's event tells which label the sync gave it. Events, labels and counts only.
+_PACKAGE_LABELS: Tuple[str, ...] = tuple(sorted(set(_CURATED_LABELS.values())))
+
+
+def _package_labels_query() -> str:
+    """The read of ``_PACKAGE_LABELS``' events (one statement over both kinds): per event and label, the links."""
+    labels = "[" + ", ".join(f'"{lbl}"' for lbl in _PACKAGE_LABELS) + "]"
+    parts = []
+    for label, kind in sorted(_TECHNIQUE_KINDS.items()):
+        parts.append(
+            f"MATCH (:{label})-[r:{kind[0]}]->(:Technique) WHERE r.edgeguard_managed = true "
+            f"AND r.match_type IN {labels} "
+            f"AND all(_pl_s IN {_as_list('r.sources')} WHERE _pl_s IN {_CURATED_LIST}) "
+            f"AND all(_pl_x IN {_as_list('r.source_refs')} WHERE {_ref_feed('toString(_pl_x)')} IN {_CURATED_LIST}) "
+            f"AND all(_pl_e IN {_as_list('r.restricted_refs')} WHERE {_ref_feed(_entry_key('_pl_e'))} IN {_CURATED_LIST}) "
+            f"UNWIND {_as_list('r.misp_event_ids')} + {_as_list('r.restricted_event_ids')} AS _pl_v "
+            "WITH toString(_pl_v) AS event, r.match_type AS label WHERE event IS NOT NULL "
+            "RETURN event, label"
+        )
+    return "CALL () { " + " UNION ALL ".join(parts) + " } RETURN event, label, count(*) AS links"
+
+
+def _package_labels(client, rel_type: str, params: Dict[str, Any]) -> Dict[str, str]:
+    """The curated label of each package event (``_package_labels_query``): per event the label of the most links (a
+    tie: the first in sorted order). A failed read gives none: a stripped link's curated claim then takes the label of
+    its own source (logged at WARNING)."""
+    try:
+        rows = client.run(_package_labels_query(), params) or []
+    except Exception as e:  # noqa: BLE001 - the labels only; the strip still runs
+        logger.warning(
+            "[OTX-TECHNIQUE-LINKS] %s: package labels not readable (%s): a curated claim the strip leaves takes its "
+            "own source's label",
+            rel_type,
+            type(e).__name__,
+        )
+        return {}
+    best: Dict[str, Tuple[int, str]] = {}
+    for row in rows:
+        event, label, links = row.get("event"), row.get("label"), row.get("links")
+        if not isinstance(event, str) or label not in _PACKAGE_LABELS or not isinstance(links, int):
+            continue
+        current = best.get(event)
+        if current is None or links > current[0] or (links == current[0] and str(label) < current[1]):
+            best[event] = (links, str(label))
+    return {event: label for event, (_n, label) in sorted(best.items())}
+
+
+def _relabel_label(evidence: str, package_label: str = "null") -> str:
     """Cypher: the label a stripped link takes from the feeds that remain (*evidence*): ``mitre_explicit`` for an
-    ATT&CK assertion (what steps 5 and 6 write), a curated claim's package label (the first curated source in sorted
-    order), ``misp_attribute_tag`` for any other feed; null when only OTX remains."""
+    ATT&CK assertion (what steps 5 and 6 write); for a curated claim the label of its package (*package_label*, the
+    label the sync gave its package's event, ``_package_labels``), else the label of the claim's own source (the first
+    curated source in sorted order); ``misp_attribute_tag`` for any other feed; null when only OTX remains."""
     curated = f"head(apoc.coll.sort([_rl_x IN {evidence} WHERE _rl_x IN {_CURATED_LIST}]))"
     whens = " ".join(f'WHEN "{source}" THEN "{label}"' for source, label in sorted(_CURATED_LABELS.items()))
     return (
         f'CASE WHEN "{_MITRE_SOURCE_ID}" IN {evidence} THEN "mitre_explicit" '
-        f'WHEN {curated} IS NOT NULL THEN CASE {curated} {whens} ELSE "{CURATED_OTHER_LABEL}" END '
+        f"WHEN {curated} IS NOT NULL THEN coalesce({package_label}, "
+        f'CASE {curated} {whens} ELSE "{CURATED_OTHER_LABEL}" END) '
         f'WHEN any(_rl_y IN {evidence} WHERE _rl_y <> "{_OTX_FEED}") THEN "misp_attribute_tag" ELSE null END'
     )
 
@@ -715,8 +824,9 @@ def _strip_inner(label: str) -> str:
     """The inner statement of B2 of step 5b or 6b, one link ``$r`` per row: the OTX part goes as in the upsert with no
     stating report (``split_with`` with ``replace_feeds`` and ``drop_events``, the ATT&CK part recomputed on a link
     that has one), ``attribute_tlp`` and ``tlp`` follow; an ``otx_pulse`` label is replaced from the open feeds that
-    remain, else from the feeds of the restricted entries and claims (``_relabel_label``). ``cited_ids`` and the
-    times stay (build spec L2-6: a mixed link's cited ids are never removed)."""
+    remain, else from the feeds of the restricted entries and claims (``_relabel_label``; a curated claim takes the
+    label of its package's event, ``$package_labels``). ``cited_ids`` and the times stay (build spec L2-6: a mixed
+    link's cited ids are never removed)."""
     kind = _TECHNIQUE_KINDS[label]
     candidates = f"CASE WHEN {_has_feed_part('r', _MITRE_SOURCE_ID)} THEN {_mitre_candidates('n')} ELSE [] END"
     carry = "n, t, _otx_ev"
@@ -725,6 +835,11 @@ def _strip_inner(label: str) -> str:
         "CASE WHEN size(_n_sources) > 0 THEN _n_sources ELSE "
         f"[_rl_e IN _n_entries | {_ref_feed(_entry_key('_rl_e'))}] + "
         f"[_rl_c IN coalesce(_n_claims, []) | {_ref_feed(_entry_key('_rl_c'))}] END"
+    )
+    # The label of the package whose event the link holds ($package_labels, read before B2).
+    package = (
+        "head(apoc.coll.sort([_rl_v IN [_rl_w IN _n_events + coalesce(_n_revents, []) | toString(_rl_w)] "
+        "WHERE $package_labels[_rl_v] IS NOT NULL | $package_labels[_rl_v]]))"
     )
     relabel = '(_old_match_type = "otx_pulse" AND _rl_label IS NOT NULL)'
     confidence = (
@@ -736,9 +851,16 @@ def _strip_inner(label: str) -> str:
         "WITH $r AS r WITH r, startNode(r) AS n, endNode(r) AS t "
         + _prov_with("n", _MITRE_FEEDS, carry="r, t")
         + f"WITH n, r, t, _prov_cands, {_otx_events('n', label)} + {_cited_report_events('r')} AS _otx_ev "
-        + _split_with(candidates, "r", carry, replace_feeds=[_OTX_FEED], drop_events="_otx_ev")
-        + f"WITH {carry}, r, {split}, {evidence} AS _rl_ev "
-        + f"WITH {carry}, r, {split}, {_relabel_label('_rl_ev')} AS _rl_label "
+        + _split_with(
+            candidates,
+            "r",
+            carry,
+            replace_feeds=[_OTX_FEED],
+            drop_events="_otx_ev",
+            restricted_events_follow_entries=True,
+        )
+        + f"WITH {carry}, r, {split}, {evidence} AS _rl_ev, {package} AS _rl_pkg "
+        + f"WITH {carry}, r, {split}, {_relabel_label('_rl_ev', '_rl_pkg')} AS _rl_label "
         "SET "
         + _split_prov_set("r")
         + ", "
@@ -801,8 +923,8 @@ def _remove_unstated_technique_links(client, stats: dict, label: str, params: Di
         )
     if row["left_alone"]:
         logger.warning(
-            "[OTX-TECHNIQUE-LINKS] %s: %d link(s) with only OTX provenance that no report states are left alone "
-            "(another label than otx_pulse, or an OTX assertion without a ref)",
+            "[OTX-TECHNIQUE-LINKS] %s: %d link(s) whose OTX part no report states are left alone (only OTX "
+            "provenance and another label than otx_pulse, or an OTX part that is an OTX row without a ref)",
             rel_type,
             int(row["left_alone"]),
         )
@@ -846,7 +968,7 @@ def _remove_unstated_technique_links(client, stats: dict, label: str, params: Di
         stats,
         stripped_key,
         batch_size=REPORTED_TECHNIQUE_BATCH_SIZE,
-        params=params,
+        params={**params, "package_labels": _package_labels(client, rel_type, params)},
     ):
         return False
     return True

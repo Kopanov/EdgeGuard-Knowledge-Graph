@@ -408,3 +408,53 @@ def test_a_report_at_its_events_timestamp_passes_and_a_newer_one_fails():
     assert (out.rows_timed["alienvault_otx"], out.rows_untimed["alienvault_otx"]) == (0, 2)
     ok, detail = rgc.report_event_timestamps_verdict(out.rows_timed, out.rows_newer_than_event, out.rows_untimed)
     assert ok is None and detail["note"].startswith("not exercised")
+
+
+class _WritingMisp(FakeMisp):
+    """A MISP a collector writes to during the read: each ``/events/index`` answer is the next of *listings* (the
+    last one repeats), so the event's timestamp moves between the first listing and the second."""
+
+    def __init__(self, answers: Dict[str, Any], listings: List[List[Dict[str, Any]]]) -> None:
+        super().__init__(answers)
+        self.listings = list(listings)
+
+    def __call__(self, request, timeout, context):
+        if request.full_url.endswith(f"/events/index/limit:{mrr.INDEX_PAGE_SIZE}/page:1"):
+            self.answers[f"/events/index/limit:{mrr.INDEX_PAGE_SIZE}/page:1"] = (
+                self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
+            )
+        return super().__call__(request, timeout, context)
+
+
+def test_a_report_written_during_the_read_is_judged_against_its_moved_event():
+    """A push adds or edits an Event Report after the listing and before the event's rows are read: MISP stamps the
+    row and its event with the write time. The row is newer than the listing's stale value, not than its event, so
+    the events are listed again and the row is judged against the second listing (no false failure). A row newer
+    than its event in both listings still fails, and a read without such a row lists the events once."""
+    import report_graph_checks as rgc
+
+    index = f"/events/index/limit:{mrr.INDEX_PAGE_SIZE}/page:1"
+    written = EVENT_TS + 30
+    fake = _WritingMisp(
+        {"/users/view/me": META["users_view_me"], "/eventReports/index/event_id:362/context:all": _timed_rows(written)},
+        [[_timed_event(str(EVENT_TS))], [_timed_event(str(written))]],
+    )
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    assert out.rows_newer_than_event["alienvault_otx"] == []
+    assert fake.paths().count(index) == 2, "listed again after the rows"
+    ok, _detail = rgc.report_event_timestamps_verdict(out.rows_timed, out.rows_newer_than_event, out.rows_untimed)
+    assert ok is True
+
+    # The event did not move: the row is newer than its event in the second listing too.
+    fake = _WritingMisp(
+        {"/users/view/me": META["users_view_me"], "/eventReports/index/event_id:362/context:all": _timed_rows(written)},
+        [[_timed_event(str(EVENT_TS))], [_timed_event(str(EVENT_TS))]],
+    )
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    green_uuid = _report_row(GREEN)["EventReport"]["uuid"]
+    assert out.rows_newer_than_event["alienvault_otx"] == [{"event_id": "362", "uuid": green_uuid}]
+
+    # No row newer than its listed event: one listing.
+    fake = _misp([_timed_event(str(EVENT_TS))], {"362": _timed_rows(EVENT_TS)})
+    mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    assert fake.paths().count(index) == 1

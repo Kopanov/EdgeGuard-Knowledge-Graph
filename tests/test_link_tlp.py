@@ -199,6 +199,20 @@ class TestLevelsMap:
         for query in link_tlp.MISSING_REFS_QUERIES.values():
             assert "NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory" in query
 
+    def test_the_otx_missing_refs_include_those_the_technique_links_cite(self):
+        # 2026-11-30 (L2): steps 5b and 6b cite the reports that state a pair, whose refs need not be on any
+        # SOURCED_FROM edge; a deleted record that only such a link cites still counts as missing (amber).
+        otx = link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]
+        assert "'" not in otx
+        for rel, start in (("EMPLOYS_TECHNIQUE", "ThreatActor"), ("IMPLEMENTS_TECHNIQUE", "Malware")):
+            assert f"MATCH (:{start})-[r:{rel}]->(:Technique) WHERE r.edgeguard_managed = true " in otx
+        assert otx.count(" UNION ") == 2 and otx.startswith("CALL () { MATCH (:Source")
+        assert "[_mr_e IN CASE WHEN r.restricted_refs IS NULL THEN []" in otx
+        assert 'WITH DISTINCT ref WHERE ref STARTS WITH "alienvault_otx:" ' in otx
+        assert "NOT EXISTS { MATCH (:ThreatReport {record_ref: ref}) }" in otx
+        cisa = link_tlp.MISSING_REFS_QUERIES["cisa_ics"]
+        assert " UNION " not in cisa and "TECHNIQUE" not in cisa
+
     def test_the_client_read_raises_instead_of_reading_no_level(self):
         client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
         client.driver = None
@@ -259,6 +273,29 @@ class TestFragments:
         assert 'toString(_sj_rp.record_ref) STARTS WITH "alienvault_otx:"' in match
         with pytest.raises(ValueError):
             link_tlp.stated_pair_match(("TARGETS", "Indicator", "Sector"), "i", "s")
+
+    def test_replace_feeds_drops_the_feeds_r_part_only(self):
+        # 2026-11-30 (L2): only the refs and the entries keyed by a ref of a replaced feed go; an entry keyed by the
+        # feed alone (an F assertion without a ref, "amber|alienvault_otx") stays.
+        split = rp.split_with("c", "r", "x", replace_feeds=["alienvault_otx"])
+        assert 'NOT (_sw_x CONTAINS ":" AND split(_sw_x, ":")[0] IN ["alienvault_otx"])' in split
+        assert rp.split_with("c", "r", "x") == rp.split_with("c", "r", "x", restricted_events_follow_entries=False)
+
+    def test_restricted_events_follow_entries(self):
+        # Without it a link left with no restricted entry moves its stored restricted events to the open list; with
+        # it they go with the dropped entries.
+        moved = rp.split_with("c", "r", "x")
+        follow = rp.split_with("c", "r", "x", restricted_events_follow_entries=True)
+
+        def none_restricted(split: str) -> str:
+            case = split.split("AS _n_events")[0].split("CASE WHEN size(_n_sources) = 0 THEN [] ")[1]
+            assert case.startswith("WHEN size(_n_entries) = 0 THEN ")
+            return case.split(" ELSE ")[0]
+
+        assert "_sw_ev_old + _sw_open_ev + _sw_rev_old + _sw_restricted_ev" in none_restricted(moved)
+        assert "_sw_ev_old + _sw_open_ev + _sw_restricted_ev" in none_restricted(follow)
+        assert "_sw_rev_old" not in none_restricted(follow)
+        assert moved.split("AS _n_events")[1] == follow.split("AS _n_events")[1]
 
     def test_open_view_modes(self):
         with pytest.raises(ValueError):

@@ -207,9 +207,15 @@ class TestTheStatementContract:
             "n, t, _stated, _otx_ev",
             replace_feeds=["alienvault_otx"],
             drop_events="_otx_ev",
+            restricted_events_follow_entries=True,
         )
         assert expected in inner
         assert br._otx_events("n", label) + " AS _otx_node_ev" in inner
+        # A pair a partner's link of the kind joins (no marker) gets no row: the partner's link is never matched.
+        partner = f"EXISTS {{ MATCH (n)-[_pl:{kind[0]}]->(t) WHERE coalesce(_pl.edgeguard_managed, false) <> true }}"
+        assert br._partner_link(label) == partner
+        assert f"AS _stated WHERE NOT {partner} CALL (n, t, _stated, _otx_node_ev, _prov_cands) {{" in inner
+        assert inner.index(partner) < inner.index(f"MERGE (n)-[r:{kind[0]}]->(t)")
         assert f"WITH n, t, _stated, _prov_cands, r, _otx_node_ev + {br._cited_report_events('r')} AS _otx_ev " in inner
         assert '_osrc.source_id IN ["alienvault_otx"]' in inner
         assert f"[(n)<-[_orl:{REPORT_LINK[label]}]-(_orp:ThreatReport) WHERE _orl.edgeguard_managed = true" in inner
@@ -458,7 +464,7 @@ class TestTheRemovalStatements:
             assert text.startswith(
                 f"MATCH (n:{label})-[r:{REL[label]}]->(t:Technique) WHERE r.edgeguard_managed = true "
             )
-            assert br._has_feed_part("r", "alienvault_otx") in text, name
+            assert link_tlp.otx_part("r") in text, name
             assert f"WITH n, collect([r, t]) AS _links WITH n, _links, {stated} AS _sts " in text, name
             assert "EXISTS" not in text.split("AS _sts")[0], name
         assert (
@@ -482,13 +488,36 @@ class TestTheRemovalStatements:
     @pytest.mark.parametrize("label", LABELS)
     def test_b1_needs_otx_only_the_label_and_no_claim_or_attribute_level(self, label):
         b1 = _removal_statements(label)["b1"]
-        assert 'r.match_type = "otx_pulse" AND r.claim_tlps IS NULL AND r.attribute_tlp IS NULL' in b1
+        assert 'coalesce(r.match_type, "") = "otx_pulse" AND r.claim_tlps IS NULL AND r.attribute_tlp IS NULL' in b1
         assert br._stored_otx_only("r") in b1
-        assert f"NOT {br._stored_otx_only('r')}" in _removal_statements(label)["b2"]
+        # No OTX row without a ref (an entry keyed by the feed alone) either.
+        assert br._otx_report_entries_only("r") in b1
+        assert 'STARTS WITH "alienvault_otx:")' in br._otx_report_entries_only("r")
+        assert br._removal_b2("r") == f"NOT ({br._removal_b1('r')}) AND NOT ({br._removal_left('r')})"
+        assert br._removal_b2("r") in _removal_statements(label)["b2"]
         assert _removal_statements(label)["delete"] == "WITH $r AS r DELETE r"
         count = _removal_statements(label)["count"]
         for part in (br._removal_b1("_c"), br._removal_b2("_c"), br._removal_left("_c")):
             assert part in count
+
+    def test_left_alone_another_label_or_a_strip_that_changes_nothing(self):
+        left = br._removal_left("r")
+        changes = br._strip_changes("r")
+        assert left.startswith(f"NOT ({br._removal_b1('r')}) AND (NOT {changes} ")
+        assert f'OR ({br._stored_otx_only("r")} AND coalesce(r.match_type, "") <> "otx_pulse"))' in left
+        # The strip changes something: an OTX ref, an OTX restricted entry, or the feed in sources that L1's bare-feed
+        # rule does not keep (an open OTX row without a ref, every other source curated).
+        assert "any(_sc_x IN " in changes and 'WHERE toString(_sc_x) STARTS WITH "alienvault_otx:")' in changes
+        assert 'STARTS WITH "alienvault_otx:")' in changes.split("OR any(_sc_e IN ")[1]
+        assert "r.attribute_tlp IS NOT NULL" in changes
+        assert f'_sc_s = "alienvault_otx" OR _sc_s IN {br._CURATED_LIST}' in changes
+
+    def test_the_otx_part_is_the_specs(self):
+        part = link_tlp.otx_part("r")
+        assert part.startswith('("alienvault_otx" IN ')
+        assert 'WHERE toString(_op_x) STARTS WITH "alienvault_otx:")' in part
+        # An entry keyed by the feed alone is no OTX part.
+        assert 'STARTS WITH "alienvault_otx:"))' in part.split("_op_e IN ")[1]
 
     def test_otx_only_reads_every_list_and_the_claims(self):
         only = br._stored_otx_only("r")
@@ -509,6 +538,7 @@ class TestTheRemovalStatements:
             "n, t, _otx_ev",
             replace_feeds=["alienvault_otx"],
             drop_events="_otx_ev",
+            restricted_events_follow_entries=True,
         )
         assert expected in strip
         assert f"{br._otx_events('n', label)} + {br._cited_report_events('r')} AS _otx_ev" in strip
@@ -524,10 +554,12 @@ class TestTheRemovalStatements:
     def test_the_relabel_names_what_remains(self):
         from source_registry import curated_label_for
 
-        text = br._relabel_label("_ev")
+        text = br._relabel_label("_ev", "_pkg")
         assert text.startswith('CASE WHEN "mitre_attck" IN _ev THEN "mitre_explicit" ')
         for source in link_tlp.CURATED_SOURCES:
             assert f'WHEN "{source}" THEN "{curated_label_for(source)}"' in text
+        # A curated claim takes the label of its package's event, else its own source's.
+        assert "THEN coalesce(_pkg, CASE head(apoc.coll.sort([_rl_x IN _ev WHERE _rl_x IN " in text
         assert 'WHEN any(_rl_y IN _ev WHERE _rl_y <> "alienvault_otx") THEN "misp_attribute_tag" ELSE null END' in text
         strip = br._strip_inner("Malware")
         assert (
@@ -537,6 +569,49 @@ class TestTheRemovalStatements:
         # the claims.
         assert "CASE WHEN size(_n_sources) > 0 THEN _n_sources ELSE [_rl_e IN _n_entries | " in strip
         assert "[_rl_c IN coalesce(_n_claims, []) | " in strip
+        # The package label: the label of a package event the link holds ($package_labels).
+        assert (
+            "head(apoc.coll.sort([_rl_v IN [_rl_w IN _n_events + coalesce(_n_revents, []) | toString(_rl_w)] "
+            "WHERE $package_labels[_rl_v] IS NOT NULL | $package_labels[_rl_v]])) AS _rl_pkg "
+        ) in strip
+        assert br._relabel_label("_rl_ev", "_rl_pkg") + " AS _rl_label " in strip
+
+    def test_the_package_labels(self):
+        from source_registry import curated_label_for
+
+        query = br._package_labels_query()
+        assert "'" not in query and "\\" not in query
+        assert br._PACKAGE_LABELS == tuple(sorted({curated_label_for(s) for s in link_tlp.CURATED_SOURCES}))
+        for label in LABELS:
+            assert f"MATCH (:{label})-[r:{REL[label]}]->(:Technique) WHERE r.edgeguard_managed = true " in query
+        assert query.count(" UNION ALL ") == 1 and query.endswith("RETURN event, label, count(*) AS links")
+        # links that curated claims alone assert: every source, ref and restricted entry a curated one
+        assert f"WHERE _pl_s IN {br._CURATED_LIST})" in query
+        assert "_pl_x IN " in query and "_pl_e IN " in query
+
+        class _Rows:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def run(self, query, params=None):
+                if isinstance(self.rows, Exception):
+                    raise self.rows
+                return self.rows
+
+        rows = [
+            {"event": "381", "label": "coreideas_curated", "links": 72},
+            {"event": "381", "label": "curated_other", "links": 3},
+            {"event": "380", "label": "curated_other", "links": 2},
+            {"event": "380", "label": "coreideas_curated", "links": 2},  # a tie: the first in sorted order
+            {"event": "382", "label": "otx_pulse", "links": 9},  # not a package label
+            {"event": None, "label": "coreideas_curated", "links": 1},
+        ]
+        assert br._package_labels(_Rows(rows), "EMPLOYS_TECHNIQUE", {}) == {
+            "380": "coreideas_curated",
+            "381": "coreideas_curated",
+        }
+        assert br._package_labels(_Rows([]), "EMPLOYS_TECHNIQUE", {}) == {}
+        assert br._package_labels(_Rows(RuntimeError("down")), "EMPLOYS_TECHNIQUE", {}) == {}
 
     def test_the_coverage_fragment(self):
         covered = link_tlp.otx_node_covered("n")
@@ -545,6 +620,18 @@ class TestTheRemovalStatements:
         assert "[(n)<-[_cv_r:REPORTS_ACTOR|REPORTS_MALWARE]-(_cv_rp:ThreatReport) " in covered
         assert "_cv_r.edgeguard_managed = true AND _cv_rp.links_pending = false | _cv_rp.record_ref]" in covered
         assert 'NOT toString(_cv_x) STARTS WITH "alienvault_otx:" OR toString(_cv_x) IN _cv_c' in covered
+        # The OTX refs the node's technique links cite need a report node whose links are written (a record deleted
+        # in MISP that only a link cites holds the node too).
+        assert (
+            "[(n)-[_cv_lk:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE]->(:Technique) WHERE _cv_lk.edgeguard_managed = true |"
+            in covered
+        )
+        assert (
+            "AND all(_cv_y IN apoc.coll.toSet(reduce(_cv_b = [], _cv_m IN " in covered
+            and 'WHERE NOT toString(_cv_y) STARTS WITH "alienvault_otx:" OR toString(_cv_y) IN _cv_c '
+            "OR EXISTS { MATCH (_cv_q:ThreatReport {record_ref: toString(_cv_y)}) WHERE _cv_q.links_pending = false })"
+            in covered
+        )
         assert link_tlp.OTX_REF_PREFIX == br._OTX_PREFIX == "alienvault_otx:"
         assert br._TECHNIQUE_KINDS is link_tlp.OTX_TECHNIQUE_KINDS
 
@@ -673,7 +760,7 @@ class TestTheGuards:
         assert stats["employs_technique_removal_held_nodes"] == 2
         assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 2 node(s) held" in caplog.text
         assert "their 3 link(s) without a stating report stay; e.g. u-1, u-2" in caplog.text
-        assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 1 link(s) with only OTX provenance that no report states" in (
+        assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 1 link(s) whose OTX part no report states are left alone" in (
             caplog.text
         )
 
@@ -737,9 +824,10 @@ class TestTheOrderWithRemovals:
         for label in LABELS:
             at = client.events.index(("step", REPORTED[label]))
             b1, b2 = br._REMOVAL_LABELS[label]
-            assert client.events[at + 1 : at + 5] == [
+            assert client.events[at + 1 : at + 6] == [
                 ("run", br._removal_count(label)),
                 ("step", b1),
+                ("run", br._package_labels_query()),
                 ("step", b2),
                 ("run", br._reported_technique_summary(label)),
             ]
@@ -750,6 +838,8 @@ class TestTheOrderWithRemovals:
             assert (by[b2]["outer"], by[b2]["inner"]) == (br._removal_outer(label, "b2"), br._strip_inner(label))
             assert by[b2]["batch"] == br.REPORTED_TECHNIQUE_BATCH_SIZE
             assert by[b1]["params"]["link_levels"] == by[b2]["params"]["link_levels"] == {"alienvault_otx:a1": "amber"}
+            # the strip gets the package labels (none here: the fake answers rows without an event)
+            assert by[b2]["params"]["package_labels"] == {} and "package_labels" not in by[b1]["params"]
         # The 5b / 6b steps stay one numbered step each.
         steps = [e[1] for e in client.events if e[0] == "step"]
         assert steps.index(EXPLICIT["Malware"]) == steps.index(br._REMOVAL_LABELS["ThreatActor"][1]) + 1
@@ -899,6 +989,14 @@ class TestTheOtxTechniqueVerdicts:
                 for prop in ("title", "description", "name", "cited_names"):
                     assert f".{prop}" not in text, prop
                 assert f"MATCH (n:{label})" in text
+        complete = link_tlp.otx_technique_complete_query("Malware")
+        # a pair a partner's link joins is left to the partner: counted apart, not as a pair without its link
+        assert (
+            "CASE WHEN r IS NULL THEN EXISTS { MATCH (n)-[_cp:IMPLEMENTS_TECHNIQUE]->(t) "
+            "WHERE coalesce(_cp.edgeguard_managed, false) <> true } ELSE false END AS partner"
+        ) in complete
+        assert "r IS NULL AND NOT partner AS no_link" in complete
+        assert "sum(CASE WHEN partner THEN 1 ELSE 0 END) AS pairs_with_partner_link" in complete
         supported = link_tlp.otx_technique_supported_query("Malware")
         assert link_tlp.otx_node_covered("n") in supported
         assert 'OR r.match_type = "otx_pulse")' in supported

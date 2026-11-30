@@ -131,13 +131,15 @@ key, no empty list, at most 200 events) and when a curated claim's level and pla
 judges the new lists as lists. A node's ``SOURCED_FROM`` and a report's own links are not judged.
 Since 2026-11-30 the OTX technique links (``EMPLOYS_TECHNIQUE`` from a ThreatActor, ``IMPLEMENTS_TECHNIQUE`` from a
 Malware) follow the report links: it fails when an OTX report states a pair and the link is missing or does not name
-the report in its open or restricted list (19a, ``otx_technique_links_complete``), when on a covered node a link with an
+the report in its open or restricted list (19a, ``otx_technique_links_complete``; a pair a partner's link joins is
+shown apart), when on a covered node a link with an
 OTX part or the ``otx_pulse`` label has no stating report, cites a report that does not state it, or names
 ``alienvault_otx`` in ``sources`` without an open stating report or the other way round (19b,
 ``otx_technique_links_supported``; the links of held nodes are a warning, ``otx_technique_links_on_held_nodes``), and
 when such a link's ``tlp`` is not the level its lists give (18c, ``feed_link_levels_follow_records``, for these two
 kinds). With ``--misp``, 17o also fails when a report event holds an Event Report newer than the event's own timestamp
-(``report_event_timestamps``): an incremental sync would miss that edit.
+(``report_event_timestamps``, judged against a second event listing read after the rows): an incremental sync would
+miss that edit.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -2047,11 +2049,13 @@ def otx_technique_complete_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tup
     """19a ``otx_technique_links_complete`` (reports -> links): per stated pair of an OTX report, the link exists
     (``pairs_without_link``) and names every stating record in its open or restricted list
     (``links_missing_a_stating_record``). *rows*: ``link_tlp.otx_technique_complete_query``'s row per start label.
+    A pair a partner's link joins is left to the partner (``pairs_with_partner_link``, shown, no defect).
     Informational when no report states a pair; a defect or a missing count fails."""
     detail: Dict[str, Any] = {
         "pairs": _label_sum(rows, "pairs"),
         "report_nodes": _count(rows.get(OTX_TECHNIQUE_LABELS[0]), "report_nodes"),
         "pairs_without_link": _label_sum(rows, "pairs_without_link"),
+        "pairs_with_partner_link": _label_sum(rows, "pairs_with_partner_link"),
         "links_missing_a_stating_record": _label_sum(rows, "links_missing_a_stating_record"),
         "examples": _label_examples(rows, "examples"),
         "by_type": {

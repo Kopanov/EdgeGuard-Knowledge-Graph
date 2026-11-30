@@ -399,7 +399,8 @@ def test_what_the_removal_never_touches(client, raw_driver, monkeypatch):
                 "restricted_event_ids": ["41"],
             },
         ),
-        # an OTX assertion without a ref behind attribute_tlp: B1 skips it, and it is left alone
+        # an OTX assertion without a ref behind attribute_tlp: B1 skips it; the strip takes the pulse ref and keeps
+        # the row (alienvault_otx stays in sources), and the next build leaves it alone
         (f"(s:Malware:{LABEL} {{name: 'itmalware3'}})", {"edgeguard_managed": True, "attribute_tlp": "white"}),
     ):
         rel = "EMPLOYS_TECHNIQUE" if "Campaign" in start else "IMPLEMENTS_TECHNIQUE"
@@ -444,11 +445,18 @@ def test_what_the_removal_never_touches(client, raw_driver, monkeypatch):
         "amber",
     )
     left = _one(raw_driver, MAL_TECH, name="itmalware3", tid="T1566")
-    assert (left["source_refs"], left["match_type"]) == ([W], "otx_pulse")
+    assert (left["sources"], left["source_refs"], left["match_type"]) == (["alienvault_otx"], [], "otx_pulse")
+    assert left["attribute_tlp"] == "white"
     other = _one(raw_driver, MAL_TECH, name="itmalware3", tid="T1685")
     assert (other["source_refs"], other["match_type"], other["confidence_score"]) == ([W], "misp_attribute_tag", 0.5)
-    assert "0 removed; 1 stripped; 0 nodes held" in records.text
-    assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 2 link(s) with only OTX provenance" in records.text
+    assert "0 removed; 2 stripped; 0 nodes held" in records.text
+    assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 1 link(s) whose OTX part no report states" in records.text
+    # The next build changes neither: nothing the strip could take is left on the row's link.
+    with _caplog_info() as records:
+        _build(monkeypatch)
+    assert "0 removed; 0 stripped; 0 nodes held" in records.text
+    assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 2 link(s) whose OTX part no report states" in records.text
+    assert rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566") == partner_before
 
 
 def test_a_stripped_link_takes_the_label_of_what_remains(client, raw_driver, monkeypatch):
@@ -761,3 +769,402 @@ def test_the_real_records_end_to_end(client, raw_driver, monkeypatch):
     for key in set(links) - copied:
         assert links[key].get("tlp") is None, key
     _assert_checks_pass(raw_driver, judged=("19a", "19b", "18c"))
+
+
+# --------------------------------------------------------------------------- review findings (2026-11-30)
+
+
+def _partner_rel(raw_driver, start: str, tid: str, rel: str, props: Dict[str, Any]) -> None:
+    _create(
+        raw_driver,
+        f"MATCH {start}, (t:Technique:{LABEL} {{mitre_id: $tid}}) CREATE (s)-[r:{rel}]->(t) SET r += $props",
+        tid=tid,
+        props=props,
+    )
+
+
+def test_a_partner_link_on_a_stated_pair_is_never_changed_or_deleted(client, raw_driver, monkeypatch):
+    """L2-T20 on a pair a report states: a partner's technique link (no marker) is left to the partner, as a report
+    link's pair is. Steps 5b and 6b never match it (no marker, no OTX lists, no label or confidence of theirs), the pair
+    gets no EdgeGuard link, check 19a counts it apart (no defect, so INV-4 passes), and once the report stops stating
+    the pair the removal never deletes it. A link with its own label and one with none, for both kinds."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W])
+    _state(raw_driver, W, "T1566")
+    _state(raw_driver, W, "T1059")  # the malware keeps a pair: its node stays covered
+    _state(raw_driver, W, "T1566", actor=True)
+    _state(raw_driver, W, "T1059", actor=True)
+    _done(raw_driver, [W])
+    malware, actor = f"(s:Malware:{LABEL} {{name: 'itmalware'}})", f"(s:ThreatActor:{LABEL} {{name: 'itactor'}})"
+    _partner_rel(
+        raw_driver,
+        malware,
+        "T1566",
+        "IMPLEMENTS_TECHNIQUE",
+        {"match_type": "partner_analyst", "confidence_score": 0.7, "partner_note": "resilmesh"},
+    )
+    _partner_rel(raw_driver, actor, "T1566", "EMPLOYS_TECHNIQUE", {"partner_note": "resilmesh"})
+    before = {
+        "malware": rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566"),
+        "actor": rel_props(raw_driver, ACT_TECH, tid="T1566"),
+    }
+    _build(monkeypatch)
+    after = {
+        "malware": rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566"),
+        "actor": rel_props(raw_driver, ACT_TECH, tid="T1566"),
+    }
+    assert after == before, "one link per pair, the partner's, unchanged"
+    assert _one(raw_driver, MAL_TECH, name="itmalware", tid="T1059")["source_refs"] == [W]
+    checks = _otx_checks(raw_driver)
+    ok, detail = checks["19a"]
+    assert ok is True, detail
+    assert (detail["pairs"], detail["pairs_without_link"], detail["pairs_with_partner_link"]) == (4, 0, 2)
+    # INV-4's clause reads the same statement: no pair without its link.
+    params = link_tlp.otx_technique_check_params(link_tlp.EMPTY_LINK_LEVELS)
+    with raw_driver.session() as session:
+        for label in link_tlp.OTX_TECHNIQUE_KINDS:
+            row = session.run(link_tlp.otx_technique_complete_query(label), params).single()
+            assert (row["pairs_without_link"], row["pairs_with_partner_link"]) == (0, 1), label
+    # The report stops stating the pairs: the removal never reaches the partner's links.
+    _drop_technique(raw_driver, W, "T1566")
+    _build(monkeypatch)
+    assert {
+        "malware": rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566"),
+        "actor": rel_props(raw_driver, ACT_TECH, tid="T1566"),
+    } == before
+
+
+def test_a_galaxy_claim_left_by_the_strip_takes_its_packages_label(client, raw_driver, monkeypatch):
+    """L2-5's relabel names the package: a galaxy claim (claim source ``misp_galaxy``) of a package whose source is
+    ``coreideas`` is labelled ``curated_label_for("coreideas")`` by the sync. When that claim reaches an OTX
+    link after step 5b wrote it (a package synced later, M4.3) and the report then stops stating the pair, the strip
+    gives the link the same label, not the label of an unregistered source: the label the sync gave the package's
+    event, read from a link the package's claims alone assert. The rows come from the sync's own row builder and
+    writer."""
+    import run_misp_to_neo4j
+    from source_registry import CURATED_OTHER_LABEL, curated_label_for
+
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W])
+    _state(raw_driver, W, "T1059", actor=True)
+    _state(raw_driver, W, "T1566", actor=True)
+    _done(raw_driver, [W])
+    _build(monkeypatch)
+    assert _one(raw_driver, ACT_TECH, tid="T1059")["match_type"] == "otx_pulse"
+    claims = [
+        {"p": "uses_technique", "o": "T1059", "src": "misp_galaxy", "id": "g-1"},
+        {"p": "uses_technique", "o": "T1685", "src": "misp_galaxy", "id": "g-2"},
+    ]
+    rows = run_misp_to_neo4j._curated_claim_rows(
+        claims, "ThreatActor", {"name": "itactor"}, "coreideas", "199", tlp="white"
+    )
+    assert [(r["source"], r["match_type"]) for r in rows] == [("misp_galaxy", curated_label_for("coreideas"))] * 2
+    assert client.create_misp_relationships_batch(rows, link_levels={}).failed == 0
+    alone = _one(raw_driver, ACT_TECH, tid="T1685")
+    assert (alone["match_type"], alone["confidence_score"]) == (curated_label_for("coreideas"), 0.85)
+    assert _one(raw_driver, ACT_TECH, tid="T1059")["match_type"] == "otx_pulse", "an open link keeps its label"
+    _drop_technique(raw_driver, W, "T1059")
+    _build(monkeypatch)
+    stripped = _one(raw_driver, ACT_TECH, tid="T1059")
+    assert (stripped["sources"], stripped["source_refs"]) == (["misp_galaxy"], ["misp_galaxy:g-1"])
+    assert stripped["misp_event_ids"] == ["199"]
+    assert (stripped["match_type"], stripped["confidence_score"]) == (curated_label_for("coreideas"), 0.85)
+    assert curated_label_for("coreideas") != CURATED_OTHER_LABEL
+
+
+def test_a_claim_link_with_an_otx_row_without_a_ref_is_stripped_once(client, raw_driver, monkeypatch):
+    """A link with a curated claim and an open OTX row without a ref (``attribute_tlp``; L1's bare-feed rule keeps
+    ``alienvault_otx`` in ``sources``) loses its OTX ref once; then the strip would change nothing, so the removal
+    leaves it alone (counted) instead of stripping it again at every build."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W])
+    _state(raw_driver, W, "T1059")  # W names the malware (covered) and does not state T1566
+    _done(raw_driver, [W])
+    _partner_rel(
+        raw_driver,
+        f"(s:Malware:{LABEL} {{name: 'itmalware'}})",
+        "T1566",
+        "IMPLEMENTS_TECHNIQUE",
+        {
+            "edgeguard_managed": True,
+            "sources": ["alienvault_otx", "coreideas"],
+            "source_refs": sorted([W, "coreideas:c1"]),
+            "misp_event_ids": [EVENT[W], "41"],
+            "claim_tlps": ["white|coreideas:c1"],
+            "attribute_tlp": "white",
+            "match_type": "otx_pulse",
+            "confidence_score": 0.6,
+        },
+    )
+    with _caplog_info() as records:
+        _build(monkeypatch)
+    assert "0 removed; 1 stripped; 0 nodes held" in records.text
+    from source_registry import curated_label_for
+
+    first = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (first["sources"], first["source_refs"]) == (["alienvault_otx", "coreideas"], ["coreideas:c1"])
+    assert (first["match_type"], first["confidence_score"]) == (curated_label_for("coreideas"), 0.85)
+    for _ in range(2):
+        with _caplog_info() as records:
+            ran = _build(monkeypatch)
+        assert br._REMOVAL_LABELS["Malware"][1] not in ran
+        assert "0 removed; 0 stripped; 0 nodes held" in records.text
+        assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 1 link(s) whose OTX part no report states" in records.text
+        again = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+        assert {k: v for k, v in again.items() if k != "updated_at"} == {
+            k: v for k, v in first.items() if k != "updated_at"
+        }
+
+
+def _bare_otx_row(tlp: str, event: str, name: str = "itmalware", tid: str = "T1566") -> Dict[str, Any]:
+    """A sync row of an OTX attribute without a pulse id (an F assertion without a ref, L1-4)."""
+    return {
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Malware",
+        "from_key": {"name": name},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": tid},
+        "confidence": 0.5,
+        "match_type": "misp_attribute_tag",
+        "source": "alienvault_otx",
+        "source_refs": [],
+        "misp_event_id": event,
+        "tlp": tlp,
+        "kind": link_tlp.row_kind("alienvault_otx", []),
+    }
+
+
+def test_an_otx_row_without_a_ref_stays_on_the_link(client, raw_driver, monkeypatch):
+    """The OTX part 5b, 6b and the strip replace is the report refs (``alienvault_otx:`` keys, build spec L2-4, L2-5):
+    an amber OTX row without a pulse id (``amber|alienvault_otx``, written by the sync's writer) stays on a link a
+    white report states, and a link whose only OTX trace it is is no removal candidate (at the default share the
+    removal would otherwise be refused and fail the step). A link that also holds a stale pulse ref is no B1 link: the
+    strip takes the ref and keeps the row."""
+    monkeypatch.delenv(SHARE, raising=False)  # the default share
+    _reports(client, raw_driver, [W, W2, W3])
+    _state(raw_driver, W, "T1566")  # itmalware: stated by W, plus an amber OTX row without a ref
+    for name in ("itmalware2", "itmalware3"):  # covered nodes; nothing states their links to T1566 / T1685
+        _state(raw_driver, W2, "T1059", malware=name)
+        _sourced_from(raw_driver, f"(x:Malware:{LABEL} {{name: '{name}'}})", "alienvault_otx", [W2], ["31"], "white")
+    _done(raw_driver, [W, W2, W3])
+    rows = [
+        _bare_otx_row("amber", "77"),
+        _bare_otx_row("amber", "78", name="itmalware2"),
+        _bare_otx_row("amber", "79", name="itmalware3", tid="T1685"),
+    ]
+    assert client.create_misp_relationships_batch(rows, link_levels={}).failed == 0
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware2'}})", ["T1566"], "mitre_attck:S0002", "22")
+    with _caplog_info() as records:
+        _build(monkeypatch)
+    assert "removal skipped" not in records.text and "left alone" not in records.text, "no candidate"
+    assert "0 removed; 0 stripped; 0 nodes held" in records.text
+    # 19b judges no link whose only OTX trace is such a row; every check passes.
+    _assert_checks_pass(raw_driver, judged=("19a", "19b"))
+    stated = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (stated["source_refs"], stated["restricted_refs"]) == ([W], ["amber|alienvault_otx"])
+    assert (stated["misp_event_ids"], stated["restricted_event_ids"]) == ([EVENT[W]], ["77"])
+    assert stated.get("tlp") is None
+    attack = _one(raw_driver, MAL_TECH, name="itmalware2", tid="T1566")
+    assert (attack["source_refs"], attack["restricted_refs"]) == (["mitre_attck:S0002"], ["amber|alienvault_otx"])
+    # A stale pulse ref beside the row: B2 takes the ref and keeps the row.
+    monkeypatch.setenv(SHARE, "1")
+    _create(
+        raw_driver,
+        f"MATCH (:Malware:{LABEL} {{name: 'itmalware3'}})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique {{mitre_id: 'T1685'}}) "
+        "SET r.source_refs = [$w], r.sources = ['alienvault_otx'], r.misp_event_ids = [$ev], "
+        "r.match_type = 'otx_pulse'",
+        w=W3,
+        ev=EVENT[W3],
+    )
+    with _caplog_info() as records:
+        _build(monkeypatch)
+    assert "0 removed; 1 stripped; 0 nodes held" in records.text
+    stale = _one(raw_driver, MAL_TECH, name="itmalware3", tid="T1685")
+    assert (stale["sources"], stale["source_refs"], stale["misp_event_ids"]) == ([], [], [])
+    assert (stale["restricted_refs"], stale["restricted_event_ids"], stale["tlp"]) == (
+        ["amber|alienvault_otx"],
+        ["79"],
+        "amber",
+    )
+
+
+@pytest.mark.parametrize("where", ["on_no_edge", "on_an_indicator_edge"])
+def test_a_deleted_amber_record_only_a_link_cites_stays_amber_and_holds_its_node(
+    client, raw_driver, monkeypatch, where
+):
+    """L2-T18 for a record whose ref is on no edge of the node: a later pulse's report states the pair while the MISP
+    writer kept its ref off the node's OTX edge. MISP deletes the record: the levels map still counts its ref as
+    missing (amber), because a technique link cites it, so the settler keeps ``amber|<ref>`` (never opens it), and the
+    node is held, so the build keeps the link. The same when the ref is on another item's edge only."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W, A])
+    _state(raw_driver, W, "T1059")  # the node's OTX edge names W only; W states another pair
+    _state(raw_driver, A, "T1566", cited=["T1002"])
+    _sourced_from(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", "alienvault_otx", [W], ["31"], "white")
+    if where == "on_an_indicator_edge":
+        _create(raw_driver, f"CREATE (:Indicator:{LABEL} {{indicator_type: 'ip', value: '192.0.2.1', uuid: 'u-i'}})")
+        _sourced_from(raw_driver, f"(x:Indicator:{LABEL} {{uuid: 'u-i'}})", "alienvault_otx", [A], ["33"], "amber")
+    _done(raw_driver, [W, A])
+    _build(monkeypatch)
+    amber = ([], [], [f"amber|{A}"], [EVENT[A]], "amber")
+
+    def lists():
+        r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+        return (r["sources"], r["source_refs"], r["restricted_refs"], r["restricted_event_ids"], r["tlp"])
+
+    assert lists() == amber
+    _create(raw_driver, "MATCH (rp:ThreatReport {record_ref: $ref}) DETACH DELETE rp", ref=A)
+    stats = _settle(client)
+    assert stats["link_tlp_refs_opened"] == 0 and stats["link_tlp_missing_refs"]["alienvault_otx"] == 1
+    assert lists() == amber, "never opened"
+    assert _amber_refs_in_open_lists(raw_driver) == 0
+    with _caplog_info() as records:
+        ran = _build(monkeypatch)
+    assert not any(step in ran for step in br._REMOVAL_LABELS["Malware"])
+    assert "0 removed; 0 stripped; 1 nodes held" in records.text
+    assert lists() == amber, "held: kept until the next wipe"
+
+
+def test_a_deleted_amber_records_event_never_reaches_the_open_list(client, raw_driver, monkeypatch):
+    """A white and an amber report state the pair; MISP deletes the amber record. Its node is held and its entry
+    stays amber until the next build narrows the link to the white report: the amber record's event goes with its
+    entry and never moves to ``misp_event_ids``."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [W, A])
+    _state(raw_driver, W, "T1566")
+    _state(raw_driver, A, "T1566")
+    _sourced_from(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", "alienvault_otx", [W, A], ["31"], "white")
+    _done(raw_driver, [W, A])
+    _build(monkeypatch)
+    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (r["misp_event_ids"], r["restricted_refs"], r["restricted_event_ids"]) == (
+        [EVENT[W]],
+        [f"amber|{A}"],
+        [EVENT[A]],
+    )
+    _create(raw_driver, "MATCH (rp:ThreatReport {record_ref: $ref}) DETACH DELETE rp", ref=A)
+    _settle(client)
+    for _ in range(2):
+        _build(monkeypatch)
+        r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+        assert (r["sources"], r["source_refs"], r["misp_event_ids"]) == (["alienvault_otx"], [W], [EVENT[W]])
+        assert r.get("restricted_refs") is None and r.get("restricted_event_ids") is None and r.get("tlp") is None
+
+
+def test_the_strip_never_moves_a_dropped_entrys_events_to_the_open_list(client, raw_driver, monkeypatch):
+    """The strip drops a restricted OTX entry and leaves no restricted entry: the stored restricted events go with it.
+    One of them (599) is an event its report no longer lists (the record left that event), so neither ``otx_ev`` nor the
+    cited reports' events name it; it must not reach ``misp_event_ids`` of the open ATT&CK link."""
+    monkeypatch.setenv(SHARE, "1")
+    _reports(client, raw_driver, [A])
+    _state(raw_driver, A, "T1059")  # A names the malware (covered) and no longer states T1566
+    _done(raw_driver, [A])
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", ["T1566"], "mitre_attck:S0001", "21")
+    _partner_rel(
+        raw_driver,
+        f"(s:Malware:{LABEL} {{name: 'itmalware'}})",
+        "T1566",
+        "IMPLEMENTS_TECHNIQUE",
+        {
+            "edgeguard_managed": True,
+            "sources": ["mitre_attck"],
+            "source_refs": ["mitre_attck:S0001"],
+            "misp_event_ids": ["21"],
+            "restricted_refs": [f"amber|{A}"],
+            "restricted_event_ids": sorted([EVENT[A], "599"]),
+            "attribute_tlp": "white",
+            "match_type": "mitre_explicit",
+            "confidence_score": 0.95,
+        },
+    )
+    with _caplog_info() as records:
+        _build(monkeypatch, steps=MALWARE_STEPS)
+    assert "0 removed; 1 stripped; 0 nodes held" in records.text
+    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (r["sources"], r["source_refs"], r["misp_event_ids"]) == (["mitre_attck"], ["mitre_attck:S0001"], ["21"])
+    assert r.get("restricted_refs") is None and r.get("restricted_event_ids") is None and r.get("tlp") is None
+
+
+def test_the_checks_find_each_defect_of_a_restricted_record(client, raw_driver, monkeypatch):
+    """19a and 19b on links written by hand that hold an amber stating record wrongly: each restricted half finds its
+    defect. (i) a link that leaves the amber stating record out of ``restricted_refs``; (ii) one that holds it at a
+    level it does not have (``red|<ref>``); (iii) one that holds it in ``source_refs``; (iv) an ATT&CK link whose only
+    OTX trace is an entry of a record that does not state the pair."""
+    _reports(client, raw_driver, [W, A])
+    _done(raw_driver, [W, A])
+    _state(raw_driver, W, "T1566")
+    _state(raw_driver, A, "T1566")
+    for name in ("itmalware2", "itmalware4"):
+        _state(raw_driver, A, "T1566", malware=name)
+    _state(raw_driver, A, "T1566", malware="itmalware5")  # A links itmalware5, but does not state T1059 for it
+    base = {"edgeguard_managed": True, "misp_event_ids": [], "confidence_score": 0.6, "match_type": "otx_pulse"}
+    for name, tid, props in (
+        ("itmalware", "T1566", {"sources": ["alienvault_otx"], "source_refs": [W]}),  # (i)
+        ("itmalware2", "T1566", {"sources": [], "source_refs": [], "restricted_refs": [f"red|{A}"], "tlp": "red"}),
+        ("itmalware4", "T1566", {"sources": [], "source_refs": [A], "restricted_refs": [f"amber|{A}"]}),  # (iii)
+        (
+            "itmalware5",
+            "T1059",
+            {
+                "sources": ["mitre_attck"],
+                "source_refs": ["mitre_attck:S0005"],
+                "restricted_refs": [f"amber|{A}"],
+                "match_type": "mitre_explicit",
+            },
+        ),
+    ):
+        _create(
+            raw_driver,
+            f"MATCH (s:Malware:{LABEL} {{name: $name}}), (t:Technique:{LABEL} {{mitre_id: $tid}}) "
+            "CREATE (s)-[r:IMPLEMENTS_TECHNIQUE]->(t) SET r += $props, r.src_uuid = s.uuid, r.trg_uuid = t.uuid",
+            name=name,
+            tid=tid,
+            props={**base, **props},
+        )
+    checks = _otx_checks(raw_driver)
+    ok, detail = checks["19a"]
+    assert ok is False
+    assert (detail["pairs"], detail["pairs_without_link"], detail["links_missing_a_stating_record"]) == (4, 1, 2)
+    ok, detail = checks["19b"]
+    assert ok is False and detail["judged_links"] == 4
+    assert (detail["unsupported"], detail["cites_a_non_stating_record"], detail["sources_disagree"]) == (1, 3, 0)
+    assert sorted(detail["examples"]) == ["u-m2 -> T1566", "u-m4 -> T1566", "u-m5 -> T1059"]
+
+
+def test_18c_judges_a_link_that_carries_claim_levels_only(client, raw_driver, monkeypatch):
+    """18c's judged set holds a link with ``claim_tlps`` and no other list (build spec L2 18c): a green claim's link
+    carries ``green`` and a white galaxy claim's link no ``tlp``; both are judged and pass. The rows come from the
+    sync's own row builder and writer."""
+    import run_misp_to_neo4j
+
+    green = run_misp_to_neo4j._curated_claim_rows(
+        [{"p": "uses_technique", "o": "T1059", "src": "coreideas", "id": "c-1"}],
+        "ThreatActor",
+        {"name": "itactor"},
+        "coreideas",
+        "41",
+        tlp="green",
+    )
+    white = run_misp_to_neo4j._curated_claim_rows(
+        [{"p": "implements_technique", "o": "T1566", "src": "misp_galaxy", "id": "g-1"}],
+        "Malware",
+        {"name": "itmalware"},
+        "coreideas",
+        "42",
+        tlp="white",
+    )
+    assert client.create_misp_relationships_batch(green + white, link_levels={}).failed == 0
+    a = _one(raw_driver, ACT_TECH, tid="T1059")
+    assert (a["claim_tlps"], a.get("restricted_refs"), a.get("attribute_tlp"), a["tlp"]) == (
+        ["green|coreideas:c-1"],
+        None,
+        None,
+        "green",
+    )
+    m = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert (m["claim_tlps"], m.get("restricted_refs"), m.get("tlp")) == (["white|misp_galaxy:g-1"], None, None)
+    ok, detail = _otx_checks(raw_driver)["18c"]
+    assert ok is True, detail
+    assert (detail["judged_links"], detail["defects"]) == (2, 0)
+    assert detail["by_type"]["EMPLOYS_TECHNIQUE"]["judged_links"] == 1
+    assert detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["judged_links"] == 1
