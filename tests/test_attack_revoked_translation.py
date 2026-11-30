@@ -122,10 +122,12 @@ def _full_technique_queries() -> List[Tuple[str, str, str]]:
 
 class TestBuildRelationships:
     def test_every_technique_match_but_the_parent_step_translates_its_id_first(self):
+        # 2026-11-30 (build spec L2-3): steps 5b and 6b read the report links, which already end at the successor
+        # (``report_links._techniques``); they match no Technique by an id. Steps 5, 6, 8 and 10 and their counts do.
         sites = _technique_sites()
-        assert len(sites) == 13, [(n, v) for n, v, _ in sites]
+        assert len(sites) == 9, [(n, v) for n, v, _ in sites]
         translated = [(n, v, b) for n, v, b in sites if n != "_q1b_inner"]
-        assert len(translated) == 12
+        assert len(translated) == 8
         for name, var, before in translated:
             # toString: a map lookup by a number raises and would fail the whole batch. 2026-11-02: the
             # UNWIND variable is ``_cited`` and the translated id gets its own name, so a subquery in the
@@ -143,11 +145,9 @@ class TestBuildRelationships:
         assert sorted(n for n, _v, _b in sites if n.endswith("_skip")) == [
             "_q10_skip",
             "_q5_skip",
-            "_q5b_skip",
             "_q6_skip",
-            "_q6b_skip",
             "_q8_skip",
-        ], "the six orphan counts are among the 12"
+        ], "the four orphan counts are among the 8"
 
     @staticmethod
     def _run_build(monkeypatch) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
@@ -168,6 +168,12 @@ class TestBuildRelationships:
             def connect(self):
                 return True
 
+            def read_link_levels(self):
+                # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+                import link_tlp
+
+                return link_tlp.EMPTY_LINK_LEVELS
+
             def close(self):
                 pass
 
@@ -175,7 +181,8 @@ class TestBuildRelationships:
                 calls.append((query, parameters))
                 if "apoc.periodic.iterate" in query:
                     return [dict(apoc_row)]
-                return [{"c": 0, "count": 0}]
+                # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+                return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
 
         monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
         monkeypatch.setattr(build_relationships, "query_pause", lambda: None)
@@ -184,13 +191,15 @@ class TestBuildRelationships:
 
     def test_the_map_reaches_every_technique_step_and_its_orphan_count(self, monkeypatch):
         calls = self._run_build(monkeypatch)
-        expected = {"revoked": attack_revoked.technique_successors()}
+        # 2026-11-30 (build spec L2-1): every step also takes the levels map of feed links (empty here).
+        levels = {"link_levels": {}}
+        expected = {**levels, "revoked": attack_revoked.technique_successors()}
         assert expected["revoked"]["T1086"] == "T1059.001"
         iterate = [(q, p) for q, p in calls if "apoc.periodic.iterate" in q]
         technique_steps = [(q, p) for q, p in iterate if ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 7
+        assert len(technique_steps) == 5
         parent_step = [(q, p) for q, p in technique_steps if "SUBTECHNIQUE_OF" in q]
-        assert len(parent_step) == 1 and parent_step[0][1] is None, "step 1b takes no map"
+        assert len(parent_step) == 1 and parent_step[0][1] == {"iterate_params": levels}, "step 1b takes no map"
         assert all(p == {"iterate_params": expected} for q, p in technique_steps if "SUBTECHNIQUE_OF" not in q)
         # Other steps take no map, except (2026-10) steps 9b and 2d, which take the ATT&CK software id
         # pattern and the folded Malware names (none here: the fake client's read returns no Malware
@@ -205,11 +214,23 @@ class TestBuildRelationships:
         link_2d = assigned_query("_q2d_outer")
         cleanup_2d = [assigned_query(n) for n in ("_q2d_remove_outer", "_q2d_trim_outer")]
         others = [(q, p) for q, p in iterate if ":Technique {mitre_id:" not in q]
+        assert all(p is not None and p["iterate_params"]["link_levels"] == {} for _q, p in others)
+        others = [
+            (q, {"iterate_params": {k: v for k, v in p["iterate_params"].items() if k != "link_levels"}})
+            for q, p in others
+        ]
         q9_inner = assigned_query("_q9_inner")
-        seen = {"2d": 0, "9": 0, "9b": 0, "sector": 0}
+        reported = [assigned_query(n) for n in ("_q5b_inner", "_q6b_inner")]
+        seen = {"2d": 0, "9": 0, "9b": 0, "sector": 0, "reported": 0, "plain": 0}
         sector_params = [{"iterate_params": sector_evidence.cypher_params(t)} for t in ("AFFECTS", "TARGETS")]
         for q, p in others:
-            if p is not None and "sector_confidence" in p["iterate_params"]:
+            if any(r in q for r in reported):
+                # 2026-11-30: steps 5b and 6b take the levels map only
+                seen["reported"] += 1
+                assert p == {"iterate_params": {}}, "steps 5b and 6b"
+            elif p["iterate_params"] == {}:
+                seen["plain"] += 1
+            elif "sector_confidence" in p["iterate_params"]:
                 # 2026-10-16: steps 7a-7d take the sector evidence table, not the map
                 seen["sector"] += 1
                 assert p in sector_params, "sector step"
@@ -225,18 +246,23 @@ class TestBuildRelationships:
             elif p is not None:
                 seen["9b"] += 1
                 assert p == {"iterate_params": software_id_params}, "step 9b"
-        assert seen == {"2d": 1, "9": 1, "9b": 1, "sector": 4}, seen
+        assert seen == {"2d": 1, "9": 1, "9b": 1, "sector": 4, "reported": 2, "plain": 5}, seen
         counts = [(q, p) for q, p in calls if "apoc.periodic.iterate" not in q and "$revoked" in q]
-        assert len(counts) == 6 and all(p == expected for _q, p in counts)
+        assert len(counts) == 4 and all(p == expected for _q, p in counts)
 
     def test_every_translating_link_step_records_the_cited_id(self):
-        """Explainability (2026-10): the six link steps that translate write ``r.cited_ids`` with the
-        id the source cited, and only when the map changed it."""
+        """Explainability (2026-10): the link steps that translate write ``r.cited_ids`` with the id the source
+        cited, and only when the map changed it. 2026-11-30: steps 5 and 6 add it under the open-view rule (an open
+        write, or a write on a link with no open assertion); steps 5b and 6b take the report links' ``cited_ids``."""
         inner = [(n, q) for n, _v, q in _full_technique_queries() if not n.endswith("_skip") and n != "_q1b_inner"]
-        assert len(inner) == 6, [n for n, _q in inner]
+        assert len(inner) == 4, [n for n, _q in inner]
         for name, query in inner:
             var = "tech_id" if "tech_id" in query else "tid"
-            assert build_relationships._cited_set(var) in query, f"{name}: no r.cited_ids"
+            if "_split_with" in name or "_n_refs" in query:
+                assert "cited_ids = CASE WHEN (_write_open AND NOT _was_open)" in query, f"{name}: no r.cited_ids"
+                assert "CASE WHEN tid = _cited THEN [] ELSE [toString(_cited)] END" in query, f"{name}: no cited id"
+            else:
+                assert build_relationships._cited_set(var) in query, f"{name}: no r.cited_ids"
         fragment = build_relationships._cited_set("tid")
         assert "CASE WHEN tid = _cited THEN r.cited_ids" in fragment, "an untranslated id leaves the property"
         assert "[toString(_cited)]" in fragment and '"' not in fragment and "'" not in fragment
@@ -249,7 +275,9 @@ class TestBuildRelationships:
             for q, p in calls
             if "apoc.periodic.iterate" in q and ":Technique {mitre_id:" in q and "SUBTECHNIQUE_OF" not in q
         ]
-        assert len(technique_steps) == 6 and all(p == {"iterate_params": {"revoked": {}}} for p in technique_steps)
+        assert len(technique_steps) == 4 and all(
+            p == {"iterate_params": {"link_levels": {}, "revoked": {}}} for p in technique_steps
+        )
         assert sum(1 for r in caplog.records if "not translated" in r.getMessage()) == 1
 
 

@@ -98,13 +98,16 @@ def _urlopen(request: urllib.request.Request, timeout: float, context: Optional[
 
 class ReportEvent(NamedTuple):
     """An event that may hold report records: its id, name, source (``report_records.event_source``), creator
-    organisation (the index row's ``Orgc``) and tag names."""
+    organisation (the index row's ``Orgc``), tag names and (2026-11-30) the index row's ``timestamp`` (epoch seconds,
+    None when the row gives none): check 17o's clause ``report_event_timestamps`` compares it with the event's report
+    rows."""
 
     id: str
     info: str
     source: str
     orgc: Optional[Dict[str, Any]]
     tags: List[str]
+    timestamp: Optional[int] = None
 
 
 class MispReportReader:
@@ -192,7 +195,16 @@ class MispReportReader:
             orgc = event.get("Orgc") if isinstance(event.get("Orgc"), Mapping) else None
             if orgc is None and event.get("orgc_id") not in (None, ""):
                 orgc = {"id": event.get("orgc_id")}
-            out.append(ReportEvent(event_id, str(info), source, dict(orgc) if orgc else None, _event_tags(event)))
+            out.append(
+                ReportEvent(
+                    event_id,
+                    str(info),
+                    source,
+                    dict(orgc) if orgc else None,
+                    _event_tags(event),
+                    report_records.report_row_timestamp(event.get("timestamp")),
+                )
+            )
         return sorted(out, key=lambda e: int(e.id))
 
     def event_reports(self, event_id: str) -> report_records.ReportRowList:
@@ -241,13 +253,22 @@ class MispReports:
     """What ``read_report_records`` read: ``records`` by record ref; ``unbound`` per source, the rows that do not
     bind (``uuid`` when canonical, ``kind``, ``reason``, ``event_id``); ``rows`` per source, the count of each kind;
     ``events`` per source, the event ids read; ``items_unreadable`` per source, the items of the report answers that
-    are no report rows (no row, so in no kind; the sync counts them alike, ``report_items_unreadable``)."""
+    are no report rows (no row, so in no kind; the sync counts them alike, ``report_items_unreadable``).
+
+    2026-11-30 (check 17o's clause ``report_event_timestamps``): per source, ``rows_timed`` counts the report rows whose
+    timestamp and event timestamp are both known, ``rows_untimed`` the others, and ``rows_newer_than_event`` lists the
+    rows newer than their event's index timestamp (``event_id`` and ``uuid`` only): an incremental sync, which lists
+    the events changed since its last run, would miss such an edit. A row newer than the first listing is judged
+    against a second listing read after every event's rows: a report written during the read moved its event too."""
 
     records: Dict[str, MispRecord] = field(default_factory=dict)
     unbound: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     rows: Dict[str, Dict[str, int]] = field(default_factory=dict)
     events: Dict[str, List[str]] = field(default_factory=dict)
     items_unreadable: Dict[str, int] = field(default_factory=dict)
+    rows_timed: Dict[str, int] = field(default_factory=dict)
+    rows_untimed: Dict[str, int] = field(default_factory=dict)
+    rows_newer_than_event: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
 
     def by_source(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
         """``report_graph_checks.misp_records_verdict``'s *misp*: source -> record_ref -> uuid, timestamp, digest,
@@ -271,7 +292,9 @@ def read_report_records(
 ) -> MispReports:
     """Every report record MISP holds, bound as the sync binds it (build spec §3.3). *trusted*: whether an event's
     creator passes the allowlist (default ``source_trust.is_attribute_creator_trusted``, True without one);
-    *events*: the events to read (default ``reader.report_events()``). Raises ``MispReadError`` on any failed read."""
+    *events*: the events to read (default ``reader.report_events()``). When a row is newer than its event's listed
+    timestamp, the events are listed once more after the reads (``reader.report_events()``) and the row is judged
+    against that timestamp. Raises ``MispReadError`` on any failed read."""
     org = reader.writer_org()
     is_trusted = trusted or (lambda event: bool(source_trust.is_attribute_creator_trusted(dict(event))[0]))
     out = MispReports(
@@ -279,7 +302,12 @@ def read_report_records(
         rows={s: {} for s in report_records.REPORT_SOURCES},
         events={s: [] for s in report_records.REPORT_SOURCES},
         items_unreadable=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_timed=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_untimed=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_newer_than_event={s: [] for s in report_records.REPORT_SOURCES},
     )
+    # Rows newer than their event's timestamp in the listing, checked again after every event was read (below).
+    newer: List[Tuple[ReportEvent, str, int]] = []
     for event in events if events is not None else reader.report_events():
         rows = reader.event_reports(event.id)
         out.events.setdefault(event.source, []).append(event.id)
@@ -289,6 +317,12 @@ def read_report_records(
             # Items that are no report rows: no row of any kind (the sync's ``report_items_unreadable``).
             out.items_unreadable[event.source] = out.items_unreadable.get(event.source, 0) + int(rows.skipped)
         for row in rows:
+            if event.timestamp is None or row.timestamp is None:
+                out.rows_untimed[event.source] = out.rows_untimed.get(event.source, 0) + 1
+            else:
+                out.rows_timed[event.source] = out.rows_timed.get(event.source, 0) + 1
+                if row.timestamp > event.timestamp:
+                    newer.append((event, row.uuid, row.timestamp))
             read = report_records.classify_report(
                 row,
                 event_id=event.id,
@@ -323,6 +357,17 @@ def read_report_records(
                 digest=str(record.get("digest") or ""),
                 record=record,
             )
+    if newer:
+        # A writer that adds or edits an Event Report between the listing and the read of the event's rows moves the
+        # event's timestamp with the row (MISP, 2026-11-29): such a row is newer than the listing's stale value but not
+        # newer than its event. The events are listed again after the rows were read, and a row counts only when it is
+        # newer than its event's timestamp in that second listing too (an event the second listing lacks keeps the
+        # first value).
+        again = {e.id: e.timestamp for e in reader.report_events()}
+        for event, uuid, stamp in newer:
+            current = again.get(event.id, event.timestamp)
+            if current is not None and stamp > current:
+                out.rows_newer_than_event.setdefault(event.source, []).append({"event_id": event.id, "uuid": uuid})
     return out
 
 

@@ -10,6 +10,8 @@ baseline of 2026-11-01 logged 44,268 for step 8, 1,945 for 6b and 399 for 5b. On
 old statements count 44,268, 1,945 and 381, where 21,207, 148 and 27 rows lack a technique. Neo4j 2026.10.1 reads the projected value; the renamed statements count the
 same on both.
 
+2026-11-30: steps 5b and 6b read the report links (which already end at the successor), so four steps remain here.
+
 Each node of the fixture cites ``T1002`` (revoked into ``T1560``, which exists) and the tactic id
 ``TA0003`` (no technique): one row without a technique per step. The database holds the uniqueness
 constraint on ``Technique.mitre_id`` the live graph has (``Neo4jClient.create_constraints``), so the
@@ -50,9 +52,9 @@ CREATE (mitre:Source:{LABEL} {{source_id: 'mitre_attck'}})
 CREATE (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}})
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1560', uuid: 'u-t1560'}})
 CREATE (a:ThreatActor:{LABEL} {{name: 'it actor', uuid: 'u-a', source: ['mitre_attck', 'alienvault_otx'],
-        uses_techniques: {CITED}, reported_techniques: {CITED}}})
+        uses_techniques: {CITED}}})
 CREATE (m:Malware:{LABEL} {{name: 'it malware', uuid: 'u-m', source: ['mitre_attck', 'alienvault_otx'],
-        uses_techniques: {CITED}, reported_techniques: {CITED}}})
+        uses_techniques: {CITED}}})
 CREATE (tool:Tool:{LABEL} {{mitre_id: 'S9999', name: 'it tool', uuid: 'u-tool', source: ['mitre_attck'],
         uses_techniques: {CITED}}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: 'it-skip.example', uuid: 'u-i',
@@ -68,9 +70,7 @@ CREATE (i)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_
 # The edge each technique step writes, from the node the fixture gives it.
 LINKS = {
     "ThreatActor → Technique (ATT&CK explicit)": ("ThreatActor", "EMPLOYS_TECHNIQUE"),
-    "ThreatActor → Technique (reported)": ("ThreatActor", "EMPLOYS_TECHNIQUE"),
     "Malware → Technique (MITRE explicit)": ("Malware", "IMPLEMENTS_TECHNIQUE"),
-    "Malware → Technique (reported)": ("Malware", "IMPLEMENTS_TECHNIQUE"),
     "Indicator → Technique (attack_ids)": ("Indicator", "USES_TECHNIQUE"),
     "Tool → Technique (MITRE explicit)": ("Tool", "IMPLEMENTS_TECHNIQUE"),
 }
@@ -159,7 +159,15 @@ def test_each_technique_step_counts_one_row_without_a_technique(client, raw_driv
         caplog.clear()
         with caplog.at_level(logging.INFO, logger=build_relationships.logger.name):
             assert build_relationships._safe_run_batched(
-                client, label, outer, inner, {}, "it", skip_query=skip, params={"revoked": technique_successors()}
+                client,
+                label,
+                outer,
+                inner,
+                {},
+                "it",
+                skip_query=skip,
+                # 2026-11-30: steps 5 and 6 read the levels map of feed links (none here)
+                params={"revoked": technique_successors(), "link_levels": {}},
             ), label
         skip_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"  [SKIP] {label}: ")]
         assert skip_lines == [f"  [SKIP] {label}: 1 {build_relationships._DEFAULT_SKIP_REASON}"], label

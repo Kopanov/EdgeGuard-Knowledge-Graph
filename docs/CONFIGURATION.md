@@ -292,6 +292,16 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 
 ---
 
+## Relationship build
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` | `0.05` | Largest share of a technique link type's links with an OTX part that one `build_relationships` run may remove because no OTX report states them any more (`0` = no removal, `1` = no cap) |
+
+- Steps 5b and 6b link a ThreatActor or a Malware to a Technique when one OTX report states both, and remove the OTX part of a link no report states any more, on covered nodes only ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-provenance-who-asserts-a-link), "OTX technique links"). A run that would remove more than this share of a type's links with an OTX part removes none of them, logs `[OTX-TECHNIQUE-LINKS] <type>: <n> of <m> links lost every report statement (above <share>); removal skipped` at ERROR, counts `edgeguard_otx_technique_link_removal_refused_total` and fails the step. `0` turns the removal off without a failure. A value that is not a number, or is outside 0 to 1, uses `0.05` with a warning. To allow one larger removal you have checked, raise it for one run ([RUNBOOK.md § OTX technique links](RUNBOOK.md#otx-technique-links-the-report-pairs)). `docker-compose.yml` forwards it.
+
+---
+
 ## Enrichment
 
 | Variable | Default | Purpose |
@@ -481,10 +491,11 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` (0.05; 0 = no removal, 1 = no cap), in the new section "Relationship build": the share guard of the removal of OTX technique links no report states any more; `docker-compose.yml` forwards it.
 - 2026-11-28 — `EDGEGUARD_MAX_ENTRIES` and an explicit baseline limit on CISA ICS: reached at the end of an advisory, every item of the advisories read kept, and the advisories changed at or before the cursor not counted (the limit cut the last advisory's items after the cursor had passed them, and the advisory at the cursor used up the limit of every later run).
 - 2026-11-28 — `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`: with the daily sync, `EdgeGuardNeo4jSyncStale` is 57 h at the default limit (was 122 h), and from 12 h a successful attempt that started after the next 02:00 UTC makes the next daily run skip (the 24 h skip guard is gone).
 - 2026-11-28 — `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` counts the actors linked by an open link only (no `tlp`, white, clear, green, or asserted by ATT&CK or a feed beside a curated claim); a restricted claim no longer counts, and every spelling of a shared malware is shared.

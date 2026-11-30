@@ -3488,8 +3488,23 @@ def _num(row: dict, key: str) -> int:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
-def _examples(row: dict) -> str:
-    return ", ".join(str(x) for x in (row.get("examples") or [])[:5]) or "none listed"
+def _examples(row: dict, key: str = "examples") -> str:
+    return ", ".join(str(x) for x in (row.get(key) or [])[:5]) or "none listed"
+
+
+def _otx_technique_pair_rows(session) -> dict:
+    """INV-4's clause (2026-11-30, build spec L2-11): check 19a's row per start label
+    (``link_tlp.otx_technique_complete_query``, the statement the acceptance script runs), read with an empty levels
+    map: the clause reads the OTX report nodes, the stated pairs and the pairs without their link, not the levels.
+    Its examples are ``unlinked_examples``: under the empty map every record reads as white, so ``examples`` would
+    also name existing restricted links as missing a stating record."""
+    import link_tlp
+
+    params = link_tlp.otx_technique_check_params(link_tlp.EMPTY_LINK_LEVELS)
+    return {
+        label: _row(session, link_tlp.otx_technique_complete_query(label), params)
+        for label in link_tlp.OTX_TECHNIQUE_KINDS
+    }
 
 
 def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> list[str]:
@@ -3503,8 +3518,11 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
     with phases reach their Tactic and some phase reaches one, MITRE nodes of a label carry
     ``uses_techniques`` claims, and the graph holds a Technique when the MITRE collector delivered. A
     collection limit cuts the ATT&CK actors and software and leaves claims without their nodes, so a
-    limited run is judged on the links alone.
+    limited run is judged on the links alone. Since 2026-11-30 every technique pair an OTX report states through its
+    report links has its ``EMPLOYS_TECHNIQUE`` or ``IMPLEMENTS_TECHNIQUE`` link (check 19a's count of pairs without
+    their link, ``_otx_technique_pair_rows``), on every run; not judged while the graph holds no OTX report node.
     """
+    import link_tlp
     from attack_revoked import technique_successors
     from graph_shape_checks import (
         EMPLOYS_TECHNIQUE_COMPLETE_QUERY,
@@ -3570,6 +3588,20 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
             violations.append(
                 f"[INV-4] {label} claims: {mitre_nodes:,} MITRE {label} nodes and not one uses_techniques claim; "
                 f"an unlimited run collects every claim. {recovery_claims}."
+            )
+    # 2026-11-30 (build spec L2-11): every technique pair an OTX report states through its report links has its
+    # link (check 19a's count, the same statement); not judged while the graph holds no OTX report node.
+    for label, row in _otx_technique_pair_rows(session).items():
+        rel_type = link_tlp.OTX_TECHNIQUE_KINDS[label][0]
+        if not _num(row, "report_nodes"):
+            summary.append(f"{rel_type} from OTX reports: not judged (no OTX report node)")
+            continue
+        pairs, without = _num(row, "pairs"), _num(row, "pairs_without_link")
+        summary.append(f"{rel_type} from OTX reports {pairs:,} stated pairs, {without:,} without their link")
+        if without or "pairs_without_link" not in row:
+            violations.append(
+                f"[INV-4] {rel_type} (otx_pulse): {without:,} of the {pairs:,} technique pairs OTX reports state have "
+                f"no link (e.g. {_examples(row, 'unlinked_examples')}). {recovery_links}."
             )
     logger.info(
         "[BASELINE-POSTCHECK] INV-4 ATT&CK shape (%s; MITRE delivered %d items): %s",
@@ -3949,7 +3981,9 @@ def assert_baseline_postconditions(**context):
         Every kill-chain phase whose Tactic exists has its IN_TACTIC, every
         ``uses_techniques`` claim whose Technique exists its mitre_explicit
         EMPLOYS_TECHNIQUE (ThreatActor) or IMPLEMENTS_TECHNIQUE (Malware, Tool);
-        on an unlimited run the claims themselves are present as well.
+        on an unlimited run the claims themselves are present as well. Since
+        2026-11-30 every technique pair an OTX report states has its link
+        (check 19a's count; not judged without OTX report nodes).
 
       [INV-5] CVE score coverage (2026-11-02, ``_cve_score_violations``).
         When NVD delivered in this run: at least half of NVD's non-rejected

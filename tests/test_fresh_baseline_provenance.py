@@ -162,7 +162,9 @@ def _capturing_client():
 def _inner_queries() -> list[tuple[str, int, str]]:
     """``(target name, line, concatenated string constants)`` for every ``*_inner`` assignment. An
     assignment without string constants (2026-10-16: the sector steps take their statement from
-    ``_sector_link_statements``) is evaluated in the module namespace, which yields the text that runs."""
+    ``_sector_link_statements``) or that calls a builder (2026-11-30: the technique steps 5, 5b, 6 and 6b,
+    ``_attack_technique_inner`` and ``_reported_technique_inner``) is evaluated in the module namespace, which yields
+    the text that runs."""
     import build_relationships
 
     tree = ast.parse(_BUILD_REL.read_text())
@@ -175,7 +177,7 @@ def _inner_queries() -> list[tuple[str, int, str]]:
                 body = "".join(
                     c.value for c in ast.walk(node.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)
                 )
-                if not body:
+                if not body or isinstance(node.value, ast.Call):
                     expr = compile(ast.Expression(node.value), str(_BUILD_REL), "eval")
                     body = eval(expr, vars(build_relationships))  # noqa: S307 — our own source
                 out.append((tgt.id, node.lineno, body))
@@ -1129,26 +1131,30 @@ class TestBuildRelationshipsSource:
         # the indicator side (otx_pulse 0.6, ON CREATE only); the sync still pairs same-run items.
         assert indicates == ["_q9_inner", "_q9b_inner"], "IOC-level family match (Q9) + pulse-scoped (Q9b) only"
 
-    def test_5b_actor_reported_techniques(self):
-        bodies = [body for _, _, body in _inner_queries() if "UNWIND a.reported_techniques AS _cited" in body]
+    def test_5b_actor_techniques_from_the_report_links(self):
+        """2026-11-30 (build spec L2-3): 5b links an actor and a technique one OTX report names, from the report
+        links; ``otx_pulse`` 0.6 under the open-view rule (the full contract: ``tests/test_otx_technique_links.py``)."""
+        bodies = [body for name, _, body in _inner_queries() if name == "_q5b_inner"]
         assert len(bodies) == 1
         body = bodies[0]
-        assert "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)" in body
-        assert 'r.match_type = "otx_pulse"' in body
-        assert "r.confidence_score = 0.6" in body
+        assert "MATCH (n)<-[_rs:REPORTS_ACTOR]-(rp:ThreatReport)-[rt:REPORTS_TECHNIQUE]->(t)" in body
+        assert "MERGE (n)-[r:EMPLOYS_TECHNIQUE]->(t)" in body
+        assert "reported_techniques" not in body
+        assert 'coalesce("otx_pulse", _old_match_type)' in body and "coalesce(0.6, _old_confidence)" in body
         assert "r.edgeguard_managed = true" in body
         assert "r.updated_at = datetime()" in body
         text = _BUILD_REL.read_text()
         assert '"employs_technique_reported"' in text
         assert re.search(r"\[LINK\] 5b/\d+", text)
 
-    def test_6b_malware_reported_techniques(self):
-        bodies = [body for _, _, body in _inner_queries() if "UNWIND m.reported_techniques AS _cited" in body]
+    def test_6b_malware_techniques_from_the_report_links(self):
+        bodies = [body for name, _, body in _inner_queries() if name == "_q6b_inner"]
         assert len(bodies) == 1
         body = bodies[0]
-        assert "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)" in body
-        assert 'r.match_type = "otx_pulse"' in body
-        assert "r.confidence_score = 0.6" in body
+        assert "MATCH (n)<-[_rs:REPORTS_MALWARE]-(rp:ThreatReport)-[rt:REPORTS_TECHNIQUE]->(t)" in body
+        assert "MERGE (n)-[r:IMPLEMENTS_TECHNIQUE]->(t)" in body
+        assert "reported_techniques" not in body
+        assert 'coalesce("otx_pulse", _old_match_type)' in body and "coalesce(0.6, _old_confidence)" in body
         assert "r.edgeguard_managed = true" in body
         text = _BUILD_REL.read_text()
         assert '"malware_implements_technique_reported"' in text
@@ -1164,8 +1170,8 @@ class TestBuildRelationshipsSource:
         assert "MERGE (i)-[r:USES_TECHNIQUE]->(t)" in q8
         assert 'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_attack_ids"' in q8
         assert "0.85" not in q8
-        reported = [body for _, _, body in _inner_queries() if "reported_techniques AS _cited" in body]
-        assert len(reported) == 2 and all("r.confidence_score = 0.6" in body for body in reported)
+        reported = [body for name, _, body in _inner_queries() if name in ("_q5b_inner", "_q6b_inner")]
+        assert len(reported) == 2 and all("coalesce(0.6, _old_confidence)" in body for body in reported)
 
     def test_reported_queries_run_after_their_mitre_explicit_sibling(self):
         """ON CREATE semantics: a pair MITRE also asserts must keep the
@@ -1176,16 +1182,16 @@ class TestBuildRelationshipsSource:
         order = [m.start() for m in order]
         assert order == sorted(order)
 
-    def test_5b_6b_skip_queries_count_missing_techniques(self):
-        text = _BUILD_REL.read_text()
-        for var, prop in (("_q5b_skip", "a.reported_techniques"), ("_q6b_skip", "m.reported_techniques")):
-            idx = text.find(f"{var} = (")
-            assert idx > 0, f"{var} missing"
-            block = text[idx : idx + 400]
-            # 2026-11-02: the UNWIND variable is ``_cited``, so the subquery reads the translated ``tid``
-            assert f"UNWIND {prop} AS _cited" in block
-            assert "coalesce($revoked[toString(_cited)], _cited) AS tid" in block
-            assert "NOT EXISTS { MATCH (t:Technique {mitre_id: tid}) }" in block
+    def test_5b_6b_skip_queries_count_the_reports_unresolved_techniques(self):
+        """2026-11-30: the report links already end at the successor of a revoked id; the ``[SKIP]`` count of 5b and
+        6b is the technique ids their OTX reports name that resolve to no Technique node (informational)."""
+        from build_rel_queries import assigned_query
+
+        for var, label in (("_q5b_skip", "ThreatActor"), ("_q6b_skip", "Malware")):
+            block = assigned_query(var)
+            assert f"MATCH (:{label})<-[_sr:" in block
+            assert "sum(coalesce(rp.unresolved_techniques, 0)) AS c" in block
+            assert "reported_techniques" not in block and "$revoked" not in block
 
     def test_every_link_inner_query_sets_edgeguard_managed(self):
         text = _BUILD_REL.read_text()

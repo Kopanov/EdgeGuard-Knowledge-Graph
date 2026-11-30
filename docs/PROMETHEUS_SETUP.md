@@ -222,6 +222,7 @@ So one source can appear as `otx` in one panel and as `alienvault_otx` in anothe
 | `edgeguard_build_relationships_last_completion_timestamp` | Gauge | - | Time of the last `build_relationships` run that reached its summary line (read by `EdgeGuardBuildRelationshipsSilentDeath`) |
 | `edgeguard_build_relationships_completions_total` | Counter | - | `build_relationships` runs that reached their summary line (no alert) |
 | `edgeguard_apoc_batch_partial_total` | Counter | `step` | `apoc.periodic.iterate` batches of a `build_relationships` step that reported errors (read by `EdgeGuardApocBatchPartial`) |
+| `edgeguard_otx_technique_link_removal_refused_total` | Counter | `rel_type` | `build_relationships` runs whose removal of OTX technique links no report states any more was refused because it would remove more than `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` of the type's links with an OTX part (`[OTX-TECHNIQUE-LINKS] ... removal skipped`). No alert: the step fails, so the build task fails |
 | `edgeguard_destructive_ops_total` | Counter | `operation`, `target` | Destructive operations on a store (node deletes, wipes, the CVSS duplicate removal) (no alert) |
 | `edgeguard_neo4j_list_dedup_size` | Histogram | `label_or_type`, `prop` | Defined; `scrape_list_dedup_sizes` writes it, but no task calls it (always absent) |
 
@@ -868,10 +869,11 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — OTX technique links: the counter `edgeguard_otx_technique_link_removal_refused_total{rel_type}` (a removal refused by the share guard of steps 5b and 6b; no alert: the step fails).
 - 2026-11-29 — Feed-link levels: the gauges `edgeguard_sync_link_tlp_links_settled`, `edgeguard_sync_link_tlp_refs`, `edgeguard_sync_link_tlp_missing_refs`, `edgeguard_sync_link_tlp_unjoined_links`, `edgeguard_sync_link_tlp_errors` and `edgeguard_sync_link_rows_report_feed_without_ref` (set every run; no alert: a failed step fails the run, which the sync alerts already read).
 - 2026-11-28 — The MISP→Neo4j sync runs daily at 03:00 UTC: `EdgeGuardNeo4jSyncStale` 57 hours at the default limit (was 122), the `misp_to_neo4j` staleness 33 hours (was 98), and the new `EdgeGuardNeo4jSyncRunFailed` (warning) for a task of the sync DAG that failed on its last attempt in the last 26 hours, which no rule read before (the failure series of the DAG's tasks start at 0); 51 alert rules. The 3-day window of `EdgeGuardNeo4jFullSyncRequestPending` and the 4-day window of `EdgeGuardSyncReportRecordsRejected` stay.
 - 2026-11-28 — `edgeguard_sync_report_records` gains the outcome `duplicate` (a row whose record another listed row also holds; it counted `unchanged`), and an item of MISP's answer that is no report row is in no outcome (it counted `listed` and `invalid`; the counter still counts it as `invalid/item`).

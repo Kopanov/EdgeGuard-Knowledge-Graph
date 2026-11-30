@@ -1515,7 +1515,10 @@ def test_indicates_cooccurrence_query_sets_updated_at(monkeypatch):
         block_end = src.find(next_banner, block_start)
         assert block_start > 0 and block_end > block_start, f"{banner} block not found"
         block = src[block_start:block_end]
-        assert "r.updated_at = datetime()" in block, (
+        # 2026-11-30 (build spec L2-4): the statement comes from ``_reported_technique_inner``.
+        label = "ThreatActor" if banner.startswith("5b") else "Malware"
+        assert f'_reported_technique_inner("{label}")' in block, banner
+        assert "r.updated_at = datetime()" in build_relationships._reported_technique_inner(label), (
             f"{banner} inner query must SET r.updated_at — without it, delta-sync cloud filter excludes these edges"
         )
 

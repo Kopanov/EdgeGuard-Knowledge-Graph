@@ -210,6 +210,10 @@ x-common-env: &common-env
   # 2026-11-06: campaign builder (src/campaign_evidence.py): a malware that at least this many actors are
   # linked to is shared, and an indicator of it counts only through a link a record reporting it cites (0 = off).
   EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS: ${EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS:-7}
+  # 2026-11-30: build_relationships steps 5b / 6b (src/config.py otx_technique_removal_max_share): the largest share of
+  # a technique link type's OTX links one run may remove because no OTX report states them any more (0 = off, 1 = no
+  # cap). Default mirrors src/config.py.
+  EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE: ${EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE:-0.05}
   # 2026-10 configuration forwarding (production-readiness check): variables read by the code
   # that never reached the containers. Set-but-empty keeps the code default in every case below.
   # Environment name — config.is_production_env() is fail-closed: unset or empty is treated as

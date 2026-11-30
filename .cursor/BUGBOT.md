@@ -856,6 +856,13 @@ A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `C
 - a settler change that re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);
 - a check, stat or log line that prints a title, a description, a stated value or the name of a node whose `tlp` is not open (counts, uuids, record refs and ATT&CK ids only, at most 5 examples; link examples as `src_uuid -> trg_uuid`).
 
+### Derived links removed only with both guards
+`build_relationships` steps 5b and 6b derive the OTX technique links from the report links and remove the OTX part of a link no report states any more (`_remove_unstated_technique_links`). Flag:
+- a removal or strip of derived links that does not first count its candidates and refuse above `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` (ERROR line, the metric, a failed step), or that runs after a failed upsert batch (a pair in that batch may still be stated);
+- a removal statement that acts on a node `link_tlp.otx_node_covered` does not cover (a pulse without its report node, links pending, a report that does not link the node), or whose starts are not pinned to `(:ThreatActor)` / `(:Malware)` (the sync's `Campaign` and `Tool` links of the same types are not the build's to remove), or that touches a link without `edgeguard_managed = true`;
+- a delete of a link that holds a curated claim (`claim_tlps`), another feed's assertion or `attribute_tlp`: such a link loses its OTX part only (the strip), and an `otx_pulse` label is replaced from what remains;
+- a derived link that reads the node's `reported_techniques` or `pulse_ids` for its OTX part, or that keeps a report's ref after the report stopped stating the pair.
+
 ---
 
 ## 15. ENRICHMENT JOBS — Blocking
@@ -1087,10 +1094,11 @@ When code changes affect user-visible behavior (CLI commands, env vars, DAG sett
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — New rule "Derived links removed only with both guards" (the removal of OTX technique links: the share guard, a failed upsert, covered nodes only, pinned starts, no delete of a link with another assertion, no OTX part from node properties).
 - 2026-11-29 — Feed-link levels: a rule for the links built from records (open records in the open lists, the rest in `restricted_refs`; the split and level fragments; `per_row` over several rows of one link; one rank table; the settler; no text in checks and logs). `SOURCED_FROM.tlp` only tightens. The API rule: a link is restricted when only restricted records or claims assert it (a restricted curated claim set its level on the link).
 - 2026-11-29 — Rule added: an API answer (the actor summary, `/graph/explore`, `/search/indicator`, the alert enrichment) reads open links and open campaigns only; a report's own link stays in `/search/indicator`; `/zone/{zone}`, `POST /query` and the GraphQL `campaigns` list read a campaign only when its own `tlp` is open.
 - 2026-11-29 — Full-text search: `lucene_query` quotes each term as a phrase; flag a term sent unquoted, escaped or split in Python.

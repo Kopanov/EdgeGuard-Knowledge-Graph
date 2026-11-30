@@ -1859,6 +1859,31 @@ MISP_MATCH_DEFECTS: Tuple[str, ...] = (
 )
 
 
+def report_event_timestamps_verdict(
+    timed: Mapping[str, int], newer: Mapping[str, Sequence[Mapping[str, Any]]], untimed: Mapping[str, int]
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """17o's clause ``report_event_timestamps`` (2026-11-30, build spec L2-12): an Event Report newer than its event's
+    index timestamp fails, because an incremental sync lists the events changed since its last run and would miss
+    that edit (a record's TLP change and a pulse revision are edits). *timed*: per source, the rows compared; *newer*:
+    per source, the rows newer than their event (``event_id``, ``uuid``); *untimed*: per source, the rows of an event
+    or with a row timestamp MISP did not give (counted, not judged). Informational when no row was compared."""
+    sources = sorted(set(timed) | set(newer) | set(untimed))
+    detail: Dict[str, Any] = {
+        source: {
+            "rows_compared": int(timed.get(source, 0) or 0),
+            "rows_newer_than_event": len(newer.get(source) or ()),
+            "rows_not_compared": int(untimed.get(source, 0) or 0),
+            "examples": [dict(x) for x in (newer.get(source) or ())][:5],
+        }
+        for source in sources
+    }
+    judged = sum(int(timed.get(source, 0) or 0) for source in sources)
+    defects = sum(len(newer.get(source) or ()) for source in sources)
+    if not judged:
+        detail["note"] = "not exercised: no report row with its event's timestamp"
+    return set_verdict(defects, judged), detail
+
+
 def misp_records_verdict(
     misp: Mapping[str, Mapping[str, Mapping[str, Any]]],
     unbound: Mapping[str, Sequence[Mapping[str, Any]]],

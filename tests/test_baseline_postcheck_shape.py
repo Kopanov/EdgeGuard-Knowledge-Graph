@@ -36,6 +36,7 @@ for _p in (_DAGS, _SRC):
         sys.path.insert(0, _p)
 
 import graph_shape_checks as gsc  # noqa: E402
+import link_tlp  # noqa: E402
 from campaign_evidence import QUALIFYING_ACTORS_QUERY, SHARED_MALWARE_QUERY  # noqa: E402
 
 RUN = "manual__2026-11-01T08:30:35.559036+00:00"
@@ -103,6 +104,9 @@ ROWS_730D: Dict[str, Any] = {
         "mitre_nodes": 95,
     },
     "cve": {"nvd_cves_not_rejected": 146858, "nvd_cves_with_cvss": 142236},
+    # 2026-11-30: INV-4's clause, check 19a's row per start label. The graph held no report node then: not judged.
+    "otx_actor": {"report_nodes": 0, "pairs": 0, "pairs_without_link": 0, "links_missing_a_stating_record": 0},
+    "otx_malware": {"report_nodes": 0, "pairs": 0, "pairs_without_link": 0, "links_missing_a_stating_record": 0},
     # The graph held no report node then: every edge is an item's (2026-11-28: the statement counts them apart).
     "source_rows": [
         {"source_id": sid, "sourced_from": edges, "item_sourced_from": edges, "report_sourced_from": 0}
@@ -396,6 +400,8 @@ class _Session:
             gsc.IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES["Malware"]: "malware",
             gsc.IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES["Tool"]: "tool",
             gsc.CVE_CVSS_COVERAGE_QUERY: "cve",
+            link_tlp.otx_technique_complete_query("ThreatActor"): "otx_actor",
+            link_tlp.otx_technique_complete_query("Malware"): "otx_malware",
         }
         if query == gsc.SOURCE_SOURCED_FROM_QUERY:
             return _Result(data=self.rows["source_rows"])
@@ -611,6 +617,61 @@ class TestAttackShape:
             gsc.technique_claims_verdict(rows[k]) is False for k in ("employs", "malware", "tool")
         )
         assert ("INV-4" in out.message) is expected_fail
+
+    # 2026-11-30 (build spec L2-11, L2-T7): INV-4's clause, check 19a's count of the technique pairs OTX reports state
+    # without their link. The counts of the 2026-11-29 test instance: 3,089 OTX report nodes, 13,138 actor and 70,145
+    # malware pairs, every one linked.
+    REPORTED = {
+        "otx_actor": {"report_nodes": 3089, "pairs": 13138, "pairs_without_link": 0, "examples": []},
+        "otx_malware": {"report_nodes": 3089, "pairs": 70145, "pairs_without_link": 0, "examples": []},
+    }
+
+    def test_every_stated_pair_with_its_link_passes(self, ep, monkeypatch):
+        out = _postcheck(ep, monkeypatch, _rows(**self.REPORTED))
+        assert out.error is None
+        info = "\n".join(out.lines("info"))
+        assert "EMPLOYS_TECHNIQUE from OTX reports 13,138 stated pairs, 0 without their link" in info
+        assert "IMPLEMENTS_TECHNIQUE from OTX reports 70,145 stated pairs, 0 without their link" in info
+        # the same statement as check 19a, with an empty levels map (the clause reads no level)
+        for label in ("ThreatActor", "Malware"):
+            query = link_tlp.otx_technique_complete_query(label)
+            assert query in out.session.statements
+            assert out.session.parameters[query]["link_levels"] == {}
+
+    def test_a_pair_without_its_link_fails_every_run(self, ep, monkeypatch):
+        # The clause names the pairs without their link (``unlinked_examples``), never ``examples``: read with the
+        # empty levels map, ``examples`` also holds existing restricted links (2026-11-30 review).
+        malware = dict(
+            self.REPORTED["otx_malware"],
+            pairs_without_link=2,
+            examples=["u-r -> T1003", "u-m -> T1566"],
+            unlinked_examples=["u-m -> T1566"],
+        )
+        for conf in (None, LIMITED):
+            out = _postcheck(
+                ep, monkeypatch, _rows(otx_actor=self.REPORTED["otx_actor"], otx_malware=malware), conf=conf
+            )
+            assert out.error is not None and "(1 violations) — INV-4." in out.message
+            assert (
+                "[INV-4] IMPLEMENTS_TECHNIQUE (otx_pulse): 2 of the 70,145 technique pairs OTX reports state have no "
+                "link (e.g. u-m -> T1566). build_relationships did not link them" in out.violations
+            )
+            assert "u-r -> T1003" not in out.message
+
+    def test_a_missing_count_fails(self, ep, monkeypatch):
+        # A row with report nodes but without the count of pairs without their link cannot be judged: it fails.
+        malware = {"report_nodes": 3089, "pairs": 70145, "links_missing_a_stating_record": 0, "examples": []}
+        out = _postcheck(ep, monkeypatch, _rows(otx_actor=self.REPORTED["otx_actor"], otx_malware=malware))
+        assert out.error is not None and "(1 violations) — INV-4." in out.message
+        assert "[INV-4] IMPLEMENTS_TECHNIQUE (otx_pulse): 0 of the 70,145 technique pairs OTX reports state" in (
+            out.violations
+        )
+
+    def test_not_judged_without_report_nodes(self, ep, monkeypatch):
+        rows = _rows(otx_malware={"report_nodes": 0, "pairs": 0, "pairs_without_link": 5})
+        out = _postcheck(ep, monkeypatch, rows)
+        assert out.error is None
+        assert "IMPLEMENTS_TECHNIQUE from OTX reports: not judged (no OTX report node)" in "\n".join(out.lines("info"))
 
 
 # ---------------------------------------------------------------------------------------------------- INV-5

@@ -98,7 +98,7 @@ def family_feeds(node_var: str) -> str:
     )
 
 
-def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
+def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PER_EDGE, carry: str = "") -> str:
     """``WITH`` clauses binding ``_feeds``, ``_prov_refs`` and ``_prov_events`` for ``node_var``.
 
     ``feeds_expr`` is a Cypher list of canonical source ids. ``_prov_refs`` /
@@ -106,15 +106,17 @@ def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PE
     edges to those feeds; events are capped like every other ``r.misp_event_ids`` write. ``_prov_cands``
     (2026-11-29) are the same edges as assertions for ``split_with``, one per edge: a report feed's (R) refs take their
     own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``: the F level of its items
-    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``).
+    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``). ``carry`` (2026-11-30)
+    names further variables the clauses keep (a link already bound, its other end).
     """
+    keep = f"{node_var}, {carry}" if carry else node_var
     return (
-        f"WITH {node_var}, {feeds_expr} AS _feeds "
-        f"WITH {node_var}, _feeds, "
+        f"WITH {keep}, {feeds_expr} AS _feeds "
+        f"WITH {keep}, _feeds, "
         f"[({node_var})-[_sf:SOURCED_FROM]->(_src:Source) WHERE _src.source_id IN _feeds | _sf] AS _sfs, "
         f"[({node_var})-[_sfc:SOURCED_FROM]->(_srcc:Source) WHERE _srcc.source_id IN _feeds | "
         f"{_feed_candidate('_srcc.source_id', 'coalesce(_sfc.source_refs, [])', 'coalesce(_sfc.misp_event_ids, [])', f'coalesce(_sfc.tlp, {node_var}.tlp)')}] AS _prov_cands "
-        f"WITH {node_var}, _feeds, _prov_cands, "
+        f"WITH {keep}, _feeds, _prov_cands, "
         "reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.source_refs, [])) AS _prov_refs, "
         "[_e IN reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.misp_event_ids, [])) "
         f"WHERE _e IS NOT NULL AND size(_e) > 0][0..{max_events}] AS _prov_events "
@@ -517,6 +519,7 @@ def split_with(
     *,
     replace_feeds: Sequence[str] = (),
     drop_events: Optional[str] = None,
+    restricted_events_follow_entries: bool = False,
     max_events: int = MAX_EVENT_IDS_PER_EDGE,
 ) -> str:
     """``WITH`` clauses that split one write's assertions by level and compute the link's new lists.
@@ -526,9 +529,12 @@ def split_with(
     partner's attribute, at ``level``) or "C" (a curated claim, at ``level``; a claim without a ref is keyed by its
     source, at the most restrictive level among such claims of the link). An assertion without a ref is keyed by its
     feed. A level that is null or unknown counts as amber. ``carry`` names the variables the statement keeps (the
-    row, the end nodes); ``rel_var`` is carried too. ``replace_feeds`` first drops the stored refs and restricted
-    entries of those feeds (the write recomputes their part), and ``drop_events`` (a Cypher list of strings) the
-    stored events it names.
+    row, the end nodes); ``rel_var`` is carried too. ``replace_feeds`` first drops the stored R part of those feeds:
+    their refs and the restricted entries keyed by one of their refs (``<feed>:...``; the write recomputes that part).
+    An entry keyed by the feed alone (an F assertion of the feed without a ref) stays. ``drop_events`` (a Cypher list
+    of strings) drops the stored events it names. With ``restricted_events_follow_entries`` a write that leaves no
+    restricted entry drops the stored restricted events instead of moving them to the open list: they belonged to the
+    entries the write dropped (a write that replaces a feed's part, whose re-asserted records bring their own events).
 
     Binds ``SPLIT_VARS``: ``_was_open`` (the link had an open assertion), ``_write_open`` (this write has one), the
     link's old label and confidence, this write's split (``_open_refs``, ``_restricted_entries``, ``_open_feeds``,
@@ -543,7 +549,8 @@ def split_with(
       (``_bare_report_feeds_kept``);
     * ``_n_events`` / ``_n_revents``: the stored events plus those of this write's open and restricted assertions,
       capped (``capped_event_ids``); a link left with no open assertion keeps all of its events in the restricted
-      list, a link left with no restricted entry all of them in the open list; one event may be in both lists;
+      list, a link left with no restricted entry all of them in the open list (its stored restricted events only
+      without ``restricted_events_follow_entries``); one event may be in both lists;
     * ``_n_claims``: ``claim_tlps`` with this write's curated claims, each replacing the entry of its key.
     """
     r = rel_var
@@ -557,7 +564,8 @@ def split_with(
     open_ = _OPEN_LEVELS
 
     def kept_key(key: str) -> str:
-        return f"NOT {ref_feed(key)} IN {replaced}" if replace_feeds else "true"
+        # Only a key that is a ref of a replaced feed goes: the bare key of an F assertion without a ref has no ":".
+        return f"NOT ({key} CONTAINS {_COLON} AND {ref_feed(key)} IN {replaced})" if replace_feeds else "true"
 
     # One assertion per ref (per feed for an assertion without a ref): feed, key, level, ref or not, events, kind.
     cand_level = level_of("_sw_c.level")
@@ -628,8 +636,14 @@ def split_with(
         "AS _n_sources",
     )
     all_events = "_sw_ev_old + _sw_open_ev + _sw_rev_old + _sw_restricted_ev"
+    # A link left with no restricted entry: its stored restricted events move to the open list, or (with
+    # ``restricted_events_follow_entries``) go with the entries the write dropped.
+    open_when_none_restricted = (
+        "_sw_ev_old + _sw_open_ev + _sw_restricted_ev" if restricted_events_follow_entries else all_events
+    )
     with_(
-        f"CASE WHEN size(_n_sources) = 0 THEN [] WHEN size(_n_entries) = 0 THEN {capped_event_ids(all_events, max_events)} "
+        f"CASE WHEN size(_n_sources) = 0 THEN [] "
+        f"WHEN size(_n_entries) = 0 THEN {capped_event_ids(open_when_none_restricted, max_events)} "
         f"ELSE {capped_event_ids('_sw_ev_old + _sw_open_ev', max_events)} END AS _n_events",
         f"CASE WHEN size(_n_entries) = 0 THEN null WHEN size(_n_sources) = 0 THEN {capped_event_ids(all_events, max_events)} "
         f"ELSE {capped_event_ids('_sw_rev_old + _sw_restricted_ev', max_events)} END AS _n_revents",

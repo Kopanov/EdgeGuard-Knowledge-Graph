@@ -297,25 +297,21 @@ class TestFix2Step4Removed:
                     assert "misp_cooccurrence" not in value, f"{target.id} re-introduces misp_cooccurrence"
 
     def test_reported_technique_queries_took_step4_slot(self):
-        """5b (ThreatActor.reported_techniques → EMPLOYS_TECHNIQUE) and 6b
-        (Malware.reported_techniques → IMPLEMENTS_TECHNIQUE) exist with the
-        ``otx_pulse`` evidence label at confidence 0.6."""
+        """5b (ThreatActor → EMPLOYS_TECHNIQUE) and 6b (Malware → IMPLEMENTS_TECHNIQUE) exist with the ``otx_pulse``
+        evidence label at confidence 0.6. 2026-11-30 (build spec L2-3): their pairs come from the OTX report links,
+        and their label follows the open-view rule (``tests/test_otx_technique_links.py``)."""
         src = self._src()
         assert _link(src, "5b") >= 0 and _link(src, "6b") >= 0
         assert '"employs_technique_reported"' in src
         assert '"malware_implements_technique_reported"' in src
-        # 2026-10 (relationship provenance): the step queries are assembled from shared
-        # fragments, so they are checked as they run (evaluated), not line by line.
-        from build_rel_queries import assigned_queries
+        from build_rel_queries import assigned_query
 
-        inners = assigned_queries("_inner")
-        for list_prop in ("a.reported_techniques", "m.reported_techniques"):
-            matching = [q for q in inners if f"UNWIND {list_prop} AS _cited" in q]
-            assert len(matching) == 1, f"missing reported-technique UNWIND on {list_prop}"
-            inner = matching[0]
-            assert 'r.match_type = "otx_pulse"' in inner, f"{list_prop} query must stamp otx_pulse"
-            assert "r.confidence_score = 0.6" in inner, f"{list_prop} query must use confidence 0.6"
-            assert '["alienvault_otx"] AS _feeds' in inner, f"{list_prop} query must name OTX as the source"
+        for name, rel in (("_q5b_inner", "REPORTS_ACTOR"), ("_q6b_inner", "REPORTS_MALWARE")):
+            inner = assigned_query(name)
+            assert f"MATCH (n)<-[_rs:{rel}]-(rp:ThreatReport)" in inner, name
+            assert 'coalesce("otx_pulse", _old_match_type)' in inner, f"{name} must stamp otx_pulse"
+            assert "coalesce(0.6, _old_confidence)" in inner, f"{name} must use confidence 0.6"
+            assert '{feed: "alienvault_otx", refs: [_c.ref]' in inner, f"{name} must name OTX as the source"
 
     @staticmethod
     def _extract_string_constant(tree, var_name: str):

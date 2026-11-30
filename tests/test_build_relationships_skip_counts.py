@@ -37,11 +37,27 @@ class _Client:
     def connect(self):
         return True
 
+    def read_link_levels(self):
+        # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+        import link_tlp
+
+        return link_tlp.EMPTY_LINK_LEVELS
+
     def close(self):
         pass
 
     def run(self, query, *args, **kwargs):
-        return [{"count": 0, "c": 0, "reports": [], "pulses": [], "indicators": 0}]
+        # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+        return [
+            {
+                "count": 0,
+                "c": 0,
+                "reports": [],
+                "pulses": [],
+                "indicators": 0,
+                **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
+            }
+        ]
 
 
 def _sent_statements(monkeypatch) -> List[Tuple[str, str, Optional[str]]]:
@@ -146,11 +162,11 @@ def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     assert found == {}
 
 
+# 2026-11-30 (build spec L2-3): steps 5b and 6b read the report links, which already end at the successor of a
+# revoked id; their ``[SKIP]`` count is the reports' ``unresolved_techniques`` (``tests/test_otx_technique_links.py``).
 TECHNIQUE_SKIPS = {
     "ThreatActor → Technique (ATT&CK explicit)": ("a.uses_techniques", "tid"),
-    "ThreatActor → Technique (reported)": ("a.reported_techniques", "tid"),
     "Malware → Technique (MITRE explicit)": ("m.uses_techniques", "tid"),
-    "Malware → Technique (reported)": ("m.reported_techniques", "tid"),
     "Indicator → Technique (attack_ids)": ("i.attack_ids", "tech_id"),
     "Tool → Technique (MITRE explicit)": ("tool.uses_techniques", "tid"),
 }
@@ -173,7 +189,11 @@ def test_the_link_statements_record_the_cited_id(monkeypatch):
         assert f"UNWIND {prop} AS _cited WITH " in inners[label], label
         assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}, " in inners[label], label
         assert f"MATCH (t:Technique {{mitre_id: {var}}})" in inners[label], label
-        assert f"r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids" in inners[label], label
+        if label.endswith("explicit)") and "Tool" not in label:
+            # 2026-11-30 (build spec L2-2): steps 5 and 6 keep the cited id under the open-view rule
+            assert f"CASE WHEN {var} = _cited THEN [] ELSE [toString(_cited)] END" in inners[label], label
+        else:
+            assert f"r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids" in inners[label], label
 
 
 # --------------------------------------------------------------------------- step 2
@@ -295,6 +315,12 @@ class _RunClient:
     def connect(self):
         return True
 
+    def read_link_levels(self):
+        # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+        import link_tlp
+
+        return link_tlp.EMPTY_LINK_LEVELS
+
     def close(self):
         pass
 
@@ -303,7 +329,17 @@ class _RunClient:
             rows, created = self.figures[self.label]
             errors = {"MemoryLimitExceededException": 1} if self.label == self.partial else None
             return [_apoc_row(rows, created, errors=errors)]
-        return [{"count": 0, "c": 0, "reports": [], "pulses": [], "indicators": 0}]
+        # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+        return [
+            {
+                "count": 0,
+                "c": 0,
+                "reports": [],
+                "pulses": [],
+                "indicators": 0,
+                **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
+            }
+        ]
 
 
 def _run_with_figures(monkeypatch, partial: str = ""):

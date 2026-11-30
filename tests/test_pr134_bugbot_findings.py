@@ -340,16 +340,45 @@ class TestMitreExplicitUpgradesExistingEdges:
 
     def test_every_mitre_explicit_step_upgrades_in_the_unconditional_set(self):
         explicit = [q for q in self._inner_strings() if "uses_techniques AS _cited" in q]
-        assert len(explicit) == 3, "Q5 actor, Q6 malware, Q10 tool"
+        # 2026-11-30 (build spec L2-2): Q5 and Q6 are built by ``_attack_technique_inner`` (below); Q10 is unchanged.
+        assert len(explicit) == 1, "Q10 tool"
         for q in explicit:
             on_create, after = _split_on_create(q)
             assert "match_type" not in on_create, "label must not be ON CREATE-only"
             assert 'r.match_type = "mitre_explicit"' in after and "r.confidence_score = 0.95" in after
 
+    def test_q5_and_q6_upgrade_under_the_open_view_rule(self):
+        """2026-11-30 (build spec L2-2, 0.5): Q5 and Q6 set ``mitre_explicit`` / 0.95 on every write that may (an open
+        ATT&CK write, or a write on a link with no open assertion), never ON CREATE only."""
+        import build_relationships as br
+        import relationship_provenance as rp
+
+        for label in ("ThreatActor", "Malware"):
+            q = br._attack_technique_inner(label)
+            assert "ON CREATE" not in q
+            view = rp.open_view_set(
+                "r",
+                '"mitre_explicit"',
+                "0.95",
+                "explicit",
+                cited="CASE WHEN tid = _cited THEN [] ELSE [toString(_cited)] END",
+                times=("created_at",),
+            )
+            assert view in q
+            assert 'r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("mitre_explicit"' in view
+
     def test_reported_steps_never_downgrade_a_mitre_edge(self):
-        reported = [q for q in self._inner_strings() if "reported_techniques AS _cited" in q]
-        assert len(reported) == 2, "Q5b actor, Q6b malware"
-        for q in reported:
-            on_create, after = _split_on_create(q)
-            assert 'r.match_type = "otx_pulse"' in on_create and "0.6" in on_create
-            assert "match_type" not in after and "confidence_score" not in after
+        """2026-11-30: Q5b and Q6b set ``otx_pulse`` / 0.6 only on a link without a label, or when the first open
+        assertion reaches a link that had none (open-view mode ``create``)."""
+        import build_relationships as br
+        import relationship_provenance as rp
+
+        for label in ("ThreatActor", "Malware"):
+            q = br._reported_technique_inner(label)
+            assert "ON CREATE" not in q
+            view = rp.open_view_set("r", '"otx_pulse"', "0.6", "create", times=("created_at",))
+            assert view in q
+            assert (
+                "r.match_type = CASE WHEN (_write_open AND NOT _was_open) OR (NOT _was_open AND _old_match_type IS NULL) "
+                'THEN coalesce("otx_pulse", _old_match_type) ELSE _old_match_type END'
+            ) in view

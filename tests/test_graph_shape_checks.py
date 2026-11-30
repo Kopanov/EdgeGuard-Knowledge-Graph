@@ -57,6 +57,12 @@ def writer_steps() -> List[Tuple[str, str]]:
         def connect(self):
             return True
 
+        def read_link_levels(self):
+            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+            import link_tlp
+
+            return link_tlp.EMPTY_LINK_LEVELS
+
         def close(self):
             pass
 
@@ -108,9 +114,17 @@ def test_each_technique_claims_statement_reads_the_claims_as_its_writer(
     translated = re.search(r"coalesce\(\$revoked\[toString\((\w+)\)\], \1\) AS (\w+)", inner)
     assert translated and translated.group(1) != translated.group(2)
     assert "MATCH (t:Technique {mitre_id: " in inner and f"MERGE ({var})-[r:{rel_type}]->(t)" in inner
-    if match_type:
+    if match_type and label == "Tool":
         assert (
             f'ON CREATE SET r.created_at = datetime() SET r.confidence_score = 0.95, r.match_type = "{match_type}"'
+            in inner
+        )
+    elif match_type:
+        # 2026-11-30 (build spec L2-2): steps 5 and 6 stamp the label under the open-view rule (mode ``explicit``):
+        # on every open write, and on a write to a link with no open assertion.
+        assert "ON CREATE" not in inner
+        assert (
+            f'r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("{match_type}", _old_match_type)'
             in inner
         )
 

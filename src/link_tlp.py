@@ -48,6 +48,9 @@ __all__ = [
     "LEVELS_QUERY",
     "MAX_RESTRICTED_EVENT_IDS",
     "MISSING_REFS_QUERIES",
+    "OTX_FEED",
+    "OTX_REF_PREFIX",
+    "OTX_TECHNIQUE_KINDS",
     "STAMP_QUERIES",
     "FEED_LINK_TYPES",
     "PUBLIC_TLP",
@@ -62,6 +65,7 @@ __all__ = [
     "check_link_levels_params",
     "entry",
     "expected_level",
+    "feed_link_level_rows_query",
     "is_open",
     "is_report_ref",
     "least_level",
@@ -69,6 +73,11 @@ __all__ = [
     "level_of",
     "load_link_levels",
     "most_restrictive",
+    "otx_node_covered",
+    "otx_part",
+    "otx_technique_check_params",
+    "otx_technique_complete_query",
+    "otx_technique_supported_query",
     "parse_entry",
     "rank",
     "ref_feed",
@@ -123,6 +132,15 @@ STATING_JOIN: Dict[Kind, Tuple[str, str]] = {
 }
 # The label of the report nodes the join reads.
 STATING_REPORT_LABEL = REPORT_LABELS["alienvault_otx"]
+
+OTX_FEED = "alienvault_otx"
+OTX_REF_PREFIX = f"{OTX_FEED}:"
+# The kinds steps 5b and 6b derive from the report links (build spec L2), by start label: their links cite the refs of
+# the reports that state each pair, which need not be on any ``SOURCED_FROM`` edge (``missing_refs_query``).
+OTX_TECHNIQUE_KINDS: Dict[str, Kind] = {
+    "ThreatActor": ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
+    "Malware": ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+}
 
 # The item key that holds an item's F level (build spec 0.1): the most restrictive ``tlp:`` tag of the attribute and
 # its event, never below the item's own ``tlp``. The sync sets it on every item with a level and folds it over the
@@ -267,7 +285,12 @@ def stated_pair_match(
     """Cypher pattern and predicates (``<pattern> WHERE <predicates>``) of the reports that state a link of *kind*
     from *src* to *trg*: a ``ThreatReport`` with an EdgeGuard-managed report link of each of the kind's two types to
     the two ends (``STATING_JOIN``). It serves as a ``MATCH`` and inside a pattern comprehension. *ref_prefix*
-    limits it to one feed's records (``"alienvault_otx:"``). Double quotes only."""
+    limits it to one feed's records (``"alienvault_otx:"``). Double quotes only.
+
+    2026-11-30 (L2): the prefix is compared on ``toString(<report>.record_ref)``, which no index serves. Compared on the
+    property itself, the planner answered a pattern whose ends are bound (a per-link ``EXISTS``) with a range seek of
+    the unique ``record_ref`` index, so every row scanned every OTX report (396 s for the removal count of step 6b on
+    the iMac graph of 2026-11-29); now the pattern expands from its bound ends."""
     if kind not in STATING_JOIN:
         raise ValueError(f"stated_pair_match: no report join for {kind!r}")
     start_type, end_type = STATING_JOIN[kind]
@@ -275,7 +298,7 @@ def stated_pair_match(
     if ref_prefix is not None:
         if '"' in ref_prefix or "\\" in ref_prefix:
             raise ValueError("stated_pair_match: ref_prefix holds a quote or backslash")
-        predicates.append(f'{report}.record_ref STARTS WITH "{ref_prefix}"')
+        predicates.append(f'toString({report}.record_ref) STARTS WITH "{ref_prefix}"')
     return (
         f"({src})<-[{start_link}:{start_type}]-({report}:{STATING_REPORT_LABEL})-[{end_link}:{end_type}]->({trg}) "
         f"WHERE {' AND '.join(predicates)}"
@@ -306,16 +329,37 @@ FEEDS_WITH_NODES_QUERY = "\nUNION ALL\n".join(
 )
 
 
+def _link_cited_refs(kind: Kind) -> str:
+    """Cypher (a ``UNION`` part): every ref the EdgeGuard links of *kind* cite, in ``source_refs`` and as the key of a
+    ``restricted_refs`` entry, as ``ref``."""
+    as_list = 'CASE WHEN {x} IS NULL THEN [] WHEN valueType({x}) STARTS WITH "LIST" THEN {x} ELSE [{x}] END'
+    entry_key = 'substring(toString(_mr_e), size(split(toString(_mr_e), "{sep}")[0]) + 1)'.format(sep=ENTRY_SEPARATOR)
+    return (
+        f"MATCH (:{kind[1]})-[r:{kind[0]}]->(:{kind[2]}) WHERE r.edgeguard_managed = true "
+        f"UNWIND {as_list.format(x='r.source_refs')} + "
+        f"[_mr_e IN {as_list.format(x='r.restricted_refs')} | {entry_key}] AS ref RETURN ref"
+    )
+
+
 def missing_refs_query(feed: str) -> str:
-    """The distinct refs of *feed* on the ``SOURCED_FROM`` edges of the graph's items (report nodes left out) that
-    have no report node: what the levels map counts as amber. One statement per feed."""
+    """The distinct refs of *feed* that have no report node: what the levels map counts as amber. One statement per
+    feed. The refs on the ``SOURCED_FROM`` edges of the graph's items (report nodes left out), and for the OTX feed
+    also those the technique links of steps 5b and 6b cite (``OTX_TECHNIQUE_KINDS``): those links take their refs from
+    the reports that state each pair, and the MISP writer keeps a later pulse's ref off the edges of the items it
+    already holds. A record deleted in MISP whose ref only such a link cites then still counts as amber, and the
+    settler never opens it (build spec 0.1, O-21)."""
     if feed not in REPORT_LABELS:
         raise ValueError(f"missing_refs_query: {feed!r} is not a report feed")
     label = REPORT_LABELS[feed]
-    return (
+    parts = [
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
-        "UNWIND coalesce(sf.source_refs, []) AS ref "
+        "UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
+    ]
+    if feed == OTX_FEED:
+        parts.extend(_link_cited_refs(kind) for _label, kind in sorted(OTX_TECHNIQUE_KINDS.items()))
+    return (
+        "CALL () { " + " UNION ".join(parts) + " } "
         f'WITH DISTINCT ref WHERE ref STARTS WITH "{feed}:" '
         f"AND NOT EXISTS {{ MATCH (:{label} {{record_ref: ref}}) }} "
         "RETURN collect(ref) AS refs"
@@ -368,7 +412,8 @@ class LinkLevels(NamedTuple):
     """The levels map of one run (``load_link_levels``).
 
     ``levels``: report ref -> level, for every report node whose level is not white (an unknown level as amber).
-    ``missing``: per report feed that has report nodes, the refs on ``SOURCED_FROM`` edges without a node.
+    ``missing``: per report feed that has report nodes, the refs on ``SOURCED_FROM`` edges (and, for the OTX feed, on
+    the technique links of steps 5b and 6b) without a node (``missing_refs_query``).
     ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level."""
 
     levels: Dict[str, str]
@@ -520,6 +565,210 @@ CHECK_RESTRICTED_BREAKDOWN_QUERY = (
     f"WITH type(r) AS type, {_cy_parsed('e')} AS p "
     f"RETURN type, {_FEED.format(x='p.k')} AS feed, p.l AS level, count(*) AS c ORDER BY type, feed, level"
 )
+
+
+def _cy_entry_key(var: str) -> str:
+    """Cypher: the key of the ``"<level>|<key>"`` entry *var* (everything after its first ``|``)."""
+    return f'substring(toString({var}), size(split(toString({var}), "{ENTRY_SEPARATOR}")[0]) + 1)'
+
+
+# --------------------------------------------------------------------------- #
+# The OTX technique links (build spec L2): coverage and checks 19a, 19b and 18c
+# --------------------------------------------------------------------------- #
+# Steps 5b and 6b link (n, t) when one ``alienvault_otx`` report states the pair through its EdgeGuard report links
+# (``stated_pair_match``), and remove the OTX part of a link no report states any more, on covered nodes only
+# (``otx_node_covered``). The checks project counts, levels and ids (``<node uuid> -> <technique id>``) only.
+
+# The report link types from a report to the start node of those kinds, and the link types of those kinds.
+_OTX_NODE_REPORT_TYPES = "|".join(sorted({STATING_JOIN[kind][0] for kind in OTX_TECHNIQUE_KINDS.values()}))
+_OTX_TECHNIQUE_TYPES = "|".join(sorted({kind[0] for kind in OTX_TECHNIQUE_KINDS.values()}))
+
+
+def otx_node_covered(node_var: str) -> str:
+    """Cypher predicate (build spec L2-5, guard 1): whether the node *node_var* is covered. It is covered when every
+    ``alienvault_otx:`` ref on its ``alienvault_otx`` ``SOURCED_FROM`` edges has a ``ThreatReport`` node whose
+    ``links_pending`` is false and which has an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` link to the node,
+    and every ``alienvault_otx:`` ref its EdgeGuard technique links cite (``source_refs``, the keys of
+    ``restricted_refs``) has a ``ThreatReport`` node whose ``links_pending`` is false. Only a covered node's technique
+    links are judged by its report links. A record deleted in MISP leaves its ref on the edge, or on a technique link
+    that a later pulse's report stated (the MISP writer kept that pulse's ref off the edge), so its nodes are held; so
+    are the nodes of a report whose links are pending and of a report on the edge that does not link the node. A node
+    without an OTX ref is covered. Double quotes only (``apoc.periodic.iterate``)."""
+    n = node_var
+    refs = (
+        f"reduce(_cv_a = [], _cv_l IN [({n})-[_cv_sf:SOURCED_FROM]->(_cv_s:Source) "
+        f'WHERE _cv_s.source_id = "{OTX_FEED}" | {_cy_as_list("_cv_sf.source_refs")}] | _cv_a + _cv_l)'
+    )
+    cited = (
+        f"apoc.coll.toSet(reduce(_cv_b = [], _cv_m IN [({n})-[_cv_lk:{_OTX_TECHNIQUE_TYPES}]->(:Technique) "
+        f"WHERE _cv_lk.edgeguard_managed = true | {_cy_as_list('_cv_lk.source_refs')} + "
+        f"[_cv_e IN {_cy_as_list('_cv_lk.restricted_refs')} | {_cy_entry_key('_cv_e')}]] | _cv_b + _cv_m))"
+    )
+    linked = (
+        f"[({n})<-[_cv_r:{_OTX_NODE_REPORT_TYPES}]-(_cv_rp:{STATING_REPORT_LABEL}) "
+        "WHERE _cv_r.edgeguard_managed = true AND _cv_rp.links_pending = false | _cv_rp.record_ref]"
+    )
+    return (
+        f"[_cv_c IN [{linked}] | all(_cv_x IN {refs} WHERE NOT toString(_cv_x) STARTS WITH "
+        f'"{OTX_REF_PREFIX}" OR toString(_cv_x) IN _cv_c) '
+        f'AND all(_cv_y IN {cited} WHERE NOT toString(_cv_y) STARTS WITH "{OTX_REF_PREFIX}" OR toString(_cv_y) IN _cv_c '
+        f"OR EXISTS {{ MATCH (_cv_q:{STATING_REPORT_LABEL} {{record_ref: toString(_cv_y)}}) "
+        "WHERE _cv_q.links_pending = false })][0]"
+    )
+
+
+def otx_part(rel_var: str) -> str:
+    """Cypher predicate (build spec L2-5): whether the link carries an OTX part: ``alienvault_otx`` in ``sources``, an
+    ``alienvault_otx:`` ref, or an ``alienvault_otx:`` key in ``restricted_refs``. An entry keyed by the feed alone
+    (``<level>|alienvault_otx``, an OTX row without a ref that is not open) is no OTX part: no report states it, and
+    the build cannot recompute it."""
+    r = rel_var
+    return (
+        f'("{OTX_FEED}" IN {_cy_as_list(r + ".sources")} '
+        f'OR any(_op_x IN {_cy_as_list(r + ".source_refs")} WHERE toString(_op_x) STARTS WITH "{OTX_REF_PREFIX}") '
+        f"OR any(_op_e IN {_cy_as_list(r + '.restricted_refs')} WHERE {_cy_entry_key('_op_e')} STARTS WITH "
+        f'"{OTX_REF_PREFIX}"))'
+    )
+
+
+def _otx_stated_refs(kind: Kind, src: str, trg: str, var: str, ref_prefix: Optional[str] = OTX_REF_PREFIX) -> str:
+    """Cypher list: the distinct refs of the reports that state (*src*, *trg*) of *kind* (OTX reports by default)."""
+    pattern = stated_pair_match(
+        kind, src, trg, report=f"{var}_rp", start_link=f"{var}_a", end_link=f"{var}_b", ref_prefix=ref_prefix
+    )
+    return f"apoc.coll.toSet([{pattern} | {var}_rp.record_ref])"
+
+
+def _otx_stated_pairs(kind: Kind, src: str, var: str) -> str:
+    """Cypher list: ``[technique element id, report ref]`` for every pair the OTX reports state from *src*, read once
+    per node (one expansion from the node; a per-link pattern reads the same reports once per link)."""
+    pattern = stated_pair_match(
+        kind,
+        src,
+        f"{var}_t:Technique",
+        report=f"{var}_rp",
+        start_link=f"{var}_a",
+        end_link=f"{var}_b",
+        ref_prefix=OTX_REF_PREFIX,
+    )
+    return f"[{pattern} | [elementId({var}_t), {var}_rp.record_ref]]"
+
+
+_REF_LEVEL = 'coalesce($link_levels[{x}], "white")'
+
+
+def otx_technique_complete_query(label: str) -> str:
+    """Check 19a ``otx_technique_links_complete`` (reports -> links) for the start label *label*: per stated pair
+    (n, t), whether the link exists (``pairs_without_link``) and names every stating record in its list
+    (``links_missing_a_stating_record``: an open record not in ``source_refs``, a record that is not open whose
+    ``<level>|<ref>`` is not in ``restricted_refs``). A pair without an EdgeGuard link that a partner's link of the
+    kind joins (no ``edgeguard_managed``) is left to the partner by steps 5b and 6b: it counts as
+    ``pairs_with_partner_link``, not as a pair without its link. Also the number of OTX report nodes
+    (``report_nodes``). ``examples`` names pairs of both defects; ``unlinked_examples`` names pairs without their link
+    only, which stay right under any levels map. The baseline post-check's INV-4 clause reads ``pairs_without_link``
+    and ``unlinked_examples`` of the same statement, with an empty levels map."""
+    kind = OTX_TECHNIQUE_KINDS[label]
+    pairs = stated_pair_match(
+        kind, f"n:{label}", "t", report="rp", start_link="_ca", end_link="_cb", ref_prefix=OTX_REF_PREFIX
+    )
+    lvl = _REF_LEVEL.format(x="x")
+    partner = f"EXISTS {{ MATCH (n)-[_cp:{kind[0]}]->(t) WHERE coalesce(_cp.edgeguard_managed, false) <> true }}"
+    return (
+        f"CALL () {{ MATCH (rp:{STATING_REPORT_LABEL}) WHERE rp.record_ref STARTS WITH "
+        f'"{OTX_REF_PREFIX}" RETURN count(rp) AS report_nodes }} '
+        f"CALL () {{ MATCH {pairs} AND t:Technique "
+        "WITH n, t, collect(DISTINCT rp.record_ref) AS stating "
+        f"WITH n, t, stating, head([(n)-[_cr:{kind[0]}]->(t) WHERE _cr.edgeguard_managed = true | _cr]) AS r "
+        f"WITH n, t, stating, r, CASE WHEN r IS NULL THEN {partner} ELSE false END AS partner "
+        "WITH n, t, partner, r IS NULL AND NOT partner AS no_link, CASE WHEN r IS NULL THEN false "
+        "ELSE any(x IN stating WHERE CASE WHEN "
+        f"{lvl} IN $public THEN NOT x IN {_cy_as_list('r.source_refs')} "
+        f'ELSE NOT ({lvl} + "{ENTRY_SEPARATOR}" + x) IN {_cy_as_list("r.restricted_refs")} END) END AS missing '
+        "RETURN count(*) AS pairs, sum(CASE WHEN no_link THEN 1 ELSE 0 END) AS pairs_without_link, "
+        "sum(CASE WHEN partner THEN 1 ELSE 0 END) AS pairs_with_partner_link, "
+        "sum(CASE WHEN missing THEN 1 ELSE 0 END) AS links_missing_a_stating_record, "
+        'collect(CASE WHEN no_link OR missing THEN coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") END)'
+        "[..5] AS examples, "
+        'collect(CASE WHEN no_link THEN coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") END)'
+        "[..5] AS unlinked_examples } "
+        "RETURN report_nodes, pairs, pairs_without_link, pairs_with_partner_link, links_missing_a_stating_record, "
+        "examples, unlinked_examples"
+    )
+
+
+def otx_technique_supported_query(label: str) -> str:
+    """Check 19b ``otx_technique_links_supported`` (links -> reports) for the start label *label*: every EdgeGuard
+    link of the kind with an OTX part or labelled ``otx_pulse``. On a covered node (``otx_node_covered``) a link fails
+    when no report states the pair (``unsupported``), when it cites an ``alienvault_otx:`` ref that is not an open
+    stating record or an ``alienvault_otx:`` restricted entry that is not ``<current level>|<ref>`` of a stating record
+    that is not open (``cites_a_non_stating_record``), or when ``alienvault_otx`` is in ``sources`` without an open
+    stating record or the other way round (``sources_disagree``). The links of held nodes are counted apart
+    (``held_links``, and ``held_defects``: those that would fail; the warning check)."""
+    kind = OTX_TECHNIQUE_KINDS[label]
+    lvl = _REF_LEVEL.format(x="x")
+    defect_ex = 'coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?")'
+    return (
+        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
+        f'AND ({otx_part("r")} OR r.match_type = "otx_pulse") '
+        "WITH n, collect([r, t]) AS links "
+        f"WITH n, links, {otx_node_covered('n')} AS covered, {_otx_stated_pairs(kind, 'n', '_sb')} AS pairs "
+        "UNWIND links AS l WITH n, covered, pairs, l[0] AS r, l[1] AS t "
+        "WITH n, covered, r, t, apoc.coll.toSet([p IN pairs WHERE p[0] = elementId(t) | p[1]]) AS stating "
+        f"WITH n, covered, r, t, stating, [x IN stating WHERE {lvl} IN $public] AS open_stating, "
+        f'[x IN stating WHERE NOT {lvl} IN $public | {lvl} + "{ENTRY_SEPARATOR}" + x] AS closed_entries '
+        "WITH n, covered, r, t, size(stating) = 0 AS unsupported, "
+        f'(any(x IN {_cy_as_list("r.source_refs")} WHERE toString(x) STARTS WITH "{OTX_REF_PREFIX}" '
+        "AND NOT x IN open_stating) "
+        f'OR any(e IN {_cy_as_list("r.restricted_refs")} WHERE {_cy_entry_key("e")} STARTS WITH "{OTX_REF_PREFIX}" '
+        "AND NOT e IN closed_entries)) AS cites, "
+        f'("{OTX_FEED}" IN {_cy_as_list("r.sources")}) <> (size(open_stating) > 0) AS disagree '
+        f"WITH covered, unsupported, cites, disagree, unsupported OR cites OR disagree AS defect, {defect_ex} AS ex "
+        "RETURN sum(CASE WHEN covered THEN 1 ELSE 0 END) AS judged, "
+        "sum(CASE WHEN covered AND defect THEN 1 ELSE 0 END) AS defects, "
+        "sum(CASE WHEN covered AND unsupported THEN 1 ELSE 0 END) AS unsupported, "
+        "sum(CASE WHEN covered AND cites THEN 1 ELSE 0 END) AS cites_a_non_stating_record, "
+        "sum(CASE WHEN covered AND disagree THEN 1 ELSE 0 END) AS sources_disagree, "
+        "collect(CASE WHEN covered AND defect THEN ex END)[..5] AS examples, "
+        "sum(CASE WHEN covered THEN 0 ELSE 1 END) AS held_links, "
+        "sum(CASE WHEN NOT covered AND defect THEN 1 ELSE 0 END) AS held_defects, "
+        "collect(CASE WHEN NOT covered AND defect THEN ex END)[..5] AS held_examples"
+    )
+
+
+def feed_link_level_rows_query(label: str) -> str:
+    """Check 18c ``feed_link_levels_follow_records`` for the kind of steps 5b and 6b from the start label *label* (L3
+    widens it to every kind): one row per EdgeGuard link of the kind that is judged or carries a ``tlp``. Judged: a
+    link that cites a report ref of the levels map in either list, or carries ``restricted_refs``, ``claim_tlps`` or
+    an ``attribute_tlp`` above white. A row holds the link's lists, its stored ``tlp`` and, for a link that cites a
+    ref of the map, the cited refs whose report states the pair (``joined``, the join of ``link_tlp_set``); the
+    expected level is ``expected_level`` in Python. Refs, levels and ids only."""
+    kind = OTX_TECHNIQUE_KINDS[label]
+    refs = _cy_as_list("r.source_refs")
+    keys = f"[_fe IN {_cy_as_list('r.restricted_refs')} | {_cy_entry_key('_fe')}]"
+    cited = f"([_fx IN {refs} WHERE {_IS_R.format(x='_fx')}] + [_fk IN {keys} WHERE {_IS_R.format(x='_fk')}])"
+    joined = f"[_fj IN {_otx_stated_refs(kind, 'n', 't', '_fs', ref_prefix=None)} WHERE _fj IN {cited}]"
+    return (
+        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
+        f"WITH n, r, t, {cited} AS cited "
+        "WITH n, r, t, cited, (any(_fc IN cited WHERE $link_levels[_fc] IS NOT NULL) "
+        "OR r.restricted_refs IS NOT NULL OR r.claim_tlps IS NOT NULL "
+        f"OR (r.attribute_tlp IS NOT NULL AND NOT toLower(toString(r.attribute_tlp)) IN {_WHITE_LEVELS})) AS judged "
+        "WHERE judged OR r.tlp IS NOT NULL "
+        "RETURN judged, r.source_refs AS source_refs, r.restricted_refs AS restricted_refs, "
+        "r.claim_tlps AS claim_tlps, r.attribute_tlp AS attribute_tlp, r.tlp AS tlp, "
+        f"CASE WHEN judged AND any(_fc IN cited WHERE $link_levels[_fc] IS NOT NULL) THEN {joined} ELSE [] END "
+        'AS joined, coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") AS ex'
+    )
+
+
+def otx_technique_check_params(levels: LinkLevels) -> Dict[str, Any]:
+    """The parameters of the 19a, 19b and 18c statements: the levels map (``LinkLevels.as_param``), the report ref
+    prefixes and the open levels."""
+    return {
+        "link_levels": levels.as_param(),
+        "report_prefixes": list(REPORT_REF_PREFIXES),
+        "public": sorted(PUBLIC_TLP),
+    }
 
 
 def check_link_levels_params(levels: LinkLevels, skip_types: Sequence[str]) -> Dict[str, Any]:

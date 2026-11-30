@@ -840,6 +840,20 @@ def report_sync_max_deletions() -> int:
     return value if value >= 0 else REPORT_SYNC_MAX_DELETIONS_DEFAULT
 
 
+OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT = 0.05
+
+
+def otx_technique_removal_max_share() -> float:
+    """``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` (default 0.05, from 0 to 1; 2026-11-30): the largest share of a
+    technique link type's links with an OTX part that one ``build_relationships`` run may delete or strip because no
+    OTX report states them any more (steps 5b and 6b). A run that would remove more removes none of that type, logs
+    ``[OTX-TECHNIQUE-LINKS] ... removal skipped`` at ERROR and fails the step. 0 turns the removal off (no failure); 1
+    sets no cap. A value that is not a number, or is outside 0 to 1, uses the default."""
+    return _bounded_env_float(
+        "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT, lo=0.0, hi=1.0
+    )
+
+
 # Report links (2026-11-28): the MISP -> Neo4j sync links each report node to the graph's nodes of the members its
 # record states (``Neo4jClient.write_report_links``).
 REPORT_LINK_BATCH_ROWS_DEFAULT = 20000
