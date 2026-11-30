@@ -1142,6 +1142,32 @@ def test_the_checks_find_each_defect_of_a_restricted_record(client, raw_driver, 
     assert sorted(detail["examples"]) == ["u-m2 -> T1566", "u-m4 -> T1566", "u-m5 -> T1059"]
 
 
+def test_inv4_examples_name_only_the_pairs_without_their_link(client, raw_driver, monkeypatch):
+    """INV-4 reads 19a's statement with an empty levels map, where every record reads as white: a correct restricted
+    link then counts as missing a stating record and enters ``examples``. ``unlinked_examples`` names the pairs
+    without their link only, under either map (2026-11-30 review)."""
+    _reports(client, raw_driver, [A])
+    _state(raw_driver, A, "T1566")
+    _done(raw_driver, [A])
+    _build(monkeypatch)
+    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    assert r["restricted_refs"] == [f"amber|{A}"] and A not in (r.get("source_refs") or [])
+    _state(raw_driver, A, "T1059")  # stated after the build: no link yet
+
+    def run(statement, params):
+        with raw_driver.session() as session:
+            return [dict(x) for x in session.run(statement, params)]
+
+    query = link_tlp.otx_technique_complete_query("Malware")
+    empty = run(query, link_tlp.otx_technique_check_params(link_tlp.EMPTY_LINK_LEVELS))[0]
+    assert (empty["pairs"], empty["pairs_without_link"]) == (2, 1)
+    assert sorted(empty["examples"]) == ["u-m -> T1059", "u-m -> T1566"], "the restricted link, misread as white"
+    assert empty["unlinked_examples"] == ["u-m -> T1059"]
+    real = run(query, link_tlp.otx_technique_check_params(link_tlp.load_link_levels(run)))[0]
+    assert (real["pairs_without_link"], real["links_missing_a_stating_record"]) == (1, 0)
+    assert real["examples"] == real["unlinked_examples"] == ["u-m -> T1059"]
+
+
 def test_18c_judges_a_link_that_carries_claim_levels_only(client, raw_driver, monkeypatch):
     """18c's judged set holds a link with ``claim_tlps`` and no other list (build spec L2 18c): a green claim's link
     carries ``green`` and a white galaxy claim's link no ``tlp``; both are judged and pass. The rows come from the

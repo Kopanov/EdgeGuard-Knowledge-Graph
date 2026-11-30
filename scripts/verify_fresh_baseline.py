@@ -2060,7 +2060,7 @@ def otx_technique_complete_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tup
         "examples": _label_examples(rows, "examples"),
         "by_type": {
             link_tlp.OTX_TECHNIQUE_KINDS[label][0]: {
-                k: v for k, v in (rows.get(label) or {}).items() if k not in ("examples", "report_nodes")
+                k: v for k, v in (rows.get(label) or {}).items() if k != "report_nodes" and not k.endswith("examples")
             }
             for label in OTX_TECHNIQUE_LABELS
         },

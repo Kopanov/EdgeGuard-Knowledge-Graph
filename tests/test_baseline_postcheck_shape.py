@@ -639,7 +639,14 @@ class TestAttackShape:
             assert out.session.parameters[query]["link_levels"] == {}
 
     def test_a_pair_without_its_link_fails_every_run(self, ep, monkeypatch):
-        malware = dict(self.REPORTED["otx_malware"], pairs_without_link=2, examples=["u-m -> T1566"])
+        # The clause names the pairs without their link (``unlinked_examples``), never ``examples``: read with the
+        # empty levels map, ``examples`` also holds existing restricted links (2026-11-30 review).
+        malware = dict(
+            self.REPORTED["otx_malware"],
+            pairs_without_link=2,
+            examples=["u-r -> T1003", "u-m -> T1566"],
+            unlinked_examples=["u-m -> T1566"],
+        )
         for conf in (None, LIMITED):
             out = _postcheck(
                 ep, monkeypatch, _rows(otx_actor=self.REPORTED["otx_actor"], otx_malware=malware), conf=conf
@@ -649,6 +656,7 @@ class TestAttackShape:
                 "[INV-4] IMPLEMENTS_TECHNIQUE (otx_pulse): 2 of the 70,145 technique pairs OTX reports state have no "
                 "link (e.g. u-m -> T1566). build_relationships did not link them" in out.violations
             )
+            assert "u-r -> T1003" not in out.message
 
     def test_a_missing_count_fails(self, ep, monkeypatch):
         # A row with report nodes but without the count of pairs without their link cannot be judged: it fails.

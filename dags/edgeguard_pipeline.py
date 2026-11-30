@@ -3488,14 +3488,16 @@ def _num(row: dict, key: str) -> int:
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
-def _examples(row: dict) -> str:
-    return ", ".join(str(x) for x in (row.get("examples") or [])[:5]) or "none listed"
+def _examples(row: dict, key: str = "examples") -> str:
+    return ", ".join(str(x) for x in (row.get(key) or [])[:5]) or "none listed"
 
 
 def _otx_technique_pair_rows(session) -> dict:
     """INV-4's clause (2026-11-30, build spec L2-11): check 19a's row per start label
     (``link_tlp.otx_technique_complete_query``, the statement the acceptance script runs), read with an empty levels
-    map: the clause reads the OTX report nodes, the stated pairs and the pairs without their link, not the levels."""
+    map: the clause reads the OTX report nodes, the stated pairs and the pairs without their link, not the levels.
+    Its examples are ``unlinked_examples``: under the empty map every record reads as white, so ``examples`` would
+    also name existing restricted links as missing a stating record."""
     import link_tlp
 
     params = link_tlp.otx_technique_check_params(link_tlp.EMPTY_LINK_LEVELS)
@@ -3599,7 +3601,7 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
         if without or "pairs_without_link" not in row:
             violations.append(
                 f"[INV-4] {rel_type} (otx_pulse): {without:,} of the {pairs:,} technique pairs OTX reports state have "
-                f"no link (e.g. {_examples(row)}). {recovery_links}."
+                f"no link (e.g. {_examples(row, 'unlinked_examples')}). {recovery_links}."
             )
     logger.info(
         "[BASELINE-POSTCHECK] INV-4 ATT&CK shape (%s; MITRE delivered %d items): %s",

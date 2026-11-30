@@ -664,7 +664,9 @@ def otx_technique_complete_query(label: str) -> str:
     ``<level>|<ref>`` is not in ``restricted_refs``). A pair without an EdgeGuard link that a partner's link of the
     kind joins (no ``edgeguard_managed``) is left to the partner by steps 5b and 6b: it counts as
     ``pairs_with_partner_link``, not as a pair without its link. Also the number of OTX report nodes
-    (``report_nodes``). The baseline post-check's INV-4 clause reads ``pairs_without_link`` of the same statement."""
+    (``report_nodes``). ``examples`` names pairs of both defects; ``unlinked_examples`` names pairs without their link
+    only, which stay right under any levels map. The baseline post-check's INV-4 clause reads ``pairs_without_link``
+    and ``unlinked_examples`` of the same statement, with an empty levels map."""
     kind = OTX_TECHNIQUE_KINDS[label]
     pairs = stated_pair_match(
         kind, f"n:{label}", "t", report="rp", start_link="_ca", end_link="_cb", ref_prefix=OTX_REF_PREFIX
@@ -686,9 +688,11 @@ def otx_technique_complete_query(label: str) -> str:
         "sum(CASE WHEN partner THEN 1 ELSE 0 END) AS pairs_with_partner_link, "
         "sum(CASE WHEN missing THEN 1 ELSE 0 END) AS links_missing_a_stating_record, "
         'collect(CASE WHEN no_link OR missing THEN coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") END)'
-        "[..5] AS examples } "
+        "[..5] AS examples, "
+        'collect(CASE WHEN no_link THEN coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") END)'
+        "[..5] AS unlinked_examples } "
         "RETURN report_nodes, pairs, pairs_without_link, pairs_with_partner_link, links_missing_a_stating_record, "
-        "examples"
+        "examples, unlinked_examples"
     )
 
 
