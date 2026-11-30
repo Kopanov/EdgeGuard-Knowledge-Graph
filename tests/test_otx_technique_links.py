@@ -135,12 +135,12 @@ class TestTheStatementContract:
         inner = _squash(sent[REPORTED[label]]["inner"])
         assert f"MATCH (n)<-[_rs:{REPORT_LINK[label]}]-(rp:ThreatReport)-[rt:REPORTS_TECHNIQUE]->(t) " in inner
         assert (
-            '_rs.edgeguard_managed = true AND rt.edgeguard_managed = true AND rp.record_ref STARTS WITH "alienvault_otx:" '
-            "AND t:Technique"
+            "_rs.edgeguard_managed = true AND rt.edgeguard_managed = true AND toString(rp.record_ref) STARTS WITH "
+            '"alienvault_otx:" AND t:Technique'
         ) in inner
         outer = sent[REPORTED[label]]["outer"]
         assert outer.startswith(f"MATCH (n:{label}) WHERE EXISTS {{ MATCH (n)<-[_or:{REPORT_LINK[label]}]-")
-        assert '_or.edgeguard_managed = true AND _orp.record_ref STARTS WITH "alienvault_otx:"' in outer
+        assert '_or.edgeguard_managed = true AND toString(_orp.record_ref) STARTS WITH "alienvault_otx:"' in outer
         # The summary read of the log line reads the same pairs.
         summary = br._reported_technique_summary(label)
         assert summary.count("_rs.edgeguard_managed = true AND rt.edgeguard_managed = true") == 2
@@ -263,7 +263,13 @@ class TestTheStatementContract:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         }
         assert "session" not in calls and "begin_transaction" not in calls
-        for fn in (br._read_link_levels, br._log_reported_techniques):
+        for fn in (
+            br._read_link_levels,
+            br._log_reported_techniques,
+            br._removal_count_row,
+            br._remove_unstated_technique_links,
+            br._reported_technique_step,
+        ):
             src = inspect.getsource(fn)
             assert "session" not in src and ".run(" not in src.replace("client.run(", "")
 
@@ -440,19 +446,29 @@ class TestTheRemovalStatements:
 
     @pytest.mark.parametrize("label", LABELS)
     def test_the_candidates_are_unstated_edgeguard_links_with_an_otx_part(self, label):
-        unstated = (
-            f"NOT EXISTS {{ MATCH (n)<-[_ur_rs:{REPORT_LINK[label]}]-(_ur_rp:ThreatReport)-[_ur_rt:REPORTS_TECHNIQUE]->"
-            "(t) WHERE _ur_rs.edgeguard_managed = true AND _ur_rt.edgeguard_managed = true AND _ur_rp.record_ref "
-            'STARTS WITH "alienvault_otx:" AND t:Technique }'
+        # The techniques the OTX reports state for the node, read once per node from the node (no per-link EXISTS).
+        stated = (
+            f"apoc.coll.toSet([(n)<-[_ur_rs:{REPORT_LINK[label]}]-(_ur_rp:ThreatReport)-[_ur_rt:REPORTS_TECHNIQUE]->"
+            "(_ur_t:Technique) WHERE _ur_rs.edgeguard_managed = true AND _ur_rt.edgeguard_managed = true AND "
+            'toString(_ur_rp.record_ref) STARTS WITH "alienvault_otx:" | elementId(_ur_t)])'
         )
-        assert br._unstated(label) == unstated
+        assert br._stated_techniques(label) == stated
         for name in ("count", "b1", "b2"):
             text = _removal_statements(label)[name]
             assert text.startswith(
                 f"MATCH (n:{label})-[r:{REL[label]}]->(t:Technique) WHERE r.edgeguard_managed = true "
             )
             assert br._has_feed_part("r", "alienvault_otx") in text, name
-            assert unstated in text, name
+            assert f"WITH n, collect([r, t]) AS _links WITH n, _links, {stated} AS _sts " in text, name
+            assert "EXISTS" not in text.split("AS _sts")[0], name
+        assert (
+            "[_l IN _links WHERE NOT elementId(_l[1]) IN _sts | _l[0]] AS _cands" in _removal_statements(label)["count"]
+        )
+        for name in ("b1", "b2"):
+            assert (
+                "UNWIND _links AS _l WITH n, _sts, _l[0] AS r, _l[1] AS t WHERE NOT elementId(t) IN _sts AND "
+                in (_removal_statements(label)[name])
+            )
 
     @pytest.mark.parametrize("label", LABELS)
     def test_only_covered_nodes_lose_links(self, label):

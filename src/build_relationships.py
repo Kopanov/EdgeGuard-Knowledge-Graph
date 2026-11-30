@@ -445,7 +445,7 @@ def _reported_technique_outer(label: str) -> str:
     rep = link_tlp.STATING_JOIN[_TECHNIQUE_KINDS[label]][0]
     return (
         f"MATCH (n:{label}) WHERE EXISTS {{ MATCH (n)<-[_or:{rep}]-(_orp:ThreatReport) "
-        f'WHERE _or.edgeguard_managed = true AND _orp.record_ref STARTS WITH "{_OTX_PREFIX}" }} RETURN n'
+        f'WHERE _or.edgeguard_managed = true AND toString(_orp.record_ref) STARTS WITH "{_OTX_PREFIX}" }} RETURN n'
     )
 
 
@@ -636,9 +636,27 @@ def _removal_left(rel_var: str) -> str:
     return f"{_stored_otx_only(rel_var)} AND NOT ({_removal_b1(rel_var)})"
 
 
-def _unstated(label: str) -> str:
-    """Cypher predicate on a bound ``(n)-[r]->(t)``: no ``alienvault_otx`` report states the pair."""
-    return f"NOT EXISTS {{ MATCH {_stated_pairs(label, report='_ur_rp', end_link='_ur_rt', start_link='_ur_rs')} }}"
+def _stated_techniques(label: str, node: str = "n") -> str:
+    """Cypher list: the element ids of the techniques the ``alienvault_otx`` reports state for *node*, read once per
+    node (one expansion from the node over its report links: on the iMac graph at most 1,102 rows for one node). A
+    link whose technique is not in it is stated by no report. A per-link ``EXISTS`` read the same reports once per link
+    (and could be planned from the reports' index, 396 s for step 6b's count on the iMac graph)."""
+    kind = _TECHNIQUE_KINDS[label]
+    pattern = link_tlp.stated_pair_match(
+        kind, node, "_ur_t:Technique", report="_ur_rp", start_link="_ur_rs", end_link="_ur_rt", ref_prefix=_OTX_PREFIX
+    )
+    return f"apoc.coll.toSet([{pattern} | elementId(_ur_t)])"
+
+
+def _candidate_links(label: str) -> str:
+    """Cypher: ``MATCH`` and ``WITH`` clauses binding, per node of *label*, ``_links`` (its EdgeGuard links of the kind
+    with an OTX part, as ``[link, technique]``) and ``_sts`` (``_stated_techniques``)."""
+    kind = _TECHNIQUE_KINDS[label]
+    return (
+        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
+        f"AND {_has_feed_part('r', _OTX_FEED)} "
+        f"WITH n, collect([r, t]) AS _links WITH n, _links, {_stated_techniques(label)} AS _sts "
+    )
 
 
 def _removal_count(label: str) -> str:
@@ -646,15 +664,12 @@ def _removal_count(label: str) -> str:
     candidates on covered nodes those B1 deletes (``b1``), B2 strips (``b2``) and the removal leaves alone
     (``left_alone``); the held nodes (uncovered nodes with a candidate, ``held_nodes``), their candidates
     (``held_links``) and up to 5 of their uuids. Counts and uuids only."""
-    kind = _TECHNIQUE_KINDS[label]
     return (
-        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
-        f"AND {_has_feed_part('r', _OTX_FEED)} "
-        f"WITH n, r, {_unstated(label)} AS _unstated "
-        "WITH n, count(r) AS _links, collect(CASE WHEN _unstated THEN r END) AS _cands "
-        f"WITH n, _links, _cands, CASE WHEN size(_cands) = 0 THEN true ELSE {link_tlp.otx_node_covered('n')} END "
+        _candidate_links(label)
+        + "WITH n, size(_links) AS _n_links, [_l IN _links WHERE NOT elementId(_l[1]) IN _sts | _l[0]] AS _cands "
+        f"WITH n, _n_links, _cands, CASE WHEN size(_cands) = 0 THEN true ELSE {link_tlp.otx_node_covered('n')} END "
         "AS _covered "
-        "RETURN sum(_links) AS otx_links, "
+        "RETURN sum(_n_links) AS otx_links, "
         f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_b1('_c')}]) ELSE 0 END) AS b1, "
         f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_b2('_c')}]) ELSE 0 END) AS b2, "
         f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_left('_c')}]) ELSE 0 END) AS left_alone, "
@@ -670,11 +685,10 @@ _REMOVAL_COUNT_KEYS: Tuple[str, ...] = ("otx_links", "b1", "b2", "left_alone", "
 def _removal_outer(label: str, part: str) -> str:
     """The outer statement of B1 (*part* ``"b1"``) or B2 (``"b2"``) of step 5b or 6b: the candidates of that part on
     covered nodes, one link per row."""
-    kind = _TECHNIQUE_KINDS[label]
     which = _removal_b1("r") if part == "b1" else _removal_b2("r")
     return (
-        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
-        f"AND {_has_feed_part('r', _OTX_FEED)} AND {which} AND {_unstated(label)} "
+        _candidate_links(label) + "UNWIND _links AS _l WITH n, _sts, _l[0] AS r, _l[1] AS t "
+        f"WHERE NOT elementId(t) IN _sts AND {which} "
         f"WITH n, collect(r) AS _rl WHERE {link_tlp.otx_node_covered('n')} UNWIND _rl AS r RETURN r"
     )
 

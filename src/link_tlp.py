@@ -276,7 +276,12 @@ def stated_pair_match(
     """Cypher pattern and predicates (``<pattern> WHERE <predicates>``) of the reports that state a link of *kind*
     from *src* to *trg*: a ``ThreatReport`` with an EdgeGuard-managed report link of each of the kind's two types to
     the two ends (``STATING_JOIN``). It serves as a ``MATCH`` and inside a pattern comprehension. *ref_prefix*
-    limits it to one feed's records (``"alienvault_otx:"``). Double quotes only."""
+    limits it to one feed's records (``"alienvault_otx:"``). Double quotes only.
+
+    2026-11-30 (L2): the prefix is compared on ``toString(<report>.record_ref)``, which no index serves. Compared on the
+    property itself, the planner answered a pattern whose ends are bound (a per-link ``EXISTS``) with a range seek of
+    the unique ``record_ref`` index, so every row scanned every OTX report (396 s for the removal count of step 6b on
+    the iMac graph of 2026-11-29); now the pattern expands from its bound ends."""
     if kind not in STATING_JOIN:
         raise ValueError(f"stated_pair_match: no report join for {kind!r}")
     start_type, end_type = STATING_JOIN[kind]
@@ -284,7 +289,7 @@ def stated_pair_match(
     if ref_prefix is not None:
         if '"' in ref_prefix or "\\" in ref_prefix:
             raise ValueError("stated_pair_match: ref_prefix holds a quote or backslash")
-        predicates.append(f'{report}.record_ref STARTS WITH "{ref_prefix}"')
+        predicates.append(f'toString({report}.record_ref) STARTS WITH "{ref_prefix}"')
     return (
         f"({src})<-[{start_link}:{start_type}]-({report}:{STATING_REPORT_LABEL})-[{end_link}:{end_type}]->({trg}) "
         f"WHERE {' AND '.join(predicates)}"
@@ -596,6 +601,21 @@ def _otx_stated_refs(kind: Kind, src: str, trg: str, var: str, ref_prefix: Optio
     return f"apoc.coll.toSet([{pattern} | {var}_rp.record_ref])"
 
 
+def _otx_stated_pairs(kind: Kind, src: str, var: str) -> str:
+    """Cypher list: ``[technique element id, report ref]`` for every pair the OTX reports state from *src*, read once
+    per node (one expansion from the node; a per-link pattern reads the same reports once per link)."""
+    pattern = stated_pair_match(
+        kind,
+        src,
+        f"{var}_t:Technique",
+        report=f"{var}_rp",
+        start_link=f"{var}_a",
+        end_link=f"{var}_b",
+        ref_prefix=OTX_REF_PREFIX,
+    )
+    return f"[{pattern} | [elementId({var}_t), {var}_rp.record_ref]]"
+
+
 _REF_LEVEL = 'coalesce($link_levels[{x}], "white")'
 
 
@@ -642,9 +662,9 @@ def otx_technique_supported_query(label: str) -> str:
         f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
         f'AND ({otx_part("r")} OR r.match_type = "otx_pulse") '
         "WITH n, collect([r, t]) AS links "
-        f"WITH n, links, {otx_node_covered('n')} AS covered "
-        "UNWIND links AS l WITH n, covered, l[0] AS r, l[1] AS t "
-        f"WITH n, covered, r, t, {_otx_stated_refs(kind, 'n', 't', '_sb')} AS stating "
+        f"WITH n, links, {otx_node_covered('n')} AS covered, {_otx_stated_pairs(kind, 'n', '_sb')} AS pairs "
+        "UNWIND links AS l WITH n, covered, pairs, l[0] AS r, l[1] AS t "
+        "WITH n, covered, r, t, apoc.coll.toSet([p IN pairs WHERE p[0] = elementId(t) | p[1]]) AS stating "
         f"WITH n, covered, r, t, stating, [x IN stating WHERE {lvl} IN $public] AS open_stating, "
         f'[x IN stating WHERE NOT {lvl} IN $public | {lvl} + "{ENTRY_SEPARATOR}" + x] AS closed_entries '
         "WITH n, covered, r, t, size(stating) = 0 AS unsupported, "

@@ -131,9 +131,14 @@ class TestPRN30CrossCheckerH2EventIdCap:
         assert zone_sites == 2, "the sector step builder: inner statement and skip count"
         # 14 steps: step 2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to). 2026-11-30: steps 5
         # and 6 share one builder (``_attack_technique_inner``), and so do 5b and 6b (``_reported_technique_inner``):
-        # 12 sites in the text.
-        assert text.count("_prov_with(") - zone_sites == 12, "every other step except 2d binds its events via prov_with"
-        for builder in (build_relationships._attack_technique_inner, build_relationships._reported_technique_inner):
+        # 12 sites in the text. The strip of the removal of 5b and 6b (``_strip_inner``) recomputes the ATT&CK part
+        # through it too: 13.
+        assert text.count("_prov_with(") - zone_sites == 13, "every other step except 2d binds its events via prov_with"
+        for builder in (
+            build_relationships._attack_technique_inner,
+            build_relationships._reported_technique_inner,
+            build_relationships._strip_inner,
+        ):
             for label in ("ThreatActor", "Malware"):
                 assert f"][0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}] AS _prov_events" in builder(label)
         assert f")[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (

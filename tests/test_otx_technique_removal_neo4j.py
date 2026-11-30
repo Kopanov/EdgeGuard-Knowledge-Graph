@@ -312,6 +312,7 @@ def test_an_uncovered_node_keeps_its_unsupported_link(client, raw_driver, monkey
     _reports(client, raw_driver, refs)
     _state(raw_driver, W, "T1566")
     _state(raw_driver, W, "T1059")
+    _state(raw_driver, W, "T1059", malware="itmalware2")  # W names a covered node too
     pulses = [W, W2]  # W2's ref is on the node's OTX edge in every case
     _sourced_from(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", "alienvault_otx", pulses, ["31"], "white")
     _done(raw_driver, [W])
@@ -324,11 +325,12 @@ def test_an_uncovered_node_keeps_its_unsupported_link(client, raw_driver, monkey
     _state(raw_driver, W, "T1685")  # a new pair of the node: the upsert still writes it
     with _caplog_info() as records:
         ran = _build(monkeypatch)
-    assert not any(step in ran for step in br._REMOVAL_LABELS["Malware"])
+    assert br._REMOVAL_LABELS["Malware"][0] in ran, "the covered node's link is removed in the same run"
     links = _technique_links(raw_driver)
     assert ("itmalware", "T1566") in links, cause
+    assert ("itmalware2", "T1566") not in links, cause
     assert links[("itmalware", "T1685")]["source_refs"] == [W]
-    assert "0 removed; 0 stripped; 1 nodes held" in records.text
+    assert "1 removed; 0 stripped; 1 nodes held" in records.text
 
 
 def test_the_share_guard(client, raw_driver, monkeypatch):

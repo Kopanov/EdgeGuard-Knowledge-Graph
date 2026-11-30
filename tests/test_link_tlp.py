@@ -255,7 +255,8 @@ class TestFragments:
         assert match.startswith(
             "(i)<-[_sj_a:REPORTS_INDICATOR]-(_sj_rp:ThreatReport)-[_sj_b:REPORTS_MALWARE]->(m) WHERE "
         )
-        assert '_sj_rp.record_ref STARTS WITH "alienvault_otx:"' in match
+        # 2026-11-30 (L2): on toString(...), which no index serves, so a pattern with bound ends expands from them
+        assert 'toString(_sj_rp.record_ref) STARTS WITH "alienvault_otx:"' in match
         with pytest.raises(ValueError):
             link_tlp.stated_pair_match(("TARGETS", "Indicator", "Sector"), "i", "s")
 
