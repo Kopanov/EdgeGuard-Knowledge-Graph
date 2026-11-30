@@ -39,6 +39,12 @@ class _Client:
     def connect(self):
         return True
 
+    def read_link_levels(self):
+        # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+        import link_tlp
+
+        return link_tlp.EMPTY_LINK_LEVELS
+
     def close(self):
         pass
 
@@ -72,7 +78,7 @@ def test_the_step_runs_with_the_map_the_resolver_builds(monkeypatch):
     run = _steps(monkeypatch, _Client())
     step = run["steps"][STEP_9]
     expected = fr.resolve_feed_families([r["family"] for r in FIXTURE["families"]], FIXTURE["malware"]).targets
-    assert step["params"] == {"family_targets": expected}
+    assert step["params"] == {"link_levels": {}, "family_targets": expected}
     assert step["params"]["family_targets"]["SalatStealer"] == ["salat stealer"]
     assert step["params"]["family_targets"]["Formbook"] == ["formbook", "xloader"]
     assert "Unknown Loader" not in step["params"]["family_targets"]
@@ -99,7 +105,7 @@ def test_an_ambiguous_label_is_logged_and_linked_to_none(monkeypatch, caplog):
     families = [{"family": "CobaltStrike-Beacon", "indicators": 4}, {"family": "Emotet", "indicators": 598}]
     with caplog.at_level(logging.INFO, logger="build_relationships"):
         run = _steps(monkeypatch, _Client(families=families, malware=malware))
-    assert run["steps"][STEP_9]["params"] == {"family_targets": {"Emotet": ["emotet"]}}
+    assert run["steps"][STEP_9]["params"] == {"link_levels": {}, "family_targets": {"Emotet": ["emotet"]}}
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "step 9" in r.getMessage()]
     assert warnings == [
         "[LINK] step 9: family 'CobaltStrike-Beacon' (4 indicators): without separators it is the name of 2 "
@@ -120,7 +126,10 @@ def test_a_label_of_an_attack_node_and_its_otx_only_twin_links_the_attack_node(m
     families = [{"family": "RedLineStealer", "indicators": 1}]
     with caplog.at_level(logging.INFO, logger="build_relationships"):
         run = _steps(monkeypatch, _Client(families=families, malware=_redline_malware()))
-    assert run["steps"][STEP_9]["params"] == {"family_targets": {"RedLineStealer": ["redline stealer"]}}
+    assert run["steps"][STEP_9]["params"] == {
+        "link_levels": {},
+        "family_targets": {"RedLineStealer": ["redline stealer"]},
+    }
     step_9 = [r for r in caplog.records if "step 9: family" in r.getMessage()]
     assert [(r.levelno, r.getMessage()) for r in step_9] == [
         (
@@ -137,7 +146,7 @@ def test_the_same_label_without_the_attack_id_stays_ambiguous(monkeypatch, caplo
     families = [{"family": "RedLineStealer", "indicators": 1}]
     with caplog.at_level(logging.INFO, logger="build_relationships"):
         run = _steps(monkeypatch, _Client(families=families, malware=malware))
-    assert run["steps"][STEP_9]["params"] == {"family_targets": {}}
+    assert run["steps"][STEP_9]["params"] == {"link_levels": {}, "family_targets": {}}
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "step 9" in r.getMessage()]
     assert warnings == [
         "[LINK] step 9: family 'RedLineStealer' (1 indicators): without separators it is the name of 2 "

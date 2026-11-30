@@ -76,6 +76,12 @@ def _render_build_steps(monkeypatch):
         def connect(self):
             return True
 
+        def read_link_levels(self):
+            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+            import link_tlp
+
+            return link_tlp.EMPTY_LINK_LEVELS
+
         def close(self):
             pass
 
@@ -340,10 +346,23 @@ class TestBuildSteps:
         steps = _render_build_steps(monkeypatch)
         # 19: step 2 (Malware.attributed_to, which no writer produces) runs no query (2026-11-02).
         assert len(steps) == 19
+        # 2026-11-30 (build spec L2): steps 5, 5b, 6 and 6b keep their open and restricted assertions apart
+        # (``split_prov_set``); the other steps still accumulate (``prov_set``) until L3.
+        split = {
+            "ThreatActor → Technique (ATT&CK explicit)",
+            "ThreatActor → Technique (reported)",
+            "Malware → Technique (MITRE explicit)",
+            "Malware → Technique (reported)",
+        }
+        assert split <= {label for label, _o, _i in steps}
         for label, _outer, inner in steps:
-            assert ".sources = apoc.coll.toSet(" in inner, label
-            assert ".source_refs = apoc.coll.toSet(" in inner, label
-            assert ".misp_event_ids = apoc.coll.toSet(" in inner, label
+            if label in split:
+                assert rp.split_prov_set("r") in inner, label
+                assert ".sources = apoc.coll.toSet(" not in inner, label
+            else:
+                assert ".sources = apoc.coll.toSet(" in inner, label
+                assert ".source_refs = apoc.coll.toSet(" in inner, label
+                assert ".misp_event_ids = apoc.coll.toSet(" in inner, label
             assert "source_id =" not in inner and "source_ids" not in inner, label
             assert "'" not in inner, f"{label}: inner queries run inside single quotes in apoc.periodic.iterate"
 
@@ -364,6 +383,10 @@ class TestBuildSteps:
         for k in mitre:
             assert '["mitre_attck"] AS _feeds' in steps[k], k
         for k in otx:
+            if "reported" in k:
+                # 2026-11-30: 5b and 6b name OTX through their stating reports, one R assertion per report
+                assert '{feed: "alienvault_otx", refs: [_c.ref]' in steps[k], k
+                continue
             assert '["alienvault_otx"]' in steps[k] and "AS _feeds" in steps[k], k
         assert rp.FAMILY_LABEL_FEEDS in steps["Indicator → Malware (family match)"]
         for k in ("Indicator → Vulnerability (EXPLOITS)", "Indicator → CVE (EXPLOITS)"):

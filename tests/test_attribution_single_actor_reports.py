@@ -697,6 +697,12 @@ def _run_build(
         def connect(self):
             return True
 
+        def read_link_levels(self):
+            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+            import link_tlp
+
+            return link_tlp.EMPTY_LINK_LEVELS
+
         def close(self):
             pass
 
@@ -749,6 +755,8 @@ class TestStep2d:
             "otx_ref_prefix": "alienvault_otx:",
             "report_feeds": ["alienvault_otx", "otx_pulse"],
             "canonical_actor_names": cta.canonical_actor_names(cta.load_canonical_reference()),
+            # 2026-11-30 (build spec L2-1): every step also takes the levels map of feed links (empty here).
+            "link_levels": {},
         }
         assert expected["canonical_actor_names"]["storm-2697"] == "the gentlemen"
         assert "the gentlemen" not in expected["canonical_actor_names"], "a canonical key is not a synonym"

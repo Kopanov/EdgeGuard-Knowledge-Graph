@@ -332,6 +332,12 @@ class _StepClient:
     def connect(self):
         return True
 
+    def read_link_levels(self):
+        # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+        import link_tlp
+
+        return link_tlp.EMPTY_LINK_LEVELS
+
     def close(self):
         pass
 
