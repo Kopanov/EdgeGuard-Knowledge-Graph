@@ -78,8 +78,9 @@ If your deployment uses Neo4j Enterprise or Aura, Bloom can be used alongside or
 The explorer offers four pre-built views, each running a different Cypher query against the live Neo4j database.
 
 The views that follow links read a link only when it is open: no `tlp`, or white, clear or green
-(`campaign_evidence.open_tlp`). A curated claim at amber, amber+strict or red carries its level on the link,
-so the explorer neither draws it nor counts it in `stats`.
+(`campaign_evidence.open_tlp`). A link's `tlp` is the least level of its assertions, so a link that only records
+or curated claims at amber, amber+strict or red assert carries that level, and the explorer neither draws it nor
+counts it in `stats`; a link an open record or claim also asserts is drawn.
 
 ### Malware (API enum value: `attacks` — the default)
 
@@ -259,6 +260,7 @@ _Last updated: 2026-11-29_
 
 ## History
 
+- 2026-11-29 — A link's `tlp` is the least level of its assertions: a link that an open record or claim also asserts is drawn and counted (a restricted curated claim set its level on the link); one that only restricted records or claims assert is not.
 - 2026-11-29 — The views read open links only (no `tlp`, or white, clear or green); a restricted curated claim is neither drawn nor counted.
 - 2026-11-28 — CVE view: the description of the `:CVE` node, or of a `:Vulnerability` EdgeGuard created or enriched; no twin nodes.
 - 2026-11-28 — CVE query: a `Vulnerability` node is ResilMesh's finding, which EdgeGuard does not write.

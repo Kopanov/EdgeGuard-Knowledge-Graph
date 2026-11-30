@@ -1227,3 +1227,33 @@ class TestTheDocsAndTheReviewRule:
         checklist = _main_text("docs/BASELINE_LAUNCH_CHECKLIST.md")
         for name in _vfb().LINK_LEVEL_CHECKS + ("relationships_name_their_source", "provenance_lists_are_lists"):
             assert name in checklist, name
+
+    def test_the_api_docs_state_which_links_carry_a_level(self):
+        # The API gate's docs read a link's `tlp`: they state L1's level of a link (the least level of its assertions
+        # on the links the sync writes, none of their own yet on the links the build derives) and the merge rule of a
+        # collapsed link built from records, not a curated claim's level on the link.
+        for path in ("docs/TECHNICAL_SPEC.md", "docs/RESILMESH_INTEROPERABILITY.md"):
+            text = " ".join(_main_text(path).split())
+            assert (
+                "a link the sync writes from feed records or curated claims carries the least level of its assertions"
+                in text.lower()
+            ), path
+            assert "The links the relationship build derives set no level of their own yet" in text, path
+        interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
+        assert (
+            "takes the least restrictive `r.tlp` of the relationships it replaces when those are built from" in interop
+        )
+        for path in (
+            ".cursor/BUGBOT.md",
+            "docs/GRAPH_EXPLORER.md",
+            "docs/DEMO.md",
+            "docs/TECHNICAL_SPEC.md",
+            "docs/RESILMESH_INTEROPERABILITY.md",
+        ):
+            text = " ".join(_main_text(path).split())
+            for stale in (
+                "carries its level on the link",
+                "a link built from feed records carries the least level",
+                "a collapsed relationship the most restrictive `r.tlp`",
+            ):
+                assert stale not in text, (path, stale)
