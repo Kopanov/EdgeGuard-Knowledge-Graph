@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -95,6 +96,24 @@ class TestOneRankTable:
         for bad in ("amber", "|key", "amber|", None, 3):
             assert link_tlp.parse_entry(bad) is None, bad
         assert link_tlp.ref_feed("alienvault_otx:p1") == "alienvault_otx" and link_tlp.ref_feed("misp") == "misp"
+
+    def test_the_module_imports_only_report_records_and_source_registry(self):
+        # L1-1: standard library only, plus the two modules that hold the rank table and the curated sources; both
+        # import the standard library only at module level (the acceptance script imports link_tlp).
+        import ast
+
+        def top_imports(name):
+            tree = ast.parse((TESTS.parent / "src" / f"{name}.py").read_text(encoding="utf-8"))
+            found = set()
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    found |= {alias.name.split(".")[0] for alias in node.names}
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    found.add(node.module.split(".")[0])
+            return found - set(sys.stdlib_module_names) - {"__future__"}
+
+        assert top_imports("link_tlp") == {"report_records", "source_registry"}
+        assert top_imports("report_records") == set() and top_imports("source_registry") == set()
 
     def test_curated_sources_are_re_exported_by_campaign_evidence(self):
         assert campaign_evidence.CURATED_SOURCES is link_tlp.CURATED_SOURCES
@@ -675,7 +694,7 @@ class TestMergeStrategies:
 
 
 class TestAFailedLevelsReadFailsTheRun:
-    def _run(self, monkeypatch, reader):
+    def _run(self, monkeypatch, reader, since=None):
         import run_misp_to_neo4j
 
         monkeypatch.setenv("EDGEGUARD_MISP_EVENT_FETCH_THROTTLE_SEC", "0")
@@ -702,7 +721,7 @@ class TestAFailedLevelsReadFailsTheRun:
         )
         monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
         try:
-            return sync, sync.run(incremental=False)
+            return sync, sync.run(incremental=False, since=since)
         finally:
             run_misp_to_neo4j.INDEX_FETCH_STATE["truncated"] = False
 
@@ -742,6 +761,10 @@ class TestSettlerStatements:
         assert write.count("IN $settle_feeds") >= 2 and "$link_levels" in write
         assert "r.attribute_tlp =" not in write and "r.claim_tlps =" not in write
         assert "r.match_type" not in write and "r.updated_at" not in write
+
+    def test_one_periodic_iterate_per_type_in_batches_of_5000(self):
+        # L1-6.3: one ``apoc.periodic.iterate`` per type, batch 5,000.
+        assert rp.SETTLE_BATCH_SIZE == 5000
 
     def test_the_visit_reads_restricted_r_entries_and_the_visit_refs(self):
         predicate = rp.settle_visit_predicate("r")
@@ -984,9 +1007,16 @@ class TestSettlerRun:
 
 
 class TestTheSettlerRunsAfterTheReportPhase:
-    def test_the_order_is_report_phase_settler_sector_labels(self, monkeypatch):
+    # L1-6.7: full and incremental runs work the same way (a run with a cutoff reads the report phase in its
+    # incremental mode and settles too).
+    @pytest.mark.parametrize(
+        "since, mode",
+        [(None, "full"), (datetime(2026, 11, 28, tzinfo=timezone.utc), "incremental")],
+        ids=["full", "incremental"],
+    )
+    def test_the_order_is_report_phase_settler_sector_labels(self, monkeypatch, since, mode):
         order = []
-        monkeypatch.setattr(MISPToNeo4jSync, "_run_report_phase", lambda self, mode: order.append("report"))
+        monkeypatch.setattr(MISPToNeo4jSync, "_run_report_phase", lambda self, m: order.append(("report", m)))
         monkeypatch.setattr(MISPToNeo4jSync, "_settle_link_tlp", lambda self: order.append("settle"))
         levels = link_tlp.LinkLevels({}, {}, ())
 
@@ -1002,8 +1032,8 @@ class TestTheSettlerRunsAfterTheReportPhase:
             self.neo4j.apply_sector_labels.side_effect = lambda *a, **k: order.append("sectors")
 
         monkeypatch.setattr(run_misp_to_neo4j.MISPToNeo4jSync, "__init__", init)
-        _sync, ok = TestAFailedLevelsReadFailsTheRun()._run(monkeypatch, reader)
-        assert ok is True and order == ["report", "settle", "sectors"]
+        _sync, ok = TestAFailedLevelsReadFailsTheRun()._run(monkeypatch, reader, since=since)
+        assert ok is True and order == [("report", mode), "settle", "sectors"]
 
 
 # --------------------------------------------------------------------------- L1-9: the export
@@ -1156,3 +1186,44 @@ class TestLinkLevelChecks:
         assert set(params["skip_types"]) == {"SOURCED_FROM", *vfb.rgc.REPORT_REL_TYPES}
         no_ics = link_tlp.LinkLevels({}, {"alienvault_otx": []}, ("cisa_ics",))
         assert link_tlp.check_link_levels_params(no_ics, ())["settle_feeds"] == ["alienvault_otx"]
+
+
+# --------------------------------------------------------------------------- L1-11 and the L1 docs
+def _main_text(path):
+    """The current-state text of a document: everything before its History section."""
+    return (TESTS.parent / path).read_text(encoding="utf-8").split("\n## History", 1)[0]
+
+
+class TestTheDocsAndTheReviewRule:
+    def test_the_review_rule_names_what_to_flag(self):
+        # L1-11: the BUGBOT rule beside the gate's rule.
+        text = _main_text(".cursor/BUGBOT.md")
+        heading = "### Feed links keep open and restricted records apart"
+        assert heading in text
+        rule = text.split(heading, 1)[1].split("\n### ", 1)[0]
+        for term in (
+            "`sources`, `source_refs` or `misp_event_ids`",  # a non-open record's ref or event in the open lists
+            "`split_prov_set` and `link_tlp_set`",  # a feed-link writer that does not use them
+            "a second table of TLP ranks or of open levels",
+            "a title, a description, a stated value or the name of a node whose `tlp` is not open",
+        ):
+            assert term in rule, term
+
+    def test_the_docs_name_the_properties_the_logs_and_the_checks(self):
+        # L1 docs: the relationship properties and the report node key (KNOWLEDGE_GRAPH, TECHNICAL_SPEC), the
+        # settler's logs (RUNBOOK) and the checks (BASELINE_LAUNCH_CHECKLIST), in the current-state text.
+        props = ("restricted_refs", "restricted_event_ids", "claim_tlps", "attribute_tlp", "link_tlp_settled")
+        for path in ("docs/KNOWLEDGE_GRAPH.md", "docs/TECHNICAL_SPEC.md"):
+            text = _main_text(path)
+            for prop in props:
+                assert prop in text, (path, prop)
+        graph = _main_text("docs/KNOWLEDGE_GRAPH.md")
+        assert "**Levels of a link.**" in graph
+        # L1-8.5: the merge text names the level rule of a collapsed link.
+        assert "A collapsed link built from records takes the least restrictive `r.tlp` of the group" in graph
+        runbook = _main_text("docs/RUNBOOK.md")
+        for line in ("[LINK-TLP] settled", "[LINK-TLP-FAILED] stage=", "[LINK-TLP-NO-REPORT-NODES]"):
+            assert line in runbook, line
+        checklist = _main_text("docs/BASELINE_LAUNCH_CHECKLIST.md")
+        for name in _vfb().LINK_LEVEL_CHECKS + ("relationships_name_their_source", "provenance_lists_are_lists"):
+            assert name in checklist, name

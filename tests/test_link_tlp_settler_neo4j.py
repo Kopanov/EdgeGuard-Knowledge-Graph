@@ -15,6 +15,7 @@ acceptance checks run as the script runs them, their statements sent to this dat
 from __future__ import annotations
 
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -491,7 +492,7 @@ def test_a_ref_without_a_node_counts_as_amber(client, raw_driver, monkeypatch):
     assert_checks_pass(raw_driver, monkeypatch)
 
 
-def test_a_feed_without_report_nodes_keeps_its_write_level(client, raw_driver, caplog):
+def test_a_feed_without_report_nodes_keeps_its_write_level(client, raw_driver, caplog, monkeypatch):
     _reports(client, raw_driver, ics=[])
     _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "cisa_ics", [IW, IA])
     _write(
@@ -510,6 +511,10 @@ def test_a_feed_without_report_nodes_keeps_its_write_level(client, raw_driver, c
     after = _one(raw_driver, IND_SEC)
     assert (after["source_refs"], after["restricted_refs"]) == ([IA], [f"amber|{IW}"])
     assert stats["link_tlp_missing_refs"]["cisa_ics"] == 0
+    # 18a judges an R entry's level only for a feed that has report nodes (O-7): the write level stands here.
+    checks = assert_checks_pass(raw_driver, monkeypatch)
+    assert checks["restricted_lists_well_formed"]["ok"] is True
+    assert checks["restricted_lists_well_formed"]["detail"]["feeds_without_report_nodes"] == ["cisa_ics"]
 
 
 def test_a_node_the_reconcile_deleted_counts_as_amber_at_the_same_settle(client, raw_driver, monkeypatch):
@@ -713,6 +718,14 @@ _BROKEN = [
     ("empty_list", "SET r.claim_tlps = []", {"a"}),
     ("events_without_refs", "SET r.restricted_refs = null", {"a"}),
     ("duplicate_key", "SET r.restricted_refs = ['amber|' + $a, 'red|' + $a]", {"a"}),
+    # 18a, each rule alone (L1-10.3): an entry that does not parse, an empty restricted list of either kind, more than
+    # 200 events, a claim entry of no known level, two entries of one claim key.
+    ("unparseable_entry", "SET r.restricted_refs = ['amber' + $a]", {"a"}),
+    ("empty_restricted_refs", "SET r.restricted_refs = []", {"a"}),
+    ("empty_restricted_event_ids", "SET r.restricted_event_ids = []", {"a"}),
+    ("too_many_events", "SET r.restricted_event_ids = [x IN range(1, 201) | toString(x)]", {"a"}),
+    ("bad_claim", "SET r.claim_tlps = ['bogus|coreideas:c1']", {"a"}),
+    ("duplicate_claim_key", "SET r.claim_tlps = ['amber|coreideas:c1', 'red|coreideas:c1']", {"a"}),
     # 17z2 and 18a: a partner's key in both lists (no record level involved).
     (
         "partner_key_in_both_lists",
@@ -747,6 +760,11 @@ _BROKEN_CLAIMS = [
     ("claim_without_entry", "SET r.claim_tlps = ['white|misp_galaxy:g1']", "unclaimed"),
     ("source_without_open_claim", "SET r.sources = r.sources + 'coreideas'", "curated_sources_disagree"),
     ("duplicate_claim", "SET r.claim_tlps = r.claim_tlps + 'amber|misp_galaxy:g1'", None),
+    # Each rule's other part (L1-10.4): an open curated ref without its entry; a claim that is not open outside
+    # restricted_refs; an open claim whose source is not in sources.
+    ("open_ref_without_entry", "SET r.claim_tlps = ['amber|coreideas:c1']", "unclaimed"),
+    ("closed_claim_not_restricted", "SET r.restricted_refs = null, r.restricted_event_ids = null", "misplaced_claims"),
+    ("open_claim_source_missing", "SET r.sources = []", "curated_sources_disagree"),
 ]
 
 
@@ -763,6 +781,69 @@ def test_each_curated_rule_fails_18b(client, raw_driver, monkeypatch, name, chan
     assert detail["defects"] == 1, (name, detail)
     if counter:
         assert detail[counter] >= 1, (name, detail)
+
+
+def test_17z1_judges_a_green_link_as_open(client, raw_driver, monkeypatch):
+    # L1-10.1: an open link is one whose tlp is null, white, clear or green. A green link (a green record states it,
+    # an amber one too) is judged, and fails when it is left with no open assertion.
+    _reports(client, raw_driver)
+    _write(
+        client, [_row("INDICATES", None, MALWARE, G, "13", "green"), _row("INDICATES", None, MALWARE, A, "12", "amber")]
+    )
+    assert _one(raw_driver, IND_MAL)["tlp"] == "green"
+    z1 = _checks(raw_driver, monkeypatch)["feed_links_rest_on_an_open_record"]
+    assert (z1["ok"], z1["detail"]["judged_edges"], z1["detail"]["defects"]) == (True, 1, 0), z1
+    with raw_driver.session() as session:
+        session.run(f"MATCH {IND_MAL} SET r.sources = [], r.source_refs = []").consume()
+    z1 = _checks(raw_driver, monkeypatch)["feed_links_rest_on_an_open_record"]
+    assert (z1["ok"], z1["detail"]["defects"], z1["detail"]["examples"]) == (False, 1, ["u-i -> u-m"]), z1
+
+
+def test_18a_judges_a_link_that_carries_claim_levels_only(client, raw_driver, monkeypatch):
+    # A white curated link carries ``claim_tlps`` and no restricted list: 18a judges it too, so a claim entry of no
+    # known level fails it there.
+    from test_link_tlp_sync_neo4j import _claim
+
+    _reports(client, raw_driver)
+    _write(client, [_claim("misp_galaxy", "g1", "white")])
+    r = _one(raw_driver, f"(:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})")
+    assert (r.get("restricted_refs"), r["claim_tlps"]) == (None, ["white|misp_galaxy:g1"])
+    a = _checks(raw_driver, monkeypatch)["restricted_lists_well_formed"]
+    assert (a["ok"], a["detail"]["judged_edges"]) == (True, 1), a
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->() SET r.claim_tlps = ['bogus|misp_galaxy:g1']"
+        ).consume()
+    a = _checks(raw_driver, monkeypatch)["restricted_lists_well_formed"]
+    assert (a["ok"], a["detail"]["bad_claims"], a["detail"]["examples"]) == (False, 1, ["u-a -> u-t"]), a
+
+
+def test_the_checks_print_ids_and_counts_never_text(client, raw_driver, monkeypatch):
+    # L1-10 (a sentinel): the checks' output holds link ids, refs, levels and counts. A node name, a report text and a
+    # link value marked with a sentinel never appear, also when every check prints its examples.
+    _reports(client, raw_driver)
+    with raw_driver.session() as session:
+        session.run(
+            "MATCH (n:ThreatReport) SET n.title = $m, n.summary = $m, n.description = $m", m=MARKER_TEXT
+        ).consume()
+    marked = ("Malware", {"name": MARKER_NAME})
+    _write(
+        client, [_row("INDICATES", None, marked, W, "11", "white"), _row("INDICATES", None, marked, A, "12", "amber")]
+    )
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (:Indicator:{LABEL})-[r:INDICATES]->(:Malware:{LABEL} {{name: $n}}) "
+            "SET r.sources = [], r.source_refs = r.source_refs + $a, r.tlp = null, r.match_type = $m",
+            n=MARKER_NAME,
+            a=A,
+            m=MARKER_TEXT,
+        ).consume()
+        breakdown = [dict(x) for x in session.run(link_tlp.CHECK_RESTRICTED_BREAKDOWN_QUERY)]
+    checks = _checks(raw_driver, monkeypatch)
+    assert [checks[n]["ok"] for n in _CHECK_NAMES[:3]] == [False, False, False]
+    text = json.dumps([checks, breakdown], default=str)
+    assert MARKER_NAME not in text and MARKER_TEXT not in text
+    assert "u-i -> u-mk" in text
 
 
 def test_17z1_judges_a_campaign_link_by_its_sources(client, raw_driver, monkeypatch):

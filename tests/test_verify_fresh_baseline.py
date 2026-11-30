@@ -1517,6 +1517,44 @@ class TestRealBreakageStillFails:
             "judged_nodes": _GRAPH_SIZE["nodeCount"],
         }
 
+    @pytest.mark.parametrize("prop", ["restricted_refs", "restricted_event_ids", "claim_tlps"])
+    def test_a_scalar_restricted_list_fails(self, vfb, monkeypatch, prop):
+        # 2026-11-29 (build spec L1-10.5): the restricted lists and the claim levels of a link are judged as lists
+        # too (APOC ``combine`` of two equal one-entry lists gives a string).
+        rep = _run(
+            vfb,
+            monkeypatch,
+            override=lambda st, rows: (
+                [{"edges": 4}] if f"apoc.meta.cypher.type(r.{prop})" in st and "AS edges" in st else rows
+            ),
+        )
+        assert [c["check"] for c in rep.failed] == ["provenance_lists_are_lists"]
+        assert _check(rep, "provenance_lists_are_lists")["detail"]["edges"] == 4
+
+    def test_the_sources_breakdown_adds_the_restricted_entries(self, vfb, monkeypatch):
+        # 2026-11-29 (build spec L1-10.5): the breakdown (INFO) adds the restricted entries by type, feed and level.
+        c = _check(_run(vfb, monkeypatch), "relationship_sources_breakdown")
+        assert c["ok"] is None and isinstance(c["detail"]["sources"], list)
+        assert c["detail"]["restricted_entries"] == [
+            {"type": "EMPLOYS_TECHNIQUE", "feed": "coreideas", "level": "amber", "c": 269},
+            {"type": "EXPLOITS", "feed": "coreideas", "level": "amber", "c": 145},
+        ]
+
+    def test_the_new_link_keys_are_neither_contract_nor_legacy_keys(self, vfb):
+        # 2026-11-29 (build spec L1-10.6): 12b and 12c stay as they were. Every writer writes the three lists (possibly
+        # empty), so the contract does not ask for a restricted list, a claim level or a level on a feed link; and the
+        # new keys are not the keys dropped in 2026-10.
+        import link_tlp
+
+        new = ("restricted_refs", "restricted_event_ids", "claim_tlps", "attribute_tlp")
+        for rel_type, props in vfb.REL_PROVENANCE_CONTRACT.items():
+            assert not set(new) & set(props), rel_type
+        for rel_type in link_tlp.FEED_LINK_TYPES:
+            assert "tlp" not in vfb.REL_PROVENANCE_CONTRACT[rel_type], rel_type
+        legacy = vfb._REL_PROVENANCE_SCAN.split("AS empty_misp_event_ids", 1)[1]
+        for key in new + ("tlp",):
+            assert f"r.{key}" not in legacy, key
+
 
 # --------------------------------------------------------------------------- 2026-10 data contracts
 def _replace_scan_row(rel_type, **changes):

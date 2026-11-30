@@ -770,13 +770,33 @@ def test_the_fragments_hold_no_single_quote_and_plan_inside_periodic_iterate(raw
     )
     prov = "WITH $i AS i " + rp.prov_with("i", rp.OTX_FEEDS) + "RETURN _prov_cands"
     zone = "WITH $i AS i " + rp.zone_prov_with("i", '["energy"]') + "RETURN _prov_cands"
+    # The restricted unions of a derived link (L1-2.8), and a write wrapped in ``per_row`` (a CALL subquery per row,
+    # which the build steps of later changes run inside ``apoc.periodic.iterate`` too).
+    inherited = (
+        "WITH $i AS i MATCH (i)-[_x:INDICATES]->(m:Malware) MERGE (i)-[r:REFERS_TO]->(m) SET "
+        + rp.inherited_prov_set("r", ["_x"], replace=True, restricted=True)
+    )
+    aggregated = "WITH $i AS i MATCH (m:Malware) MERGE (i)-[r:REFERS_TO]->(m) SET " + rp.aggregated_prov_set(
+        "r", "(i)-[_z:INDICATES]->(m)", "_z", replace=True, restricted=True
+    )
+    wrapped = "WITH $i AS i MATCH (m:Malware) " + rp.per_row(
+        "i, m",
+        "MERGE (i)-[r:INDICATES]->(m) "
+        + rp.split_with(
+            '[{feed: "threatfox", refs: ["threatfox:1"], events: ["2"], kind: "F", level: "amber"}]', "r", "i, m"
+        )
+        + "SET "
+        + rp.split_prov_set("r")
+        + " SET "
+        + rp.link_tlp_set("r", kind, "i", "m"),
+    )
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
         session.run(
             f"CREATE (:Indicator:{LABEL} {{value: 'it.example', zone: ['energy'], source: ['alienvault_otx'], tlp: 'white'}}) "
             f"CREATE (:Malware:{LABEL} {{name: 'itmalware'}})"
         ).consume()
-    for statement in (inner, prov, zone):
+    for statement in (inner, prov, zone, wrapped, inherited, aggregated):
         assert "'" not in statement
         with raw_driver.session() as session:
             session.run(f"EXPLAIN {statement}", i=None, link_levels={}).consume()
@@ -788,7 +808,56 @@ def test_the_fragments_hold_no_single_quote_and_plan_inside_periodic_iterate(raw
             ).single()
             assert (result["failedBatches"], result["errorMessages"]) == (0, {}), result
     with raw_driver.session() as session:
+        rows = session.run(
+            f"MATCH (:Indicator:{LABEL})-[r]->(:Malware:{LABEL}) RETURN type(r) AS t, properties(r) AS p ORDER BY t"
+        ).data()
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+    # Each statement ran in the iterate: the link the first one wrote, the restricted write of the wrapped one, and the
+    # derived link with the union of its restricted lists.
+    by_type = {row["t"]: row["p"] for row in rows}
+    assert by_type["INDICATES"]["source_refs"] == ["alienvault_otx:x"]
+    assert by_type["INDICATES"]["restricted_refs"] == ["amber|threatfox:1"]
+    assert by_type["REFERS_TO"]["restricted_refs"] == ["amber|threatfox:1"]
+
+
+def test_a_write_that_replaces_a_feed_recomputes_that_feed_alone(client, raw_driver, reports):
+    # L1-2.3: ``split_with(replace_feeds=[feed])`` first drops the stored refs and restricted entries of that feed, so
+    # the write recomputes its part (a later change recomputes the OTX part of a technique link from the report
+    # links); the other feeds' assertions stay. ``drop_events`` drops the stored events it names.
+    kind = ("INDICATES", "Indicator", "Malware")
+    statement = (
+        f"MATCH (i:Indicator:{LABEL})-[r:INDICATES]->(m:Malware:{LABEL}) "
+        'WITH i, m, r, [{feed: "alienvault_otx", refs: $refs, events: ["13"], kind: "R", level: "white"}] AS cands '
+        + rp.split_with("cands", "r", "i, m", replace_feeds=["alienvault_otx"], drop_events="$drop")
+        + "SET "
+        + rp.split_prov_set("r")
+        + " SET "
+        + rp.link_tlp_set("r", kind, "i", "m")
+    )
+    assert "'" not in statement
+    for refs, open_refs, entries, sources in (
+        ([G], sorted([G, "threatfox:1"]), ["amber|threatfox:2"], ["alienvault_otx", "threatfox"]),
+        ([A2], ["threatfox:1"], sorted([f"amber|{A2}", "amber|threatfox:2"]), ["threatfox"]),
+    ):
+        with raw_driver.session() as session:
+            session.run("MATCH ()-[r:INDICATES]->() DELETE r").consume()
+            session.run(
+                f"MATCH (i:Indicator:{LABEL}), (m:Malware:{LABEL}) CREATE (i)-[:INDICATES {{edgeguard_managed: true, "
+                "sources: ['alienvault_otx', 'threatfox'], source_refs: [$w, 'threatfox:1'], "
+                "misp_event_ids: ['11', '5'], restricted_refs: [$ra, 'amber|threatfox:2'], "
+                "restricted_event_ids: ['12', '6'], attribute_tlp: 'white', src_uuid: 'u-i', trg_uuid: 'u-m'}]->(m)",
+                w=W,
+                ra=f"amber|{A}",
+            ).consume()
+            session.run(statement, refs=refs, drop=["11", "12"], link_levels=reports.as_param()).consume()
+        r = _one(raw_driver, IND_MAL)
+        assert (r["source_refs"], r["restricted_refs"], r["sources"]) == (open_refs, entries, sources), refs
+        assert "11" not in r["misp_event_ids"] + r["restricted_event_ids"]
+        assert "12" not in r["misp_event_ids"] + r["restricted_event_ids"]
+        assert {"5", "6"} <= set(r["misp_event_ids"] + r["restricted_event_ids"])
+        # threatfox's open ref (``attribute_tlp`` white) keeps the link open in both cases.
+        assert r.get("tlp") is None
+        assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, IND_MAL).values())
 
 
 def test_a_derived_link_inherits_the_restricted_lists_apart(client, raw_driver, reports):
