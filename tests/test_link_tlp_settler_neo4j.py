@@ -908,6 +908,32 @@ def test_the_checks_judge_edgeguard_links_only(client, raw_driver, monkeypatch):
     assert checks["source_refs_name_open_records_only"]["ok"] is False
 
 
+def test_a_link_citing_open_records_only_is_not_judged_and_one_citing_an_amber_advisory_fails_both(
+    client, raw_driver, monkeypatch
+):
+    # A feed link that cites only open records (a white pulse, a white advisory) carries nothing for 17z1 or 17z2 to
+    # judge. An open link whose only cited record is an advisory that is not open (its level read from the
+    # VulnerabilityAdvisory node) has no open assertion (17z1) and names that record (17z2).
+    _reports(client, raw_driver)
+    _write(
+        client,
+        [
+            _row("INDICATES", None, MALWARE, W, "11", "white"),
+            _row("TARGETS", None, SECTOR, IW, "41", "white", source="cisa_ics"),
+        ],
+    )
+    checks = _checks(raw_driver, monkeypatch)
+    for name in _CHECK_NAMES[:2]:
+        assert (checks[name]["ok"], checks[name]["detail"]["judged_edges"]) == (None, 0), checks[name]
+    with raw_driver.session() as session:
+        session.run(f"MATCH {IND_SEC} SET r.source_refs = [$ref]", ref=IA).consume()
+    checks = _checks(raw_driver, monkeypatch)
+    z1, z2 = checks["feed_links_rest_on_an_open_record"], checks["source_refs_name_open_records_only"]
+    assert (z1["ok"], z1["detail"]["judged_edges"], z1["detail"]["defects"]) == (False, 1, 1), z1
+    assert (z2["ok"], z2["detail"]["judged_edges"], z2["detail"]["restricted_refs_named"]) == (False, 1, 1), z2
+    assert len(z1["detail"]["examples"]) == 1 and z1["detail"]["examples"] == z2["detail"]["examples"]
+
+
 def test_a_report_node_without_a_level_counts_as_amber(client, raw_driver, monkeypatch):
     # 0.1: an unknown level counts as amber. A report node without ``tlp`` is in the levels map at amber, so the
     # sync's writer keeps its ref out of the open lists and 17z2 counts it as not open.

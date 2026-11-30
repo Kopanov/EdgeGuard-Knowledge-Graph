@@ -1,8 +1,9 @@
 """Restricted links and campaigns stay out of the API answers, on a real Neo4j (2026-11-29).
 
-Curated claims, the campaign links built on them and a report's own links carry ``r.tlp``; a link built from a feed
-record carries none. A link counts in an answer only when it is open (``campaign_evidence.open_tlp``: no ``tlp``, or
-white, clear or green, compared without case), and a campaign only when its own ``tlp`` is open. A restricted link
+Curated claims, the campaign links built on them and a report's own links carry ``r.tlp``; a link built from feed
+records carries the least level of its assertions (none when one is white or clear). A link counts in an answer only
+when it is open (``campaign_evidence.open_tlp``: no ``tlp``, or white, clear or green, compared without case), and a
+campaign only when its own ``tlp`` is open. A restricted link
 (amber, amber+strict, red) or campaign is neither listed nor counted in four places: the REST actor summary, the
 ``/graph/explore`` views, ``/search/indicator`` and the alert enrichment. A report's own link stays in
 ``/search/indicator``: the report projection shows a restricted report with ids, dates and counts only. The node lists
