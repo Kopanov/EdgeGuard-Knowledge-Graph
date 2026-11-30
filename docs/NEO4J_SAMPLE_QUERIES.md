@@ -198,7 +198,7 @@ RETURN m.name, t.mitre_id, t.name, r.match_type, r.confidence_score
 LIMIT 25
 ```
 
-Drop the `WHERE` to also see the OTX-reported links (`otx_pulse`, 0.6, step 6b) and the curated ones (0.85).
+Drop the `WHERE` to also see the OTX-reported links (`otx_pulse`, 0.6, step 6b; their `source_refs` are the OTX reports that state the pair) and the curated ones (0.85). A consumer that shows only open links filters on the level: `WHERE r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green']`; `source_refs` name open records only, a restricted record is in `restricted_refs`.
 
 `IMPLEMENTS_TECHNIQUE` (malware/tool capability) is distinct from `EMPLOYS_TECHNIQUE` (actor attribution); both become STIX 2.1 `relationship_type: "uses"` on export. To query all three specialized technique types at once:
 
@@ -226,7 +226,7 @@ LIMIT 10
 // INDICATES to a CVE says only that one OTX pulse names both (r.source_refs names the pulse);
 // the indicator's own claim to exploit a CVE is EXPLOITS (cve_tag).
 MATCH (i:Indicator {value: $value})-[r:INDICATES]->(c:CVE)
-WHERE r.match_type = 'otx_pulse'
+WHERE r.match_type = 'otx_pulse' AND (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])
 RETURN c.cve_id AS cve, c.cvss_score AS cvss, c.severity AS severity, r.source_refs AS reports
 ORDER BY cve
 ```
@@ -495,10 +495,11 @@ RETURN a.record_id, r.affected_product_names, r.affected_product_count, r.affect
 
 *Save queries to test the prototype*
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — Technique and same-report samples: filter on `r.tlp` for open links; the `source_refs` of an OTX technique link are the reports that state the pair.
 - 2026-11-28 — Samples: exploit URLs of KEV CVEs, techniques and software by ATT&CK platform, revoked ids a technique replaces; a platform filter now works, and `detection` is absent.
 - 2026-11-28 — Threat reports: the newest public reports on a sector, a report's members by type, the members beyond a capped report's list and the reports with unresolved members; the ICS link count notes the reports' `REPORTS_TECHNIQUE` rows.
 - 2026-11-28 — CISA ICS advisories, review: the energy advisories without a vendor fix keep to public advisories and to CVEs the advisory has an entry for.

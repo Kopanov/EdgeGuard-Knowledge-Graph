@@ -970,6 +970,55 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
             {"type": "EMPLOYS_TECHNIQUE", "feed": "coreideas", "level": "amber", "c": 269},
             {"type": "EXPLOITS", "feed": "coreideas", "level": "amber", "c": 145},
         ]
+    # 2026-11-30, checks 19a, 19b and 18c for the two OTX technique kinds (build spec L2, N7): every stated pair has
+    # its link, every OTX link rests on a stating report, no node held; 18c sees a green actor link, an amber-only and
+    # a mixed curated link.
+    for label, pairs in (("ThreatActor", 13138), ("Malware", 70145)):
+        if s == link_tlp.otx_technique_complete_query(label):
+            assert sorted(params["link_levels"]) == _GREEN_REFS
+            return [
+                {
+                    "report_nodes": 3089,
+                    "pairs": pairs,
+                    "pairs_without_link": 0,
+                    "links_missing_a_stating_record": 0,
+                    "examples": [],
+                }
+            ]
+        if s == link_tlp.otx_technique_supported_query(label):
+            return [
+                {
+                    "judged": pairs,
+                    "defects": 0,
+                    "unsupported": 0,
+                    "cites_a_non_stating_record": 0,
+                    "sources_disagree": 0,
+                    "examples": [],
+                    "held_links": 0,
+                    "held_defects": 0,
+                    "held_examples": [],
+                }
+            ]
+        if s == link_tlp.feed_link_level_rows_query(label):
+            if label == "Malware":
+                return []
+            curated = {"source_refs": [], "attribute_tlp": None, "joined": [], "judged": True}
+            return [
+                {**curated, "source_refs": [_GREEN_REFS[0]], "tlp": "green", "joined": [_GREEN_REFS[0]], "ex": "a"},
+                {
+                    **curated,
+                    "restricted_refs": ["amber|coreideas:c1"],
+                    "claim_tlps": ["amber|coreideas:c1"],
+                    "tlp": "amber",
+                },
+                {
+                    **curated,
+                    "source_refs": ["misp_galaxy:g1"],
+                    "restricted_refs": ["amber|coreideas:c2"],
+                    "claim_tlps": ["amber|coreideas:c2", "white|misp_galaxy:g1"],
+                    "tlp": None,
+                },
+            ]
     return None
 
 
@@ -5780,6 +5829,28 @@ class TestReportMispChecks:
         assert detail["items_unreadable"] == {"alienvault_otx": 2, "cisa_ics": 0}
         assert detail["rows"] == {"alienvault_otx": {}, "cisa_ics": {}}
         assert _check(rep, "report_records_match_misp")["ok"] is True, "every node's record is among MISP's"
+
+    def test_a_report_newer_than_its_event_fails_17o(self, vfb, monkeypatch):
+        """2026-11-30 (build spec L2-12): 17o's clause ``report_event_timestamps``. A report row newer than its
+        event's index timestamp fails 17o (an incremental sync would miss that edit); rows at the event's timestamp
+        pass."""
+        records = _live_records()
+        graph = _LinkedGraph(vfb, records)
+        misp = _misp_reports(records)
+        misp.rows_timed = {"alienvault_otx": 2, "cisa_ics": 1}
+        misp.rows_newer_than_event = {"alienvault_otx": [], "cisa_ics": []}
+        misp.rows_untimed = {"alienvault_otx": 0, "cisa_ics": 0}
+        rep = self._run(vfb, monkeypatch, graph, misp)
+        check = _check(rep, "report_records_match_misp")
+        assert check["ok"] is True
+        assert check["detail"]["report_event_timestamps"]["ok"] is True
+        assert check["detail"]["report_event_timestamps"]["alienvault_otx"]["rows_compared"] == 2
+        misp.rows_newer_than_event = {"alienvault_otx": [{"event_id": "362", "uuid": "u-1"}], "cisa_ics": []}
+        rep = self._run(vfb, monkeypatch, graph, misp)
+        check = _check(rep, "report_records_match_misp")
+        assert check["ok"] is False and [c["check"] for c in rep.failed] == ["report_records_match_misp"]
+        clause = check["detail"]["report_event_timestamps"]
+        assert clause["ok"] is False and clause["alienvault_otx"]["examples"] == [{"event_id": "362", "uuid": "u-1"}]
 
     def test_a_record_without_its_node_fails_17o_unless_newer_than_the_last_sync(self, vfb, monkeypatch):
         records = _live_records()

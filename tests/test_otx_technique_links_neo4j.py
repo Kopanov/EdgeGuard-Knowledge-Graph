@@ -194,14 +194,21 @@ def _attack(
     _sourced_from(raw_driver, match, "mitre_attck", [ref], [event], tlp)
 
 
-def _build(monkeypatch, steps: Sequence[str] = TECHNIQUE_STEPS) -> List[str]:
+# The removal statements of steps 5b and 6b (build spec L2-5), by the step they belong to.
+REMOVAL_STEP = {
+    removal: f"{label} → Technique (reported)" for label, removals in br._REMOVAL_LABELS.items() for removal in removals
+}
+
+
+def _build(monkeypatch, steps: Sequence[str] = TECHNIQUE_STEPS, ok: bool = True) -> List[str]:
     """Run ``build_relationships()`` against this database with only *steps* sent (the others are skipped, so no
-    ``Sector`` node is created); returns the steps that ran. The build reads the levels map itself."""
+    ``Sector`` node is created); returns the steps that ran, the removals of 5b and 6b with their step. The build
+    reads the levels map itself; *ok* is the build's expected result."""
     real = br._safe_run_batched
     ran: List[str] = []
 
     def batched(client, label, outer, inner, stats, key, *args, **kwargs):
-        if label not in steps:
+        if label not in steps and REMOVAL_STEP.get(label) not in steps:
             stats[key] = 0
             return True
         ran.append(label)
@@ -211,8 +218,8 @@ def _build(monkeypatch, steps: Sequence[str] = TECHNIQUE_STEPS) -> List[str]:
         m.setattr(br, "_safe_run_batched", batched)
         m.setattr(br, "Neo4jClient", _client)
         m.setattr(br, "query_pause", lambda: None)
-        assert br.build_relationships() is True
-    assert ran == [s for s in TECHNIQUE_STEPS if s in steps]
+        assert br.build_relationships() is ok
+    assert [s for s in ran if s not in REMOVAL_STEP] == [s for s in TECHNIQUE_STEPS if s in steps]
     return ran
 
 

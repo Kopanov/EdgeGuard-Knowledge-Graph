@@ -86,7 +86,7 @@ MATCH (m:Malware {name: mname})
 
 The full table, with the curated, campaign and MISP-attribute-tag labels: [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#evidence-labels-report-provenance-tlp) and `docs/RESILMESH_INTEROPERABILITY.md` §3.2.2.
 
-**Malware ↔ Technique:** No description-based inference (such as a **`CAN_USE`** relationship) is used, because it risks the same class of false links. **`(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)`** is created from **MITRE STIX `uses`** relationships, stored as **`uses_techniques`** (with MISP **`MITRE_USES_TECHNIQUES:`** round-trip), matching **`Technique.mitre_id`** exactly in `build_relationships.py` (`mitre_explicit`, 0.95); also from the ATT&CK ids an OTX pulse lists (`reported_techniques`, step 6b, `otx_pulse`, 0.6) and from curated-package claims (0.85), each by exact id. `IMPLEMENTS_TECHNIQUE` (malware/tool capability) is distinct from actor attribution (`EMPLOYS_TECHNIQUE`) — see [`KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report).
+**Malware ↔ Technique:** No description-based inference (such as a **`CAN_USE`** relationship) is used, because it risks the same class of false links. **`(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)`** is created from **MITRE STIX `uses`** relationships, stored as **`uses_techniques`** (with MISP **`MITRE_USES_TECHNIQUES:`** round-trip), matching **`Technique.mitre_id`** exactly in `build_relationships.py` (`mitre_explicit`, 0.95); also from the ATT&CK ids an OTX report states for the malware through its report links (`REPORTS_MALWARE` and `REPORTS_TECHNIQUE` of one report, step 6b, `otx_pulse`, 0.6; a link no report states any more loses its OTX part) and from curated-package claims (0.85), each by exact id. `IMPLEMENTS_TECHNIQUE` (malware/tool capability) is distinct from actor attribution (`EMPLOYS_TECHNIQUE`) — see [`KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report).
 
 ### Audit logging for kept confidences
 
@@ -124,10 +124,11 @@ At the end of a run, `build_relationships.py` reports the count and the average 
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — The family of an OTX technique link: step 6b takes the pairs from the report links of one OTX report (it read `reported_techniques`), and a link no report states any more loses its OTX part.
 - 2026-11-08 — The family step (Q9): of several nodes whose name matches a label without separators, the one ATT&CK node is named when every other is OTX-only (the text said such a label names none).
 - 2026-11-02 — Relationship building with exact matching: the family step (Q9) resolves the feed family labels once per run in Python, with the separator-free fallback on node names, and its statement finds each node by name (the text showed a Cypher comparison of name and aliases that the statement no longer makes).
 - 2026-11-02 — `exact` (Q2): no collector, sync path or merge writes `Malware.attributed_to`, so `build_relationships.py` step 2 runs no query and no link carries this label; the exact-match example is the family step's (Q9).

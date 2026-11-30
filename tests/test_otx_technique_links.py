@@ -43,6 +43,8 @@ EXPLICIT = {
 }
 REL = {"ThreatActor": "EMPLOYS_TECHNIQUE", "Malware": "IMPLEMENTS_TECHNIQUE"}
 REPORT_LINK = {"ThreatActor": "REPORTS_ACTOR", "Malware": "REPORTS_MALWARE"}
+# The removal count of steps 5b and 6b with nothing to remove.
+ZERO_REMOVAL = dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0)
 
 
 def _squash(text: str) -> str:
@@ -75,7 +77,19 @@ class _Client:
 
     def run(self, query, *args, **kwargs):
         self.events.append(("run", query))
-        return [{"count": 0, "c": 0, "reports": [], "pulses": [], "indicators": 0, "pairs": 0, "restricted": 0}]
+        # (and the removal count of steps 5b and 6b: nothing to remove)
+        return [
+            {
+                "count": 0,
+                "c": 0,
+                "reports": [],
+                "pulses": [],
+                "indicators": 0,
+                "pairs": 0,
+                "restricted": 0,
+                **ZERO_REMOVAL,
+            }
+        ]
 
 
 def _run_build(monkeypatch, client: _Client) -> Tuple[Any, List[Dict[str, Any]]]:
@@ -329,10 +343,12 @@ class TestTheOrder:
             EXPLICIT["Malware"],
             REPORTED["Malware"],
         ]
-        # After each upsert of 5b and 6b: its counts (the [OTX-TECHNIQUE-LINKS] line), before the next step.
+        # After each upsert of 5b and 6b: the removal count (nothing to remove here, so no B1 or B2), then the counts
+        # of the [OTX-TECHNIQUE-LINKS] line, before the next step.
         for label in LABELS:
             at = events.index(("step", REPORTED[label]))
-            assert events[at + 1] == ("run", br._reported_technique_summary(label))
+            assert events[at + 1] == ("run", br._removal_count(label))
+            assert events[at + 2] == ("run", br._reported_technique_summary(label))
 
     def test_a_failed_levels_read_fails_before_step_1(self, monkeypatch, caplog):
         client = _Client(fail_levels=True)
@@ -399,3 +415,590 @@ class TestTheOtxTechniqueLine:
             "0 removed; 0 stripped; 0 nodes held"
         ) in caplog.text
         assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: counts not readable (RuntimeError)" in caplog.text
+
+
+# --------------------------------------------------------------------------- L2-5: the removal statements (L2-T1)
+
+
+def _removal_statements(label: str) -> Dict[str, str]:
+    return {
+        "count": br._removal_count(label),
+        "b1": br._removal_outer(label, "b1"),
+        "b2": br._removal_outer(label, "b2"),
+        "strip": br._strip_inner(label),
+        "delete": br._REMOVAL_DELETE_INNER,
+    }
+
+
+class TestTheRemovalStatements:
+    """The count, B1 and B2 of steps 5b and 6b (build spec L2-5, L2-T1)."""
+
+    @pytest.mark.parametrize("label", LABELS)
+    def test_double_quotes_only_and_no_backslash(self, label):
+        for name, text in _removal_statements(label).items():
+            assert "'" not in text and "\\" not in text, name
+
+    @pytest.mark.parametrize("label", LABELS)
+    def test_the_candidates_are_unstated_edgeguard_links_with_an_otx_part(self, label):
+        unstated = (
+            f"NOT EXISTS {{ MATCH (n)<-[_ur_rs:{REPORT_LINK[label]}]-(_ur_rp:ThreatReport)-[_ur_rt:REPORTS_TECHNIQUE]->"
+            "(t) WHERE _ur_rs.edgeguard_managed = true AND _ur_rt.edgeguard_managed = true AND _ur_rp.record_ref "
+            'STARTS WITH "alienvault_otx:" AND t:Technique }'
+        )
+        assert br._unstated(label) == unstated
+        for name in ("count", "b1", "b2"):
+            text = _removal_statements(label)[name]
+            assert text.startswith(
+                f"MATCH (n:{label})-[r:{REL[label]}]->(t:Technique) WHERE r.edgeguard_managed = true "
+            )
+            assert br._has_feed_part("r", "alienvault_otx") in text, name
+            assert unstated in text, name
+
+    @pytest.mark.parametrize("label", LABELS)
+    def test_only_covered_nodes_lose_links(self, label):
+        covered = link_tlp.otx_node_covered("n")
+        statements = _removal_statements(label)
+        for name in ("b1", "b2"):
+            assert f"WITH n, collect(r) AS _rl WHERE {covered} UNWIND _rl AS r RETURN r" in statements[name], name
+        assert f"CASE WHEN size(_cands) = 0 THEN true ELSE {covered} END AS _covered" in statements["count"]
+        assert "collect(CASE WHEN NOT _covered THEN n.uuid END)[..5] AS held_examples" in statements["count"]
+
+    @pytest.mark.parametrize("label", LABELS)
+    def test_b1_needs_otx_only_the_label_and_no_claim_or_attribute_level(self, label):
+        b1 = _removal_statements(label)["b1"]
+        assert 'r.match_type = "otx_pulse" AND r.claim_tlps IS NULL AND r.attribute_tlp IS NULL' in b1
+        assert br._stored_otx_only("r") in b1
+        assert f"NOT {br._stored_otx_only('r')}" in _removal_statements(label)["b2"]
+        assert _removal_statements(label)["delete"] == "WITH $r AS r DELETE r"
+        count = _removal_statements(label)["count"]
+        for part in (br._removal_b1("_c"), br._removal_b2("_c"), br._removal_left("_c")):
+            assert part in count
+
+    def test_otx_only_reads_every_list_and_the_claims(self):
+        only = br._stored_otx_only("r")
+        assert only.startswith("(r.claim_tlps IS NULL ")
+        assert 'WHERE _so_s = "alienvault_otx"' in only
+        assert 'WHERE toString(_so_x) STARTS WITH "alienvault_otx:"' in only
+        assert '= "alienvault_otx"))' in only and "r.restricted_refs" in only
+
+    @pytest.mark.parametrize("label", LABELS)
+    def test_the_strip_uses_the_upserts_pieces_with_no_stating_report(self, label):
+        strip = _removal_statements(label)["strip"]
+        kind = br._TECHNIQUE_KINDS[label]
+        assert strip.startswith("WITH $r AS r WITH r, startNode(r) AS n, endNode(r) AS t ")
+        assert rp.prov_with("n", rp.MITRE_FEEDS, carry="r, t") in strip
+        expected = rp.split_with(
+            f"CASE WHEN {br._has_feed_part('r', 'mitre_attck')} THEN {br._mitre_candidates('n')} ELSE [] END",
+            "r",
+            "n, t, _otx_ev",
+            replace_feeds=["alienvault_otx"],
+            drop_events="_otx_ev",
+        )
+        assert expected in strip
+        assert f"{br._otx_events('n', label)} + {br._cited_report_events('r')} AS _otx_ev" in strip
+        assert rp.split_prov_set("r") in strip and rp.attribute_tlp_set("r") in strip
+        assert "SET " + rp.link_tlp_set("r", kind, "n", "t") in strip
+        assert rp.prov_set("r") not in strip and "[] + coalesce(" not in strip
+        assert "reported_techniques" not in strip and "$revoked" not in strip and "ON CREATE" not in strip
+        assert "r.cited_ids" not in strip and "r.created_at" not in strip
+        relabel = '(_old_match_type = "otx_pulse" AND _rl_label IS NOT NULL)'
+        assert f"r.match_type = CASE WHEN {relabel} THEN _rl_label ELSE _old_match_type END" in strip
+        assert f"r.confidence_score = CASE WHEN {relabel} THEN CASE _rl_label " in strip
+
+    def test_the_relabel_names_what_remains(self):
+        from source_registry import curated_label_for
+
+        text = br._relabel_label("_ev")
+        assert text.startswith('CASE WHEN "mitre_attck" IN _ev THEN "mitre_explicit" ')
+        for source in link_tlp.CURATED_SOURCES:
+            assert f'WHEN "{source}" THEN "{curated_label_for(source)}"' in text
+        assert 'WHEN any(_rl_y IN _ev WHERE _rl_y <> "alienvault_otx") THEN "misp_attribute_tag" ELSE null END' in text
+        strip = br._strip_inner("Malware")
+        assert (
+            'CASE _rl_label WHEN "misp_attribute_tag" THEN 0.3 WHEN "mitre_explicit" THEN 0.95 ELSE 0.85 END' in strip
+        )
+        # The evidence: the open feeds when an open assertion remains, else the feeds of the restricted entries and
+        # the claims.
+        assert "CASE WHEN size(_n_sources) > 0 THEN _n_sources ELSE [_rl_e IN _n_entries | " in strip
+        assert "[_rl_c IN coalesce(_n_claims, []) | " in strip
+
+    def test_the_coverage_fragment(self):
+        covered = link_tlp.otx_node_covered("n")
+        assert "'" not in covered
+        assert '[(n)-[_cv_sf:SOURCED_FROM]->(_cv_s:Source) WHERE _cv_s.source_id = "alienvault_otx" |' in covered
+        assert "[(n)<-[_cv_r:REPORTS_ACTOR|REPORTS_MALWARE]-(_cv_rp:ThreatReport) " in covered
+        assert "_cv_r.edgeguard_managed = true AND _cv_rp.links_pending = false | _cv_rp.record_ref]" in covered
+        assert 'NOT toString(_cv_x) STARTS WITH "alienvault_otx:" OR toString(_cv_x) IN _cv_c' in covered
+        assert link_tlp.OTX_REF_PREFIX == br._OTX_PREFIX == "alienvault_otx:"
+        assert br._TECHNIQUE_KINDS is link_tlp.OTX_TECHNIQUE_KINDS
+
+    def test_the_removals_are_no_link_steps(self):
+        for prefix in br._TECHNIQUE_STAT_PREFIX.values():
+            for key in ("otx_removed", "otx_stripped", "removal_held_nodes", "removal_refused"):
+                assert f"{prefix}_{key}" in br._NOT_LINK_STEPS
+
+
+# --------------------------------------------------------------------------- L2-T2: the guards
+
+
+class _Counts:
+    """A client for the removal alone: the count statement answers *counts* (None: no row), anything else one row."""
+
+    def __init__(self, counts: Optional[Dict[str, Any]] = None) -> None:
+        self.counts = counts
+        self.queries: List[str] = []
+
+    def run(self, query, params=None):
+        self.queries.append(query)
+        if query in (br._removal_count(label) for label in LABELS):
+            if self.counts is None:
+                return []
+            return [{**ZERO_REMOVAL, "held_examples": [], **self.counts}]
+        return [{"pairs": 0, "reports": 0, "restricted": 0}]
+
+
+def _removal(monkeypatch, counts, share: Optional[str] = None, fail: Tuple[str, ...] = (), label: str = "Malware"):
+    """Run the removal of step 6b (*label* Malware) with *counts*; ``_safe_run_batched`` is recorded and fails for
+    the labels in *fail*. Returns (ok, the labels sent, stats, client)."""
+    if share is None:
+        monkeypatch.delenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", raising=False)
+    else:
+        monkeypatch.setenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", share)
+    sent: List[str] = []
+
+    def batched(c, step, outer, inner, stats, key, batch_size=5000, skip_query=None, params=None):
+        sent.append(step)
+        stats[key] = (counts or {}).get("b1" if key.endswith("_removed") else "b2", 0)
+        return step not in fail
+
+    monkeypatch.setattr(br, "_safe_run_batched", batched)
+    client = _Counts(counts)
+    stats = br._StepStats()
+    ok = br._remove_unstated_technique_links(client, stats, label, {"link_levels": {}})
+    return ok, sent, stats, client
+
+
+def _refused_total(rel_type: str) -> float:
+    from prometheus_client import REGISTRY
+
+    return REGISTRY.get_sample_value("edgeguard_otx_technique_link_removal_refused_total", {"rel_type": rel_type}) or 0
+
+
+class TestTheGuards:
+    B1, B2 = br._REMOVAL_LABELS["Malware"]
+
+    def test_a_share_of_zero_sends_no_removal_and_is_no_failure(self, monkeypatch, caplog):
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok, sent, stats, client = _removal(monkeypatch, {"otx_links": 10, "b1": 2, "b2": 1}, share="0")
+        assert ok is True and sent == []
+        assert client.queries == [br._removal_count("Malware")], "the count is read; no removal statement"
+        assert (
+            "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: removal is off (EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE=0); "
+            "3 link(s) without a stating report stay"
+        ) in caplog.text
+        assert (
+            stats["malware_implements_technique_otx_removed"],
+            stats["malware_implements_technique_otx_stripped"],
+        ) == (
+            0,
+            0,
+        )
+        assert stats["malware_implements_technique_removal_refused"] == 0
+
+    def test_a_share_of_one_always_removes(self, monkeypatch):
+        ok, sent, stats, _ = _removal(monkeypatch, {"otx_links": 10, "b1": 9, "b2": 1}, share="1")
+        assert ok is True and sent == [self.B1, self.B2]
+        assert stats["malware_implements_technique_otx_removed"] == 9
+        assert stats["malware_implements_technique_otx_stripped"] == 1
+
+    def test_over_the_share_nothing_is_sent_the_step_fails_and_the_metric_counts(self, monkeypatch, caplog):
+        before = _refused_total("IMPLEMENTS_TECHNIQUE")
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok, sent, stats, _ = _removal(monkeypatch, {"otx_links": 10, "b1": 1, "b2": 0})  # default 0.05
+        assert ok is False and sent == []
+        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errors == [
+            "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 1 of 10 links lost every report statement (above 0.05); "
+            "removal skipped"
+        ]
+        assert _refused_total("IMPLEMENTS_TECHNIQUE") == before + 1
+        assert stats["malware_implements_technique_removal_refused"] == 1
+        assert stats["malware_implements_technique_otx_removed"] == 0
+
+    def test_at_the_share_it_removes(self, monkeypatch):
+        ok, sent, _, _ = _removal(monkeypatch, {"otx_links": 20, "b1": 1, "b2": 0})  # 1 = 0.05 x 20: not above
+        assert ok is True and sent == [self.B1]
+        ok, sent, _, _ = _removal(monkeypatch, {"otx_links": 20, "b1": 0, "b2": 2})
+        assert ok is False and sent == []
+
+    def test_nothing_to_remove_sends_nothing(self, monkeypatch):
+        ok, sent, _, _ = _removal(monkeypatch, {"otx_links": 0})
+        assert ok is True and sent == []
+
+    @pytest.mark.parametrize("counts, error", [(None, "RuntimeError"), ({"b1": None}, "ValueError")])
+    def test_a_count_that_cannot_be_read_removes_nothing_and_fails(self, monkeypatch, caplog, counts, error):
+        ok, sent, _, _ = _removal(monkeypatch, counts, share="1")
+        assert ok is False and sent == []
+        assert f"[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: removal not judged ({error}): no link is removed" in (
+            caplog.text
+        )
+
+    def test_a_failed_b1_sends_no_b2(self, monkeypatch):
+        ok, sent, _, _ = _removal(monkeypatch, {"otx_links": 10, "b1": 1, "b2": 1}, share="1", fail=(self.B1,))
+        assert ok is False and sent == [self.B1]
+        ok, sent, _, _ = _removal(monkeypatch, {"otx_links": 10, "b1": 1, "b2": 1}, share="1", fail=(self.B2,))
+        assert ok is False and sent == [self.B1, self.B2]
+
+    def test_held_nodes_and_links_left_alone_are_counted_and_named_by_uuid(self, monkeypatch, caplog):
+        counts = {"otx_links": 10, "held_nodes": 2, "held_links": 3, "held_examples": ["u-1", "u-2"], "left_alone": 1}
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok, sent, stats, _ = _removal(monkeypatch, counts, share="1", label="ThreatActor")
+        assert ok is True and sent == []
+        assert stats["employs_technique_removal_held_nodes"] == 2
+        assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 2 node(s) held" in caplog.text
+        assert "their 3 link(s) without a stating report stay; e.g. u-1, u-2" in caplog.text
+        assert "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 1 link(s) with only OTX provenance that no report states" in (
+            caplog.text
+        )
+
+    def test_a_failed_upsert_removes_nothing(self, monkeypatch, caplog):
+        def batched(c, step, outer, inner, stats, key, batch_size=5000, skip_query=None, params=None):
+            sent.append(step)
+            return False
+
+        sent: List[str] = []
+        monkeypatch.setattr(br, "_safe_run_batched", batched)
+        monkeypatch.setenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", "1")
+        client = _Counts({"otx_links": 10, "b1": 5})
+        stats = br._StepStats()
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok = br._reported_technique_step(client, stats, "Malware", "o", "i", "s", {"link_levels": {}})
+        assert ok is False and sent == [REPORTED["Malware"]]
+        assert br._removal_count("Malware") not in client.queries
+        assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: the upsert failed; no link is removed in this run" in (
+            caplog.text
+        )
+        assert "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 0 pairs from 0 reports" in caplog.text
+
+    @pytest.mark.parametrize("value, share", [("0.2", 0.2), ("0", 0.0), ("1", 1.0), ("abc", 0.05), ("1.5", 0.05),
+                                              ("-0.1", 0.05), ("nan", 0.05), ("", 0.05)])  # fmt: skip
+    def test_the_setting(self, monkeypatch, value, share):
+        from config import otx_technique_removal_max_share
+
+        monkeypatch.setenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", value)
+        assert otx_technique_removal_max_share() == share
+
+    def test_a_refused_removal_fails_the_build(self, monkeypatch, caplog):
+        class _Refusing(_Client):
+            def run(self, query, *args, **kwargs):
+                if query == br._removal_count("Malware"):
+                    self.events.append(("run", query))
+                    return [{**ZERO_REMOVAL, "otx_links": 10, "b1": 3, "held_examples": []}]
+                return super().run(query, *args, **kwargs)
+
+        monkeypatch.delenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", raising=False)
+        with caplog.at_level(logging.INFO, logger=br.logger.name):
+            ok, statements = _run_build(monkeypatch, _Refusing())
+        assert ok is False
+        assert "failures=1/20" in caplog.text
+        assert "malware_implements_technique_removal_refused=1/-" in caplog.text
+        assert all(s["label"] not in br._REMOVAL_LABELS["Malware"] for s in statements)
+
+
+class TestTheOrderWithRemovals:
+    def test_upsert_count_b1_b2_then_the_line(self, monkeypatch):
+        class _Removing(_Client):
+            def run(self, query, *args, **kwargs):
+                if query in (br._removal_count(label) for label in LABELS):
+                    self.events.append(("run", query))
+                    return [{**ZERO_REMOVAL, "otx_links": 10, "b1": 1, "b2": 1, "held_examples": []}]
+                return super().run(query, *args, **kwargs)
+
+        monkeypatch.setenv("EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", "1")
+        client = _Removing()
+        ok, sent = _run_build(monkeypatch, client)
+        assert ok is True
+        for label in LABELS:
+            at = client.events.index(("step", REPORTED[label]))
+            b1, b2 = br._REMOVAL_LABELS[label]
+            assert client.events[at + 1 : at + 5] == [
+                ("run", br._removal_count(label)),
+                ("step", b1),
+                ("step", b2),
+                ("run", br._reported_technique_summary(label)),
+            ]
+        by = {s["label"]: s for s in sent}
+        for label in LABELS:
+            b1, b2 = br._REMOVAL_LABELS[label]
+            assert (by[b1]["outer"], by[b1]["inner"]) == (br._removal_outer(label, "b1"), br._REMOVAL_DELETE_INNER)
+            assert (by[b2]["outer"], by[b2]["inner"]) == (br._removal_outer(label, "b2"), br._strip_inner(label))
+            assert by[b2]["batch"] == br.REPORTED_TECHNIQUE_BATCH_SIZE
+            assert by[b1]["params"]["link_levels"] == by[b2]["params"]["link_levels"] == {"alienvault_otx:a1": "amber"}
+        # The 5b / 6b steps stay one numbered step each.
+        steps = [e[1] for e in client.events if e[0] == "step"]
+        assert steps.index(EXPLICIT["Malware"]) == steps.index(br._REMOVAL_LABELS["ThreatActor"][1]) + 1
+
+
+# --------------------------------------------------------------------------- L2-T5: the verdicts of 19a, 19b and 18c
+
+
+def _vfb():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "verify_fresh_baseline_l2u", TESTS.parent / "scripts" / "verify_fresh_baseline.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _complete_row(pairs: int = 5, **changes: Any) -> Dict[str, Any]:
+    row = {"report_nodes": 3, "pairs": pairs, "pairs_without_link": 0, "links_missing_a_stating_record": 0,
+           "examples": []}  # fmt: skip
+    row.update(changes)
+    return row
+
+
+def _supported_row(judged: int = 5, **changes: Any) -> Dict[str, Any]:
+    row = {"judged": judged, "defects": 0, "unsupported": 0, "cites_a_non_stating_record": 0, "sources_disagree": 0,
+           "examples": [], "held_links": 0, "held_defects": 0, "held_examples": []}  # fmt: skip
+    row.update(changes)
+    return row
+
+
+class TestTheOtxTechniqueVerdicts:
+    def test_19a(self):
+        vfb = _vfb()
+        ok, detail = vfb.otx_technique_complete_verdict({"ThreatActor": _complete_row(2), "Malware": _complete_row(3)})
+        assert ok is True and detail["pairs"] == 5 and detail["defects"] == 0
+        assert set(detail["by_type"]) == {"EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"}
+        ok, detail = vfb.otx_technique_complete_verdict({"ThreatActor": _complete_row(0), "Malware": _complete_row(0)})
+        assert ok is None and detail["note"].startswith("not exercised")
+        for key in ("pairs_without_link", "links_missing_a_stating_record"):
+            bad = _complete_row(examples=["u-m -> T1566"], **{key: 1})
+            ok, detail = vfb.otx_technique_complete_verdict({"ThreatActor": _complete_row(), "Malware": bad})
+            assert ok is False and detail["defects"] == 1 and detail["examples"] == ["u-m -> T1566"], key
+        # a missing count, or a missing label, fails
+        ok, _ = vfb.otx_technique_complete_verdict({"ThreatActor": _complete_row(), "Malware": {"pairs": 3}})
+        assert ok is False
+        ok, _ = vfb.otx_technique_complete_verdict({"ThreatActor": _complete_row()})
+        assert ok is False
+
+    def test_19b_and_the_held_warning(self):
+        vfb = _vfb()
+        (ok, detail), (held_ok, held) = vfb.otx_technique_supported_verdicts(
+            {"ThreatActor": _supported_row(1), "Malware": _supported_row(4)}
+        )
+        assert (ok, held_ok) == (True, None) and detail["judged_links"] == 5
+        assert held["note"].startswith("not exercised")
+        (ok, _), _held = vfb.otx_technique_supported_verdicts(
+            {"ThreatActor": _supported_row(0), "Malware": _supported_row(0)}
+        )
+        assert ok is None
+        for key in ("unsupported", "cites_a_non_stating_record", "sources_disagree"):
+            bad = _supported_row(defects=1, examples=["u-a -> T1059"], **{key: 1})
+            (ok, detail), _held = vfb.otx_technique_supported_verdicts(
+                {"ThreatActor": bad, "Malware": _supported_row()}
+            )
+            assert ok is False and detail[key] == 1 and detail["examples"] == ["u-a -> T1059"], key
+        # a held node: its links are a warning, never a failure of 19b
+        held_row = _supported_row(held_links=2, held_defects=1, held_examples=["u-m -> T1566"])
+        (ok, _), (held_ok, held) = vfb.otx_technique_supported_verdicts(
+            {"ThreatActor": _supported_row(), "Malware": held_row}
+        )
+        assert ok is True and held_ok is False
+        assert (held["links_on_held_nodes"], held["would_fail"], held["examples"]) == (2, 1, ["u-m -> T1566"])
+        (_m, _d), (held_ok, _h) = vfb.otx_technique_supported_verdicts(
+            {"ThreatActor": _supported_row(), "Malware": _supported_row(held_links=2)}
+        )
+        assert held_ok is True
+        # missing counts fail both
+        (ok, _), (held_ok, _h) = vfb.otx_technique_supported_verdicts({"ThreatActor": _supported_row(), "Malware": {}})
+        assert ok is False and held_ok is False
+
+    def test_18c_for_the_two_kinds(self):
+        vfb = _vfb()
+        g, w = "alienvault_otx:" + "g" * 24, "alienvault_otx:" + "w" * 24
+        levels = link_tlp.LinkLevels({g: "green"}, {}, ())
+
+        def row(**changes):
+            base = {"judged": True, "source_refs": [], "restricted_refs": None, "claim_tlps": None,
+                    "attribute_tlp": None, "tlp": None, "joined": [], "ex": "u-x -> T1"}  # fmt: skip
+            base.update(changes)
+            return base
+
+        good = {
+            "ThreatActor": [row(source_refs=[g], joined=[g], tlp="green")],
+            "Malware": [
+                row(source_refs=[g, w], joined=[g, w]),  # a white report also states it: no level
+                row(restricted_refs=["amber|coreideas:c"], claim_tlps=["amber|coreideas:c"], tlp="amber"),
+                row(attribute_tlp="green", source_refs=["mitre_attck:S1"], tlp="green"),
+            ],
+        }
+        ok, detail = vfb.feed_link_levels_verdict(levels, good)
+        assert ok is True and detail["judged_links"] == 4 and detail["defects"] == 0
+        ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": [], "Malware": []})
+        assert ok is None and detail["note"].startswith("not exercised")
+        # the 6 green-only actor links of today's graph: green expected, none stored
+        ok, detail = vfb.feed_link_levels_verdict(
+            levels, {"ThreatActor": [row(source_refs=[g], joined=[g])], "Malware": []}
+        )
+        assert ok is False and detail["mismatched"] == 1
+        assert detail["by_type"]["EMPLOYS_TECHNIQUE"]["mismatches_by_level"] == {"stored none, expected green": 1}
+        # a mixed curated link kept amber by an open galaxy claim: none expected
+        mixed = row(source_refs=["misp_galaxy:x"], restricted_refs=["amber|coreideas:c"],
+                    claim_tlps=["amber|coreideas:c", "white|misp_galaxy:x"], tlp="amber")  # fmt: skip
+        ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": [mixed], "Malware": []})
+        assert ok is False and detail["by_type"]["EMPLOYS_TECHNIQUE"]["mismatches_by_level"] == {
+            "stored amber, expected none": 1
+        }
+        # a link outside the judged set that carries a tlp
+        ok, detail = vfb.feed_link_levels_verdict(
+            levels, {"ThreatActor": [], "Malware": [row(judged=False, tlp="amber")]}
+        )
+        assert ok is False and detail["tlp_without_cause"] == 1
+        # unjoined: a cited map ref and no stating report fails closed to the most restrictive cited level
+        unjoined = row(source_refs=[g, w], joined=[], tlp="green")
+        ok, detail = vfb.feed_link_levels_verdict(levels, {"ThreatActor": [unjoined], "Malware": []})
+        assert ok is True and detail["unjoined"] == 1
+        # a missing label fails
+        ok, _ = vfb.feed_link_levels_verdict(levels, {"ThreatActor": []})
+        assert ok is False
+        # an unknown stored level never matches
+        ok, _ = vfb.feed_link_levels_verdict(
+            levels, {"ThreatActor": [row(source_refs=[g], joined=[g], tlp="tlp:green")], "Malware": []}
+        )
+        assert ok is False
+
+    def test_the_statements_project_no_text(self):
+        for label in LABELS:
+            for text in (
+                link_tlp.otx_technique_complete_query(label),
+                link_tlp.otx_technique_supported_query(label),
+                link_tlp.feed_link_level_rows_query(label),
+            ):
+                assert "'" not in text
+                for prop in ("title", "description", "name", "cited_names"):
+                    assert f".{prop}" not in text, prop
+                assert f"MATCH (n:{label})" in text
+        supported = link_tlp.otx_technique_supported_query("Malware")
+        assert link_tlp.otx_node_covered("n") in supported
+        assert 'OR r.match_type = "otx_pulse")' in supported
+        rows = link_tlp.feed_link_level_rows_query("ThreatActor")
+        assert "WHERE judged OR r.tlp IS NOT NULL" in rows
+        assert "MATCH (n:ThreatActor)-[r:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE r.edgeguard_managed = true" in rows
+
+    def test_the_checks_run_with_the_link_level_checks(self, monkeypatch):
+        vfb = _vfb()
+        rep = vfb.Report()
+        calls: List[str] = []
+
+        def one(statement, params=None):
+            calls.append(statement)
+            if "pairs_without_link" in statement:
+                return _complete_row()
+            return _supported_row()
+
+        monkeypatch.setattr(vfb, "_one", one)
+        monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: calls.append(statement) or [])
+        vfb._otx_technique_checks(rep, link_tlp.LinkLevels({}, {}, ()))
+        by = {c["check"]: c for c in rep.checks}
+        assert [c["check"] for c in rep.checks] == [
+            "otx_technique_links_complete",
+            "otx_technique_links_supported",
+            "otx_technique_links_on_held_nodes",
+            "feed_link_levels_follow_records",
+        ]
+        assert by["otx_technique_links_on_held_nodes"]["mandatory"] is False
+        assert by["otx_technique_links_complete"]["mandatory"] is True
+        assert len(calls) == 6
+
+
+# --------------------------------------------------------------------------- the L2 docs and the review rule
+
+
+def _main_text(path: str) -> str:
+    """The current-state text of a document: everything before its History section."""
+    return (TESTS.parent / path).read_text(encoding="utf-8").split("\n## History", 1)[0]
+
+
+class TestTheDocsAndTheReviewRule:
+    def test_the_review_rule_names_the_guards(self):
+        text = _main_text(".cursor/BUGBOT.md")
+        heading = "### Derived links removed only with both guards"
+        assert heading in text
+        rule = text.split(heading, 1)[1].split("\n### ", 1)[0]
+        for term in (
+            "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE",
+            "after a failed upsert batch",
+            "link_tlp.otx_node_covered",
+            "`(:ThreatActor)` / `(:Malware)`",
+            "edgeguard_managed = true",
+            "`claim_tlps`",
+            "`reported_techniques` or `pulse_ids`",
+        ):
+            assert term in rule, term
+
+    def test_the_runbook_names_the_lines_the_guard_and_the_metric(self):
+        section = (
+            _main_text("docs/RUNBOOK.md").split("## OTX technique links (the report pairs)", 1)[1].split("\n## ", 1)[0]
+        )
+        for term in (
+            "[OTX-TECHNIQUE-LINKS] <type>: <pairs> pairs from <reports> reports; <created> created; <restricted> with "
+            "restricted refs; <removed> removed; <stripped> stripped; <held> nodes held",
+            "links lost every report statement (above <share>); removal skipped",
+            "removal not judged (<error type>): no link is removed",
+            "the upsert failed; no link is removed in this run",
+            "node(s) held",
+            "[LINK-TLP] levels not readable (<error type>): no link step runs",
+            "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE",
+            "To allow one larger removal",
+            "edgeguard_otx_technique_link_removal_refused_total",
+        ):
+            assert term in section, term
+        # The log lines the code writes are the ones the runbook names.
+        source = inspect.getsource(br)
+        for line in (
+            "[OTX-TECHNIQUE-LINKS] %s: %d of %d links lost every report statement (above %s); removal skipped",
+            "[OTX-TECHNIQUE-LINKS] %s: removal not judged (%s): no link is removed",
+            "[OTX-TECHNIQUE-LINKS] %s: the upsert failed; no link is removed in this run",
+        ):
+            assert line in source, line
+
+    def test_the_setting_and_the_metric_are_documented(self):
+        config = _main_text("docs/CONFIGURATION.md")
+        assert "| `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` | `0.05` |" in config
+        assert "# EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE=0.05" in (TESTS.parent / ".env.example").read_text()
+        setup = _main_text("docs/PROMETHEUS_SETUP.md")
+        assert "| `edgeguard_otx_technique_link_removal_refused_total` | Counter | `rel_type` |" in setup
+        from config import OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT
+
+        assert OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT == 0.05
+
+    def test_the_checklist_names_the_checks(self):
+        checklist = _main_text("docs/BASELINE_LAUNCH_CHECKLIST.md")
+        for name in (
+            "otx_technique_links_complete",
+            "otx_technique_links_supported",
+            "otx_technique_links_on_held_nodes",
+            "feed_link_levels_follow_records",
+            "report_event_timestamps",
+        ):
+            assert name in checklist, name
+        runbook = _main_text("docs/RUNBOOK.md")
+        assert "a technique pair an OTX report states through its report links has no" in runbook  # INV-4, § 7d
+
+    def test_the_graph_docs_state_where_the_links_come_from(self):
+        graph = " ".join(_main_text("docs/KNOWLEDGE_GRAPH.md").split())
+        assert "**OTX technique links.**" in graph
+        assert "from OTX pulse `attack_ids` → `reported_techniques`" not in graph
+        for path in ("docs/ARCHITECTURE.md", "docs/TECHNICAL_SPEC.md", "docs/RESILMESH_INTEROPERABILITY.md",
+                     "docs/AIRFLOW_DAG_DESIGN.md", "docs/DATA_QUALITY.md"):  # fmt: skip
+            text = " ".join(_main_text(path).split())
+            assert "→ `reported_techniques` (`otx_pulse`" not in text, path
+            assert "Q5b/Q6b from `reported_techniques`" not in text, path
+            assert "report links" in text, path
+        assert "An edited report moves its event." in _main_text("docs/MISP_SOURCES.md")
+        assert "an OTX technique link no report" in " ".join(_main_text("docs/CLOUD_SYNC.md").split())

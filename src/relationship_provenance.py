@@ -98,7 +98,7 @@ def family_feeds(node_var: str) -> str:
     )
 
 
-def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
+def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PER_EDGE, carry: str = "") -> str:
     """``WITH`` clauses binding ``_feeds``, ``_prov_refs`` and ``_prov_events`` for ``node_var``.
 
     ``feeds_expr`` is a Cypher list of canonical source ids. ``_prov_refs`` /
@@ -106,15 +106,17 @@ def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PE
     edges to those feeds; events are capped like every other ``r.misp_event_ids`` write. ``_prov_cands``
     (2026-11-29) are the same edges as assertions for ``split_with``, one per edge: a report feed's (R) refs take their
     own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``: the F level of its items
-    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``).
+    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``). ``carry`` (2026-11-30)
+    names further variables the clauses keep (a link already bound, its other end).
     """
+    keep = f"{node_var}, {carry}" if carry else node_var
     return (
-        f"WITH {node_var}, {feeds_expr} AS _feeds "
-        f"WITH {node_var}, _feeds, "
+        f"WITH {keep}, {feeds_expr} AS _feeds "
+        f"WITH {keep}, _feeds, "
         f"[({node_var})-[_sf:SOURCED_FROM]->(_src:Source) WHERE _src.source_id IN _feeds | _sf] AS _sfs, "
         f"[({node_var})-[_sfc:SOURCED_FROM]->(_srcc:Source) WHERE _srcc.source_id IN _feeds | "
         f"{_feed_candidate('_srcc.source_id', 'coalesce(_sfc.source_refs, [])', 'coalesce(_sfc.misp_event_ids, [])', f'coalesce(_sfc.tlp, {node_var}.tlp)')}] AS _prov_cands "
-        f"WITH {node_var}, _feeds, _prov_cands, "
+        f"WITH {keep}, _feeds, _prov_cands, "
         "reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.source_refs, [])) AS _prov_refs, "
         "[_e IN reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.misp_event_ids, [])) "
         f"WHERE _e IS NOT NULL AND size(_e) > 0][0..{max_events}] AS _prov_events "

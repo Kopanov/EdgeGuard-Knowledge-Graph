@@ -723,7 +723,8 @@ def _run_build(
                 if any(assigned_query(n) in query for n in names):
                     return [dict(_APOC_ROW, errorMessages={"neo4j down": 1}, failedBatches=1)]
                 return [dict(_APOC_ROW)]
-            return [{"c": 0, "count": 0}]
+            # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+            return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
 
     monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
     monkeypatch.setattr(build_relationships, "query_pause", lambda: None)

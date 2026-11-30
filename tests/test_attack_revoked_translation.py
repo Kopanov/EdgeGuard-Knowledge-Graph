@@ -181,7 +181,8 @@ class TestBuildRelationships:
                 calls.append((query, parameters))
                 if "apoc.periodic.iterate" in query:
                     return [dict(apoc_row)]
-                return [{"c": 0, "count": 0}]
+                # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+                return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
 
         monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
         monkeypatch.setattr(build_relationships, "query_pause", lambda: None)

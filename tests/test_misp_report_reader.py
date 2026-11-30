@@ -352,3 +352,59 @@ def test_a_failed_report_index_stops_the_read():
     with pytest.raises(mrr.MispReadError) as exc:
         mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
     assert str(exc.value) == "GET /eventReports/index/event_id:137/context:all: HTTP 500"
+
+
+# ---------------------------------------------------------------------------------------------------- 17o's clause
+# 2026-11-30 (build spec L2-12, L2-T6): an Event Report newer than its event's index timestamp would be missed by an
+# incremental sync. The shape of the 2026-11-29 probe of the test MISP (ids and timestamps only): the OTX reports
+# event's rows were written between 05:02 and 05:22 UTC, one row was edited at 16:30:58, and the event's own
+# timestamp moved to 16:30:58 with it.
+EVENT_TS = 1795969858  # 2026-11-29 16:30:58 UTC
+ROW_TS = 1795928520  # 2026-11-29 05:02:00 UTC
+
+
+def _timed_rows(edited_ts: int) -> List[Dict[str, Any]]:
+    energy, green = copy.deepcopy(_report_row(ENERGY)), copy.deepcopy(_report_row(GREEN))
+    energy["EventReport"]["timestamp"] = str(ROW_TS)
+    green["EventReport"]["timestamp"] = str(edited_ts)
+    return [energy, green]
+
+
+def _timed_event(ts: Any) -> Dict[str, Any]:
+    event = _event("362", "EdgeGuard-alienvault_otx-2026-11-29-reports")
+    event["timestamp"] = ts
+    return event
+
+
+def test_the_event_timestamp_is_read_from_the_index():
+    events = mrr.MispReportReader(_settings(), opener=_misp([_timed_event(str(EVENT_TS))], {})).report_events()
+    assert [(e.id, e.timestamp) for e in events] == [("362", EVENT_TS)]
+    events = mrr.MispReportReader(_settings(), opener=_misp([_timed_event(None)], {})).report_events()
+    assert events[0].timestamp is None
+    # a ReportEvent built without it (the callers before 2026-11-30) has none
+    assert mrr.ReportEvent("1", "x", "alienvault_otx", None, []).timestamp is None
+
+
+def test_a_report_at_its_events_timestamp_passes_and_a_newer_one_fails():
+    import report_graph_checks as rgc
+
+    fake = _misp([_timed_event(str(EVENT_TS))], {"362": _timed_rows(EVENT_TS)})
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    assert out.rows_timed["alienvault_otx"] == 2 and out.rows_newer_than_event["alienvault_otx"] == []
+    ok, detail = rgc.report_event_timestamps_verdict(out.rows_timed, out.rows_newer_than_event, out.rows_untimed)
+    assert ok is True and detail["alienvault_otx"]["rows_compared"] == 2
+
+    fake = _misp([_timed_event(str(EVENT_TS))], {"362": _timed_rows(EVENT_TS + 1)})
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    green_uuid = _report_row(GREEN)["EventReport"]["uuid"]
+    assert out.rows_newer_than_event["alienvault_otx"] == [{"event_id": "362", "uuid": green_uuid}]
+    ok, detail = rgc.report_event_timestamps_verdict(out.rows_timed, out.rows_newer_than_event, out.rows_untimed)
+    assert ok is False and detail["alienvault_otx"]["rows_newer_than_event"] == 1
+    assert detail["alienvault_otx"]["examples"] == [{"event_id": "362", "uuid": green_uuid}]
+
+    # an event without a timestamp: its rows are counted, not judged
+    fake = _misp([_timed_event(None)], {"362": _timed_rows(EVENT_TS + 1)})
+    out = mrr.read_report_records(mrr.MispReportReader(_settings(), opener=fake))
+    assert (out.rows_timed["alienvault_otx"], out.rows_untimed["alienvault_otx"]) == (0, 2)
+    ok, detail = rgc.report_event_timestamps_verdict(out.rows_timed, out.rows_newer_than_event, out.rows_untimed)
+    assert ok is None and detail["note"].startswith("not exercised")

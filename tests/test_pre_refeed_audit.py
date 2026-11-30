@@ -302,7 +302,8 @@ class TestBuildRelationshipsWiring:
             patch.object(br, "query_pause", lambda: None),
         ):
             nc.return_value.connect.return_value = True
-            nc.return_value.run.return_value = [{"c": 0}]
+            # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+            nc.return_value.run.return_value = [{"c": 0, **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0)}]
             ok = br.build_relationships()
         return ok, calls
 

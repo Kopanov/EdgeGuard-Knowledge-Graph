@@ -1238,7 +1238,9 @@ class TestTheDocsAndTheReviewRule:
                 "a link the sync writes from feed records or curated claims carries the least level of its assertions"
                 in text.lower()
             ), path
-            assert "The links the relationship build derives set no level of their own yet" in text, path
+            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; the other build steps not yet.
+            assert "The other links the relationship build derives set no level of their own yet" in text, path
+            assert "The technique links of build steps 5, 5b, 6 and 6b" in text, path
         interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
         assert (
             "takes the least restrictive `r.tlp` of the relationships it replaces when those are built from" in interop

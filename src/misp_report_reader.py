@@ -98,13 +98,16 @@ def _urlopen(request: urllib.request.Request, timeout: float, context: Optional[
 
 class ReportEvent(NamedTuple):
     """An event that may hold report records: its id, name, source (``report_records.event_source``), creator
-    organisation (the index row's ``Orgc``) and tag names."""
+    organisation (the index row's ``Orgc``), tag names and (2026-11-30) the index row's ``timestamp`` (epoch seconds,
+    None when the row gives none): check 17o's clause ``report_event_timestamps`` compares it with the event's report
+    rows."""
 
     id: str
     info: str
     source: str
     orgc: Optional[Dict[str, Any]]
     tags: List[str]
+    timestamp: Optional[int] = None
 
 
 class MispReportReader:
@@ -192,7 +195,16 @@ class MispReportReader:
             orgc = event.get("Orgc") if isinstance(event.get("Orgc"), Mapping) else None
             if orgc is None and event.get("orgc_id") not in (None, ""):
                 orgc = {"id": event.get("orgc_id")}
-            out.append(ReportEvent(event_id, str(info), source, dict(orgc) if orgc else None, _event_tags(event)))
+            out.append(
+                ReportEvent(
+                    event_id,
+                    str(info),
+                    source,
+                    dict(orgc) if orgc else None,
+                    _event_tags(event),
+                    report_records.report_row_timestamp(event.get("timestamp")),
+                )
+            )
         return sorted(out, key=lambda e: int(e.id))
 
     def event_reports(self, event_id: str) -> report_records.ReportRowList:
@@ -241,13 +253,21 @@ class MispReports:
     """What ``read_report_records`` read: ``records`` by record ref; ``unbound`` per source, the rows that do not
     bind (``uuid`` when canonical, ``kind``, ``reason``, ``event_id``); ``rows`` per source, the count of each kind;
     ``events`` per source, the event ids read; ``items_unreadable`` per source, the items of the report answers that
-    are no report rows (no row, so in no kind; the sync counts them alike, ``report_items_unreadable``)."""
+    are no report rows (no row, so in no kind; the sync counts them alike, ``report_items_unreadable``).
+
+    2026-11-30 (check 17o's clause ``report_event_timestamps``): per source, ``rows_timed`` counts the report rows whose
+    timestamp and event timestamp are both known, ``rows_untimed`` the others, and ``rows_newer_than_event`` lists the
+    rows newer than their event's index timestamp (``event_id`` and ``uuid`` only): an incremental sync, which lists
+    the events changed since its last run, would miss such an edit."""
 
     records: Dict[str, MispRecord] = field(default_factory=dict)
     unbound: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
     rows: Dict[str, Dict[str, int]] = field(default_factory=dict)
     events: Dict[str, List[str]] = field(default_factory=dict)
     items_unreadable: Dict[str, int] = field(default_factory=dict)
+    rows_timed: Dict[str, int] = field(default_factory=dict)
+    rows_untimed: Dict[str, int] = field(default_factory=dict)
+    rows_newer_than_event: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
 
     def by_source(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
         """``report_graph_checks.misp_records_verdict``'s *misp*: source -> record_ref -> uuid, timestamp, digest,
@@ -279,6 +299,9 @@ def read_report_records(
         rows={s: {} for s in report_records.REPORT_SOURCES},
         events={s: [] for s in report_records.REPORT_SOURCES},
         items_unreadable=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_timed=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_untimed=dict.fromkeys(report_records.REPORT_SOURCES, 0),
+        rows_newer_than_event={s: [] for s in report_records.REPORT_SOURCES},
     )
     for event in events if events is not None else reader.report_events():
         rows = reader.event_reports(event.id)
@@ -289,6 +312,14 @@ def read_report_records(
             # Items that are no report rows: no row of any kind (the sync's ``report_items_unreadable``).
             out.items_unreadable[event.source] = out.items_unreadable.get(event.source, 0) + int(rows.skipped)
         for row in rows:
+            if event.timestamp is None or row.timestamp is None:
+                out.rows_untimed[event.source] = out.rows_untimed.get(event.source, 0) + 1
+            else:
+                out.rows_timed[event.source] = out.rows_timed.get(event.source, 0) + 1
+                if row.timestamp > event.timestamp:
+                    out.rows_newer_than_event.setdefault(event.source, []).append(
+                        {"event_id": event.id, "uuid": row.uuid}
+                    )
             read = report_records.classify_report(
                 row,
                 event_id=event.id,

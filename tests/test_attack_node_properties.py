@@ -354,7 +354,10 @@ class _StepClient:
                 {"batches": 0, "total": 0, "errorMessages": {}, "failedBatches": 0, "failedOperations": 0,
                  "wasTerminated": False, "batch": {"errors": {}}, "operations": {"errors": {}}, "updateStatistics": {}}
             ]  # fmt: skip
-        return [{"c": 0, "count": 0}]
+        # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
+        import build_relationships
+
+        return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
 
 
 class TestTheStep:

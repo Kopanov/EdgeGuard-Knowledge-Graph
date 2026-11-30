@@ -1018,6 +1018,11 @@ def _row_tags(value: Any) -> Optional[List[str]]:
     return names
 
 
+def report_row_timestamp(value: Any) -> Optional[int]:
+    """A MISP timestamp (epoch seconds, as a number or a string of digits) as an int; None for anything else."""
+    return _row_timestamp(value)
+
+
 def _row_timestamp(value: Any) -> Optional[int]:
     if isinstance(value, bool):
         return None

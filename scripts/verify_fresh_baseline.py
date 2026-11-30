@@ -129,6 +129,15 @@ is not open or a key that is also in ``restricted_refs`` (17z2, ``source_refs_na
 key, no empty list, at most 200 events) and when a curated claim's level and place disagree (18b,
 ``curated_claim_levels``). Check 12 accepts a link whose only assertions are restricted (``restricted_refs``) and
 judges the new lists as lists. A node's ``SOURCED_FROM`` and a report's own links are not judged.
+Since 2026-11-30 the OTX technique links (``EMPLOYS_TECHNIQUE`` from a ThreatActor, ``IMPLEMENTS_TECHNIQUE`` from a
+Malware) follow the report links: it fails when an OTX report states a pair and the link is missing or does not name
+the report in its open or restricted list (19a, ``otx_technique_links_complete``), when on a covered node a link with an
+OTX part or the ``otx_pulse`` label has no stating report, cites a report that does not state it, or names
+``alienvault_otx`` in ``sources`` without an open stating report or the other way round (19b,
+``otx_technique_links_supported``; the links of held nodes are a warning, ``otx_technique_links_on_held_nodes``), and
+when such a link's ``tlp`` is not the level its lists give (18c, ``feed_link_levels_follow_records``, for these two
+kinds). With ``--misp``, 17o also fails when a report event holds an Event Report newer than the event's own timestamp
+(``report_event_timestamps``): an incremental sync would miss that edit.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -197,7 +206,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
@@ -2010,13 +2019,204 @@ def link_level_verdicts(
     }
 
 
+# Checks 19a, 19b and 18c for the two kinds (2026-11-30, build spec L2): the OTX technique links of steps 5b and 6b
+# follow the report links. The statements are ``link_tlp``'s, one per start label (``OTX_TECHNIQUE_KINDS``).
+OTX_TECHNIQUE_LABELS: Tuple[str, ...] = tuple(link_tlp.OTX_TECHNIQUE_KINDS)
+
+
+def _count(row: Optional[Mapping[str, Any]], key: str) -> Optional[int]:
+    """A whole-number count of *row*, None when the row or the count is missing."""
+    value = (row or {}).get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _label_sum(rows: Mapping[str, Mapping[str, Any]], key: str) -> Optional[int]:
+    """The sum of *key* over the rows of every label of ``OTX_TECHNIQUE_LABELS``; None when one is missing."""
+    values = [_count(rows.get(label), key) for label in OTX_TECHNIQUE_LABELS]
+    return None if any(v is None for v in values) else sum(v for v in values if v is not None)
+
+
+def _label_examples(rows: Mapping[str, Mapping[str, Any]], key: str) -> List[Any]:
+    out: List[Any] = []
+    for label in OTX_TECHNIQUE_LABELS:
+        out.extend((rows.get(label) or {}).get(key) or [])
+    return out[:5]
+
+
+def otx_technique_complete_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """19a ``otx_technique_links_complete`` (reports -> links): per stated pair of an OTX report, the link exists
+    (``pairs_without_link``) and names every stating record in its open or restricted list
+    (``links_missing_a_stating_record``). *rows*: ``link_tlp.otx_technique_complete_query``'s row per start label.
+    Informational when no report states a pair; a defect or a missing count fails."""
+    detail: Dict[str, Any] = {
+        "pairs": _label_sum(rows, "pairs"),
+        "report_nodes": _count(rows.get(OTX_TECHNIQUE_LABELS[0]), "report_nodes"),
+        "pairs_without_link": _label_sum(rows, "pairs_without_link"),
+        "links_missing_a_stating_record": _label_sum(rows, "links_missing_a_stating_record"),
+        "examples": _label_examples(rows, "examples"),
+        "by_type": {
+            link_tlp.OTX_TECHNIQUE_KINDS[label][0]: {
+                k: v for k, v in (rows.get(label) or {}).items() if k not in ("examples", "report_nodes")
+            }
+            for label in OTX_TECHNIQUE_LABELS
+        },
+    }
+    without, missing = detail["pairs_without_link"], detail["links_missing_a_stating_record"]
+    defects = None if without is None or missing is None else without + missing
+    detail["defects"] = defects
+    if detail["pairs"] == 0:
+        detail["note"] = "not exercised: no OTX report states a technique pair"
+    return rgc.set_verdict(defects, detail["pairs"]), detail
+
+
+def otx_technique_supported_verdicts(
+    rows: Mapping[str, Mapping[str, Any]],
+) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
+    """19b ``otx_technique_links_supported`` (links -> reports) and its warning ``otx_technique_links_on_held_nodes``.
+    *rows*: ``link_tlp.otx_technique_supported_query``'s row per start label. 19b judges the links with an OTX part or
+    the ``otx_pulse`` label on covered nodes and fails on ``unsupported``, ``cites_a_non_stating_record`` or
+    ``sources_disagree`` (informational when it judges nothing; a missing count fails). The warning counts the links
+    of held nodes that would fail (a record deleted in MISP, a report whose links are pending, a report that does not
+    link the node): a warning when one would fail, informational when no link is on a held node."""
+    keys = ("unsupported", "cites_a_non_stating_record", "sources_disagree")
+    by_type = {
+        link_tlp.OTX_TECHNIQUE_KINDS[label][0]: {
+            k: v for k, v in (rows.get(label) or {}).items() if not k.endswith("examples")
+        }
+        for label in OTX_TECHNIQUE_LABELS
+    }
+    judged, defects = _label_sum(rows, "judged"), _label_sum(rows, "defects")
+    main: Dict[str, Any] = {
+        "judged_links": judged,
+        "defects": defects,
+        **{k: _label_sum(rows, k) for k in keys},
+        "examples": _label_examples(rows, "examples"),
+        "by_type": by_type,
+    }
+    if judged == 0:
+        main["note"] = "not exercised: no link with an OTX part on a covered node"
+    held_links, held_defects = _label_sum(rows, "held_links"), _label_sum(rows, "held_defects")
+    held: Dict[str, Any] = {
+        "links_on_held_nodes": held_links,
+        "would_fail": held_defects,
+        "examples": _label_examples(rows, "held_examples"),
+    }
+    if held_links is None or held_defects is None:
+        held_ok: Optional[bool] = False
+    elif held_defects:
+        held_ok = False
+    else:
+        held_ok = True if held_links else None
+    if held_links == 0:
+        held["note"] = "not exercised: no node is held"
+    return (rgc.set_verdict(defects, judged), main), (held_ok, held)
+
+
+def _stored_link_level(value: Any) -> Optional[str]:
+    """A stored ``tlp`` as the model writes it: lower case, null for white, clear or none; an unknown value kept as
+    written (it never equals an expected level)."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("", "white", "clear"):
+        return None
+    return text
+
+
+def feed_link_levels_verdict(
+    levels: "link_tlp.LinkLevels", rows: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """18c ``feed_link_levels_follow_records`` for the two kinds of steps 5b and 6b (L3 widens it to every kind).
+    *rows*: ``link_tlp.feed_link_level_rows_query``'s rows per start label (missing label: a missing count). A judged
+    link's stored ``tlp`` must be ``link_tlp.expected_level`` of its lists (the join of the stating reports for a link
+    that cites a ref of the levels map; with none it fails closed to the most restrictive cited level, counted as
+    ``unjoined``). A link outside the judged set must carry no ``tlp`` (``tlp_without_cause``). Levels and link ids
+    only."""
+    param = levels.as_param()
+    detail: Dict[str, Any] = {"by_type": {}}
+    judged_total = mismatched_total = without_total = unjoined_total = 0
+    missing = False
+    examples: List[Any] = []
+    for label in OTX_TECHNIQUE_LABELS:
+        label_rows = rows.get(label)
+        if label_rows is None:
+            missing = True
+            continue
+        judged = mismatched = without = unjoined = 0
+        pairs: Dict[str, int] = {}
+        for row in label_rows:
+            stored = _stored_link_level(row.get("tlp"))
+            if row.get("judged") is not True:
+                # the statement returns a link outside the judged set only when it carries a tlp
+                without += 1
+                examples.append(row.get("ex"))
+                continue
+            judged += 1
+            joined = list(row.get("joined") or [])
+            cited = [x for x in (row.get("source_refs") or []) if link_tlp.is_report_ref(x)] + [
+                p[1] for p in (link_tlp.parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None
+            ]
+            if any(ref in param for ref in cited) and not joined:
+                unjoined += 1
+            expected = link_tlp.expected_level(row, param, joined=joined)
+            if stored != expected:
+                mismatched += 1
+                key = f"stored {stored or 'none'}, expected {expected or 'none'}"
+                pairs[key] = pairs.get(key, 0) + 1
+                examples.append(row.get("ex"))
+        detail["by_type"][link_tlp.OTX_TECHNIQUE_KINDS[label][0]] = {
+            "judged_links": judged,
+            "mismatched": mismatched,
+            "tlp_without_cause": without,
+            "unjoined": unjoined,
+            "mismatches_by_level": dict(sorted(pairs.items())),
+        }
+        judged_total += judged + without
+        mismatched_total += mismatched
+        without_total += without
+        unjoined_total += unjoined
+    defects: Optional[int] = None if missing else mismatched_total + without_total
+    detail.update(
+        {
+            "judged_links": None if missing else judged_total,
+            "defects": defects,
+            "mismatched": mismatched_total,
+            "tlp_without_cause": without_total,
+            "unjoined": unjoined_total,
+            "examples": [x for x in examples if x is not None][:5],
+            "kinds": [list(link_tlp.OTX_TECHNIQUE_KINDS[label]) for label in OTX_TECHNIQUE_LABELS],
+        }
+    )
+    if judged_total == 0 and not missing:
+        detail["note"] = (
+            "not exercised: no technique link of the two kinds cites a record above white or carries a level"
+        )
+    return rgc.set_verdict(defects, None if missing else judged_total), detail
+
+
+def _otx_technique_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
+    """Checks 19a, 19b (with the warning ``otx_technique_links_on_held_nodes``) and 18c for the two kinds (2026-11-30,
+    build spec L2), with the levels map *levels* read once for the link-level checks."""
+    params = link_tlp.otx_technique_check_params(levels)
+    complete = {label: _one(link_tlp.otx_technique_complete_query(label), params) for label in OTX_TECHNIQUE_LABELS}
+    supported = {label: _one(link_tlp.otx_technique_supported_query(label), params) for label in OTX_TECHNIQUE_LABELS}
+    level_rows = {label: _post(link_tlp.feed_link_level_rows_query(label), params) for label in OTX_TECHNIQUE_LABELS}
+    rep.add("otx_technique_links_complete", *otx_technique_complete_verdict(complete))
+    (ok, detail), (held_ok, held_detail) = otx_technique_supported_verdicts(supported)
+    rep.add("otx_technique_links_supported", ok, detail)
+    rep.add("otx_technique_links_on_held_nodes", held_ok, held_detail, mandatory=False)
+    rep.add("feed_link_levels_follow_records", *feed_link_levels_verdict(levels, level_rows))
+
+
 def _link_level_checks(rep: Report) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
-    (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``)."""
+    (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
+    (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
         rep.add(name, ok, detail)
+    _otx_technique_checks(rep, levels)
 
 
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
@@ -2044,7 +2244,14 @@ def _report_misp_checks(rep: Report, misp: Any, *, sync_cutoff: Optional[str]) -
     # Items of MISP's report answers that are no report rows: no row (as the sync counts them, [REPORT-SYNC-ITEM]);
     # a node whose record one hides counts as extra (its record is not among MISP's).
     detail["items_unreadable"] = dict(getattr(misp, "items_unreadable", None) or {})
-    rep.add("report_records_match_misp", ok, detail)
+    # 2026-11-30 (build spec L2-12): no Event Report newer than its event, or an incremental sync misses the edit.
+    stamp_ok, stamp_detail = rgc.report_event_timestamps_verdict(
+        dict(getattr(misp, "rows_timed", None) or {}),
+        dict(getattr(misp, "rows_newer_than_event", None) or {}),
+        dict(getattr(misp, "rows_untimed", None) or {}),
+    )
+    detail["report_event_timestamps"] = {"ok": stamp_ok, **stamp_detail}
+    rep.add("report_records_match_misp", rgc.combined_verdict([ok, stamp_ok]), detail)
     _report_links_sample_check(rep, misp, nodes, cutoff=cutoff)
 
 
@@ -3083,7 +3290,8 @@ def run_checks(
         misp=misp,
     )
 
-    # 17z1, 17z2, 18a, 18b. The levels of the links built from records (2026-11-29, ``link_tlp``).
+    # 17z1, 17z2, 18a, 18b. The levels of the links built from records (2026-11-29, ``link_tlp``). 19a, 19b and 18c for
+    # the two OTX technique kinds (2026-11-30).
     _link_level_checks(rep)
 
     # 17w. The CVE and ATT&CK source facts (2026-11-28).

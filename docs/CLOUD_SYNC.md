@@ -433,7 +433,10 @@ RETURN count(rel)
 
 The on-match properties use `+=` semantics: a property removed locally
 stays on the cloud copy, so also compare the two graphs periodically (full
-snapshot comparison, see the reconciliation below).
+snapshot comparison, see the reconciliation below). For the levels of a link
+this only over-restricts: a `restricted_refs` or `tlp` the local link no longer
+holds stays on the copy. A list value is replaced whole, so a ref that moves
+from `source_refs` to `restricted_refs` leaves the copy's open list too.
 
 This means the producer-side edge serialization must include the connected
 nodes' primary labels:
@@ -470,6 +473,11 @@ evidence (`enrichment_jobs.build_campaign_nodes`), CVSS sub-nodes that NVD
 stops supplying (`Neo4jClient._replace_nvd_owned_cve_data`), merged
 duplicate actors and malware, and report nodes whose record left MISP
 (`Neo4jClient.delete_report_nodes`) disappear locally but stay in the cloud.
+So do the links `build_relationships` removes: an OTX technique link no report
+states any more (steps 5b and 6b) and an attribution step 2d removes. The
+node reconcile below does not find them, since their nodes stay; rebuild a
+cloud copy from each fresh baseline, or compare the edges of both sides the
+same way (type, `src_uuid`, `trg_uuid`).
 Reconcile periodically: run the query below on both sides, compare the
 `(label, uuid)` pairs and delete the cloud-only ones, label-scoped:
 
@@ -804,10 +812,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.
 - 2026-11-28 — CVE and Vulnerability nodes: EdgeGuard writes a CVE as one `CVE` node; a `Vulnerability` is ResilMesh's finding without an EdgeGuard uuid, and its `REFERS_TO` edges stay out of the delta; the twin-node design is gone.
 - 2026-11-28 — Cloud schema: the startup sequence creates 20 UNIQUE constraints, none on `Vulnerability` (ResilMesh's finding, several per `cve_id`).
