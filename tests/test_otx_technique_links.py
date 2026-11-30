@@ -1161,7 +1161,9 @@ class TestTheDocsAndTheReviewRule:
         assert "an OTX technique link no report" in " ".join(_main_text("docs/CLOUD_SYNC.md").split())
 
     # The documents of build spec "L2 docs" (and the metric's): a term of each line the spec names in the current
-    # text, ``_Last updated: 2026-11-30_``, and one History bullet of 2026-11-30 on the topic, newest first.
+    # text, a ``_Last updated`` not older than 2026-11-30, and one History bullet of 2026-11-30 on the topic. No date
+    # is pinned to the top of a History: a later change adds a newer bullet above, and another change of the same day
+    # adds its own bullet (the order and ``_Last updated`` are the convention test's, ``test_docs_last_updated.py``).
     L2_DOCS = {
         "docs/KNOWLEDGE_GRAPH.md": (
             ("**OTX technique links.**", "an amber pulse alone gives an amber link with empty open lists",
@@ -1231,9 +1233,9 @@ class TestTheDocsAndTheReviewRule:
         flat = " ".join(main.split())
         for term in terms:
             assert term in flat, (path, term)
-        assert "_Last updated: 2026-11-30_" in main, path
-        bullets = [line for line in history.splitlines() if line.startswith("- ")]
-        assert bullets and bullets[0].startswith("- 2026-11-30 — "), (path, bullets[:1])
-        assert topic in bullets[0], (path, bullets[0][:120])
-        assert sum(1 for line in bullets if line.startswith("- 2026-11-30 — ")) == 1, path
-        assert not re.search(r"#\d{2,}", bullets[0]), "no PR numbers"
+        (updated,) = re.findall(r"_Last updated: (\d{4}-\d{2}-\d{2})_", main)
+        assert updated >= "2026-11-30", (path, updated)
+        bullets = [b for b in re.split(r"\n(?=- \d{4}-\d{2}-\d{2} — )", history) if b.startswith("- 2026-11-30 — ")]
+        on_topic = [b for b in bullets if topic in b]
+        assert len(on_topic) == 1, (path, topic, len(on_topic))
+        assert not re.search(r"#\d{2,}", on_topic[0]), "no PR numbers"
