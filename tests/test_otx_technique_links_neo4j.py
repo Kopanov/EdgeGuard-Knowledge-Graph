@@ -705,6 +705,8 @@ def test_two_builds_and_another_report_order_give_the_same_lists(client, raw_dri
 def test_a_partner_report_edge_and_another_feeds_report_state_nothing(client, raw_driver, monkeypatch):
     _reports(client, raw_driver, [W])
     _state(raw_driver, W, "T1566")
+    # W names itmalware3 too, so the step reads itmalware3's reports, the other feed's report among them.
+    _state(raw_driver, W, "T1566", malware="itmalware3")
     with raw_driver.session() as session:
         # A partner's report edge (no marker) to the technique of another malware.
         session.run(
@@ -722,7 +724,8 @@ def test_a_partner_report_edge_and_another_feeds_report_state_nothing(client, ra
         ).consume()
     _build(monkeypatch)
     links = rel_props(raw_driver, f"(:Malware:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})")
-    assert len(links) == 1 and links[0]["source_refs"] == [W]
+    assert len(links) == 2 and all(link["source_refs"] == [W] for link in links)
+    assert rel_props(raw_driver, MAL_TECH, name="itmalware3", tid="T1059") == []
     # (itmalware, T1059): W's EdgeGuard REPORTS_MALWARE to itmalware and the partner's REPORTS_TECHNIQUE to T1059 do
     # not state the pair either.
     assert rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1059") == []
@@ -737,6 +740,8 @@ def test_the_build_logs_hold_no_title_description_or_name(client, raw_driver, mo
         session.run(f"MATCH (rp:ThreatReport:{LABEL}) SET rp.title = $t, rp.description = $t", t=MARKER_TEXT).consume()
     _state(raw_driver, A, "T1566", malware=MARKER_NAME, cited=["T1002"])
     _state(raw_driver, W, "T1059", malware=MARKER_NAME)
+    # W states (marker, T1566) too: three stating rows, two pairs.
+    _state(raw_driver, W, "T1566", malware=MARKER_NAME)
     _state(raw_driver, A, "T1566", actor=True)
     with caplog.at_level(logging.DEBUG):
         _build(monkeypatch)
@@ -751,7 +756,7 @@ def test_the_build_logs_hold_no_title_description_or_name(client, raw_driver, mo
         in caplog.text
     )
     r = _one(raw_driver, MAL_TECH, name=MARKER_NAME, tid="T1566")
-    assert r["restricted_refs"] == [f"amber|{A}"] and r["tlp"] == "amber"
+    assert r["restricted_refs"] == [f"amber|{A}"] and r["source_refs"] == [W] and r.get("tlp") is None
 
 
 # --------------------------------------------------------------------------- the statements inside apoc

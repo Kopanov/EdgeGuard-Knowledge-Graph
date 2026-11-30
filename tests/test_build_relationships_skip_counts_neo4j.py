@@ -159,7 +159,15 @@ def test_each_technique_step_counts_one_row_without_a_technique(client, raw_driv
         caplog.clear()
         with caplog.at_level(logging.INFO, logger=build_relationships.logger.name):
             assert build_relationships._safe_run_batched(
-                client, label, outer, inner, {}, "it", skip_query=skip, params={"revoked": technique_successors()}
+                client,
+                label,
+                outer,
+                inner,
+                {},
+                "it",
+                skip_query=skip,
+                # 2026-11-30: steps 5 and 6 read the levels map of feed links (none here)
+                params={"revoked": technique_successors(), "link_levels": {}},
             ), label
         skip_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"  [SKIP] {label}: ")]
         assert skip_lines == [f"  [SKIP] {label}: 1 {build_relationships._DEFAULT_SKIP_REASON}"], label
