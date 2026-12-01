@@ -97,9 +97,9 @@ class TestAccumulatingArraysKeepTheWriterSizes:
         assert len(kw["uses_techniques"]) == 130
         assert len(kw["aliases"]) == 50, "the adversarial alias cap from PR-N14 is unchanged"
 
-    @pytest.mark.parametrize(
-        "prop, n", [("reported_techniques", 400), ("pulse_ids", 300), ("uses_malware", 200), ("uses_tools", 120)]
-    )
+    # 2026-11-30 (build spec L4-2): no writer of merge_node_with_source sends ``reported_techniques`` or ``pulse_ids``
+    # any more (build_relationships step 1c sets both, at most 512 each).
+    @pytest.mark.parametrize("prop, n", [("uses_malware", 200), ("uses_tools", 120)])
     def test_other_lists_match_the_writer_caps(self, prop, n):
         client, session = self._client()
         client.merge_node_with_source(
@@ -115,9 +115,9 @@ class TestAccumulatingArraysKeepTheWriterSizes:
         from collectors import misp_writer as mw
 
         caps = dict(re.findall(r'"(\w+)": (\d+),\s*\n', _CLIENT.split("_ARRAY_ITEM_CAPS = {", 1)[1].split("}", 1)[0]))
-        assert int(caps["uses_techniques"]) >= 400 and int(caps["reported_techniques"]) >= 400, (
-            "writer caps t/rt at 400"
-        )
+        assert int(caps["uses_techniques"]) >= 400, "writer caps t at 400"
+        # 2026-11-30 (build spec L4-2): the sync stops writing rt and the pulse ids; step 1c caps both at 512
+        assert "reported_techniques" not in caps and "pulse_ids" not in caps
         assert int(caps["uses_malware"]) >= 200 and int(caps["uses_tools"]) >= 200, "writer caps m/s at 200"
         assert mw._MAX_REPORT_IDS == 500
 
@@ -303,7 +303,9 @@ class TestBuildRelationshipsWiring:
         ):
             nc.return_value.connect.return_value = True
             # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-            nc.return_value.run.return_value = [{"c": 0, **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0)}]
+            nc.return_value.run.return_value = [
+                {"c": 0, **dict.fromkeys(br._REMOVAL_COUNT_KEYS + br._NODE_LIST_COUNT_KEYS, 0)}
+            ]
             ok = br.build_relationships()
         return ok, calls
 

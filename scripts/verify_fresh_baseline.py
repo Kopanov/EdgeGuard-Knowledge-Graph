@@ -140,6 +140,13 @@ when such a link's ``tlp`` is not the level its lists give (18c, ``feed_link_lev
 kinds). With ``--misp``, 17o also fails when a report event holds an Event Report newer than the event's own timestamp
 (``report_event_timestamps``, judged against a second event listing read after the rows): an incremental sync would
 miss that edit.
+Since 2026-11-30 a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` come from the report links
+(build step 1c): it fails when a node's lists name other ids than step 1c's recompute, the ids of the open OTX reports
+that link the node with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` and the technique ids those reports
+state, no tactic id (19c, ``otx_node_report_lists``, the statement step 1c counts with; a list in another order only is
+shown apart). The nodes the report layer does not cover (a pulse of the node without a written report that links it)
+are judged too and counted apart (``otx_node_lists_on_held_nodes``, informational). While the OTX feed has no report
+node, step 1c keeps every node's lists and 19c judges none; ``otx_node_lists_on_held_nodes`` then warns.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -2212,15 +2219,92 @@ def _otx_technique_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
     rep.add("feed_link_levels_follow_records", *feed_link_levels_verdict(levels, level_rows))
 
 
+# Check 19c (2026-11-30, build spec L4): a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` are
+# build step 1c's recompute from the report links. The statement is step 1c's own count (``link_tlp.otx_node_lists_query``),
+# one per label (``link_tlp.OTX_NODE_LIST_LABELS``), so the check and the writer cannot judge different lists.
+OTX_NODE_LIST_LABELS: Tuple[str, ...] = tuple(link_tlp.OTX_NODE_LIST_LABELS)
+
+
+def otx_node_lists_verdicts(
+    rows: Mapping[str, Mapping[str, Any]],
+) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
+    """19c ``otx_node_report_lists`` and its warning ``otx_node_lists_on_held_nodes``. *rows*:
+    ``link_tlp.otx_node_lists_query``'s row per label. 19c judges every node step 1c judges and writes, covered or not:
+    each one's ``pulse_ids`` and ``reported_techniques`` name the ids of step 1c's recompute (open ``alienvault_otx``
+    reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node; their stated technique ids, no
+    tactic id). It fails on a node whose stored list names another id (``pulse_ids_differ``,
+    ``reported_techniques_differ``) or on a missing count, and is informational when it judges no node. A list that
+    names the same ids in another form (``order_only``: another order, repeats, ``[]`` for none; an alias merge's union
+    until the next build sorts it) is shown, no defect. While the OTX feed has no report node step 1c keeps every
+    node's lists (``kept``, build spec O-7), so 19c judges none of them. The warning check counts the nodes the report
+    layer does not cover (a pulse of the node whose report is missing, pending or does not link it; their technique
+    links are held, their lists are judged by 19c), informational, and the kept nodes (``lists_kept``): a warning when
+    a node's lists are kept or a count is missing. Node uuids only."""
+
+    def total(key: str) -> Optional[int]:
+        values = [_count(rows.get(label), key) for label in OTX_NODE_LIST_LABELS]
+        return None if any(v is None for v in values) else sum(v for v in values if v is not None)
+
+    def examples(key: str) -> List[Any]:
+        out: List[Any] = []
+        for label in OTX_NODE_LIST_LABELS:
+            out.extend(x for x in (rows.get(label) or {}).get(key) or [] if x is not None)
+        return out[:5]
+
+    nodes, kept, defects, stale = total("nodes"), total("kept"), total("differ"), total("stale")
+    judged = None if nodes is None or kept is None else max(nodes - kept, 0)
+    main: Dict[str, Any] = {
+        "judged_nodes": judged,
+        "defects": defects,
+        "pulse_ids_differ": total("pulse_ids_differ"),
+        "reported_techniques_differ": total("reported_techniques_differ"),
+        "order_only": None if stale is None or defects is None else max(stale - defects, 0),
+        "examples": examples("examples"),
+        "by_label": {
+            label: {k: v for k, v in (rows.get(label) or {}).items() if not k.endswith("examples")}
+            for label in OTX_NODE_LIST_LABELS
+        },
+    }
+    if judged == 0:
+        main["note"] = (
+            "not exercised: the OTX feed has no report node, so step 1c keeps every node's lists"
+            if kept
+            else "not exercised: no Malware or ThreatActor node with OTX reports or lists"
+        )
+    held = total("held")
+    held_detail: Dict[str, Any] = {
+        "nodes_held": held,
+        "examples": examples("held_examples"),
+        "lists_kept": kept,
+        "kept_examples": examples("kept_examples"),
+    }
+    held_ok: Optional[bool] = False if held is None or kept is None or kept > 0 else None
+    if held == 0 and kept == 0:
+        held_detail["note"] = "not exercised: no node is held"
+    return (rgc.set_verdict(defects, judged), main), (held_ok, held_detail)
+
+
+def _otx_node_list_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
+    """Check 19c with its warning (2026-11-30, build spec L4), with the levels map *levels* read once for the
+    link-level checks: step 1c's count statement per label."""
+    params = link_tlp.otx_technique_check_params(levels)
+    rows = {label: _one(link_tlp.otx_node_lists_query(label), params) for label in OTX_NODE_LIST_LABELS}
+    (ok, detail), (held_ok, held_detail) = otx_node_lists_verdicts(rows)
+    rep.add("otx_node_report_lists", ok, detail)
+    rep.add("otx_node_lists_on_held_nodes", held_ok, held_detail, mandatory=False)
+
+
 def _link_level_checks(rep: Report) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
     (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
-    (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``)."""
+    (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``),
+    and check 19c of the OTX node lists (``_otx_node_list_checks``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
         rep.add(name, ok, detail)
     _otx_technique_checks(rep, levels)
+    _otx_node_list_checks(rep, levels)
 
 
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
@@ -3118,7 +3202,9 @@ def run_checks(
     #      same-pulse attribution rests only on such pulses, unless another feed asserts it too, and
     #      none names one in its provenance (build_relationships step 2d removes and trims them).
     #      The pulses naming several actors are step 2d's: those whose actor nodes are several actors
-    #      and those the OTX collector marked on indicators (``several_actor_reports``).
+    #      (2026-11-30, build spec L4-3: the actors a report links at any level, and the pulses on the
+    #      actors' OTX ``SOURCED_FROM`` edges; ``REPORT_ACTORS_QUERY``) and those the OTX collector marked on
+    #      indicators (``several_actor_reports``).
     #      Informational without the reference (the aliases of one actor cannot be told apart), without
     #      a same-pulse attribution, and when neither an actor records a pulse nor an indicator a mark:
     #      a pass there would be vacuous.
@@ -3295,7 +3381,7 @@ def run_checks(
     )
 
     # 17z1, 17z2, 18a, 18b. The levels of the links built from records (2026-11-29, ``link_tlp``). 19a, 19b and 18c for
-    # the two OTX technique kinds (2026-11-30).
+    # the two OTX technique kinds (2026-11-30). 19c: the OTX node lists (2026-11-30, build spec L4).
     _link_level_checks(rep)
 
     # 17w. The CVE and ATT&CK source facts (2026-11-28).

@@ -863,6 +863,13 @@ A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `C
 - a delete of a link that holds a curated claim (`claim_tlps`), another feed's assertion or `attribute_tlp`: such a link loses its OTX part only (the strip), and an `otx_pulse` label is replaced from what remains;
 - a derived link that reads the node's `reported_techniques` or `pulse_ids` for its OTX part, or that keeps a report's ref after the report stopped stating the pair.
 
+### OTX node lists have one writer
+A `Malware`'s or `ThreatActor`'s `pulse_ids` and `reported_techniques` are `build_relationships` step 1c's recompute from the report links: the open `alienvault_otx` reports with an EdgeGuard `REPORTS_MALWARE` or `REPORTS_ACTOR` to the node, and the technique ids they state (`link_tlp.otx_node_list_values`). Flag:
+- a second writer of either list: the sync's node merges (`merge_malware`, `merge_actor`, `_ARRAY_ITEM_CAPS`, `_ARRAY_ACCUMULATE_PROPS`), a parse that puts `rt` back on the item, a collector or a job; only the alias and twin merges may `combine` two nodes' lists;
+- a recompute that takes a report that is not open by the levels map (`$link_levels`), a partner's report edge, a tactic or invalid id, or that keeps the stored lists of a node `link_tlp.otx_node_covered` does not cover (a held node's lists follow the report links too: a stored list may name a deleted or amber pulse); the one exception is the OTX feed without any report node (`link_tlp.OTX_NODE_LISTS_JUDGED`): then a missing report node means no deleted record, so step 1c writes no list and check 19c judges none; flag a step 1c that writes lists then;
+- a check or a step 1c count that does not read `link_tlp.otx_node_lists_query` (check 19c and the writer must judge the same lists), or a log line that names a pulse a node list leaves out (counts and node uuids only);
+- a reader that takes `pulse_ids` as every pulse that names the node: a restricted association is only in the report layer, and a pulse without a report node only on the node's OTX `SOURCED_FROM` edge (read both, as `canonical_threat_actors.REPORT_ACTORS_QUERY` does).
+
 ---
 
 ## 15. ENRICHMENT JOBS — Blocking
@@ -1098,6 +1105,7 @@ _Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — New rule "OTX node lists have one writer" (build step 1c recomputes `pulse_ids` and `reported_techniques` from the open reports, held nodes too; flag a second writer, a recompute of a restricted report or a tactic id, a step that keeps a held node's lists or writes lists while the OTX feed has no report node, a check that does not share step 1c's statement, and a reader that takes `pulse_ids` as every pulse).
 - 2026-11-30 — New rule "Derived links removed only with both guards" (the removal of OTX technique links: the share guard, a failed upsert, covered nodes only, pinned starts, no delete of a link with another assertion, no OTX part from node properties).
 - 2026-11-29 — Feed-link levels: a rule for the links built from records (open records in the open lists, the rest in `restricted_refs`; the split and level fragments; `per_row` over several rows of one link; one rank table; the settler; no text in checks and logs). `SOURCED_FROM.tlp` only tightens. The API rule: a link is restricted when only restricted records or claims assert it (a restricted curated claim set its level on the link).
 - 2026-11-29 — Rule added: an API answer (the actor summary, `/graph/explore`, `/search/indicator`, the alert enrichment) reads open links and open campaigns only; a report's own link stays in `/search/indicator`; `/zone/{zone}`, `POST /query` and the GraphQL `campaigns` list read a campaign only when its own `tlp` is open.

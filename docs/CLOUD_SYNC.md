@@ -382,7 +382,11 @@ primary label only, so a node that gained a sector label locally still
 matches its cloud copy; `apoc.create.addLabels` then adds the labels it
 lacks. The delta goes in as both the on-create and the on-match
 properties, so a change to an existing node (aging, a KEV revision, NVD
-data) reaches the cloud copy:
+data) reaches the cloud copy. A property the local node no longer has is
+absent from `properties(n)`, so the copy keeps it: when `build_relationships`
+step 1c sets a node's `pulse_ids` or `reported_techniques` to none (its only
+open OTX pulse turned amber), the copy keeps naming that pulse until it is
+rebuilt from a fresh baseline:
 
 ```cypher
 UNWIND $node_deltas AS d
@@ -816,6 +820,7 @@ _Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.
 - 2026-11-28 — CVE and Vulnerability nodes: EdgeGuard writes a CVE as one `CVE` node; a `Vulnerability` is ResilMesh's finding without an EdgeGuard uuid, and its `REFERS_TO` edges stay out of the delta; the twin-node design is gone.

@@ -1020,6 +1020,123 @@ def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
     return levels
 
 
+# --------------------------------------------------------------------------- the OTX node lists (build spec L4)
+# Step 1c (2026-11-30, build spec L4-1): a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` come
+# from the report links, and the build is their only writer (the sync no longer writes them). ``pulse_ids`` are the
+# sorted distinct ids of the open ``alienvault_otx`` reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR``
+# to the node; ``reported_techniques`` the sorted distinct ids those reports state (per EdgeGuard ``REPORTS_TECHNIQUE``
+# its ``cited_ids``, else its technique's id; plus each report's ``technique_ids`` no such link reaches), tactic and
+# invalid ids left out. At most 512 each, null when there is none. A report is open by the levels map, as every link
+# step reads it (``link_tlp.otx_node_open_reports``): a report that is not open adds nothing, so a node never names a
+# restricted pulse or the techniques it states. One statement per label, on every node it judges. The nodes the report
+# layer does not cover (``link_tlp.otx_node_covered``, the guard of steps 5b and 6b: a pulse on the node's OTX edge
+# without a written report that links it, a deleted record a technique link cites) are counted, and their lists follow
+# the report links too (2026-11-30 review): a stored list could name a deleted (amber) or re-tagged pulse, and steps 5b
+# and 6b of the same build can change the coverage. While the OTX feed has no report node
+# (``link_tlp.OTX_NODE_LISTS_JUDGED``, build spec 0.1 and O-7: its refs keep their write level), the step writes no list:
+# every node keeps the lists it has, and a WARNING counts them with up to 5 uuids (fix review, 2026-11-30). Only a node
+# whose lists change is written, with ``last_updated`` (the cloud delta reads it). It runs before step 2d, whose
+# ``_shared`` reads ``pulse_ids``. Counts and node uuids only in the log.
+_NODE_LIST_LABELS: Tuple[str, ...] = link_tlp.OTX_NODE_LIST_LABELS
+_NODE_LIST_STEP: Dict[str, str] = {
+    label: f"{label} node lists (pulse_ids, reported_techniques from the report links)" for label in _NODE_LIST_LABELS
+}
+_NODE_LIST_COUNT_KEYS: Tuple[str, ...] = ("nodes", "held", "kept", "stale")
+# The nodes of one batch of step 1c: a node reads each of its reports (one node has at most 1,102 report pairs on the
+# iMac).
+NODE_LIST_BATCH_SIZE = 500
+
+
+def _node_list_values(carry: str) -> str:
+    """Cypher ``WITH`` clauses on the node ``n`` (and *carry*): its recomputed lists ``_nl_pids`` and ``_nl_tids``,
+    and ``_nl_same``, whether the stored lists equal them (``link_tlp.otx_node_list_values``, which check 19c reads
+    too)."""
+    return link_tlp.otx_node_list_values("n", carry)
+
+
+def _node_list_count_query(label: str) -> str:
+    """The counts of step 1c for *label*: the nodes it judges (``link_tlp.otx_node_list_candidate``), the ones the
+    report layer does not cover (``held``), the ones whose lists it keeps because the OTX feed has no report node
+    (``kept``) and the ones whose lists change (``stale``). It is check 19c's statement
+    (``link_tlp.otx_node_lists_query``), so the check and the write judge the same nodes with the same lists. Reads
+    ``$link_levels``."""
+    return link_tlp.otx_node_lists_query(label)
+
+
+def _node_list_outer(label: str) -> str:
+    """The outer statement of step 1c: every node of *label* it judges, covered or not; none while the OTX feed has no
+    report node (``link_tlp.OTX_NODE_LISTS_JUDGED``)."""
+    return (
+        f"MATCH (n:{label}) WHERE {link_tlp.OTX_NODE_LISTS_JUDGED} AND {link_tlp.otx_node_list_candidate('n')} RETURN n"
+    )
+
+
+def _node_list_inner() -> str:
+    """The inner statement of step 1c, one node ``$n`` per row: the recomputed lists, written only when they change."""
+    return (
+        "WITH $n AS n " + _node_list_values("") + "WITH n, _nl_pids, _nl_tids WHERE NOT _nl_same "
+        "SET n.pulse_ids = _nl_pids, n.reported_techniques = _nl_tids, n.last_updated = datetime()"
+    )
+
+
+def _node_list_counts(client, label: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    """The counts of step 1c for *label* (``_node_list_count_query``); raises when a count is missing."""
+    rows = client.run(_node_list_count_query(label), params)
+    if not rows:
+        raise RuntimeError("no row")
+    row = rows[0]
+    for key in _NODE_LIST_COUNT_KEYS:
+        value = row.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"no count {key}")
+    return row
+
+
+def _otx_node_lists_step(client, params: Dict[str, Any]) -> str:
+    """Step 1c (see the note above ``_NODE_LIST_LABELS``): ``"ok"``, or ``"failed"`` when a count could not be read
+    (the lists of that label are not written) or a write failed. The link steps run whatever it returns; the run then
+    fails."""
+    logger.info(
+        "[OTX-NODE-LISTS] 1c ThreatActor / Malware pulse_ids and reported_techniques (from the report links)..."
+    )
+    failed = False
+    for label in _NODE_LIST_LABELS:
+        try:
+            row = _node_list_counts(client, label, params)
+        except Exception as e:  # noqa: BLE001 - the stored lists stay; the run fails
+            logger.error("[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay", label, type(e).__name__)
+            failed = True
+            continue
+        held, kept, stale = int(row["held"]), int(row["kept"]), int(row["stale"])
+        if kept:
+            logger.warning(
+                "[OTX-NODE-LISTS] %s: %d node(s) keep their lists: the OTX feed has no report node: %s",
+                label,
+                kept,
+                ", ".join(str(u) for u in (row.get("kept_examples") or [])[:5]) or "-",
+            )
+        else:
+            logger.info(
+                "[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links; %d held (written too)",
+                label,
+                int(row["nodes"]),
+                stale,
+                held,
+            )
+        if stale and not _safe_run_batched(
+            client,
+            _NODE_LIST_STEP[label],
+            _node_list_outer(label),
+            _node_list_inner(),
+            {},
+            f"{label.lower()}_node_lists",
+            batch_size=NODE_LIST_BATCH_SIZE,
+            params=params,
+        ):
+            failed = True
+    return "failed" if failed else "ok"
+
+
 try:
     from metrics_server import record_neo4j_relationships
 
@@ -1549,8 +1666,10 @@ def _load_actor_reference() -> Optional[CanonicalReference]:
 
 def _reports_naming_several_actors(client, reference: Optional[CanonicalReference]) -> List[str]:
     """The OTX pulse ids that name several actors (sorted): those whose actor nodes are several actors
-    after resolution, and (2026-10) those the OTX collector marked on indicators
-    (``canonical_threat_actors.several_actor_reports``). Raises when either read fails
+    after resolution (2026-11-30, build spec L4-3: the actors a report links with ``REPORTS_ACTOR`` at every level,
+    and the pulses on the actors' OTX ``SOURCED_FROM`` edges; ``REPORT_ACTORS_QUERY``), and (2026-10) those the OTX collector
+    marked on indicators (``canonical_threat_actors.several_actor_reports``). Only counts are logged. Raises when either
+    read fails
     (``Neo4jClient.run`` answers ``[]`` on a terminal error, and each query always answers one row):
     step 2d then neither links nor removes anything."""
     rows = client.run(REPORT_ACTORS_QUERY)
@@ -1728,6 +1847,13 @@ def build_relationships():
             failures += 1
         query_pause()
 
+        # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
+        # Malware and ThreatActor node it judges (held ones too) from the report links, before step 2d reads
+        # ``pulse_ids``; none while the OTX feed has no report node (O-7: every node keeps its lists). Not a numbered
+        # link step (it writes node lists, not links): a failure fails the run, the link steps run.
+        node_lists_status = _otx_node_lists_step(client, link_params)
+        query_pause()
+
         # 2. Malware → ThreatActor (ATTRIBUTED_TO) by the malware's own ``attributed_to`` claim, matched
         # exactly to an actor's name or alias (``match_type = "exact"``, 1.0). 2026-11-02: no query runs.
         # No collector, sync path or merge writes ``Malware.attributed_to``: ``merge_malware`` keeps no
@@ -1882,6 +2008,8 @@ def build_relationships():
             "OPTIONAL MATCH (_canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
             "WITH m, pid, coalesce(_named, _canonical) AS a WHERE a IS NOT NULL "
             # A pair without a pulse: the pulses naming both ends; not only pulses naming several actors.
+            # 2026-11-30 (build spec L4-4): the nodes' ``pulse_ids``, which step 1c sets from the open reports that
+            # name each node.
             "WITH m, a, pid, [p IN "
             + _as_list("m.pulse_ids")
             + " WHERE p IN "
@@ -2438,11 +2566,12 @@ def build_relationships():
         relationships_created, outer_rows, per_query = _summary_counts(stats)
         logger.info(
             "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/20 "
-            "per_query=[%s] (per step: outer rows/relationships created) revoked_ids=%s",
+            "per_query=[%s] (per step: outer rows/relationships created) node_lists=%s revoked_ids=%s",
             relationships_created,
             outer_rows,
             failures,
             per_query,
+            node_lists_status,
             revoked_ids_status,
         )
         if stats.partial:
@@ -2471,7 +2600,7 @@ def build_relationships():
             except Exception:
                 logger.debug("Completion counter failed", exc_info=True)
 
-        return failures == 0 and revoked_ids_status != "failed"
+        return failures == 0 and revoked_ids_status != "failed" and node_lists_status != "failed"
 
     except Exception as e:
         logger.error(f"Error building relationships: {e}")

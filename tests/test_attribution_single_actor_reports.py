@@ -179,7 +179,8 @@ class TestActorIdentities:
 
         fragment = cta.attribution_reports_cypher("r")
         assert as_list("r.source_refs") in fragment
-        assert ("UNWIND " + as_list("a.pulse_ids") + " AS pid") in cta.REPORT_ACTORS_QUERY
+        # 2026-11-30 (L4 review): the pulses of an actor's OTX edge, read as a list too
+        assert ("UNWIND " + as_list("sf.source_refs") + " AS ref") in cta.REPORT_ACTORS_QUERY
         assert ("all(s IN " + as_list("r.sources") + " WHERE s IN $feeds)") in cta.ATTRIBUTION_CHECK_QUERY
         assert ("all(s IN " + as_list("r.sources") + " WHERE s IN $report_feeds)") in assigned_query(
             "_q2d_remove_outer"
@@ -724,7 +725,9 @@ def _run_build(
                     return [dict(_APOC_ROW, errorMessages={"neo4j down": 1}, failedBatches=1)]
                 return [dict(_APOC_ROW)]
             # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-            return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
+            # (and step 1c's counts: nothing to recompute)
+            keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
+            return [{"c": 0, "count": 0, **dict.fromkeys(keys, 0)}]
 
     monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
     monkeypatch.setattr(build_relationships, "query_pause", lambda: None)

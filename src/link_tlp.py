@@ -49,6 +49,9 @@ __all__ = [
     "MAX_RESTRICTED_EVENT_IDS",
     "MISSING_REFS_QUERIES",
     "OTX_FEED",
+    "OTX_NODE_LIST_LABELS",
+    "OTX_NODE_LIST_MAX",
+    "OTX_NODE_LISTS_JUDGED",
     "OTX_REF_PREFIX",
     "OTX_TECHNIQUE_KINDS",
     "STAMP_QUERIES",
@@ -59,6 +62,7 @@ __all__ = [
     "REPORT_REF_PREFIXES",
     "STATING_JOIN",
     "TLP_LEVELS",
+    "TECHNIQUE_ID_PATTERN",
     "TLP_RANK",
     "UNKNOWN_TLP_GATES_AS",
     "LinkLevels",
@@ -74,6 +78,13 @@ __all__ = [
     "load_link_levels",
     "most_restrictive",
     "otx_node_covered",
+    "otx_node_list_candidate",
+    "otx_node_list_values",
+    "otx_node_lists_query",
+    "otx_node_open_reports",
+    "otx_node_pulse_ids",
+    "otx_node_report_techniques",
+    "otx_node_reported_techniques",
     "otx_part",
     "otx_technique_check_params",
     "otx_technique_complete_query",
@@ -732,6 +743,177 @@ def otx_technique_supported_query(label: str) -> str:
         "sum(CASE WHEN covered THEN 0 ELSE 1 END) AS held_links, "
         "sum(CASE WHEN NOT covered AND defect THEN 1 ELSE 0 END) AS held_defects, "
         "collect(CASE WHEN NOT covered AND defect THEN ex END)[..5] AS held_examples"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# The OTX node lists (build spec L4): step 1c
+# --------------------------------------------------------------------------- #
+# A Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` come from the report links (2026-11-30): the
+# open ``alienvault_otx`` reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node, open by the
+# levels map as every other build step reads a report's level (``$link_levels``: a ref not in it is white). A report
+# that is not open adds nothing: a node never names a restricted pulse or the techniques it states; that association
+# stays in the report layer. ``build_relationships`` step 1c writes the lists of every node it judges, covered by the
+# report layer or not (2026-11-30 review): a node is held (``otx_node_covered``) when a pulse on its OTX edge or cited
+# by one of its technique links has no written report that links it, and a held node's stored lists could name a
+# pulse that is no longer open (a deleted record counts as amber) or no longer names it. The recompute reads only the
+# reports that exist and link the node, so it fails closed; held nodes are counted. While the ``alienvault_otx`` feed has
+# no report node (``OTX_NODE_LISTS_JUDGED``, build spec 0.1 and O-7: its refs keep their write level, a missing report
+# node means no deleted record), step 1c writes no list and check 19c judges none: every node keeps the lists it has
+# and is counted as ``kept`` (fix review, 2026-11-30). Ids only, double quotes only.
+
+# The labels whose nodes carry the lists (one statement each), and the most ids a node list holds (the cap the sync
+# used when it wrote these lists).
+OTX_NODE_LIST_LABELS: Tuple[str, ...] = ("ThreatActor", "Malware")
+OTX_NODE_LIST_MAX = 512
+# Cypher: whether step 1c judges and writes the node lists at all: the ``alienvault_otx`` feed has a report node (the
+# rule of ``FEEDS_WITH_NODES_QUERY``). Without one the recompute would read no report and set every list to none, while
+# the feed's refs keep their write level (build spec 0.1, O-7, M5.1).
+OTX_NODE_LISTS_JUDGED = f"EXISTS {{ MATCH (:{REPORT_LABELS[OTX_FEED]}) }}"
+# A technique id (``T`` and four digits, optionally ``.`` and three), the form ``report_links`` links: a tactic id
+# (``TA`` and four digits) and an invalid value never reach a node list (the report node keeps them, in
+# ``cited_tactic_ids`` and ``invalid_attack_ids``).
+TECHNIQUE_ID_PATTERN = "T[0-9]{4}([.][0-9]{3})?"
+_OPEN_LEVELS = _cy_list(sorted(PUBLIC_TLP))
+
+
+def otx_node_open_reports(node_var: str, var: str = "_nl") -> str:
+    """Cypher list: the open ``alienvault_otx`` ``ThreatReport`` nodes with an EdgeGuard ``REPORTS_MALWARE`` or
+    ``REPORTS_ACTOR`` to the node *node_var*. Open: white, clear or green by the levels map (``$link_levels``; a ref
+    not in it is white). Reads ``$link_levels``."""
+    level = _REF_LEVEL.format(x=f"{var}_rp.record_ref")
+    return (
+        f"apoc.coll.toSet([({node_var})<-[{var}_l:{_OTX_NODE_REPORT_TYPES}]-({var}_rp:{STATING_REPORT_LABEL}) "
+        f'WHERE {var}_l.edgeguard_managed = true AND toString({var}_rp.record_ref) STARTS WITH "{OTX_REF_PREFIX}" '
+        f"AND {level} IN {_OPEN_LEVELS} | {var}_rp])"
+    )
+
+
+def _capped_sorted_or_null(values: str, var: str) -> str:
+    """Cypher: the sorted distinct strings of the list *values* (evaluated once), at most ``OTX_NODE_LIST_MAX``; null
+    when empty."""
+    return (
+        f"head([{var} IN [apoc.coll.sort(apoc.coll.toSet([{var}_v IN {values} | toString({var}_v)]))] "
+        f"| CASE WHEN size({var}) = 0 THEN null ELSE {var}[0..{OTX_NODE_LIST_MAX}] END])"
+    )
+
+
+def otx_node_pulse_ids(reports: str, var: str = "_np") -> str:
+    """Cypher: a node's ``pulse_ids`` from the reports of *reports* (``otx_node_open_reports``): the sorted distinct
+    pulse ids (the record ref without ``alienvault_otx:``), at most ``OTX_NODE_LIST_MAX``; null when there is none."""
+    ids = f'[{var}_r IN {reports} | substring({var}_r.record_ref, size("{OTX_REF_PREFIX}"))]'
+    return _capped_sorted_or_null(ids, f"{var}_x")
+
+
+def otx_node_report_techniques(reports: str, var: str = "_nr") -> str:
+    """Cypher list, one map per report of *reports* (``otx_node_open_reports``): ``links``, its EdgeGuard
+    ``REPORTS_TECHNIQUE`` links as ``{id: <technique id>, cited: <cited_ids>}``, and ``ids``, its ``technique_ids``.
+    Each report's links are read once (``otx_node_reported_techniques`` reads the maps)."""
+    r = f"{var}_r"
+    return (
+        f"[{r} IN {reports} | {{links: [({r})-[{var}_l:REPORTS_TECHNIQUE]->({var}_t:Technique) "
+        f"WHERE {var}_l.edgeguard_managed = true | {{id: toString({var}_t.mitre_id), "
+        f"cited: {_cy_as_list(var + '_l.cited_ids')}}}], ids: {_cy_as_list(r + '.technique_ids')}}}]"
+    )
+
+
+def otx_node_reported_techniques(per_report: str, var: str = "_nt") -> str:
+    """Cypher: a node's ``reported_techniques`` from *per_report* (``otx_node_report_techniques``): the sorted distinct
+    ids its reports state. Per EdgeGuard ``REPORTS_TECHNIQUE``, ``coalesce(cited_ids, [<technique id>])`` (the stated
+    spelling: a revoked id the report link translated keeps its own id); plus each report's ``technique_ids`` that no
+    such link reaches (an id no ``Technique`` node stands for). Only technique ids (``TECHNIQUE_ID_PATTERN``); at most
+    ``OTX_NODE_LIST_MAX``; null when there is none."""
+    p, x = f"{var}_p", f"{var}_x"
+    stated = (
+        f"reduce({var}_a = [], {p} IN {per_report} | {var}_a + "
+        f"reduce({var}_b = [], {x} IN {p}.links | {var}_b + CASE WHEN size({x}.cited) = 0 THEN [{x}.id] "
+        f"ELSE [{var}_c IN {x}.cited | toString({var}_c)] END) + "
+        f"[{var}_i IN {p}.ids WHERE NOT toString({var}_i) IN [{var}_k IN {p}.links | {var}_k.id] | toString({var}_i)])"
+    )
+    return _capped_sorted_or_null(f'[{var}_y IN {stated} WHERE {var}_y =~ "{TECHNIQUE_ID_PATTERN}"]', f"{var}_s")
+
+
+def otx_node_list_candidate(node_var: str) -> str:
+    """Cypher predicate: whether step 1c judges the node *node_var*: a node the sync wrote (``edgeguard_managed``) or
+    enriched (``edgeguard_enriched``, a partner's node the sync merged into: the sync wrote these lists on it until
+    2026-11-30) with an ``alienvault_otx`` ``SOURCED_FROM`` edge, an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR``
+    from an ``alienvault_otx`` report, or a stored ``pulse_ids`` or ``reported_techniques``. Any other node has no list
+    and none to take; a partner's node EdgeGuard never wrote is never written."""
+    n = node_var
+    return (
+        f"(({n}.edgeguard_managed = true OR {n}.edgeguard_enriched = true) AND ("
+        f'EXISTS {{ MATCH ({n})-[:SOURCED_FROM]->(_lc_s:Source) WHERE _lc_s.source_id = "{OTX_FEED}" }} '
+        f"OR EXISTS {{ MATCH ({n})<-[_lc_l:{_OTX_NODE_REPORT_TYPES}]-(_lc_rp:{STATING_REPORT_LABEL}) "
+        f'WHERE _lc_l.edgeguard_managed = true AND toString(_lc_rp.record_ref) STARTS WITH "{OTX_REF_PREFIX}" }} '
+        f"OR {n}.pulse_ids IS NOT NULL OR {n}.reported_techniques IS NOT NULL))"
+    )
+
+
+def otx_node_list_values(node_var: str, carry: str = "") -> str:
+    """Cypher ``WITH`` clauses on the node *node_var* (and *carry*): its recomputed lists ``_nl_pids`` and
+    ``_nl_tids`` (step 1c's rule: ``otx_node_open_reports``, ``otx_node_pulse_ids``, ``otx_node_reported_techniques``)
+    and ``_nl_same``, whether the stored lists equal them exactly (order included; a list stored as a plain string
+    differs). Step 1c writes a node when ``_nl_same`` is false; check 19c reads the same clauses
+    (``otx_node_lists_query``). Reads ``$link_levels``."""
+    n = node_var
+    keep = f"{n}, {carry}" if carry else n
+    return (
+        f"WITH {keep}, {otx_node_open_reports(n)} AS _nl_reports "
+        f"WITH {keep}, _nl_reports, {otx_node_report_techniques('_nl_reports')} AS _nl_per "
+        f"WITH {keep}, {otx_node_pulse_ids('_nl_reports')} AS _nl_pids, "
+        f"{otx_node_reported_techniques('_nl_per')} AS _nl_tids "
+        f"WITH {keep}, _nl_pids, _nl_tids, "
+        f"coalesce({n}.pulse_ids = _nl_pids, {n}.pulse_ids IS NULL AND _nl_pids IS NULL) "
+        f"AND coalesce({n}.reported_techniques = _nl_tids, {n}.reported_techniques IS NULL AND _nl_tids IS NULL) "
+        "AS _nl_same "
+    )
+
+
+def _same_ids(stored: str, recomputed: str, var: str) -> str:
+    """Cypher boolean: whether the stored list *stored* names the same ids as *recomputed* (a list from
+    ``otx_node_list_values``, sorted and distinct, or null), whatever their order and repeats. Null or ``[]`` names
+    none; a plain string is one id."""
+    return (
+        f"coalesce(apoc.coll.sort(apoc.coll.toSet([{var} IN {_cy_as_list(stored)} | toString({var})])) "
+        f"= coalesce({recomputed}, []), false)"
+    )
+
+
+def otx_node_lists_query(label: str) -> str:
+    """The node lists of *label* against step 1c's recompute, one row (build spec L4). Step 1c reads it as its count
+    (``nodes``, ``held``, ``kept``, ``stale``) and writes only when ``stale`` is above 0; check 19c ``otx_node_report_lists``
+    and its warning ``otx_node_lists_on_held_nodes`` read the same row, so the check and the writer judge the same
+    nodes with the same lists.
+
+    - ``nodes``: the nodes step 1c judges (``otx_node_list_candidate``), covered or not; ``held`` those the report
+      layer does not cover (``otx_node_covered``; a null coverage counts as held), ``held_examples`` up to 5 of their
+      uuids. The coverage holds a node's technique links (steps 5b and 6b); it does not hold its lists.
+    - ``kept``: nodes whose lists step 1c keeps because the ``alienvault_otx`` feed has no report node
+      (``OTX_NODE_LISTS_JUDGED``; all of them or none), ``kept_examples`` up to 5 of their uuids. The counts below
+      leave them out.
+    - ``stale``: nodes whose stored lists are not exactly the recompute (order included): step 1c writes them.
+    - ``pulse_ids_differ``, ``reported_techniques_differ``: nodes whose stored list names other ids than the recompute
+      (whatever the order); ``differ`` either of the two (19c's defects), ``examples`` up to 5 of their uuids.
+
+    Counts and uuids only. Reads ``$link_levels``. Double quotes only."""
+    p_same = _same_ids("n.pulse_ids", "_nl_pids", "_nl_sp")
+    t_same = _same_ids("n.reported_techniques", "_nl_tids", "_nl_st")
+    differ = "_nl_judged AND NOT (_nl_set_p AND _nl_set_t)"
+    return (
+        f"MATCH (n:{label}) WHERE {otx_node_list_candidate('n')} "
+        f"WITH n, coalesce({otx_node_covered('n')}, false) AS _nl_covered, "
+        f"{OTX_NODE_LISTS_JUDGED} AS _nl_judged "
+        + otx_node_list_values("n", "_nl_covered, _nl_judged")
+        + f"WITH n, _nl_covered, _nl_judged, _nl_same, {p_same} AS _nl_set_p, {t_same} AS _nl_set_t "
+        "RETURN count(n) AS nodes, sum(CASE WHEN _nl_covered THEN 0 ELSE 1 END) AS held, "
+        "sum(CASE WHEN _nl_judged THEN 0 ELSE 1 END) AS kept, "
+        "sum(CASE WHEN _nl_judged AND NOT _nl_same THEN 1 ELSE 0 END) AS stale, "
+        "sum(CASE WHEN _nl_judged AND NOT _nl_set_p THEN 1 ELSE 0 END) AS pulse_ids_differ, "
+        "sum(CASE WHEN _nl_judged AND NOT _nl_set_t THEN 1 ELSE 0 END) AS reported_techniques_differ, "
+        f"sum(CASE WHEN {differ} THEN 1 ELSE 0 END) AS differ, "
+        f"collect(CASE WHEN {differ} THEN n.uuid END)[..5] AS examples, "
+        "collect(CASE WHEN NOT _nl_covered THEN n.uuid END)[..5] AS held_examples, "
+        "collect(CASE WHEN NOT _nl_judged THEN n.uuid END)[..5] AS kept_examples"
     )
 
 

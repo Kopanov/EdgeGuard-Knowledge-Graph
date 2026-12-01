@@ -18,7 +18,8 @@ What changed, and what this file pins:
   (``t``), ``reported_techniques`` (``rt``) and ``pulse_id`` (``pid``) through the
   ``MITRE_USES_TECHNIQUES:`` comment; ``_tlp_tag`` stamps exactly one
   ``tlp:<level>`` tag on every attribute the 7 creators build.
-* ``run_misp_to_neo4j.parse_attribute`` reads ``rt`` / ``pid`` back, rehydrates
+* ``run_misp_to_neo4j.parse_attribute`` reads ``pid`` back (2026-11-30, build spec
+  L4-2: ``rt`` stays in MISP and is not read), rehydrates
   the TLP tag into ``item["tlp"]`` (``_extract_tlp_tag``) and skips threat-actor
   attributes whose value is a composite or a generic phrase
   (``actor_name_hygiene.clean_actor_names``).
@@ -31,7 +32,8 @@ What changed, and what this file pins:
 * ``neo4j_client``: batch relationship rows carry ``match_type`` / ``report_id``;
   ``_set_clause`` writes ``edgeguard_managed`` / ``match_type`` / ``report_ids``;
   ``merge_cve`` promotes the ResilMesh list props; ``merge_malware`` /
-  ``merge_actor`` pass ``reported_techniques`` / ``pulse_ids``;
+  ``merge_actor`` pass neither ``reported_techniques`` nor ``pulse_ids`` (2026-11-30,
+  build spec L4-2: ``build_relationships`` step 1c sets both from the report links);
   ``merge_node_with_source`` promotes ``tlp``; the indicator batch stages ``tlp``;
   ``clear_edgeguard_managed`` deletes only marked nodes.
 * ``edgeguard clear neo4j --edgeguard-only`` routes to ``clear_edgeguard_managed``
@@ -852,10 +854,13 @@ class TestParseAttributeReportedTechniques:
     @pytest.mark.parametrize(
         "attr_type,value,item_type", [("threat-actor", "APT-Test", "actor"), ("malware-type", "Emotet", "malware")]
     )
-    def test_otx_style_comment_yields_reported_techniques_and_pulse_id(self, syncer, attr_type, value, item_type):
+    def test_otx_style_comment_yields_the_pulse_id_and_no_reported_techniques(
+        self, syncer, attr_type, value, item_type
+    ):
+        # 2026-11-30 (build spec L4-2): "rt" stays in MISP; the item carries no reported_techniques (nor its raw_data)
         item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment=_OTX_COMMENT), _EVENT)
         assert item is not None and item["type"] == item_type
-        assert item["reported_techniques"] == ["T1059"]
+        assert "reported_techniques" not in item
         assert item["pulse_id"] == "abc123"
         assert item["uses_techniques"] == []
 
@@ -866,7 +871,7 @@ class TestParseAttributeReportedTechniques:
         item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment=_MITRE_COMMENT), _EVENT)
         assert item["type"] == item_type
         assert item["uses_techniques"] == ["T1003", "T1056"]
-        assert item["reported_techniques"] == []
+        assert "reported_techniques" not in item
         assert item["pulse_id"] == ""
         assert "Free-form description" in item["description"]
 
@@ -874,15 +879,15 @@ class TestParseAttributeReportedTechniques:
     def test_plain_comment_yields_empty_defaults(self, syncer, attr_type, value):
         item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment="just a description"), _EVENT)
         assert item["uses_techniques"] == []
-        assert item["reported_techniques"] == []
+        assert "reported_techniques" not in item
         assert item["pulse_id"] == ""
 
-    def test_all_three_keys_round_trip_together(self, syncer):
-        comment = 'MITRE_USES_TECHNIQUES:{"t":["T1003"],"rt":["T1059"],"pid":"p-9"}\ntail'
+    def test_the_keys_the_sync_reads_round_trip_together(self, syncer):
+        comment = 'MITRE_USES_TECHNIQUES:{"t":["T1003"],"rt":["T1059"],"pid":"p-9","rids":["p-10"]}\ntail'
         item, _ = syncer.parse_attribute(_attr("malware-type", "Emotet", comment=comment), _EVENT)
         assert item["uses_techniques"] == ["T1003"]
-        assert item["reported_techniques"] == ["T1059"]
-        assert item["pulse_id"] == "p-9"
+        assert "reported_techniques" not in item  # 2026-11-30 (build spec L4-2): "rt" is not read
+        assert item["pulse_id"] == "p-9" and item["report_ids"] == ["p-10"]  # the same-run pairing keeps both
 
 
 _SEVEN_ATTRIBUTE_KINDS = [
@@ -956,7 +961,7 @@ class TestParseAttributeActorNameHygiene:
         assert item is not None
         assert item["type"] == "actor"
         assert item["name"] == "Sandworm Team"
-        assert item["reported_techniques"] == ["T1059"]
+        assert "reported_techniques" not in item
         assert item["pulse_id"] == "abc123"
         assert item["uses_techniques"] == []
         assert item["tlp"] == "amber"
@@ -1389,59 +1394,46 @@ class TestMergeCvePromotesResilmeshListProps:
 
 
 class TestMergeMalwareAndActorReportedTechniques:
+    """2026-11-30 (build spec L4-2, L4-T1): ``merge_malware`` and ``merge_actor`` send neither ``reported_techniques``
+    nor ``pulse_ids``; ``build_relationships`` step 1c is their only writer (from the report links)."""
+
+    _DATA = {
+        "name": "Emotet",
+        "tag": "alienvault_otx",
+        "zone": ["global"],
+        "pulse_id": "abc123",
+        "report_ids": ["def456"],
+    }
+
     @pytest.mark.parametrize("method,label", [("merge_malware", "Malware"), ("merge_actor", "ThreatActor")])
-    def test_reported_techniques_and_pulse_ids_passed(self, method, label):
+    def test_neither_list_is_passed(self, method, label):
         client = Neo4jClient.__new__(Neo4jClient)
         client.driver = MagicMock()
-        data = {
-            "name": "Emotet",
-            "tag": "alienvault_otx",
-            "zone": ["global"],
-            "reported_techniques": ["T1059", "T1105"],
-            "pulse_id": "abc123",
-        }
         with patch.object(client, "merge_node_with_source", return_value=True) as merge:
-            assert getattr(client, method)(data, source_id="alienvault_otx") is True
+            assert getattr(client, method)(dict(self._DATA), source_id="alienvault_otx") is True
         args, kwargs = merge.call_args
         assert args[0] == label
         extra = kwargs["extra_props"]
-        assert extra["reported_techniques"] == ["T1059", "T1105"]
-        assert extra["pulse_ids"] == ["abc123"]
+        assert "reported_techniques" not in extra and "pulse_ids" not in extra
         assert extra["uses_techniques"] == []
 
     @pytest.mark.parametrize("method", ["merge_malware", "merge_actor"])
-    def test_without_pulse_id_no_pulse_ids_key_and_reported_defaults_empty(self, method):
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        with patch.object(client, "merge_node_with_source", return_value=True) as merge:
-            getattr(client, method)({"name": "Emotet", "tag": "mitre_attck", "zone": ["global"]}, source_id="x")
-        extra = merge.call_args.kwargs["extra_props"]
-        assert extra["reported_techniques"] == []
-        assert "pulse_ids" not in extra
-
-    @pytest.mark.parametrize("method", ["merge_malware", "merge_actor"])
-    def test_reported_techniques_and_pulse_ids_accumulate_as_arrays_in_cypher(self, method):
+    def test_neither_list_reaches_the_statement(self, method):
         client, session = _make_neo4j_mock()
-        getattr(client, method)(
-            {
-                "name": "Emotet",
-                "tag": "alienvault_otx",
-                "zone": ["global"],
-                "reported_techniques": ["T1059"],
-                "pulse_id": "p1",
-            },
-            source_id="alienvault_otx",
-        )
+        getattr(client, method)(dict(self._DATA), source_id="alienvault_otx")
         calls = session.run.call_args_list
         assert len(calls) >= 2
-        cypher, kwargs = calls[1][0][0], calls[1][1]
-        assert (
-            "n.reported_techniques = apoc.coll.toSet(coalesce(n.reported_techniques, []) + $reported_techniques)"
-            in cypher
-        )
-        assert "n.pulse_ids = apoc.coll.toSet(coalesce(n.pulse_ids, []) + $pulse_ids)" in cypher
-        assert kwargs["reported_techniques"] == ["T1059"]
-        assert kwargs["pulse_ids"] == ["p1"]
+        for call in calls:
+            cypher, kwargs = call[0][0], call[1]
+            assert "pulse_ids" not in cypher and "reported_techniques" not in cypher
+            assert "pulse_ids" not in kwargs and "reported_techniques" not in kwargs
+
+    def test_neither_list_is_capped_or_accumulated_any_more(self):
+        import inspect
+
+        source = inspect.getsource(Neo4jClient.merge_node_with_source)
+        caps = source[source.index("_ARRAY_ITEM_CAPS = {") : source.index("def _sanitize_array_value")]
+        assert '"pulse_ids"' not in caps and '"reported_techniques"' not in caps
 
 
 class TestTlpPromotion:

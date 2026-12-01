@@ -133,7 +133,7 @@ class TestParseAttribute:
         item, rels = _syncer().parse_attribute(_attr("threat-actor", "apt29", comment), self.EVENT)
         assert item["tag"] == "coreideas"
         assert item["description"] == "" and item["zone"] == [] and item["tlp"] == ""
-        assert item["uses_techniques"] == [] and item["reported_techniques"] == []
+        assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
         curated = [r for r in rels if r.get("match_type") == "coreideas_curated"]
         assert len(curated) == 1
         assert curated[0]["source"] == "misp_galaxy", "the claim's own source survives _with_provenance"

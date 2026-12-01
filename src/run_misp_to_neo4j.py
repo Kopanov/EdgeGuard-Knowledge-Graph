@@ -3437,7 +3437,7 @@ class MISPToNeo4jSync:
         feed and record ids.
 
         No longer produced here: ThreatActor -> EMPLOYS_TECHNIQUE (comes from the node's
-        ``uses_techniques`` / ``reported_techniques`` lists in ``build_relationships``),
+        ``uses_techniques`` and, 2026-11-30, the report links in ``build_relationships``),
         Indicator -> EXPLOITS (only the indicator's own ``cve_id`` tag asserts that; see
         ``build_relationships`` Q3).
 
@@ -4365,7 +4365,6 @@ class MISPToNeo4jSync:
             # Parse uses_techniques from MITRE_USES_TECHNIQUES: comment prefix (same as malware/tool)
             raw_comment = attr.get("comment", "") or ""
             uses_techniques = []
-            reported_techniques: List[str] = []
             actor_pulse_id = ""
             actor_report_ids: List[str] = []
             actor_several_actor_pulses: List[str] = []
@@ -4387,9 +4386,10 @@ class MISPToNeo4jSync:
                     if isinstance(parsed, dict):
                         # 2026-10: list-valued keys accept only lists (``_meta_list``).
                         uses_techniques = _meta_list(parsed, "t")
-                        # 2026-10: pulse-level ids ("rt") and the pulse id ("pid")
-                        # written by MISPWriter._technique_meta.
-                        reported_techniques = [str(x) for x in _meta_list(parsed, "rt")]
+                        # 2026-10: the pulse id ("pid") and the pulses de-duplication folded ("rids"), written by
+                        # MISPWriter._technique_meta, for the same-run pairing. 2026-11-30 (build spec L4-2): the
+                        # pulse-level technique ids ("rt") stay in MISP and are not read: build_relationships step 1c
+                        # takes a node's techniques from its open reports.
                         actor_pulse_id = str(parsed.get("pid") or "").strip()
                         actor_report_ids = [str(x).strip() for x in _meta_list(parsed, "rids") if str(x).strip()]
                         actor_several_actor_pulses = [
@@ -4469,7 +4469,6 @@ class MISPToNeo4jSync:
                 "deprecated": _extract_deprecated_tag(tags),  # 2026-10: ATT&CK x_mitre_deprecated
                 "description": actor_description,
                 "uses_techniques": uses_techniques,
-                "reported_techniques": reported_techniques,
                 "pulse_id": actor_pulse_id,
                 "report_ids": actor_report_ids,
                 "several_actor_pulses": actor_several_actor_pulses,
@@ -4521,7 +4520,6 @@ class MISPToNeo4jSync:
 
             raw_comment = attr.get("comment", "") or ""
             uses_techniques: List[str] = []
-            reported_techniques: List[str] = []
             malware_pulse_id = ""
             malware_report_ids: List[str] = []
             malware_several_actor_pulses: List[str] = []
@@ -4543,8 +4541,8 @@ class MISPToNeo4jSync:
                     # keys accept only lists (``{"t": "T1059"}`` gave ['T', '1', '0', '5', '9']).
                     meta = _meta_object(json.loads(json_part), "MITRE_USES_TECHNIQUES", attr_misp_uuid)
                     uses_techniques = [str(x) for x in _meta_list(meta, "t")]
-                    # 2026-10: pulse-level ids ("rt") + pulse id ("pid"), see MISPWriter._technique_meta.
-                    reported_techniques = [str(x) for x in _meta_list(meta, "rt")]
+                    # 2026-10: the pulse id ("pid") and the folded pulses ("rids"), see MISPWriter._technique_meta,
+                    # for the same-run pairing. 2026-11-30 (build spec L4-2): "rt" stays in MISP and is not read.
                     malware_pulse_id = str(meta.get("pid") or "").strip()
                     malware_report_ids = [str(x).strip() for x in _meta_list(meta, "rids") if str(x).strip()]
                     malware_several_actor_pulses = [str(x).strip() for x in _meta_list(meta, "sap") if str(x).strip()]
@@ -4631,7 +4629,6 @@ class MISPToNeo4jSync:
                 # 2026-10: tlp:<level> tag → n.tlp; a curated attribute leaves the node's own TLP
                 "tlp": "" if curated_claims is not None else _extract_tlp_tag(tags, attr_misp_uuid),
                 "uses_techniques": uses_techniques,
-                "reported_techniques": reported_techniques,
                 "pulse_id": malware_pulse_id,
                 "report_ids": malware_report_ids,
                 "several_actor_pulses": malware_several_actor_pulses,

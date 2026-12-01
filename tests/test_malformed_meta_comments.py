@@ -116,7 +116,7 @@ def test_malware_with_a_non_object_meta_keeps_the_description(payload, caplog):
     with caplog.at_level(logging.WARNING):
         item, _ = _syncer().parse_attribute(_malware(f"MITRE_USES_TECHNIQUES:{payload}\nBanking trojan."), _MITRE_EVENT)
     assert item is not None and item["name"] == "Emotet"
-    assert item["uses_techniques"] == [] and item["reported_techniques"] == []
+    assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
     assert item["description"] == "Banking trojan."
     assert any("[META] MITRE_USES_TECHNIQUES" in r.message and UUID in r.message for r in caplog.records)
 
@@ -126,13 +126,13 @@ def test_malware_string_technique_list_is_not_split_into_characters():
         _malware('MITRE_USES_TECHNIQUES:{"t":"T1059","rt":"T1566","rids":"p2"}\nBanking trojan.'), _MITRE_EVENT
     )
     assert item["uses_techniques"] == [], "was ['T', '1', '0', '5', '9']"
-    assert item["reported_techniques"] == []
+    assert "reported_techniques" not in item  # 2026-11-30 (build spec L4-2): rt is not read
     assert item.get("report_ids") in (None, [])
 
     item, _ = _syncer().parse_attribute(
         _malware('MITRE_USES_TECHNIQUES:{"t":["T1059","T1071"],"rt":["T1566"]}\nBanking trojan.'), _MITRE_EVENT
     )
-    assert item["uses_techniques"] == ["T1059", "T1071"] and item["reported_techniques"] == ["T1566"]
+    assert item["uses_techniques"] == ["T1059", "T1071"] and "reported_techniques" not in item
     assert item["description"] == "Banking trojan."
 
 
@@ -145,7 +145,7 @@ def test_actor_string_lists_are_ignored():
         "Tag": [],
     }
     item, _ = _syncer().parse_attribute(attr, _MITRE_EVENT)
-    assert item["uses_techniques"] == [] and item["reported_techniques"] == []
+    assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
     assert item["uses_malware"] == [] and item["uses_tools"] == []
     assert item["description"] == "Russian group."
 
@@ -196,7 +196,7 @@ def test_technique_lists_of_actors_malware_and_tools_keep_only_scalars():
         "Tag": [],
     }
     item, _ = _syncer().parse_attribute(actor, _MITRE_EVENT)
-    assert item["uses_techniques"] == ["T1059"] and item["reported_techniques"] == ["T1059"]
+    assert item["uses_techniques"] == ["T1059"] and "reported_techniques" not in item  # 2026-11-30: rt is not read
 
     actor["comment"] = f"MITRE_USES_TECHNIQUES:{noisy}\nRussian group."  # the older bare-list form
     item, _ = _syncer().parse_attribute(actor, _MITRE_EVENT)

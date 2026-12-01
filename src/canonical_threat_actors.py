@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from link_tlp import OTX_FEED
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list
 
@@ -108,26 +109,45 @@ def actor_identities(names: Iterable[Any], reference: Optional[CanonicalReferenc
     return frozenset(actors)
 
 
-# 2026-10: the OTX pulses whose actors are several actors, as the graph records them: a pulse's actors
-# are the ThreatActor nodes whose ``pulse_ids`` hold it (``build_relationships`` step 2d, the acceptance
-# check). This finds the pulses a baseline wrote; on regular updates MISP drops an actor it already
-# holds, so the OTX collector decides it per pulse instead (``several_actor_pulses``). One row always:
-# ``reports`` (the pulses naming two or more nodes, with the names) and ``pulses`` (how many pulses any
-# actor records), so an empty answer is a failed read, not "no such pulse".
-# The lists are read through ``as_list``: the actor alias merge's APOC ``combine`` stores two equal
-# one-element lists as a plain string until its normalising statement runs.
+# The ``r.source_refs`` entry of an OTX pulse (``source_registry.format_source_ref``).
+OTX_REPORT_REF_PREFIX = "alienvault_otx:"
+
+# 2026-10: the OTX pulses whose actors are several actors, as the graph records them (``build_relationships`` step 2d,
+# the acceptance check). This finds the pulses a baseline wrote; on regular updates MISP drops an actor it already
+# holds, so the OTX collector decides it per pulse instead (``several_actor_pulses``). One row always: ``reports`` (the
+# pulses naming two or more nodes, with the names) and ``pulses`` (how many pulses name an actor), so an empty answer
+# is a failed read, not "no such pulse".
+# 2026-11-30 (build spec L4-3): a pulse's actors are the union of two sets of ``{pulse id, actor name}`` rows, then
+# grouped per pulse as before: (a) the actors an ``alienvault_otx`` report links with an EdgeGuard ``REPORTS_ACTOR``,
+# at every level (the list only removes attributions, so a restricted report counts too; the build and the acceptance
+# check log counts only), and (b) the pulses on the actors' ``alienvault_otx`` ``SOURCED_FROM`` edges (``source_refs``,
+# the pulse id and the run's other pulses of each actor attribute MISP stored), at every level. (b) supplies a pulse
+# the report layer does not link to the actor (its record has no report node, or its report no longer names the
+# actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. For a
+# covered actor (``link_tlp.otx_node_covered``) every such pulse is a row of (a) already. The refs are read through
+# ``as_list`` (a scalar from an older writer is one ref).
 REPORT_ACTORS_QUERY = (
-    "MATCH (a:ThreatActor) WHERE size(" + as_list("a.pulse_ids") + ") > 0 "
-    "UNWIND " + as_list("a.pulse_ids") + " AS pid WITH pid, collect(DISTINCT a.name) AS names "
+    "CALL () { "
+    "MATCH (rp:ThreatReport)-[ra:REPORTS_ACTOR]->(a:ThreatActor) WHERE ra.edgeguard_managed = true "
+    f'AND toString(rp.record_ref) STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+    f'RETURN substring(rp.record_ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name '
+    "UNION "
+    f'MATCH (a:ThreatActor)-[sf:SOURCED_FROM]->(s:Source) WHERE s.source_id = "{OTX_FEED}" '
+    "UNWIND " + as_list("sf.source_refs") + " AS ref WITH a, toString(ref) AS ref "
+    f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+    f'RETURN substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid, a.name AS name '
+    "} "
+    "WITH pid, collect(DISTINCT name) AS names "
     "WITH collect(CASE WHEN size(names) > 1 THEN {pid: pid, names: names} END) AS reports, count(pid) AS pulses "
     "RETURN reports, pulses"
 )
 # 2026-10: the pulses the OTX collector judged, with this reference, to name several actors, as the
 # indicators record them (``Indicator.several_actor_pulses``, accumulated by the sync from
-# ``OTX_META.sap``). REPORT_ACTORS_QUERY learns such a pulse only from the actors' ``pulse_ids``, which
-# MISP's cross-event de-duplication leaves incomplete: MISP does not push an actor again that it already
-# holds, so a pulse that named one actor when its pairs were written and was later edited to name several
-# is on no actor's ``pulse_ids`` as a pulse of several, and its pairs stayed linkable. MISP does not push
+# ``OTX_META.sap``). Before 2026-11-30 REPORT_ACTORS_QUERY learned such a pulse only from the actors'
+# ``pulse_ids``, which MISP's cross-event de-duplication left incomplete: MISP does not push an actor again
+# that it already holds, so a pulse edited to name several actors after its pairs were written was on no
+# actor's ``pulse_ids`` as a pulse of several. It now reads the report links too, which follow the pulse's
+# record when it is revised; the marks stay a second source. MISP does not push
 # an IOC it holds again either: the mark reaches the indicators through the pulse's new IOCs only. The
 # writer adds no mark to a stored copy (2026-10: MISP keeps what the sources said), so a pulse whose IOCs
 # MISP all holds is marked on no indicator, a known limit to be closed by a per-pulse MISP record. A mark
@@ -138,8 +158,6 @@ INDICATOR_MARKED_REPORTS_QUERY = (
     'UNWIND i.several_actor_pulses AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
     "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
 )
-# The ``r.source_refs`` entry of an OTX pulse (``source_registry.format_source_ref``).
-OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # What ``r.sources`` holds on a same-pulse attribution: the feed, or on graphs built before 2026-10-14
 # the evidence name the link carried there.
 REPORT_ATTRIBUTION_FEEDS = ("alienvault_otx", "otx_pulse")

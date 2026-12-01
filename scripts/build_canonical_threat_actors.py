@@ -112,7 +112,8 @@ The build prints the counts, the rule effects and every override decision. With
   with ``--unresolved-out``.
 
 ``--export-graph-actors PATH`` reads every ``ThreatActor`` node over the Neo4j HTTP Query API v2
-in read mode: name, aliases, sources, relationship count, pulse count and malware names. For an
+in read mode: name, aliases, sources, relationship count, pulse count (the open OTX pulses whose report names the
+actor: its ``pulse_ids``, which ``build_relationships`` step 1c sets from the report links) and malware names. For an
 ATT&CK node it also reads the record MITRE delivered (its SOURCED_FROM edge to the ATT&CK source):
 the delivered aliases (``attack_aliases``) and the ATT&CK group id: the node's ``mitre_id``, else the
 delivered record's ``mitre_id``, else the id the delivered description links to, else the id the node's
@@ -2020,7 +2021,9 @@ def format_report(report: Mapping[str, Any], top: int = 50) -> str:
 # the text of the feed merged last there, so the group link is read from the delivered record first.
 # The group id itself is the node's ``mitre_id`` (set on every write of an ATT&CK attribute that carries
 # it), else the delivered record's; the description links hold it only on an older record, since the sync
-# strips a description's markup (``text_caps``).
+# strips a description's markup (``text_caps``). ``pulses`` counts the node's ``pulse_ids``: the open OTX pulses whose
+# report names the actor (2026-11-30, build spec L4-4: ``build_relationships`` step 1c; a restricted pulse is not
+# counted).
 _EXPORT_CYPHER = """
 MATCH (a:ThreatActor)
 OPTIONAL MATCH (a)-[sf:SOURCED_FROM]->(:Source {source_id: $mitre_source})

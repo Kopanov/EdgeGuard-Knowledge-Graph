@@ -4483,11 +4483,11 @@ class Neo4jClient:
             # accumulating list — MITRE groups carry up to 130 `uses_techniques` (27/172 exceed 50) and
             # the writer sends up to 400 (`_technique_meta`), so the node kept the first 50 and ~670
             # `mitre_explicit` edges could never exist. Technique / software / report lists get their
-            # own ceilings (≥ the writer's caps); `aliases` and the rest keep 50.
+            # own ceilings (≥ the writer's caps); `aliases` and the rest keep 50. 2026-11-30 (build spec L4-2): no
+            # writer here sends ``pulse_ids`` or ``reported_techniques`` any more; ``build_relationships`` step 1c
+            # sets them from the report links.
             _ARRAY_ITEM_CAPS = {
                 "uses_techniques": 512,
-                "reported_techniques": 512,
-                "pulse_ids": 512,
                 "uses_malware": 256,
                 "uses_tools": 256,
             }
@@ -4497,10 +4497,6 @@ class Neo4jClient:
                     "malware_types",
                     "uses_techniques",
                     "tactic_phases",
-                    # 2026-10: pulse-level technique ids and source-report ids
-                    # accumulate across pulses like the other list props.
-                    "reported_techniques",
-                    "pulse_ids",
                     "uses_malware",
                     "uses_tools",
                 }
@@ -5665,18 +5661,15 @@ class Neo4jClient:
         # MITRE ATT&CK STIX ``uses`` edges (technique IDs), via collector + MISP MITRE_USES_TECHNIQUES comment
         uses_techniques = data.get("uses_techniques", [])
 
+        # 2026-11-30 (build spec L4-2): no ``reported_techniques`` and no ``pulse_ids``. MISP keeps a pulse's
+        # techniques and pulse id on the attribute, but the attribute of a later pulse is a copy MISP never stores, so
+        # the lists drifted from the pulses; ``build_relationships`` step 1c sets both from the report links (the open
+        # OTX reports that name the node). The sync still reads ``pid`` and ``rids`` for the same-run pairing.
         extra_props: Dict[str, Any] = {
             "malware_types": malware_types,
             "aliases": aliases,
             "uses_techniques": uses_techniques,
-            # 2026-10: pulse-level technique ids (OTX) are kept apart from MITRE's
-            # explicit list so build_relationships can label the edges honestly.
-            "reported_techniques": data.get("reported_techniques", []) or [],
         }
-        if data.get("pulse_id"):
-            # Source-report provenance: every OTX pulse that mentioned this malware
-            # (incl. the extra pulses de-duplication folded into ``report_ids``).
-            extra_props["pulse_ids"] = [str(data["pulse_id"])] + [str(x) for x in (data.get("report_ids") or []) if x]
         # 2026-11: the ATT&CK software id (S####) of a MITRE record, as on Tool nodes; the name stays the key.
         attack_id = nonempty_graph_string(data.get("mitre_id"))
         if attack_id:
@@ -5736,17 +5729,14 @@ class Neo4jClient:
         # extracted from the ATT&CK STIX relationships bundle by the MITRE collector.
         uses_techniques = data.get("uses_techniques", [])
 
+        # 2026-11-30 (build spec L4-2): no ``reported_techniques`` and no ``pulse_ids``, as in ``merge_malware``.
         extra_props: Dict[str, Any] = {
             "aliases": aliases,
             "uses_techniques": uses_techniques,
-            # 2026-10: see merge_malware — reported (pulse-level) ids stay separate.
-            "reported_techniques": data.get("reported_techniques", []) or [],
             # 2026-10 (R6): MITRE group → software claims → USES_MALWARE / USES_TOOL (build_relationships 2b/2c)
             "uses_malware": data.get("uses_malware", []) or [],
             "uses_tools": data.get("uses_tools", []) or [],
         }
-        if data.get("pulse_id"):
-            extra_props["pulse_ids"] = [str(data["pulse_id"])] + [str(x) for x in (data.get("report_ids") or []) if x]
         # 2026-11: the ATT&CK group id (G####) of a MITRE record; the name stays the key.
         attack_id = nonempty_graph_string(data.get("mitre_id"))
         if attack_id:

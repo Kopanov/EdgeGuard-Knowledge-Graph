@@ -67,8 +67,10 @@ EdgeGuard is a **Graph-Augmented xAI Threat Intelligence System** for edge infra
 │     Actor → Technique (EMPLOYS_TECHNIQUE, MITRE explicit),  │
 │     Malware/Tool → Technique (IMPLEMENTS_TECHNIQUE, MITRE), │
 │     Indicator → Technique (USES_TECHNIQUE, OTX attack_ids), │
-│     Actor/Malware → Technique from OTX pulse ids            │
+│     Actor/Malware → Technique from the OTX report links     │
 │     (EMPLOYS/IMPLEMENTS_TECHNIQUE, otx_pulse 0.6),          │
+│     Actor/Malware pulse_ids, reported_techniques from the   │
+│     open OTX reports that name them (step 1c),              │
 │     malware_family name match → Malware (INDICATES, 0.8),   │
 │     CVE-tag EXPLOITS, sector edges — no event co-occurrence │
 │  2. enrichment_jobs — Vulnerability↔CVE bridge, actor alias │
@@ -146,7 +148,7 @@ All zone values are validated against `VALID_ZONES` in `config.py` before any wr
 
 The edge types distinguish **attribution** (an actor employs a TTP) from **capability** (malware or a tool implements a TTP), which matters for both Cypher query clarity and GraphRAG retrieval. The node property **`uses_techniques`** keeps its name because it is a STIX-side serialization field.
 
-The MITRE collector populates **`uses_techniques: [T1059, ...]`** on each **ThreatActor**, **Malware**, and **Tool** item; malware IDs round-trip through MISP via the **`MITRE_USES_TECHNIQUES:`** attribute comment (same idea as **`NVD_META:`** for CVEs). The OTX collector puts a pulse's `attack_ids` on its malware/actor items as **`reported_techniques`** (JSON key `rt`, with the pulse id as `pid`) — never as `uses_techniques`. The graph takes a pulse's techniques from its report record instead: `build_relationships.py` steps 5b and 6b link an actor or a malware to a technique when one OTX report states both through its report links (`EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE`, `match_type='otx_pulse'`, 0.6, never `mitre_explicit`); the link names exactly the reports that state it, each by its level ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-provenance-who-asserts-a-link), "OTX technique links"). `build_relationships.py` matches `WHERE t.mitre_id IN coalesce(node.uses_techniques, [])` per label, writing the appropriate specialized edge type. Edge confidence **`0.95`**, **`match_type = 'mitre_explicit'`**.
+The MITRE collector populates **`uses_techniques: [T1059, ...]`** on each **ThreatActor**, **Malware**, and **Tool** item; malware IDs round-trip through MISP via the **`MITRE_USES_TECHNIQUES:`** attribute comment (same idea as **`NVD_META:`** for CVEs). The OTX collector puts a pulse's `attack_ids` on its malware/actor items as **`reported_techniques`** (JSON key `rt`, with the pulse id as `pid`) — never as `uses_techniques`. The graph takes a pulse's techniques from its report record instead: `build_relationships.py` steps 5b and 6b link an actor or a malware to a technique when one OTX report states both through its report links (`EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE`, `match_type='otx_pulse'`, 0.6, never `mitre_explicit`); the link names exactly the reports that state it, each by its level ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-provenance-who-asserts-a-link), "OTX technique links"). The node's own `reported_techniques` and `pulse_ids` come from the report links as well (step 1c): the ids of the open reports that name the node and the technique ids they state, no tactic id; the sync no longer writes them ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#evidence-labels-report-provenance-tlp)). `build_relationships.py` matches `WHERE t.mitre_id IN coalesce(node.uses_techniques, [])` per label, writing the appropriate specialized edge type. Edge confidence **`0.95`**, **`match_type = 'mitre_explicit'`**.
 
 ---
 
@@ -533,6 +535,7 @@ _Last updated: 2026-11-30_
 
 ## History
 
+- 2026-11-30 — OTX node lists: a node's `reported_techniques` and `pulse_ids` come from the open OTX reports that name it (build step 1c); the sync no longer writes them. The post-sync diagram names step 1c.
 - 2026-11-30 — OTX technique links: steps 5b and 6b derive the `otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` links from the report links of one OTX report, not from `reported_techniques`, which stays in MISP (`rt`).
 - 2026-11-29 — Curated claims: each claim's level is in `r.claim_tlps` and a link's `r.tlp` is the least level of its assertions; it was the package's level on every link a claim touched.
 - 2026-11-28 — Nodes: `Vulnerability` is ResilMesh's finding; EdgeGuard writes none.

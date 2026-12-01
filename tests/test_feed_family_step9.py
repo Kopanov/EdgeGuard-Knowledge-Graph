@@ -56,7 +56,8 @@ class _Client:
         if query == fr.CYPHER_MALWARE_NAMES_READ:
             return [dict(r) for r in self.malware]
         # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-        return [{"count": 0, "c": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
+        keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
+        return [{"count": 0, "c": 0, **dict.fromkeys(keys, 0)}]
 
 
 def _steps(monkeypatch, client: _Client) -> Dict[str, Any]:
