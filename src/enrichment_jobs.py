@@ -1451,6 +1451,8 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "zone": "combine",
     "tags": "combine",
     "uses_techniques": "combine",
+    # 2026-11-30 (build spec L4-4): ``reported_techniques`` and ``pulse_ids`` hold open reports only (build step 1c),
+    # so the union of two nodes' lists stays open-only; the next build writes the recompute, sorted
     "reported_techniques": "combine",
     # 2026-10: the software lists (ATT&CK ``uses`` and pulse families) were "discard" by the
     # wildcard, so a folded duplicate's claims were lost from the canonical node

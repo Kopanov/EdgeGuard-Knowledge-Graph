@@ -999,6 +999,24 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
                     "held_examples": [],
                 }
             ]
+    # 2026-11-30, check 19c (build spec L4, N7): every node's lists name the recompute's ids; no node held.
+    for label, nodes in (("ThreatActor", 619), ("Malware", 3253)):
+        if s == link_tlp.otx_node_lists_query(label):
+            assert sorted(params["link_levels"]) == _GREEN_REFS
+            return [
+                {
+                    "nodes": nodes,
+                    "held": 0,
+                    "kept": 0,
+                    "stale": 0,
+                    "pulse_ids_differ": 0,
+                    "reported_techniques_differ": 0,
+                    "differ": 0,
+                    "examples": [],
+                    "held_examples": [],
+                    "kept_examples": [],
+                }
+            ]
         if s == link_tlp.feed_link_level_rows_query(label):
             if label == "Malware":
                 return []
@@ -1061,7 +1079,7 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [dict(_INDICATOR_CVE_ROW)]
     if "AS indicates_other_targets" in s:
         return [{"indicates_other_targets": 0}]
-    if "AS pid WITH pid, collect(DISTINCT a.name) AS names" in s:
+    if "WITH pid, collect(DISTINCT name) AS names" in s:  # REPORT_ACTORS_QUERY (2026-11-30: two sets)
         return [{"reports": [dict(x) for x in _REPORT_ACTOR_ROWS], "pulses": 1530}]
     if "UNWIND i.several_actor_pulses AS pid" in s:
         return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
@@ -1216,6 +1234,15 @@ class TestHealthyBaselinePasses:
     def test_all_mandatory_checks_pass_on_a_correct_graph(self, vfb, monkeypatch):
         rep = _run(vfb, monkeypatch)
         assert rep.failed == [], [c["check"] for c in rep.failed]
+
+    def test_19c_judges_the_node_lists_of_a_correct_graph(self, vfb, monkeypatch):
+        """2026-11-30 (build spec L4): check 19c runs in a full run, judges the 619 + 3,253 nodes and passes; its
+        warning check is not exercised (no node held)."""
+        rep = _run(vfb, monkeypatch)
+        main = _check(rep, "otx_node_report_lists")
+        assert main["ok"] is True and main["mandatory"] is True and main["detail"]["judged_nodes"] == 3872
+        held = _check(rep, "otx_node_lists_on_held_nodes")
+        assert held["ok"] is None and held["mandatory"] is False
 
     def test_optional_ics_checks_are_informational_unless_required(self, vfb, monkeypatch):
         rep = _run(vfb, monkeypatch)
@@ -2356,7 +2383,7 @@ class TestAttributionFromSingleActorReports:
         # Nothing to judge: a pass would be vacuous.
         def unrecorded(marks):
             def override(st, rows):
-                if "AS pid WITH pid, collect(DISTINCT a.name) AS names" in st:
+                if "WITH pid, collect(DISTINCT name) AS names" in st:  # REPORT_ACTORS_QUERY
                     return [{"reports": [], "pulses": 0}]
                 if "UNWIND i.several_actor_pulses AS pid" in st:
                     return [{"pulses": marks, "indicators": len(marks)}]

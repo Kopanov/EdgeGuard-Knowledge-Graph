@@ -56,6 +56,7 @@ class _Client:
                 "pulses": [],
                 "indicators": 0,
                 **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
+                **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0),  # 2026-11-30: step 1c's counts
             }
         ]
 
@@ -338,6 +339,7 @@ class _RunClient:
                 "pulses": [],
                 "indicators": 0,
                 **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
+                **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0),  # 2026-11-30: step 1c's counts
             }
         ]
 

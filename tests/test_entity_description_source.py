@@ -458,7 +458,8 @@ class TestSyncedDescription:
         assert "\n" not in attr["comment"]
         item = synced(attr, "alienvault_otx")
         assert item["description"] == ""
-        assert item["reported_techniques"] == KATARU_IDS
+        # 2026-11-30 (build spec L4-2): the block's "rt" stays in MISP; the sync reads the pulse id only
+        assert "reported_techniques" not in item and '"rt"' in attr["comment"]
         assert item["pulse_id"] == KATARU_PULSE["id"]
 
     @pytest.mark.parametrize("name", ["KATARU", "JeetBot"])
@@ -487,7 +488,8 @@ class TestSyncedDescription:
         assert text_after_block(attr) == REPORT_TEXT
         item = synced(attr, "alienvault_otx")
         assert item["description"] == ""
-        assert item["reported_techniques"] == ["T1566.001", "T1059.001"], "the block is still read"
+        # 2026-11-30 (build spec L4-2): the block is still read for its pulse id; "rt" stays in MISP
+        assert "reported_techniques" not in item and item["pulse_id"]
 
     @pytest.mark.parametrize("kind", ["actor", "malware", "tool", "technique"])
     def test_a_block_that_does_not_parse_gives_none(self, kind):

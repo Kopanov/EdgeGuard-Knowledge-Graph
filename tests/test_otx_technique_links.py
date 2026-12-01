@@ -45,6 +45,8 @@ REL = {"ThreatActor": "EMPLOYS_TECHNIQUE", "Malware": "IMPLEMENTS_TECHNIQUE"}
 REPORT_LINK = {"ThreatActor": "REPORTS_ACTOR", "Malware": "REPORTS_MALWARE"}
 # The removal count of steps 5b and 6b with nothing to remove.
 ZERO_REMOVAL = dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0)
+# 2026-11-30 (build spec L4-1): step 1c's counts (nothing to recompute)
+ZERO_NODE_LISTS = dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0)
 
 
 def _squash(text: str) -> str:
@@ -88,6 +90,7 @@ class _Client:
                 "pairs": 0,
                 "restricted": 0,
                 **ZERO_REMOVAL,
+                **ZERO_NODE_LISTS,
             }
         ]
 

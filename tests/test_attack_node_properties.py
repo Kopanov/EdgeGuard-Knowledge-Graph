@@ -357,7 +357,9 @@ class _StepClient:
         # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
         import build_relationships
 
-        return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._REMOVAL_COUNT_KEYS, 0)}]
+        # (and step 1c's counts: nothing to recompute)
+        keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
+        return [{"c": 0, "count": 0, **dict.fromkeys(keys, 0)}]
 
 
 class TestTheStep:

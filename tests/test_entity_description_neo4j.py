@@ -159,7 +159,9 @@ def test_otx_records_as_synced_since_2026_10_write_no_description(client, raw_dr
     assert client.merge_malware(kataru, source_id="alienvault_otx")
     node = _node(raw_driver, "kataru")
     assert "description" not in node, "an OTX-only family shows no description"
-    assert sorted(node["reported_techniques"]) == sorted(KATARU_IDS), "the record merged"
+    assert "alienvault_otx" in node["source"], "the record merged"
+    # 2026-11-30 (build spec L4-2): the sync writes neither OTX list; build step 1c sets both from the report links
+    assert "reported_techniques" not in node and "pulse_ids" not in node and KATARU_IDS
 
 
 def test_the_real_kataru_attribute_of_2026_10_09_writes_no_description(client, raw_driver):
