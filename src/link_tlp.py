@@ -758,7 +758,7 @@ def otx_technique_supported_query(label: str) -> str:
 # by one of its technique links has no written report that links it, and a held node's stored lists could name a
 # pulse that is no longer open (a deleted record counts as amber) or no longer names it. The recompute reads only the
 # reports that exist and link the node, so it fails closed; held nodes are counted. While the ``alienvault_otx`` feed has
-# no report node (``feed_has_report_nodes``, build spec 0.1 and O-7: its refs keep their write level, a missing report
+# no report node (``OTX_NODE_LISTS_JUDGED``, build spec 0.1 and O-7: its refs keep their write level, a missing report
 # node means no deleted record), step 1c writes no list and check 19c judges none: every node keeps the lists it has
 # and is counted as ``kept`` (fix review, 2026-11-30). Ids only, double quotes only.
 
@@ -766,10 +766,10 @@ def otx_technique_supported_query(label: str) -> str:
 # used when it wrote these lists).
 OTX_NODE_LIST_LABELS: Tuple[str, ...] = ("ThreatActor", "Malware")
 OTX_NODE_LIST_MAX = 512
-# Cypher: whether step 1c judges and writes the node lists at all: the ``alienvault_otx`` feed has a report node.
-# Without one the recompute would read no report and set every list to none, while the feed's refs keep their write
-# level (build spec 0.1, O-7, M5.1).
-OTX_NODE_LISTS_JUDGED = feed_has_report_nodes(f'"{OTX_FEED}"')
+# Cypher: whether step 1c judges and writes the node lists at all: the ``alienvault_otx`` feed has a report node (the
+# rule of ``FEEDS_WITH_NODES_QUERY``). Without one the recompute would read no report and set every list to none, while
+# the feed's refs keep their write level (build spec 0.1, O-7, M5.1).
+OTX_NODE_LISTS_JUDGED = f"EXISTS {{ MATCH (:{REPORT_LABELS[OTX_FEED]}) }}"
 # A technique id (``T`` and four digits, optionally ``.`` and three), the form ``report_links`` links: a tactic id
 # (``TA`` and four digits) and an invalid value never reach a node list (the report node keeps them, in
 # ``cited_tactic_ids`` and ``invalid_attack_ids``).

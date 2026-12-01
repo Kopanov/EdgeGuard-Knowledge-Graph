@@ -123,8 +123,8 @@ class TestTheStatements:
         (the outer selects no node; ``stale`` counts none) and 19c judges none (its counts leave them out); the nodes
         are counted as ``kept``, with up to 5 uuids."""
         judged = link_tlp.OTX_NODE_LISTS_JUDGED
-        assert judged == link_tlp.feed_has_report_nodes('"alienvault_otx"')
-        assert 'WHEN "alienvault_otx" THEN EXISTS { MATCH (:ThreatReport) }' in judged
+        assert judged == "EXISTS { MATCH (:ThreatReport) }", "the rule of FEEDS_WITH_NODES_QUERY for the OTX feed"
+        assert 'MATCH (n:ThreatReport) RETURN "alienvault_otx" AS feed' in link_tlp.FEEDS_WITH_NODES_QUERY
         assert br._node_list_outer(label).startswith(f"MATCH (n:{label}) WHERE {judged} AND ")
         count = br._node_list_count_query(label)
         assert f"{judged} AS _nl_judged " in count

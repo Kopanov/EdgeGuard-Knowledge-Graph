@@ -22,6 +22,7 @@ malware must be named by several reports. Same guards as ``tests/test_actor_alia
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import sys
@@ -37,7 +38,7 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from link_tlp_fixtures import acceptance_script, link_report, node_row, real_record, write_report_nodes  # noqa: E402
+from link_tlp_fixtures import link_report, node_row, real_record, write_report_nodes  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_otx_technique_links_neo4j import (  # noqa: E402  (the fixtures and helpers of the technique-link tests)
     A2,
@@ -68,6 +69,22 @@ STEP_2D = (
     "Malware → ThreatActor (same pulse): removed, resting on pulses naming several actors",
     "Malware → ThreatActor (same pulse): pulses naming several actors dropped from provenance",
 )
+
+
+_VFB: Dict[str, Any] = {}
+
+
+def acceptance_script() -> Any:
+    """The acceptance script ``scripts/verify_fresh_baseline.py`` as a module (loaded once)."""
+    if "module" not in _VFB:
+        spec = importlib.util.spec_from_file_location(
+            "verify_fresh_baseline_l4", TESTS.parent / "scripts" / "verify_fresh_baseline.py"
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _VFB["module"] = module
+    return _VFB["module"]
 
 
 def _pid(ref: str) -> str:
@@ -459,13 +476,15 @@ def test_1c_runs_before_2d_and_an_amber_pulse_naming_two_actors_only_removes(cli
         f"CREATE (:Indicator:{LABEL} {{indicator_type: 'domain', value: 'l4.it.example', uuid: 'u-i-l4', "
         "edgeguard_managed: true, tlp: 'white', pulse_malware_actor_pairs: ['kazuar::turla']})",
     )
+    # An attribution an earlier run of step 2d wrote from A. Step 2d's removal reads a link's pulses in
+    # ``source_refs`` (``canonical_threat_actors.attribution_reports_cypher``), so the link names A there.
     _run(
         raw_driver,
         f"MATCH (m:Malware:{LABEL} {{name: 'pterolnk'}}), (a:ThreatActor:{LABEL} {{name: 'gamaredon group'}}) "
         "CREATE (m)-[:ATTRIBUTED_TO {match_type: 'otx_pulse', confidence_score: 0.6, edgeguard_managed: true, "
-        "sources: [], source_refs: [], misp_event_ids: [], restricted_refs: [$entry], restricted_event_ids: ['506'], "
-        "tlp: 'amber', src_uuid: m.uuid, trg_uuid: a.uuid}]->(a)",
-        entry=f"amber|{A}",
+        "sources: ['alienvault_otx'], source_refs: [$ref], misp_event_ids: ['506'], "
+        "src_uuid: m.uuid, trg_uuid: a.uuid}]->(a)",
+        ref=A,
     )
     reference = cta.load_canonical_reference()
     assert len(cta.actor_identities(["turla", "gamaredon group"], reference)) == 2
