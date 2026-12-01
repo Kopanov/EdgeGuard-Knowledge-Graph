@@ -1,6 +1,7 @@
 """The OTX node lists on a real Neo4j (2026-11-30, build spec L4: L4-T4 to L4-T10, L4-T2 on a graph, and the cases
 the completeness pass of 2026-12-01 added: every level that is not open, a node no report names any more, the actor
-export of ``scripts/build_canonical_threat_actors.py``).
+export of ``scripts/build_canonical_threat_actors.py``), and one strict xfail outside the node lists: step 2d does not yet
+remove an attribution the sync wrote from an amber pulse that names two actors.
 
 Step 1c of ``build_relationships`` sets a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` from the
 report links, on every node it judges, covered by the report layer or not (none while the OTX feed has no report
@@ -507,6 +508,73 @@ def test_1c_runs_before_2d_and_an_amber_pulse_naming_two_actors_only_removes(cli
     assert _pid(A) not in text, "the amber pulse's id is never logged"
 
 
+def _require(condition: bool, reason: str) -> None:
+    """A precondition of a strict xfail test: ``pytest.fail`` is no ``AssertionError``, so a broken precondition fails
+    the test instead of counting as the expected failure."""
+    if not condition:
+        pytest.fail(reason)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "Known limit of step 2d, not of the node lists: its removal reads a link's pulses in source_refs only "
+        "(attribution_reports_cypher), and the sync writes an amber pulse into restricted_refs. The planned "
+        "ATTRIBUTED_TO link compiler covers it; this test then passes and the mark goes."
+    ),
+)
+def test_2d_removes_a_sync_attribution_resting_only_on_an_amber_pulse_naming_two_actors(
+    client, raw_driver, monkeypatch, caplog
+):
+    """The link in the shape the sync writes (``create_misp_relationships_batch``: the amber pulse A goes to
+    ``restricted_refs``). A named one actor when the sync wrote the link and names two now. ``REPORT_ACTORS_QUERY``
+    returns A, so step 2d should remove the attribution resting on A alone. It does not yet (strict xfail, so a fix
+    shows). The preconditions use ``_require``, so only the last assertion can be the expected failure."""
+    _reports(client, raw_driver, [W, A])
+    _done(raw_driver, [W, A])
+    _node(raw_driver, "Malware", "pterolnk")
+    for name in ("turla", "gamaredon group"):
+        _node(raw_driver, "ThreatActor", name)
+        _names(raw_driver, A, "ThreatActor", name)
+    row = {
+        "rel_type": "ATTRIBUTED_TO",
+        "from_type": "Malware",
+        "from_key": {"name": "pterolnk"},
+        "to_type": "ThreatActor",
+        "to_key": {"name": "gamaredon group"},
+        "confidence": 0.6,
+        "match_type": "otx_pulse",
+        "source": "alienvault_otx",
+        "source_refs": [A],
+        "misp_event_id": "506",
+        "tlp": "amber",
+    }
+    written = client.create_misp_relationships_batch([row], link_levels=client.read_link_levels().as_param())
+    _require(written.failed == 0, f"the sync's writer failed: {written}")
+    pattern = f"MATCH (m:Malware:{LABEL})-[r:ATTRIBUTED_TO]->(a:ThreatActor:{LABEL}) "
+    shape = _run(
+        raw_driver,
+        pattern + "RETURN r.source_refs AS refs, r.restricted_refs AS restricted, r.match_type AS mt, r.tlp AS tlp",
+    )
+    _require(
+        shape == [{"refs": [], "restricted": [f"amber|{A}"], "mt": "otx_pulse", "tlp": "amber"}],
+        f"the sync's shape: A in restricted_refs only ({shape})",
+    )
+    (actors,) = _run(raw_driver, cta.REPORT_ACTORS_QUERY)
+    named = {r["pid"]: sorted(r["names"]) for r in actors["reports"]}
+    _require(named == {_pid(A): ["gamaredon group", "turla"]}, f"REPORT_ACTORS_QUERY returns A: {named}")
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        try:
+            _build(monkeypatch, NODE_LIST_STEPS + STEP_2D)
+        except AssertionError as e:
+            pytest.fail(f"the build failed: {e}")
+    _require("[ATTRIBUTION] 1 pulse(s) name several actors" in caplog.text, "step 2d read A as naming several actors")
+    left = _run(raw_driver, pattern + "RETURN m.name AS m, a.name AS a")
+    assert left == [], "the attribution resting on the amber pulse alone is removed"
+
+
 # --------------------------------------------------------------------------- L4-T8
 
 
@@ -730,6 +798,8 @@ def _caller_2d_shared(client, raw_driver, monkeypatch, caplog) -> None:
         f"MATCH (m:Malware:{LABEL})-[r:ATTRIBUTED_TO]->(a:ThreatActor:{LABEL}) "
         "RETURN m.name AS m, a.name AS a, r.source_refs AS refs, r.restricted_refs AS restricted",
     )
+    # ``refs`` is the check here. Step 2d writes no ``restricted_refs`` (``_prov_set``), so ``restricted`` holds by
+    # construction today; it keeps A out of that list too once a link compiler writes both.
     assert links == [{"m": "e2e-m", "a": "e2e-a1", "refs": [W], "restricted": None}]
 
 

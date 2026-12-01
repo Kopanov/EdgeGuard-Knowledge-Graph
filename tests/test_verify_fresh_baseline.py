@@ -999,24 +999,6 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
                     "held_examples": [],
                 }
             ]
-    # 2026-11-30, check 19c (build spec L4, N7): every node's lists name the recompute's ids; no node held.
-    for label, nodes in (("ThreatActor", 619), ("Malware", 3253)):
-        if s == link_tlp.otx_node_lists_query(label):
-            assert sorted(params["link_levels"]) == _GREEN_REFS
-            return [
-                {
-                    "nodes": nodes,
-                    "held": 0,
-                    "kept": 0,
-                    "stale": 0,
-                    "pulse_ids_differ": 0,
-                    "reported_techniques_differ": 0,
-                    "differ": 0,
-                    "examples": [],
-                    "held_examples": [],
-                    "kept_examples": [],
-                }
-            ]
         if s == link_tlp.feed_link_level_rows_query(label):
             if label == "Malware":
                 return []
@@ -1036,6 +1018,24 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
                     "claim_tlps": ["amber|coreideas:c2", "white|misp_galaxy:g1"],
                     "tlp": None,
                 },
+            ]
+    # 2026-11-30, check 19c (build spec L4, N7): every node's lists name the recompute's ids; no node held.
+    for label, nodes in (("ThreatActor", 619), ("Malware", 3253)):
+        if s == link_tlp.otx_node_lists_query(label):
+            assert sorted(params["link_levels"]) == _GREEN_REFS
+            return [
+                {
+                    "nodes": nodes,
+                    "held": 0,
+                    "kept": 0,
+                    "stale": 0,
+                    "pulse_ids_differ": 0,
+                    "reported_techniques_differ": 0,
+                    "differ": 0,
+                    "examples": [],
+                    "held_examples": [],
+                    "kept_examples": [],
+                }
             ]
     return None
 
