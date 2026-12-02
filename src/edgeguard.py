@@ -1956,7 +1956,7 @@ def _print_report_record_lists(checkpoints: dict, source_filter: Optional[str] =
 
 def cmd_checkpoint_clear(args) -> int:
     """Clear baseline checkpoints (preserves incremental state by default)."""
-    from baseline_checkpoint import clear_checkpoint, get_baseline_status
+    from baseline_checkpoint import clear_checkpoint, get_baseline_status, load_checkpoint
 
     section("Clear Checkpoints")
 
@@ -1984,16 +1984,23 @@ def cmd_checkpoint_clear(args) -> int:
     source = getattr(args, "source", None)
     include_inc = getattr(args, "include_incremental", False)
 
-    status = get_baseline_status()
-    if not status:
+    all_status = get_baseline_status()
+    # With --source the count, the listing and the clear all cover that source only.
+    status = {s: d for s, d in all_status.items() if not source or s == source}
+    # Entries that hold only incremental state (what a plain ``checkpoint clear`` leaves) are not in the
+    # baseline status; ``--include-incremental`` clears them too.
+    incremental_only = (
+        [s for s in load_checkpoint() if s not in all_status and (not source or s == source)] if include_inc else []
+    )
+    if not status and not incremental_only:
         info("No checkpoints to clear.")
         return 0
 
-    info(f"Current checkpoints: {len(status)} source(s)")
+    info(f"Current checkpoints: {len(status) + len(incremental_only)} source(s)")
     for s, d in status.items():
-        if source and s != source:
-            continue
         print(f"  {s}: {d.get('items_collected', 0)} items, completed={d.get('completed', False)}")
+    for s in incremental_only:
+        print(f"  {s}: incremental state only")
 
     if include_inc:
         warn("--include-incremental: This will also clear incremental cursors (modified_since, ETags).")
@@ -2071,15 +2078,35 @@ def cmd_clear_neo4j(args) -> int:
         err(f"Failed to clear Neo4j: {e}")
         return 1
 
+    # Without the sync state file the next scheduled MISP → Neo4j sync is a full first run: an incremental
+    # one would bring back only what changed in MISP since the last sync.
+    from baseline_clean import NO_SYNC_STATE_FILE_NOTE, neo4j_sync_state_file, reset_neo4j_sync_state
+
+    state_file = neo4j_sync_state_file()
+    try:
+        removed = reset_neo4j_sync_state()
+    except OSError as e:
+        err(
+            f"Could not remove the Neo4j sync state file {state_file} ({type(e).__name__}: {e}). The next "
+            "scheduled sync would run incrementally and not refill the graph: remove the file, or set the "
+            "Airflow Variable NEO4J_FULL_SYNC=true"
+        )
+        return 1
+    if removed:
+        ok(f"Removed the Neo4j sync state file {state_file}")
+        info("The next scheduled MISP → Neo4j sync runs in full and refills the graph from MISP")
+    else:
+        # This host may not resolve the DAG's state directory: no claim about the next sync.
+        warn(NO_SYNC_STATE_FILE_NOTE.format(path=state_file))
+
     return 0
 
 
 def cmd_clear_misp(args) -> int:
-    """Delete all EdgeGuard events from MISP."""
-    import warnings
-
+    """Delete all EdgeGuard events from MISP (``baseline_clean.clear_misp_edgeguard_events``: pages the index
+    until it lists no EdgeGuard event, up to a safety cap). Exits 1 when a delete fails, or when the clear cannot
+    show that the index lists no EdgeGuard event left."""
     import requests as _req
-    import urllib3
 
     section("Clear MISP EdgeGuard Events")
 
@@ -2090,109 +2117,22 @@ def cmd_clear_misp(args) -> int:
             return 0
 
     try:
-        from baseline_clean import misp_delete_read_timeout_sec
+        from baseline_clean import clear_misp_edgeguard_events
         from config import apply_misp_http_host_header
 
         _sess = _req.Session()
         _sess.headers.update({"Authorization": MISP_API_KEY, "Accept": "application/json"})
         apply_misp_http_host_header(_sess)
 
-        with warnings.catch_warnings():
-            if not SSL_VERIFY:
-                warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
-            resp = _sess.get(
-                f"{MISP_URL}/events/index",
-                params={"searchall": "EdgeGuard", "limit": 500},
-                verify=SSL_VERIFY,
-                timeout=(15, 60),
-            )
-
-        # Paginate: keep fetching + deleting until no more EdgeGuard events.
-        # Each iteration deletes up to 500 events, then re-fetches page 1
-        # (deleted events won't reappear). Max 20 iterations = 10,000 events safety cap.
-        deleted = 0
-        seen_ids: set = set()  # unique event ids returned by the search (deleted or skipped)
-        skipped_ids: set = set()  # search hits whose info does not name EdgeGuard
-        _http_error = False
-        _max_pages = 20
-        for _page in range(_max_pages):
-            if resp.status_code != 200:
-                err(f"MISP returned {resp.status_code}")
-                _http_error = True
-                break
-
-            _json = resp.json()
-            if isinstance(_json, list):
-                events = _json
-            elif isinstance(_json, dict):
-                events = _json.get("response", _json.get("Event", []))
-                if isinstance(events, dict):
-                    events = [events]
-            else:
-                events = []
-
-            if not events:
-                break
-
-            page_ids = {str(ev.get("id") or ev.get("Event", {}).get("id")) for ev in events} - {"None"}
-            if not (page_ids - seen_ids):
-                break  # only already-skipped events remain in the search result: the wipe is complete
-            for ev in events:
-                eid = ev.get("id") or ev.get("Event", {}).get("id")
-                if not eid or str(eid) in seen_ids:
-                    continue
-                seen_ids.add(str(eid))
-                # Same guard as baseline_clean: ``searchall=EdgeGuard`` matches any field, so an
-                # unrelated event on a shared MISP could be returned; only wipe events whose info
-                # names EdgeGuard.
-                event_info = str(ev.get("info", "") or ev.get("Event", {}).get("info", ""))
-                if eid and "EdgeGuard" not in event_info:
-                    logger.warning(
-                        "Skipping MISP event id=%s — info=%r does not contain 'EdgeGuard' (searchall false positive)",
-                        eid,
-                        event_info[:80],
-                    )
-                    skipped_ids.add(str(eid))
-                    continue
-                if eid:
-                    with warnings.catch_warnings():
-                        if not SSL_VERIFY:
-                            warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
-                        del_resp = _sess.delete(
-                            f"{MISP_URL}/events/{eid}", verify=SSL_VERIFY, timeout=(15, misp_delete_read_timeout_sec())
-                        )
-                    if del_resp.status_code == 200:
-                        deleted += 1
-                    elif del_resp.status_code == 302:
-                        logger.warning("MISP returned 302 for event %s — likely auth redirect, skipping", eid)
-
-            # Fetch next page (deleted events won't appear again)
-            with warnings.catch_warnings():
-                if not SSL_VERIFY:
-                    warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
-                resp = _sess.get(
-                    f"{MISP_URL}/events/index",
-                    params={"searchall": "EdgeGuard", "limit": 500},
-                    verify=SSL_VERIFY,
-                    timeout=(15, 60),
-                )
-
-        if _http_error:
-            err("MISP clear failed due to HTTP error — check API key and MISP status")
+        result = clear_misp_edgeguard_events(_sess, MISP_URL, SSL_VERIFY)
+        failure = result.failure()
+        if failure:
+            err(failure)
             return 1
-        total_found = len(seen_ids)
-        skipped = len(skipped_ids)
-        expected = total_found - skipped  # events that are EdgeGuard's and had to be deleted
-        skipped_note = f" ({skipped} skipped: info does not name EdgeGuard)" if skipped else ""
-        if expected == 0:
-            info(f"No EdgeGuard events found in MISP.{skipped_note}")
-        elif deleted < expected:
-            err(
-                f"Partial clear: deleted {deleted}/{expected} EdgeGuard events ({expected - deleted} failed){skipped_note}"
-            )
-            return 1
+        if result.expected == 0:
+            info(result.summary())
         else:
-            ok(f"Deleted {deleted}/{expected} EdgeGuard events from MISP{skipped_note}")
+            ok(result.summary())
     except Exception as e:
         err(f"Failed to clear MISP: {e}")
         return 1
@@ -2201,7 +2141,8 @@ def cmd_clear_misp(args) -> int:
 
 
 def cmd_clear_all(args) -> int:
-    """Clear both Neo4j and MISP + checkpoints (full reset)."""
+    """Clear both Neo4j and MISP + checkpoints (full reset). Reports a full reset and exits 0 only when the Neo4j
+    clear, the MISP clear and the checkpoint clear all succeeded."""
     section("Clear All (Neo4j + MISP + Checkpoints)")
 
     if not getattr(args, "force", False):
@@ -2216,21 +2157,33 @@ def cmd_clear_all(args) -> int:
     neo4j_ok = cmd_clear_neo4j(args) == 0
     misp_ok = cmd_clear_misp(args) == 0
 
-    # Clear checkpoints (including incremental)
-    try:
-        from baseline_checkpoint import clear_checkpoint
-
-        clear_checkpoint(include_incremental=True)
-        ok("Checkpoints cleared (including incremental cursors)")
-    except Exception as e:
-        warn(f"Could not clear checkpoints: {e}")
-
-    if neo4j_ok and misp_ok:
-        ok("Full reset complete — ready for fresh baseline")
+    # Clear checkpoints (including incremental) only after a verified MISP clear: the checkpoints hold
+    # report_pending, otx_retry_pulses and the cursors that describe what MISP still holds, so wiping them
+    # while EdgeGuard events remain would lose that state (scripts/clear_misp.py follows the same rule).
+    checkpoints_ok = False
+    if not misp_ok:
+        warn("Checkpoints kept: the MISP clear did not finish, so the cursors and pending lists still describe MISP")
     else:
-        warn("Partial reset — check errors above")
+        try:
+            from baseline_checkpoint import clear_checkpoint
 
-    return 0 if (neo4j_ok and misp_ok) else 1
+            clear_checkpoint(include_incremental=True)
+            ok("Checkpoints cleared (including incremental cursors)")
+            checkpoints_ok = True
+        except Exception as e:
+            err(
+                f"Could not clear checkpoints ({type(e).__name__}: {e}); "
+                "run `edgeguard checkpoint clear --include-incremental`"
+            )
+
+    if neo4j_ok and misp_ok and checkpoints_ok:
+        ok("Full reset complete — ready for fresh baseline")
+        return 0
+    failed = [
+        name for name, done in (("Neo4j", neo4j_ok), ("MISP", misp_ok), ("checkpoints", checkpoints_ok)) if not done
+    ]
+    warn(f"Partial reset — not cleared: {', '.join(failed)}; check errors above")
+    return 1
 
 
 # ================================================================================

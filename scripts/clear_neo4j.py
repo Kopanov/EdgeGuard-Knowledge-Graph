@@ -13,7 +13,9 @@ nodes of one label. ``--full-wipe`` deletes every node in the database (``Neo4jC
 after a warning that counts the nodes EdgeGuard did not create and a typed confirmation, also with
 ``--force``. Every delete appends a line to the destructive-operations audit trail
 (``src/destructive_ops_audit.py``), also a delete that fails part-way (``details.outcome =
-"failed"``, with what it deleted); a successful delete also clears the collector checkpoints.
+"failed"``, with what it deleted); a successful delete also clears the collector checkpoints and
+removes the Neo4j sync state file, so the next scheduled MISP → Neo4j sync runs in full and refills
+the graph from MISP.
 
 Usage:
     python3 scripts/clear_neo4j.py --dry-run               # preview the scope, delete nothing
@@ -153,6 +155,27 @@ def clear(
         print("Cleared the baseline checkpoints and the incremental cursors.")
     except Exception as exc:
         logger.warning("Could not clear the checkpoints: %s", exc)
+
+    # Without the sync state file the next scheduled MISP → Neo4j sync is a full first run that refills the
+    # graph; an incremental one would bring back only what changed in MISP since the last sync.
+    state_file = baseline_clean.neo4j_sync_state_file()
+    try:
+        removed = baseline_clean.reset_neo4j_sync_state()
+    except OSError as exc:
+        logger.error(
+            "Could not remove the Neo4j sync state file %s (%s: %s). The next scheduled sync would run "
+            "incrementally and not refill the graph: remove the file, or set the Airflow Variable NEO4J_FULL_SYNC=true.",
+            state_file,
+            type(exc).__name__,
+            exc,
+        )
+        return 1
+    if removed:
+        print(f"Removed the Neo4j sync state file {state_file}.")
+        print("The next scheduled MISP → Neo4j sync runs in full and refills the graph from MISP.")
+    else:
+        # This host may not resolve the DAG's state directory: no claim about the next sync.
+        print(baseline_clean.NO_SYNC_STATE_FILE_NOTE.format(path=state_file) + ".")
     return 0
 
 

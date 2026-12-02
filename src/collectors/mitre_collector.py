@@ -475,8 +475,9 @@ class MITRECollector:
                 # the operator and suggest clearing the ETag cache or using baseline mode.
                 logger.info(
                     "MITRE ATT&CK: No new data (304 Not Modified). If this is a fresh install, "
-                    'clear the checkpoint: python3 -c "from baseline_checkpoint import clear_checkpoint; '
-                    "clear_checkpoint('mitre')\" or set MITRE_FORCE_REFETCH=true"
+                    "clear the stored ETag with the checkpoint: "
+                    'python3 -c "from baseline_checkpoint import clear_checkpoint; '
+                    "clear_checkpoint('mitre', include_incremental=True)\" or set MITRE_FORCE_REFETCH=true"
                 )
                 if ENABLE_MITRE_ICS:
                     # ICS has no ETag of its own and is only fetched alongside a
