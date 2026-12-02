@@ -135,7 +135,7 @@ These items need the graph of the next fresh baseline to be checked or changed. 
   - Withdrawing a claim from a package and importing the package again does not remove the link the claim created; the removal is the manual procedure of the RUNBOOK section above.
 - **Acceptance check.** The co-occurrence check of `scripts/verify_fresh_baseline.py` rejects links labelled `misp_cooccurrence`; it should also reject `misp_correlation`. Nothing writes either label.
 - **Invisible characters in names.** Merge keys are NFC-normalised, trimmed and lower-cased; zero-width and bidi control characters are stripped only before the placeholder-name check and in indicator lookups, so a `Malware`, `ThreatActor` or `Tool` name can keep them. Missing: a read-only check that reports such names, then a decision on stripping them on write.
-- **Concurrent checkpoint writers.** `update_source_checkpoint` and `update_source_incremental` in `src/baseline_checkpoint.py` take an exclusive file lock, and the tests cover the lock's release and exceptions, not two writers at once; `clear_checkpoint` writes without the lock, through the same temporary file name. Missing: a two-writer test whose writers start together, and the same lock in `clear_checkpoint`.
+- **Concurrent checkpoint writers.** `update_source_checkpoint`, `update_source_incremental` and `clear_checkpoint` in `src/baseline_checkpoint.py` take an exclusive file lock; a test runs a clear against a `report_pending` save, and the other tests cover the lock's release and exceptions. Missing: a test of two updating writers that start together.
 
 ---
 
@@ -221,10 +221,11 @@ Defects found in the code; each is fixed in its own change.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — Concurrent checkpoint writers: `clear_checkpoint` takes the checkpoint lock (a clear racing a collector's save could drop its new `report_pending` entries).
 - 2026-11-28 — Schema setup: no longer drops and rebuilds the live constraints, and a failed constraint counts as an error; still planned: failing on it and a check of the declared constraints.
 - 2026-11-28 — SoftwareVersion bridge: EdgeGuard has no `IN` writer and no writer of findings; ResilMesh's key for its findings is still to agree.
 - 2026-11-28 — Sync state file: a `last_sync` in the future is treated as an unreadable file (fixed window, the guard syncs); the full sync after it stays planned.

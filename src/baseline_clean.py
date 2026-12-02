@@ -41,7 +41,7 @@ import os
 import time
 import warnings
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +677,44 @@ def _wipe_checkpoints() -> None:
         logger.debug("report_pending gauges not reset: %s", exc)
 
 
+NEO4J_SYNC_STATE_FILENAME = "edgeguard_last_neo4j_sync.json"
+
+# What a Neo4j clear prints when it finds no sync state file: the host it runs on may resolve another state
+# directory than the DAG's, so it cannot say that the next scheduled sync runs in full.
+NO_SYNC_STATE_FILE_NOTE = (
+    "No Neo4j sync state file found at {path}. The next scheduled sync runs in full only if the state "
+    "directory of the edgeguard_neo4j_sync DAG holds none either: that directory is EDGEGUARD_STATE_DIR "
+    "(default <EDGEGUARD_BASE_DIR or the project root>/state) as the Airflow tasks see it. Check there, "
+    "or set the Airflow Variable NEO4J_FULL_SYNC=true"
+)
+
+
+def neo4j_sync_state_file() -> str:
+    """Path of the MISP → Neo4j sync state file, resolved as ``dags/edgeguard_pipeline.py::get_state_file``
+    resolves it: ``EDGEGUARD_STATE_DIR``, else ``<EDGEGUARD_BASE_DIR or the project root>/state``. Nothing is
+    created here."""
+    base_dir = os.getenv("EDGEGUARD_BASE_DIR", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    state_dir = os.getenv("EDGEGUARD_STATE_DIR", os.path.join(base_dir, "state"))
+    return os.path.join(state_dir, NEO4J_SYNC_STATE_FILENAME)
+
+
+def reset_neo4j_sync_state() -> bool:
+    """Remove the sync state file after a Neo4j clear that MISP did not go with (2026-12-03).
+
+    ``run_neo4j_sync`` runs incrementally while the file exists, and an incremental run reads only what
+    changed since the last sync: after ``edgeguard clear neo4j`` or ``scripts/clear_neo4j.py`` the graph got
+    back only the last day's changes, and every older record MISP holds stayed missing. Without the file the
+    next scheduled sync is a first run, which reads every EdgeGuard event in MISP. Returns ``True`` when a file
+    was removed, ``False`` when there was none; an ``OSError`` other than a missing file propagates, so the
+    caller can fail.
+    """
+    try:
+        os.remove(neo4j_sync_state_file())
+    except FileNotFoundError:
+        return False
+    return True
+
+
 # Neo4j wipe scope of the destructive step (2026-10, shared-database contract). On a database
 # shared with ResilMesh the default deletes only the nodes EdgeGuard created
 # (``edgeguard_managed = true``); ``all`` deletes every node and is an explicit operator choice.
@@ -729,6 +767,198 @@ def misp_delete_read_timeout_sec() -> int:
         logger.warning("EDGEGUARD_MISP_DELETE_TIMEOUT_SEC=%r is not an integer; using 900", raw)
         value = 900
     return value if value > 0 else 900
+
+
+# The operator clears of MISP (``edgeguard clear misp``, ``scripts/clear_misp.py``; 2026-12-03): index page size
+# and the safety cap on the rounds (one index read each). 1,000 rounds of up to 500 events is 500,000 events; the
+# writer makes a few events per source and day. The CLI stopped after 20 rounds (10,000 events) and the script read
+# one page of 1,000; both reported success with EdgeGuard events left.
+MISP_CLEAR_PAGE_SIZE = 500
+MISP_CLEAR_MAX_ROUNDS = 1000
+
+
+@dataclass
+class MispEventClear:
+    """Outcome of :func:`clear_misp_edgeguard_events`. ``verified`` is true only when the index read answered 200
+    every time, every EdgeGuard event it listed was deleted, and the walk ended on an index listing no EdgeGuard
+    event left (at the safety cap: a re-read of page 1 that lists none and is not full)."""
+
+    max_rounds: int
+    deleted: int = 0
+    found: int = 0  # unique event ids the index listed: EdgeGuard's and the skipped ones
+    skipped: int = 0  # listed events whose info does not name EdgeGuard (kept)
+    http_error: Optional[int] = None  # status of an index read that did not answer 200
+    cap_reached: bool = False
+    recheck_status: Optional[int] = None  # status of the re-read at the cap
+    left: int = 0  # EdgeGuard events the re-read at the cap listed on page 1
+    more_may_follow: bool = False  # the re-read's page 1 was full
+
+    @property
+    def expected(self) -> int:
+        """EdgeGuard events the index listed, each of which had to be deleted."""
+        return self.found - self.skipped
+
+    @property
+    def failed(self) -> int:
+        return self.expected - self.deleted
+
+    @property
+    def verified(self) -> bool:
+        return self.failure() is None
+
+    def failure(self) -> Optional[str]:
+        """Why the clear cannot show that it finished, or ``None`` when it can."""
+        if self.http_error is not None:
+            return f"MISP returned {self.http_error}: the clear failed on an HTTP error — check API key and MISP status"
+        cap = f"Incomplete clear: stopped at the safety cap of {self.max_rounds} rounds after deleting {self.deleted}"
+        if self.cap_reached and self.recheck_status != 200:
+            return f"{cap} EdgeGuard events, and the index re-read returned HTTP {self.recheck_status}; run the clear again"
+        if self.cap_reached and (self.left or self.more_may_follow):
+            more = " on the first index page, more may follow" if self.more_may_follow else ""
+            return f"{cap} EdgeGuard events; MISP still lists {self.left} EdgeGuard event(s){more}. Run the clear again"
+        if self.failed:
+            return (
+                f"Partial clear: deleted {self.deleted}/{self.expected} EdgeGuard events "
+                f"({self.failed} failed){self._skipped_note()}"
+            )
+        return None
+
+    def summary(self) -> str:
+        """The success line of a verified clear."""
+        if self.expected == 0:
+            return f"No EdgeGuard events found in MISP.{self._skipped_note()}"
+        return f"Deleted {self.deleted}/{self.expected} EdgeGuard events from MISP{self._skipped_note()}"
+
+    def _skipped_note(self) -> str:
+        return f" ({self.skipped} skipped: info does not name EdgeGuard)" if self.skipped else ""
+
+
+def misp_index_rows(payload: Any) -> list:
+    """The rows of one ``/events/index`` answer: a list, or a dict's ``response`` or ``Event``."""
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        rows = payload.get("response", payload.get("Event", []))
+        return [rows] if isinstance(rows, dict) else list(rows or [])
+    return []
+
+
+def fetch_misp_edgeguard_index(session: Any, misp_url: str, ssl_verify: bool, page: int, page_size: int) -> Any:
+    """One page of ``/events/index?searchall=EdgeGuard``. Redirects are not followed: a redirect (an auth
+    redirect to the login page) is a status other than 200 here, never a listing."""
+    import urllib3
+
+    with warnings.catch_warnings():
+        if not ssl_verify:
+            warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
+        return session.get(
+            f"{misp_url}/events/index",
+            params={"searchall": "EdgeGuard", "limit": page_size, "page": page},
+            verify=ssl_verify,
+            timeout=(15, 60),
+            allow_redirects=False,
+        )
+
+
+def delete_misp_event(session: Any, misp_url: str, ssl_verify: bool, event_id: str) -> bool:
+    """``DELETE /events/<id>``; ``True`` only on HTTP 200. Redirects are not followed: a followed redirect answered
+    200 from the login page (an API key without delete rights) and the event, still in MISP, counted as deleted."""
+    import urllib3
+
+    with warnings.catch_warnings():
+        if not ssl_verify:
+            warnings.filterwarnings("ignore", category=urllib3.exceptions.InsecureRequestWarning)
+        resp = session.delete(
+            f"{misp_url}/events/{event_id}",
+            verify=ssl_verify,
+            timeout=(15, misp_delete_read_timeout_sec()),
+            allow_redirects=False,
+        )
+    if resp.status_code == 200:
+        return True
+    redirect = " (a redirect: likely the login page of an API key without delete rights)"
+    logger.warning(
+        "MISP answered HTTP %s to the delete of event %s%s",
+        resp.status_code,
+        event_id,
+        redirect if 300 <= resp.status_code < 400 else "",
+    )
+    return False
+
+
+def clear_misp_edgeguard_events(
+    session: Any,
+    misp_url: str,
+    ssl_verify: bool,
+    *,
+    delete_event: Optional[Callable[[str], bool]] = None,
+    page_size: Optional[int] = None,
+    max_rounds: Optional[int] = None,
+) -> MispEventClear:
+    """Delete every MISP event whose ``info`` names EdgeGuard, paging ``/events/index`` until it lists no
+    EdgeGuard event this clear has not handled (2026-12-03).
+
+    Deleted events leave the index, so after a round that brought new events the walk starts again at page 1; a
+    full page of events already handled (skipped, or a failed delete) moves it to the next page. The walk ends at
+    a page that is empty, or that brings nothing new and is not full. A clear that reaches the safety cap
+    (``MISP_CLEAR_MAX_ROUNDS``) re-reads page 1 and is not verified while it lists an EdgeGuard event or is full.
+    ``delete_event`` (default :func:`delete_misp_event`) answers whether one delete succeeded. Exceptions of the
+    session propagate; the caller fails on them.
+    """
+    page_size = page_size or MISP_CLEAR_PAGE_SIZE
+    max_rounds = max_rounds or MISP_CLEAR_MAX_ROUNDS
+    if delete_event is None:
+
+        def delete_event(event_id: str) -> bool:
+            return delete_misp_event(session, misp_url, ssl_verify, event_id)
+
+    result = MispEventClear(max_rounds=max_rounds)
+    seen_ids: set[str] = set()
+    page = 1
+    resp = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, page, page_size)
+    complete = False
+    for _round in range(max_rounds):
+        if resp.status_code != 200:
+            result.http_error = resp.status_code
+            return result
+        events = misp_index_rows(resp.json())
+        if not events:
+            complete = True
+            break
+        page_ids = {misp_index_row_id(ev) for ev in events} - {None}
+        if not (page_ids - seen_ids):
+            if len(events) >= page_size:
+                page += 1  # a full page of handled events: the next page may list more
+                resp = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, page, page_size)
+                continue
+            complete = True  # only events this clear already handled remain listed
+            break
+        for ev in events:
+            eid = misp_index_row_id(ev)
+            if not eid or eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            result.found += 1
+            # ``searchall=EdgeGuard`` matches any field, so another system's event on a shared MISP can be listed;
+            # only events whose info names EdgeGuard are deleted (the info itself is not logged).
+            if "EdgeGuard" not in _misp_index_row_info(ev):
+                logger.warning("Skipping MISP event id=%s: its info does not name EdgeGuard (searchall hit)", eid)
+                result.skipped += 1
+                continue
+            if delete_event(eid):
+                result.deleted += 1
+        page = 1  # deleted events leave the index: start again at page 1
+        resp = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, page, page_size)
+
+    if not complete:
+        result.cap_reached = True
+        recheck = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, 1, page_size)
+        result.recheck_status = recheck.status_code
+        if recheck.status_code == 200:
+            rows = misp_index_rows(recheck.json())
+            result.left = sum(1 for ev in rows if "EdgeGuard" in _misp_index_row_info(ev))
+            result.more_may_follow = len(rows) >= page_size
+    return result
 
 
 def _wipe_misp_events(misp_url: str, misp_api_key: str, ssl_verify: bool, max_pages: int = 20) -> int:
