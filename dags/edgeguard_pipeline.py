@@ -2708,6 +2708,8 @@ _KNOWN_BASELINE_CONF_KEYS = frozenset(
         # Backup-timestamp gate on the DAG wipe path (2026-06; closes the
         # bypass where UI/API triggers skipped the CLI-side PR-F2 gate):
         "backup_check_passed_cli",  # set by `edgeguard fresh-baseline` AFTER its own gate ran
+        # The wipe scope that gate applied (2026-12-03); wipe_scope=all trusts the attestation only for "all".
+        "backup_check_wipe_scope",
         "skip_backup_check",  # explicit, audited operator bypass (mirrors the CLI flag)
         # Neo4j wipe scope of the destructive step (2026-10, shared-database contract):
         # "edgeguard" (default) deletes only EdgeGuard-managed nodes; "all" deletes every node.
@@ -4494,7 +4496,7 @@ baseline_start = PythonOperator(
 )
 
 
-def _enforce_dag_backup_gate(conf: dict) -> None:
+def _enforce_dag_backup_gate(conf: dict, wipe_scope: str = "edgeguard") -> None:
     """Backup-timestamp gate for the destructive DAG path (2026-06).
 
     The PR-F2 gate (refuse a fresh-baseline wipe without a recent backup
@@ -4506,22 +4508,41 @@ def _enforce_dag_backup_gate(conf: dict) -> None:
     keeping every legitimate path working:
 
       - ``backup_check_passed_cli`` conf key → the CLI wrapper already ran
-        the gate (or its audited ``--skip-backup-check`` bypass) client-side
-        before triggering; honor it. The container env may legitimately
-        lack ``EDGEGUARD_LAST_BACKUP_AT`` in that flow.
+        the gate client-side before triggering; honor it. The container env
+        may legitimately lack ``EDGEGUARD_LAST_BACKUP_AT`` in that flow.
+        Under ``wipe_scope="all"`` it is honored only together with
+        ``backup_check_wipe_scope: "all"``, which the CLI sends when its gate
+        applied the whole-database rule below (2026-12-03); otherwise the gate
+        runs here.
       - ``skip_backup_check`` conf key → explicit operator bypass for
         UI/API triggers, mirroring the CLI flag. Logged loudly.
-      - clean-install auto-skip (PR-F3 parity): when Neo4j AND MISP AND
-        checkpoints all probe empty-and-reachable there is nothing to lose,
-        so no backup is required. A FAILED probe does NOT auto-skip —
-        fail-closed, exactly like the CLI's informed-consent path.
+      - clean-install auto-skip (PR-F3 parity): when the wipe of
+        ``wipe_scope`` has nothing to lose, no backup is required
+        (``baseline_clean.clean_install_skips_backup_gate``): all probes
+        succeeded, no EdgeGuard node in Neo4j and no EdgeGuard event in MISP,
+        and under ``wipe_scope="all"`` no node at all in Neo4j (a database
+        holding only nodes of other producers is not a clean install). A
+        FAILED probe, or an unreadable total node count under
+        ``wipe_scope="all"``, does NOT auto-skip — fail-closed.
       - otherwise: enforce ``baseline_clean.check_recent_backup_timestamp``
         against the container environment (compose passes
         ``EDGEGUARD_LAST_BACKUP_AT`` through ``x-common-env``).
 
     Raises ``AirflowException`` when the gate refuses.
     """
-    if _is_truthy_conf_value(conf.get("backup_check_passed_cli", False)):
+    attested = _is_truthy_conf_value(conf.get("backup_check_passed_cli", False))
+    attested_scope = str(conf.get("backup_check_wipe_scope") or "").strip().lower()
+    if attested and wipe_scope == "all" and attested_scope != "all":
+        # 2026-12-03: an attestation without the whole-database scope came from a gate that applied
+        # the EdgeGuard-only clean-install rule (or was written by hand), which lets a database holding
+        # only nodes of other producers through; the wipe under wipe_scope=all deletes those nodes.
+        logger.warning(
+            "BACKUP GATE: conf attestation backup_check_passed_cli=true does not cover wipe_scope=all "
+            "(backup_check_wipe_scope=%r) — running the backup gate here.",
+            attested_scope or None,
+        )
+        attested = False
+    if attested:
         # WARNING (not INFO) on purpose: this is an UNVERIFIABLE attestation —
         # a bare conf key the gate must take on faith. The legitimate setter is
         # `edgeguard fresh-baseline` after its host-side gate ran, but the key
@@ -4543,36 +4564,40 @@ def _enforce_dag_backup_gate(conf: dict) -> None:
         )
         return
 
-    from baseline_clean import check_recent_backup_timestamp, probe_baseline_state
+    from baseline_clean import (
+        check_recent_backup_timestamp,
+        clean_install_skips_backup_gate,
+        probe_baseline_state,
+    )
 
     # Clean-install auto-skip (PR-F3 parity with the CLI path,
-    # src/edgeguard.py cmd_fresh_baseline): both data stores empty → a
-    # backup gate would only block first-time setup. Mirrors the CLI
-    # exactly: neo4j_count==0 and misp_count==0, with the checkpoint
-    # COUNT deliberately NOT considered (leftover cursor files on an
-    # emptied graph are exactly the case to allow without ceremony).
-    # ALL THREE ok-flags MUST be checked: probe_baseline_state() reports
-    # failed probes via ok=False with count=0 (it catches failures
-    # internally rather than raising), and a failed probe is NOT evidence
-    # of a clean install — fail-closed. checkpoint_ok is included even
-    # though checkpoint_count is ignored (Bugbot, PR #125): the CLI path
-    # refuses on ANY failed probe via its earlier all_reachable
-    # informed-consent check, so skipping the gate here with an unknown
-    # checkpoint state would be weaker than the CLI it claims parity with.
+    # src/edgeguard.py cmd_fresh_baseline): nothing the wipe deletes exists
+    # → a backup gate would only block first-time setup. The CLI and this
+    # gate share one rule (baseline_clean.clean_install_skips_backup_gate):
+    # every probe succeeded (probe_baseline_state() reports failed probes
+    # via ok=False with count=0 rather than raising, and a failed probe is
+    # NOT evidence of a clean install — fail-closed), neo4j_count==0 and
+    # misp_count==0, with the checkpoint COUNT deliberately NOT considered
+    # (leftover cursor files on an emptied graph are exactly the case to
+    # allow without ceremony). 2026-12-03: under wipe_scope=all the wipe
+    # deletes every node, so the whole database must be empty too — the
+    # EdgeGuard-only counts let a database holding only ResilMesh nodes
+    # through as a "clean install" and wipe it without a backup.
     try:
         state = probe_baseline_state()
-        if (
-            state.neo4j_ok
-            and state.misp_ok
-            and state.checkpoint_ok
-            and state.neo4j_count == 0
-            and state.misp_count == 0
-        ):
+        if clean_install_skips_backup_gate(state, wipe_scope):
             logger.info(
-                "BACKUP GATE: clean install detected (all probes succeeded; "
-                "Neo4j and MISP empty) — EDGEGUARD_LAST_BACKUP_AT not required."
+                "BACKUP GATE: clean install detected (all probes succeeded; Neo4j and MISP empty%s) "
+                "— EDGEGUARD_LAST_BACKUP_AT not required.",
+                ", no node at all in Neo4j" if wipe_scope == "all" else "",
             )
             return
+        if wipe_scope == "all" and state.neo4j_ok and state.neo4j_count == 0 and state.misp_count == 0:
+            logger.info(
+                "BACKUP GATE: no EdgeGuard data, but wipe_scope=all deletes every Neo4j node and the "
+                "database holds %s — not a clean install, enforcing the gate.",
+                f"{state.neo4j_total_count:,} node(s)" if state.neo4j_total_ok else "an unreadable number of nodes",
+            )
     except Exception as e:
         # Backstop only — probe failures normally surface via ok-flags, not
         # exceptions. Either way: probe failure ≠ clean install (fail-closed).
@@ -4735,7 +4760,9 @@ def _baseline_clean(**context):
         # Backup-timestamp gate (2026-06): UI/API-triggered destructive wipes
         # used to bypass the PR-F2 gate that the CLI wrapper enforces. Raises
         # AirflowException when no recent backup is recorded (see helper).
-        _enforce_dag_backup_gate(conf)
+        # 2026-12-03: the scope decides what a clean install is (wipe_scope=all
+        # deletes every node, not only EdgeGuard's).
+        _enforce_dag_backup_gate(conf, wipe_scope)
 
     # Lazy import — keep DAG-parse-time minimal, only load the destructive
     # helper when actually used.

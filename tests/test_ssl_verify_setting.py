@@ -313,7 +313,7 @@ def test_the_fresh_baseline_probe_reads_tls_verification_by_the_rule(ssl_env, na
     probe_misp = MagicMock(return_value=(0, None))
     with (
         patch.object(baseline_clean, "_probe_neo4j", return_value=(0, (), None)),
-        patch.object(baseline_clean, "_probe_neo4j_total", return_value=0),
+        patch.object(baseline_clean, "_probe_neo4j_total", return_value=(0, None)),
         patch.object(baseline_clean, "_probe_checkpoint", return_value=(0, None)),
         patch.object(baseline_clean, "_probe_misp", probe_misp),
     ):

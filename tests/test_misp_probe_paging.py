@@ -144,6 +144,8 @@ def _state(neo4j: int, total: int, misp: int, checkpoints: int):
     return baseline_clean.BaselineState(
         neo4j_count=neo4j,
         neo4j_total_count=total,
+        # A total that was read: the verify of wipe_scope=all accepts only a readable total of 0 (2026-12-03).
+        neo4j_total_ok=True,
         neo4j_ok=True,
         misp_count=misp,
         misp_ok=True,

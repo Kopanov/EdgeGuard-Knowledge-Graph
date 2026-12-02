@@ -215,16 +215,31 @@ class TestDestructiveFlows:
     def test_probe_total_and_blast_radius_render(self):
         client = MagicMock()
         client.run.return_value = [{"cnt": 25}]
-        assert baseline_clean._probe_neo4j_total(client) == 25
+        assert baseline_clean._probe_neo4j_total(client) == (25, None)
         failing = MagicMock()
         failing.run.side_effect = RuntimeError("down")
-        assert baseline_clean._probe_neo4j_total(failing) == 0
-        state = baseline_clean.BaselineState(neo4j_count=10, neo4j_total_count=25, neo4j_ok=True)
+        # 2026-12-03: a failed probe reports its error, so the backup gate can tell it from an empty database.
+        assert baseline_clean._probe_neo4j_total(failing) == (0, "RuntimeError: down")
+        # A COUNT query always returns one row: none (Neo4jClient.run's [] on a terminal error) is a failure.
+        for rows in ([], [{}], [{"cnt": None}]):
+            empty = MagicMock()
+            empty.run.return_value = rows
+            count, err = baseline_clean._probe_neo4j_total(empty)
+            assert count == 0 and err is not None, rows
+        zero = MagicMock()
+        zero.run.return_value = [{"cnt": 0}]
+        assert baseline_clean._probe_neo4j_total(zero) == (0, None)
+        state = baseline_clean.BaselineState(neo4j_count=10, neo4j_total_count=25, neo4j_total_ok=True, neo4j_ok=True)
         text = state.render_summary()
         assert "Neo4j EdgeGuard nodes:" in text and "25" in text
         assert "15 not created by EdgeGuard" in text and "kept unless the wipe scope is 'all'" in text
-        same = baseline_clean.BaselineState(neo4j_count=10, neo4j_total_count=10, neo4j_ok=True).render_summary()
+        same = baseline_clean.BaselineState(
+            neo4j_count=10, neo4j_total_count=10, neo4j_total_ok=True, neo4j_ok=True
+        ).render_summary()
         assert "not created by EdgeGuard" not in same
+        # 2026-12-03: an unreadable total is named, not left out (the partner count would be silently missing).
+        unread = baseline_clean.BaselineState(neo4j_count=10, neo4j_total_count=10, neo4j_ok=True).render_summary()
+        assert "Neo4j nodes in total:" in unread and "unreadable" in unread
 
 
 class TestOperatorVisibility:

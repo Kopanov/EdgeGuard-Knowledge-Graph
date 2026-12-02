@@ -68,6 +68,9 @@ class BaselineState:
     # Every node in the database — ``reset_baseline_data`` deletes only EdgeGuard-managed nodes unless ``wipe_scope="all"``, so this is
     # the real blast radius on a database shared with ResilMesh (2026-10).
     neo4j_total_count: int = 0
+    # True only when the all-nodes count was read (2026-12-03). The backup gate skips under ``wipe_scope="all"``
+    # only on a readable total of 0 (``clean_install_skips_backup_gate``); False by default, so fail-closed.
+    neo4j_total_ok: bool = False
     neo4j_breakdown: tuple[tuple[str, int], ...] = field(default_factory=tuple)
     neo4j_ok: bool = False
     neo4j_error: Optional[str] = None
@@ -106,7 +109,13 @@ class BaselineState:
         # Neo4j
         if self.neo4j_ok:
             lines.append(f"  Neo4j EdgeGuard nodes:        {self.neo4j_count:>12,}   ✓")
-            if self.neo4j_total_count != self.neo4j_count:
+            if not self.neo4j_total_ok:
+                # 2026-12-03: say so — under the wipe scope 'all' an omitted line would hide the partner nodes.
+                lines.append(
+                    f"  Neo4j nodes in total:         {'unreadable':>12}   "
+                    "(nodes not created by EdgeGuard not counted — kept unless the wipe scope is 'all')"
+                )
+            elif self.neo4j_total_count != self.neo4j_count:
                 other = self.neo4j_total_count - self.neo4j_count
                 lines.append(
                     f"  Neo4j nodes in total:         {self.neo4j_total_count:>12,}   "
@@ -286,6 +295,27 @@ def check_recent_backup_timestamp() -> Optional[str]:
     return None
 
 
+def clean_install_skips_backup_gate(state: BaselineState, wipe_scope: str) -> bool:
+    """The clean-install rule of the backup gate, shared by ``edgeguard fresh-baseline`` and the DAG's
+    ``_enforce_dag_backup_gate`` (2026-12-03).
+
+    True when the wipe of ``wipe_scope`` has nothing to lose, so ``EDGEGUARD_LAST_BACKUP_AT`` is not
+    required: every probe succeeded, Neo4j holds no EdgeGuard-managed node and MISP no EdgeGuard event.
+    The checkpoint count is not considered (cursor state, not data). Under ``wipe_scope="all"`` the wipe
+    deletes every node (``clear_all``), so the whole database must also be empty: the all-nodes count was
+    read (``neo4j_total_ok``) and is 0. A database that holds only nodes of other producers (ResilMesh) is
+    not a clean install there, and an unreadable total does not skip (fail-closed). Any other scope is
+    treated as ``"edgeguard"``.
+    """
+    if not (state.neo4j_ok and state.misp_ok and state.checkpoint_ok):
+        return False
+    if state.neo4j_count != 0 or state.misp_count != 0:
+        return False
+    if str(wipe_scope or "").strip().lower() == WIPE_SCOPE_ALL:
+        return state.neo4j_total_ok and state.neo4j_total_count == 0
+    return True
+
+
 # --------------------------------------------------------------------------- #
 # Probes — inline (no separate module; see header rationale)
 # --------------------------------------------------------------------------- #
@@ -309,15 +339,35 @@ LIMIT 10
 """
 
 
+def _count_from_rows(rows: Any) -> tuple[int, Optional[str]]:
+    """The ``cnt`` of a COUNT query's result as ``(count, error)``.
+
+    A COUNT query always returns exactly one row, 0 on an empty database. No row means the read
+    failed: ``Neo4jClient.run`` returns ``[]`` for a terminal error (``DatabaseError``,
+    ``CypherSyntaxError``) and without a driver. A row without an integer ``cnt`` is unreadable too.
+    Both are errors, not 0 (2026-12-03: an empty result read as 0 let the backup gate skip).
+    """
+    if not rows:
+        return 0, "count query returned no row"
+    cnt = rows[0].get("cnt") if isinstance(rows[0], dict) else None
+    if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
+        return 0, "count query returned no readable count"
+    return cnt, None
+
+
 def _probe_neo4j(client: Any) -> tuple[int, tuple[tuple[str, int], ...], Optional[str]]:
     """Probe Neo4j for EdgeGuard node count + top-10 label breakdown.
 
     Returns ``(count, breakdown, error)``. ``error`` is None on success;
     ``count`` is 0 sentinel on failure (callers must check ``error``).
+    A count query without a row, or without a readable count, is a failure
+    (``_count_from_rows``); an empty database still returns one row with 0.
     """
     try:
         rows = client.run(_NEO4J_TOTAL_COUNT_QUERY)
-        total = int(rows[0].get("cnt") or 0) if rows else 0
+        total, count_err = _count_from_rows(rows)
+        if count_err is not None:
+            return 0, (), count_err
         br_rows = client.run(_NEO4J_BREAKDOWN_QUERY)
         breakdown = tuple((str(r.get("label") or "<unknown>"), int(r.get("cnt") or 0)) for r in (br_rows or []))
         return total, breakdown, None
@@ -326,14 +376,18 @@ def _probe_neo4j(client: Any) -> tuple[int, tuple[tuple[str, int], ...], Optiona
         return 0, (), f"{type(e).__name__}: {str(e)[:160]}"
 
 
-def _probe_neo4j_total(client: Any) -> int:
-    """Every node in the database (the ``clear_all`` wipe scope); 0 when the probe fails."""
+def _probe_neo4j_total(client: Any) -> tuple[int, Optional[str]]:
+    """Every node in the database (the ``clear_all`` wipe scope) as ``(count, error)``.
+
+    ``error`` is None on success; ``count`` is 0 on failure, so callers must check ``error``
+    (2026-12-03: the backup gate must tell an empty database from an unreadable count). A result
+    without a row, or without a readable count, is a failure (``_count_from_rows``).
+    """
     try:
-        rows = client.run(_NEO4J_ALL_NODES_COUNT_QUERY)
-        return int(rows[0].get("cnt") or 0) if rows else 0
-    except Exception:
+        return _count_from_rows(client.run(_NEO4J_ALL_NODES_COUNT_QUERY))
+    except Exception as e:
         logger.debug("probe_neo4j_total failed", exc_info=True)
-        return 0
+        return 0, f"{type(e).__name__}: {str(e)[:160]}"
 
 
 def _probe_misp(misp_url: str, misp_api_key: str, ssl_verify: bool) -> tuple[int, Optional[str]]:
@@ -551,10 +605,17 @@ def probe_baseline_state(client: Any = None) -> BaselineState:
 
         c_count, c_err = _probe_checkpoint()
 
-        n_total = _probe_neo4j_total(client) if n_err is None else 0
+        # 2026-12-03: the connection this function opened (``drv_client``), not the caller's argument,
+        # which is None for the CLI preflight and the DAG backup gate (the total then read 0 and the
+        # blast radius never showed the nodes not created by EdgeGuard).
+        if drv_client is not None and n_err is None:
+            n_total, n_total_err = _probe_neo4j_total(drv_client)
+        else:
+            n_total, n_total_err = 0, n_err
         return BaselineState(
             neo4j_count=n_count,
             neo4j_total_count=max(n_total, n_count),
+            neo4j_total_ok=n_total_err is None,
             neo4j_breakdown=n_breakdown,
             neo4j_ok=n_err is None,
             neo4j_error=n_err,
@@ -1027,7 +1088,11 @@ def reset_baseline_data(
         while time.monotonic() < verify_deadline:
             attempt += 1
             after = probe_baseline_state(client=client)
-            if after.all_zero and (wipe_scope != WIPE_SCOPE_ALL or after.neo4j_total_count == 0):
+            # 2026-12-03: under the scope 'all' only a total that was read counts; an unreadable total
+            # (reported as 0) is not a verified empty database (fail-closed).
+            if after.all_zero and (
+                wipe_scope != WIPE_SCOPE_ALL or (after.neo4j_total_ok and after.neo4j_total_count == 0)
+            ):
                 logger.info("  ✓ verified all-zero on attempt #%d", attempt)
                 break
             logger.info(
@@ -1043,7 +1108,13 @@ def reset_baseline_data(
             raise BaselineCleanError(
                 f"Verify failed after {attempt} attempts ({verify_timeout_seconds}s): "
                 f"Neo4j={after.neo4j_count}, MISP={after.misp_count}, "
-                f"checkpoint={after.checkpoint_count}. "
+                f"checkpoint={after.checkpoint_count}"
+                + (
+                    f", Neo4j total={after.neo4j_total_count if after.neo4j_total_ok else 'unreadable'}"
+                    if wipe_scope == WIPE_SCOPE_ALL
+                    else ""
+                )
+                + ". "
                 "Datastores still hold data — re-trigger fresh-baseline to retry "
                 "(the wipe is idempotent).",
                 partial_state=after,

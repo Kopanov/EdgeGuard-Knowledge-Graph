@@ -83,7 +83,8 @@ Every command accepts `--help`. `edgeguard --update` is a synonym of `edgeguard 
 - **`baseline`** triggers the `edgeguard_baseline` DAG with the run configuration `{"baseline_days": N}`; existing data stays and nothing is confirmed. Without `--days`, the window is `EDGEGUARD_BASELINE_DAYS` or 730 days. It exits 2 when the Airflow check refuses or the trigger fails or is not answered in time.
 - **`fresh-baseline`** checks Airflow, probes Neo4j, MISP and the checkpoints, shows what it would delete, runs the backup gate, asks you to type `FRESH-BASELINE`, checks Airflow again (the prompt may have stayed open), and triggers the DAG with `fresh_baseline` set. It exits 2 when the Airflow check refuses, when a store or the checkpoint file cannot be probed, when the backup gate refuses or when the trigger fails or is not answered in time, and 1 when the confirmation does not match.
   - The Neo4j wipe deletes only EdgeGuard-managed nodes; `--wipe-all` deletes every node and adds `"wipe_scope": "all"` to the run configuration.
-  - `--skip-backup-check` bypasses the backup gate with a logged warning (the DAG receives `skip_backup_check`); otherwise the run configuration attests that the CLI ran the gate (`backup_check_passed_cli`).
+  - `--skip-backup-check` bypasses the backup gate with a logged warning (the DAG receives `skip_backup_check`); otherwise the run configuration attests that the CLI ran the gate (`backup_check_passed_cli`) and names the scope it applied (`backup_check_wipe_scope`).
+  - The backup gate skips a clean install (no EdgeGuard node in Neo4j, no EdgeGuard event in MISP). With `--wipe-all` the whole Neo4j database must be empty as well: nodes of other producers, or a total node count that cannot be read, require `EDGEGUARD_LAST_BACKUP_AT` ([BACKUP.md](BACKUP.md#auto-skip-on-clean-installs)). The display of what it would delete shows the nodes in total and how many EdgeGuard did not create, or `unreadable` when the total cannot be read.
   - `--force` skips the typed confirmation; the Airflow check and the probes still run.
 
 The run configuration keys are listed in [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md); the procedure is in the README's [Running the 730-day baseline](../README.md#running-the-730-day-baseline) and in [BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md).
@@ -232,10 +233,11 @@ A baseline, smoke or 730-day, runs through the `edgeguard_baseline` DAG on every
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — `fresh-baseline --wipe-all`: the backup gate skips only on a completely empty Neo4j database (partner nodes alone were taken for a clean install), the run configuration names the scope the gate applied (`backup_check_wipe_scope`), and the display of what it would delete shows the nodes not created by EdgeGuard (the total was always read as 0), or names a total that cannot be read.
 - 2026-11-29 — `verify_report_links.py`: counts per type the malware family and actor links whose `cited_names` it compared (`cited_names_compared`; it printed only the differences, so a run that compared no name looked like one that compared many).
 - 2026-11-28 — `doctor` warns when the last sync started more than 3 days ago (was 7 days), since the sync runs daily.
 - 2026-11-28 — `verify_report_links.py` and 17p, partner's edges: a planned member a partner's edge joins to the report is counted as `partner_edge`, not as missing (it failed the record although the link writer leaves that pair to the partner).

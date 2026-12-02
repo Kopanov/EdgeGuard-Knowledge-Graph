@@ -77,6 +77,9 @@ def _make_args(**overrides):
     args.days = 30
     args.force = True
     args.skip_backup_check = False
+    # The default EdgeGuard-only scope (an unset MagicMock attribute is truthy and read as --wipe-all,
+    # whose clean-install rule also needs an empty database; 2026-12-03).
+    args.wipe_all = False
     args.dry_run = False
     args.yes = True
     for key, value in overrides.items():
@@ -277,16 +280,24 @@ class TestSkipBackupCheckFlagUnchanged:
 
 class TestAutoSkipSourceContract:
     def test_auto_skip_branch_uses_neo4j_and_misp_counts_only(self):
+        import inspect
+
+        import baseline_clean
+
         with open("src/edgeguard.py") as fh:
             src = fh.read()
         idx = src.find("def cmd_fresh_baseline(")
         assert idx > 0
         end = src.find("\ndef cmd_baseline(", idx)
         body = src[idx:end]
+        # 2026-12-03: the predicate is the rule shared with the DAG-side gate, applied to the wipe scope.
+        assert "clean_install_skips_backup_gate(state, wipe_scope)" in body
         # The condition MUST be neo4j_count == 0 AND misp_count == 0,
         # NOT state.all_zero (which would also gate on checkpoint state
         # and reintroduce a different friction case).
-        assert "state.neo4j_count == 0 and state.misp_count == 0" in body, (
+        rule = inspect.getsource(baseline_clean.clean_install_skips_backup_gate)
+        assert "state.neo4j_count != 0 or state.misp_count != 0" in rule, (
             "PR-F3 contract: auto-skip predicate is data-store counts only"
         )
+        assert "all_zero" not in rule and "checkpoint_count" not in rule
         assert "auto-skipped on clean install" in body, "structured-log marker required for ops grep"
