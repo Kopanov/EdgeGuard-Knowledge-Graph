@@ -143,7 +143,7 @@
 - **Basic:** $200/month, 120 requests/min, 1M queries/month
 - **Enterprise:** Custom pricing, unlimited
 
-**EdgeGuard usage (free tier):** `VTCollector` enriches SHA-256 hashes already in MISP with `GET /files/{hash}` — `EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN` (default 60) per run and `EDGEGUARD_VIRUSTOTAL_DAILY_BUDGET` (default 400) per UTC day, tracked in a ledger in the state directory. Quota events are logged with the prefix `[VT-QUOTA]`; an exhausted budget or an HTTP 429 skips the task instead of failing it. See docs/COLLECTORS.md § 6.
+**EdgeGuard usage (free tier):** `VTCollector` enriches SHA-256 hashes MISP already holds at an open TLP level (white, clear, green; amber, red and untagged hashes are never sent to VirusTotal) with `GET /files/{hash}` — `EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN` (default 60) per run and `EDGEGUARD_VIRUSTOTAL_DAILY_BUDGET` (default 400) per UTC day, tracked in a ledger in the state directory. Quota events are logged with the prefix `[VT-QUOTA]`; an exhausted budget or an HTTP 429 skips the task instead of failing it. See docs/COLLECTORS.md § 6.
 
 ---
 
@@ -355,10 +355,11 @@ For production use, implement these delays:
 
 ---
 
-_Last updated: 2026-11-08_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — VirusTotal looks up only hashes MISP holds at an open TLP level.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off).
 - 2026-11-01 — Environment variables: Airflow runs the scheduled DAGs and every baseline, also without Docker (the block called it optional); the block sets a PostgreSQL metadata database with placeholder credentials and names SQLite as development only.
 - 2026-10-25 — URLhaus: the export is regenerated every 5 minutes (the table said hourly); the recent export lists the URLs added in the past 30 days; the full dump is a v2 export with the Auth-Key of the URLs active or added in the past 90 days (the keyless `downloads/csv_all/` answers HTTP 410).

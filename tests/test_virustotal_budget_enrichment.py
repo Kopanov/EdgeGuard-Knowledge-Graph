@@ -71,7 +71,20 @@ def _vt_file(sha256: str, malicious: int = 50, undetected: int = 20) -> Dict[str
 
 
 def _misp_rows(*values: str) -> FakeResponse:
-    return FakeResponse(200, {"response": {"Attribute": [{"type": "sha256", "value": v} for v in values]}})
+    """Open (``tlp:white``) sha256 attributes: only hashes MISP holds at an open level are looked up."""
+    return _tagged_rows(*[(v, ["tlp:white"]) for v in values])
+
+
+def _tagged_rows(*rows: Any) -> FakeResponse:
+    """sha256 attributes from ``(value, attribute tag names)`` pairs or ready-made attribute dicts."""
+    attrs = []
+    for row in rows:
+        if isinstance(row, dict):
+            attrs.append({"type": "sha256", **row})
+        else:
+            value, tags = row
+            attrs.append({"type": "sha256", "value": value, "Tag": [{"name": t} for t in tags]})
+    return FakeResponse(200, {"response": {"Attribute": attrs}})
 
 
 # The UTC day, read once at import; the ledger's day is pinned to it (``_ledger_day_is_today``).
@@ -135,6 +148,8 @@ def collector(ledger_path: Path, monkeypatch: pytest.MonkeyPatch):
         return resp if resp is not None else FakeResponse(404, {})
 
     monkeypatch.setattr(mod, "request_with_rate_limit_retries", fake_request)
+    # The tests that call ``_lookup_hashes`` directly look up open hashes; a run sets the levels from MISP.
+    vt._candidate_levels = {h: "white" for h in (H1, H2, H3, H4)}
     vt._test_calls = calls  # type: ignore[attr-defined]
     vt._test_request_kwargs = request_kwargs  # type: ignore[attr-defined]
     vt._test_responses = responses  # type: ignore[attr-defined]
@@ -262,9 +277,145 @@ def test_candidates_come_from_misp_sha256_attributes_minus_the_ledger_memory(col
     assert out == [H2]  # H1 already looked up; "abc" and the md5 are not sha256; H2 deduplicated
     payload = collector.misp_writer.session.post.call_args.kwargs["json"]
     assert payload["type"] == "sha256"
-    assert payload["tags"] == ["!source:VirusTotal"]
+    # Restricted levels are also excluded server-side, so they cannot fill the candidate window run after run.
+    assert payload["tags"] == ["!source:VirusTotal", "!tlp:amber", "!tlp:amber+strict", "!tlp:red"]
     assert payload["timestamp"] == "30d"
     assert payload["returnFormat"] == "json"
+    assert payload["includeEventTags"] is True, "an event-level tlp: tag must be seen"
+
+
+# ---------------------------------------------------------------------------
+# TLP: only hashes MISP holds at an open level are sent to VirusTotal
+# ---------------------------------------------------------------------------
+
+
+def _candidates(collector, response: FakeResponse) -> List[str]:
+    from collectors.virustotal_budget import VirusTotalBudget
+
+    collector.misp_writer.session.post.return_value = response
+    return collector._candidate_hashes(10, VirusTotalBudget())
+
+
+@pytest.mark.parametrize("tag", ["tlp:amber", "tlp:amber+strict", "tlp:red", "TLP:RED", "tlp:ex:chr"])
+def test_a_hash_only_restricted_attributes_hold_is_never_a_candidate(collector, tag: str) -> None:
+    out = _candidates(collector, _tagged_rows((H1, ["source:AlienVault-OTX", tag]), (H2, ["tlp:white"])))
+    assert out == [H2]
+    assert collector._skipped_restricted == 1
+    assert H1 not in collector._candidate_levels
+
+
+@pytest.mark.parametrize("tag, level", [("tlp:white", "white"), ("tlp:clear", "clear"), ("tlp:green", "green")])
+def test_open_levels_are_candidates_with_their_level(collector, tag: str, level: str) -> None:
+    assert _candidates(collector, _tagged_rows((H1, [tag]))) == [H1]
+    assert collector._candidate_levels == {H1: level}
+    assert collector._skipped_restricted == 0
+
+
+def test_an_attribute_without_a_tlp_tag_is_skipped_fail_closed(collector) -> None:
+    assert _candidates(collector, _tagged_rows((H1, ["source:ThreatFox"]), {"value": H2})) == []
+    assert collector._skipped_restricted == 2
+
+
+def _misp25_tag(tag_id: int, name: str, inherited: int) -> Dict[str, Any]:
+    """A tag as MISP 2.5 lists it in an ``attributes/restSearch`` row with ``includeEventTags`` (live check):
+    the event's tags come inside the attribute's ``Tag`` list with ``inherited`` 1; there is no ``Event.Tag``."""
+    return {
+        "id": str(tag_id),
+        "name": name,
+        "colour": "#ffffff",
+        "is_galaxy": False,
+        "local": 0,
+        "numerical_value": None,
+        "inherited": inherited,
+    }
+
+
+def test_an_untagged_attribute_in_an_amber_event_is_skipped_misp25_shape(collector) -> None:
+    amber_event = {
+        "value": H1,
+        "Event": {"id": "7", "info": "x", "org_id": "1", "orgc_id": "1", "uuid": "u"},
+        "Tag": [_misp25_tag(3, "source:AlienVault-OTX", 1), _misp25_tag(9, "tlp:amber", 1)],
+    }
+    open_event = {"value": H2, "Tag": [_misp25_tag(3, "source:ThreatFox", 1), _misp25_tag(1, "tlp:white", 1)]}
+    assert _candidates(collector, _tagged_rows(amber_event, open_event)) == [H2]
+    assert collector._candidate_levels == {H2: "white"}
+    assert collector._skipped_restricted == 1
+
+
+def test_an_untagged_attribute_in_an_amber_event_is_skipped(collector) -> None:
+    """``includeEventTags``: other shapes a row may carry the event's tags in (``Event.Tag``, ``Event.EventTag``,
+    a bare ``inherited`` dict). The sync reads the attribute at the event's level either way."""
+    inherited = {"value": H1, "Tag": [{"name": "source:AlienVault-OTX"}, {"name": "tlp:amber", "inherited": 1}]}
+    event_tag = {"value": H2, "Tag": [{"name": "tlp:white"}], "Event": {"Tag": [{"name": "tlp:amber"}]}}
+    event_tag_rows = {
+        "value": H3,
+        "Tag": [{"name": "tlp:green"}],
+        "Event": {"EventTag": [{"Tag": {"name": "tlp:red"}}]},
+    }
+    assert _candidates(collector, _tagged_rows(inherited, event_tag, event_tag_rows)) == []
+    assert collector._skipped_restricted == 3
+
+
+def test_an_amber_pulse_level_in_the_otx_comment_restricts_the_hash(collector) -> None:
+    row = {"value": H1, "Tag": [{"name": "tlp:white"}], "comment": 'OTX_META:{"pulse_tlp": "amber"}'}
+    assert _candidates(collector, _tagged_rows(row)) == []
+    white = {"value": H2, "Tag": [{"name": "tlp:white"}], "comment": 'OTX_META:{"pulse_tlp": "white"}'}
+    assert _candidates(collector, _tagged_rows(white)) == [H2]
+
+
+def test_a_hash_with_one_open_and_one_amber_attribute_is_looked_up_at_the_open_level(collector) -> None:
+    out = _candidates(
+        collector,
+        _tagged_rows((H1, ["tlp:amber"]), (H1, ["tlp:green"]), (H2, ["tlp:white"]), (H2, ["tlp:red"])),
+    )
+    assert out == [H1, H2]
+    assert collector._candidate_levels == {H1: "green", H2: "white"}
+    assert collector._skipped_restricted == 0
+
+
+def test_a_candidate_keeps_the_most_restrictive_of_its_open_attributes(collector) -> None:
+    _candidates(collector, _tagged_rows((H1, ["tlp:white"]), (H1, ["tlp:green"])))
+    assert collector._candidate_levels == {H1: "green"}
+
+
+def test_a_restricted_hash_is_not_sent_and_the_item_carries_the_open_level(collector, caplog) -> None:
+    collector.misp_writer.session.post.return_value = _tagged_rows(
+        (H1, ["tlp:amber"]), (H2, ["tlp:green"]), (H3, ["tlp:red"]), (H4, ["tlp:white"])
+    )
+    collector._test_responses.update({h: FakeResponse(200, _vt_file(h)) for h in (H1, H2, H3, H4)})
+    collector.misp_writer.push_items.return_value = (2, 0)
+    with caplog.at_level(logging.INFO):
+        out = collector.collect(limit=10, push_to_misp=True)
+
+    assert collector._test_calls == [H2, H4], "an amber or red hash is never sent to VirusTotal"
+    pushed = collector.misp_writer.push_items.call_args.args[0]
+    assert {i["value"]: i["tlp"] for i in pushed} == {H2: "green", H4: "white"}
+    assert out["vt_skipped_restricted"] == 2
+    finished = [r.getMessage() for r in caplog.records if "run finished" in r.getMessage()]
+    assert finished and "2 hash(es) skipped as restricted or of unknown TLP" in finished[0]
+    for record in caplog.records:
+        for restricted in (H1, H3):
+            assert restricted[:16] not in record.getMessage(), "a restricted hash is never logged"
+
+
+def test_only_restricted_hashes_means_no_lookup_and_a_counted_skip(collector, caplog) -> None:
+    collector.misp_writer.session.post.return_value = _tagged_rows((H1, ["tlp:amber"]), (H2, ["tlp:red"]))
+    with caplog.at_level(logging.INFO):
+        out = collector.collect(limit=10, push_to_misp=True)
+    assert collector._test_calls == []
+    assert out["success"] is True and out["count"] == 0 and out["vt_skipped_restricted"] == 2
+    assert any("2 skipped as restricted or of unknown TLP" in r.getMessage() for r in caplog.records)
+
+
+def test_lookup_never_sends_a_hash_without_an_open_level(collector) -> None:
+    from collectors.virustotal_budget import VirusTotalBudget
+
+    collector._candidate_levels = {H1: "white", H2: "amber"}
+    collector._test_responses.update({h: FakeResponse(200, _vt_file(h)) for h in (H1, H2, H3)})
+    items, summary = collector._lookup_hashes([H1, H2, H3], VirusTotalBudget())
+    assert collector._test_calls == [H1]
+    assert [i["tlp"] for i in items] == ["white"]
+    assert summary["skipped_restricted"] == 2
 
 
 def test_candidate_pages_stop_once_enough_hashes_are_collected(collector, ledger_path: Path, monkeypatch) -> None:
@@ -275,6 +426,38 @@ def test_candidate_pages_stop_once_enough_hashes_are_collected(collector, ledger
     collector.misp_writer.session.post.side_effect = [_misp_rows(H1, H2), _misp_rows(H3, H4), _misp_rows()]
     assert collector._candidate_hashes(3, VirusTotalBudget()) == [H1, H2, H3]
     assert collector.misp_writer.session.post.call_count == 2
+
+
+def test_a_full_candidate_list_still_reads_the_rest_of_the_page_for_levels(collector, monkeypatch) -> None:
+    """The list fills on the first row; a green row of the same hash later on the page still makes it green, a
+    later new hash is not added, and no further page is requested."""
+    from collectors import vt_collector as mod
+    from collectors.virustotal_budget import VirusTotalBudget
+
+    monkeypatch.setattr(mod, "MISP_CANDIDATE_PAGE_SIZE", 4)
+    collector.misp_writer.session.post.side_effect = [
+        _tagged_rows((H1, ["tlp:white"]), (H2, ["tlp:white"]), (H1, ["tlp:green"]), (H3, ["tlp:amber"])),
+        _misp_rows(H4),
+    ]
+    assert collector._candidate_hashes(1, VirusTotalBudget()) == [H1]
+    assert collector._candidate_levels == {H1: "green"}
+    assert collector._skipped_restricted == 0
+    assert collector.misp_writer.session.post.call_count == 1
+
+
+def test_a_full_candidate_list_gives_the_item_the_later_green_level(collector, monkeypatch) -> None:
+    from collectors import vt_collector as mod
+
+    monkeypatch.setattr(mod, "MISP_CANDIDATE_PAGE_SIZE", 3)
+    collector.misp_writer.session.post.return_value = _tagged_rows(
+        (H1, ["tlp:white"]), (H2, ["tlp:white"]), (H1, ["tlp:green"])
+    )
+    collector._test_responses.update({h: FakeResponse(200, _vt_file(h)) for h in (H1, H2)})
+    collector.misp_writer.push_items.return_value = (1, 0)
+    collector.collect(limit=1, push_to_misp=True)
+    assert collector._test_calls == [H1]
+    pushed = collector.misp_writer.push_items.call_args.args[0]
+    assert [(i["value"], i["tlp"]) for i in pushed] == [(H1, "green")]
 
 
 def test_candidate_listing_retries_transient_misp_errors(collector, monkeypatch) -> None:

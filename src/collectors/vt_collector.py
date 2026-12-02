@@ -23,6 +23,11 @@ Rate limits (free tier) and how the collector respects them:
 
 Knobs: ``EDGEGUARD_VIRUSTOTAL_DAILY_BUDGET`` (400), ``EDGEGUARD_VIRUSTOTAL_MAX_LOOKUPS_PER_RUN``
 (60), ``EDGEGUARD_VIRUSTOTAL_CANDIDATE_DAYS`` (30), ``EDGEGUARD_VIRUSTOTAL_BUDGET_PATH``.
+
+TLP: only hashes MISP holds at an open level (white, clear, green) are sent to VirusTotal; a hash held
+only by amber, amber+strict or red attributes, or by attributes without a ``tlp:`` tag, is skipped and
+counted (``_attribute_open_level``). The enrichment item carries the level of the open record that
+named the hash, never the deployment default.
 """
 
 import json
@@ -37,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import requests
 
+import report_records
 from collector_failure_alerts import is_transient_external_error
 from collectors.collector_utils import (
     VIRUSTOTAL_API_KEY_PLACEHOLDERS,
@@ -121,13 +127,77 @@ def _detection_counts(stats: object) -> dict:
     return {"detection_malicious": counts["malicious"], "detection_total": sum(counts.values())}
 
 
+def _tag_names(tags: object) -> List[str]:
+    """The names of a MISP tag list as ``attributes/restSearch`` answers it (dicts with ``name``, bare strings,
+    or a single dict)."""
+    if isinstance(tags, (dict, str)):
+        tags = [tags]
+    if not isinstance(tags, list):
+        return []
+    names: List[str] = []
+    for tag in tags:
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _otx_pulse_tlp(comment: object) -> Optional[str]:
+    """The ``pulse_tlp`` an OTX attribute's ``OTX_META`` comment states (the sync raises the item's level to it),
+    or None when the comment is no readable ``OTX_META`` block or states none."""
+    if not isinstance(comment, str) or not comment.startswith("OTX_META:"):
+        return None
+    try:
+        meta = json.loads(comment[len("OTX_META:") :])
+    except ValueError:
+        return None
+    value = meta.get("pulse_tlp") if isinstance(meta, dict) else None
+    if value is None or value == "":
+        return None
+    return str(value)
+
+
+def _attribute_open_level(row: Dict[str, Any]) -> Optional[str]:
+    """The TLP level of one ``attributes/restSearch`` row when it is open (white, clear or green); None otherwise.
+
+    The sync's rule for an attribute's level (``run_misp_to_neo4j``, the item's F level): the most restrictive
+    ``tlp:`` tag of the attribute and of its event (``report_records.most_restrictive_tlp_tag``; a ``tlp:`` tag
+    of no known level counts as amber), with an OTX attribute's ``pulse_tlp`` counted as one more tag. The
+    request asks for ``includeEventTags``, so MISP lists the event's tags inside the attribute's ``Tag`` list
+    (MISP 2.5: tag dicts with an ``inherited`` key, no ``Event.Tag``); an ``Event.Tag`` or ``Event.EventTag``
+    list in the row is read as well, for other MISP versions. Fail closed: a row without any
+    ``tlp:`` tag gives None (the sync would apply ``EDGEGUARD_DEFAULT_TLP``, but such an attribute may have
+    come from an amber pulse whose tags were lost), and so does a restricted level.
+    """
+    names = _tag_names(row.get("Tag"))
+    event = row.get("Event")
+    if isinstance(event, dict):
+        names += _tag_names(event.get("Tag"))
+        event_tags = event.get("EventTag")
+        for event_tag in event_tags if isinstance(event_tags, list) else []:
+            if isinstance(event_tag, dict):
+                names += _tag_names(event_tag.get("Tag"))
+    pulse_tlp = _otx_pulse_tlp(row.get("comment"))
+    if pulse_tlp is not None:
+        names.append(f"tlp:{pulse_tlp}")
+    level = report_records.most_restrictive_tlp_tag(names)
+    return level if level in report_records.PUBLIC_TLP else None
+
+
+def _stricter_level(a: str, b: str) -> str:
+    """The more restrictive of two known levels (``report_records.TLP_RANK``); of two of the same rank, *a*."""
+    return b if report_records.TLP_RANK[b] > report_records.TLP_RANK[a] else a
+
+
 class VTCollector:
     """
     VirusTotal lookup-enrichment collector for MISP.
 
     One run: list the SHA-256 attributes other sources pushed to MISP (newest
     ``EDGEGUARD_VIRUSTOTAL_CANDIDATE_DAYS`` days; VirusTotal's own attributes are excluded
-    by tag), drop the hashes the ledger remembers as already looked up, look the rest up
+    by tag), keep the hashes at least one attribute holds at an open TLP level (restricted
+    and untagged ones are skipped and counted), drop the hashes the ledger remembers as
+    already looked up, look the rest up
     with ``GET /files/{sha256}`` within the per-run cap and the daily budget, and push the
     enriched items to MISP.
 
@@ -149,6 +219,10 @@ class VTCollector:
         self.misp_tag = MISPWriter.SOURCE_TAGS.get(self.tag, f"source:{self.tag}")
         self.misp_writer = misp_writer or MISPWriter()
         self.source_name = "virustotal"
+        # The open TLP level of each candidate of the current run (``_candidate_hashes``) and the number of
+        # hashes skipped there because MISP holds them only at a restricted or unknown level.
+        self._candidate_levels: Dict[str, str] = {}
+        self._skipped_restricted = 0
 
         # Create a session for better connection handling
         self.session = requests.Session()
@@ -450,7 +524,7 @@ class VTCollector:
         return response.json()
 
     def _candidate_hashes(self, wanted: int, budget: VirusTotalBudget) -> List[str]:
-        """Return up to *wanted* SHA-256 values from MISP that have not been looked up yet.
+        """Return up to *wanted* SHA-256 values MISP holds at an open level that have not been looked up yet.
 
         Uses ``attributes/restSearch`` on the collector's MISP instance: type ``sha256``,
         attribute timestamp within ``EDGEGUARD_VIRUSTOTAL_CANDIDATE_DAYS`` days, and not
@@ -461,18 +535,38 @@ class VTCollector:
         only, since the writer does not duplicate attributes MISP already holds. Raises on
         MISP transport or HTTP errors that survive the retries — the caller turns that
         into a skipped run.
+
+        TLP: a hash is a candidate only when at least one attribute read holds it at an open
+        level (``_attribute_open_level``, the sync's rule, with the event's tags through
+        ``includeEventTags``). A hash only restricted or untagged attributes hold is never sent
+        to VirusTotal and is counted in ``_skipped_restricted``. ``_candidate_levels`` keeps
+        each candidate's level: the most restrictive of its open attributes read. Once *wanted*
+        candidates are chosen, the rest of the page is still read for their levels (a green
+        row later on the page makes the result green), without adding candidates or requests.
+
+        The query also excludes the restricted ``tlp:`` tags server-side: restricted hashes
+        are never written to the ledger, so without it they would be listed again every run
+        and could fill the candidate window (``MISP_CANDIDATE_MAX_PAGES`` pages). The
+        client-side level check stays the authority (event tags, ``tlp:`` tags of no known
+        level, the OTX pulse level).
         """
         days = candidate_days()
         url = f"{self.misp_writer.url}/attributes/restSearch"
         out: List[str] = []
-        seen: set = set()
+        levels: Dict[str, str] = {}
+        restricted: set = set()
+        excluded_tags = [f"!{self.misp_tag}"] + [
+            f"!tlp:{level}" for level in sorted(report_records.RESTRICTED_TLP, key=report_records.TLP_RANK.__getitem__)
+        ]
         page = 1
         while len(out) < wanted and page <= MISP_CANDIDATE_MAX_PAGES:
             payload = {
                 "returnFormat": "json",
                 "type": "sha256",
-                "tags": [f"!{self.misp_tag}"],
+                "tags": excluded_tags,
                 "timestamp": f"{days}d",
+                # The event's tags come with each attribute, so an event-level tlp: tag is seen.
+                "includeEventTags": True,
                 "page": page,
                 "limit": MISP_CANDIDATE_PAGE_SIZE,
             }
@@ -491,18 +585,33 @@ class VTCollector:
                 if not isinstance(row, dict):
                     continue
                 value = str(row.get("value", "")).strip().lower()
-                if not _is_sha256(value) or value in seen or budget.already_looked_up(value):
+                if not _is_sha256(value) or budget.already_looked_up(value):
                     continue
-                seen.add(value)
+                level = _attribute_open_level(row)
+                full = len(out) >= wanted
+                if level is None:
+                    if value not in levels and not full:
+                        restricted.add(value)
+                    continue
+                if value in levels:
+                    levels[value] = _stricter_level(levels[value], level)
+                    continue
+                # An open row: the hash is not restricted, even when the list is full and it is not chosen.
+                restricted.discard(value)
+                if full:
+                    continue
+                levels[value] = level
                 out.append(value)
-                if len(out) >= wanted:
-                    break
             if len(rows) < MISP_CANDIDATE_PAGE_SIZE:
                 break
             page += 1
+        self._candidate_levels = levels
+        self._skipped_restricted = len(restricted)
         logger.info(
-            "VirusTotal: %d candidate sha256 hashes awaiting enrichment (MISP window %d days, %d page(s) read)",
+            "VirusTotal: %d candidate sha256 hashes awaiting enrichment, %d skipped as restricted or of unknown TLP "
+            "(MISP window %d days, %d page(s) read)",
             len(out),
+            len(restricted),
             days,
             page,
         )
@@ -520,9 +629,24 @@ class VTCollector:
         :data:`MAX_CONSECUTIVE_LOOKUP_ERRORS` consecutive ones. Every request goes through
         the rate limiter exactly once: the HTTP helper is called without retries. The ledger
         is written every :data:`LEDGER_SAVE_EVERY` lookups.
+
+        TLP: only a hash with an open level in ``_candidate_levels`` is sent to VirusTotal; any
+        other is dropped before the first request and counted in ``summary["skipped_restricted"]``.
+        Each enriched item carries that level as its ``tlp``, so the writer never stamps the
+        deployment default on a hash an open record at a stricter open level named.
         """
         items: List[Dict] = []
-        summary: Dict[str, Any] = {"lookups": 0, "found": 0, "not_found": 0, "errors": 0, "stopped": None}
+        summary: Dict[str, Any] = {
+            "lookups": 0,
+            "found": 0,
+            "not_found": 0,
+            "errors": 0,
+            "stopped": None,
+            "skipped_restricted": 0,
+        }
+        open_candidates = [h for h in candidates if self._candidate_levels.get(h) in report_records.PUBLIC_TLP]
+        summary["skipped_restricted"] = len(candidates) - len(open_candidates)
+        candidates = open_candidates
         consecutive_errors = 0
         saved_at = 0
         if candidates:
@@ -613,6 +737,8 @@ class VTCollector:
                 if item:
                     consecutive_errors = 0
                     item["_vt_lookup_sha256"] = sha256  # remembered only once the item reached MISP
+                    # The level of the open record that named the hash (never the writer's default).
+                    item["tlp"] = self._candidate_levels[sha256]
                     items.append(item)
                     summary["found"] += 1
                     continue
@@ -725,21 +851,30 @@ class VTCollector:
             raise
         if not candidates:
             logger.info(
-                "VirusTotal: no sha256 indicators awaiting enrichment in MISP (window %d days) — nothing to look up",
+                "VirusTotal: no open sha256 indicators awaiting enrichment in MISP (window %d days, %d skipped as "
+                "restricted or of unknown TLP) — nothing to look up",
                 candidate_days(),
+                self._skipped_restricted,
             )
-            return self._return_status(True, 0) if push_to_misp else []
+            if not push_to_misp:
+                return []
+            status = self._return_status(True, 0)
+            status["vt_skipped_restricted"] = self._skipped_restricted
+            return status
 
         try:
             items, summary = self._lookup_hashes(candidates, budget)
             budget.save()
+            skipped_restricted = self._skipped_restricted + summary["skipped_restricted"]
             logger.info(
-                "%s run finished: %d lookups (%d enriched, %d unknown to VirusTotal, %d errors)%s — %s",
+                "%s run finished: %d lookups (%d enriched, %d unknown to VirusTotal, %d errors; %d hash(es) skipped "
+                "as restricted or of unknown TLP)%s — %s",
                 QUOTA_LOG_PREFIX,
                 summary["lookups"],
                 summary["found"],
                 summary["not_found"],
                 summary["errors"],
+                skipped_restricted,
                 f", stopped early: {summary['stopped']}" if summary["stopped"] else "",
                 budget.summary(),
             )
@@ -820,6 +955,7 @@ class VTCollector:
                     "vt_unknown": summary["not_found"],
                     "vt_lookup_errors": summary["errors"],
                     "vt_stopped": summary["stopped"],
+                    "vt_skipped_restricted": skipped_restricted,
                     "vt_budget_used": budget.used,
                     "vt_budget_remaining": budget.remaining,
                 }
