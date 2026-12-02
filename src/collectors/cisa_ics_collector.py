@@ -46,6 +46,13 @@ Safety contract (2026-10)
 - **Incremental runs** use ``changes.csv`` with a cursor stored via
   ``baseline_checkpoint.update_source_incremental`` (advanced only after a
   clean MISP push, mirroring the OTX / MITRE cursors).
+- **TLP of the advisory** (2026-12-03): every CVE item carries the level of its
+  advisory (``advisory_tlp``: ``document.distribution.tlp.label`` read as the
+  advisory's report record reads it, amber when the label is missing or
+  unknown), and MISPWriter tags the attribute ``tlp:<level>``. A CVE that
+  several advisories name takes the most restrictive of their levels. The
+  shipped base URL is CISA's ``white`` folder, so every item is white there;
+  another CSAF provider's amber or red advisory stays amber or red.
 """
 
 import csv
@@ -683,7 +690,8 @@ def merge_items_per_cve(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
       (``ics_sectors``) and of the reference URLs, sorted, and the sorted advisory ids (``advisory_ids``);
     * every other field (description, advisory id and title, vendor, product, affected products, CWE,
       CVSS, impacts) from the newest advisory (largest ``last_modified``, then largest advisory id);
-    * the earliest ``published`` / ``first_seen`` and the latest ``last_modified`` / ``last_seen``.
+    * the earliest ``published`` / ``first_seen`` and the latest ``last_modified`` / ``last_seen``;
+    * the most restrictive ``tlp`` of the advisories (2026-12-03), whichever advisory is the newest.
 
     The sectors are also kept per advisory (``advisory_zones``: advisory id → the specific zones its
     sector note maps to, ``[]`` for an advisory that maps to none), so a sector link cites only the
@@ -708,6 +716,15 @@ def merge_items_per_cve(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             {str(a) for x in group for a in (x.get("advisory_ids") or [x.get("advisory_id")]) if a}
         )
         item["advisory_zones"] = _advisory_zones(group)
+        # 2026-12-03: the merged item holds every advisory's ids, sectors and URLs, so it is never more open than
+        # the most restrictive of them (an item without a level, built outside ``parse_advisory``, adds none).
+        levels = [
+            report_records.tlp_level(x.get("tlp")) or report_records.UNKNOWN_TLP_GATES_AS
+            for x in group
+            if x.get("tlp") is not None
+        ]
+        if levels:
+            item["tlp"] = max(levels, key=lambda level: report_records.TLP_RANK[level])
         for key, pick in (("published", min), ("first_seen", min), ("last_modified", max), ("last_seen", max)):
             dated: List[Tuple[datetime, str]] = []
             for x in group:
@@ -726,6 +743,21 @@ def _listed_record_key(path: str) -> str:
     """The lower-case file name of a listed advisory path without ``.json``: its lower-case advisory id (every
     file of 2024-2026 is named after its ``tracking.id``, read 2026-11-07)."""
     return os.path.splitext(os.path.basename(path))[0].lower()
+
+
+def advisory_tlp_label(document: Dict[str, Any]) -> Any:
+    """The advisory's ``document.distribution.tlp.label`` as written, or None when the document has none."""
+    distribution = document.get("distribution") if isinstance(document.get("distribution"), dict) else {}
+    tlp = distribution.get("tlp") if isinstance(distribution.get("tlp"), dict) else {}
+    return tlp.get("label")
+
+
+def advisory_tlp(document: Dict[str, Any]) -> str:
+    """The TLP level of an advisory's CVE items (2026-12-03): the level its report record is written and gated at
+    (``report_records.gating_tlp`` of the record's ``tlp``, ``advisory_tlp_label``). A known label gives its level
+    (``WHITE`` white, ``CLEAR`` clear, ``GREEN`` green, ``AMBER`` amber, ``AMBER+STRICT`` amber+strict, ``RED``
+    red); a missing or unknown label gives amber."""
+    return report_records.gating_tlp({"tlp": advisory_tlp_label(document)})
 
 
 def _advisory_parts(data: Any, path: str) -> Tuple[Dict[str, Any], List[Any], Dict[str, Any], str]:
@@ -922,6 +954,9 @@ class CISAICSCollector:
         url = advisory_url(advisory_id, document, raw_url)
         affected_products, vendor, product = extract_products(data.get("product_tree"))
         header = f"{advisory_id}: {title}" if title else advisory_id
+        # 2026-12-03: the advisory's level, as its report record is gated (amber without a known label), so the
+        # title and the note in the description never reach MISP or the graph more open than the advisory.
+        tlp = advisory_tlp(document)
 
         items: List[Dict[str, Any]] = []
         skipped = 0
@@ -952,6 +987,7 @@ class CISAICSCollector:
                 "tag": self.tag,
                 "source": [self.tag],
                 "confidence_score": 0.9,  # authoritative government advisory
+                "tlp": tlp,  # MISPWriter tags the attribute tlp:<level>
                 "severity": cvss["severity"],
                 "cvss_score": cvss["cvss_score"],
                 "attack_vector": cvss["attack_vector"],
@@ -1035,8 +1071,6 @@ class CISAICSCollector:
                     "cwes": vulnerability_cwes(vuln),
                 }
             )
-        distribution = document.get("distribution") if isinstance(document.get("distribution"), dict) else {}
-        tlp = distribution.get("tlp") if isinstance(distribution.get("tlp"), dict) else {}
         publisher = document.get("publisher") if isinstance(document.get("publisher"), dict) else {}
         summary = note_texts(document, ADVISORY_SUMMARY_NOTE_TITLE) or [
             str(n.get("text") or "").strip()
@@ -1056,7 +1090,7 @@ class CISAICSCollector:
             "last_modified": tracking.get("current_release_date") or tracking.get("initial_release_date"),
             "revision": len(history) if isinstance(history, list) else None,
             "version": tracking.get("version") if isinstance(tracking.get("version"), str) else None,
-            "tlp": tlp.get("label"),
+            "tlp": advisory_tlp_label(document),
             "publisher": publisher.get("name"),
             "kind": advisory_kind(advisory_id),
             "csaf_url": csaf_document_url(document, path, raw_url),
@@ -1379,6 +1413,10 @@ class CISAICSCollector:
                 logger.info(
                     "CISA ICS: %d (advisory, CVE) items merged into %d CVE items", advisory_items, len(processed)
                 )
+            # 2026-12-03: counts only; a restricted advisory's title, note and ids stay out of the log.
+            restricted = sum(1 for item in processed if item.get("tlp") in report_records.RESTRICTED_TLP)
+            if restricted:
+                logger.info("CISA ICS: %d CVE item(s) carry a restricted TLP from their advisories", restricted)
 
             if baseline:
                 self._enforce_baseline_floor(stats, baseline_days)
