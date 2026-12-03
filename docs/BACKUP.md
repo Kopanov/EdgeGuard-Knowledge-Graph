@@ -7,7 +7,9 @@
 > same gate** for Airflow UI/API triggers with `{"fresh_baseline": true}`.
 > The DAG-side gate reads `EDGEGUARD_LAST_BACKUP_AT` from the **airflow
 > container environment** (passed through by docker-compose), auto-skips on
-> a clean install (Neo4j and MISP reachable and empty), and accepts an
+> a clean install (Neo4j and MISP reachable and empty; under
+> `wipe_scope` `all` the whole Neo4j database empty, see
+> [Auto-skip on clean installs](#auto-skip-on-clean-installs)), and accepts an
 > explicit `{"skip_backup_check": true}` conf bypass (logged at WARNING; the
 > counterpart of the CLI `--skip-backup-check` flag).
 
@@ -95,17 +97,37 @@ when production safety was disabled.
 
 ### Auto-skip on clean installs
 
-The gate also auto-skips when **both data stores are empty** (Neo4j
-EdgeGuard nodes = 0 AND MISP EdgeGuard events = 0). This covers the
-first-time / dev-laptop / CI-bringup workflow: there is nothing to back
-up on a fresh install, so requiring `EDGEGUARD_LAST_BACKUP_AT` for the
-very first `fresh-baseline` would be friction-without-safety.
+The gate also auto-skips when the wipe has **nothing to delete**: every
+probe succeeded, Neo4j holds no EdgeGuard-managed node and MISP no
+EdgeGuard event. This covers the first-time / dev-laptop / CI-bringup
+workflow: there is nothing to back up on a fresh install, so requiring
+`EDGEGUARD_LAST_BACKUP_AT` for the very first `fresh-baseline` would be
+friction-without-safety.
+
+What counts as empty depends on the wipe scope. The default scope deletes
+only EdgeGuard-managed nodes, so nodes of other producers (ResilMesh
+topology, scanner CVEs) do not stop the auto-skip: the wipe keeps them.
+`--wipe-all` (DAG conf `"wipe_scope": "all"`) deletes **every** Neo4j node,
+so there the auto-skip also needs the whole database to be empty: a total
+node count that was read and is 0. A database that holds only partner
+nodes — a first install on a shared database, or the state after
+`edgeguard clear neo4j --edgeguard-only` and `edgeguard clear misp` — needs
+a recent backup before `--wipe-all`, and so does a database whose total
+node count cannot be read (fail-closed). A count query that returns no row
+(the Neo4j client answers a terminal error with an empty result) is a failed
+read, not a count of 0, for the total and for the EdgeGuard count alike; an
+empty database still answers with one row of 0. The CLI and the DAG apply the same
+rule (`baseline_clean.clean_install_skips_backup_gate`). The run
+configuration of `edgeguard fresh-baseline` names the scope its gate
+applied (`backup_check_wipe_scope`); under `wipe_scope` `all` the DAG
+accepts the CLI's `backup_check_passed_cli` only with
+`"backup_check_wipe_scope": "all"` and runs the gate itself otherwise.
 
 The auto-skip is logged at **INFO** (not WARNING):
 
 ```
 INFO  edgeguard: Backup-timestamp gate auto-skipped on clean install
-      (neo4j_count=0, misp_count=0); EDGEGUARD_LAST_BACKUP_AT not required.
+      (neo4j_count=0, misp_count=0, wipe_scope=edgeguard); EDGEGUARD_LAST_BACKUP_AT not required.
 ```
 
 This is deliberately distinct from the WARNING-level `--skip-backup-check`
@@ -318,10 +340,11 @@ update into a wrapper.
 
 ---
 
-_Last updated: 2026-10-25_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — Under `--wipe-all` (`wipe_scope` `all`) the clean-install auto-skip needs the whole Neo4j database to be empty (a readable total node count of 0), not only no EdgeGuard node: a database holding only partner nodes was wiped without a backup. An unreadable total (a count query without a row included) enforces the gate, a failed EdgeGuard count without a row no longer reads as 0, and the DAG accepts the CLI's attestation for `wipe_scope` `all` only with `backup_check_wipe_scope` `all`.
 - 2026-10-25 — Audit trail: `ensure_sources` writes a line when it deletes `Source` nodes keyed by a registry alias that have no relationship (`source_alias_cleanup`).
 - 2026-10-25 — URLhaus re-reads its abuse.ch `recent.csv` export (the keyless 30-day download answers HTTP 410 since 2026-10).
 - 2026-10-23 — A Neo4j wipe that fails part-way writes an audit line with what it deleted (`details.outcome = "failed"`), one per attempt when the graph client retries; before, only a wipe that completed wrote a line, and a retried wipe recorded only the nodes of its last attempt.

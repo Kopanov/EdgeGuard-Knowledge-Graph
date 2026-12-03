@@ -775,15 +775,28 @@ class TestProbeHelpers:
         assert breakdown[0] == ("Indicator", 281000)
         assert breakdown[1] == ("Vulnerability", 38000)
 
-    def test_probe_neo4j_handles_empty_result(self):
+    def test_probe_neo4j_handles_empty_database(self):
         from baseline_clean import _probe_neo4j
 
         fake_client = MagicMock()
-        fake_client.run.side_effect = [[], []]
+        # An empty database: the count query returns one row with 0, the breakdown none.
+        fake_client.run.side_effect = [[{"cnt": 0}], []]
         count, breakdown, err = _probe_neo4j(fake_client)
         assert count == 0
         assert breakdown == ()
         assert err is None
+
+    @pytest.mark.parametrize("rows", [[], [{}], [{"cnt": None}], [{"cnt": "many"}]], ids=str)
+    def test_probe_neo4j_count_without_a_readable_row_is_an_error(self, rows):
+        """2026-12-03: a COUNT query always returns one row; ``Neo4jClient.run`` returns ``[]`` for a
+        terminal error, so no row (or no readable count) is a failed read, not an empty graph."""
+        from baseline_clean import _probe_neo4j
+
+        fake_client = MagicMock()
+        fake_client.run.side_effect = [rows, []]
+        count, breakdown, err = _probe_neo4j(fake_client)
+        assert (count, breakdown) == (0, ())
+        assert err is not None and "count" in err
 
     def test_probe_neo4j_catches_exception_and_returns_error(self):
         from baseline_clean import _probe_neo4j

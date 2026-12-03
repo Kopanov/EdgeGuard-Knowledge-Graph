@@ -713,7 +713,7 @@ class TestForceSyncAndSkipNext:
 # actual dataclass interface. (Review round 1 caught the first version of
 # this fixture returning a SimpleNamespace with an invented attribute —
 # which masked an AttributeError in the gate while all tests stayed green.)
-from baseline_clean import BaselineState  # noqa: E402  (after sys.path setup)
+from baseline_clean import BaselineState, clean_install_skips_backup_gate  # noqa: E402  (after sys.path setup)
 
 
 def _real_state(
@@ -723,9 +723,13 @@ def _real_state(
     misp_count: int,
     checkpoint_count: int = 0,
     checkpoint_ok: bool | None = None,
+    neo4j_total_count: int | None = None,
+    neo4j_total_ok: bool | None = None,
 ) -> BaselineState:
     return BaselineState(
         neo4j_count=neo4j_count,
+        neo4j_total_count=neo4j_count if neo4j_total_count is None else neo4j_total_count,
+        neo4j_total_ok=reachable if neo4j_total_ok is None else neo4j_total_ok,
         neo4j_ok=reachable,
         misp_count=misp_count,
         misp_ok=reachable,
@@ -769,6 +773,8 @@ def fake_baseline_clean(monkeypatch):
 
     fake.check_recent_backup_timestamp = check_recent_backup_timestamp
     fake.probe_baseline_state = probe_baseline_state
+    # The REAL clean-install rule (2026-12-03): the gate's decision is the code under test.
+    fake.clean_install_skips_backup_gate = clean_install_skips_backup_gate
     fake.BaselineCleanError = BaselineCleanError
     fake.reset_baseline_data = reset_baseline_data
     monkeypatch.setitem(sys.modules, "baseline_clean", fake)
@@ -867,6 +873,78 @@ class TestDagBackupGate:
             _run_baseline_clean(dag_module, {"fresh_baseline": True})
         assert fake_baseline_clean.reset_called is False
 
+    # -- wipe_scope=all (2026-12-03): the clean-install skip needs an empty DATABASE --------------
+
+    PARTNER_ONLY = dict(reachable=True, neo4j_count=0, misp_count=0, neo4j_total_count=2_000_000)
+
+    def test_wipe_all_on_partner_nodes_only_refuses_without_backup(self, dag_module, fake_baseline_clean):
+        """No EdgeGuard node and no EdgeGuard event, but ResilMesh nodes: wipe_scope=all deletes them
+        (clear_all), so this is not a clean install and the backup is required."""
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(**self.PARTNER_ONLY)
+        with pytest.raises(Exception, match="BASELINE_CLEAN refused"):
+            _run_baseline_clean(dag_module, {"fresh_baseline": True, "wipe_scope": "all"})
+        assert fake_baseline_clean.reset_called is False
+
+    def test_wipe_all_on_an_empty_database_still_autoskips(self, dag_module, fake_baseline_clean):
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(reachable=True, neo4j_count=0, misp_count=0, neo4j_total_count=0)
+        _run_baseline_clean(dag_module, {"fresh_baseline": True, "wipe_scope": "all"})
+        assert fake_baseline_clean.reset_called is True
+        assert fake_baseline_clean.reset_kwargs == {"wipe_scope": "all"}
+
+    def test_wipe_all_with_an_unreadable_total_refuses(self, dag_module, fake_baseline_clean):
+        """A total node count that could not be read is not evidence of an empty database (fail-closed)."""
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(
+            reachable=True, neo4j_count=0, misp_count=0, neo4j_total_count=0, neo4j_total_ok=False
+        )
+        with pytest.raises(Exception, match="BASELINE_CLEAN refused"):
+            _run_baseline_clean(dag_module, {"fresh_baseline": True, "wipe_scope": "all"})
+        assert fake_baseline_clean.reset_called is False
+
+    def test_wipe_all_with_a_recent_backup_proceeds_on_partner_nodes(self, dag_module, fake_baseline_clean):
+        fake_baseline_clean.gate_error = None
+        fake_baseline_clean.probe_state = _real_state(**self.PARTNER_ONLY)
+        _run_baseline_clean(dag_module, {"fresh_baseline": True, "wipe_scope": "all"})
+        assert fake_baseline_clean.reset_kwargs == {"wipe_scope": "all"}
+
+    @pytest.mark.parametrize("conf", [{}, {"wipe_scope": "edgeguard"}], ids=["default", "explicit"])
+    def test_edgeguard_scope_keeps_the_skip_beside_partner_nodes(self, dag_module, fake_baseline_clean, conf):
+        """Unchanged: the EdgeGuard-only wipe keeps the partner nodes, so they need no backup here."""
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(**self.PARTNER_ONLY, neo4j_total_ok=False)
+        _run_baseline_clean(dag_module, {"fresh_baseline": True, **conf})
+        assert fake_baseline_clean.reset_kwargs == {"wipe_scope": "edgeguard"}
+
+    @pytest.mark.parametrize("attested_scope", [None, "edgeguard"], ids=["no-scope", "edgeguard-scope"])
+    def test_cli_attestation_without_the_all_scope_is_not_trusted_for_wipe_all(
+        self, dag_module, fake_baseline_clean, attested_scope, caplog
+    ):
+        """An attestation from a gate that applied the EdgeGuard-only rule (or a hand-written or replayed
+        conf) does not cover wipe_scope=all: the gate runs here and refuses on partner nodes only."""
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(**self.PARTNER_ONLY)
+        conf = {"fresh_baseline": True, "wipe_scope": "all", "backup_check_passed_cli": True}
+        if attested_scope is not None:
+            conf["backup_check_wipe_scope"] = attested_scope
+        with caplog.at_level(logging.WARNING), pytest.raises(Exception, match="BASELINE_CLEAN refused"):
+            _run_baseline_clean(dag_module, conf)
+        assert fake_baseline_clean.reset_called is False
+        assert any("does not cover wipe_scope=all" in r.message for r in caplog.records)
+
+    def test_cli_attestation_with_the_all_scope_is_trusted_for_wipe_all(self, dag_module, fake_baseline_clean):
+        fake_baseline_clean.gate_error = self.GATE_FAIL_MSG
+        fake_baseline_clean.probe_state = _real_state(**self.PARTNER_ONLY)
+        conf = {
+            "fresh_baseline": True,
+            "wipe_scope": "all",
+            "backup_check_passed_cli": True,
+            "backup_check_wipe_scope": "all",
+        }
+        _run_baseline_clean(dag_module, conf)
+        assert fake_baseline_clean.reset_kwargs == {"wipe_scope": "all"}
+
     def test_gate_uses_only_real_baselinestate_attributes(self, dag_module):
         """Interface pin: every attribute _enforce_dag_backup_gate reads off
         the probe result must exist on the REAL BaselineState dataclass.
@@ -894,6 +972,7 @@ class TestDagBackupGate:
         """The CLI now sends backup_check_passed_cli — the PR-F5 typo
         validator must not WARN on it (or on the documented bypass key)."""
         assert "backup_check_passed_cli" in dag_module._KNOWN_BASELINE_CONF_KEYS
+        assert "backup_check_wipe_scope" in dag_module._KNOWN_BASELINE_CONF_KEYS
         assert "skip_backup_check" in dag_module._KNOWN_BASELINE_CONF_KEYS
 
 

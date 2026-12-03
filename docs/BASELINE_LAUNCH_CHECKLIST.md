@@ -389,7 +389,10 @@ clearing:
    quality numbers and the graph of the v0.10 model benchmark.
    Record the backup time in `EDGEGUARD_LAST_BACKUP_AT` — `fresh-baseline` and the
    `baseline_clean` task refuse to run without a backup inside
-   `EDGEGUARD_BACKUP_MAX_AGE_HOURS` (default 240 h).
+   `EDGEGUARD_BACKUP_MAX_AGE_HOURS` (default 240 h). The gate skips only a clean install
+   (no EdgeGuard node and no EdgeGuard MISP event); under `--wipe-all` the whole Neo4j
+   database must be empty, so a database holding only partner nodes needs the backup too
+   ([BACKUP.md](BACKUP.md#auto-skip-on-clean-installs)).
 4. **One command for the re-feed.** `edgeguard fresh-baseline --days 730` deletes the
    EdgeGuard-managed Neo4j nodes (the default; `--wipe-all` deletes every node)
    and the EdgeGuard MISP events (typed confirmation, blast-radius display, backup-timestamp gate).
@@ -795,10 +798,11 @@ live graph via [`scripts/run_cypher_catalog_http.py`](../scripts/run_cypher_cata
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — Launch step 3: under `--wipe-all` the backup gate skips only on a completely empty Neo4j database; partner nodes alone no longer count as a clean install.
 - 2026-11-30 — OTX node lists: new row for 19c `otx_node_report_lists` (every node's `pulse_ids` and `reported_techniques`, held nodes included, name the ids of build step 1c's recompute from the open OTX reports, no tactic id; another order only is shown apart) and its count of held nodes `otx_node_lists_on_held_nodes` (informational; a warning while the OTX feed has no report node and step 1c keeps every list); 13b reads the pulses naming several actors from the report links at any level and from the actors' OTX `SOURCED_FROM` edges.
 - 2026-11-30 — OTX technique links: new row for 19a `otx_technique_links_complete` (a partner's link on a stated pair shown apart), 19b `otx_technique_links_supported` with its warning `otx_technique_links_on_held_nodes`, and 18c `feed_link_levels_follow_records` for the two technique kinds; 17o also fails on an Event Report newer than its event in a second listing (`report_event_timestamps`); launch step 3: the postcheck also fails on a technique pair an OTX report states without its link (INV-4).
 - 2026-11-29 — Link levels: one row replaces "Records a link cites" (17z1 `feed_links_rest_on_an_open_record` and 17z2 `source_refs_name_open_records_only` judge the open and restricted lists, 18a `restricted_lists_well_formed`, 18b `curated_claim_levels`). 17z1 judges the feed and campaign link types, curated links included (it judged every type but left curated links out); on a feed link the other open assertion is `attribute_tlp` or an open claim (it was any source that is neither curated nor a report feed, ATT&CK among them). A ref without a report node is restricted (amber) only when it is on an item's `SOURCED_FROM` edge and its feed has report nodes (any ref without a node was not open). 17z2 also counts a claim that is not open and a missing ref; when restricted records exist but no link carries one or a restricted claim, it is informational (it passed). "Relationship sources" accepts a link whose only assertions are restricted and judges the new lists as lists; the sources breakdown adds the restricted entries.

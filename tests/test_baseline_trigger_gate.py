@@ -261,13 +261,22 @@ def docker(monkeypatch, airflow):
 
 @pytest.fixture
 def stores(monkeypatch):
-    """The probes of ``fresh-baseline`` find empty stores (the backup gate then has nothing to protect)."""
+    """The probes of ``fresh-baseline`` find empty stores (the backup gate then has nothing to protect).
+
+    Neo4j holds no node at all (a readable total of 0), so the gate also skips under ``--wipe-all``."""
     calls: List[int] = []
 
     def _probe():
         calls.append(1)
         return baseline_clean.BaselineState(
-            neo4j_count=0, neo4j_ok=True, misp_count=0, misp_ok=True, checkpoint_count=0, checkpoint_ok=True
+            neo4j_count=0,
+            neo4j_total_count=0,
+            neo4j_total_ok=True,
+            neo4j_ok=True,
+            misp_count=0,
+            misp_ok=True,
+            checkpoint_count=0,
+            checkpoint_ok=True,
         )
 
     monkeypatch.setattr(baseline_clean, "probe_baseline_state", _probe)
@@ -675,7 +684,12 @@ class TestTrigger:
         assert code == 0, out
         assert len(airflow.triggers) == 1
         body = airflow.triggers[0]["json"]
-        expected_conf = {"fresh_baseline": True, "baseline_days": 730, "backup_check_passed_cli": True}
+        expected_conf = {
+            "fresh_baseline": True,
+            "baseline_days": 730,
+            "backup_check_passed_cli": True,
+            "backup_check_wipe_scope": "edgeguard",
+        }
         assert body == {"logical_date": None, "conf": expected_conf}
         TriggerDAGRunPostBody.model_validate(body)  # Airflow 3.3.2's own schema
         assert airflow.triggers[0]["path"] == "/api/v2/dags/edgeguard_baseline/dagRuns"
@@ -713,6 +727,7 @@ class TestTrigger:
             "baseline_days": 730,
             "wipe_scope": "all",
             "backup_check_passed_cli": True,
+            "backup_check_wipe_scope": "all",
         }
 
     def test_v1_body_is_conf_alone(self, airflow, docker, monkeypatch, capsys):

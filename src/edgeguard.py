@@ -3013,7 +3013,7 @@ def cmd_fresh_baseline(args) -> int:
     then trigger the Airflow edgeguard_baseline DAG with ``dag_run.conf={"fresh_baseline": true,
     "baseline_days": N}``.
     """
-    from baseline_clean import probe_baseline_state
+    from baseline_clean import clean_install_skips_backup_gate, probe_baseline_state
     from baseline_config import resolve_baseline_days
 
     section("Fresh Baseline (DESTRUCTIVE)")
@@ -3079,21 +3079,39 @@ def cmd_fresh_baseline(args) -> int:
     # NOT considered: it's per-collector cursor progress, not user-data,
     # and a leftover checkpoint file from a prior run on an emptied
     # graph is exactly the case we want to allow without ceremony.
+    #
+    # 2026-12-03: the rule depends on the wipe scope and is shared with the
+    # DAG-side gate (``baseline_clean.clean_install_skips_backup_gate``).
+    # ``--wipe-all`` deletes every Neo4j node (``clear_all``), so the skip
+    # applies there only when the whole database is empty — EdgeGuard-only
+    # counts of 0 on a database holding ResilMesh nodes are not a clean
+    # install, and an unreadable total count does not skip (fail-closed).
+    wipe_scope = "all" if getattr(args, "wipe_all", False) else "edgeguard"
     if not getattr(args, "skip_backup_check", False):
         backup_check_result: Optional[str]
         gate_auto_skipped_clean_install = False
-        if state.neo4j_count == 0 and state.misp_count == 0:
+        if clean_install_skips_backup_gate(state, wipe_scope):
+            whole_db = ", Neo4j nodes in total = 0" if wipe_scope == "all" else ""
             info(
                 "Backup-timestamp gate auto-skipped: no existing data to back up "
-                "(clean install — Neo4j EdgeGuard nodes = 0, MISP EdgeGuard events = 0)."
+                f"(clean install — Neo4j EdgeGuard nodes = 0, MISP EdgeGuard events = 0{whole_db})."
             )
             logger.info(
                 "Backup-timestamp gate auto-skipped on clean install "
-                "(neo4j_count=0, misp_count=0); EDGEGUARD_LAST_BACKUP_AT not required."
+                "(neo4j_count=0, misp_count=0, wipe_scope=%s); EDGEGUARD_LAST_BACKUP_AT not required.",
+                wipe_scope,
             )
             backup_check_result = None
             gate_auto_skipped_clean_install = True
         else:
+            if wipe_scope == "all" and state.neo4j_count == 0 and state.misp_count == 0:
+                held = (
+                    f"{state.neo4j_total_count:,} node(s)" if state.neo4j_total_ok else "an unreadable number of nodes"
+                )
+                info(
+                    f"No EdgeGuard data, but --wipe-all deletes every Neo4j node and the database holds {held} "
+                    "— the backup-timestamp gate applies."
+                )
             backup_check_result = _check_recent_backup_timestamp()
         if backup_check_result is not None:  # check failed
             print(file=sys.stderr)
@@ -3195,13 +3213,17 @@ def cmd_fresh_baseline(args) -> int:
     # an operator --skip-backup-check bypass propagates AS the bypass key,
     # so the DAG logs it with the same WARNING framing as a UI bypass
     # instead of a false "gate passed" attestation.
+    # 2026-12-03: backup_check_wipe_scope names the scope the gate above
+    # applied; under wipe_scope=all the DAG trusts the attestation only when
+    # it says "all" (the whole-database clean-install rule ran).
     _conf: dict = {"fresh_baseline": True, "baseline_days": days}
-    if getattr(args, "wipe_all", False):
+    if wipe_scope == "all":
         _conf["wipe_scope"] = "all"
     if getattr(args, "skip_backup_check", False):
         _conf["skip_backup_check"] = True
     else:
         _conf["backup_check_passed_cli"] = True
+        _conf["backup_check_wipe_scope"] = wipe_scope
     conf_json = json.dumps(_conf)
 
     # Again just before the trigger: the confirmation prompt may have been open for a while.
