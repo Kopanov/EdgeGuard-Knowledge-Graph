@@ -402,7 +402,10 @@ clearing:
    On a database ResilMesh has started writing to, use the edgeguard-only sequence instead:
    `edgeguard clear neo4j --edgeguard-only`, `edgeguard clear misp`,
    `edgeguard checkpoint clear --include-incremental`, then the additive
-   `edgeguard baseline --days 730`. `--edgeguard-only` deletes only the nodes EdgeGuard
+   `edgeguard baseline --days 730`. Each step must exit 0 before the next: `clear misp` exits 1
+   while it cannot show that no EdgeGuard event is left (run it again), and `checkpoint clear
+   --include-incremental` also clears entries that hold only incremental state. `clear neo4j`
+   removes the sync state file, so the first sync after it runs in full. `--edgeguard-only` deletes only the nodes EdgeGuard
    created; nodes a partner created first stay, marked `edgeguard_enriched = true` where
    EdgeGuard wrote to them. The command then runs the backup gate
    and triggers the `edgeguard_baseline` DAG with `fresh_baseline=true`; the DAG
@@ -803,6 +806,7 @@ _Last updated: 2026-12-03_
 ## History
 
 - 2026-12-03 — Launch step 3: under `--wipe-all` the backup gate skips only on a completely empty Neo4j database; partner nodes alone no longer count as a clean install.
+- 2026-12-03 — Edgeguard-only sequence: each step must exit 0; `clear misp` fails while EdgeGuard events are left (it stopped after 10,000 and reported success), `checkpoint clear --include-incremental` clears entries holding only incremental state (it cleared nothing), and `clear neo4j` removes the sync state file.
 - 2026-11-30 — OTX node lists: new row for 19c `otx_node_report_lists` (every node's `pulse_ids` and `reported_techniques`, held nodes included, name the ids of build step 1c's recompute from the open OTX reports, no tactic id; another order only is shown apart) and its count of held nodes `otx_node_lists_on_held_nodes` (informational; a warning while the OTX feed has no report node and step 1c keeps every list); 13b reads the pulses naming several actors from the report links at any level and from the actors' OTX `SOURCED_FROM` edges.
 - 2026-11-30 — OTX technique links: new row for 19a `otx_technique_links_complete` (a partner's link on a stated pair shown apart), 19b `otx_technique_links_supported` with its warning `otx_technique_links_on_held_nodes`, and 18c `feed_link_levels_follow_records` for the two technique kinds; 17o also fails on an Event Report newer than its event in a second listing (`report_event_timestamps`); launch step 3: the postcheck also fails on a technique pair an OTX report states without its link (INV-4).
 - 2026-11-29 — Link levels: one row replaces "Records a link cites" (17z1 `feed_links_rest_on_an_open_record` and 17z2 `source_refs_name_open_records_only` judge the open and restricted lists, 18a `restricted_lists_well_formed`, 18b `curated_claim_levels`). 17z1 judges the feed and campaign link types, curated links included (it judged every type but left curated links out); on a feed link the other open assertion is `attribute_tlp` or an open claim (it was any source that is neither curated nor a report feed, ATT&CK among them). A ref without a report node is restricted (amber) only when it is on an item's `SOURCED_FROM` edge and its feed has report nodes (any ref without a node was not open). 17z2 also counts a claim that is not open and a missing ref; when restricted records exist but no link carries one or a restricted claim, it is informational (it passed). "Relationship sources" accepts a link whose only assertions are restricted and judges the new lists as lists; the sources breakdown adds the restricted entries.

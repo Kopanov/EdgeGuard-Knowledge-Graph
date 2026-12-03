@@ -8,6 +8,10 @@ Clears all EdgeGuard-created events from MISP while preserving:
 - Non-EdgeGuard events
 - Users and roles
 
+A full clear pages the MISP index until it lists no EdgeGuard event (the clear of ``edgeguard clear misp``) and
+exits 1 when it cannot show that. Only such a verified full clear also clears the collector checkpoints;
+``--old``, ``--dry-run`` and a failed or partial clear keep them.
+
 Usage:
     python3 clear_misp.py [--dry-run] [--force]
 """
@@ -25,6 +29,7 @@ from typing import Dict, List, Optional
 import requests
 import urllib3
 
+import baseline_clean
 from baseline_clean import misp_delete_read_timeout_sec
 from config import MISP_API_KEY, MISP_URL, SSL_VERIFY, apply_misp_http_host_header
 
@@ -57,49 +62,53 @@ class MISPClearer:
         self.deleted_count = 0
         self.error_count = 0
 
-    def list_edgeguard_events(self) -> List[Dict]:
+    def list_edgeguard_events(self) -> Optional[List[Dict]]:
         """
-        List all EdgeGuard-created events.
+        List every EdgeGuard-created event: pages ``/events/index?searchall=EdgeGuard`` and keeps the events whose
+        info names EdgeGuard.
 
         Returns:
-            List of event dicts with id, info, date
+            List of event dicts with id, info, date; ``None`` when the listing failed (a status other than 200, a
+            redirect included, an exception, or no end of the index within the safety cap). It read one page of
+            1,000 events and answered an empty list on a failure, which the callers took for "nothing to delete".
         """
-        events: list = []
-
+        events: List[Dict] = []
+        seen: set = set()
+        page_size = baseline_clean.MISP_CLEAR_PAGE_SIZE
         try:
-            # Get all events
-            response = self.session.get(
-                f"{self.url}/events/index",
-                params={"limit": 1000},  # Get up to 1000 events
-                verify=self.verify_ssl,
-                timeout=30,
-            )
-
-            if response.status_code != 200:
-                logger.error(f"Failed to list events: {response.status_code}")
-                return events
-
-            all_events = response.json()
-
-            # Filter for EdgeGuard events
-            for event in all_events:
-                info = event.get("info", "")
-                if "EdgeGuard" in info:
-                    events.append(
-                        {
-                            "id": event.get("id"),
-                            "info": info,
-                            "date": event.get("date"),
-                            "attribute_count": event.get("attribute_count", 0),
-                        }
-                    )
-
-            logger.info(f"Found {len(events)} EdgeGuard events")
-            return events
-
+            for page in range(1, baseline_clean.MISP_CLEAR_MAX_ROUNDS + 1):
+                response = baseline_clean.fetch_misp_edgeguard_index(
+                    self.session, self.url, self.verify_ssl, page, page_size
+                )
+                if response.status_code != 200:
+                    logger.error(f"Failed to list events: HTTP {response.status_code}")
+                    return None
+                rows = baseline_clean.misp_index_rows(response.json())
+                new_rows = [r for r in rows if baseline_clean.misp_index_row_id(r) not in seen]
+                for event in new_rows:
+                    eid = baseline_clean.misp_index_row_id(event)
+                    seen.add(eid)
+                    body = event.get("Event", event) if isinstance(event, dict) else {}
+                    info = str(body.get("info") or "")
+                    if eid and "EdgeGuard" in info:
+                        events.append(
+                            {
+                                "id": eid,
+                                "info": info,
+                                "date": body.get("date"),
+                                "attribute_count": body.get("attribute_count", 0),
+                            }
+                        )
+                # The end: a page that is not full, or one that brings nothing new (a MISP that ignores the paging
+                # answers the whole listing on every page).
+                if len(rows) < page_size or not new_rows:
+                    logger.info(f"Found {len(events)} EdgeGuard events")
+                    return events
         except Exception as e:
-            logger.error(f"Error listing events: {e}")
-            return events
+            logger.error(f"Error listing events: {type(e).__name__}: {e}")
+            return None
+        logger.error(f"Failed to list events: no end of the index within {baseline_clean.MISP_CLEAR_MAX_ROUNDS} pages")
+        return None
 
     def delete_event(self, event_id: str) -> bool:
         """
@@ -109,7 +118,8 @@ class MISPClearer:
             event_id: MISP event ID
 
         Returns:
-            True if deleted successfully, False otherwise
+            True only on HTTP 200. A redirect is not followed and is a failure: followed, it answered 200 from the
+            login page (an API key without delete rights) and the event, still in MISP, counted as deleted.
         """
         try:
             # MISP deletes an event's attributes inside the request; a 150,000-attribute event
@@ -118,15 +128,14 @@ class MISPClearer:
                 f"{self.url}/events/{event_id}",
                 verify=self.verify_ssl,
                 timeout=(15, misp_delete_read_timeout_sec()),
-                allow_redirects=True,  # MISP may return 302 on successful DELETE
+                allow_redirects=False,
             )
 
-            if response.status_code in (200, 302):
+            if response.status_code == 200:
                 logger.info(f"✅ Deleted event {event_id}")
                 return True
-            else:
-                logger.error(f"❌ Failed to delete event {event_id}: {response.status_code}")
-                return False
+            logger.error(f"❌ Failed to delete event {event_id}: HTTP {response.status_code}")
+            return False
 
         except Exception as e:
             logger.error(f"❌ Error deleting event {event_id}: {e}")
@@ -134,59 +143,52 @@ class MISPClearer:
 
     def clear_all(self, dry_run: bool = False) -> Dict:
         """
-        Clear all EdgeGuard events from MISP.
+        Clear all EdgeGuard events from MISP: pages the index until it lists no EdgeGuard event
+        (``baseline_clean.clear_misp_edgeguard_events``, the clear of ``edgeguard clear misp``).
 
         Args:
             dry_run: If True, only show what would be deleted
 
         Returns:
-            Dict with deletion summary
+            Dict with deletion summary; ``success`` (and ``verified``) only when the clear showed that no
+            EdgeGuard event is left.
         """
         logger.info("=" * 60)
         logger.info("🧹 MISP Clear Operation")
         logger.info("=" * 60)
 
-        # List EdgeGuard events
-        events = self.list_edgeguard_events()
-
-        if not events:
-            logger.info("No EdgeGuard events found to delete")
-            return {"success": True, "deleted": 0, "errors": 0, "message": "No EdgeGuard events found"}
-
-        # Show events to be deleted
-        logger.info(f"\nEvents to {'DELETE' if not dry_run else '(DRY RUN)'}:")
-        for event in events:
-            logger.info(f"  - [{event['id']}] {event['info']} ({event['attribute_count']} attributes)")
-
         if dry_run:
+            events = self.list_edgeguard_events()
+            if events is None:
+                return {"success": False, "deleted": 0, "errors": 1, "message": "Could not list the events"}
+            logger.info("\nEvents to (DRY RUN):")
+            for event in events:
+                logger.info(f"  - [{event['id']}] {event['info']} ({event['attribute_count']} attributes)")
             logger.info(f"\n🔍 Dry run complete. Would delete {len(events)} events.")
             return {"success": True, "deleted": 0, "errors": 0, "would_delete": len(events), "dry_run": True}
 
-        # Confirm deletion
-        logger.info(f"\n⚠️  About to delete {len(events)} EdgeGuard events")
         logger.info("This will NOT affect taxonomies, organizations, or other system data.")
+        try:
+            result = baseline_clean.clear_misp_edgeguard_events(
+                self.session, self.url, self.verify_ssl, delete_event=self.delete_event
+            )
+        except Exception as e:
+            logger.error(f"MISP clear failed: {type(e).__name__}: {e}")
+            return {"success": False, "verified": False, "deleted": 0, "errors": 1}
 
-        # Delete events
-        self.deleted_count = 0
-        self.error_count = 0
-
-        for event in events:
-            if self.delete_event(event["id"]):
-                self.deleted_count += 1
-            else:
-                self.error_count += 1
-
-        logger.info("\n" + "=" * 60)
-        logger.info("✅ MISP Clear Complete")
-        logger.info("=" * 60)
-        logger.info(f"Deleted: {self.deleted_count} events")
-        logger.info(f"Errors: {self.error_count}")
-
+        self.deleted_count = result.deleted
+        self.error_count = result.failed
+        failure = result.failure()
+        if failure:
+            logger.error(failure)
+        else:
+            logger.info("✅ " + result.summary())
         return {
-            "success": self.error_count == 0,
-            "deleted": self.deleted_count,
-            "errors": self.error_count,
-            "total": len(events),
+            "success": failure is None,
+            "verified": failure is None,
+            "deleted": result.deleted,
+            "errors": result.failed,
+            "total": result.expected,
         }
 
     def clear_old_events(self, days: int = 30, dry_run: bool = False) -> Dict:
@@ -210,6 +212,8 @@ class MISPClearer:
 
         # List EdgeGuard events
         events = self.list_edgeguard_events()
+        if events is None:
+            return {"success": False, "deleted": 0, "errors": 1, "message": "Could not list the events"}
 
         # Filter by age
         old_events = []
@@ -285,15 +289,24 @@ Examples:
     else:
         result = clearer.clear_all(dry_run=args.dry_run)
 
-    # Clear checkpoint file so MITRE ETag and other cursors are reset
-    if result.get("success") and not args.dry_run:
+    # The checkpoints (MITRE ETag, cursors, the OTX retry list, report_pending) are cleared only after a full clear
+    # that showed no EdgeGuard event is left: after a failed listing, a partial clear or an --old run MISP still
+    # holds events, and report_pending lists records whose push is still to be retried.
+    if result.get("verified") and args.old is None and not args.dry_run:
         try:
             from baseline_checkpoint import clear_checkpoint
 
             clear_checkpoint(include_incremental=True)
             logger.info("Cleared baseline checkpoint + incremental cursors (full reset)")
         except Exception as e:
-            logger.warning("Could not clear checkpoint: %s", e)
+            logger.error(
+                "Could not clear the checkpoints (%s: %s); run `edgeguard checkpoint clear --include-incremental`",
+                type(e).__name__,
+                e,
+            )
+            sys.exit(1)
+    elif not args.dry_run and args.old is None:
+        logger.error("MISP clear not verified: the checkpoints are kept. Run the clear again")
 
     # Exit with appropriate code
     if result.get("success"):

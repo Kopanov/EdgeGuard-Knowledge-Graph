@@ -1059,7 +1059,7 @@ source by its tag (`alienvault_otx`, `threatfox`, …).
 
 ## Shared state directories
 
-`./state` and `./checkpoints` are bind-mounted into the Airflow container (`/opt/airflow/state`, `/opt/airflow/checkpoints`), so `edgeguard doctor`, `monitor`, `stats` and `checkpoint status` on the host read the files the DAGs wrote (sync state, collector checkpoints, `baseline_in_progress.lock`). The `airflow-init` service creates the directories owned by uid 50000 before Airflow starts. Host-side deletes (`edgeguard checkpoint clear`, removing a stale sentinel) go through `docker compose exec airflow …` unless the host user owns the directories.
+`./state` and `./checkpoints` are bind-mounted into the Airflow container (`/opt/airflow/state`, `/opt/airflow/checkpoints`), so `edgeguard doctor`, `monitor`, `stats` and `checkpoint status` on the host read the files the DAGs wrote (sync state, collector checkpoints, `baseline_in_progress.lock`). The `airflow-init` service creates the directories owned by uid 50000 before Airflow starts. Host-side deletes (`edgeguard checkpoint clear`, `edgeguard clear neo4j`, which removes the sync state file so the next scheduled sync runs in full, removing a stale sentinel) go through `docker compose exec airflow …` unless the host user owns the directories; `clear neo4j` exits 1 when it cannot remove the file.
 
 ## Baseline-day protocol
 
@@ -1907,10 +1907,11 @@ MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with i
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-03_
 
 ## History
 
+- 2026-12-03 — Bind mounts: `edgeguard clear neo4j` removes the sync state file (so the next scheduled sync runs in full) and is a host-side delete like `checkpoint clear`.
 - 2026-11-30 — OTX node lists: new section "OTX node lists (build step 1c)" (`[OTX-NODE-LISTS]` per label, held nodes counted and written too, no list written while the OTX feed has no report node (a WARNING), a count that cannot be read fails the build, the summary's `node_lists=ok|failed`, check 19c, a list set to none stays on a cloud copy); step 2d also reads a pulse's actors from their OTX edges.
 - 2026-11-30 — OTX technique links: new section "OTX technique links (the report pairs)" (`[OTX-TECHNIQUE-LINKS]`, held nodes, the share guard `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` and how to allow one larger removal, the metric `edgeguard_otx_technique_link_removal_refused_total`, `[LINK-TLP] levels not readable`, the package labels of the strip). Failure mode 7d: INV-4 also fails on a technique pair an OTX report states without its link (a pair a partner's link joins excepted). The levels map also counts a missing ref an OTX technique link cites.
 - 2026-11-30 — Removing the curated layer: step 2 removes a restricted event list it leaves empty (it stored `[]`, which 18a fails), and a link whose only open assertion was a package claim and that keeps another source's restricted record takes the least level of those records (it kept a null `tlp`, so the API listed it as open until the full sync).

@@ -323,7 +323,22 @@ def clear_checkpoint(source: str = None, *, include_incremental: bool = False) -
     each source entry) so that scheduled runs don't lose their cursors after a
     fresh baseline.  Pass ``include_incremental=True`` to wipe everything
     (used by database wipe scripts that need a full reset).
+
+    The load-edit-save runs under the same advisory lock as ``update_source_checkpoint`` and
+    ``update_source_incremental``: without it, a clear that loaded the file before a collector's save
+    wrote its older copy back after it, and the collector's update (``report_pending`` entries, a
+    cursor) was lost.
     """
+    fd = _atomic_acquire_lock_fd(_checkpoint_lock_path())
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _clear_checkpoint_locked(source, include_incremental)
+    finally:
+        os.close(fd)
+
+
+def _clear_checkpoint_locked(source: str | None, include_incremental: bool) -> None:
+    """The body of ``clear_checkpoint``; the caller holds the checkpoint lock."""
     if source:
         checkpoints = load_checkpoint()
         if source in checkpoints:

@@ -19,6 +19,7 @@ flag, 304 on Enterprise skips ICS, config defaults.
 """
 
 import os
+import re
 import sys
 from copy import deepcopy
 from unittest.mock import MagicMock
@@ -462,6 +463,39 @@ def test_enterprise_304_status_is_flagged_not_modified(collector, monkeypatch):
     monkeypatch.setattr(mc, "request_with_rate_limit_retries", _fake_http([]))
     changed = collector.collect(push_to_misp=True, baseline=False)
     assert changed["success"] is True and "not_modified" not in changed
+
+
+def test_following_the_304_hint_drops_the_stored_etag(collector, monkeypatch, caplog):
+    """2026-12-03: the 304 log line named ``clear_checkpoint('mitre')``, which keeps the incremental state and with
+    it ``mitre_bundle_etag``: the next run sent the same If-None-Match, got 304 again and MITRE data never came
+    back. The command the line names is run here as logged, against the real checkpoint file."""
+    import baseline_checkpoint
+
+    monkeypatch.setattr(mc, "ENABLE_MITRE_ICS", False)
+    monkeypatch.setattr(mc, "MITRE_USE_CONDITIONAL_GET", True)
+    monkeypatch.setattr(mc, "get_source_incremental", baseline_checkpoint.get_source_incremental)
+    monkeypatch.delenv("MITRE_FORCE_REFETCH", raising=False)
+    baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+    sent_etags = []
+
+    def conditional(method, url, **kwargs):
+        etag = (kwargs.get("headers") or {}).get("If-None-Match")
+        sent_etags.append(etag)
+        return _Resp(deepcopy(ENTERPRISE_BUNDLE), status_code=304 if etag else 200)
+
+    monkeypatch.setattr(mc, "request_with_rate_limit_retries", conditional)
+
+    with caplog.at_level("INFO"):
+        assert collector.collect(push_to_misp=False, baseline=False) == []
+    [hint] = [r.getMessage() for r in caplog.records if "304 Not Modified" in r.getMessage()]
+    command = re.search(r'python3 -c "([^"]+)"', hint)
+    assert command, hint
+    exec(command.group(1), {})  # what the operator runs
+
+    assert "mitre_bundle_etag" not in baseline_checkpoint.get_source_incremental("mitre")
+    items = collector.collect(push_to_misp=False, baseline=False)
+    assert sent_etags == ['"v1"', None]
+    assert items, "the next run downloads the bundle"
 
 
 def test_download_stix_bundle_defaults_to_enterprise_url(monkeypatch):

@@ -14,7 +14,9 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -249,6 +251,118 @@ class TestWhereTheListLives:
         for source in rr.REPORT_SOURCES:
             assert metrics_server.REPORT_PENDING_RECORDS.labels(source=source)._value.get() == 0
             assert metrics_server.REPORT_PENDING_OLDEST_FAILURE.labels(source=source)._value.get() == 0
+
+
+class TestClearingTheState:
+    """2026-12-03: ``edgeguard checkpoint clear --include-incremental`` answered "No checkpoints to clear." when
+    every entry held only incremental state (what a plain ``checkpoint clear`` leaves), and kept the list, the
+    cursors and the MITRE ETag; and ``clear_checkpoint`` rewrote the file without the lock, so a clear racing a
+    collector's save wrote its older copy back and lost the new ``report_pending`` entries."""
+
+    @staticmethod
+    def _clear_cli(**options):
+        import edgeguard
+
+        edgeguard._ensure_runtime_imports()
+        args = SimpleNamespace(force=True, source=None, include_incremental=True)
+        for key, value in options.items():
+            setattr(args, key, value)
+        return edgeguard.cmd_checkpoint_clear(args)
+
+    def test_include_incremental_clears_entries_that_hold_only_incremental_state(self):
+        rr.update_report_pending("alienvault_otx", failed=[(OTX_A, "x")], now=NOW)
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+        baseline_checkpoint.clear_checkpoint()  # a plain ``checkpoint clear``: only the incremental state is left
+        assert baseline_checkpoint.get_baseline_status() == {}
+        assert baseline_checkpoint.CHECKPOINT_FILE.exists()
+
+        assert self._clear_cli() == 0
+
+        assert not baseline_checkpoint.CHECKPOINT_FILE.exists()
+        assert _incremental("otx") == {} and _incremental("mitre") == {}
+
+    def test_include_incremental_with_a_source_clears_only_that_source(self):
+        rr.update_report_pending("alienvault_otx", failed=[(OTX_A, "x")], now=NOW)
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+        baseline_checkpoint.clear_checkpoint()
+
+        assert self._clear_cli(source="mitre") == 0
+
+        assert _incremental("mitre") == {}
+        assert [e["record_ref"] for e in _incremental("otx")["report_pending"]] == [OTX_A]
+
+    @pytest.mark.parametrize(
+        ("source", "include_incremental", "rows"),
+        [
+            ("mitre", True, ["  mitre: incremental state only"]),
+            ("nvd", True, ["  nvd: 10 items, completed=False"]),
+            ("nvd", False, ["  nvd: 10 items, completed=False"]),
+            (None, True, ["  nvd: 10 items, completed=False", "  cisa: 5 items, completed=False"]),
+        ],
+    )
+    def test_the_source_count_agrees_with_the_rows_listed(self, capsys, source, include_incremental, rows):
+        # The count added every source's baseline entry to the incremental-only entries of the chosen source.
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+        baseline_checkpoint.clear_checkpoint("mitre")  # a plain clear of mitre: only its incremental state is left
+        baseline_checkpoint.update_source_checkpoint("nvd", page=2, items_collected=10)
+        baseline_checkpoint.update_source_checkpoint("cisa", page=1, items_collected=5)
+        assert set(baseline_checkpoint.get_baseline_status()) == {"nvd", "cisa"}
+        if source is None:
+            rows = rows + ["  mitre: incremental state only"]
+
+        assert self._clear_cli(source=source, include_incremental=include_incremental) == 0
+
+        out = capsys.readouterr().out
+        listed = [line for line in out.splitlines() if line.startswith("  ") and ": " in line]
+        assert f"Current checkpoints: {len(rows)} source(s)" in out
+        assert sorted(listed) == sorted(rows)
+
+    def test_a_clear_racing_a_report_pending_save_keeps_the_new_entries(self, monkeypatch):
+        baseline_checkpoint.update_source_checkpoint("nvd", page=2, items_collected=10)
+        baseline_checkpoint.update_source_incremental("otx", otx_last_pulse_modified="c")
+        real_load = baseline_checkpoint.load_checkpoint
+        start = threading.Barrier(2, timeout=10)
+        clear_loaded = threading.Event()
+        save_done = threading.Event()
+
+        def load_then_let_the_save_run():
+            data = real_load()
+            if threading.current_thread().name == "clear":
+                clear_loaded.set()
+                # Without the lock the collector's save lands here; with it, it waits for the clear.
+                save_done.wait(timeout=1.0)
+            return data
+
+        monkeypatch.setattr(baseline_checkpoint, "load_checkpoint", load_then_let_the_save_run)
+        errors = []
+
+        def clear():
+            try:
+                start.wait()
+                baseline_checkpoint.clear_checkpoint("nvd")
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+
+        def save():
+            try:
+                start.wait()
+                assert clear_loaded.wait(timeout=10)
+                rr.update_report_pending("alienvault_otx", failed=[(OTX_A, "x")], now=NOW)
+                save_done.set()
+            except Exception as exc:  # pragma: no cover - reported below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=clear, name="clear"), threading.Thread(target=save, name="save")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        assert errors == []
+
+        state = real_load()
+        assert "nvd" not in state
+        assert [e["record_ref"] for e in state["otx"]["incremental"]["report_pending"]] == [OTX_A]
+        assert state["otx"]["incremental"]["otx_last_pulse_modified"] == "c"
 
 
 class TestMetrics:
