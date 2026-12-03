@@ -143,8 +143,12 @@ def _tag_names(tags: object) -> List[str]:
 
 
 def _otx_pulse_tlp(comment: object) -> Optional[str]:
-    """The ``pulse_tlp`` an OTX attribute's ``OTX_META`` comment states (the sync raises the item's level to it),
-    or None when the comment is no readable ``OTX_META`` block or states none."""
+    """The level of the ``pulse_tlp`` an OTX attribute's ``OTX_META`` comment states, or None when the comment is no
+    readable ``OTX_META`` block or states none.
+
+    The value is read as the sync reads it (``report_records.tlp_level``: case and a ``tlp:`` prefix ignored), so
+    ``TLP:GREEN`` gives ``green``. A non-empty value of no known level gives ``unknown``, which the caller's
+    ``tlp:unknown`` tag counts as amber (fail closed)."""
     if not isinstance(comment, str) or not comment.startswith("OTX_META:"):
         return None
     try:
@@ -152,9 +156,9 @@ def _otx_pulse_tlp(comment: object) -> Optional[str]:
     except ValueError:
         return None
     value = meta.get("pulse_tlp") if isinstance(meta, dict) else None
-    if value is None or value == "":
+    if value is None or str(value).strip() == "":
         return None
-    return str(value)
+    return report_records.tlp_level(str(value)) or "unknown"
 
 
 def _attribute_open_level(row: Dict[str, Any]) -> Optional[str]:

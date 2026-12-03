@@ -363,6 +363,23 @@ def test_an_amber_pulse_level_in_the_otx_comment_restricts_the_hash(collector) -
     assert _candidates(collector, _tagged_rows(white)) == [H2]
 
 
+@pytest.mark.parametrize(
+    ("pulse_tlp", "expected"),
+    [("TLP:GREEN", "green"), ("tlp:white", "white"), ("White", "white"), ("TLP:AMBER", None), ("PURPLE", None)],
+)
+def test_the_otx_pulse_level_is_read_as_the_sync_reads_it(collector, pulse_tlp, expected) -> None:
+    # The sync reads pulse_tlp with report_records.tlp_level (case and a tlp: prefix ignored); a prefixed or
+    # capitalised open level must not turn into an unknown (amber) tag, and an unknown level stays fail closed.
+    comment = 'OTX_META:{"pulse_tlp": "%s"}' % pulse_tlp
+    row = {"value": H1, "Tag": [{"name": "tlp:white"}], "comment": comment}
+    out = _candidates(collector, _tagged_rows(row))
+    if expected is None:
+        assert out == []
+    else:
+        assert out == [H1]
+        assert collector._candidate_levels == {H1: expected}
+
+
 def test_a_hash_with_one_open_and_one_amber_attribute_is_looked_up_at_the_open_level(collector) -> None:
     out = _candidates(
         collector,
