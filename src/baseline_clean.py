@@ -837,8 +837,8 @@ def clear_misp_edgeguard_events(
     """Delete every MISP event whose ``info`` names EdgeGuard, paging ``/events/index`` until it lists no
     EdgeGuard event this clear has not handled (2026-12-03).
 
-    Deleted events leave the index, so after a round that brought new events the walk starts again at page 1; a
-    full page of events already handled (skipped, or a failed delete) moves it to the next page. The walk ends at
+    Deleted events leave the index, so after a round that deleted at least one event the walk starts again at page 1;
+    a full page of events already handled (skipped, or a failed delete) moves it to the next page. The walk ends at
     a page that is empty, or that brings nothing new and is not full. A clear that reaches the safety cap
     (``MISP_CLEAR_MAX_ROUNDS``) re-reads page 1 and is not verified while it lists an EdgeGuard event or is full.
     ``delete_event`` (default :func:`delete_misp_event`) answers whether one delete succeeded. Exceptions of the
@@ -872,6 +872,7 @@ def clear_misp_edgeguard_events(
                 continue
             complete = True  # only events this clear already handled remain listed
             break
+        deleted_this_round = False
         for ev in events:
             eid = misp_index_row_id(ev)
             if not eid or eid in seen_ids:
@@ -886,7 +887,14 @@ def clear_misp_edgeguard_events(
                 continue
             if delete_event(eid):
                 result.deleted += 1
-        page = 1  # deleted events leave the index: start again at page 1
+                deleted_this_round = True
+        if deleted_this_round:
+            page = 1  # deleted events leave the index: start again at page 1
+        elif len(events) >= page_size:
+            page += 1  # no delete changed the index: keep moving through full pages
+        else:
+            complete = True  # only new skipped/failed rows were left, and this page was the end of the listing
+            break
         resp = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, page, page_size)
 
     if not complete:

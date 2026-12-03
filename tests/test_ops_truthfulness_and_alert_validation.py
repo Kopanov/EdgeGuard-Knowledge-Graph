@@ -363,6 +363,18 @@ class TestClearMispIsComplete:
         assert set(misp.events) == set(foreign)
         assert "Deleted 30/30" in out and "500 skipped" in out
 
+    def test_multiple_full_skipped_pages_are_walked_once_before_reaching_later_edgeguard_events(
+        self, misp_behind_session, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 6)
+        foreign = {str(i): {"id": str(i), "info": "Partner event about CVEs"} for i in range(1, 1001)}
+        misp = misp_behind_session({**foreign, **_edgeguard_events(1, first_id=2001)})
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert set(misp.events) == set(foreign)
+        assert "Deleted 1/1" in out and "1000 skipped" in out
+
     def test_a_delete_redirected_to_the_login_page_is_a_failure(self, misp_behind_session, capsys):
         misp = misp_behind_session(_edgeguard_events(3), delete_redirects=True)
         rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
