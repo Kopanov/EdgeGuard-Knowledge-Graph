@@ -374,6 +374,102 @@ def test_unknown_advisory_id_falls_back_to_raw_github_url():
 
 
 # ---------------------------------------------------------------------------
+# TLP of the advisory (2026-12-03)
+# ---------------------------------------------------------------------------
+
+
+_MISSING = object()
+
+
+def _with_tlp(label: Any, advisory_id: str = "ICSA-26-281-01") -> Dict[str, Any]:
+    """SAMPLE_ADVISORY with *label* as ``distribution.tlp.label`` (constructed; ``_MISSING`` drops the block)."""
+    data = copy.deepcopy(SAMPLE_ADVISORY)
+    data["document"]["tracking"]["id"] = advisory_id
+    if label is _MISSING:
+        del data["document"]["distribution"]
+    else:
+        data["document"]["distribution"] = {"tlp": {"label": label}}
+    return data
+
+
+@pytest.mark.parametrize(
+    "label, level",
+    [
+        ("WHITE", "white"),
+        ("CLEAR", "clear"),  # TLP 2.0's name for white: the same rank, kept as the record keeps it
+        ("GREEN", "green"),
+        ("AMBER", "amber"),
+        ("AMBER+STRICT", "amber+strict"),
+        ("RED", "red"),
+        ("TLP:RED", "red"),
+        (_MISSING, "amber"),  # no label: amber, as the report record is gated
+        ("PURPLE", "amber"),  # no known level: amber
+    ],
+)
+def test_each_cve_item_carries_the_advisory_tlp_and_the_attribute_is_tagged_at_it(label, level):
+    """2026-12-03: the items of a CSAF advisory carried no ``tlp``, so MISPWriter tagged them at the deployment
+    default (white) while the advisory's report record was gated at its ``distribution.tlp.label``. An amber or
+    red advisory from another CSAF provider put its title and note on a white CVE attribute."""
+    from collectors.misp_writer import MISPWriter
+
+    data = _with_tlp(label)
+    c = mod.CISAICSCollector(misp_writer=MagicMock())
+    items, _ = c.parse_advisory(data, "2026/icsa-26-281-01.json")
+    assert items and all(i["tlp"] == level for i in items)
+    # The report record and the items agree on the level.
+    record = c.parse_advisory_record(data, "2026/icsa-26-281-01.json")
+    assert mod.report_records.gating_tlp(record) == level
+    # MISPWriter tags each attribute at that level (one tlp: tag), merged or not.
+    writer = MISPWriter(url="http://127.0.0.1:9", api_key="dummy", verify_ssl=False)
+    for item in [*items, *mod.merge_items_per_cve(items)]:
+        tlp_tags = [
+            t["name"] for t in writer.create_vulnerability_attribute(item)["Tag"] if t["name"].startswith("tlp:")
+        ]
+        assert tlp_tags == [f"tlp:{level}"]
+
+
+def test_a_cve_several_advisories_name_takes_the_most_restrictive_level():
+    # Constructed: the amber advisory is the older one, so its fields lose to the newer white one, but its id,
+    # sectors and URL are in the merged item: the merged item is amber whatever the order.
+    amber = _with_tlp("AMBER", "ICSA-26-200-01")
+    amber["document"]["tracking"]["current_release_date"] = "2026-07-01T06:00:00.000000Z"
+    white = _with_tlp("WHITE", "ICSA-26-281-01")
+    c = mod.CISAICSCollector(misp_writer=MagicMock())
+    items = (
+        c.parse_advisory(amber, "2026/icsa-26-200-01.json")[0] + c.parse_advisory(white, "2026/icsa-26-281-01.json")[0]
+    )
+    for order in (items, list(reversed(items))):
+        merged = mod.merge_items_per_cve(copy.deepcopy(order))
+        assert [m["advisory_ids"] for m in merged] == [["ICSA-26-200-01", "ICSA-26-281-01"]] * 2
+        assert [m["advisory_id"] for m in merged] == ["ICSA-26-281-01"] * 2  # the newest advisory's fields
+        assert [m["tlp"] for m in merged] == ["amber", "amber"]
+    # Two open advisories stay open.
+    green = _with_tlp("GREEN", "ICSA-26-200-01")
+    items = (
+        c.parse_advisory(green, "2026/icsa-26-200-01.json")[0] + c.parse_advisory(white, "2026/icsa-26-281-01.json")[0]
+    )
+    assert [m["tlp"] for m in mod.merge_items_per_cve(items)] == ["green", "green"]
+
+
+def test_a_restricted_advisory_is_pushed_at_its_level_and_its_text_stays_out_of_the_log(monkeypatch, caplog):
+    data = _with_tlp("RED")
+    data["document"]["title"] = "Restricted Vendor Controller"
+    http = _FakeHTTP({"changes.csv": _changes(("2026/a.json", "2026-10-09T06:00:00.000000Z")), "2026/a.json": data})
+    c = _collector(http, monkeypatch, push_ok=2)
+    with caplog.at_level("DEBUG", logger=mod.logger.name):
+        st = c.collect(push_to_misp=True, baseline=False)
+    assert st["success"] is True
+    pushed = [i for call in c.misp_writer.push_items.call_args_list for i in call.args[0]]
+    assert [i["tlp"] for i in pushed] == ["red", "red"]
+    assert [
+        mod.report_records.gating_tlp(r) for call in c.misp_writer.push_reports.call_args_list for r in call.args[1]
+    ] == ["red"]
+    assert "CISA ICS: 2 CVE item(s) carry a restricted TLP from their advisories" in caplog.messages
+    for text in ("Restricted Vendor Controller", "Default factory credentials persist.", "Plaintext passwords."):
+        assert not any(text in m for m in caplog.messages)
+
+
+# ---------------------------------------------------------------------------
 # Sector → zone mapping
 # ---------------------------------------------------------------------------
 
