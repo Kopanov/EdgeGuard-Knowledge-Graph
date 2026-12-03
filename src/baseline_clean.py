@@ -898,9 +898,12 @@ def clear_misp_edgeguard_events(
     """Delete every MISP event whose ``info`` names EdgeGuard, paging ``/events/index`` until it lists no
     EdgeGuard event this clear has not handled (2026-12-03).
 
-    Deleted events leave the index, so after a round that brought new events the walk starts again at page 1; a
-    full page of events already handled (skipped, or a failed delete) moves it to the next page. The walk ends at
-    a page that is empty, or that brings nothing new and is not full. A clear that reaches the safety cap
+    The pages before the current one hold only events this clear handled and kept (skipped, or a failed delete),
+    which never move. So after a round that deleted events the walk reads the same page again (later events move
+    up into it); a full page with nothing deleted moves it to the next page. Each round thus deletes events or
+    moves one page on, and the rounds grow linearly with the pages (restarting at page 1 made them grow with the
+    square of the kept pages). The walk ends at a page that is empty, or that is not full and had nothing left to
+    delete. A clear that reaches the safety cap
     (``MISP_CLEAR_MAX_ROUNDS``) re-reads page 1 and is not verified while it lists an EdgeGuard event or is full.
     ``delete_event`` (default :func:`delete_misp_event`) answers whether one delete succeeded. Exceptions of the
     session propagate; the caller fails on them.
@@ -933,6 +936,7 @@ def clear_misp_edgeguard_events(
                 continue
             complete = True  # only events this clear already handled remain listed
             break
+        deleted_before = result.deleted
         for ev in events:
             eid = misp_index_row_id(ev)
             if not eid or eid in seen_ids:
@@ -947,7 +951,13 @@ def clear_misp_edgeguard_events(
                 continue
             if delete_event(eid):
                 result.deleted += 1
-        page = 1  # deleted events leave the index: start again at page 1
+        if result.deleted == deleted_before:
+            # Nothing on this page left the index: every row on it is handled and stays where it is.
+            if len(events) < page_size:
+                complete = True
+                break
+            page += 1
+        # Otherwise read the same page again: deleted events left the index and later events moved up into it.
         resp = fetch_misp_edgeguard_index(session, misp_url, ssl_verify, page, page_size)
 
     if not complete:

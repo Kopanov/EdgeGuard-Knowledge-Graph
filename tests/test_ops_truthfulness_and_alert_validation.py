@@ -363,6 +363,22 @@ class TestClearMispIsComplete:
         assert set(misp.events) == set(foreign)
         assert "Deleted 30/30" in out and "500 skipped" in out
 
+    def test_kept_pages_ahead_of_edgeguard_events_are_climbed_once(self, misp_behind_session, monkeypatch, capsys):
+        # Ten full pages of other systems' events, then six pages of EdgeGuard events. After a round that deletes,
+        # the walk reads the same page again instead of starting over at page 1, so the rounds grow with the pages
+        # (about 10 + 6 + 1), not with their square (restarting at page 1 needed about 6 x 11 rounds and hit a cap
+        # of 25 with EdgeGuard events left).
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_PAGE_SIZE", 5)
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 25)
+        foreign = {str(i): {"id": str(i), "info": "Partner event about CVEs"} for i in range(1, 51)}
+        misp = misp_behind_session({**foreign, **_edgeguard_events(30, first_id=1001)})
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert set(misp.events) == set(foreign)
+        assert "Deleted 30/30" in out
+        assert misp.index_reads <= 20
+
     def test_a_delete_redirected_to_the_login_page_is_a_failure(self, misp_behind_session, capsys):
         misp = misp_behind_session(_edgeguard_events(3), delete_redirects=True)
         rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
