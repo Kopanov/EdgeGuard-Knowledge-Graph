@@ -31,7 +31,7 @@ FROM python:3.12-slim AS runtime
 # has the patched library. The same upgrade is applied in Dockerfile.airflow.
 #
 # This ``apt-get upgrade`` is narrowly scoped (-y --only-upgrade openssl
-# libssl3t64 openssl-provider-legacy, and zlib1g and libzstd1 below) — it does NOT do a full image upgrade,
+# libssl3t64 openssl-provider-legacy, and zlib1g, libzstd1, libc6 and libc-bin below) — it does NOT do a full image upgrade,
 # which could destabilize other packages. When the python:3.12-slim base
 # itself is refreshed upstream with patched openssl, this RUN can be removed.
 RUN apt-get update \
@@ -44,6 +44,10 @@ RUN apt-get update \
  # 2026-11-28: Trivy HIGH CVE-2026-124851 (information disclosure via uninitialized memory) in libzstd1
  # 1.5.7+dfsg-1 (image), fixed in 1.5.7+dfsg-1+deb13u1 (trixie-security). Same upgrade-in-place pattern.
  && apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+ # 2026-12-11: Trivy HIGH CVE-2026-136270 (privilege escalation in AT_SECURE programs through OUTPUT_CHARSET) in
+ # libc6 and libc-bin 2.41-12+deb13u5 (image), fixed in 2.41-12+deb13u6 (trixie-security). Same upgrade-in-place
+ # pattern; both packages move together.
+ && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
  && rm -rf /var/lib/apt/lists/*
 
 # Security: run as a non-root user.
