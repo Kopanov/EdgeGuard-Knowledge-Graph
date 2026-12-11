@@ -304,6 +304,80 @@ def test_the_dag_run_limit_covers_every_task_failing_on_all_attempts(dag_module)
     assert dag.dagrun_timeout >= worst * 1.2
 
 
+class _ClearedNeo4j:
+    """``Neo4jClient`` stand-in for the clear commands: connects, clears, counts nothing."""
+
+    driver = object()
+    clear_nodes_deleted = 0
+
+    def connect(self):
+        return True
+
+    def clear_all(self):
+        return True
+
+    def clear_edgeguard_managed(self, label=None):
+        return True
+
+    def count_edgeguard_managed(self, label=None):
+        return {"managed": 0, "others": 0, "enriched": 0}
+
+    def ensure_sources(self):
+        return True
+
+    def close(self):
+        pass
+
+
+def _clear_with_cli(monkeypatch):
+    import edgeguard
+
+    monkeypatch.setitem(sys.modules, "neo4j_client", SimpleNamespace(Neo4jClient=_ClearedNeo4j))
+    return edgeguard.cmd_clear_neo4j(SimpleNamespace(force=True, edgeguard_only=True))
+
+
+def _clear_with_script(monkeypatch):
+    monkeypatch.syspath_prepend("scripts")
+    import clear_neo4j
+
+    return clear_neo4j.clear(_ClearedNeo4j())
+
+
+@pytest.mark.parametrize(
+    "clear", [_clear_with_cli, _clear_with_script], ids=["edgeguard clear neo4j", "clear_neo4j.py"]
+)
+def test_the_first_sync_after_a_neo4j_clear_is_a_full_first_run(dag_module, env, monkeypatch, caplog, clear):
+    """2026-12-03: the clears left the sync state file, so the next scheduled sync ran incrementally and brought back
+    only what changed in MISP since the last sync; every older record stayed missing from the graph."""
+    _Variables.store = {}
+    _ScriptedSync.outcomes = [True]
+    assert env.state_file.exists() and str(env.state_file) == dag_module.get_state_file()
+
+    assert clear(monkeypatch) == 0
+
+    assert not env.state_file.exists()
+    with caplog.at_level(logging.INFO):
+        _attempt(dag_module, 1)
+    assert _ScriptedSync.calls == [{"incremental": False, "since": None}]
+    assert any(r.getMessage().startswith("Sync mode: FULL — first sync run") for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "clear", [_clear_with_cli, _clear_with_script], ids=["edgeguard clear neo4j", "clear_neo4j.py"]
+)
+def test_a_clear_that_finds_no_state_file_does_not_promise_a_full_sync(env, monkeypatch, capsys, clear):
+    """With no sync state file at the path the clear resolves (another host, another ``EDGEGUARD_STATE_DIR``) it
+    said the next scheduled sync runs in full, which holds only where the DAG reads no file either."""
+    env.state_file.unlink()
+
+    assert clear(monkeypatch) == 0
+
+    out = capsys.readouterr().out
+    assert f"No Neo4j sync state file found at {env.state_file}" in out
+    assert "EDGEGUARD_STATE_DIR" in out and "NEO4J_FULL_SYNC=true" in out
+    assert "runs in full and refills the graph" not in out
+
+
 def _failure_context(dag_module):
     return {
         "dag": dag_module.neo4j_sync_dag,

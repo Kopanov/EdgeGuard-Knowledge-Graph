@@ -14,15 +14,24 @@ import inspect
 import json
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
+import requests
+import requests.adapters
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+
+import clear_misp  # noqa: E402
+
 import alert_processor  # noqa: E402
+import baseline_checkpoint  # noqa: E402
 import baseline_clean  # noqa: E402
 import edgeguard  # noqa: E402
 import metrics  # noqa: E402
@@ -190,10 +199,291 @@ class _FakeMispSession:
         return _FakeResponse(200, {})
 
 
+class _MispAdapter(requests.adapters.HTTPAdapter):
+    """A MISP behind a real ``requests.Session``: ``/events/index`` honours ``limit`` and ``page``, ``DELETE``
+    removes the event. With ``delete_redirects`` a DELETE answers 302 to the login page, which answers 200
+    (an API key without delete rights); the session's own redirect handling decides what the client sees."""
+
+    def __init__(self, events, *, delete_redirects=False, index_status=200):
+        super().__init__()
+        self.events = dict(events)
+        self.delete_redirects = delete_redirects
+        self.index_status = index_status
+        self.index_reads = 0
+        self.deletes = 0
+
+    @staticmethod
+    def _response(request, status, payload=None, headers=None):
+        resp = requests.Response()
+        resp.status_code = status
+        resp.request = request
+        resp.url = request.url
+        resp._content = json.dumps(payload).encode() if payload is not None else b"<html>login</html>"
+        resp._content_consumed = True
+        resp.encoding = "utf-8"
+        resp.headers.update(headers or {})
+        return resp
+
+    def send(self, request, **kwargs):
+        parsed = urlparse(request.url)
+        if parsed.path == "/events/index":
+            self.index_reads += 1
+            if self.index_status != 200:
+                return self._response(request, self.index_status, {"message": "Authentication failed"})
+            query = parse_qs(parsed.query)
+            limit, page = int(query["limit"][0]), int(query.get("page", ["1"])[0])
+            rows = list(self.events.values())[(page - 1) * limit : page * limit]
+            return self._response(request, 200, [dict(row) for row in rows])
+        if parsed.path.startswith("/events/") and request.method == "DELETE":
+            self.deletes += 1
+            if self.delete_redirects:
+                return self._response(request, 302, {}, {"Location": "https://misp.test/users/login"})
+            self.events.pop(parsed.path.rsplit("/", 1)[-1], None)
+            return self._response(request, 200, {"saved": True})
+        if parsed.path == "/users/login":
+            return self._response(request, 200)
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+
+def _edgeguard_events(count, first_id=1):
+    ids = range(first_id, first_id + count)
+    return {str(i): {"id": str(i), "info": f"EdgeGuard-nvd-2026-01-01-part{i}"} for i in ids}
+
+
+@pytest.fixture
+def misp_behind_session(monkeypatch):
+    """Install ``_MispAdapter`` on the session ``cmd_clear_misp`` or ``scripts/clear_misp.py`` opens; returns a
+    factory for the adapter."""
+
+    def install(events, **kwargs):
+        edgeguard._ensure_runtime_imports()
+        monkeypatch.setattr(edgeguard, "MISP_URL", "https://misp.test")
+        monkeypatch.setattr(clear_misp, "MISP_URL", "https://misp.test")
+        adapter = _MispAdapter(events, **kwargs)
+        real_session = requests.Session
+
+        def session():
+            sess = real_session()
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            return sess
+
+        monkeypatch.setattr(requests, "Session", session)
+        return adapter
+
+    return install
+
+
+@pytest.mark.network  # requests.Session.request runs for real; ``_MispAdapter`` answers every request, none leaves
+class TestClearMispIsComplete:
+    """``edgeguard clear misp`` stopped after 20 rounds of 500 (10,000 events), never looked at what was left, and
+    reported ``Deleted 10000/10000`` with exit 0; ``clear all`` then printed a full reset (2026-12-03). It now pages
+    until the index lists no EdgeGuard event, and a clear that reaches the safety cap re-reads the index and fails
+    while one is left. A DELETE redirected to the login page was followed, answered 200 and counted as deleted."""
+
+    def test_more_than_ten_thousand_events_are_all_deleted(self, misp_behind_session, capsys):
+        misp = misp_behind_session(_edgeguard_events(10_600))
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert misp.events == {} and misp.deletes == 10_600
+        assert "Deleted 10600/10600 EdgeGuard events" in out
+
+    def test_a_clear_that_reaches_the_safety_cap_fails_and_names_what_is_left(
+        self, misp_behind_session, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 3)
+        misp = misp_behind_session(_edgeguard_events(10_600))
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert len(misp.events) == 10_600 - 1_500
+        assert "safety cap of 3 rounds after deleting 1500 EdgeGuard events" in out
+        assert "MISP still lists 500 EdgeGuard event(s) on the first index page, more may follow" in out
+        assert "Deleted 1500/1500" not in out
+
+    def test_clear_all_does_not_report_a_full_reset_when_events_are_left(
+        self, misp_behind_session, monkeypatch, capsys
+    ):
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 3)
+        monkeypatch.setattr(edgeguard, "cmd_clear_neo4j", lambda args: 0)
+        misp_behind_session(_edgeguard_events(1_600))
+        rc = edgeguard.cmd_clear_all(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert "Full reset complete" not in out and "Partial reset — not cleared: MISP, checkpoints;" in out
+
+    def test_clear_all_keeps_the_checkpoints_when_the_misp_clear_did_not_finish(
+        self, misp_behind_session, monkeypatch, capsys
+    ):
+        # The checkpoints describe what MISP still holds (cursors, report_pending, otx_retry_pulses): a clear all
+        # whose MISP step did not finish must not wipe them, as scripts/clear_misp.py does not.
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 3)
+        monkeypatch.setattr(edgeguard, "cmd_clear_neo4j", lambda args: 0)
+        misp_behind_session(_edgeguard_events(1_600))
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+        rc = edgeguard.cmd_clear_all(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 1
+        assert "Checkpoints kept: the MISP clear did not finish" in out
+        assert "Partial reset — not cleared: MISP, checkpoints;" in out
+        assert baseline_checkpoint.get_source_incremental("mitre") == {"mitre_bundle_etag": '"v1"'}
+
+    def test_clear_all_is_a_partial_reset_when_the_checkpoint_clear_fails(
+        self, misp_behind_session, monkeypatch, capsys
+    ):
+        # Neo4j and MISP are cleared; the checkpoint clear raises (e.g. its lock file cannot be opened). It printed a
+        # warning, then "Full reset complete" with exit 0, and the incremental state stayed.
+        monkeypatch.setattr(edgeguard, "cmd_clear_neo4j", lambda args: 0)
+        misp = misp_behind_session(_edgeguard_events(3))
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+
+        def lock_fails(*args, **kwargs):
+            raise PermissionError(13, "Permission denied", str(baseline_checkpoint._checkpoint_lock_path()))
+
+        monkeypatch.setattr(baseline_checkpoint, "_atomic_acquire_lock_fd", lock_fails)
+        rc = edgeguard.cmd_clear_all(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert misp.events == {}
+        assert rc == 1, out
+        assert "Full reset complete" not in out
+        assert "Could not clear checkpoints (PermissionError" in out
+        assert "Partial reset — not cleared: checkpoints;" in out
+        assert baseline_checkpoint.get_source_incremental("mitre") == {"mitre_bundle_etag": '"v1"'}
+
+    def test_a_full_page_of_other_systems_events_does_not_hide_edgeguard_events_behind_it(
+        self, misp_behind_session, capsys
+    ):
+        # searchall hits on an attribute or comment; the info does not name EdgeGuard, so the clear keeps them
+        foreign = {str(i): {"id": str(i), "info": "Partner event about CVEs"} for i in range(1, 501)}
+        misp = misp_behind_session({**foreign, **_edgeguard_events(30, first_id=1001)})
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert set(misp.events) == set(foreign)
+        assert "Deleted 30/30" in out and "500 skipped" in out
+
+    def test_kept_pages_ahead_of_edgeguard_events_are_climbed_once(self, misp_behind_session, monkeypatch, capsys):
+        # Ten full pages of other systems' events, then six pages of EdgeGuard events. After a round that deletes,
+        # the walk reads the same page again instead of starting over at page 1, so the rounds grow with the pages
+        # (about 10 + 6 + 1), not with their square (restarting at page 1 needed about 6 x 11 rounds and hit a cap
+        # of 25 with EdgeGuard events left).
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_PAGE_SIZE", 5)
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 25)
+        foreign = {str(i): {"id": str(i), "info": "Partner event about CVEs"} for i in range(1, 51)}
+        misp = misp_behind_session({**foreign, **_edgeguard_events(30, first_id=1001)})
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert set(misp.events) == set(foreign)
+        assert "Deleted 30/30" in out
+        assert misp.index_reads <= 20
+
+    def test_a_delete_redirected_to_the_login_page_is_a_failure(self, misp_behind_session, capsys):
+        misp = misp_behind_session(_edgeguard_events(3), delete_redirects=True)
+        rc = edgeguard.cmd_clear_misp(SimpleNamespace(force=True))
+        out = capsys.readouterr().out
+        assert rc == 1, out
+        assert len(misp.events) == 3
+        assert "Partial clear: deleted 0/3 EdgeGuard events (3 failed)" in out
+
+
+def _run_clear_misp_script(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["clear_misp.py", *argv])
+    with pytest.raises(SystemExit) as exited:
+        clear_misp.main()
+    return exited.value.code
+
+
+@pytest.mark.network  # requests.Session.request runs for real; ``_MispAdapter`` answers every request, none leaves
+class TestClearMispScriptIsComplete:
+    """``scripts/clear_misp.py`` read one index page of 1,000 events, answered an empty list when the listing failed
+    (logged as "No EdgeGuard events found"), counted a redirected DELETE as deleted, and then cleared every
+    checkpoint with exit 0, also after ``--old`` (2026-12-03). The checkpoints hold ``report_pending`` and the OTX
+    retry list: records still to be pushed to MISP were forgotten while MISP kept its events."""
+
+    @pytest.fixture(autouse=True)
+    def _incremental_state(self):
+        baseline_checkpoint.update_source_incremental("mitre", mitre_bundle_etag='"v1"')
+
+    @staticmethod
+    def _checkpoints_kept():
+        return baseline_checkpoint.get_source_incremental("mitre") == {"mitre_bundle_etag": '"v1"'}
+
+    def test_more_than_ten_thousand_events_are_all_deleted_then_the_checkpoints_cleared(
+        self, misp_behind_session, monkeypatch
+    ):
+        misp = misp_behind_session(_edgeguard_events(10_600))
+        assert _run_clear_misp_script(monkeypatch, "--force") == 0
+        assert misp.events == {} and misp.deletes == 10_600
+        assert not baseline_checkpoint.CHECKPOINT_FILE.exists()
+
+    def test_a_failed_listing_fails_and_keeps_the_checkpoints(self, misp_behind_session, monkeypatch, caplog):
+        misp = misp_behind_session(_edgeguard_events(3), index_status=403)
+        assert _run_clear_misp_script(monkeypatch, "--force") == 1
+        assert len(misp.events) == 3 and misp.deletes == 0
+        assert self._checkpoints_kept()
+        assert "No EdgeGuard events found" not in caplog.text
+        assert "MISP returned 403" in caplog.text and "the checkpoints are kept" in caplog.text
+
+    def test_a_redirected_delete_fails_and_keeps_the_checkpoints(self, misp_behind_session, monkeypatch, caplog):
+        misp = misp_behind_session(_edgeguard_events(3), delete_redirects=True)
+        assert _run_clear_misp_script(monkeypatch, "--force") == 1
+        assert len(misp.events) == 3
+        assert self._checkpoints_kept()
+        assert "Partial clear: deleted 0/3 EdgeGuard events (3 failed)" in caplog.text
+
+    def test_a_clear_that_reaches_the_safety_cap_fails_and_keeps_the_checkpoints(
+        self, misp_behind_session, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(baseline_clean, "MISP_CLEAR_MAX_ROUNDS", 3)
+        misp = misp_behind_session(_edgeguard_events(1_600))
+        assert _run_clear_misp_script(monkeypatch, "--force") == 1
+        assert len(misp.events) == 100
+        assert self._checkpoints_kept()
+        assert "MISP still lists 100 EdgeGuard event(s)" in caplog.text
+
+    def test_an_old_only_run_keeps_the_checkpoints(self, misp_behind_session, monkeypatch):
+        events = {
+            "1": {"id": "1", "info": "EdgeGuard-nvd-2020-01-01", "date": "2020-01-01"},
+            "2": {"id": "2", "info": "EdgeGuard-nvd-today", "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")},
+        }
+        misp = misp_behind_session(events)
+        assert _run_clear_misp_script(monkeypatch, "--old", "30") == 0
+        assert set(misp.events) == {"2"}
+        assert self._checkpoints_kept()
+
+    def test_an_old_run_with_a_failed_listing_fails(self, misp_behind_session, monkeypatch):
+        misp_behind_session(_edgeguard_events(3), index_status=500)
+        assert _run_clear_misp_script(monkeypatch, "--old", "30") == 1
+        assert self._checkpoints_kept()
+
+    def test_the_listing_reads_every_page(self, misp_behind_session, monkeypatch):
+        misp_behind_session(_edgeguard_events(1_200))
+        listed = clear_misp.MISPClearer().list_edgeguard_events()
+        assert listed is not None and len(listed) == 1_200
+        assert _run_clear_misp_script(monkeypatch, "--dry-run") == 0
+        assert self._checkpoints_kept()
+
+    def test_the_checkpoints_are_not_cleared_when_the_checkpoint_clear_fails(self, misp_behind_session, monkeypatch):
+        misp = misp_behind_session(_edgeguard_events(3))
+
+        def lock_fails(*args, **kwargs):
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(baseline_checkpoint, "_atomic_acquire_lock_fd", lock_fails)
+        assert _run_clear_misp_script(monkeypatch, "--force") == 1
+        assert misp.events == {}
+        assert self._checkpoints_kept()
+
+
 class TestDestructiveFlows:
     def test_clear_misp_applies_the_info_guard(self):
-        src = inspect.getsource(edgeguard.cmd_clear_misp)
-        assert '"EdgeGuard" not in event_info' in src and "continue" in src
+        # The CLI and scripts/clear_misp.py share the clear of baseline_clean, which carries the guard.
+        assert "clear_misp_edgeguard_events(" in inspect.getsource(edgeguard.cmd_clear_misp)
+        assert "clear_misp_edgeguard_events(" in inspect.getsource(clear_misp.MISPClearer.clear_all)
+        src = inspect.getsource(baseline_clean.clear_misp_edgeguard_events)
+        assert '"EdgeGuard" not in _misp_index_row_info(ev)' in src and "continue" in src
 
     def test_clear_misp_skips_false_positives_and_terminates(self, monkeypatch, capsys):
         """Bugbot on #150: a skipped search hit used to stay in page 1 forever (loop to the page cap)
