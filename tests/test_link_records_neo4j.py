@@ -90,6 +90,10 @@ def test_check_18f_runs_on_a_small_graph(driver, monkeypatch):
     )
     with driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+        # 18f's statements read the whole database: the counts below hold only if no other edge carries a list (the
+        # integration tests write only test-labelled nodes, deleted above). Fail here, clearly, if one does.
+        before = session.run(link_tlp.LINK_INPUTS_COUNT_QUERY).single()
+        assert before["edges"] == 0, "an edge outside this test carries a list: the exact counts below would not hold"
         session.run(
             f"CREATE (misp:Source:{LABEL} {{source_id: 'misp'}}), (cur:Source:{LABEL} {{source_id: 'coreideas'}}), "
             f"(otx:Source:{LABEL} {{source_id: 'alienvault_otx'}}) "

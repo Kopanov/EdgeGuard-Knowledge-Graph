@@ -147,32 +147,93 @@ class TestEncoding:
 
 
 # --------------------------------------------------------------------------- the one encoder (static)
-_CODE_DIRS = ("src", "scripts", "dags", "plugins")
+_CODE_DIRS = ("src", "scripts", "dags", "plugins", "tests")
 _ENTRY_NAMES = ("record_tlps", "link_facts", "rec_prefixes", "fact_prefixes")
+# The json modules a file may bind under any name (``import json as js``, ``import simplejson``).
+_JSON_MODULES = ("json", "simplejson", "ujson", "orjson")
+# The calls in the shape of the encoder (sorted keys and compact separators) outside it, by file and function, each
+# reviewed: digests and canonical blobs, none of them an entry or a prefix (2026-12-11). A new call of this shape
+# needs a reviewed change here: it is the natural shape of a copy of the encoder.
+ENCODER_SHAPED_ALLOWED = {
+    "src/collectors/misp_writer.py:nvd_meta_digest",
+    "src/country_codes.py:_parse",
+    "src/ics_sectors.py:_table_version",
+    "src/report_links.py:_digest",
+    "src/report_nodes.py:_sha12",
+    "src/report_records.py:_canonical_json",
+    "tests/test_stix_report_export.py:_report_json",
+}
 
 
-def _is_json_dumps(call: ast.Call) -> bool:
+def _dumps_names(tree: ast.AST):
+    """The names a file binds to a json module and to a ``dumps`` function, under any alias."""
+    modules, functions = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in _JSON_MODULES:
+                    modules.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _JSON_MODULES:
+            for alias in node.names:
+                if alias.name == "dumps":
+                    functions.add(alias.asname or "dumps")
+    return modules, functions
+
+
+def _is_json_dumps(call: ast.Call, modules, functions) -> bool:
     func = call.func
     if isinstance(func, ast.Attribute) and func.attr == "dumps":
-        return isinstance(func.value, ast.Name) and func.value.id in ("json", "_json")
-    return isinstance(func, ast.Name) and func.id == "dumps"
+        return isinstance(func.value, ast.Name) and func.value.id in modules
+    return isinstance(func, ast.Name) and func.id in functions
 
 
-def _dict_with_key_a(node: ast.AST) -> bool:
-    return isinstance(node, ast.Dict) and any(isinstance(k, ast.Constant) and k.value == "a" for k in node.keys)
+def _with_key_a(node: ast.AST) -> bool:
+    """A dict literal with the key ``a``, or a ``dict(...)`` call with an ``a=`` keyword."""
+    if isinstance(node, ast.Dict):
+        return any(isinstance(k, ast.Constant) and k.value == "a" for k in node.keys)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "dict"
+        and any(kw.arg == "a" for kw in node.keywords)
+    )
 
 
-def _offenders():
-    """``json.dumps`` calls that build an entry or a prefix outside ``link_records.encode``: a call on a dict literal
-    with the key ``a``, or any call inside a function (or module body) that names an entry list or a prefix list."""
-    found = []
+def _encoder_shaped(call: ast.Call) -> bool:
+    """A call with ``sort_keys=True`` and the compact separators ``(",", ":")``: the encoder's own arguments."""
+    kws = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+    sort = kws.get("sort_keys")
+    seps = kws.get("separators")
+    return (
+        isinstance(sort, ast.Constant)
+        and sort.value is True
+        and isinstance(seps, ast.Tuple)
+        and [getattr(e, "value", None) for e in seps.elts] == [",", ":"]
+    )
+
+
+def _scan():
+    """``json.dumps`` calls (any alias) outside ``link_records.encode``: (offenders, encoder-shaped sites).
+
+    An offender builds an entry or a prefix: its first argument is a dict literal with the key ``a`` or a
+    ``dict(a=...)`` call, or (outside ``tests/``, whose assertions name the lists everywhere) it sits inside a function
+    (or module body) that names an entry list or a prefix list. An encoder-shaped site (``_encoder_shaped``) is
+    reported by file and function, for the allow-list."""
+    found, shaped = [], set()
     for folder in _CODE_DIRS:
         for path in sorted((ROOT / folder).rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if rel == "tests/test_link_records.py":
+                continue  # this file: its malformed entries are raw text, and it holds the rule's own fixtures
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source)
+            modules, functions = _dumps_names(tree)
+            if not modules and not functions:
+                continue
             scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))] + [tree]
             for scope in scopes:
-                if path.name == "link_records.py" and getattr(scope, "name", "") == "encode":
+                name = getattr(scope, "name", "<module>")
+                if rel == "src/link_records.py" and name == "encode":
                     continue
                 if isinstance(scope, ast.Module):
                     body_nodes = [n for n in scope.body if not isinstance(n, (ast.FunctionDef, ast.ClassDef))]
@@ -181,31 +242,69 @@ def _offenders():
                 else:
                     text = ast.get_source_segment(source, scope) or ""
                     calls = [c for c in ast.walk(scope) if isinstance(c, ast.Call)]
-                names_lists = any(name in text for name in _ENTRY_NAMES)
+                names_lists = folder != "tests" and any(entry_name in text for entry_name in _ENTRY_NAMES)
                 for call in calls:
-                    if not _is_json_dumps(call):
+                    if not _is_json_dumps(call, modules, functions):
                         continue
-                    if names_lists or (call.args and _dict_with_key_a(call.args[0])):
-                        found.append(f"{path.relative_to(ROOT)}:{call.lineno}")
-    return sorted(set(found))
+                    if names_lists or (call.args and _with_key_a(call.args[0])):
+                        found.append(f"{rel}:{call.lineno}")
+                    if _encoder_shaped(call):
+                        shaped.add(f"{rel}:{name}")
+    return sorted(set(found)), shaped
+
+
+def _offenders():
+    return _scan()[0]
 
 
 def test_no_json_dumps_but_encode_builds_an_entry_or_a_prefix():
-    assert _offenders() == []
+    offenders, shaped = _scan()
+    assert offenders == []
+    assert shaped == ENCODER_SHAPED_ALLOWED, "a new call in the encoder's shape: use link_records.encode, or review it"
     source = (ROOT / "src" / "link_records.py").read_text(encoding="utf-8")
     assert source.count("json.dumps(") == 1, "link_records holds one json.dumps: the encoder's"
 
 
-def test_the_static_rule_finds_a_copy_of_the_encoder(tmp_path, monkeypatch):
-    # The rule can fail: a module that builds a prefix by hand is found.
+def _fake_root(tmp_path, monkeypatch, bad: str):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "bad.py").write_text(
-        "import json\n\ndef prefixes(a):\n    rec_prefixes = [json.dumps({'a': a})[:-1] + ',']\n    return rec_prefixes\n",
-        encoding="utf-8",
-    )
+    (tmp_path / "src" / "bad.py").write_text(bad, encoding="utf-8")
     (tmp_path / "src" / "link_records.py").write_text("import json\n\ndef encode(o):\n    return json.dumps(o)\n")
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+
+def test_the_static_rule_finds_a_copy_of_the_encoder(tmp_path, monkeypatch):
+    # The rule can fail: a module that builds a prefix by hand is found.
+    _fake_root(
+        tmp_path,
+        monkeypatch,
+        "import json\n\ndef prefixes(a):\n    rec_prefixes = [json.dumps({'a': a})[:-1] + ',']\n    return rec_prefixes\n",
+    )
     assert _offenders() == ["src/bad.py:4"]
+
+
+@pytest.mark.parametrize(
+    "bad, offenders, shaped",
+    [
+        # an aliased module
+        ("import json as js\n\ndef one(u, e):\n    return js.dumps({'a': u, 'e': e, 'l': 'white', 'r': []})\n",
+         ["src/bad.py:4"], set()),
+        # an aliased function
+        ("from json import dumps as d\n\ndef two(u, e):\n    return d({'a': u, 'e': e})\n", ["src/bad.py:4"], set()),
+        # a dict(...) call
+        ("import json\n\ndef three(u, e):\n    return json.dumps(dict(a=u, e=e))\n", ["src/bad.py:4"], set()),
+        # a verbatim copy of the encoder's call in a helper that names no list: found by its shape
+        ("import json\n\ndef entries_of(records):\n"
+         "    return sorted(json.dumps(r, sort_keys=True, separators=(',', ':')) for r in records)\n",
+         [], {"src/bad.py:entries_of"}),
+    ],
+    ids=["aliased module", "aliased function", "dict call", "encoder copy"],
+)  # fmt: skip
+def test_the_static_rule_finds_each_bypass(tmp_path, monkeypatch, bad, offenders, shaped):
+    _fake_root(tmp_path, monkeypatch, bad)
+    found, found_shaped = _scan()
+    assert found == offenders
+    assert found_shaped == shaped
+    assert found or found_shaped != ENCODER_SHAPED_ALLOWED
 
 
 # --------------------------------------------------------------------------- the entry rules of check 18f
@@ -232,10 +331,33 @@ class TestEntryRules:
             (lr.encode(_record(UUID, x=1)), "bad_x"),
             (lr.encode(_record(UUID, x=False)), "bad_x"),
             (lr.encode(_record(UUID, mf="m" * lr.MAX_ENTRY_BYTES)), "oversized"),
+            # 2026-12-11: a key with a trailing newline is no record key (``$`` of ``re.match`` would accept it)
+            (lr.encode(_record(UUID + "\n")), "bad_record_key"),
+            (lr.encode(_record("362/7\n")), "bad_record_key"),
+            # NaN and Infinity are not JSON (RFC 8259): the compiler's parser would not read them
+            ('{"a":"' + UUID + '","e":"1","l":"white","r":[],"z":[NaN]}', "unparsable"),
+            ('{"a":"' + UUID + '","c":Infinity,"e":"1","l":"white","r":[]}', "unparsable"),
+            ('{"a":"' + UUID + '","c":-Infinity,"e":"1","l":"white","r":[]}', "unparsable"),
         ],
     )
     def test_each_entry_defect(self, text, defect):
         assert defect in lr.entry_defects(text, lr.RECORD_TLPS)[0]
+
+    def test_record_keys_match_whole(self):
+        assert lr.is_record_key(UUID) and lr.is_record_key("362/7")
+        for bad in (UUID + "\n", "\n" + UUID, UUID.upper(), "362/7\n", " 362/7", "362/", None, 362):
+            assert not lr.is_record_key(bad), repr(bad)
+        # two entries of one attribute, one keyed with a trailing newline, are not two records
+        pair = sorted([lr.encode(_record(UUID)), lr.encode(_record(UUID + "\n", l="amber"))])
+        assert lr.list_defects(pair, lr.RECORD_TLPS)["defects"] == {"bad_record_key": 1}
+
+    def test_a_lone_surrogate_is_judged_not_raised(self):
+        # one malformed string must not abort the verdict of every edge
+        assert lr.list_defects(["\ud800"], lr.RECORD_TLPS)["defects"] == {"unparsable": 1}
+        assert lr.entry_defects("\ud800" * (lr.MAX_ENTRY_BYTES // 3 + 1), lr.RECORD_TLPS)[0] == {
+            "oversized",
+            "unparsable",
+        }
 
     def test_a_fact_lacking_a_required_key(self):
         fact = dict(TAG_FACT)
@@ -270,6 +392,22 @@ class TestEntryRules:
         closed = lr.encode(_record(UUID2, l="amber", x=True))
         out = lr.list_defects(sorted([odd, closed]), lr.RECORD_TLPS)
         assert out["defects"] == {} and out["unknown_levels"] == 1 and out["closed_entries"] == 1
+
+    @pytest.mark.parametrize(
+        "level, unknown",
+        [("white", 0), ("tlp:white", 0), ("TLP:RED", 0), (" Green ", 0), ("tlp:bogus", 1), ("purple", 1), ("", 1)],
+    )
+    def test_an_unknown_level_is_one_the_derive_reads_as_amber(self, level, unknown):
+        # 18f counts a level as unknown exactly when link_tlp.level_of (the derive's reading) gives it amber for want
+        # of a known level: both modules read one stored value one way (2026-12-11)
+        import link_tlp
+
+        out = lr.list_defects([lr.encode(_record(UUID, l=level))], lr.RECORD_TLPS)
+        assert out["unknown_levels"] == unknown
+        known = level.strip().lower().removeprefix("tlp:").strip() in link_tlp.TLP_LEVELS
+        assert unknown == (0 if known else 1)
+        if unknown:
+            assert link_tlp.level_of(level) == "amber"
 
     def test_size_bounds(self):
         many = sorted(lr.encode(_record(f"1/{i}")) for i in range(lr.LARGE_LIST_ENTRIES + 1))

@@ -1235,6 +1235,46 @@ def test_18c_judges_an_attack_link_above_white(client, raw_driver, monkeypatch):
     assert detail["by_type"]["IMPLEMENTS_TECHNIQUE"]["judged_links"] == 1
 
 
+def test_18c_joins_a_restricted_ref_the_levels_map_does_not_hold(client, raw_driver, monkeypatch):
+    """O-D27 (2026-12-11, build spec S1-1): 18c reads the stating reports when a cited report level is above white,
+    also for a restricted entry whose ref the levels map does not hold. Here report W is white (the map holds only
+    levels above white) and the link cites W as ``amber|W`` (a record raised above its report's level). The rows
+    statement's ``joined`` names W, which states the pair, so 18c counts no unjoined link and expects W's white; the
+    old condition (a cited ref of the map) left ``joined`` empty, counted the link unjoined and expected amber."""
+    _reports(client, raw_driver, [W])
+    _done(raw_driver, [W])
+    _state(raw_driver, W, "T1566")
+    props = {
+        "edgeguard_managed": True,
+        "sources": [],
+        "source_refs": [],
+        "misp_event_ids": [],
+        "restricted_refs": [f"amber|{W}"],
+        "restricted_event_ids": [EVENT[W]],
+        "confidence_score": 0.6,
+        "match_type": "otx_pulse",
+    }
+    _create(
+        raw_driver,
+        f"MATCH (s:Malware:{LABEL} {{name: 'itmalware'}}), (t:Technique:{LABEL} {{mitre_id: 'T1566'}}) "
+        "CREATE (s)-[r:IMPLEMENTS_TECHNIQUE]->(t) SET r += $props, r.src_uuid = s.uuid, r.trg_uuid = t.uuid",
+        props=props,
+    )
+
+    def run(statement, params):
+        with raw_driver.session() as session:
+            return [dict(x) for x in session.run(statement, params)]
+
+    levels = link_tlp.load_link_levels(run)
+    assert W not in levels.as_param(), "a white report is not in the levels map"
+    rows = run(link_tlp.feed_link_level_rows_query("Malware"), link_tlp.otx_technique_check_params(levels))
+    assert [(r["judged"], r["joined"], r["tlp"]) for r in rows] == [(True, [W], None)]
+    assert link_tlp.r_join_applies(rows[0], levels.as_param()) is True
+    ok, detail = _otx_checks(raw_driver)["18c"]
+    assert ok is True, detail
+    assert (detail["judged_links"], detail["defects"], detail["unjoined"]) == (1, 0, 0)
+
+
 def test_the_upsert_keeps_the_parts_that_are_neither_otx_nor_attack(client, raw_driver, monkeypatch):
     """Build spec L2-4 and O-15: steps 5b and 6b replace the link's OTX part only. A partner's open tag row (no ref,
     so only its feed in ``sources`` and its level in ``attribute_tlp``) and an amber curated claim stay as stored, with

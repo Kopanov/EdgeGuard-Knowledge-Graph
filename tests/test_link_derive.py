@@ -49,16 +49,18 @@ RESTRICTED = [lvl for lvl in LEVELS if lvl not in OPEN]
 R_KEYS = ["alienvault_otx:p1", "alienvault_otx:p2", "alienvault_otx:p3", "cisa_ics:a1", "cisa_ics:a2"]
 F_KEYS = ["threatfox:1", "threatfox:2", "mitre_attck:X1", "misp", "nvd", "alienvault_otx", "threatfox"]
 C_KEYS = ["coreideas:c1", "coreideas:c2", "coreideas", "misp_galaxy:g1"]
-RAW_LEVELS: List[Any] = list(LEVELS) * 3 + [None, "AMBER", " Green ", "tlp:red", "bogus", ""]
+RAW_LEVELS: List[Any] = list(LEVELS) * 3 + [None, "AMBER", " Green ", "tlp:red", "tlp:white", "TLP:Clear", "bogus", ""]
 EVENTS = ["52", "80", "0362", "362", "1.5", "-3", "e1", "501", "506", "70", "21", "31"]
 LABELS: List[Optional[str]] = list(link_tlp.PRECEDENCE) + ["aa_other", "zz_other", None]
-CONFS: List[Optional[float]] = [None, 0.5, 0.6, 0.6, 0.8, 0.85, 0.95, 1.0]
+# 1 and 1.0 (0 and 0.0) are one confidence: the stored type must not depend on which came first.
+CONFS: List[Optional[float]] = [None, 0, 0.0, 0.5, 0.6, 0.6, 0.8, 0.85, 0.95, 1.0, 1]
 KINDS: List[Tuple[str, str, str]] = sorted(link_tlp.STATING_JOIN) + [
     ("TARGETS", "Indicator", "Sector"),
     ("EXPLOITS", "Indicator", "CVE"),
     ("REFERS_TO", "Vulnerability", "CVE"),
     ("USES_MALWARE", "ThreatActor", "Malware"),
 ]
+K_IM = ("INDICATES", "Indicator", "Malware")
 
 
 # --------------------------------------------------------------------------- random sets
@@ -162,6 +164,13 @@ def reading(assertions, kind) -> Dict[str, Any]:
     )[0]
     out["match_type"], out["confidence_score"] = best.label, best.conf
     out["cited_ids"] = sorted({c for a in pool for c in a.cited}) or None
+    # 0.4.4.2: unjoined on a stating kind whose R keys include one above white and none of them is stated
+    r_keys = {a.key for a in items if a.kind == "R"}
+    out["unjoined"] = (
+        kind in link_tlp.STATING_JOIN
+        and any(RANK[kl[k]] > RANK["white"] for k in r_keys)
+        and not any(a.kind == "R" and a.stated for a in items)
+    )
     out["_counted"] = counted
     out["_key_levels"] = kl
     return out
@@ -192,8 +201,11 @@ def property_failures(derive: Derive, n: int = N_SETS, seed: int = SEED) -> Dict
         # order-free: permutations, repeats and other g / rec / ref values give the same fields
         shuffled = [dict(a, g="x", rec="y", ref=not a["ref"]) for a in assertions + rng.sample(assertions, 1)]
         rng.shuffle(shuffled)
-        if derive(shuffled, kind) != out:
+        again = derive(shuffled, kind)
+        if again != out or type(again["confidence_score"]) is not type(out["confidence_score"]):
             fail("order_free")
+        if out["confidence_score"] is not None and type(out["confidence_score"]) is not float:
+            fail("confidence_score_float")
         # idempotent
         if derive(assertions, kind) != out:
             fail("idempotent")
@@ -203,7 +215,7 @@ def property_failures(derive: Derive, n: int = N_SETS, seed: int = SEED) -> Dict
             fail("ref_not_read")
         # keys and lists (0.4.2, 0.4.3) and the label rule (0.4.5)
         ref = reading(assertions, kind)
-        for field in link_tlp.DERIVED_FIELDS:
+        for field in link_tlp.DERIVED_FIELDS + ("unjoined",):
             if field != "tlp" and out[field] != ref[field]:
                 fail(f"field:{field}")
         # safe (0.4.9)
@@ -315,6 +327,69 @@ def test_the_input_rules():
     assert out["restricted_refs"] == ["amber|misp"] and out["tlp"] == "amber"
 
 
+@pytest.mark.parametrize(
+    "level, read_as",
+    [("tlp:white", "white"), ("TLP:RED", "red"), (" tlp:Clear ", "clear"), ("tlp:bogus", "amber"), ("bogus", "amber")],
+)
+def test_a_tlp_prefixed_level_reads_as_level_of_reads_it(level, read_as):
+    # The derive reads a level with ``link_tlp.level_of`` (build spec S1-1), which ignores case and a ``tlp:`` prefix;
+    # 0.4.1's text says trimmed and lower case only. Pinned as built, an open owner question (2026-12-11). Check 18f
+    # counts an unknown level the same way (tests/test_link_records.py).
+    out = link_tlp.derive([{"kind": "F", "feed": "misp", "key": "misp", "level": level, "events": ["5"]}], K_IM)
+    if read_as in OPEN:
+        assert (out["sources"], out["attribute_tlp"], out["restricted_refs"]) == (["misp"], read_as, None)
+    else:
+        assert (out["sources"], out["restricted_refs"], out["tlp"]) == ([], [f"{read_as}|misp"], read_as)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("stated", "false"),
+        ("stated", 1),
+        ("kind", None),
+        ("feed", None),
+        ("key", None),
+        ("key", 5),
+        ("events", "362"),
+        ("cited", "T1001"),
+        ("label", 5),
+        ("conf", "0.5"),
+        ("conf", True),
+    ],
+)
+def test_a_malformed_assertion_fails_closed(field, value):
+    # 2026-12-11: no field is coerced (a text "false" for stated read as true and opened an unjoined link; a text of
+    # events was read per character; a missing key became the feed key "None")
+    base = {"kind": "R", "feed": "alienvault_otx", "key": "alienvault_otx:p1", "level": "amber", "stated": False}
+    with pytest.raises(ValueError):
+        link_tlp.derive([dict(base, **{field: value})], K_IM)
+
+
+def test_a_null_stated_is_not_stated():
+    base = {"kind": "R", "feed": "alienvault_otx", "key": "alienvault_otx:p1", "level": "amber"}
+    out = link_tlp.derive([dict(base, stated=None)], K_IM)
+    assert out == link_tlp.derive([dict(base, stated=False)], K_IM) and out["unjoined"] is True
+
+
+def test_a_confidence_is_a_float_whatever_the_input_order():
+    def a(conf):
+        return {"kind": "F", "feed": "misp", "key": "misp", "level": "white", "label": "x", "conf": conf}
+
+    for confs in ([1, 1.0], [1.0, 1], [0, 0.0], [0.0, 0]):
+        got = link_tlp.derive([a(c) for c in confs], K_IM)["confidence_score"]
+        assert got == confs[0] and type(got) is float
+
+
+def test_the_event_cap_takes_any_number_of_digits():
+    # the integer order without ``int()`` (which refuses more than 4,300 digits): length, then text
+    cap = link_tlp.cap_event_ids
+    long_id = "9" * 5000
+    assert cap([long_id, "7", "0" * 4400 + "8"]) == [long_id, "8", "7"]
+    assert cap(["999999999999999999999", "7", "00", "0"]) == ["999999999999999999999", "7", "0"]
+    assert cap(["١٢"]) == ["١٢"], "a non-ASCII digit is not numeric"
+
+
 # --------------------------------------------------------------------------- 0.4.4.4: expected_level and the derive
 def _levels_from_assertions(assertions) -> Dict[str, str]:
     kl = key_levels(assertions)
@@ -370,6 +445,22 @@ def test_the_join_condition_is_the_derives():
     assert link_tlp.r_join_applies({"restricted_refs": ["amber|misp"]}, {}) is False
 
 
+def test_the_18c_rows_statement_joins_under_the_derives_condition():
+    """The Cypher half of O-D27: 18c's rows statement reads ``joined`` when an open report ref's map level, or a
+    restricted report entry's own level, is above white (``r_join_applies``), not when a cited ref is in the map. The
+    live half is ``tests/test_otx_technique_removal_neo4j.py`` (a restricted ref the map does not hold)."""
+    white = link_tlp._WHITE_LEVELS
+    for label in link_tlp.OTX_TECHNIQUE_KINDS:
+        query = link_tlp.feed_link_level_rows_query(label)
+        case = query[query.index("CASE WHEN judged AND ") : query.index(" AS joined")]
+        condition = case[: case.index(" THEN [_fj IN ")]
+        assert "IS NOT NULL" not in condition, "the old join condition (a cited ref of the map)"
+        assert condition.startswith("CASE WHEN judged AND (any(_fy IN ") and " OR any(_fg IN " in condition
+        assert f'AND NOT coalesce($link_levels[_fy], "white") IN {white}' in condition, "an open ref at its map level"
+        assert "AND NOT toLower(trim(split(toString(_fg), " in condition, "a restricted entry at its own level"
+        assert condition.endswith(f")[0])) IN {white}))")
+
+
 # --------------------------------------------------------------------------- S1-T2: the golden corpus
 def golden_cases() -> List[Dict[str, Any]]:
     return json.loads(GOLDEN.read_text(encoding="utf-8"))["cases"]
@@ -417,7 +508,7 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
             assert a["kind"] != "R" or link_tlp.is_report_ref(a["key"]), case["id"]
             assert a["kind"] != "F" or not link_tlp.is_report_ref(a["key"]), case["id"]
         if case["expected"] is not None:
-            assert set(link_tlp.DERIVED_FIELDS) <= set(case["expected"]), case["id"]
+            assert set(link_tlp.DERIVED_FIELDS) | {"unjoined"} <= set(case["expected"]), case["id"]
     # the frozen values of appendix G are named where they apply
     g_rows = {c["g_row"] for c in cases if c["g_row"]}
     for row in ("GC-J1 (W amber, with the bare pair)", "GC-T6 2d-9212", "GC-T6 2d-9108-pairs-edge", "GC-RJ-RAISE"):
@@ -635,6 +726,17 @@ DERIVE_MUTANTS: List[Tuple[str, List[Tuple[str, str, str]]]] = [
         [("derive", "pool = counted or list(items)", "pool = list(items)")],
     ),
     ("the event cap order reversed", [("cap_event_ids", "reverse=True", "reverse=False")]),
+    (
+        "the join boundary at white included",
+        [
+            (
+                "derive",
+                'TLP_RANK[lvl] > TLP_RANK["white"] for lvl in r_levels.values()',
+                'TLP_RANK[lvl] >= TLP_RANK["white"] for lvl in r_levels.values()',
+            )
+        ],
+    ),
+    ("unjoined never counted", [("derive", "unjoined = True", "unjoined = False")]),
 ]
 _DERIVE_PARTS = ("least_total", "strictest_total", "cap_event_ids", "derive")
 

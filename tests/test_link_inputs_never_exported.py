@@ -2,8 +2,9 @@
 S1-T10, 0.2.5, GC-P-EXPORT; readers.md 4.4).
 
 The two lists hold every record of a node, restricted ones included, so no EdgeGuard exit may read or return them:
-REST, GraphQL, STIX, the alert enrichment and the demo never name them (item 1); an exit statement that reads
-``SOURCED_FROM`` projects only its seen dates (item 2); STIX SROs and SDOs carry neither (item 3); ``/search/indicator``
+REST, GraphQL, STIX, the alert enrichment, the demo and the Cypher catalog (its statements and its runner, which writes
+every row to a results folder; an exit by build spec 0.2.5) never name them (item 1); an exit statement that reads
+``SOURCED_FROM`` projects only its seen dates, and a catalog statement never returns the edge whole (item 2); STIX SROs and SDOs carry neither (item 3); ``/search/indicator``
 returns no edge property (item 4); ``/admin/query`` is off by default (item 5); the alias and twin merges keep both
 edges' entries (item 6, slice S1b); check 18f judges both lists (item 7); neither is a list-source fact (item 8); the
 cloud copy recipes strip both (item 12, a doc check, slice S1b). Items 9-11 are outside the repo (the deploy mail).
@@ -17,7 +18,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -49,12 +50,15 @@ EXIT_MODULES = [
         "report_nodes.py",
     )
 ] + sorted((ROOT / "demo").glob("*.py"))
+# The Cypher catalog (build spec 0.2.5 names its output as an exit): the statements and the runner that writes every
+# returned row to a results folder (2026-12-11).
+CATALOG_FILES = [ROOT / "tests" / "test_cypher_query_catalog.py", ROOT / "scripts" / "run_cypher_catalog_http.py"]
 MARKER = "zz-entry-marker-5c1d"
 
 
 def test_item_1_exit_modules_never_name_either_list():
-    assert len(EXIT_MODULES) >= 9 and all(p.is_file() for p in EXIT_MODULES)
-    for path in EXIT_MODULES:
+    assert len(EXIT_MODULES) >= 9 and all(p.is_file() for p in EXIT_MODULES + CATALOG_FILES)
+    for path in EXIT_MODULES + CATALOG_FILES:
         text = path.read_text(encoding="utf-8")
         for name in NAMES:
             assert name not in text, f"{path.relative_to(ROOT)} names {name}"
@@ -62,7 +66,11 @@ def test_item_1_exit_modules_never_name_either_list():
 
 # --------------------------------------------------------------------------- item 2
 _REL = re.compile(r"-\[\s*(\w*)\s*:\s*SOURCED_FROM\b[^\]]*\]")
+# An untyped relationship to a ``Source`` node: only ``SOURCED_FROM`` reaches one, so its variable is judged too.
+_UNTYPED_TO_SOURCE = re.compile(r"-\[\s*(\w+)\s*\]\s*->\s*\(\s*\w*\s*:\s*Source\b")
 _PATH = re.compile(r"\b\w+\s*=\s*\([^()]*\)\s*<?-\[[^\]]*SOURCED_FROM")
+# Any relationship pattern of the type, whatever stands for its variable (an f-string placeholder renders as ``<?>``).
+_ANY_REL = re.compile(r"\[[^\]]*SOURCED_FROM")
 
 
 def _rendered(node: ast.AST) -> str:
@@ -98,36 +106,75 @@ def _seen_date_fields() -> Set[str]:
 ALLOWED = {"source_reported_first_at", "source_reported_last_at"} | _seen_date_fields()
 
 
-def statement_defects(text: str) -> List[str]:
-    """What a statement that reads ``SOURCED_FROM`` does beyond its seen dates: a property other than ``ALLOWED`` of
-    a ``SOURCED_FROM`` variable, the variable used bare (``RETURN r``, ``properties(r)``, ``r {.*}``), or a path over
-    such an edge."""
+def statement_defects(text: str, allowed: Optional[Set[str]] = ALLOWED) -> List[str]:
+    """What a statement that reads ``SOURCED_FROM`` does beyond its seen dates: a property other than *allowed* of a
+    ``SOURCED_FROM`` variable (with *allowed* None: either list), the variable used bare (``RETURN r``,
+    ``properties(r)``, ``r {.*}``), a path over such an edge, or a ``SOURCED_FROM`` pattern whose variable the rule
+    cannot read (an f-string placeholder: judged as a defect, never skipped)."""
     out = []
     if _PATH.search(text):
         out.append("a path over SOURCED_FROM")
-    for var in {m.group(1) for m in _REL.finditer(text) if m.group(1)}:
-        body = _REL.sub("", text)
+    if len(_ANY_REL.findall(text)) > len(_REL.findall(text)):
+        out.append("a SOURCED_FROM pattern the rule cannot read")
+    variables = {m.group(1) for m in _REL.finditer(text) if m.group(1)}
+    variables |= {m.group(1) for m in _UNTYPED_TO_SOURCE.finditer(text)}
+    body = _UNTYPED_TO_SOURCE.sub("", _REL.sub("", text))
+    for var in variables:
         for m in re.finditer(rf"(?<![\w.$]){re.escape(var)}\b", body):
             prop = re.match(r"\.(\w+)", body[m.end() :])
             if prop is None:
                 out.append(f"{var} used bare")
-            elif prop.group(1) not in ALLOWED:
+            elif (prop.group(1) not in allowed) if allowed is not None else (prop.group(1) in NAMES):
                 out.append(f"{var}.{prop.group(1)}")
     return out
 
 
-def _sourced_from_statements() -> List[Tuple[str, int, str]]:
+def _reads_sourced_from(text: str) -> bool:
+    return bool(_ANY_REL.search(text) or _PATH.search(text) or _UNTYPED_TO_SOURCE.search(text))
+
+
+def _docstrings(tree: ast.AST) -> Set[ast.AST]:
+    out: Set[ast.AST] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                out.add(first.value)
+    return out
+
+
+def _is_text(node: ast.AST) -> bool:
+    if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+        return True
+    return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and _is_text(node.left) and _is_text(node.right)
+
+
+def _text_of(node: ast.AST) -> str:
+    """The text of a string, an f-string or a ``+`` chain of them (one statement built in parts)."""
+    if isinstance(node, ast.BinOp):
+        return _text_of(node.left) + _text_of(node.right)
+    return _rendered(node)
+
+
+def _sourced_from_statements(paths=None) -> List[Tuple[str, int, str]]:
+    """Every string of *paths* (the exit modules) that reads ``SOURCED_FROM`` or a ``Source`` edge, docstrings
+    excepted; an f-string or a ``+`` chain of strings is one statement."""
     found = []
-    for path in EXIT_MODULES:
+    for path in EXIT_MODULES if paths is None else paths:
         tree = ast.parse(path.read_text(encoding="utf-8"))
         parents: Dict[ast.AST, ast.AST] = {c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)}
+        docs = _docstrings(tree)
         for node in ast.walk(tree):
-            if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-                if isinstance(parents.get(node), ast.JoinedStr):
-                    continue  # a part of an f-string: judged with the whole
-                text = _rendered(node)
-                if "SOURCED_FROM" in text and (_REL.search(text) or _PATH.search(text)):
-                    found.append((str(path.relative_to(ROOT)), node.lineno, text))
+            if not _is_text(node) or node in docs:
+                continue
+            parent = parents.get(node)
+            if isinstance(parent, ast.JoinedStr) or (parent is not None and _is_text(parent)):
+                continue  # a part of an f-string or of a ``+`` chain: judged with the whole
+            text = _text_of(node)
+            if _reads_sourced_from(text):
+                found.append(
+                    (path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else path.name, node.lineno, text)
+                )
     return found
 
 
@@ -150,10 +197,47 @@ def test_item_2_exit_statements_read_only_the_seen_dates_of_sourced_from():
         "MATCH (n)-[r:SOURCED_FROM]->(:Source) RETURN r.record_tlps AS x",
         "MATCH (n)-[sf:SOURCED_FROM]->(:Source) RETURN sf.link_facts AS x",
         "MATCH p = (n)-[:SOURCED_FROM]->(:Source) RETURN p",
+        # 2026-12-11: the rule fails closed on what it cannot read, and reads an untyped edge to a Source
+        "MATCH (n)-[<?>:SOURCED_FROM]->(:Source) RETURN <?>",
+        "MATCH (n)-[r]->(:Source) RETURN properties(r) AS p",
+        "MATCH (n)-[r]->(s:Source) RETURN r.record_tlps AS x",
     ],
 )
 def test_item_2_the_statement_rule_can_fail(statement):
     assert statement_defects(statement)
+
+
+def test_item_2_the_scan_judges_f_strings_and_chains_whole(tmp_path):
+    bad = tmp_path / "exit.py"
+    bad.write_text(
+        '"""A docstring that names -[r:SOURCED_FROM]-> is not a statement."""\n'
+        "def one(v):\n"
+        '    return f"MATCH (n)-[{v}:SOURCED_FROM]->(:Source) RETURN {v}"\n'
+        "def two():\n"
+        '    return "MATCH (n)-[r:SOURCED_FROM]->(:Source) " + "RETURN properties(r)"\n',
+        encoding="utf-8",
+    )
+    found = {line: statement_defects(text) for _p, line, text in _sourced_from_statements([bad])}
+    assert sorted(found) == [3, 5]
+    assert found[3] == ["a SOURCED_FROM pattern the rule cannot read"]
+    assert found[5] == ["r used bare"]
+
+
+def test_item_2_catalog_statements_never_return_a_sourced_from_edge_whole():
+    """The Cypher catalog's statements (``QUERY_CATALOG``, imported) and its runner: no ``SOURCED_FROM`` variable used
+    bare (``RETURN r``, ``properties(r)``, ``r {.*}``), no path over such an edge, neither list projected. Named
+    properties are not limited to the seen dates here: the catalog projects others (``confidence``) by design."""
+    from test_cypher_query_catalog import QUERY_CATALOG
+
+    judged = 0
+    for query in QUERY_CATALOG:
+        if _reads_sourced_from(query.cypher):
+            judged += 1
+            assert statement_defects(query.cypher, allowed=None) == [], query.id
+    assert judged >= 3, "the catalog reads SOURCED_FROM in several statements: the rule judged nothing"
+    runner = ROOT / "scripts" / "run_cypher_catalog_http.py"
+    for _path, line, text in _sourced_from_statements([runner]):
+        assert statement_defects(text, allowed=None) == [], f"{runner.name}:{line}"
 
 
 # --------------------------------------------------------------------------- item 3

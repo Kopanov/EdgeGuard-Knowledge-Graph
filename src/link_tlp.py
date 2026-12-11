@@ -36,7 +36,6 @@ acceptance script imports it without the driver.
 
 from __future__ import annotations
 
-import re
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS, tlp_level
@@ -356,7 +355,6 @@ DERIVED_FIELDS: Tuple[str, ...] = (
     "cited_ids",
 )
 ASSERTION_KINDS: Tuple[str, ...] = ("R", "F", "C")
-_DIGITS = re.compile(r"[0-9]+")
 
 
 class Assertion(NamedTuple):
@@ -385,19 +383,39 @@ class Assertion(NamedTuple):
     @classmethod
     def of(cls, value: "AssertionLike") -> "Assertion":
         """An ``Assertion`` from an assertion map (the golden corpus, a Cypher row) or an ``Assertion``: event and
-        cited ids as sorted string tuples, ``stated`` as a bool."""
+        cited ids as sorted string tuples, ``conf`` as a float (``1`` and ``1.0`` are one confidence, so the stored
+        type does not depend on the input order). Fails closed (``ValueError``) on a malformed field instead of
+        coercing it: ``kind``, ``feed`` and ``key`` not text, ``stated`` not a bool (a text ``"false"`` would read as
+        true and open an unjoined link), ``events`` or ``cited`` not a list (a text would be read per character),
+        ``label`` not text, ``conf`` not a number (2026-12-11)."""
         m = value._asdict() if isinstance(value, Assertion) else dict(value)
+        for name in ("kind", "feed", "key"):
+            if not isinstance(m.get(name), str):
+                raise ValueError(f"Assertion: {name} must be text")
+        stated = m.get("stated")
+        stated = False if stated is None else stated  # a null (a Cypher row of an F or C assertion) is not stated
+        if not isinstance(stated, bool):
+            raise ValueError("Assertion: stated must be a bool")
+        for name in ("events", "cited"):
+            if m.get(name) is not None and not isinstance(m.get(name), (list, tuple)):
+                raise ValueError(f"Assertion: {name} must be a list")
+        label = m.get("label")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("Assertion: label must be text")
+        conf = m.get("conf")
+        if conf is not None and (isinstance(conf, bool) or not isinstance(conf, (int, float))):
+            raise ValueError("Assertion: conf must be a number")
         return cls(
             g=str(m.get("g") or ""),
-            kind=str(m["kind"]),
-            feed=str(m["feed"]),
-            key=str(m["key"]),
+            kind=m["kind"],
+            feed=m["feed"],
+            key=m["key"],
             level=m.get("level"),
             events=tuple(sorted({str(e) for e in m.get("events") or () if e is not None})),
-            label=m.get("label"),
-            conf=m.get("conf"),
+            label=label,
+            conf=None if conf is None else float(conf),
             cited=tuple(sorted({str(c) for c in m.get("cited") or () if c is not None})),
-            stated=bool(m.get("stated")),
+            stated=stated,
             rec=str(m.get("rec") or ""),
             ref=m.get("ref"),
         )
@@ -430,14 +448,20 @@ def strictest_total(levels: Iterable[Any]) -> Optional[str]:
     return max(found, key=_order) if found else None
 
 
+def _is_digits(text: str) -> bool:
+    """Whether *text* is ASCII digits only (``"0"`` to ``"9"``, at least one)."""
+    return text.isascii() and text.isdigit()
+
+
 def cap_event_ids(ids: Iterable[Any], limit: int = MAX_RESTRICTED_EVENT_IDS) -> List[str]:
     """The stored form of an event list (build spec 0.4.6): as strings; an id of digits only is numeric and normalised
     to its integer form (``"0362"`` is ``"362"``; ``"1.5"`` and ``"-3"`` are not numeric); the numeric ids first, from
-    the highest down, then the others sorted; distinct; at most *limit*."""
+    the highest down, then the others sorted; distinct; at most *limit*. The numeric order compares the normalised
+    digits by length, then as text (the integer order without ``int()``, which refuses more than 4,300 digits)."""
     text = {str(i) for i in ids if i is not None}
-    numeric = sorted({int(i) for i in text if _DIGITS.fullmatch(i)}, reverse=True)
-    others = sorted(i for i in text if not _DIGITS.fullmatch(i))
-    return ([str(i) for i in numeric] + others)[:limit]
+    numeric = sorted({i.lstrip("0") or "0" for i in text if _is_digits(i)}, key=lambda i: (len(i), i), reverse=True)
+    others = sorted(i for i in text if not _is_digits(i))
+    return (numeric + others)[:limit]
 
 
 def _entry_text(level: str, key: str) -> str:

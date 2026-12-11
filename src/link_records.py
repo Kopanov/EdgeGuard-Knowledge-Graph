@@ -12,22 +12,22 @@ An entry is one JSON object as text, written by ``encode`` (sorted keys, compact
 
 ``encode`` is the one encoder: nothing else builds an entry or a prefix with ``json.dumps`` (a static test pins it).
 The record key ``a`` is the MISP attribute uuid in its canonical lower-case form, or ``"<event id>/<attribute id>"``
-for an attribute without one (``report_records.is_canonical_uuid``; build spec 0.2.1).
+for an attribute without one (build spec 0.2.1); the whole text must match, a trailing newline included.
 
 Nothing here logs or returns the text of an entry: the rules return defect names and counts, so check 18f prints
 counts and node uuids only.
 
 Standard library only (``report_records`` imports the standard library only): the acceptance script imports it
-through ``link_tlp``.
+directly, next to ``link_tlp`` (which does not import it).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from report_records import TLP_LEVELS, is_canonical_uuid
+from report_records import tlp_level
 
 __all__ = [
     "FACT_OPTIONAL_KEYS",
@@ -72,9 +72,11 @@ MAX_LIST_ENTRIES = 4096
 MAX_LIST_BYTES = 1024 * 1024
 MAX_ENTRY_BYTES = 16 * 1024
 
-# A record key without a canonical uuid: ``"<event id>/<attribute numeric id>"`` (no uuid holds a ``/``).
+# A record key: MISP's canonical uuid (lower-case 8-4-4-4-12 hex, ``report_records``' form) or, for an attribute
+# without one, ``"<event id>/<attribute numeric id>"`` (no uuid holds a ``/``). Both are matched with ``fullmatch``:
+# ``re.match`` with ``$`` also accepts a trailing newline, which would make ``"<uuid>\n"`` a second key of one record.
+_UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
-_KNOWN_LEVELS: FrozenSet[str] = frozenset(TLP_LEVELS)
 
 
 def encode(obj: Mapping[str, Any]) -> str:
@@ -95,7 +97,9 @@ fact_prefix = record_prefix
 
 def is_record_key(value: Any) -> bool:
     """Whether *value* is a record key (build spec 0.2.1): a canonical lower-case uuid, or ``"<event>/<id>"``."""
-    return is_canonical_uuid(value) or (isinstance(value, str) and _EVENT_ATTRIBUTE_KEY.fullmatch(value) is not None)
+    if not isinstance(value, str):
+        return False
+    return _UUID_KEY.fullmatch(value) is not None or _EVENT_ATTRIBUTE_KEY.fullmatch(value) is not None
 
 
 def _pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -108,12 +112,19 @@ def _pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+def _not_json(token: str) -> Any:
+    """``json.loads`` hook: ``NaN``, ``Infinity`` and ``-Infinity`` are not JSON (RFC 8259), so an entry holding one
+    does not parse (Python's parser accepts them unless told not to)."""
+    raise ValueError("not JSON")
+
+
 def decode(text: Any) -> Optional[Dict[str, Any]]:
-    """The object of an entry, or None when *text* is not a string holding one JSON object (with no repeated key)."""
+    """The object of an entry, or None when *text* is not a string holding one JSON object (with no repeated key, and
+    no ``NaN`` or ``Infinity``)."""
     if not isinstance(text, str):
         return None
     try:
-        obj = json.loads(text, object_pairs_hook=_pairs)
+        obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=_not_json)
     except ValueError:
         return None
     return obj if isinstance(obj, dict) else None
@@ -148,7 +159,7 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     if list_name not in _REQUIRED:
         raise ValueError(f"entry_defects: unknown list {list_name!r}")
     defects: Set[str] = set()
-    if isinstance(text, str) and len(text.encode("utf-8")) > MAX_ENTRY_BYTES:
+    if isinstance(text, str) and _utf8_size(text) > MAX_ENTRY_BYTES:
         defects.add("oversized")
     obj = decode(text)
     if obj is None:
@@ -168,8 +179,13 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     return defects, obj
 
 
+def _utf8_size(text: str) -> int:
+    """The UTF-8 size of *text*; a lone surrogate (no valid UTF-8) counts its 3 bytes instead of failing the check."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 def _text_bytes(values: Sequence[Any]) -> int:
-    return sum(len(v.encode("utf-8")) for v in values if isinstance(v, str))
+    return sum(_utf8_size(v) for v in values if isinstance(v, str))
 
 
 def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
@@ -180,8 +196,9 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
     ``oversized`` (above ``MAX_LIST_ENTRIES`` entries or ``MAX_LIST_BYTES`` of text), ``duplicate_records`` (two
     ``record_tlps`` entries of one record), ``duplicate_facts`` (two facts with one ``fact_identity``) and the entry
     defects of ``entry_defects``. ``record_keys``: the record keys of a ``record_tlps`` list. ``large``: above
-    ``LARGE_LIST_ENTRIES`` entries (counted, not a defect). ``unknown_levels`` (an ``l`` of no known level: it reads as
-    amber) and ``closed_entries`` (``x`` true) are counted, not defects."""
+    ``LARGE_LIST_ENTRIES`` entries (counted, not a defect). ``unknown_levels`` (an ``l`` of no known level as
+    ``link_tlp.level_of`` reads it, case and a ``tlp:`` prefix ignored: it reads as amber) and ``closed_entries``
+    (``x`` true) are counted, not defects."""
     out: Dict[str, Any] = {
         "defects": {},
         "entries": 0,
@@ -220,7 +237,7 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
         if obj is None:
             continue
         level = obj.get("l")
-        if level is not None and not (isinstance(level, str) and level.strip().lower() in _KNOWN_LEVELS):
+        if level is not None and tlp_level(level) is None:
             out["unknown_levels"] += 1
         if obj.get("x") is True:
             out["closed_entries"] += 1
