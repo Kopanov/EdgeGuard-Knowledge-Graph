@@ -1019,6 +1019,10 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
                     "tlp": None,
                 },
             ]
+    # 2026-12-11, check 18f (build spec S1-10): no writer stores the record inputs yet, so no edge carries either list
+    # ("not exercised"); the pages are not read.
+    if s == link_tlp.LINK_INPUTS_COUNT_QUERY:
+        return [{"edges": 0, "nodes": 0, "edges_with_record_tlps": 0, "edges_with_link_facts": 0}]
     # 2026-11-30, check 19c (build spec L4, N7): every node's lists name the recompute's ids; no node held.
     for label, nodes in (("ThreatActor", 619), ("Malware", 3253)):
         if s == link_tlp.otx_node_lists_query(label):

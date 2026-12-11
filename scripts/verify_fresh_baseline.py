@@ -147,6 +147,14 @@ state, no tactic id (19c, ``otx_node_report_lists``, the statement step 1c count
 shown apart). The nodes the report layer does not cover (a pulse of the node without a written report that links it)
 are judged too and counted apart (``otx_node_lists_on_held_nodes``, informational). While the OTX feed has no report
 node, step 1c keeps every node's lists and 19c judges none; ``otx_node_lists_on_held_nodes`` then warns.
+Since 2026-12-11 18c reads the stating reports when a cited report level is above white (the link derive's
+condition, ``link_tlp.r_join_applies``; it read them only for a link citing a ref of the levels map), and 18f
+(``link_inputs_well_formed``) judges the record inputs of the links, ``SOURCED_FROM.record_tlps`` and
+``SOURCED_FROM.link_facts`` (``src/link_records.py``): every entry one JSON object in the one encoding, first key the
+record key ``a`` (a canonical uuid or ``<event>/<id>``), the required keys present, lists sorted, without repeats and
+never stored empty, one entry per record and edge, one item edge per record and node, no entry on a report node's
+edge and no ``record_tlps`` on a curated claim edge, within the size bounds. Informational while no edge carries
+either list.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -228,6 +236,7 @@ if str(_SRC) not in sys.path:
 # the shared malware, by the same query and the same setting).
 import cwe_names  # noqa: E402  — 2026-11-28, check 17w2: the names of a CVE's cwe ids, recomputed
 import feed_facts  # noqa: E402  — 2026-11-28, checks 17v, 17x, 17y: the list-source facts of ``TF_META``
+import link_records  # noqa: E402  — 2026-12-11, check 18f: the entry rules of SOURCED_FROM.record_tlps and link_facts
 import link_tlp  # noqa: E402  — 2026-11-29: the level model of feed links and checks 17z1, 17z2, 18a, 18b
 import neo4j_http_endpoint  # noqa: E402
 
@@ -2140,9 +2149,9 @@ def feed_link_levels_verdict(
     """18c ``feed_link_levels_follow_records`` for the two kinds of steps 5b and 6b (L3 widens it to every kind).
     *rows*: ``link_tlp.feed_link_level_rows_query``'s rows per start label (missing label: a missing count). A judged
     link's stored ``tlp`` must be ``link_tlp.expected_level`` of its lists (the join of the stating reports for a link
-    that cites a ref of the levels map; with none it fails closed to the most restrictive cited level, counted as
-    ``unjoined``). A link outside the judged set must carry no ``tlp`` (``tlp_without_cause``). Levels and link ids
-    only."""
+    with a cited report level above white, ``link_tlp.r_join_applies``, the derive's condition since 2026-12-11; with
+    no stating report it fails closed to the most restrictive cited level, counted as ``unjoined``). A link outside the
+    judged set must carry no ``tlp`` (``tlp_without_cause``). Levels and link ids only."""
     param = levels.as_param()
     detail: Dict[str, Any] = {"by_type": {}}
     judged_total = mismatched_total = without_total = unjoined_total = 0
@@ -2164,10 +2173,7 @@ def feed_link_levels_verdict(
                 continue
             judged += 1
             joined = list(row.get("joined") or [])
-            cited = [x for x in (row.get("source_refs") or []) if link_tlp.is_report_ref(x)] + [
-                p[1] for p in (link_tlp.parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None
-            ]
-            if any(ref in param for ref in cited) and not joined:
+            if link_tlp.r_join_applies(row, param) and not joined:
                 unjoined += 1
             expected = link_tlp.expected_level(row, param, joined=joined)
             if stored != expected:
@@ -2294,17 +2300,138 @@ def _otx_node_list_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
     rep.add("otx_node_lists_on_held_nodes", held_ok, held_detail, mandatory=False)
 
 
+# Check 18f (2026-12-11, build spec S1-10): the record inputs of the links, ``SOURCED_FROM.record_tlps`` and
+# ``SOURCED_FROM.link_facts``, are well formed. The statements are ``link_tlp``'s; each entry is judged by
+# ``link_records``' rules, the parser and encoder the writers use.
+LINK_INPUT_DEFECTS: Tuple[str, ...] = (
+    "not_a_list",
+    "empty_list",
+    "unsorted",
+    "duplicate_entries",
+    "oversized",
+    "unparsable",
+    "first_key_not_a",
+    "bad_record_key",
+    "missing_keys",
+    "not_canonical",
+    "bad_x",
+    "duplicate_records",
+    "duplicate_facts",
+    "record_on_two_item_edges",
+    "entries_on_report_edge",
+    "records_on_curated_edge",
+)
+
+
+def link_inputs_verdict(
+    count: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """18f ``link_inputs_well_formed``. *count*: ``link_tlp.LINK_INPUTS_COUNT_QUERY``'s row; *rows*: the rows of every
+    page of ``link_tlp.LINK_INPUTS_PAGE_QUERY`` (one per node, its edges that carry ``record_tlps`` or ``link_facts``).
+
+    A defect (``LINK_INPUT_DEFECTS``): a list that is not a list of strings, ``[]`` stored (it must be null), a list
+    not sorted or with a repeated entry, ``oversized`` (above 4,096 entries or 1 MiB of text, or an entry above
+    16 KiB); an entry that is not a JSON object, whose first key is not ``a``, whose ``a`` is neither a canonical
+    lower-case uuid nor ``"<event>/<id>"``, that lacks a required key, that does not re-encode to the same text, or
+    whose ``x`` is not ``true``; two entries of one record on an edge, two facts with one identity; one record in the
+    ``record_tlps`` of two item edges of a node; any entry on a report node's edge, ``record_tlps`` on a curated claim
+    edge. Counted, not defects: an unknown level (it reads as amber), a closed entry (``x``), a list above 512 entries
+    (``link_inputs_large``). Fails on a defect, a missing count or pages that do not hold the counted edges;
+    informational ("not exercised") when no edge carries either list. Counts and node uuids only."""
+    edges = _count(count, "edges")
+    per_defect: Dict[str, int] = {name: 0 for name in LINK_INPUT_DEFECTS}
+    examples: List[Any] = []
+    edges_read = large = unknown_levels = closed_entries = 0
+    for row in rows or []:
+        found: Dict[str, int] = {}
+        item_record_keys: List[List[str]] = []
+        for edge in row.get("edges") or []:
+            edges_read += 1
+            place = edge.get("place")
+            for name in link_records.LIST_NAMES:
+                value = edge.get(name)
+                if value is None:
+                    continue
+                if place == "report":
+                    found["entries_on_report_edge"] = found.get("entries_on_report_edge", 0) + 1
+                if place == "curated" and name == link_records.RECORD_TLPS:
+                    found["records_on_curated_edge"] = found.get("records_on_curated_edge", 0) + 1
+                result = link_records.list_defects(value, name)
+                for defect, n in result["defects"].items():
+                    found[defect] = found.get(defect, 0) + n
+                large += 1 if result["large"] else 0
+                unknown_levels += result["unknown_levels"]
+                closed_entries += result["closed_entries"]
+                if name == link_records.RECORD_TLPS and place == "item":
+                    item_record_keys.append(list(result["record_keys"]))
+        several = link_records.records_on_several_edges(item_record_keys)
+        if several:
+            found["record_on_two_item_edges"] = several
+        for defect, n in found.items():
+            per_defect[defect] = per_defect.get(defect, 0) + n
+        if found and len(examples) < 5:
+            examples.append(row.get("ex"))
+    defects: Optional[int] = sum(per_defect.values())
+    detail: Dict[str, Any] = {
+        "judged_edges": edges,
+        "nodes": _count(count, "nodes"),
+        "edges_with_record_tlps": _count(count, "edges_with_record_tlps"),
+        "edges_with_link_facts": _count(count, "edges_with_link_facts"),
+        "edges_read": edges_read,
+        "defects": defects,
+        **per_defect,
+        "link_inputs_large": large,
+        "unknown_levels": unknown_levels,
+        "closed_entries": closed_entries,
+        "examples": examples,
+    }
+    if edges is not None and edges_read != edges:
+        defects = None
+        detail["defects"] = None
+        detail["note"] = (
+            f"the pages read {edges_read} edge(s) of {edges} counted: the graph changed, or a page was lost"
+        )
+    elif edges == 0:
+        detail["note"] = "not exercised: no SOURCED_FROM edge carries record_tlps or link_facts"
+    return rgc.set_verdict(defects, edges), detail
+
+
+def _link_input_rows() -> List[Dict[str, Any]]:
+    """Every page of ``link_tlp.LINK_INPUTS_PAGE_QUERY``, in node id order. A page that does not move on ends the
+    read; the verdict then sees fewer edges than counted and fails."""
+    rows: List[Dict[str, Any]] = []
+    after = ""
+    while True:
+        page = _post(link_tlp.LINK_INPUTS_PAGE_QUERY, link_tlp.link_inputs_params(after))
+        rows.extend(page)
+        if len(page) < link_tlp.LINK_INPUTS_PAGE_SIZE:
+            return rows
+        last = str(page[-1].get("node") or "")
+        if last <= after:
+            return rows
+        after = last
+
+
+def _link_input_checks(rep: Report) -> None:
+    """Check 18f (2026-12-11, build spec S1-10): the count, then every page of nodes."""
+    count = _one(link_tlp.LINK_INPUTS_COUNT_QUERY)
+    rows = _link_input_rows() if _count(count, "edges") else []
+    rep.add("link_inputs_well_formed", *link_inputs_verdict(count, rows))
+
+
 def _link_level_checks(rep: Report) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
     (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
     (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``),
-    and check 19c of the OTX node lists (``_otx_node_list_checks``)."""
+    check 19c of the OTX node lists (``_otx_node_list_checks``), and (2026-12-11) check 18f of the record inputs
+    (``_link_input_checks``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
         rep.add(name, ok, detail)
     _otx_technique_checks(rep, levels)
     _otx_node_list_checks(rep, levels)
+    _link_input_checks(rep)
 
 
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:
