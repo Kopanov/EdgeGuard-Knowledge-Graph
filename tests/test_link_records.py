@@ -346,6 +346,18 @@ class TestEntryRules:
     def test_each_entry_defect(self, text, defect):
         assert defect in lr.entry_defects(text, lr.RECORD_TLPS)[0]
 
+    def test_an_entry_the_encoder_cannot_rewrite_is_a_defect_not_a_crash(self, monkeypatch):
+        # json.loads and json.dumps have separate nesting limits; if the encoder fails on an entry the parser read,
+        # check 18f counts it as not canonical instead of stopping (whatever the limits of the running Python).
+        text = lr.encode(_record(UUID))
+
+        def too_deep(obj):
+            raise RecursionError("maximum recursion depth exceeded while encoding a JSON object")
+
+        monkeypatch.setattr(lr, "encode", too_deep)
+        defects, obj = lr.entry_defects(text, lr.RECORD_TLPS)
+        assert defects == {"not_canonical"} and obj is not None
+
     def test_record_keys_match_whole(self):
         assert lr.is_record_key(UUID) and lr.is_record_key("362/7")
         for bad in (UUID + "\n", "\n" + UUID, UUID.upper(), "362/7\n", " 362/7", "362/", None, 362):

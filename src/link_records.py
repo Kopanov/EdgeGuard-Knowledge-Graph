@@ -173,7 +173,13 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
         defects.add("bad_record_key")
     if any(obj.get(key) is None for key in _REQUIRED[list_name]):
         defects.add("missing_keys")
-    if encode(obj) != text:
+    try:
+        canonical = encode(obj) == text
+    except RecursionError:
+        # The parser and the encoder have separate nesting limits (on Python 3.12 the encoder still writes the deepest
+        # object the parser reads, but that is not promised): an entry the encoder cannot write is not its output.
+        canonical = False
+    if not canonical:
         defects.add("not_canonical")
     if "x" in obj and obj["x"] is not True:
         defects.add("bad_x")
