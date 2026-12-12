@@ -120,12 +120,13 @@ def _not_json(token: str) -> Any:
 
 def decode(text: Any) -> Optional[Dict[str, Any]]:
     """The object of an entry, or None when *text* is not a string holding one JSON object (with no repeated key, and
-    no ``NaN`` or ``Infinity``)."""
+    no ``NaN`` or ``Infinity``). Nesting deeper than the parser's recursion limit (about 20,000 levels, so only an
+    oversized entry) is unparsable too, so one such entry is a defect of check 18f, not an error that stops it."""
     if not isinstance(text, str):
         return None
     try:
         obj = json.loads(text, object_pairs_hook=_pairs, parse_constant=_not_json)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None
 
@@ -134,7 +135,7 @@ def _first_key(text: str) -> Optional[str]:
     """The first key of the JSON object *text* as written (None for an empty object or text that does not parse)."""
     try:
         keys = json.loads(text, object_pairs_hook=lambda pairs: [k for k, _ in pairs])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return keys[0] if isinstance(keys, list) and keys and isinstance(keys[0], str) else None
 

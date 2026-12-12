@@ -338,6 +338,9 @@ class TestEntryRules:
             ('{"a":"' + UUID + '","e":"1","l":"white","r":[],"z":[NaN]}', "unparsable"),
             ('{"a":"' + UUID + '","c":Infinity,"e":"1","l":"white","r":[]}', "unparsable"),
             ('{"a":"' + UUID + '","c":-Infinity,"e":"1","l":"white","r":[]}', "unparsable"),
+            # nesting deeper than the parser's recursion limit (an oversized entry is still parsed for its other
+            # defects): a defect, not a RecursionError that stops check 18f
+            ('{"a":"' + UUID + '","e":"1","l":"white","r":[],"z":' + "[" * 30000 + "]" * 30000 + "}", "unparsable"),
         ],
     )
     def test_each_entry_defect(self, text, defect):
