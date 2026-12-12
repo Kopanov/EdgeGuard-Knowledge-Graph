@@ -1,0 +1,6185 @@
+{
+ "about": "The golden corpus of the link derive (build spec S1-12, 2026-12-11): every derive-level case of golden_cases.md 3.1-3.5, with the spec's gap decisions (O-D) and appendix G's frozen values (fixture rule G0). Each entry gives the derive input (the assertions of 0.3), the link kind and the expected public fields (A3) or null for no link; 'unjoined' (true or false) is given and compared for every case with a link. 'g_row' names the appendix G row that fixes or changes the value; 'decisions' the gap decisions it rests on; 'records' the golden case's record lines, the generator input S2 and S3 turn into their own fixtures. Refs: W, A, A2 (OTX pulses; report events 501, 506, 507), IW, IA (CISA ICS; 601, 602); events misp 52, threatfox 80, nvd 95, mitre_attck 21, coreideas 31, an OTX record without a ref 71, a report-feed row without a ref 70, a carrying record of G0 72.",
+ "refs": {
+  "W": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+  "A": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+  "A2": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002",
+  "IW": "cisa_ics:ICSMA-25-148-01",
+  "IA": "cisa_ics:ICSMA-99-148-01"
+ },
+ "not_derive_level": {
+  "GC-R3": "compile level: the partner guard (S2, S3)",
+  "GC-R7": "operational: the bridge's levels read (S3)",
+  "GC-R8, GC-R9, GC-R10": "tests only (S2, S3)",
+  "GC-C1": "check verdict: 13b (S3)",
+  "GC-F1": "compile level: G row GC-F1, the own link yields to the partner link (S2, S3)",
+  "GC-F3": "check verdict: 8 (S3)",
+  "GC-G3, GC-H2": "check verdict: 8 (S3)",
+  "GC-EV6004": "G row: re-based in S2 (label malware_family 0.8, O-D6, O-D10); S2 freezes its value",
+  "GC-OB-buckets": "points to GC-S1-8 and GC-G2",
+  "GC-OB-node": "no derive value (STIX marking, L6)",
+  "GC-OB-deleted": "points to GC-DEL-REPORT, GC-DEL-SYNCROW and GC-DEL-ATTR",
+  "GC-OB-cloud, GC-OB-kept": "no derive value",
+  "GC-OB-window": "compile level: the settle window (S2 model test)",
+  "GC-EV-TAG": "no concrete records or fields (S4)",
+  "GC-TRIM": "points to GC-T6",
+  "GC-T6 2d-9108-no-pairs-edge": "decided value is the pairs-edge value (GAP-11)",
+  "GC-MOVED zone variant": "an input class of GAP-13 (zones per record in S3)",
+  "3.5 fuzz seed classes": "each class points to a case above"
+ },
+ "cases": [
+  {
+   "id": "GC-S1-2 node green, no OTX edge",
+   "case": "GC-S1-2",
+   "variant": "node green, no OTX edge",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-S1-2 (both variants)",
+   "decisions": [
+    "O-D6"
+   ],
+   "slices": "S3",
+   "records": "#1 sync node: Indicator I, source [alienvault_otx], tlp green (no OTX edge); pair I-T by attack_ids",
+   "note": "no edge, no record, no assertion: no link"
+  },
+  {
+   "id": "GC-S1-2 node without tlp, no OTX edge",
+   "case": "GC-S1-2",
+   "variant": "node without tlp, no OTX edge",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-S1-2 (both variants)",
+   "decisions": [
+    "O-D6"
+   ],
+   "slices": "S3",
+   "records": "#1 sync node: Indicator I, source [alienvault_otx], no tlp (no OTX edge)",
+   "note": "no edge, no record, no assertion: no link"
+  },
+  {
+   "id": "GC-S1-8",
+   "case": "GC-S1-8",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-S1-8",
+   "decisions": [
+    "GAP-10"
+   ],
+   "slices": "S3 (g8), S2 (g9b)",
+   "records": "#1 edge record I OTX W white; #2 edge record I OTX A amber; reports W and A both state (I, T); g8 broad"
+  },
+  {
+   "id": "GC-S2-1 (a) no report states the pair",
+   "case": "GC-S2-1",
+   "variant": "(a) no report states the pair",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": "GC-S2-1 (a: both OTX records carry mf)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I OTX W white (501) with mf naming M; #2 edge record I OTX A amber (506) with mf; g9 per record; the reports named in the variant list I and name M (report join)"
+  },
+  {
+   "id": "GC-S2-1 (a) report A states it",
+   "case": "GC-S2-1",
+   "variant": "(a) report A states it",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-S2-1 (a: both OTX records carry mf)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I OTX W white (501) with mf naming M; #2 edge record I OTX A amber (506) with mf; g9 per record; the reports named in the variant list I and name M (report join)"
+  },
+  {
+   "id": "GC-S2-1 (a) reports W and A state it",
+   "case": "GC-S2-1",
+   "variant": "(a) reports W and A state it",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-S2-1 (a: both OTX records carry mf)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I OTX W white (501) with mf naming M; #2 edge record I OTX A amber (506) with mf; g9 per record; the reports named in the variant list I and name M (report join)"
+  },
+  {
+   "id": "GC-S2-1 (b) no record carries mf, no report states the pair",
+   "case": "GC-S2-1",
+   "variant": "(b) no record carries mf, no report states the pair",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-S2-1 (b: no record carries mf; no report states the pair)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I OTX W white; #2 edge record I OTX A amber; no record carries mf",
+   "note": "the every-feed fallback of step 9 goes: no link"
+  },
+  {
+   "id": "GC-S2-1 (b) report A states it",
+   "case": "GC-S2-1",
+   "variant": "(b) report A states it",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-S2-1 (b; report A states it)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "no record carries mf; report A (amber) lists I and names M"
+  },
+  {
+   "id": "GC-S2-1 (b) reports W and A state it",
+   "case": "GC-S2-1",
+   "variant": "(b) reports W and A state it",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-S2-1 (b; reports W and A state it)",
+   "decisions": [
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "no record carries mf; reports W (white) and A (amber) list I and name M"
+  },
+  {
+   "id": "GC-S2-4",
+   "case": "GC-S2-4",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_industries",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_industries",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record I OTX A amber, #2 edge record I OTX W white; zones [energy], stated_zones [energy], stated_refs [energy|A]; W is not cited for a stated sector"
+  },
+  {
+   "id": "GC-R1 10f",
+   "case": "GC-R1",
+   "variant": "10f",
+   "golden_section": "3.1",
+   "kind": [
+    "AFFECTS",
+    "CVE",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7b",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-99-148-01",
+     "level": "amber",
+     "events": [
+      "602"
+     ],
+     "label": "advisory_sector",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7b",
+     "kind": "F",
+     "feed": "nvd",
+     "key": "nvd",
+     "level": "white",
+     "events": [
+      "95"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "nvd"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|cisa_ics:ICSMA-99-148-01"
+    ],
+    "misp_event_ids": [
+     "95"
+    ],
+    "restricted_event_ids": [
+     "602"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record CVE C cisa_ics IA amber (602) stated healthcare; #2 edge record C nvd white (95), inferred"
+  },
+  {
+   "id": "GC-R1 10m",
+   "case": "GC-R1",
+   "variant": "10m",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_industries",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 I OTX A amber, stated energy; #2 I misp (no ref) white, energy inferred"
+  },
+  {
+   "id": "GC-R2 g7a",
+   "case": "GC-R2",
+   "variant": "g7a",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [
+      "71"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "71"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S3",
+   "records": "#1 edge record I OTX (no pulse id) amber (71), zones [energy]"
+  },
+  {
+   "id": "GC-R2 g8",
+   "case": "GC-R2",
+   "variant": "g8",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [
+      "71"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "71"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S3",
+   "records": "#1 edge record I OTX (no pulse id) amber (71) with attack_ids"
+  },
+  {
+   "id": "GC-R4",
+   "case": "GC-R4",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 report A (amber) lists I and names CVE V"
+  },
+  {
+   "id": "GC-R5 (a)",
+   "case": "GC-R5",
+   "variant": "(a)",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.9,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1 (derive), S2",
+   "records": "#1 fact misp tag row I to M white (52, 0.9); #1' re-tagged amber"
+  },
+  {
+   "id": "GC-R5 (b)",
+   "case": "GC-R5",
+   "variant": "(b)",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1 (derive), S3",
+   "records": "#1 edge record I misp (no ref) white, zones [energy]; #1' the record tightened to amber"
+  },
+  {
+   "id": "GC-R6",
+   "case": "GC-R6",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9b",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": null,
+   "decisions": [
+    "O-7",
+    "O-D27"
+   ],
+   "slices": "S2",
+   "records": "OTX has 0 report nodes; #1 edge record I OTX W amber (501); g9b (pf names M)",
+   "note": "O-7: W keeps its record level; with no report node no report states it, so the join (now applied for an R key above white, O-D27) fails closed to the same amber"
+  },
+  {
+   "id": "GC-F2",
+   "case": "GC-F2",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "threatfox"
+    ],
+    "source_refs": [
+     "threatfox:1"
+    ],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [
+     "80"
+    ],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record I misp (no ref) white (52), #2 edge record I threatfox:1 white (80), both energy; #1' misp record amber"
+  },
+  {
+   "id": "GC-F4",
+   "case": "GC-F4",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "AFFECTS",
+    "CVE",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7b",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-25-148-01",
+     "level": "white",
+     "events": [
+      "601"
+     ],
+     "label": "advisory_sector",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7b",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-99-148-01",
+     "level": "amber",
+     "events": [
+      "602"
+     ],
+     "label": "advisory_sector",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7b",
+     "kind": "F",
+     "feed": "nvd",
+     "key": "nvd",
+     "level": "white",
+     "events": [
+      "95"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "cisa_ics",
+     "nvd"
+    ],
+    "source_refs": [
+     "cisa_ics:ICSMA-25-148-01"
+    ],
+    "restricted_refs": [
+     "amber|cisa_ics:ICSMA-99-148-01"
+    ],
+    "misp_event_ids": [
+     "601",
+     "95"
+    ],
+    "restricted_event_ids": [
+     "602"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "advisory_sector",
+    "confidence_score": 0.9,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record C cisa_ics IW white (601), #2 IA amber (602), both stated healthcare; #3 C nvd white (95)"
+  },
+  {
+   "id": "GC-F5 H1 with record_tlps",
+   "case": "GC-F5",
+   "variant": "H1 with record_tlps",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "82"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": "u-82"
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "83"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": "u-83"
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "82"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-F5",
+   "decisions": [
+    "GAP-5",
+    "GAP-6"
+   ],
+   "slices": "S1, S3",
+   "records": "#1 edge record I misp (no ref) white (82); #2 edge record I misp (no ref) amber (83); energy",
+   "note": "events per record"
+  },
+  {
+   "id": "GC-F5 H1 without record_tlps",
+   "case": "GC-F5",
+   "variant": "H1 without record_tlps",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "83",
+      "82"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "83",
+     "82"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-17"
+   ],
+   "slices": "S1, S3",
+   "records": "the same edge written before S1: one record for the feed at the edge's tlp (amber), the edge's events"
+  },
+  {
+   "id": "GC-F5 H2",
+   "case": "GC-F5",
+   "variant": "H2",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "84"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "84"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-F5",
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#1 edge record I misp (no ref) white (84); #1' re-tagged amber (the re-read replaces the record)"
+  },
+  {
+   "id": "GC-F5 H3 with record_tlps",
+   "case": "GC-F5",
+   "variant": "H3 with record_tlps",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:2",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "threatfox"
+    ],
+    "source_refs": [
+     "threatfox:1"
+    ],
+    "restricted_refs": [
+     "amber|threatfox:2"
+    ],
+    "misp_event_ids": [
+     "80"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-F5",
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#1 edge record I threatfox:1 white (80), #2 edge record I threatfox:2 amber (80)"
+  },
+  {
+   "id": "GC-F5 H3 without record_tlps",
+   "case": "GC-F5",
+   "variant": "H3 without record_tlps",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:2",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1",
+     "amber|threatfox:2"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-17"
+   ],
+   "slices": "S1, S3",
+   "records": "the same edge written before S1: one record per ref at the edge's tlp (amber)"
+  },
+  {
+   "id": "GC-G1 both amber",
+   "case": "GC-G1",
+   "variant": "both amber",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501",
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record I OTX W white (501), #2 edge record I misp white (52); energy, W inferred; #1' #2' amber"
+  },
+  {
+   "id": "GC-G1 ThreatFox variant",
+   "case": "GC-G1",
+   "variant": "ThreatFox variant",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501",
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "as 'both amber' with #2 threatfox:1 (80)"
+  },
+  {
+   "id": "GC-G1 after MISP amber only",
+   "case": "GC-G1",
+   "variant": "after MISP amber only",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 W white; #2' misp amber"
+  },
+  {
+   "id": "GC-G2",
+   "case": "GC-G2",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "80"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row I to M white, event 80; #2 edge record I threatfox:1 amber (80) (g9)"
+  },
+  {
+   "id": "GC-H1 9 and 9b",
+   "case": "GC-H1",
+   "variant": "9 and 9b",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501",
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 edge record I threatfox:1 white (80), #2 report W lists I and names M; #1' amber; #2' W amber"
+  },
+  {
+   "id": "GC-H1 5 and 5b",
+   "case": "GC-H1",
+   "variant": "5 and 5b",
+   "golden_section": "3.1",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501",
+     "21"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 ATT&CK X1 white (21), #2 report W states (actor, T); both turn amber"
+  },
+  {
+   "id": "GC-H3 -22 (g3b)",
+   "case": "GC-H3",
+   "variant": "-22 (g3b)",
+   "golden_section": "3.1",
+   "kind": [
+    "EXPLOITS",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "g3b",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "green",
+     "events": [
+      "506"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g3b",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "506",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "cve_tag",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record I OTX A (edge tlp null), A's report amber then green; #2 edge record I misp white (52); #2' green",
+   "note": "A at its map level (green); the record raise of 0.5.3 is a generator rule (S3)"
+  },
+  {
+   "id": "GC-H3 -23 (bridge)",
+   "case": "GC-H3",
+   "variant": "-23 (bridge)",
+   "golden_section": "3.1",
+   "kind": [
+    "REFERS_TO",
+    "Vulnerability",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "bridge",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-25-148-01",
+     "level": "green",
+     "events": [
+      "601"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "bridge",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "cisa_ics",
+     "misp"
+    ],
+    "source_refs": [
+     "cisa_ics:ICSMA-25-148-01"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "601",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": null,
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "-22 with IW in place of A, the bridge"
+  },
+  {
+   "id": "GC-H3 -24 (g7a)",
+   "case": "GC-H3",
+   "variant": "-24 (g7a)",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "green",
+     "events": [
+      "506"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "506",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "-22 with g7a"
+  },
+  {
+   "id": "GC-H3 -20 with graft 13",
+   "case": "GC-H3",
+   "variant": "-20 with graft 13",
+   "golden_section": "3.1",
+   "kind": [
+    "EXPLOITS",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "g3b",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "clear",
+     "events": [
+      "80"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g3b",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:2",
+     "level": "green",
+     "events": [
+      "80"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g3b",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "green",
+     "events": [
+      "506"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "threatfox"
+    ],
+    "source_refs": [
+     "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "threatfox:1",
+     "threatfox:2"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "506",
+     "80"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "clear",
+    "tlp": null,
+    "match_type": "cve_tag",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-H3 -20",
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge records I threatfox:1 and threatfox:2 (edge green), #2 fact threatfox:1 clear (the sync row of the same record), #3 I OTX A, A amber then green; graft 13: threatfox:1's record clear, threatfox:2 green"
+  },
+  {
+   "id": "GC-H4 -40 misp green",
+   "case": "GC-H4",
+   "variant": "-40 misp green",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row green (52); #2 edge record I threatfox:1 white (80); #2' amber"
+  },
+  {
+   "id": "GC-H4 misp white",
+   "case": "GC-H4",
+   "variant": "misp white",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "as -40 with the fact white (I6's case)"
+  },
+  {
+   "id": "GC-H5",
+   "case": "GC-H5",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-H5, GC-I2",
+   "decisions": [
+    "GAP-8",
+    "GAP-9",
+    "G0"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record M OTX (no ref) amber (71); #2 edge record actor OTX W amber; nodes white; #3 indicator pairs [kazuar::turla] (no pulse id); the nodes share no pulse. G0: one carrying record (e 72, r [], l amber: the level both OTX edges of the case share, pp [pair])",
+   "note": "the bare pair: the strictest of the carrying record and both nodes' OTX records (amber); events: the nodes' shared OTX events (none)"
+  },
+  {
+   "id": "GC-H6 -1 (g3b misp)",
+   "case": "GC-H6",
+   "variant": "-1 (g3b misp)",
+   "golden_section": "3.1",
+   "kind": [
+    "EXPLOITS",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "g3b",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "cve_tag",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record s misp (no ref) red; #1' white"
+  },
+  {
+   "id": "GC-H6 -2 (g7a)",
+   "case": "GC-H6",
+   "variant": "-2 (g7a)",
+   "golden_section": "3.1",
+   "kind": [
+    "TARGETS",
+    "Indicator",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7a",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record s misp (no ref) red; #1' white"
+  },
+  {
+   "id": "GC-H6 -5 (bridge)",
+   "case": "GC-H6",
+   "variant": "-5 (bridge)",
+   "golden_section": "3.1",
+   "kind": [
+    "REFERS_TO",
+    "Vulnerability",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "bridge",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": null,
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record s misp (no ref) red; #1' white"
+  },
+  {
+   "id": "GC-H6 -5 (bridge) CVE to Vulnerability",
+   "case": "GC-H6",
+   "variant": "-5 (bridge) CVE to Vulnerability",
+   "golden_section": "3.1",
+   "kind": [
+    "REFERS_TO",
+    "CVE",
+    "Vulnerability"
+   ],
+   "assertions": [
+    {
+     "g": "bridge",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": null,
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record s misp (no ref) red; #1' white",
+   "note": "golden_cases.md: each direction of the bridge; the derive does not read a kind outside STATING_JOIN"
+  },
+  {
+   "id": "GC-H6 -7 (g9)",
+   "case": "GC-H6",
+   "variant": "-7 (g9)",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 edge record s misp (no ref) red; #1' white"
+  },
+  {
+   "id": "GC-H6 -3 (g1)",
+   "case": "GC-H6",
+   "variant": "-3 (g1)",
+   "golden_section": "3.1",
+   "kind": [
+    "IN_TACTIC",
+    "Technique",
+    "Tactic"
+   ],
+   "assertions": [
+    {
+     "g": "g1",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "kill_chain_phase",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "mitre_attck"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "21"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "kill_chain_phase",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record ATT&CK (no ref) amber; #1' white"
+  },
+  {
+   "id": "GC-H6 -6 (g5)",
+   "case": "GC-H6",
+   "variant": "-6 (g5)",
+   "golden_section": "3.1",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "mitre_attck"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "21"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record ATT&CK (no ref) amber; #1' white"
+  },
+  {
+   "id": "GC-H6 -4 (g8)",
+   "case": "GC-H6",
+   "variant": "-4 (g8)",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "71"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "71"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S3",
+   "records": "#1 edge record I OTX without a pulse id amber; #1' white"
+  },
+  {
+   "id": "GC-H6 -8 (g7b nvd)",
+   "case": "GC-H6",
+   "variant": "-8 (g7b nvd)",
+   "golden_section": "3.1",
+   "kind": [
+    "AFFECTS",
+    "CVE",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7b",
+     "kind": "F",
+     "feed": "nvd",
+     "key": "nvd",
+     "level": "green",
+     "events": [
+      "95"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "nvd"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "95"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "#1 edge record C nvd (no ref) amber; #1' green"
+  },
+  {
+   "id": "GC-I1",
+   "case": "GC-I1",
+   "variant": null,
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": "u-52"
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "53"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": "u-53"
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "53"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "53"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-I1",
+   "decisions": [
+    "GAP-5"
+   ],
+   "slices": "S1, S2",
+   "records": "records 52 (amber) and 53 (white) of misp, each with its fact (misp tag row); both records carry mf",
+   "note": "per-record events"
+  },
+  {
+   "id": "GC-I2 W white",
+   "case": "GC-I2",
+   "variant": "W white",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "71"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-H5, GC-I2",
+   "decisions": [
+    "G0",
+    "GAP-8"
+   ],
+   "slices": "S1 (order), S2",
+   "records": "white OTX edges (no ref, event 71) on both nodes, no shared pulse; indicator pairs [fam::apt, fam::apt::W] in either order; G0 carrying records white"
+  },
+  {
+   "id": "GC-I2 W green",
+   "case": "GC-I2",
+   "variant": "W green",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "green",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "71"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": "GC-H5, GC-I2",
+   "decisions": [
+    "G0",
+    "GAP-8"
+   ],
+   "slices": "S1 (order), S2",
+   "records": "white OTX edges (no ref, event 71) on both nodes, no shared pulse; indicator pairs [fam::apt, fam::apt::W] in either order; G0 carrying records white"
+  },
+  {
+   "id": "GC-I2 W amber",
+   "case": "GC-I2",
+   "variant": "W amber",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [
+     "71"
+    ],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": "GC-H5, GC-I2",
+   "decisions": [
+    "G0",
+    "GAP-8"
+   ],
+   "slices": "S1 (order), S2",
+   "records": "as above with W amber"
+  },
+  {
+   "id": "GC-I2 W amber, pairs reversed",
+   "case": "GC-I2",
+   "variant": "W amber, pairs reversed",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [
+     "71"
+    ],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": "GC-H5, GC-I2",
+   "decisions": [
+    "G0",
+    "GAP-8"
+   ],
+   "slices": "S1 (order), S2",
+   "records": "as above with W amber"
+  },
+  {
+   "id": "GC-I3 row kept",
+   "case": "GC-I3",
+   "variant": "row kept",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9b",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "70"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "green",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9b",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "green",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "green",
+     "events": [
+      "506"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "threatfox"
+    ],
+    "source_refs": [
+     "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "threatfox:1"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "506",
+     "80",
+     "70"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-I3",
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S2",
+   "records": "#1 OTX row of I without a pulse id, white (70); #2 edge record I threatfox:1 green (80) (g9); #3 report A green lists I and names M (g9b, stated)"
+  },
+  {
+   "id": "GC-I4 P4",
+   "case": "GC-I4",
+   "variant": "P4",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9b",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "threatfox"
+    ],
+    "source_refs": [
+     "threatfox:1"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [
+     "80"
+    ],
+    "restricted_event_ids": [
+     "71"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I threatfox:1 white (80); #2 edge record I OTX (no pulse id) white (71); #2' amber"
+  },
+  {
+   "id": "GC-I4 h4-i3-9+9b",
+   "case": "GC-I4",
+   "variant": "h4-i3-9+9b",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9b",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "threatfox"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [
+     "80"
+    ],
+    "restricted_event_ids": [
+     "71"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-7"
+   ],
+   "slices": "S2",
+   "records": "as P4 with a ThreatFox record without a ref"
+  },
+  {
+   "id": "GC-I5 late-otx-open-8",
+   "case": "GC-I5",
+   "variant": "late-otx-open-8",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I5 late-otx-rank-8",
+   "case": "GC-I5",
+   "variant": "late-otx-rank-8",
+   "golden_section": "3.1",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "red",
+     "events": [
+      "506"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "red|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "red",
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I5 late-threatfox-open-9",
+   "case": "GC-I5",
+   "variant": "late-threatfox-open-9",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I5 late-attack-open-5",
+   "case": "GC-I5",
+   "variant": "late-attack-open-5",
+   "golden_section": "3.1",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "21"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I5 late-ics-open-bridge",
+   "case": "GC-I5",
+   "variant": "late-ics-open-bridge",
+   "golden_section": "3.1",
+   "kind": [
+    "REFERS_TO",
+    "Vulnerability",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "bridge",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-99-148-01",
+     "level": "amber",
+     "events": [
+      "602"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|cisa_ics:ICSMA-99-148-01"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "602"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": null,
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I5 late-ics-open-bridge CVE to Vulnerability",
+   "case": "GC-I5",
+   "variant": "late-ics-open-bridge CVE to Vulnerability",
+   "golden_section": "3.1",
+   "kind": [
+    "REFERS_TO",
+    "CVE",
+    "Vulnerability"
+   ],
+   "assertions": [
+    {
+     "g": "bridge",
+     "kind": "R",
+     "feed": "cisa_ics",
+     "key": "cisa_ics:ICSMA-99-148-01",
+     "level": "amber",
+     "events": [
+      "602"
+     ],
+     "label": null,
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|cisa_ics:ICSMA-99-148-01"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "602"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": null,
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level",
+   "note": "golden_cases.md: each direction of the bridge; the derive does not read a kind outside STATING_JOIN"
+  },
+  {
+   "id": "GC-I5 late-misp-control-3b",
+   "case": "GC-I5",
+   "variant": "late-misp-control-3b",
+   "golden_section": "3.1",
+   "kind": [
+    "EXPLOITS",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "g3b",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "cve_tag",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "cve_tag",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2 (9), S3 (8, 5, bridge, 3b)",
+   "records": "#1 node names the feed, no edge; build; #2 edge record with the final level"
+  },
+  {
+   "id": "GC-I6 white-white-white",
+   "case": "GC-I6",
+   "variant": "white-white-white",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row; #2 edge record I misp (g9 does not read it); #3 edge record I threatfox:1 white (80), #3' amber; the fact's own level decides"
+  },
+  {
+   "id": "GC-I6 green-green-green",
+   "case": "GC-I6",
+   "variant": "green-green-green",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row; #2 edge record I misp (g9 does not read it); #3 edge record I threatfox:1 white (80), #3' amber; the fact's own level decides"
+  },
+  {
+   "id": "GC-I6 amber-white-green",
+   "case": "GC-I6",
+   "variant": "amber-white-green",
+   "golden_section": "3.1",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "80"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row; #2 edge record I misp (g9 does not read it); #3 edge record I threatfox:1 white (80), #3' amber; the fact's own level decides"
+  },
+  {
+   "id": "GC-J1 W amber, with the bare pair",
+   "case": "GC-J1",
+   "variant": "W amber, with the bare pair",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "white",
+     "events": [
+      "e1"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [
+     "e1"
+    ],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-J1 (W amber, with the bare pair)",
+   "decisions": [
+    "GAP-8",
+    "G0"
+   ],
+   "slices": "S1 (idempotence), S2",
+   "records": "malware and actor white, each with a white OTX edge without a ref (event e1); #1 report W lists both; #2 indicator pairs [fam::apt, fam::apt::W]; #3 W amber; G0: one carrying record per pair (e 72, l white: the level the case's OTX edges share): r [W], pp [fam::apt::W]; r [], pp [fam::apt]"
+  },
+  {
+   "id": "GC-J1 after the bare pair left",
+   "case": "GC-J1",
+   "variant": "after the bare pair left",
+   "golden_section": "3.1",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-J1 (after the bare pair left)",
+   "decisions": [
+    "GAP-8"
+   ],
+   "slices": "S1 (idempotence), S2",
+   "records": "as above; #2' the bare pair leaves"
+  },
+  {
+   "id": "GC-OB-labels before the re-tag",
+   "case": "GC-OB-labels",
+   "variant": "before the re-tag",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.9,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#1 report W (white) states (actor, T) (g5b); #2 fact misp tag row white (52, 0.9)"
+  },
+  {
+   "id": "GC-OB-labels after the re-tag",
+   "case": "GC-OB-labels",
+   "variant": "after the re-tag",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|misp"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#2' the fact re-tagged amber"
+  },
+  {
+   "id": "GC-OB-retag ob-retag-6",
+   "case": "GC-OB-retag",
+   "variant": "ob-retag-6",
+   "golden_section": "3.2",
+   "kind": [
+    "IMPLEMENTS_TECHNIQUE",
+    "Malware",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g6",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp",
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "52",
+     "21"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#1 edge record ATT&CK X1 amber (21) (g6); #2 fact misp tag row clear (52); #2' re-tagged amber"
+  },
+  {
+   "id": "GC-OB-retag ob-retag-9",
+   "case": "GC-OB-retag",
+   "variant": "ob-retag-9",
+   "golden_section": "3.2",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "amber",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp",
+     "amber|threatfox:1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "80",
+     "52"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S2",
+   "records": "#1 edge record threatfox:1 amber (80) (g9); #2 fact misp tag row clear (52); #2' re-tagged amber"
+  },
+  {
+   "id": "GC-OB-retag -30 (g10, Tool)",
+   "case": "GC-OB-retag",
+   "variant": "-30 (g10, Tool)",
+   "golden_section": "3.2",
+   "kind": [
+    "IMPLEMENTS_TECHNIQUE",
+    "Tool",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g10",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "amber",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|misp",
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "52",
+     "21"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "as ob-retag-6 on a Tool"
+  },
+  {
+   "id": "GC-OB-cited8",
+   "case": "GC-OB-cited8",
+   "variant": null,
+   "golden_section": "3.2",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [
+      "T1562.001"
+     ],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "506"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [
+      "T1562.001"
+     ],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": [
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
+    ],
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": [
+     "506"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": [
+     "T1562.001"
+    ],
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-10"
+   ],
+   "slices": "S3",
+   "records": "#1 I attack_ids [T1562.001] (revoked, translated to T1685); #2 edge records I OTX W white, A amber; only A's report states (I, T1685); broad g8",
+   "note": "golden_cases shows the events-per-edge value ([506, 501] in both lists); GAP-10 (O-D16) decides per-ref events, so the events follow each ref's report; graft 15 (S3) changes this case again"
+  },
+  {
+   "id": "GC-Q6",
+   "case": "GC-Q6",
+   "variant": null,
+   "golden_section": "3.2",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 report W white states (I, M) (501); #2 fact misp tag row white (52); #1' W amber; settle"
+  },
+  {
+   "id": "GC-Q8 ATT&CK and a MISP tag at 0.99",
+   "case": "GC-Q8",
+   "variant": "ATT&CK and a MISP tag at 0.99",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.99,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp",
+     "mitre_attck"
+    ],
+    "source_refs": [
+     "mitre_attck:X1"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52",
+     "21"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.99,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1",
+   "records": "#1 ATT&CK X1 white (0.95), #2 fact misp tag row white (0.99)"
+  },
+  {
+   "id": "GC-Q8 family and a MISP tag at 0.9",
+   "case": "GC-Q8",
+   "variant": "family and a MISP tag at 0.9",
+   "golden_section": "3.2",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:1",
+     "level": "white",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.9,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp",
+     "threatfox"
+    ],
+    "source_refs": [
+     "threatfox:1"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "80",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.9,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1",
+   "records": "#1 edge record threatfox:1 white (g9, 0.8), #2 fact misp tag row white (0.9)"
+  },
+  {
+   "id": "GC-Q8 claim beside report W",
+   "case": "GC-Q8",
+   "variant": "claim beside report W",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "white",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "coreideas"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "coreideas:c1"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "31"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": [
+     "white|coreideas:c1"
+    ],
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "coreideas_curated",
+    "confidence_score": 0.85,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-Q8 (claim beside report W)",
+   "decisions": [
+    "O-D5"
+   ],
+   "slices": "S1",
+   "records": "#1 claim coreideas:c1 white (0.85), #2 report W white (0.6)"
+  },
+  {
+   "id": "GC-Q8 report and a MISP tag at one confidence",
+   "case": "GC-Q8",
+   "variant": "report and a MISP tag at one confidence",
+   "golden_section": "3.2",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-1"
+   ],
+   "slices": "S1",
+   "records": "#1 report W white (otx_pulse 0.6), #2 fact misp tag row white (0.6)"
+  },
+  {
+   "id": "GC-Q8 nothing open",
+   "case": "GC-Q8",
+   "variant": "nothing open",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "amber",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|coreideas:c1",
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "31",
+     "21"
+    ],
+    "claim_tlps": [
+     "amber|coreideas:c1"
+    ],
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1",
+   "records": "#1 ATT&CK X1 amber, #2 claim c1 amber"
+  },
+  {
+   "id": "GC-Q8 only the claim open",
+   "case": "GC-Q8",
+   "variant": "only the claim open",
+   "golden_section": "3.2",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "white",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "coreideas"
+    ],
+    "source_refs": [
+     "coreideas:c1"
+    ],
+    "restricted_refs": [
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [
+     "31"
+    ],
+    "restricted_event_ids": [
+     "21"
+    ],
+    "claim_tlps": [
+     "white|coreideas:c1"
+    ],
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "coreideas_curated",
+    "confidence_score": 0.85,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1",
+   "records": "#1 ATT&CK X1 amber, #2 claim c1 white"
+  },
+  {
+   "id": "GC-R4C 5:7",
+   "case": "GC-R4C",
+   "variant": "5:7",
+   "golden_section": "3.3",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "amber+strict",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas",
+     "level": "green",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "coreideas",
+     "mitre_attck"
+    ],
+    "source_refs": [
+     "mitre_attck:X1"
+    ],
+    "restricted_refs": [
+     "amber+strict|coreideas:c1"
+    ],
+    "misp_event_ids": [
+     "31",
+     "21"
+    ],
+    "restricted_event_ids": [
+     "31"
+    ],
+    "claim_tlps": [
+     "amber+strict|coreideas:c1",
+     "green|coreideas"
+    ],
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "#1 edge record ATT&CK X1 white (21); #2 claim coreideas:c1 green (31); #3 claim coreideas (no ref) green (31); #2' c1 re-tagged amber+strict"
+  },
+  {
+   "id": "GC-R4C 2b:68",
+   "case": "GC-R4C",
+   "variant": "2b:68",
+   "golden_section": "3.3",
+   "kind": [
+    "USES_MALWARE",
+    "ThreatActor",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g2b",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "clear",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "amber+strict",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas",
+     "level": "clear",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "coreideas",
+     "mitre_attck"
+    ],
+    "source_refs": [
+     "mitre_attck:X1"
+    ],
+    "restricted_refs": [
+     "amber+strict|coreideas:c1"
+    ],
+    "misp_event_ids": [
+     "31",
+     "21"
+    ],
+    "restricted_event_ids": [
+     "31"
+    ],
+    "claim_tlps": [
+     "amber+strict|coreideas:c1",
+     "clear|coreideas"
+    ],
+    "attribute_tlp": "clear",
+    "tlp": null,
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "as 5:7 on USES_MALWARE with X1 clear and the bare claim clear"
+  },
+  {
+   "id": "GC-R4C two bare claims of one source",
+   "case": "GC-R4C",
+   "variant": "two bare claims of one source",
+   "golden_section": "3.3",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas",
+     "level": "green",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": "u-c-green"
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas",
+     "level": "amber",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": "u-c-amber"
+    }
+   ],
+   "expected": {
+    "sources": [
+     "coreideas"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "31"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": [
+     "green|coreideas"
+    ],
+    "attribute_tlp": null,
+    "tlp": "green",
+    "match_type": "coreideas_curated",
+    "confidence_score": 0.85,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "Q7"
+   ],
+   "slices": "S1",
+   "records": "two bare claims of coreideas, green and amber"
+  },
+  {
+   "id": "GC-R4C 2c:114",
+   "case": "GC-R4C",
+   "variant": "2c:114",
+   "golden_section": "3.3",
+   "kind": [
+    "EMPLOYS_TECHNIQUE",
+    "ThreatActor",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "white",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": "u-c1-a"
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "white",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": "u-c1-b"
+    },
+    {
+     "g": "curated",
+     "kind": "C",
+     "feed": "coreideas",
+     "key": "coreideas:c1",
+     "level": "amber+strict",
+     "events": [
+      "31"
+     ],
+     "label": "coreideas_curated",
+     "conf": 0.85,
+     "cited": [],
+     "stated": false,
+     "rec": "u-c1-c"
+    },
+    {
+     "g": "g5",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber+strict|coreideas:c1",
+     "amber|mitre_attck:X1"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "31",
+     "21"
+    ],
+    "claim_tlps": [
+     "amber+strict|coreideas:c1"
+    ],
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S3",
+   "records": "three claims of c1 at white, white, amber+strict; ATT&CK edge and node without tlp (amber)"
+  },
+  {
+   "id": "GC-HELD fresh, without ATT&CK",
+   "case": "GC-HELD",
+   "variant": "fresh, without ATT&CK",
+   "golden_section": "3.3",
+   "kind": [
+    "IMPLEMENTS_TECHNIQUE",
+    "Malware",
+    "Technique"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1 (probe), S3",
+   "records": "malware M with OTX edge refs [W, D]; report W states (M, T); report D lists M; D deleted; W's revision drops T",
+   "note": "fresh: no link"
+  },
+  {
+   "id": "GC-HELD fresh, with ATT&CK",
+   "case": "GC-HELD",
+   "variant": "fresh, with ATT&CK",
+   "golden_section": "3.3",
+   "kind": [
+    "IMPLEMENTS_TECHNIQUE",
+    "Malware",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g6",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck:X1",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 0.95,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "mitre_attck"
+    ],
+    "source_refs": [
+     "mitre_attck:X1"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "21"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "mitre_explicit",
+    "confidence_score": 0.95,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1 (probe), S3",
+   "records": "as above; #3 edge record X1 white"
+  },
+  {
+   "id": "GC-DEL-REPORT broad g8 citing the deleted W",
+   "case": "GC-DEL-REPORT",
+   "variant": "broad g8 citing the deleted W",
+   "golden_section": "3.3",
+   "kind": [
+    "USES_TECHNIQUE",
+    "Indicator",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g8",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_attack_ids",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_attack_ids",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": null,
+   "decisions": [
+    "Q9",
+    "GAP-10",
+    "GAP-11"
+   ],
+   "slices": "S2, S3",
+   "records": "#1 report W white states (I, T); I's OTX edge holds W; #1' W's Event Report deleted (W missing); g8",
+   "note": "golden_cases gives restricted_refs, sources and tlp; the events follow 0.5.4 (W has no report node: the record's event, 501 in the harness)"
+  },
+  {
+   "id": "GC-DEL-SYNCROW",
+   "case": "GC-DEL-SYNCROW",
+   "variant": null,
+   "golden_section": "3.3",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": null,
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 report W white lists I and names M; I's pf do not name M; #1' W deleted",
+   "note": "fresh: no link"
+  },
+  {
+   "id": "GC-DEL-ATTR fresh",
+   "case": "GC-DEL-ATTR",
+   "variant": "fresh",
+   "golden_section": "3.3",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": null,
+   "decisions": [],
+   "slices": "S4",
+   "records": "#1 fact misp tag row I to M white (52) from attribute u1; #1' u1 soft-deleted in MISP",
+   "note": "fresh: no link"
+  },
+  {
+   "id": "GC-MOVED I to qakbot",
+   "case": "GC-MOVED",
+   "variant": "I to qakbot",
+   "golden_section": "3.3",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S2",
+   "records": "#1 fact attribute u1 tag emotet: I to emotet white (52); #1' tag edited to qakbot (u1's facts replaced)"
+  },
+  {
+   "id": "GC-MOVED I to emotet",
+   "case": "GC-MOVED",
+   "variant": "I to emotet",
+   "golden_section": "3.3",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": null,
+   "decisions": [],
+   "slices": "S1, S2",
+   "records": "as above",
+   "note": "fresh: no link"
+  },
+  {
+   "id": "GC-T6 trim-relabelled-by-misp",
+   "case": "GC-T6",
+   "variant": "trim-relabelled-by-misp",
+   "golden_section": "3.4",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx",
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501",
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-T6 trim cases",
+   "decisions": [
+    "GAP-8"
+   ],
+   "slices": "S2",
+   "records": "both OTX edges list W and A2 (events 501, 507); #1 report A2 lists both; #2 fact misp tag row white (52, 0.5); #3 pairs [kazuar::turla::W]; A2 names several actors: no assertion"
+  },
+  {
+   "id": "GC-T6 trim-control-no-misp-row",
+   "case": "GC-T6",
+   "variant": "trim-control-no-misp-row",
+   "golden_section": "3.4",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "alienvault_otx"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "501"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-T6 trim cases",
+   "decisions": [
+    "GAP-8"
+   ],
+   "slices": "S2",
+   "records": "as trim-relabelled-by-misp without #2"
+  },
+  {
+   "id": "GC-T6 r6v-trim misp first (fresh)",
+   "case": "GC-T6",
+   "variant": "r6v-trim misp first (fresh)",
+   "golden_section": "3.4",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-T6 trim cases",
+   "decisions": [],
+   "slices": "S2",
+   "records": "#1 fact misp tag row white (52); #2 pairs [kazuar::turla::A2], A2 several-actor at the second build"
+  },
+  {
+   "id": "GC-T6 2d-9212",
+   "case": "GC-T6",
+   "variant": "2d-9212",
+   "golden_section": "3.4",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "72"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "72"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002",
+     "level": "amber",
+     "events": [
+      "72"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "green",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002"
+    ],
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": [
+     "72"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": "green",
+    "tlp": "green",
+    "match_type": "misp_attribute_tag",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": true
+   },
+   "g_row": "GC-T6 2d-9212",
+   "decisions": [
+    "GAP-15",
+    "O-7",
+    "G0"
+   ],
+   "slices": "S2",
+   "records": "OTX has 0 report nodes; pairs with pulses A, W, A2; edges amber; #1 fact misp tag row amber+strict (52), #1' green. G0: one carrying record per pair (e 72, l amber)"
+  },
+  {
+   "id": "GC-T6 2d-9108-pairs-edge",
+   "case": "GC-T6",
+   "variant": "2d-9108-pairs-edge",
+   "golden_section": "3.4",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "g2d",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "level": "amber",
+     "events": [
+      "72"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g2d",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber+strict",
+     "events": [],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002",
+     "level": "red",
+     "events": [
+      "507"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber+strict|alienvault_otx",
+     "amber|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
+     "red|alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "507",
+     "72"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber+strict",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-T6 2d-9108-pairs-edge",
+   "decisions": [
+    "GAP-11",
+    "G0"
+   ],
+   "slices": "S2",
+   "records": "actor node level null; pairs [kazuar::turla, kazuar::turla::A]; malware OTX edge W amber+strict, actor OTX edge A2 amber, no shared pulse; report A2 (red) links both ends; A deleted (missing); the pair indicator's OTX edge carries A. G0: the indicator's OTX record carries both pairs (r [A], e 72, l white: the case gives the indicator's edge no level and its OTX edges share none); A's events from it (72)"
+  },
+  {
+   "id": "GC-SAME-EVENT",
+   "case": "GC-SAME-EVENT",
+   "variant": null,
+   "golden_section": "3.4",
+   "kind": [
+    "AFFECTS",
+    "CVE",
+    "Sector"
+   ],
+   "assertions": [
+    {
+     "g": "g7b",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "clear",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": "u-clear"
+    },
+    {
+     "g": "g7b",
+     "kind": "F",
+     "feed": "misp",
+     "key": "misp",
+     "level": "red",
+     "events": [
+      "52"
+     ],
+     "label": "zone_classification",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": "u-red"
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "clear",
+    "tlp": null,
+    "match_type": "zone_classification",
+    "confidence_score": 0.5,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [
+    "GAP-6"
+   ],
+   "slices": "S1",
+   "records": "#1 record misp (no ref) clear, event 52; #2 record misp (no ref) red, event 52 (attribute-uuid keys)"
+  },
+  {
+   "id": "GC-RJ-RAISE",
+   "case": "GC-RJ-RAISE",
+   "variant": null,
+   "golden_section": "G",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [
+    {
+     "g": "report_join",
+     "kind": "R",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "amber",
+     "events": [
+      "501"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": true,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "501"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "otx_pulse",
+    "confidence_score": 0.6,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-RJ-RAISE",
+   "decisions": [
+    "O-C10"
+   ],
+   "slices": "S2",
+   "records": "the indicator's OTX record carries W at l amber (hand tag, event 501); report W (white) lists the indicator and CVE C; the raise of 0.5.3"
+  }
+ ]
+}

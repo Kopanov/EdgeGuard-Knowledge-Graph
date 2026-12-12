@@ -24,6 +24,12 @@ second table. The Cypher fragments that write the lists are in ``relationship_pr
 Python side, the report-link join that tells which records state a link (``STATING_JOIN``,
 ``stated_pair_match``) and the reads of the levels map.
 
+``derive`` (2026-12-11, build spec 0.3, 0.4, slice S1) is the one rule of the link compiler: the public fields of a
+link from the set of assertions its generators state, with ``PRECEDENCE`` for labels and ``cap_event_ids`` for event
+lists. No writer calls it yet; ``expected_level`` (check 18c) takes its join condition (``r_join_applies``). Check
+18f's statements (``LINK_INPUTS_COUNT_QUERY``, ``LINK_INPUTS_PAGE_QUERY``) read the record inputs of the links,
+whose entries ``link_records`` encodes and judges (the acceptance script applies those rules).
+
 Standard library only (``report_records`` and ``source_registry`` import the standard library only), so the
 acceptance script imports it without the driver.
 """
@@ -36,16 +42,22 @@ from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKN
 from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
 __all__ = [
+    "ASSERTION_KINDS",
+    "Assertion",
     "CAMPAIGN_LINK_TYPES",
     "CHANGED_QUERY",
     "CHECK_LINK_LEVELS_QUERY",
     "CHECK_RESTRICTED_BREAKDOWN_QUERY",
     "CURATED_SOURCES",
+    "DERIVED_FIELDS",
     "ENTRY_SEPARATOR",
     "F_TLP_KEY",
     "FEEDS_WITH_NODES_QUERY",
     "FEED_REFS_EXIST_QUERIES",
     "LEVELS_QUERY",
+    "LINK_INPUTS_COUNT_QUERY",
+    "LINK_INPUTS_PAGE_QUERY",
+    "LINK_INPUTS_PAGE_SIZE",
     "MAX_RESTRICTED_EVENT_IDS",
     "MISSING_REFS_QUERIES",
     "OTX_FEED",
@@ -54,6 +66,7 @@ __all__ = [
     "OTX_NODE_LISTS_JUDGED",
     "OTX_REF_PREFIX",
     "OTX_TECHNIQUE_KINDS",
+    "PRECEDENCE",
     "STAMP_QUERIES",
     "FEED_LINK_TYPES",
     "PUBLIC_TLP",
@@ -66,14 +79,19 @@ __all__ = [
     "TLP_RANK",
     "UNKNOWN_TLP_GATES_AS",
     "LinkLevels",
+    "cap_event_ids",
     "check_link_levels_params",
+    "derive",
     "entry",
     "expected_level",
     "feed_link_level_rows_query",
     "is_open",
+    "is_ref_key",
     "is_report_ref",
     "least_level",
     "least_of",
+    "least_total",
+    "link_inputs_params",
     "level_of",
     "load_link_levels",
     "most_restrictive",
@@ -90,10 +108,12 @@ __all__ = [
     "otx_technique_complete_query",
     "otx_technique_supported_query",
     "parse_entry",
+    "r_join_applies",
     "rank",
     "ref_feed",
     "row_kind",
     "stated_pair_match",
+    "strictest_total",
 ]
 
 # The feeds whose records have report nodes, and the ref prefix of each (``"<feed>:"``).
@@ -249,6 +269,23 @@ def row_kind(source: Optional[str], refs: Sequence[Any], curated: bool = False) 
     return "F"
 
 
+def _cited_report_levels(row: Mapping[str, Any], levels: Mapping[str, str]) -> Tuple[List[str], List[str]]:
+    """The report refs a link's lists cite (open ones in ``source_refs``, restricted ones as ``restricted_refs`` keys)
+    and their levels: an open ref at its map level (white when not in the map), a restricted one at its entry's."""
+    open_r = [ref for ref in row.get("source_refs") or [] if is_report_ref(ref)]
+    entries = [p for p in (parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None]
+    r_levels = [levels.get(ref, "white") for ref in open_r] + [lvl for lvl, key in entries if is_report_ref(key)]
+    cited = open_r + [key for _lvl, key in entries if is_report_ref(key)]
+    return cited, r_levels
+
+
+def r_join_applies(row: Mapping[str, Any], levels: Mapping[str, str]) -> bool:
+    """Whether the report join decides the R part of a ``STATING_JOIN`` link (build spec 0.4.4.2, O-D27): a cited
+    report level is above white. The derive's condition; ``expected_level`` and check 18c's ``unjoined`` count use it."""
+    _cited, r_levels = _cited_report_levels(row, levels)
+    return any(rank(level) > TLP_RANK["white"] for level in r_levels)
+
+
 def expected_level(
     row: Mapping[str, Any], levels: Mapping[str, str], joined: Optional[Sequence[str]] = None
 ) -> Optional[str]:
@@ -258,14 +295,16 @@ def expected_level(
     levels map (``LinkLevels.as_param``): a report ref not in it is white. *joined*: for a ``STATING_JOIN`` kind,
     the refs among the cited report refs whose report states the link through its report links; None for any other
     kind. The R part is the cited report refs' levels (an open ref at its map level, a restricted one at its entry's
-    level); for a ``STATING_JOIN`` kind that cites a ref in the map it is the joined reports' levels, or, when no
-    joined report remains, the most restrictive cited level (fail closed, counted as unjoined). ``tlp`` is the least
-    of the R part, the restricted entries of other kinds, the claim levels and ``attribute_tlp``."""
-    open_r = [ref for ref in row.get("source_refs") or [] if is_report_ref(ref)]
+    level); for a ``STATING_JOIN`` kind whose cited report levels include one above white (``r_join_applies``,
+    2026-12-11: the derive's condition, build spec 0.4.4.4; it was "cites a ref in the map") it is the joined reports'
+    levels, or, when no joined report remains, the most restrictive cited level (fail closed, counted as unjoined).
+    ``tlp`` is the least of the R part, the restricted entries of other kinds, the claim levels and ``attribute_tlp``.
+
+    With a levels map built from a link's assertions (each R key at its key level when above white) this is the
+    derive's ``tlp``; with the real map the derive is never more open (build spec 0.4.4.4)."""
+    cited, r_levels = _cited_report_levels(row, levels)
     entries = [p for p in (parse_entry(e) for e in row.get("restricted_refs") or []) if p is not None]
-    r_levels = [levels.get(ref, "white") for ref in open_r] + [lvl for lvl, key in entries if is_report_ref(key)]
-    cited = open_r + [key for _lvl, key in entries if is_report_ref(key)]
-    if joined is not None and any(ref in levels for ref in cited):
+    if joined is not None and any(rank(level) > TLP_RANK["white"] for level in r_levels):
         stating = [ref for ref in joined if ref in cited]
         if stating:
             r_levels = [levels.get(ref, "white") for ref in stating]
@@ -276,6 +315,235 @@ def expected_level(
     claims = [p[0] for p in (parse_entry(e) for e in row.get("claim_tlps") or []) if p is not None]
     attribute = [row["attribute_tlp"]] if row.get("attribute_tlp") else []
     return least_level(r_levels + other + claims + attribute)
+
+
+# --------------------------------------------------------------------------- #
+# The derive (build spec 0.3, 0.4; slice S1, 2026-12-11)
+# --------------------------------------------------------------------------- #
+# The one rule that turns the assertions of a pair (start node, end node) of one kind into the link's public fields
+# (build spec A3). It reads the set of assertions only: no stored link, no clock, no state. The compiler's Cypher form
+# (``relationship_provenance.derive_with``, slice S2) must give the same fields; a differential test will tie them.
+
+# The order of the labels among assertions of one confidence (build spec 0.4.5, GAP-1; frozen: a snapshot test pins
+# it). A label not in it comes after them, by name.
+PRECEDENCE: Tuple[str, ...] = (
+    "kill_chain_phase",
+    "mitre_explicit",
+    "advisory_sector",
+    "malware_family",
+    "otx_pulse",
+    "otx_industries",
+    "otx_attack_ids",
+    "cve_tag",
+    "misp_attribute_tag",
+    "zone_classification",
+)
+_PRECEDENCE_INDEX: Dict[str, int] = {label: i for i, label in enumerate(PRECEDENCE)}
+
+# The public fields the derive gives (build spec A3), in the order of the golden corpus.
+DERIVED_FIELDS: Tuple[str, ...] = (
+    "sources",
+    "source_refs",
+    "restricted_refs",
+    "misp_event_ids",
+    "restricted_event_ids",
+    "claim_tlps",
+    "attribute_tlp",
+    "tlp",
+    "match_type",
+    "confidence_score",
+    "cited_ids",
+)
+ASSERTION_KINDS: Tuple[str, ...] = ("R", "F", "C")
+
+
+class Assertion(NamedTuple):
+    """One assertion a generator states for a pair (build spec 0.3).
+
+    ``g``: the generator id; ``kind``: ``"R"`` (a report record), ``"F"`` (another feed or attribute) or ``"C"`` (a
+    curated claim); ``feed``: the record's feed, or the claim's curated source; ``key``: the ref, else the feed (F) or
+    the claim source (C); ``level``: the raw level; ``events``: its MISP event ids; ``label`` and ``conf``: the
+    ``match_type`` and confidence it would give; ``cited``: cited ids; ``stated``: R on a ``STATING_JOIN`` kind whose
+    report states the pair; ``rec``: the record identity (tests and logs only). ``ref``: what a generator says about
+    the key; the derive never reads it (it computes ``is_ref_key(key)``), nor ``g`` or ``rec``."""
+
+    g: str
+    kind: str
+    feed: str
+    key: str
+    level: Any
+    events: Tuple[str, ...] = ()
+    label: Optional[str] = None
+    conf: Optional[float] = None
+    cited: Tuple[str, ...] = ()
+    stated: bool = False
+    rec: str = ""
+    ref: Optional[bool] = None
+
+    @classmethod
+    def of(cls, value: "AssertionLike") -> "Assertion":
+        """An ``Assertion`` from an assertion map (the golden corpus, a Cypher row) or an ``Assertion``: event and
+        cited ids as sorted string tuples, ``conf`` as a float (``1`` and ``1.0`` are one confidence, so the stored
+        type does not depend on the input order). Fails closed (``ValueError``) on a malformed field instead of
+        coercing it: ``kind``, ``feed`` and ``key`` not text, ``stated`` not a bool (a text ``"false"`` would read as
+        true and open an unjoined link), ``events`` or ``cited`` not a list (a text would be read per character),
+        ``label`` not text, ``conf`` not a number (2026-12-11)."""
+        m = value._asdict() if isinstance(value, Assertion) else dict(value)
+        for name in ("kind", "feed", "key"):
+            if not isinstance(m.get(name), str):
+                raise ValueError(f"Assertion: {name} must be text")
+        stated = m.get("stated")
+        stated = False if stated is None else stated  # a null (a Cypher row of an F or C assertion) is not stated
+        if not isinstance(stated, bool):
+            raise ValueError("Assertion: stated must be a bool")
+        for name in ("events", "cited"):
+            if m.get(name) is not None and not isinstance(m.get(name), (list, tuple)):
+                raise ValueError(f"Assertion: {name} must be a list")
+        label = m.get("label")
+        if label is not None and not isinstance(label, str):
+            raise ValueError("Assertion: label must be text")
+        conf = m.get("conf")
+        if conf is not None and (isinstance(conf, bool) or not isinstance(conf, (int, float))):
+            raise ValueError("Assertion: conf must be a number")
+        return cls(
+            g=str(m.get("g") or ""),
+            kind=m["kind"],
+            feed=m["feed"],
+            key=m["key"],
+            level=m.get("level"),
+            events=tuple(sorted({str(e) for e in m.get("events") or () if e is not None})),
+            label=label,
+            conf=None if conf is None else float(conf),
+            cited=tuple(sorted({str(c) for c in m.get("cited") or () if c is not None})),
+            stated=stated,
+            rec=str(m.get("rec") or ""),
+            ref=m.get("ref"),
+        )
+
+
+AssertionLike = Any  # an ``Assertion`` or a mapping with its fields
+
+
+def is_ref_key(key: str) -> bool:
+    """Whether an assertion key is a ref (``"<feed>:<id>"``): it holds a ``:`` (build spec 0.3)."""
+    return ":" in key
+
+
+def _order(level: str) -> Tuple[int, int]:
+    """The total order of levels (build spec 0.4.1): by rank, then by position in ``TLP_LEVELS`` (white before
+    clear)."""
+    return (TLP_RANK[level], TLP_LEVELS.index(level))
+
+
+def least_total(levels: Iterable[Any]) -> Optional[str]:
+    """The least open of *levels* (each read by ``level_of``) in the total order; None for none. Unlike ``least_of``
+    the result does not depend on the order of *levels* (white before clear)."""
+    found = [level_of(x) for x in levels]
+    return min(found, key=_order) if found else None
+
+
+def strictest_total(levels: Iterable[Any]) -> Optional[str]:
+    """The most restrictive of *levels* (each read by ``level_of``) in the total order; None for none."""
+    found = [level_of(x) for x in levels]
+    return max(found, key=_order) if found else None
+
+
+def _is_digits(text: str) -> bool:
+    """Whether *text* is ASCII digits only (``"0"`` to ``"9"``, at least one)."""
+    return text.isascii() and text.isdigit()
+
+
+def cap_event_ids(ids: Iterable[Any], limit: int = MAX_RESTRICTED_EVENT_IDS) -> List[str]:
+    """The stored form of an event list (build spec 0.4.6): as strings; an id of digits only is numeric and normalised
+    to its integer form (``"0362"`` is ``"362"``; ``"1.5"`` and ``"-3"`` are not numeric); the numeric ids first, from
+    the highest down, then the others sorted; distinct; at most *limit*. The numeric order compares the normalised
+    digits by length, then as text (the integer order without ``int()``, which refuses more than 4,300 digits)."""
+    text = {str(i) for i in ids if i is not None}
+    numeric = sorted({i.lstrip("0") or "0" for i in text if _is_digits(i)}, key=lambda i: (len(i), i), reverse=True)
+    others = sorted(i for i in text if not _is_digits(i))
+    return (numeric + others)[:limit]
+
+
+def _entry_text(level: str, key: str) -> str:
+    return f"{level}{ENTRY_SEPARATOR}{key}"
+
+
+def _label_order(a: Assertion) -> Tuple[float, int, bool, str]:
+    """The label rule's order (build spec 0.4.5): confidence descending (none as -1), then ``PRECEDENCE``, then label
+    (none last)."""
+    conf = float(a.conf) if a.conf is not None else -1.0
+    return (-conf, _PRECEDENCE_INDEX.get(a.label or "", len(PRECEDENCE)), a.label is None, a.label or "")
+
+
+def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
+    """The public fields of the link of *kind* that *assertions* state (build spec 0.4.7): ``DERIVED_FIELDS`` plus
+    ``unjoined`` (for the stats; never stored). The input is read as a set: order and repeats do not matter, and
+    ``g``, ``rec`` and ``ref`` are not read. Raises ``ValueError`` on no assertion (a pair with no assertion has no
+    link) or an assertion kind other than R, F or C.
+
+    Keys (0.4.2): a ref key is at the strictest level of its assertions; a key without a ref is open when one of its
+    assertions is open, at the least open such level, else at the strictest. Lists (0.4.3): the open refs, the
+    ``"level|key"`` entries of the keys that are not open, the feeds and events of the counted-open assertions (an open
+    assertion of an open key), the events of every assertion of a key that is not open, the claim keys' levels, the
+    least open F key level. ``tlp`` (0.4.4): the least of the R part and every other key's level, null for white or
+    clear; on a ``STATING_JOIN`` kind with an R key above white the R part is the least stated R key level, or the
+    strictest R key level when none is stated (``unjoined``). Label (0.4.5): from the counted-open assertions (every
+    assertion when none) by confidence, ``PRECEDENCE`` and name."""
+    items = {Assertion.of(a)._replace(g="", rec="", ref=None) for a in assertions}
+    if not items:
+        raise ValueError("derive: a pair with no assertion has no link")
+    bad = sorted({a.kind for a in items if a.kind not in ASSERTION_KINDS})
+    if bad:
+        raise ValueError(f"derive: unknown assertion kind(s) {bad}")
+    by_key: Dict[str, List[Assertion]] = {}
+    for a in items:
+        by_key.setdefault(a.key, []).append(a)
+    key_level: Dict[str, str] = {}
+    for key, group in by_key.items():
+        levels = [level_of(a.level) for a in group]
+        if is_ref_key(key):
+            key_level[key] = strictest_total(levels) or UNKNOWN_TLP_GATES_AS
+        else:
+            open_levels = [lvl for lvl in levels if lvl in PUBLIC_TLP]
+            key_level[key] = (least_total(open_levels) if open_levels else strictest_total(levels)) or "amber"
+    open_keys = {key for key, lvl in key_level.items() if lvl in PUBLIC_TLP}
+    counted = [a for a in items if a.key in open_keys and level_of(a.level) in PUBLIC_TLP]
+
+    out: Dict[str, Any] = {}
+    out["sources"] = sorted({a.feed for a in counted})
+    out["source_refs"] = sorted(key for key in open_keys if is_ref_key(key))
+    restricted = sorted(_entry_text(key_level[key], key) for key in key_level if key not in open_keys)
+    out["restricted_refs"] = restricted or None
+    out["misp_event_ids"] = cap_event_ids(e for a in counted for e in a.events)
+    restricted_events = cap_event_ids(e for a in items if a.key not in open_keys for e in a.events)
+    out["restricted_event_ids"] = (restricted_events or None) if restricted else None
+    claim_keys = {a.key for a in items if a.kind == "C"}
+    out["claim_tlps"] = sorted(_entry_text(key_level[key], key) for key in claim_keys) or None
+    out["attribute_tlp"] = least_total(key_level[key] for key in open_keys if any(a.kind == "F" for a in by_key[key]))
+
+    r_keys = {key for key, group in by_key.items() if any(a.kind == "R" for a in group)}
+    parts = [key_level[key] for key in by_key if key not in r_keys]
+    unjoined = False
+    if r_keys:
+        r_levels = {key: key_level[key] for key in r_keys}
+        if kind in STATING_JOIN and any(TLP_RANK[lvl] > TLP_RANK["white"] for lvl in r_levels.values()):
+            stated = [r_levels[key] for key in r_keys if any(a.kind == "R" and a.stated for a in by_key[key])]
+            if stated:
+                parts.append(least_total(stated) or "amber")
+            else:
+                unjoined = True
+                parts.append(strictest_total(r_levels.values()) or "amber")
+        else:
+            parts.append(least_total(r_levels.values()) or "amber")
+    tlp = least_total(parts)
+    out["tlp"] = None if tlp is None or TLP_RANK[tlp] <= TLP_RANK["white"] else tlp
+
+    pool = counted or list(items)
+    best = min(pool, key=_label_order)
+    out["match_type"], out["confidence_score"] = best.label, best.conf
+    out["cited_ids"] = sorted({c for a in pool for c in a.cited}) or None
+    out["unjoined"] = unjoined
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -921,14 +1189,23 @@ def feed_link_level_rows_query(label: str) -> str:
     """Check 18c ``feed_link_levels_follow_records`` for the kind of steps 5b and 6b from the start label *label* (L3
     widens it to every kind): one row per EdgeGuard link of the kind that is judged or carries a ``tlp``. Judged: a
     link that cites a report ref of the levels map in either list, or carries ``restricted_refs``, ``claim_tlps`` or
-    an ``attribute_tlp`` above white. A row holds the link's lists, its stored ``tlp`` and, for a link that cites a
-    ref of the map, the cited refs whose report states the pair (``joined``, the join of ``link_tlp_set``); the
-    expected level is ``expected_level`` in Python. Refs, levels and ids only."""
+    an ``attribute_tlp`` above white. A row holds the link's lists, its stored ``tlp`` and, for a link whose cited
+    report levels include one above white (an open ref at its map level, a restricted one at its entry's level:
+    ``r_join_applies``, the derive's condition), the cited refs whose report states the pair (``joined``, the join of
+    ``link_tlp_set``); the expected level is ``expected_level`` in Python. Refs, levels and ids only. (2026-12-11,
+    build spec S1-1, O-D27: ``joined`` was read only for a link that cites a ref of the map.)"""
     kind = OTX_TECHNIQUE_KINDS[label]
     refs = _cy_as_list("r.source_refs")
-    keys = f"[_fe IN {_cy_as_list('r.restricted_refs')} | {_cy_entry_key('_fe')}]"
+    entries = _cy_as_list("r.restricted_refs")
+    keys = f"[_fe IN {entries} | {_cy_entry_key('_fe')}]"
     cited = f"([_fx IN {refs} WHERE {_IS_R.format(x='_fx')}] + [_fk IN {keys} WHERE {_IS_R.format(x='_fk')}])"
     joined = f"[_fj IN {_otx_stated_refs(kind, 'n', 't', '_fs', ref_prefix=None)} WHERE _fj IN {cited}]"
+    entry_level = f'toLower(trim(split(toString(_fg), "{ENTRY_SEPARATOR}")[0]))'
+    join_applies = (
+        f'(any(_fy IN {refs} WHERE {_IS_R.format(x="_fy")} AND NOT coalesce($link_levels[_fy], "white") '
+        f"IN {_WHITE_LEVELS}) OR any(_fg IN {entries} WHERE {_IS_R.format(x=_cy_entry_key('_fg'))} "
+        f"AND NOT {entry_level} IN {_WHITE_LEVELS}))"
+    )
     return (
         f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
         f"WITH n, r, t, {cited} AS cited "
@@ -938,7 +1215,7 @@ def feed_link_level_rows_query(label: str) -> str:
         "WHERE judged OR r.tlp IS NOT NULL "
         "RETURN judged, r.source_refs AS source_refs, r.restricted_refs AS restricted_refs, "
         "r.claim_tlps AS claim_tlps, r.attribute_tlp AS attribute_tlp, r.tlp AS tlp, "
-        f"CASE WHEN judged AND any(_fc IN cited WHERE $link_levels[_fc] IS NOT NULL) THEN {joined} ELSE [] END "
+        f"CASE WHEN judged AND {join_applies} THEN {joined} ELSE [] END "
         'AS joined, coalesce(n.uuid, "?") + " -> " + coalesce(t.mitre_id, "?") AS ex'
     )
 
@@ -972,3 +1249,41 @@ def check_link_levels_params(levels: LinkLevels, skip_types: Sequence[str]) -> D
         "known_levels": sorted(TLP_LEVELS),
         "max_events": MAX_RESTRICTED_EVENT_IDS,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Check 18f ``link_inputs_well_formed`` (build spec S1-10, 2026-12-11)
+# --------------------------------------------------------------------------- #
+# The record inputs of the links (``SOURCED_FROM.record_tlps`` and ``SOURCED_FROM.link_facts``, build spec 0.2) are
+# judged entry by entry in Python by ``link_records``' rules, so the check and the writers share one encoder and one
+# parser. The statements read the edges that carry either list, one page of nodes at a time (all edges of a node in one
+# row, for the rule "one record on one item edge of a node"), and a count to check the pages against. Each edge is
+# placed: ``report`` (the edge of a report node: it carries no entry), ``curated`` (an edge to a curated ``Source``:
+# facts only) or ``item``. Rows hold node ids, places and the lists; the verdict prints counts and node uuids only.
+
+_REPORT_NODE_TEST = " OR ".join(f"n:{label}" for label in sorted(set(REPORT_LABELS.values())))
+_LINK_INPUT_EDGES = "sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL"
+LINK_INPUTS_PAGE_SIZE = 5000
+
+LINK_INPUTS_COUNT_QUERY = (
+    f"MATCH (n)-[sf:SOURCED_FROM]->(:Source) WHERE {_LINK_INPUT_EDGES} "
+    "RETURN count(sf) AS edges, count(DISTINCT n) AS nodes, "
+    "sum(CASE WHEN sf.record_tlps IS NOT NULL THEN 1 ELSE 0 END) AS edges_with_record_tlps, "
+    "sum(CASE WHEN sf.link_facts IS NOT NULL THEN 1 ELSE 0 END) AS edges_with_link_facts"
+)
+
+LINK_INPUTS_PAGE_QUERY = (
+    f"MATCH (n)-[sf:SOURCED_FROM]->(:Source) WHERE ({_LINK_INPUT_EDGES}) AND elementId(n) > $after "
+    "WITH DISTINCT n, elementId(n) AS node ORDER BY node LIMIT $page "
+    f"MATCH (n)-[sf:SOURCED_FROM]->(s:Source) WHERE {_LINK_INPUT_EDGES} "
+    f'WITH n, node, collect({{place: CASE WHEN {_REPORT_NODE_TEST} THEN "report" '
+    'WHEN s.source_id IN $curated THEN "curated" ELSE "item" END, '
+    "record_tlps: sf.record_tlps, link_facts: sf.link_facts}) AS edges "
+    'RETURN node, coalesce(n.uuid, "?") AS ex, edges ORDER BY node'
+)
+
+
+def link_inputs_params(after: str = "", page: int = LINK_INPUTS_PAGE_SIZE) -> Dict[str, Any]:
+    """The parameters of ``LINK_INPUTS_PAGE_QUERY``: the page after node id *after* (``""`` for the first), its size
+    and the curated sources (their ``SOURCED_FROM`` edges are curated claim edges, build spec S1-4.3)."""
+    return {"after": after, "page": int(page), "curated": sorted(curated_source_ids())}
