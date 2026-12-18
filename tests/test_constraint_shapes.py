@@ -135,7 +135,7 @@ class TestIsObsolete:
         [
             _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"]),
             _constraint("vulnerability_key", ["Vulnerability"], ["cve_id", "tag"]),
-            _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"], kind="UNIQUENESS"),  # Neo4j 4.x
+            _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"], kind="UNIQUENESS"),  # Cypher 5, Neo4j 4.x
             _constraint("vulnerability_key", ["Vulnerability"], ["cve_id"], kind="node_property_uniqueness"),
         ],
     )
@@ -166,7 +166,7 @@ class TestIsObsolete:
     @pytest.mark.parametrize(
         "row",
         [
-            _constraint("cve_key", ["CVE"], ["cve_id"], kind="UNIQUENESS"),  # Neo4j 4.x
+            _constraint("cve_key", ["CVE"], ["cve_id"], kind="UNIQUENESS"),  # Cypher 5, Neo4j 4.x
             _constraint("indicator_key", ["Indicator"], ["indicator_type", "value"]),
             _constraint("cvssv40_key", ["CVSSv40"], ["cve_id"]),
         ],
