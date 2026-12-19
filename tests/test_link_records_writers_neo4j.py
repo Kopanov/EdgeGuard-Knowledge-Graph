@@ -497,6 +497,10 @@ def test_capped_event_ids_in_cypher_equals_the_python_cap(raw_driver):
         "7 ",
         "+7",
         "1e3",
+        "1e5",
+        "1e19",  # 2026-12-19 (S2a): scientific notation above 64 bits made toInteger raise
+        "9e18",
+        "1E400",
         "0x1F",
         "1_000",
         "",

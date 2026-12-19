@@ -11,8 +11,8 @@ that holds one is left to the partner, and an own link on it yields (build spec 
 ``compile_kind(client, kind, params, visit=None)`` runs one pass of one kind:
 
 * **the plan pass** (0.6.1, read only): the own links of the kind (one count), and over the outer rows the links
-  that lost every generator (``lost``), the own links beside a partner link (``yielded``) and the stated pairs a
-  partner holds. Then the stale action: delete, or close (the closed form of 0.6.3) when the report feeds the kind's R
+  that lost every generator (``lost``), the own links on a pair a partner link joins, stated or not (``yielded``),
+  and the stated pairs a partner holds. Then the stale action: delete, or close (the closed form of 0.6.3) when the report feeds the kind's R
   generators read are unhealthy (a failed report phase, ``Source.report_phase_failed_at``, or refs on item edges and
   no report node) for the lost links that cite them, when ``lost > max(share x own, min links)``
   (``EDGEGUARD_LINK_REMOVAL_MAX_SHARE``, ``EDGEGUARD_LINK_REMOVAL_MIN_LINKS``: a refusal fails the pass), or for every
@@ -24,7 +24,9 @@ that holds one is left to the partner, and an own link on it yields (build spec 
   is merged first), a write only when a derived field differs in value or type (graft 4), and the stale links of the
   node, deleted or closed as planned, whether or not a pair was stated. One ``SET`` writes the links;
 * **failures** (0.8): a failed batch is retried once; then the own links of its nodes take the closed form and the
-  pass fails. A failed plan pass compiles nothing; in the settle it closes the visit set's own links;
+  pass fails. A failed plan pass compiles nothing; in the settle it closes the visit set's own links. The plan reads
+  in batches too, and a plan batch that fails twice (a generator that raises, a read that times out) fails the plan
+  pass: its lost links are unknown, so the share guard cannot judge the others;
 * **stats, logs, metrics** (0.6.4): ``[LINK-COMPILE]`` per kind and pass; ``[LINK-COMPILE-REFUSED]``,
   ``[LINK-COMPILE-INPUT]``, ``[LINK-COMPILE-YIELD]``, ``[LINK-COMPILE-FAILED]``; ``[LINK-COMPILE-HOLD]`` (share 0)
   and ``[LINK-COMPILE-RETRY]`` (a batch retried). Lines print kinds, counts, feeds and exception types only.
@@ -42,6 +44,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
@@ -201,6 +204,16 @@ def _check_text(where: str, text: str) -> None:
             raise ValueError(f"{where}: reads the node list {name} (the records replace it)")
 
 
+def _own_links_removed(spec: LinkKind, path: str) -> str:
+    """*path* with every relationship pattern of the kind's own links (``[:T {edgeguard_managed: true}]``, a variable
+    allowed) taken out."""
+    return re.sub(
+        rf"\[\s*(?:[A-Za-z][A-Za-z0-9_]*\s*)?:\s*{spec.rel_type}\s*\{{\s*edgeguard_managed\s*:\s*true\s*\}}\s*\]",
+        "[]",
+        path,
+    )
+
+
 def validate(spec: LinkKind) -> None:
     """Raise ``ValueError`` when *spec* breaks a contract of the registry (S2-2.1, S2-T1)."""
     for name in (spec.rel_type, spec.start, spec.end):
@@ -225,7 +238,10 @@ def validate(spec: LinkKind) -> None:
             if not _IDENT.fullmatch(line.label or "") or not line.what.strip():
                 raise ValueError(f"{where}: a reader declaration line needs a label and what it reads")
             if line.path:
-                _check_text(f"{where} reader path", line.path)
+                # A settle lookup may reach the start nodes through the kind's own links (0.5.10, g2d of K5: "the
+                # start nodes of own ATTRIBUTED_TO links that end at it"): the own type with the marker is allowed
+                # in a reader path, never in a body or a starts query.
+                _check_text(f"{where} reader path", _own_links_removed(spec, line.path))
                 if "(t" not in line.path or "(n" not in line.path:
                     raise ValueError(f"{where}: a reader path goes from (t) to (n)")
         unknown = sorted(set(g.report_feeds) - set(link_tlp.REPORT_FEEDS))
@@ -332,9 +348,15 @@ def _pairs_collect(spec: LinkKind, *, write: bool, gated: bool) -> str:
     )
 
 
-# The end nodes of a node's pairs that the compile writes (no partner link) and that a partner holds.
+# The end nodes of a node's pairs that the compile writes (no partner link).
 _KEPT_ENDS = "[_lc_x IN _lc_pairs WHERE NOT _lc_x.h AND _lc_x.e IS NOT NULL | elementId(_lc_x.e)]"
-_HELD_ENDS = "[_lc_x IN _lc_pairs WHERE _lc_x.h AND _lc_x.e IS NOT NULL | elementId(_lc_x.e)]"
+
+
+def _stale_yields(spec: LinkKind) -> str:
+    """Cypher: whether the stale own link to ``_lc_e`` yields (0.6.1.2, 0.6.2.2.6): a partner link of the kind joins
+    ``n`` and ``_lc_e``, whether or not a generator still states the pair. Such a link is never lost (it is not in the
+    share's numerator, and a refusal still deletes it), so the pair ends with the partner link only (0.6.2.3)."""
+    return _partner_held(spec, "n", "_lc_e")
 
 
 def _same(rel: str, new: str) -> str:
@@ -351,7 +373,13 @@ def _times(rel: str, new: str) -> str:
     """Cypher map items: the times of 0.4.8. ``created_at`` and ``imported_at`` now when absent, or when the stored
     link had no open assertion and the derived one has; ``updated_at`` now on a change; the end uuids by
     ``coalesce``."""
-    reopen = f"(size(coalesce({rel}.sources, [])) = 0 AND size({new}.sources) > 0)"
+    # The stored value is read as a list, as the closed form reads it: a number or a boolean stored there (a value of
+    # another type, rewritten by the change test) must not fail the batch in size().
+    stored = (
+        f'CASE WHEN {rel}.sources IS NULL THEN [] WHEN valueType({rel}.sources) STARTS WITH "LIST" '
+        f"THEN {rel}.sources ELSE [{rel}.sources] END"
+    )
+    reopen = f"(size({stored}) = 0 AND size({new}.sources) > 0)"
     return (
         f"created_at: CASE WHEN {rel}.created_at IS NULL OR {reopen} THEN datetime() ELSE {rel}.created_at END, "
         f"imported_at: CASE WHEN {rel}.imported_at IS NULL OR {reopen} THEN datetime() ELSE {rel}.imported_at END, "
@@ -404,7 +432,7 @@ def compile_statement(spec: LinkKind) -> str:
     stale = (
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
         f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} "
-        f"WITH _lc_r, elementId(_lc_e) IN {_HELD_ENDS} AS _lc_y "
+        f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         'WITH _lc_r, _lc_y, CASE WHEN $lc_mode = "close" THEN true WHEN _lc_y THEN $lc_close_yielded '
         f"ELSE ($lc_close_lost OR {_cites('_lc_r')}) END AS _lc_close "
         f"RETURN _lc_r, CASE WHEN _lc_close THEN {_closed('_lc_r')} ELSE null END AS _lc_w, "
@@ -441,8 +469,8 @@ def compile_statement(spec: LinkKind) -> str:
 
 def plan_statement(spec: LinkKind) -> str:
     """The plan pass's read over one batch of outer rows (0.6.1, read only): ``nodes``, ``pairs``, ``partner`` (stated
-    pairs a partner link holds), ``lost`` (own links to an end no generator states), ``yielded`` (own links on a
-    stated pair a partner link holds) and ``cites`` (per feed of ``spec.report_feeds``, the lost links that cite one
+    pairs a partner link holds), ``lost`` (own links to an end no generator states and no partner link joins),
+    ``yielded`` (own links on a pair a partner link joins, stated or not) and ``cites`` (per feed of ``spec.report_feeds``, the lost links that cite one
     of its refs)."""
     t, s, end = spec.rel_type, spec.start, spec.end
     feeds = spec.report_feeds
@@ -457,7 +485,7 @@ def plan_statement(spec: LinkKind) -> str:
         + "CALL (n, _lc_pairs) { "
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
         f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} "
-        f"WITH _lc_r, elementId(_lc_e) IN {_HELD_ENDS} AS _lc_y "
+        f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         "RETURN sum(CASE WHEN _lc_y THEN 1 ELSE 0 END) AS _lc_ny, sum(CASE WHEN _lc_y THEN 0 ELSE 1 END) AS _lc_nl"
         + cite_cols
         + " } "
@@ -556,7 +584,10 @@ def decide_stale(
     refused_feeds = tuple(sorted(f for f in unhealthy if cites.get(f, 0) > 0))
     warned_feeds = tuple(sorted(f for f in unhealthy if cites.get(f, 0) <= 0))
     hold = share <= 0
-    refused_share = (not hold) and share < 1 and lost > max(share * own, min_links)
+    # Exact arithmetic (the share as the decimal it was written as): 0.29 x 100 is 29, not 28.999999999999996, so
+    # 29 lost links of 100 are not above the bound.
+    bound = Fraction(repr(float(share))) * own
+    refused_share = (not hold) and share < 1 and lost > max(bound, Fraction(min_links))
     return StaleDecision(
         close_lost=hold or refused_share,
         close_yielded=hold,
@@ -565,7 +596,7 @@ def decide_stale(
         refused_feeds=refused_feeds,
         warned_feeds=warned_feeds,
         hold=hold,
-        yield_warning=yielded > share * own,
+        yield_warning=yielded > bound,
     )
 
 
@@ -724,7 +755,6 @@ def compile_kind(
     unhealthy: Dict[str, str] = {}
     cites: Dict[str, int] = dict.fromkeys(spec.report_feeds, 0)
     batches: List[List[str]] = []
-    failed: List[List[str]] = []
     try:
         base = _cypher_params(spec, params)
         if visit is None:
@@ -739,10 +769,12 @@ def compile_kind(
         lost = yielded = 0
         plan = plan_statement(spec)
         for batch in batches:
-            row = _attempt(client, spec, name, plan, {**base, "lc_ids": batch}, _plan_row(spec), stats, result)
-            if row is None:  # a generator raised for these nodes: a failed batch (0.8), closed below
-                failed.append(batch)
-                continue
+            # A plan batch that fails twice raises: the plan pass failed (0.8). Its lost links are unknown, so the
+            # share guard cannot judge the other batches' (a partial count could let a deletion through).
+            row = _attempt(
+                client, spec, name, plan, {**base, "lc_ids": batch}, _plan_row(spec), stats, result, raise_failure=True
+            )
+            assert row is not None
             lost += row["lost"]
             yielded += row["yielded"]
             for feed, count in zip(spec.report_feeds, row["cites"], strict=True):
@@ -778,9 +810,6 @@ def compile_kind(
     }
     statement = compile_statement(spec)
     for batch in batches:
-        if batch in failed:
-            _close(client, spec, batch, run_params, result)
-            continue
         row = _attempt(client, spec, name, statement, {**run_params, "lc_ids": batch}, _compile_row, stats, result)
         if row is None:
             _close(client, spec, batch, run_params, result)
@@ -815,9 +844,12 @@ def _attempt(
     check: Any,
     stats: Dict[str, int],
     result: CompileResult,
+    *,
+    raise_failure: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """One batch statement (a plan read or a compile), retried once (0.8): its checked row, or None when it failed
-    twice (``[LINK-COMPILE-RETRY]``, then ERROR ``[LINK-COMPILE-FAILED] stage=batch``; the pass fails)."""
+    twice (``[LINK-COMPILE-RETRY]``, then ERROR ``[LINK-COMPILE-FAILED] stage=batch``; the pass fails).
+    *raise_failure* (the plan): the second failure is raised instead, for the caller's ``stage=plan``."""
     n = len(params.get("lc_ids") or [])
     for attempt in (1, 2):
         try:
@@ -835,6 +867,8 @@ def _attempt(
                     type(e).__name__,
                     n,
                 )
+            elif raise_failure:
+                raise
             else:
                 stats["batches_failed"] += 1
                 result.ok = False

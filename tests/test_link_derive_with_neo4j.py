@@ -85,6 +85,9 @@ EVENTS: List[Any] = [
     None,
     f"x{ASTRAL}",
     "x" + HIGH_BMP,
+    "1e19",  # scientific notation is text (Cypher's toInteger reads it, and raised above 64 bits before S2a's fix)
+    "9e18",
+    "1E400",
 ]
 LABELS: List[Optional[str]] = list(link_tlp.PRECEDENCE) + [
     "aa_other",
@@ -219,9 +222,50 @@ def test_s2_t2_the_golden_corpus_at_derive_level(driver):
         fields, unjoined = got[i]
         for field, value in case["expected"].items():
             actual = unjoined if field == "unjoined" else fields[field]
-            if actual != value:
+            if actual != value or type(actual) is not type(value):
                 failures.append(f"{case['id']}: {field}")
+            elif isinstance(value, list) and any(type(x) is not type(y) for x, y in zip(value, actual, strict=True)):
+                failures.append(f"{case['id']}: {field} (item type)")
     assert failures == []
+
+
+def _many_events(rng: random.Random) -> List[Any]:
+    """More ids than the cap: numeric (as text and as numbers, with leading zeros), text, astral text, scientific
+    notation."""
+    pool: List[Any] = [str(rng.randint(1, 10 ** rng.randint(1, 18))) for _ in range(120)]
+    pool += [rng.randint(1, 99999) for _ in range(40)]
+    pool += ["0" + str(rng.randint(1, 999)) for _ in range(20)]
+    pool += [f"x{rng.randint(0, 99)}{rng.choice([ASTRAL, HIGH_BMP, ''])}" for _ in range(60)]
+    pool += ["1e19", "9e18", "1E400", "1e5", "1.5", "-3"]
+    rng.shuffle(pool)
+    return pool
+
+
+def test_s2_t2_event_lists_above_the_cap_are_cut_alike(driver):
+    """S2-T2 at the event cap (``MAX_EVENT_IDS_PER_EDGE``): sets whose open and restricted events exceed 200 ids, so
+    the cut and its order (numeric from the highest down, then text in Neo4j's order) are compared, not only the
+    sort."""
+    rng = random.Random(SEED + 1)
+    cases = []
+    for i in range(40):
+        events = _many_events(rng)
+        half = len(events) // 2
+        assertions = [
+            {"kind": "F", "feed": "threatfox", "key": "threatfox:1", "level": "white", "events": events[:half]},
+            {"kind": "F", "feed": "misp", "key": "misp", "level": rng.choice(["white", "amber"]), "events": events},
+            {
+                "kind": "R",
+                "feed": "alienvault_otx",
+                "key": "alienvault_otx:p1",
+                "level": "red",
+                "events": events[half:],
+            },
+        ]
+        cases.append((KINDS[i % len(KINDS)], assertions))
+    results = [link_tlp.derive(a, k) for k, a in cases]
+    assert sum(len(r["misp_event_ids"] or []) == rp.MAX_EVENT_IDS_PER_EDGE for r in results) > 10
+    assert sum(len(r["restricted_event_ids"] or []) == rp.MAX_EVENT_IDS_PER_EDGE for r in results) > 10
+    assert differential(driver, cases) == {}
 
 
 @pytest.mark.parametrize(

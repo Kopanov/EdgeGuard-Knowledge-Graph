@@ -233,11 +233,16 @@ def capped_event_ids(ids: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
     (``link_tlp.MAX_NUMERIC_EVENT_ID_DIGITS``), tested before ``toInteger`` (which also reads ``"1.5"``, ``"-3"`` and
     ``" 7"``); a numeric id is normalised to its integer form, then deduped (``"0362"`` and ``"362"`` are one id). So
     the list equals ``link_tlp.cap_event_ids``'s. The test holds no quote (the fragment also runs inside the quoted
-    inner statement of ``apoc.periodic.iterate``): ``"1" + id`` read back through ``toInteger`` is itself only for
-    ASCII digits, and the length bound keeps ``toInteger`` within its 64-bit range (it raises above it)."""
+    inner statement of ``apoc.periodic.iterate``): each character, read back through ``toInteger``, is itself only
+    for an ASCII digit, and the length bound keeps ``toInteger`` of the whole id within its 64-bit range.
+
+    2026-12-19 (S2a): the test reads one character at a time. Read whole, ``toInteger`` also parses scientific
+    notation and raised on an id such as ``"1e19"`` (``"11e19"`` is above 64 bits), which failed every statement
+    that caps such a list (the compile and the closed form included); such an id is text, as in Python."""
     numeric = (
         f"(CASE WHEN size(_ei) >= 1 AND size(_ei) <= {MAX_NUMERIC_EVENT_ID_DIGITS} "
-        "THEN coalesce(toString(toInteger(toString(1) + _ei)) = toString(1) + _ei, false) ELSE false END)"
+        "THEN all(_eic IN range(0, size(_ei) - 1) WHERE "
+        "coalesce(toString(toInteger(substring(_ei, _eic, 1))) = substring(_ei, _eic, 1), false)) ELSE false END)"
     )
     return (
         f"[_ids IN [apoc.coll.toSet([_ei IN {ids} WHERE _ei IS NOT NULL | toString(_ei)])] | "

@@ -4,7 +4,10 @@ S2a registers no real kind, so the tests exercise ``link_compiler`` with this ki
 ``INDICATES`` from ``LcStart`` to ``LcEnd`` (test labels; every node also holds the integration tests' label). Its
 two generators read fixture assertions from the start node: ``t1`` from ``n.lc_in`` and ``t2`` (R assertions of the
 OTX feed, a report join) from ``n.lc_in2``, each a list of JSON maps with the fields of ``link_tlp.Assertion`` and
-``to``, the uuid of the end node. A start node with ``lc_fault = true`` makes the generators raise (a failed batch).
+``to``, the uuid of the end node. ``t2`` reads its level through the levels map, as a real R generator does: the
+level of ``$link_levels[key]`` when the map holds the key (a report node above white, or a missing ref at amber),
+else the fixture's (``level_in_map``). A start node with ``lc_fault = true`` makes the generators raise (a failed
+plan batch, so a failed plan pass).
 """
 
 from __future__ import annotations
@@ -19,9 +22,12 @@ START, END = "LcStart", "LcEnd"
 FIELDS = ("kind", "feed", "key", "level", "events", "label", "conf", "cited", "stated", "rec")
 
 
-def _body(gid: str, prop: str) -> str:
+def _body(gid: str, prop: str, levels: bool = False) -> str:
     v = f"_{gid}_m"
-    fields = ", ".join(f"{f}: {v}.{f}" for f in FIELDS)
+    fields = ", ".join(
+        f"level: coalesce($link_levels[{v}.key], {v}.level)" if f == "level" and levels else f"{f}: {v}.{f}"
+        for f in FIELDS
+    )
     return (
         f"UNWIND coalesce(n.{prop}, []) AS _{gid}_s "
         f"WITH n, apoc.convert.fromJsonMap(_{gid}_s) AS {v} "
@@ -34,7 +40,7 @@ def _body(gid: str, prop: str) -> str:
 def generator(gid: str, prop: str, report_feeds: Iterable[str] = (), report_join: bool = False) -> lc.Generator:
     return lc.Generator(
         gid=gid,
-        body=_body(gid, prop),
+        body=_body(gid, prop, levels=bool(report_join)),
         starts=f"MATCH (n:{START}) WHERE n.{prop} IS NOT NULL RETURN n",
         reads=(lc.Reads(START, f"{prop}: fixture assertions"),),
         report_feeds=tuple(report_feeds),
@@ -82,6 +88,14 @@ def assertion(
         "stated": stated,
         "rec": rec,
     }
+
+
+def level_in_map(x: Dict[str, Any], link_levels: Dict[str, str]) -> Dict[str, Any]:
+    """The assertion as ``t2`` states it under the levels map *link_levels* (``LinkLevels.as_param()``): an R
+    assertion takes the map's level of its key when the map holds it."""
+    if x["kind"] == "R" and x["key"] in link_levels:
+        return {**x, "level": link_levels[x["key"]]}
+    return x
 
 
 def encode(assertions: Iterable[Dict[str, Any]]) -> Optional[List[str]]:

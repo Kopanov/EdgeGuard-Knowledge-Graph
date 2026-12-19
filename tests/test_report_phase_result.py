@@ -117,7 +117,9 @@ def test_an_error_named_for_no_feed_fails_every_feed(monkeypatch, step):
 
 
 def test_a_feed_error_beside_an_unnamed_one_fails_every_feed():
-    # One write of a cisa_ics record fails (named) and the restrict of a node fails (named for no feed).
+    # One write of a cisa_ics record fails (named); then one more report error is counted by hand, named for no feed
+    # (the arithmetic only: errors above the named ones fail every feed). The unnamed stages that raise for real are
+    # in the parametrized test above.
     calls: List[Any] = []
     graph = _graph(calls)
     graph.fail_write.add(ICS_REFS[0])

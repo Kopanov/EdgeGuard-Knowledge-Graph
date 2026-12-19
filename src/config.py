@@ -882,9 +882,24 @@ def link_removal_min_links() -> int:
     """``EDGEGUARD_LINK_REMOVAL_MIN_LINKS`` (default 50, at least 0; 2026-12-19, S2a, O-C14): the floor of the removal
     guard: a compile pass refuses to delete only when its lost links are more than
     ``max(EDGEGUARD_LINK_REMOVAL_MAX_SHARE x own links, this)``, so a small kind does not refuse a normal edit. A value
-    that is not a whole number, or is negative, uses the default."""
-    value = _env_int(LINK_REMOVAL_MIN_LINKS_ENV, LINK_REMOVAL_MIN_LINKS_DEFAULT)
-    return value if value >= 0 else LINK_REMOVAL_MIN_LINKS_DEFAULT
+    that is not a whole number, or is negative, uses the default with a WARNING (the value cut to 20 characters), as
+    the share does."""
+    raw = (os.getenv(LINK_REMOVAL_MIN_LINKS_ENV) or "").strip()
+    if not raw:
+        return LINK_REMOVAL_MIN_LINKS_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        logger.warning(
+            "%s=%r is not a whole number of at least 0; using default %d",
+            LINK_REMOVAL_MIN_LINKS_ENV,
+            raw[:20],
+            LINK_REMOVAL_MIN_LINKS_DEFAULT,
+        )
+        return LINK_REMOVAL_MIN_LINKS_DEFAULT
+    return value
 
 
 # Report links (2026-11-28): the MISP -> Neo4j sync links each report node to the graph's nodes of the members its

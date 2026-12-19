@@ -8,6 +8,7 @@ the alerts on the refused counter and on ``edgeguard_link_inputs_oversize_total`
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -75,10 +76,20 @@ def test_an_empty_old_name_gives_the_default(monkeypatch):
     assert config.link_removal_max_share() == 0.05
 
 
-@pytest.mark.parametrize("value, floor", [("0", 0), ("7", 7), ("-1", 50), ("x", 50), ("2.5", 50)])
-def test_the_floor(monkeypatch, value, floor):
+@pytest.mark.parametrize(
+    "value, floor", [("0", 0), ("7", 7), (" 7 ", 7), ("", 50), ("-1", 50), ("x", 50), ("2.5", 50), ("1e3", 50)]
+)
+def test_the_floor(monkeypatch, caplog, value, floor):
+    """A floor that is not a whole number of at least 0 uses the default with a WARNING (2026-12-19, S2a), as the
+    share does; a valid or an empty value logs nothing."""
     monkeypatch.setenv(FLOOR, value)
-    assert config.link_removal_min_links() == floor
+    with caplog.at_level(logging.WARNING, logger="config"):
+        assert config.link_removal_min_links() == floor
+    warned = [r for r in caplog.records if FLOOR in r.getMessage()]
+    if value.strip() and floor == 50:
+        assert [r.levelno for r in warned] == [logging.WARNING]
+    else:
+        assert warned == []
 
 
 # --------------------------------------------------------------------------- the metrics

@@ -113,12 +113,38 @@ def test_register_and_unregister():
         (lambda: _kind(generators=(_gen(body="MATCH (e) RETURN e"),)), "AS a"),
         (lambda: _kind(generators=(_gen(starts="MATCH (n:LcStart) RETURN n.uuid"),)), "RETURN n"),
         (lambda: _kind(generators=(_gen(gid="T 1"),)), "generator id"),
+        # a reader path may reach the start nodes through the kind's own links only (with the marker)
+        (lambda: _kind(generators=(_gen(reads=(lc.Reads("LcEnd", "x", "(t)<-[:INDICATES]-(n)"),)),)), "INDICATES"),
+        (
+            lambda: _kind(
+                generators=(
+                    _gen(reads=(lc.Reads("LcEnd", "x", "(t)<-[:ATTRIBUTED_TO {edgeguard_managed: true}]-(n)"),)),
+                )
+            ),
+            "ATTRIBUTED_TO",
+        ),
+        (
+            lambda: _kind(
+                generators=(_gen(body="MATCH (n)-[:INDICATES {edgeguard_managed: true}]->(e) RETURN e, {} AS a"),)
+            ),
+            "INDICATES",
+        ),
     ],
 )
 def test_the_registry_refuses_a_kind_that_breaks_a_contract(spec, match):
     with pytest.raises(ValueError, match=match):
         lc.register(spec())
     assert lc.registered_kinds() == []
+
+
+def test_a_reader_path_may_reach_the_start_nodes_through_the_kinds_own_links():
+    """0.5.10 (g2d of K5: "the start nodes of own ATTRIBUTED_TO links that end at it"): the settle's lookup of a
+    touched end node goes through the kind's own links, marker included; the body and starts never name the type."""
+    for path in (
+        "(t)<-[:INDICATES {edgeguard_managed: true}]-(n)",
+        "(t)<-[rel:INDICATES {edgeguard_managed : true}]-(n:LcStart)",
+    ):
+        lc.validate(_kind(generators=(_gen(reads=(lc.Reads("LcEnd", "records", path),)),)))
 
 
 def test_a_name_inside_a_longer_word_is_no_link_type():
@@ -212,11 +238,12 @@ def test_the_reads_write_nothing(make):
 def test_only_the_framework_names_the_link_type():
     """The type appears in the own-link MERGE, the stale links' MATCH and the partner guard only (0.5.1)."""
     text = lc.compile_statement(syn.synthetic_kind())
-    assert len(re.findall(r"\bINDICATES\b", text)) == 3
+    assert len(re.findall(r"\bINDICATES\b", text)) == 4
     for pattern in (
         "MERGE (n)-[_lc_r:INDICATES {edgeguard_managed: true}]->(e)",
         "MATCH (n)-[_lc_r:INDICATES {edgeguard_managed: true}]->(_lc_e:LcEnd)",
-        "MATCH (n)-[_lc_q:INDICATES]->(e)",
+        "MATCH (n)-[_lc_q:INDICATES]->(e)",  # the partner guard of a stated pair
+        "MATCH (n)-[_lc_q:INDICATES]->(_lc_e)",  # a stale own link yields when a partner link joins its pair
     ):
         assert text.count(pattern) == 1, pattern
     assert "coalesce(_lc_q.edgeguard_managed, false) <> true" in text
@@ -280,6 +307,18 @@ def test_the_floor_keeps_a_small_kind_from_refusing():
     assert not d.refused and not d.close_lost
     assert lc.decide_stale(145, 51, 0, {}, {}, 0.05, 50).refused
     assert not lc.decide_stale(145, 50, 0, {}, {}, 0.05, 50).refused, "refuse only above the larger bound"
+
+
+@pytest.mark.parametrize("share", [0.29, 0.35, 0.57, 0.58, 0.7, 0.82, 0.94, 0.05])
+def test_the_bound_is_exact_at_the_boundary(share):
+    """``lost > share x own`` in exact arithmetic: 0.29 x 100 is 29 (the float product is 28.999999999999996)."""
+    own = 100
+    at = round(share * own)
+    assert not lc.decide_stale(own, at, at, {}, {}, share, 0).refused
+    assert not lc.decide_stale(own, at, at, {}, {}, share, 0).yield_warning
+    assert lc.decide_stale(own, at + 1, at + 1, {}, {}, share, 0).refused
+    assert lc.decide_stale(own, at + 1, at + 1, {}, {}, share, 0).yield_warning
+    assert not lc.decide_stale(1500, 435, 0, {}, {}, 0.29, 50).refused
 
 
 def test_yields_are_not_counted_and_warn_above_the_share():
@@ -502,9 +541,11 @@ def test_a_failed_plan_in_the_settle_closes_the_visit_set(kind):
     assert [c[1] for c in closes] == [("v1", "v2")] and result.stats["closed"] == 2
 
 
-def test_a_plan_batch_that_fails_twice_is_a_failed_batch(kind, caplog):
-    """A generator that raises fails the plan's read of its batch too: the batch is retried once, then its nodes'
-    own links take the closed form and the pass fails (0.8); the other batches are planned and compiled."""
+@pytest.mark.parametrize("pass_name", ["build", "settle"])
+def test_a_plan_batch_that_fails_twice_fails_the_plan(kind, caplog, pass_name):
+    """A generator that raises fails the plan's read of its batch: the batch is retried once, then the plan pass
+    fails (0.8, stage=plan). Its lost links are unknown, so no batch compiles on a partial count (the share guard
+    could let a deletion through): the build compiles nothing, the settle closes its visit set."""
     client = FakeClient([f"id{i}" for i in range(7)])
     real = client.run_strict
 
@@ -515,16 +556,46 @@ def test_a_plan_batch_that_fails_twice_is_a_failed_batch(kind, caplog):
         return real(query, params)
 
     client.run_strict = run_strict  # type: ignore[method-assign]
+    visit = [f"id{i}" for i in range(7)] if pass_name == "settle" else None
     with caplog.at_level(logging.INFO, logger="link_compiler"):
-        result = _compile(client)
-    assert not result.ok and result.failed == ["batch"]
+        result = _compile(client, visit, report_phase_failed={} if visit else None)
+    assert not result.ok and result.failed == ["plan"]
     assert [c[1] for c in client.calls if c[0] == "plan-failed"] == [("id3", "id4", "id5")] * 2
-    assert [c[1] for c in client.calls if c[0] == "compile"] == [("id0", "id1", "id2"), ("id6",)]
-    assert [c[1] for c in client.calls if c[0] == "close"] == [("id3", "id4", "id5")]
-    assert result.stats["batches"] == 3 and result.stats["batches_retried"] == 1 and result.stats["batches_failed"] == 1
-    assert [r.getMessage() for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
-        f"[LINK-COMPILE-FAILED] {LABEL} stage=batch RuntimeError 3 nodes"
+    assert [c[1] for c in client.calls if c[0] == "plan"] == [("id0", "id1", "id2")], "the plan stops at the failure"
+    assert [c[1] for c in client.calls if c[0] == "compile"] == []
+    closes = [c[1] for c in client.calls if c[0] == "close"]
+    assert closes == ([("id0", "id1", "id2"), ("id3", "id4", "id5"), ("id6",)] if visit else [])
+    assert result.stats["batches_retried"] == 1 and result.stats["batches_failed"] == 0
+    assert result.stats["closed"] == (7 if visit else 0) and result.stats["deleted"] == 0
+    assert [(r.levelno, r.getMessage()) for r in _lines(caplog, "LINK-COMPILE-FAILED")] == [
+        (logging.ERROR, f"[LINK-COMPILE-FAILED] {LABEL} stage=plan RuntimeError 7 nodes")
     ]
+    assert len(_lines(caplog, "LINK-COMPILE-RETRY")) == 1
+
+
+def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, monkeypatch):
+    """``$link_levels`` is ``LinkLevels.as_param()`` (report nodes above white, and every missing ref at amber) in the
+    plan, compile and close statements; ``$stating_join`` follows ``link_tlp.STATING_JOIN`` for the kind."""
+    levels = link_tlp.LinkLevels({"alienvault_otx:p1": "red"}, {"alienvault_otx": ["alienvault_otx:p9"]}, ("cisa_ics",))
+    want = {"alienvault_otx:p1": "red", "alienvault_otx:p9": "amber"}
+    assert levels.as_param() == want
+    seen: List[Dict[str, Any]] = []
+    client = FakeClient(["a", "b", "c", "d"])
+    real = client.run_strict
+
+    def run_strict(query, params=None):
+        if params and "lc_ids" in params:
+            seen.append(dict(params))
+        return real(query, params)
+
+    client.run_strict = run_strict  # type: ignore[method-assign]
+    client.fail = lambda mode, batch, attempt: RuntimeError("x") if mode == "compile" and batch[0] == "d" else None
+    monkeypatch.setitem(link_tlp.STATING_JOIN, syn.KIND, ("REPORTS_INDICATOR", "REPORTS_MALWARE"))
+    lc.compile_kind(client, syn.KIND, {"link_levels": levels})
+    modes = {p.get("lc_mode", "plan") for p in seen}
+    assert modes == {"plan", "compile", "close"}
+    for p in seen:
+        assert p["link_levels"] == want and p["stating_join"] is True, p.get("lc_mode", "plan")
 
 
 def test_no_levels_map_is_a_plan_failure(kind):
