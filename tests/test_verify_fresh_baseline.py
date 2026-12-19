@@ -1822,8 +1822,6 @@ _SYNC_ROWS = [
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, False),
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, True),
         ("IMPLEMENTS_TECHNIQUE", _TOOL, _TECH, False),
-        ("ATTRIBUTED_TO", _MALWARE, ("ThreatActor", {"name": "ta542"}), False),
-        ("INDICATES", _IND, _MALWARE, False),
         ("TARGETS", _IND, ("Sector", {"name": "energy"}), False),
         ("AFFECTS", _CVE, ("Sector", {"name": "energy"}), False),
         ("EXPLOITS", _IND, _CVE, False),
@@ -2104,14 +2102,13 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 19 of the 20 steps send a statement: step 2 runs none (no writer produces Malware.attributed_to)
-        assert len(by_writer["build_relationships"]) == 19
+        # 16 statements: step 2 runs none (no writer produces Malware.attributed_to); 2026-12-19 (S2c) steps 2d, 9 and
+        # 9b are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 16
         assert merged["build_relationships"] >= {"IN_TACTIC", "SUBTECHNIQUE_OF", "USES_TECHNIQUE", "TARGETS"}
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
-            "ATTRIBUTED_TO",
-            "INDICATES",
             "TARGETS",
             "AFFECTS",
             "EXPLOITS",
@@ -2134,11 +2131,31 @@ class TestContractIsWhatTheWritersWrite:
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
         guaranteed = {t: frozenset.intersection(*sets) for t, sets in per_type.items()}
-        contract = {t: frozenset(props) for t, props in vfb.REL_PROVENANCE_CONTRACT.items()}
+        # 2026-12-19 (S2c): the types only the link compiler writes are checked apart
+        # (``test_the_compiled_kinds_write_the_contract``)
+        import link_tlp
+
+        compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS}
+        contract = {t: frozenset(p) for t, p in vfb.REL_PROVENANCE_CONTRACT.items() if t not in compiled}
         assert set(contract) <= set(guaranteed), f"no writer found for {set(contract) - set(guaranteed)}"
         assert {t: guaranteed[t] for t in contract} == contract
         # The fixture the check tests run on is the same table.
-        assert {t: guaranteed[t] for t in _WRITTEN_BY_TYPE} == _WRITTEN_BY_TYPE
+        assert {t: guaranteed[t] for t in _WRITTEN_BY_TYPE if t not in compiled} == {
+            t: v for t, v in _WRITTEN_BY_TYPE.items() if t not in compiled
+        }
+
+    def test_the_compiled_kinds_write_the_contract(self, vfb):
+        """2026-12-19 (S2c): the link compiler writes ATTRIBUTED_TO Malware -> ThreatActor and INDICATES Indicator ->
+        Malware / CVE (K5-K7) as one map of derived fields (``SET _lc_r += _lc_w``), which carries every property the
+        contract names for the type."""
+        import link_compiler
+        import link_tlp
+
+        for kind in link_tlp.COMPILED_KINDS:
+            rel_type = kind[0]
+            assert set(vfb.REL_PROVENANCE_CONTRACT[rel_type]) <= set(link_tlp.DERIVED_FIELDS), kind
+            statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+            assert f"[_lc_r:{rel_type}" in statement and "SET _lc_r += _lc_w" in statement
 
     def test_every_relationship_row_of_the_sync_states_its_evidence(self):
         # ``match_type`` is assigned by the batch writer as ``coalesce(row.match_type, r.match_type)``:
@@ -2152,7 +2169,8 @@ class TestContractIsWhatTheWritersWrite:
             if isinstance(node, ast.Dict)
             and any(isinstance(k, ast.Constant) and k.value == "rel_type" for k in node.keys)
         ]
-        assert len(rows) >= 12
+        # 2026-12-19 (S2c): 9 since the report rows (INDICATES, ATTRIBUTED_TO) left the builder
+        assert len(rows) >= 9
         assert all("match_type" in keys for keys in rows)
 
 

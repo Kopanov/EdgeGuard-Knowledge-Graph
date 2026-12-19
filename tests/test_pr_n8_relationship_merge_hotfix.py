@@ -63,28 +63,24 @@ def _link(src: str, step: str, after: int = 0) -> int:
     return after + m.start() if m else -1
 
 
+def _g9_body() -> str:
+    """The link compiler's g9 (K6; build step 9 until 2026-12-19, S2c)."""
+    import link_compiler as lc
+    import link_kinds as lk
+
+    return {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
+
+
 class TestFix1Q9Confidence:
     """Q9's confidence keeps the maximum of 0.8 and the stored value. The guard that kept a
-    calibrated confidence (``r.calibrated_at``) went with the co-occurrence calibration job."""
-
-    def _case_body(self) -> str:
-        src = (SRC / "build_relationships.py").read_text()
-        q9_idx = src.find("_q9_inner")
-        assert q9_idx != -1, "Q9 inner query must exist"
-        next_assignment = src.find("_q9_skip", q9_idx)
-        block = src[q9_idx : next_assignment if next_assignment != -1 else q9_idx + 3000]
-        case_start = block.find("SET r.confidence_score = CASE")
-        case_end = block.find("END", case_start)
-        assert case_start != -1 and case_end > case_start
-        return block[case_start:case_end]
+    calibrated confidence (``r.calibrated_at``) went with the co-occurrence calibration job. Since 2026-12-19 (S2c)
+    the link compiler's g9 states 0.8 per record with a family label; the link's confidence is the highest of its
+    assertions (``link_tlp``), computed from the records, never from the stored value."""
 
     def test_q9_case_branches_semantics(self):
-        """- confidence_score NULL or 0.8 > it → set 0.8 (fresh-edge floor)
-        - else → keep existing (no regression from a higher existing value)"""
-        case_body = self._case_body()
-        assert "r.confidence_score IS NULL OR 0.8 > r.confidence_score THEN 0.8" in case_body
-        assert "ELSE r.confidence_score" in case_body
-        assert "calibrated_at" not in case_body
+        body = _g9_body()
+        assert 'label: "malware_family", conf: 0.8' in body
+        assert "confidence_score" not in body and "calibrated_at" not in body
 
 
 # ===========================================================================
@@ -252,16 +248,14 @@ class TestFix4CanonicalizationParity:
         """Since 2026-11-02 Q9 compares no strings: the inner and the skip statement look the label up, as
         stored, in ``$family_targets``, which ``family_resolution.resolve_feed_families`` builds with the
         trim()+toLower() parity (next test), so the two never disagree on what matches."""
-        from build_rel_queries import assigned_query
-
-        inner, skip = assigned_query("_q9_inner"), assigned_query("_q9_skip")
+        # 2026-12-19 (S2c): the link compiler's g9 looks each record's label (``mf``) up the same way.
+        body = _g9_body()
         assert (
-            "UNWIND coalesce($family_targets[i.malware_family], []) AS mname MATCH (m:Malware {name: mname})" in inner
+            "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name "
+            "MATCH (e:Malware {name: _k6g_name})" in body
         )
-        assert "size(coalesce($family_targets[i.malware_family], [])) = 0" in skip
-        for statement in (inner, skip):
-            assert "MATCH (m:Malware) " not in statement, "no scan of every Malware node per indicator"
-            assert "m.family" not in statement, "Malware.family is written by no writer"
+        assert "MATCH (e:Malware) " not in body, "no scan of every Malware node per indicator"
+        assert ".family" not in body, "Malware.family is written by no writer"
 
     def test_the_resolver_applies_trim_and_lower_on_both_sides(self):
         """The guarantee the Cypher comparison carried before 2026-11-02, now in the resolver: a label with
@@ -341,14 +335,9 @@ class TestFix4CanonicalizationParity:
         src = self._src()
         # Q2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to).
 
-        # Q9 outer + skip
-        q9_start = _link(src, "9")
-        q10_start = _link(src, "10")
-        q9_block = src[q9_start:q10_start]
-        # Q9 outer and skip both need the hardened form
-        assert q9_block.count("size(trim(i.malware_family)) > 0") >= 2, (
-            "Q9 outer AND skip-query must both filter with size(trim(i.malware_family)) > 0"
-        )
+        # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only.
+        assert src.count("_safe_run_batched(") > 0
+        assert 'WHERE _k6g_c.mf IS NOT NULL AND trim(toString(_k6g_c.mf)) <> ""' in _g9_body()
 
     def test_no_bare_tolower_on_attributed_to_or_malware_family_in_match_clauses(self):
         """Regression pin: bare ``toLower(m.attributed_to)`` (without

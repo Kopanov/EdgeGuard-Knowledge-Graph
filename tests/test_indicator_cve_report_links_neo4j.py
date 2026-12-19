@@ -8,6 +8,11 @@ indicators of type CVE and one in ``cve_references``): the OTX collector's items
 attributes, the sync's items and report-scoped rows, and ``Neo4jClient.create_misp_relationships_batch``;
 then it reads the links.
 
+2026-12-19 (S2c, build spec S2-6): the link compiler's K7 (``link_kinds``) writes the link from the report links of
+one OTX report node; the sync's builder writes no row for it and the relationship writer drops one. The chain here
+now ends in the report nodes the sync writes for the parsed items (``ThreatReport`` with ``REPORTS_INDICATOR`` and
+``REPORTS_CVE``, one per pulse an item names) and K7's compile, as the sync's settle and the build's step 2d run it.
+
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``,
 writes only nodes labelled ``EdgeGuardIT`` (the Indicator and CVE nodes the links MATCH exist
 beforehand with the label), refuses any other node.
@@ -40,6 +45,8 @@ from test_indicator_cve_report_links import (  # noqa: E402  (the realistic puls
     _collect,
 )
 
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
 import neo4j_client  # noqa: E402
 from node_identity import canonicalize_merge_key  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -66,13 +73,50 @@ def _parsed(*pulses: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _rows(parsed: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The sync's Indicator -> CVE rows for *parsed* (one event): the only rows this module writes."""
+    """The sync's Indicator -> CVE rows for *parsed* (one event): none since S2c."""
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     return [
         r
         for r in syncer._build_cross_item_relationships(parsed)
         if r["rel_type"] == "INDICATES" and r["to_type"] == "CVE"
     ]
+
+
+def _report_links(driver, parsed: List[Dict[str, Any]], event_id: str) -> None:
+    """The report nodes of the pulses *parsed* names, with their links to the items each pulse lists (the
+    collector's ``pulse_id`` and ``report_ids``); a node the graph does not hold gets no link."""
+    members: Dict[str, List[tuple]] = {}
+    for item in parsed:
+        if item.get("indicator_type"):
+            key = ("Indicator", "value", canonicalize_merge_key("Indicator", item)["value"])
+        elif item.get("cve_id"):
+            key = ("CVE", "cve_id", item["cve_id"])
+        else:
+            continue
+        for pulse in {item.get("pulse_id"), *(item.get("report_ids") or [])} - {None}:
+            members.setdefault(f"alienvault_otx:{pulse}", []).append(key)
+    with driver.session() as session:
+        for ref, keys in sorted(members.items()):
+            session.run(
+                f"MERGE (r:ThreatReport:{LABEL} {{record_ref: $ref}}) "
+                "SET r.tlp = 'white', r.misp_event_ids = apoc.coll.toSet(coalesce(r.misp_event_ids, []) + [$e])",
+                ref=ref,
+                e=event_id,
+            ).consume()
+            for label, prop, value in keys:
+                rel = "REPORTS_INDICATOR" if label == "Indicator" else "REPORTS_CVE"
+                session.run(
+                    f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $ref}}), (n:{label}:{LABEL} {{{prop}: $v}}) "
+                    f"MERGE (r)-[:{rel} {{edgeguard_managed: true}}]->(n)",
+                    ref=ref,
+                    v=value,
+                ).consume()
+
+
+def _compile(client) -> Any:
+    result = lc.compile_kind(client, link_kinds.K7, {"link_levels": client.read_link_levels()})
+    assert result.ok, result
+    return result
 
 
 @pytest.fixture
@@ -118,8 +162,27 @@ def _links(driver) -> Dict[tuple, Dict[str, Any]]:
         return {(r["value"], r["cve"]): dict(r) for r in rows}
 
 
+def test_the_builder_writes_no_row_and_the_writer_drops_one(client, raw_driver):
+    assert _rows(client.parsed) == []
+    row = {
+        "rel_type": "INDICATES",
+        "from_type": "Indicator",
+        "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-21887"},
+        "confidence": 0.6,
+        "match_type": "otx_pulse",
+        "source": "alienvault_otx",
+        "source_refs": [f"alienvault_otx:{PULSE_A}"],
+        "misp_event_id": EVENT["id"],
+    }
+    client.create_misp_relationships_batch([row], source_id="misp")
+    assert _links(raw_driver) == {}
+
+
 def test_the_report_links_are_written_with_their_label_and_provenance(client, raw_driver):
-    client.create_misp_relationships_batch(_rows(client.parsed), source_id="misp")
+    _report_links(raw_driver, client.parsed, EVENT["id"])
+    _compile(client)
     links = _links(raw_driver)
     a_values = {
         "203.0.113.17",
@@ -152,18 +215,19 @@ def test_the_report_links_are_written_with_their_label_and_provenance(client, ra
 
 
 def test_a_cve_without_a_node_gets_no_node_and_no_link(client, raw_driver):
-    rows = _rows(client.parsed)
-    assert any(r["to_key"]["cve_id"] == "CVE-2025-0282" for r in rows), "the pulse's cve_references CVE has rows"
-    client.create_misp_relationships_batch(rows, source_id="misp")
+    assert any(i.get("cve_id") == "CVE-2025-0282" for i in client.parsed), "the pulse's cve_references CVE is an item"
+    _report_links(raw_driver, client.parsed, EVENT["id"])
+    _compile(client)
     with raw_driver.session() as session:
         assert session.run("MATCH (c:CVE {cve_id: 'CVE-2025-0282'}) RETURN count(c) AS c").single()["c"] == 0
         assert session.run("MATCH (c:CVE) RETURN count(c) AS c").single()["c"] == len(CVES_IN_GRAPH)
 
 
 def test_a_second_write_and_a_second_report_add_to_the_lists(client, raw_driver):
-    client.create_misp_relationships_batch(_rows(client.parsed), source_id="misp")
+    _report_links(raw_driver, client.parsed, EVENT["id"])
+    _compile(client)
     before = _links(raw_driver)
-    client.create_misp_relationships_batch(_rows(client.parsed), source_id="misp")
+    assert _compile(client).stats["written"] == 0
     assert _links(raw_driver) == before, "a second write repeats nothing"
 
     # A later pulse names the same indicator and CVE (another event): the link names both reports.
@@ -173,9 +237,8 @@ def test_a_second_write_and_a_second_report_add_to_the_lists(client, raw_driver)
         {"id": 31, "indicator": "203.0.113.17", "type": "IPv4"},
         {"id": 32, "indicator": "CVE-2024-21887", "type": "CVE"},
     ]
-    later_rows = _rows([dict(i, misp_event_id="4200") for i in _parsed(later)])
-    assert len(later_rows) == 1
-    client.create_misp_relationships_batch(later_rows, source_id="misp")
+    _report_links(raw_driver, _parsed(later), "4200")
+    _compile(client)
     link = _links(raw_driver)[("203.0.113.17", "CVE-2024-21887")]
     assert sorted(link["refs"]) == sorted([f"alienvault_otx:{PULSE_A}", "alienvault_otx:6a2f5e4a9d3c6b7a80912345"])
     assert sorted(link["events"]) == sorted([EVENT["id"], "4200"])
@@ -183,7 +246,8 @@ def test_a_second_write_and_a_second_report_add_to_the_lists(client, raw_driver)
 
 
 def test_no_exploits_link_is_written(client, raw_driver):
-    client.create_misp_relationships_batch(_rows(client.parsed), source_id="misp")
+    _report_links(raw_driver, client.parsed, EVENT["id"])
+    _compile(client)
     with raw_driver.session() as session:
         assert session.run("MATCH ()-[r:EXPLOITS]->() RETURN count(r) AS c").single()["c"] == 0
 
@@ -195,7 +259,8 @@ def test_the_stix_bundles_carry_the_links_as_related_to(client, raw_driver):
 
     from stix_exporter import StixExporter
 
-    client.create_misp_relationships_batch(_rows(client.parsed), source_id="misp")
+    _report_links(raw_driver, client.parsed, EVENT["id"])
+    _compile(client)
     exporter = StixExporter(client)
     indicator_bundle = exporter.export_indicator("203.0.113.17")
     cve_bundle = exporter.export_cve("CVE-2024-21887", depth=1)

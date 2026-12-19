@@ -81,8 +81,10 @@ def writer_steps() -> List[Tuple[str, str]]:
         build_relationships.build_relationships()
     finally:
         mp.undo()
-    # 19 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query.
-    assert len(steps) == 19
+    # 16 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; 2026-12-19 (S2c, build
+    # spec S2-9): steps 2d, 9 and 9b are the link compiler's (``_compile_kinds_step``), which this double, without
+    # strict reads, does not run.
+    assert len(steps) == 16
     return steps
 
 
@@ -282,16 +284,19 @@ def test_cvss_coverage_verdict(judged, scored, verdict):
 
 
 def test_family_statement_judges_the_links_step_9_writes(writer_steps):
-    """Step 9 MERGEs ``INDICATES`` to the nodes ``$family_targets`` names for the stored label and stamps
-    ``malware_family`` on every write; the statement looks the same label up in the same map and looks for that
-    label on the link."""
-    outer, inner = _step(writer_steps, "UNWIND coalesce($family_targets[i.malware_family], []) AS mname")
-    assert outer.startswith("MATCH (i:Indicator) WHERE i.malware_family IS NOT NULL ")
+    """Step 9 (2026-12-19, S2c: K6's generator ``g9`` in the link compiler) links ``INDICATES`` to the nodes
+    ``$family_targets`` names for the stored label and gives each assertion the label ``malware_family``; the statement
+    looks the same label up in the same map and looks for that label on the link."""
+    import link_compiler as lc
+    import link_kinds
+
+    assert not any("$family_targets" in inner for _outer, inner in writer_steps), "no build step of its own"
+    (g9,) = [g.body for g in lc.get_kind(link_kinds.K6).generators if g.gid == "g9"]
     assert (
-        "MATCH (m:Malware {name: mname}) MERGE (i)-[r:INDICATES]->(m) ON CREATE SET r.created_at = datetime() SET "
-        in inner
+        "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name MATCH (e:Malware {name: _k6g_name})"
+        in g9
     )
-    assert 'r.match_type = "malware_family"' in inner.split("ON CREATE SET r.created_at = datetime() SET ", 1)[1]
+    assert 'label: "malware_family"' in g9
 
     statement = gsc.FAMILY_INDICATES_COMPLETE_QUERY
     assert statement.startswith("MATCH (i:Indicator) WHERE i.malware_family IN keys($family_targets) ")

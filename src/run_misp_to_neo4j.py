@@ -26,7 +26,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +36,7 @@ import urllib3
 
 import country_codes
 import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
+import link_compiler  # 2026-12-19 (S2c): the settle compiles the kinds of the link compiler
 import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``record_tlps``)
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
@@ -51,7 +52,6 @@ from attack_values import AttackValue, attack_object_id, looks_like_attack_value
 from canonical_threat_actors import (
     CanonicalReference,
     ReferenceUnavailable,
-    actor_identities,
     load_canonical_reference,
 )
 
@@ -464,15 +464,6 @@ def _event_tags_of(event: Any) -> List[str]:
     return _event_tag_names(event) if isinstance(event, dict) else []
 
 
-def _item_report_ids(item: Dict[str, Any]) -> set:
-    """Report ids an item belongs to, normalised like ``_build_cross_item_relationships``."""
-    ids = set()
-    for report_id in [item.get("pulse_id")] + list(item.get("report_ids") or []):
-        if isinstance(report_id, str) and report_id.strip():
-            ids.add(report_id.strip())
-    return ids
-
-
 def attribute_record_key(attr: Dict[str, Any], event_id: Any) -> Tuple[str, bool]:
     """The record key of one MISP attribute (2026-12-19, S1b, build spec 0.2.1) and whether it is its uuid.
 
@@ -487,24 +478,6 @@ def attribute_record_key(attr: Dict[str, Any], event_id: Any) -> Tuple[str, bool
         return uuid, True
     key = f"{str(event_id or '').strip()}/{str(attr.get('id') or '').strip()}"
     return (key if link_records.is_record_key(key) else ""), False
-
-
-def _event_order_key(full_event: Dict[str, Any]) -> Callable[[Dict[str, Any]], int]:
-    """Sort key giving a parsed item its attribute's position in *full_event* (2026-10-18).
-
-    An incremental run builds the report-scoped links from the changed items followed by the unchanged
-    items of their reports. Sorted by this key they are back in event order, so the per-report caps of
-    ``_build_cross_item_relationships`` pick the same items as a full sync, whichever attributes changed.
-    An item is found by ``misp_attribute_id`` (the attribute uuid); one not in the event sorts last.
-    """
-    positions: Dict[str, int] = {}
-    for index, attr in enumerate(coerce_misp_attribute_list(full_event.get("Attribute"))):
-        # 2026-12-19 (S1b): the item's ``misp_attribute_id`` is the attribute's record key (``attribute_record_key``)
-        attr_key, _is_uuid = attribute_record_key(attr, full_event.get("id"))
-        if attr_key:
-            positions.setdefault(attr_key, index)
-    missing = len(positions)
-    return lambda item: positions.get(str(item.get("misp_attribute_id") or ""), missing)
 
 
 # Outcome of the last index listing (read by ``fetch_edgeguard_events`` to record it in the run
@@ -1240,6 +1213,11 @@ def _row_fact(a: str, rel: Mapping[str, Any], kind: str, feed: str, level: str, 
     }
 
 
+def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
+    """A link row's ``(type, start label, end label)`` (``link_tlp.Kind``)."""
+    return (str(rel.get("rel_type") or ""), str(rel.get("from_type") or ""), str(rel.get("to_type") or ""))
+
+
 def _tag_facts(record: Optional[Mapping[str, Any]], relationships: List[Dict]) -> List[Dict[str, Any]]:
     """The facts of an item's tag rows (2026-12-19, S1b, build spec 0.2.3, S1-4.1): one per row marked
     ``TAG_FACT_KEY`` (the mark is taken off every row), keyed by the item's record ``a``, with its level ``l`` (the
@@ -1526,13 +1504,6 @@ def _sync_min_events() -> int:
         return _SYNC_MIN_EVENTS_DEFAULT
     return value
 
-
-# The feed named in ``r.sources`` on relationships built from items that share the same
-# source report (today: the OTX pulse; the evidence label is ``otx_pulse``). Replaces the
-# pre-2026-10 whole-event ``misp_cooccurrence`` edges — see
-# ``_build_cross_item_relationships``. Until 2026-10 this held the label ``otx_pulse``
-# itself, so no relationship named the feed.
-_REPORT_SCOPED_SOURCE_ID = "alienvault_otx"
 
 # Cap how many exception-failed events we retry. Beyond this, MISP is almost
 # certainly broken and retrying more events just burns wall-clock against the
@@ -2398,9 +2369,6 @@ class MISPToNeo4jSync:
             # Items no merge path accepts (unknown type, indicator without a value); reported in
             # the run summary, counted neither as successes nor as errors.
             "items_unroutable": 0,
-            # 2026-10: OTX pulses naming several actors, whose malware was therefore not attributed
-            # to them (``_build_cross_item_relationships``).
-            "reports_with_several_actors": 0,
             # 2026-10-20: ``text`` attributes that start like an ATT&CK id but hold no valid one (a value
             # MISP's Import Regexp rules rewrote), skipped with an [ATTACK-VALUE] warning.
             "attack_values_skipped": 0,
@@ -3607,77 +3575,30 @@ class MISPToNeo4jSync:
                     cves.append(match.group(1).upper())
         return cves
 
-    # Report-scoped linking (2026-10 fresh-baseline PR). An OTX pulse is the
-    # only "report" unit the pipeline currently carries end to end, so these
-    # are the only relationship kinds derived from co-membership.
-    _REPORT_LINK_CONFIDENCE = 0.6
-    _REPORT_LINK_MATCH_TYPE = "otx_pulse"
-    _MAX_REPORT_INDICATORS = 2000
-    _MAX_REPORT_MALWARE = 50
-    # 2026-10-18: the CVEs of one report an indicator is linked to, under the rule of the malware cap.
-    _MAX_REPORT_CVES = 50
-    _MAX_REPORT_ACTORS = 10
-
-    def _build_cross_item_relationships(
-        self, items: List[Dict], reports: Optional[set] = None, event_tags: Optional[List[str]] = None
-    ) -> List[Dict]:
+    def _build_cross_item_relationships(self, items: List[Dict], event_tags: Optional[List[str]] = None) -> List[Dict]:
         """
-        Build report-scoped relationships between items from **exactly one** MISP event.
+        Build the zone relationships of the items of **exactly one** MISP event.
 
         **Contract (do not violate):** ``items`` must be the parsed rows for a **single**
         ``full_event`` only — e.g. in ``run()``: ``_dedupe_parsed_items(event_items)``
         where ``event_items`` came from that event's attributes only.
 
-        **2026-10 change (fresh-baseline PR, finding F1 of the ResilMesh conformance
-        check):** whole-event pairing was removed. EdgeGuard MISP events are
-        per-source, per-day buckets (``EdgeGuard-<source>-<date>``), so linking every
-        indicator to every malware and every malware to every actor in the same event
-        asserted relationships no source had made (e.g. one malware attributed to 152
-        actors, median 91). Items are now paired only when they come from the **same
-        source report** — today that is the OTX pulse (``item["pulse_id"]``), which the
-        OTX collector carries on indicators, malware and actors and the MISP writer
-        round-trips. Items without a report id are never paired.
-
         Relationship kinds produced:
-        - Indicator -> INDICATES -> Malware          (same pulse; ``match_type`` ``otx_pulse``, 0.6)
-        - Indicator -> INDICATES -> CVE              (same pulse; ``otx_pulse``, 0.6; 2026-10-18): the
-          indicator and the CVE are named in the same report, the same evidence as the Malware row. It
-          never says that the indicator exploits the CVE (``EXPLOITS`` is the indicator's own CVE tag,
-          ``build_relationships`` steps 3a / 3b). The CVE node is matched by ``cve_id``, never created.
-        - Malware -> ATTRIBUTED_TO -> ThreatActor    (same pulse, when the actors it names are one actor;
-          ``otx_pulse``, 0.6). A pulse that names several actors does not say which malware is whose
-          (2026-10): its malware is attributed to none of them. The aliases of one actor count as one
-          (``canonical_threat_actors.actor_identities``). The OTX collector judges the pulse's whole
-          adversary list and marks such a pulse on its items (``several_actor_pulses``, or
-          ``several_actor_pulses_by_name`` when it judged by name without the reference); items
-          written without the mark are judged by the actors the event carries.
         - Indicator -> TARGETS -> Sector, Vulnerability -> AFFECTS -> Sector
-          (from each item's own ``zone``; unchanged)
+          (from each item's own ``zone``)
 
-        Every row names its feed (``source``) and the feed's record ids (``source_refs``):
-        report rows the OTX pulse (``alienvault_otx:<pulse id>``), zone rows the item's own
-        feed and record ids.
+        Every row names the item's own feed (``source``) and record ids (``source_refs``).
 
-        No longer produced here: ThreatActor -> EMPLOYS_TECHNIQUE (comes from the node's
-        ``uses_techniques`` and, 2026-11-30, the report links in ``build_relationships``),
-        Indicator -> EXPLOITS (only the indicator's own ``cve_id`` tag asserts that; see
-        ``build_relationships`` Q3).
-
-        Caps per report: ``_MAX_REPORT_INDICATORS`` indicators, ``_MAX_REPORT_MALWARE`` malware,
-        ``_MAX_REPORT_CVES`` CVEs and ``_MAX_REPORT_ACTORS`` actors, the first ones in the order of
-        ``items``; a cap that applies is logged. The callers pass the items in event order, an
-        incremental run too (``_event_order_key``), so a full and an incremental sync pair the same items.
-
-        An incremental run passes ``reports``, the reports of its changed items: only those are grouped.
-        The build input holds every item of them (the changed items and the unchanged items that share a
-        report with one), but of another report only the items that also belong to one of those, and
-        cut at the caps such a partial report could keep an item a full sync does not link.
+        No longer produced here: the links two items share a report for. 2026-12-19 (S2c, build spec S2-6):
+        ``Indicator -> INDICATES -> Malware``, ``Indicator -> INDICATES -> CVE`` and ``Malware -> ATTRIBUTED_TO ->
+        ThreatActor`` are written by the link compiler only (``link_kinds``: from the report links, the items'
+        records and facts), in the sync's settle and in the relationship build; with them went the per-report caps
+        and the unchanged attributes an incremental run parsed as report context. ThreatActor ->
+        EMPLOYS_TECHNIQUE comes from the node's ``uses_techniques`` and the report links in
+        ``build_relationships``; Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
 
         Args:
             items: Parsed items for **one** event only.
-            reports: The report ids to group (incremental run); None groups every report of ``items``.
-                The zone rows are built for every item except those marked ``report_context``
-                (unchanged attributes of an incremental run that join only the report-scoped build).
             event_tags: The event's tag names (2026-11-29): with the items' ``tlp``, they give each row its
                 provisional level (``_link_row_level``).
 
@@ -3695,165 +3616,10 @@ class MISPToNeo4jSync:
                 _evt_id = str(_eid)
                 break
 
-        # Group by source report. Only OTX pulses carry a report id today. An item
-        # de-duplicated within the event keeps the other pulses it appeared in under
-        # ``report_ids`` (see ``_dedupe_parsed_items``), so it joins every one of them.
-        by_report: Dict[str, Dict[str, List[Dict]]] = {}
-        for item in items:
-            candidate_ids = [item.get("pulse_id")] + list(item.get("report_ids") or [])
-            for report_id in candidate_ids:
-                if not report_id or not isinstance(report_id, str):
-                    continue
-                report_id = report_id.strip()
-                if not report_id or (reports is not None and report_id not in reports):
-                    continue
-                bucket = by_report.setdefault(
-                    report_id, {"indicators": [], "malware": [], "actors": [], "cves": [], "all": []}
-                )
-                bucket["all"].append(item)
-                if item.get("indicator_type") or item.get("type") == "indicator":
-                    if item.get("value"):
-                        bucket["indicators"].append(item)
-                elif item.get("type") == "malware" and item.get("name"):
-                    bucket["malware"].append(item)
-                elif item.get("type") == "actor" and item.get("name"):
-                    bucket["actors"].append(item)
-                elif item.get("type") == "vulnerability":
-                    # 2026-10-18: a CVE the report names (an OTX indicator of type CVE or a pulse's
-                    # ``cve_references`` item, both a MISP ``vulnerability`` attribute), once per report.
-                    cve_id = resolve_vulnerability_cve_id(item)
-                    if cve_id and cve_id not in bucket["cves"]:
-                        bucket["cves"].append(cve_id)
-
-        for report_id, bucket in by_report.items():
-            # The report is the record behind every link of this bucket (``alienvault_otx:<pulse>``).
-            _report_ref = format_source_ref(_REPORT_SCOPED_SOURCE_ID, report_id)
-            report_refs = [_report_ref] if _report_ref else []
-            indicators = bucket["indicators"]
-            malware_items = bucket["malware"]
-            actors = bucket["actors"]
-            if len(indicators) > self._MAX_REPORT_INDICATORS:
-                logger.info(
-                    "Report %s: capping indicators %s -> %s for report-scoped linking",
-                    report_id,
-                    len(indicators),
-                    self._MAX_REPORT_INDICATORS,
-                )
-                indicators = indicators[: self._MAX_REPORT_INDICATORS]
-            if len(malware_items) > self._MAX_REPORT_MALWARE:
-                logger.info(
-                    "Report %s: capping malware %s -> %s", report_id, len(malware_items), self._MAX_REPORT_MALWARE
-                )
-                malware_items = malware_items[: self._MAX_REPORT_MALWARE]
-            if len(actors) > self._MAX_REPORT_ACTORS:
-                logger.info("Report %s: capping actors %s -> %s", report_id, len(actors), self._MAX_REPORT_ACTORS)
-                actors = actors[: self._MAX_REPORT_ACTORS]
-            cve_ids = bucket["cves"]
-            if len(cve_ids) > self._MAX_REPORT_CVES:
-                logger.info("Report %s: capping CVEs %s -> %s", report_id, len(cve_ids), self._MAX_REPORT_CVES)
-                cve_ids = cve_ids[: self._MAX_REPORT_CVES]
-
-            # Indicator -> Malware (INDICATES): the pulse lists these IOCs under these
-            # malware families.
-            for indicator in indicators:
-                for malware in malware_items:
-                    relationships.append(
-                        {
-                            "_item_levels": _row_item_levels(indicator, malware),
-                            "rel_type": "INDICATES",
-                            "from_type": "Indicator",
-                            "from_key": {
-                                "value": indicator.get("value"),
-                                "indicator_type": indicator.get("indicator_type", "unknown"),
-                            },
-                            "to_type": "Malware",
-                            "to_key": {"name": malware["name"]},
-                            "confidence": self._REPORT_LINK_CONFIDENCE,
-                            "match_type": self._REPORT_LINK_MATCH_TYPE,
-                            "report_id": report_id,
-                            "source": _REPORT_SCOPED_SOURCE_ID,
-                            "source_refs": report_refs,
-                            "misp_event_id": _evt_id,
-                        }
-                    )
-
-            # Indicator -> CVE (INDICATES, 2026-10-18): the pulse names these IOCs and these CVEs. The
-            # same evidence as the Malware rows above ("named in the same report"); EXPLOITS stays the
-            # indicator's own CVE claim.
-            for indicator in indicators:
-                for cve_id in cve_ids:
-                    relationships.append(
-                        {
-                            "_item_levels": _row_item_levels(indicator),
-                            "rel_type": "INDICATES",
-                            "from_type": "Indicator",
-                            "from_key": {
-                                "value": indicator.get("value"),
-                                "indicator_type": indicator.get("indicator_type", "unknown"),
-                            },
-                            "to_type": "CVE",
-                            "to_key": {"cve_id": cve_id},
-                            "confidence": self._REPORT_LINK_CONFIDENCE,
-                            "match_type": self._REPORT_LINK_MATCH_TYPE,
-                            "report_id": report_id,
-                            "source": _REPORT_SCOPED_SOURCE_ID,
-                            "source_refs": report_refs,
-                            "misp_event_id": _evt_id,
-                        }
-                    )
-
-            # Malware -> ThreatActor (ATTRIBUTED_TO): the pulse names an adversary for
-            # these malware families. Only when the actors it names are one actor (2026-10): a pulse
-            # naming several does not say which family is whose (on the hosted graph of 2026-10-15,
-            # 515 of 3,727 such links came from 29 pulses naming 2 to 7 actors). The OTX collector
-            # decides it on the pulse's whole adversary list and records the pulse in
-            # ``several_actor_pulses`` on every item of it: MISP drops an actor or family it already
-            # holds, so this event may carry only some of the pulse's actors. For items written before
-            # that field existed, the actors of the bucket are judged (all of them, before the cap).
-            if malware_items and bucket["actors"]:
-                # 2026-10: a mark judged by name (the collector had no canonical reference) counts too.
-                several = any(
-                    report_id in (item.get("several_actor_pulses") or [])
-                    or report_id in (item.get("several_actor_pulses_by_name") or [])
-                    for item in bucket["all"]
-                )
-                if not several:
-                    names = [a.get("name") for a in bucket["actors"]]
-                    several = len(actor_identities(names, self._report_actor_reference())) > 1
-                if several:
-                    self.stats["reports_with_several_actors"] += 1
-                    logger.info(
-                        "[ATTRIBUTION] report %s names several actors: its malware is attributed to none of them",
-                        report_id,
-                    )
-                    actors = []
-            for malware in malware_items:
-                for actor in actors:
-                    relationships.append(
-                        {
-                            "_item_levels": _row_item_levels(malware, actor),
-                            "rel_type": "ATTRIBUTED_TO",
-                            "from_type": "Malware",
-                            "from_key": {"name": malware["name"]},
-                            "to_type": "ThreatActor",
-                            "to_key": {"name": actor["name"]},
-                            "confidence": self._REPORT_LINK_CONFIDENCE,
-                            "match_type": self._REPORT_LINK_MATCH_TYPE,
-                            "report_id": report_id,
-                            "source": _REPORT_SCOPED_SOURCE_ID,
-                            "source_refs": report_refs,
-                            "misp_event_id": _evt_id,
-                        }
-                    )
-
         # Build sector relationships from zone tags. Canonical edges:
         #   Indicator     → Sector  via TARGETS
         #   Vulnerability → Sector  via AFFECTS  (PR #33 round 12)
-        # An unchanged attribute that joins only the report-scoped build (``report_context``, incremental
-        # runs) gets none: its sector links were written with its node (``_same_report_context``).
         for item in items:
-            if item.get("report_context"):
-                continue
             zones = item.get("zone", [])
             if isinstance(zones, str):
                 zones = [zones]
@@ -4037,12 +3803,16 @@ class MISPToNeo4jSync:
                 record[TOOL_SECTOR_DROPPED_KEY] = dropped
         # 2026-12-19 (S1b, build spec 0.2.3, S1-4.1 and S1-4.3): the attribute's tag rows as facts on the node's edge
         # to its feed (the node writer stores them in the same write), and a curated attribute's claims as facts on
-        # the subject's edges to the curated sources (``Neo4jClient.merge_curated_claim_facts``). The link rows stay.
+        # the subject's edges to the curated sources (``Neo4jClient.merge_curated_claim_facts``). The link rows of
+        # the other kinds stay; 2026-12-19 (S2c, build spec S2-6): those of the kinds the link compiler writes
+        # (``link_tlp.COMPILED_KINDS``: a malware's actor tag, an indicator's malware tags, a curated attribution)
+        # are facts only, the compiler writes their links from the facts.
         facts = _tag_facts(record, relationships)
         if record is not None:
             item["facts"] = facts
         if item.get("curated"):
             item["curated_facts"] = _curated_claim_facts(item, relationships)
+        relationships = [rel for rel in relationships if _row_kind_key(rel) not in link_tlp.COMPILED_KINDS]
         return item, relationships
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
@@ -6298,6 +6068,26 @@ class MISPToNeo4jSync:
         )
         return levels
 
+    def _read_run_start(self) -> Any:
+        """The run start on Neo4j's clock (2026-12-19, S2c; ``link_compiler.read_run_start``), or None when the client
+        has no strict reads (a test double) or the read failed: the settle then has no touched nodes and fails
+        (``[LINK-TLP-FAILED] stage=touched``), closing nothing."""
+        neo4j = getattr(self, "neo4j", None)
+        if not callable(getattr(neo4j, "run_strict", None)):
+            return None
+        try:
+            return link_compiler.read_run_start(neo4j)
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            logger.warning("[LINK-TLP] the run start could not be read from Neo4j: %s", type(exc).__name__)
+            return None
+
+    def _note_report_refs_relinked(self, refs: Iterable[str]) -> None:
+        """Keep the refs of the report records whose links this run wrote, rebuilt or deleted, their nodes included
+        (2026-12-19, S2c): the settle visits the ends of their report links and the own compiled links that cite
+        them (``link_compiler.read_touched``)."""
+        kept: Set[str] = self.__dict__.setdefault("_report_refs_relinked", set())
+        kept.update(str(r) for r in refs if r)
+
     def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
         """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
         ``[LINK-TLP-FAILED] stage=<levels|visit|stamp> <error type>`` (and the link type of a visit), never a
@@ -6310,23 +6100,28 @@ class MISPToNeo4jSync:
             logger.error("[LINK-TLP-FAILED] stage=%s %s", stage, error_type)
 
     def _settle_link_tlp(self) -> None:
-        """The settler (2026-11-29, build spec L1-6): carry each report record's current level to the feed and
-        campaign links that cite it. Runs once per sync, after the report phase and before the sector labels, in a
-        full and in an incremental run alike.
+        """The settle (2026-11-29, build spec L1-6; 2026-12-19, S2c, build spec 0.7 and S2-8): carry each report
+        record's current level to the feed and campaign links that cite it, and compile the kinds of the link compiler
+        (``link_tlp.COMPILED_KINDS``) over the nodes the run touched. Runs once per sync, after the report phase and
+        before the sector labels, in a full and in an incremental run alike.
 
         1. Read again, after the report phase: the levels map (``Neo4jClient.read_link_levels``: a report node the
            reconcile deleted this run is now missing, so its ref counts as amber), the report nodes whose level was not
            yet carried to their links (``read_link_tlp_changed``: the stamp ``link_tlp_settled`` differs from ``tlp``),
            and, for each report feed without report nodes, whether it has refs: such a feed is logged
            ``[LINK-TLP-NO-REPORT-NODES]`` (ERROR) and its refs keep their write level.
-        2. Visit (``Neo4jClient.settle_link_tlp``) every feed and campaign link with a restricted R entry or a ref of a
-           changed node or a missing ref in ``source_refs``: each R ref takes its level from the map and moves between
-           the lists; ``sources``, the events and ``tlp`` follow. F and C entries are never re-levelled.
-        3. Stamp the changed nodes and every node without a stamp (``stamp_link_tlp_settled``), only when every type
-           was settled.
+        2. Visit (``Neo4jClient.settle_link_tlp``) every feed and campaign link of the kinds the compiler does not
+           write with a restricted R entry or a ref of a changed node or a missing ref in ``source_refs``: each R ref
+           takes its level from the map and moves between the lists; ``sources``, the events and ``tlp`` follow. F and
+           C entries are never re-levelled.
+        3. Compile the compiled kinds (``_settle_compiled_kinds``, ``link_compiler.settle_kinds``), each over its
+           visit set, in build order; a kind that fails does not stop the next.
+        4. Stamp the changed nodes and every node without a stamp (``stamp_link_tlp_settled``), only when every type
+           was settled and every compiled kind succeeded.
 
         A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
-        again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. The counts go to
+        again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. When the levels
+        map cannot be read, the compiled kinds close the own links of their visit sets (0.8). The counts go to
         ``stats`` (``link_tlp_*``) and one INFO line ``[LINK-TLP] settled ...``. A Neo4j client without the settler (a
         test double) is skipped."""
         neo4j = getattr(self, "neo4j", None)
@@ -6345,44 +6140,101 @@ class MISPToNeo4jSync:
             without_nodes = [feed for feed in levels.feeds_without_nodes if neo4j.report_feed_has_refs(feed) is True]
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("levels", type(exc).__name__)
+            self._settle_compiled_kinds(None, [], [])
             return
         for feed in without_nodes:
             logger.error("[LINK-TLP-NO-REPORT-NODES] %s: its refs keep their write level", feed)
         missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
         stats["link_tlp_missing_refs"] = missing
         visit = sorted(set(changed) | {ref for refs in levels.missing.values() for ref in refs})
+        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
+        l1_ok = True
         try:
             result = settle(levels, visit)
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("visit", type(exc).__name__)
+            result, l1_ok = None, False
+        if isinstance(result, LinkTlpSettleResult):
+            settled.update({str(k): int(v or 0) for k, v in result.settled.items()})
+            stats["link_tlp_refs_restricted"] = int(result.refs_restricted or 0)
+            stats["link_tlp_refs_opened"] = int(result.refs_opened or 0)
+            stats["link_tlp_unjoined"] = int(result.unjoined or 0)
+            for rel_type, error_type in result.failed:
+                self._link_tlp_failed("visit", error_type, rel_type)
+            l1_ok = not result.failed
+        elif l1_ok:
             return
-        if not isinstance(result, LinkTlpSettleResult):
-            return
-        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
-        settled.update({str(k): int(v or 0) for k, v in result.settled.items()})
+        compiled = self._settle_compiled_kinds(levels, visit, sorted(set(changed)))
+        for rel_type, n in compiled.items():
+            settled[rel_type] = settled.get(rel_type, 0) + n
         stats["link_tlp_links_settled"] = settled
-        stats["link_tlp_refs_restricted"] = int(result.refs_restricted or 0)
-        stats["link_tlp_refs_opened"] = int(result.refs_opened or 0)
-        stats["link_tlp_unjoined"] = int(result.unjoined or 0)
-        for rel_type, error_type in result.failed:
-            self._link_tlp_failed("visit", error_type, rel_type)
+        if result is None:
+            # The settler raised: its ERROR line stands alone (no summary of a settle that did not run).
+            return
         logger.info(
             "[LINK-TLP] settled %d link(s); %d ref(s) restricted; %d opened; %d missing ref(s) by feed (%s); "
             "%d link(s) without a stating report (fail closed); %d report-feed row(s) without a ref (attribute level)",
             sum(settled.values()),
-            stats["link_tlp_refs_restricted"],
-            stats["link_tlp_refs_opened"],
+            int(stats.get("link_tlp_refs_restricted", 0) or 0),
+            int(stats.get("link_tlp_refs_opened", 0) or 0),
             sum(missing.values()),
             ", ".join(f"{feed} {missing[feed]}" for feed in link_tlp.REPORT_FEEDS),
-            stats["link_tlp_unjoined"],
+            int(stats.get("link_tlp_unjoined", 0) or 0),
             int(stats.get("link_rows_report_feed_without_ref", 0) or 0),
         )
-        if result.failed:
+        if not l1_ok or self.__dict__.get("_compiled_settle_ok") is not True:
             return
         try:
             neo4j.stamp_link_tlp_settled(changed)
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("stamp", type(exc).__name__)
+
+    def _settle_compiled_kinds(
+        self, levels: Optional["link_tlp.LinkLevels"], refs: List[str], changed: List[str]
+    ) -> Dict[str, int]:
+        """Compile the link compiler's kinds over the nodes the run touched (2026-12-19, S2c, build spec 0.7, S2-8):
+        ``link_compiler.settle_kinds`` with the levels map (None when it could not be read: each kind closes the own
+        links of its visit set), the run start (``_run_start``), *refs* (the changed and missing report refs) and, as
+        the report refs whose own links are visited, the refs whose level changed (*changed*), the missing refs and
+        the refs whose links the run wrote or deleted (``_report_refs_relinked``); input health from this run's report
+        phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` / ``stage=compile``
+        with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links written, deleted or
+        closed per link type. A Neo4j client without strict reads (a test double) compiles nothing."""
+        self._compiled_settle_ok = True
+        neo4j = getattr(self, "neo4j", None)
+        if not callable(getattr(neo4j, "run_strict", None)):
+            return {}
+        # The missing refs (in *refs*) too: a report deleted outside this run's memory leaves own links that cite it.
+        report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
+        try:
+            phase_failed = self.report_phase_failed_feeds()
+        except Exception:  # noqa: BLE001 — input health then comes from the graph (0.6.1)
+            phase_failed = None
+        result = link_compiler.settle_kinds(
+            neo4j,
+            levels,
+            run_start=self.__dict__.get("_run_start"),
+            refs=refs,
+            report_refs=report_refs,
+            report_phase_failed=phase_failed,
+        )
+        stats = self.__dict__.setdefault("stats", {})
+        if result.touched_failed:
+            # ``settle_kinds`` logged ``[LINK-TLP-FAILED] stage=touched``; it is counted here.
+            stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
+            self._compiled_settle_ok = False
+            return {}
+        out: Dict[str, int] = {}
+        for kind_result in result.results:
+            rel_type = kind_result.kind.split(":")[0]
+            n = kind_result.stats["written"] + kind_result.stats["deleted"] + kind_result.stats["closed"]
+            out[rel_type] = out.get(rel_type, 0) + n
+            if not kind_result.ok:
+                self._compiled_settle_ok = False
+                self._link_tlp_failed("compile", "/".join(kind_result.failed) or "failed", kind_result.kind)
+        stats["link_compile_touched"] = result.touched
+        stats["link_compile_visited"] = result.visited
+        return out
 
     def _note_report_levels(
         self,
@@ -6497,13 +6349,11 @@ class MISPToNeo4jSync:
         # Incremental run: write only the attributes changed since the window start. The
         # event index keeps whole events modified in the window; right after a baseline that
         # is every baseline event, and re-merging all of them made the "incremental" run as
-        # long as a full sync. Unchanged attributes are kept only as report-scoped context.
-        context_attrs: List = []
+        # long as a full sync. 2026-12-19 (S2c): the unchanged attributes are not parsed (they were the report
+        # context of the links the link compiler now writes from the graph).
         since = self._attribute_filter_since()
         if since is not None:
-            changed: List = []
-            for attr in attributes:
-                (changed if _attribute_changed_since(attr, since) else context_attrs).append(attr)
+            changed: List = [attr for attr in attributes if _attribute_changed_since(attr, since)]
             logger.info(
                 "Event %s: %s of %s attributes changed since %s",
                 event_id,
@@ -6525,10 +6375,10 @@ class MISPToNeo4jSync:
                 attr_count,
                 self._ATTR_PAGE_SIZE,
             )
-            return self._process_large_event_paged(event_id, full_event, attributes, context_attrs)
+            return self._process_large_event_paged(event_id, full_event, attributes)
 
         # Normal path: process all attributes in memory (small/medium events)
-        return self._process_event_attributes(event_id, full_event, attributes, context_attrs)
+        return self._process_event_attributes(event_id, full_event, attributes)
 
     def _attribute_filter_since(self) -> Optional[datetime]:
         """Window start for the per-attribute filter, or None for whole-event processing.
@@ -6544,34 +6394,8 @@ class MISPToNeo4jSync:
             return None
         return since
 
-    def _same_report_context(self, context_attrs: List, full_event: Dict, report_ids: set) -> List[Dict]:
-        """Parse unchanged attributes that share a report (OTX pulse) with a changed item.
-
-        They feed only the report-scoped cross-item build, so a new indicator still links to
-        older malware of the same pulse; they are not written to Neo4j again. Each is marked
-        ``report_context`` (2026-10-18): the cross-item build writes no link to a Sector for it, since
-        its sector links were written with its node, whose ``SOURCED_FROM`` edge records what its feed
-        stated; a row from the context alone could carry a label that edge does not record yet (a graph
-        kept across a change of the label rules).
-        """
-        if not context_attrs or not report_ids:
-            return []
-        context: List[Dict] = []
-        for attr in context_attrs:
-            item, _rels = self.parse_attribute(attr, full_event)
-            if item and _item_report_ids(item) & report_ids:
-                item["report_context"] = True
-                context.append(item)
-        return context
-
-    def _process_event_attributes(
-        self, event_id: str, full_event: Dict, attributes: List, context_attrs: Optional[List] = None
-    ) -> Tuple[int, int, int]:
-        """Process a list of attributes: parse → dedup → sync → relationships.
-
-        ``context_attrs`` (incremental runs) are unchanged attributes of the same event; the
-        ones sharing a report with a written item join only the cross-item build.
-        """
+    def _process_event_attributes(self, event_id: str, full_event: Dict, attributes: List) -> Tuple[int, int, int]:
+        """Process a list of attributes: parse → dedup → sync → relationships."""
         event_items: List[Dict] = []
         event_embedded_rels: List[Dict] = []
         # 2026-11-28: values left pending by an event that failed before it counted them are that event's (its
@@ -6599,21 +6423,7 @@ class MISPToNeo4jSync:
 
         unique_event_items = _dedupe_parsed_items(event_items)
 
-        # Type-based sampling inside _build_cross_item_relationships handles O(n²) risk.
-        cross_input = unique_event_items
-        changed_reports = set().union(*map(_item_report_ids, unique_event_items))
-        context = self._same_report_context(context_attrs, full_event, changed_reports)
-        self._flush_feed_fact_drops(event_id, count=False)  # the context is not written
-        cross_reports: Optional[set] = None
-        if context:
-            cross_input = _dedupe_parsed_items(unique_event_items + context)
-            # 2026-10-18: back in event order (the changed items came first) before the per-report caps.
-            cross_input.sort(key=_event_order_key(full_event))
-            # Only the reports of the changed items, whose items the input holds in full.
-            cross_reports = changed_reports
-        cross_rels = self._build_cross_item_relationships(
-            cross_input, reports=cross_reports, event_tags=_event_tags_of(full_event)
-        )
+        cross_rels = self._build_cross_item_relationships(unique_event_items, event_tags=_event_tags_of(full_event))
 
         logger.info(
             "Event %s: %s parsed -> %s unique items; %s embedded rel defs; %s cross-item rel defs",
@@ -6636,16 +6446,13 @@ class MISPToNeo4jSync:
         if event_embedded_rels:
             self._count_relationship_writes(self._create_relationships(event_embedded_rels, "misp"))
         if cross_rels:
-            # Every row names its own feed and record ids (``source`` / ``source_refs``):
-            # report-scoped rows the OTX pulse, zone rows the item's feed.
+            # Every row names its own feed and record ids (``source`` / ``source_refs``): the item's feed.
             self._count_relationship_writes(self._write_cross_item_relationships(cross_rels))
         self._flush_feed_fact_drops(event_id, drops=feed_fact_drops)
 
         return len(event_items), len(cross_rels), ev_errors
 
-    def _process_large_event_paged(
-        self, event_id: str, full_event: Dict, all_attributes: List, context_attrs: Optional[List] = None
-    ) -> Tuple[int, int, int]:
+    def _process_large_event_paged(self, event_id: str, full_event: Dict, all_attributes: List) -> Tuple[int, int, int]:
         """Process a large event by chunking its attributes into pages.
 
         Each chunk of ``_ATTR_PAGE_SIZE`` attributes is parsed, synced to Neo4j and discarded before
@@ -6663,42 +6470,26 @@ class MISPToNeo4jSync:
         total_errors = 0
         page_size = self._ATTR_PAGE_SIZE
 
-        # Lightweight accumulator for cross-item relationship building after all pages.
+        # Lightweight accumulator for the zone relationships built after all pages.
         # Stores only the fields needed by _build_cross_item_relationships (~100 bytes/item
-        # vs ~2KB/item for full parsed items).
+        # vs ~2KB/item for full parsed items). ``misp_event_id`` is the provenance stamp.
         _rel_items: List[Dict] = []
-        # 2026-10: ``pulse_id`` / ``report_ids`` are what report-scoped linking groups
-        # on, and ``misp_event_id`` is the provenance stamp — without them the
-        # large (paged) OTX events, which hold most of the data, produced no links.
         _REL_KEYS = (
             "type",
             "name",
-            "mitre_id",
             "tag",
             "indicator_type",
             "value",
-            "malware_family",
             "zone",
             "cve_id",
-            "pulse_id",
-            "report_ids",
             "source_refs",
             "misp_event_id",
-            # 2026-10: a pulse naming several actors attributes nothing; the OTX collector's mark
-            # is the only record of it once MISP has dropped some of the pulse's actors.
-            "several_actor_pulses",
-            "several_actor_pulses_by_name",
             # 2026-10-16 (sector evidence): what the feed stated and which record stated it; without them
             # the zone rows of a paged event labelled a CISA statement ``zone_classification`` at 0.5 and
             # cited every advisory, unlike the same attribute in a smaller event.
             "stated_zones",
             "stated_refs",
-            # 2026-10-18: an unchanged attribute of an incremental run that joins only the report-scoped
-            # build (``_same_report_context``): no sector rows.
-            "report_context",
-            # 2026-10-18: the attribute's uuid, which gives the item its place in the event (``_event_order_key``).
-            "misp_attribute_id",
-            # 2026-11-29: the item's level, which gives its report-scoped and zone rows their provisional level.
+            # 2026-11-29: the item's level, which gives its zone rows their provisional level.
             "tlp",
         )
         total_attrs = len(all_attributes)
@@ -6764,32 +6555,13 @@ class MISPToNeo4jSync:
         # 2026-11-28: the list-source values the event's pages did not lift, counted (one [FEED-FACT] line) once
         # the cross-item writes below have returned.
         feed_fact_drops = self._take_feed_fact_drops()
-        # Incremental run: unchanged items of the same reports join the cross-item build only.
-        _changed_reports = set().union(*map(_item_report_ids, _rel_items))
-        _context = self._same_report_context(context_attrs, full_event, _changed_reports)
-        self._flush_feed_fact_drops(event_id, count=False)  # the context is not written
-        _cross_reports: Optional[set] = None
-        for _item in _context:
-            _rel_items.append({k: _item.get(k) for k in _REL_KEYS if _item.get(k) is not None})
-        if _context:
-            # 2026-10-18: back in event order (the changed items came first) before the per-report caps.
-            _rel_items.sort(key=_event_order_key(full_event))
-            # Only the reports of the changed items, whose items the input holds in full.
-            _cross_reports = _changed_reports
-        del _context
-
-        # Build cross-item relationships across ALL pages (now that all nodes are in Neo4j).
+        # Build the zone relationships across ALL pages (now that all nodes are in Neo4j).
         # Uses the lightweight accumulator, not the full parsed items.
-        # Type-based sampling inside _build_cross_item_relationships handles O(n²) risk.
         cross_rels = []
         if _rel_items:
-            cross_rels = self._build_cross_item_relationships(
-                _rel_items, reports=_cross_reports, event_tags=_event_tags_of(full_event)
-            )
+            cross_rels = self._build_cross_item_relationships(_rel_items, event_tags=_event_tags_of(full_event))
             if cross_rels:
-                logger.info(
-                    "Event %s: building %s report-scoped relationships from all pages...", event_id, len(cross_rels)
-                )
+                logger.info("Event %s: building %s zone relationships from all pages...", event_id, len(cross_rels))
                 written = self._write_cross_item_relationships(cross_rels)
                 self._count_relationship_writes(written)
                 cross_rel_defs = len(cross_rels)
@@ -7181,6 +6953,7 @@ class MISPToNeo4jSync:
         if not plans:
             return set()
         neo4j = getattr(self, "neo4j", None)
+        self._note_report_refs_relinked(p.record_ref for p in plans)
         try:
             result = neo4j.write_report_links(plans, rebuild=rebuild)  # type: ignore[union-attr]
         except Exception as exc:  # noqa: BLE001 — every plan counts as failed; never logs the message
@@ -8060,6 +7833,7 @@ class MISPToNeo4jSync:
         neo4j = getattr(self, "neo4j", None)
         for (label, reason, event_id), refs in sorted(groups.items()):
             result = neo4j.delete_report_nodes(label, refs, reason, event_id=event_id)  # type: ignore[union-attr]
+            self._note_report_refs_relinked(result.deleted)
             source = source_of[label]
             deleted_by = stats["report_nodes_deleted"].setdefault(source, dict.fromkeys(REPORT_DELETE_REASONS, 0))
             deleted_by[reason] = deleted_by.get(reason, 0) + len(result.deleted)
@@ -8724,6 +8498,10 @@ class MISPToNeo4jSync:
         # take their level from it (a ref not in it is white). A failed read counts ``link_tlp_errors`` and the rows
         # keep their own provisional levels.
         self._link_levels = self._read_link_levels()
+        # 2026-12-19 (S2c, build spec 0.7.2): the run start on Neo4j's clock, read once at the start, for the settle's
+        # touched nodes (the writers set ``updated_at`` with ``datetime()``, so the Python clock is never compared).
+        self._run_start = self._read_run_start()
+        self._report_refs_relinked = set()
 
         # Initialized up-front so the accounting gauges always have a value
         # to read in the finally block — even on early-return or crash
@@ -8987,13 +8765,6 @@ class MISPToNeo4jSync:
                 "existing edges creates few)",
                 int(self.stats.get("relationships_created", 0) or 0),
             )
-            several_actors = int(self.stats.get("reports_with_several_actors", 0) or 0)
-            if several_actors:
-                logger.info(
-                    "Reports naming several actors, whose malware was attributed to none of them: %d "
-                    "(grep -F '[ATTRIBUTION]')",
-                    several_actors,
-                )
             curated_attached = int(self.stats.get("curated_claims_attached", 0) or 0)
             curated_unattached = int(self.stats.get("curated_claims_unattached", 0) or 0)
             if curated_attached or curated_unattached:

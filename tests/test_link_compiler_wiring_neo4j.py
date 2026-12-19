@@ -1,0 +1,583 @@
+"""The wiring of the link compiler on a real Neo4j (2026-12-19, build spec slice S2c: S2-6, S2-8, S2-9).
+
+The settle (``link_compiler.settle_kinds``, as the sync's ``_settle_link_tlp`` runs it) and the build's step 2d
+(``build_relationships._compile_kinds_step``) compile K5 ``ATTRIBUTED_TO`` Malware->ThreatActor, K6 ``INDICATES``
+Indicator->Malware and K7 ``INDICATES`` Indicator->CVE:
+
+* S2-T8: amber end to end per kind, through the settle and through the build: the stored link is the golden value;
+  no ref of a record above green is in ``source_refs``; the acceptance checks 17z1, 17z2, 18a, 18b, 18c, 18e and 18f
+  pass on the graph;
+* S2-T13: the settle's cases: 30% of a kind's nodes changed (all visited, the next build writes nothing); K5 when only
+  the actor's OTX record is re-tagged (the malware is visited); K5 when a pulse joins the several-actor set; a
+  deleted report's ends; the run start from Neo4j's clock with a skewed Python clock; the plan-pass scope (6 vs 600
+  lost of 100 visited among 10,000 own links, share 0.05, floor 0); end nodes created in the run;
+* S2-T16: a caplog sentinel over a settle and a build with an amber fixture; one ``[LINK-COMPILE]`` line per kind and
+  pass, with its seconds;
+* follow-up (c): a closed link keeps its ``updated_at`` from pass to pass (the closed form is written on a change);
+* follow-up (f): the compiler's statements (``Neo4jClient.run_strict``) raise no ``UNRECOGNIZED`` notification, so the
+  driver logs no statement text.
+
+Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``; every node it
+writes holds the test label, and it deletes them.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import logging
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parent
+for _p in (ROOT / "src", TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import test_link_kind_k6_neo4j as k6t  # noqa: E402
+import test_link_kinds_neo4j as k57t  # noqa: E402
+from link_kinds_model import A2, OTX, A, Edge, W, World, fact, folded, pid, record  # noqa: E402
+from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
+from test_link_kinds_neo4j import CASES, assert_fields, build, compile_, own  # noqa: E402
+
+import build_relationships  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
+import link_records  # noqa: E402
+import link_tlp  # noqa: E402
+
+raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
+
+pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
+
+K5, K6, K7 = link_kinds.K5, link_kinds.K6, link_kinds.K7
+PAIRS = {K5: ("m1", "a1"), K6: ("i1", "m1"), K7: ("i1", "c1")}
+AMBER_CASES = {
+    "GC-I2 W amber": (K5, lambda: k57t.GOLDEN_WORLDS["GC-I2 W amber"][1]()),
+    "GC-T6 2d-9108-pairs-edge": (K5, lambda: k57t.GOLDEN_WORLDS["GC-T6 2d-9108-pairs-edge"][1]()),
+    "GC-R6": (K6, lambda: k6t.GOLDEN_WORLDS["GC-R6"][0]()),
+    "GC-I5 late-threatfox-open-9": (K6, lambda: k6t.GOLDEN_WORLDS["GC-I5 late-threatfox-open-9"][0]()),
+    "GC-R4": (K7, lambda: k57t.GOLDEN_WORLDS["GC-R4"][1]()),
+    "GC-RJ-RAISE": (K7, lambda: k57t.GOLDEN_WORLDS["GC-RJ-RAISE"][1]()),
+}
+# Check 18a's level_mismatch reads a restricted entry's level from the levels map alone; the compiler raises a report
+# join to the level of the record that carries it (GC-RJ-RAISE: an amber record citing a white report gives
+# ``amber|W``). The check's verdict there is the owner's question (2026-12-19, S2c), so the case is a strict xfail on
+# that check alone (``assert_checks_pass`` judges 18a last).
+CHECK_18A_OPEN = {"GC-RJ-RAISE"}
+# The acceptance checks S2-T8 names, by their report names.
+CHECKS = {
+    "17z1": "feed_links_rest_on_an_open_record",
+    "17z2": "source_refs_name_open_records_only",
+    "18a": "restricted_lists_well_formed",
+    "18b": "curated_claim_levels",
+    "18c": "feed_link_levels_follow_records",
+    "18e": "links_match_their_records",
+    "18f": "link_inputs_well_formed",
+}
+
+
+@pytest.fixture(scope="module")
+def vfb():
+    spec = importlib.util.spec_from_file_location("vfb_wiring_live", ROOT / "scripts" / "verify_fresh_baseline.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def _run(driver, statement: str, **params: Any) -> List[Dict[str, Any]]:
+    with driver.session() as session:
+        return [dict(r) for r in session.run(statement, **params)]
+
+
+def touch(driver, uuids: Optional[List[str]] = None) -> None:
+    """The sync wrote these nodes' item edges in this run (all the test's nodes when None)."""
+    where = "" if uuids is None else "WHERE n.uuid IN $u "
+    _run(driver, f"MATCH (n:{LABEL})-[r:SOURCED_FROM]->(:Source) {where}SET r.updated_at = datetime()", u=uuids or [])
+
+
+def settle(client, start: Any, **kw: Any) -> lc.SettleResult:
+    """The sync's settle of the compiled kinds (``MISPToNeo4jSync._settle_compiled_kinds``) with a healthy report
+    phase."""
+    return lc.settle_kinds(client, client.read_link_levels(), run_start=start, report_phase_failed={}, **kw)
+
+
+def build_step(client) -> Tuple[int, Any]:
+    stats = build_relationships._StepStats()
+    return build_relationships._compile_kinds_step(client, client.read_link_levels(), stats), stats
+
+
+def by_kind(result: lc.SettleResult) -> Dict[link_tlp.Kind, lc.CompileResult]:
+    labels = {lc.get_kind(k).label: tuple(k) for k in link_tlp.COMPILED_KINDS}
+    return {labels[r.kind]: r for r in result.results}
+
+
+def run_checks(vfb, monkeypatch, driver) -> Dict[str, Dict[str, Any]]:
+    """The acceptance script's link checks (``_link_level_checks``: 17z1-18b, 19a-19c, 18c, 18f, 18e), every read
+    through the test driver in a read session."""
+
+    def post(statement: str, p: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, p or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    rep = vfb.Report()
+    vfb._link_level_checks(rep)
+    return {c["check"]: c for c in rep.checks}
+
+
+def _require(condition: bool, reason: str) -> None:
+    """A precondition of a strict xfail case: ``pytest.fail`` is no ``AssertionError``, so it fails the case instead of
+    counting as the expected failure."""
+    if not condition:
+        pytest.fail(reason)
+
+
+def assert_checks_pass(
+    vfb, monkeypatch, driver, judged: Tuple[str, ...], guard: bool = False
+) -> Dict[str, Dict[str, Any]]:
+    """Every check of S2-T8 is not False and those of *judged* are True; 18a is judged last. With *guard* (a strict
+    xfail case on 18a) every other check fails the case through ``_require`` and 18a is left to the caller."""
+    checks = run_checks(vfb, monkeypatch, driver)
+    for number, name in CHECKS.items():
+        if number == "18a":
+            continue
+        ok = checks[name]["ok"] is not False and (number not in judged or checks[name]["ok"] is True)
+        if guard:
+            _require(ok, f"{number}: {checks[name]}")
+        assert ok, (number, checks[name])
+    if not guard:
+        assert checks[CHECKS["18a"]]["ok"] is not False, ("18a", checks[CHECKS["18a"]])
+    return checks
+
+
+def open_refs_only(stored: Dict[str, Any], levels: Dict[str, str]) -> None:
+    """No ref of a record above green in ``source_refs``: every ref there reads open in the levels map, and none is in
+    ``restricted_refs``."""
+    restricted = {str(x).split("|", 1)[1] for x in stored.get("restricted_refs") or []}
+    for ref in stored.get("source_refs") or []:
+        assert link_tlp.level_of(levels.get(ref, "white")) in link_tlp.PUBLIC_TLP, ref
+        assert ref not in restricted, ref
+
+
+# --------------------------------------------------------------------------- #
+# S2-T8: amber end to end per kind
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("pass_name", ["settle", "build"])
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        pytest.param(
+            c,
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason="check 18a level_mismatch vs the record raise: owner"
+            ),
+        )
+        if c in CHECK_18A_OPEN
+        else c
+        for c in sorted(AMBER_CASES)
+    ],
+)
+def test_s2_t8_amber_end_to_end(client, raw_driver, vfb, monkeypatch, case_id, pass_name):
+    kind, make = AMBER_CASES[case_id]
+    case = CASES[case_id]
+    assert tuple(case["kind"]) == kind and case["expected"]["restricted_refs"], "an amber case"
+    open_18a = case_id in CHECK_18A_OPEN
+    start = lc.read_run_start(client)
+    world = make()
+    build(raw_driver, world)
+    if pass_name == "settle":
+        touch(raw_driver)  # the sync wrote the item edges in this run ...
+        result = settle(client, start, report_refs=sorted(world.reports))  # ... and the reports' links
+        ran = result.ok and by_kind(result)[kind].stats["written"] == 1
+    else:
+        failures, stats = build_step(client)
+        result = (failures, stats)
+        ran = failures == 0 and stats[lc.get_kind(kind).stat_key] >= 1
+    _expect(open_18a, ran, f"the {pass_name}: {result}")
+    stored = own(raw_driver, kind)
+    _expect(open_18a, set(stored) == {PAIRS[kind]}, f"the link: {stored}")
+    try:
+        assert_fields(stored[PAIRS[kind]], case["expected"], case_id)
+        open_refs_only(stored[PAIRS[kind]], client.read_link_levels().as_param())
+    except AssertionError as e:
+        _expect(open_18a, False, f"the golden value: {e}")
+    others = {other: own(raw_driver, other) for other in set(link_tlp.COMPILED_KINDS) - {kind}}
+    _expect(open_18a, all(v == {} for v in others.values()), f"no other kind's link: {others}")
+    # 18e always judges the link; 18f judges the item edges' entries, so only where the world holds some (GC-R4's link
+    # rests on its report links alone); 17z1, 17z2, 18b and 18c judge no amber-only link (informational, not False).
+    has_inputs = any(e.records or e.facts for n in world.nodes.values() for e in n.edges)
+    judged = ("18e", "18f") if has_inputs else ("18e",)
+    checks = assert_checks_pass(vfb, monkeypatch, raw_driver, judged, guard=open_18a)
+    if open_18a:  # the expected failure, and the only one: one level_mismatch on the kind
+        detail = checks[CHECKS["18a"]]["detail"]
+        by_type = detail["by_type"][kind[0]]
+        _require(
+            detail["defects"] == by_type["defects"] == by_type["level_mismatch"] == 1,
+            f"18a's defect is the level mismatch alone: {by_type}",
+        )
+        assert checks[CHECKS["18a"]]["ok"] is not False, f"18a level_mismatch {by_type['level_mismatch']}"
+
+
+def _expect(guard: bool, condition: bool, reason: str) -> None:
+    """An assertion of S2-T8; in a strict xfail case a precondition (``_require``), so only 18a can be the expected
+    failure."""
+    if guard:
+        _require(condition, reason)
+    assert condition, reason
+
+
+# --------------------------------------------------------------------------- #
+# S2-T13: the settle
+# --------------------------------------------------------------------------- #
+
+
+def _k7_many(n: int) -> World:
+    world = World()
+    for i in range(n):
+        ref = f"alienvault_otx:{i:024x}"
+        world.add("Indicator", f"i{i}", f"198.51.100.{i}", edges=[Edge(OTX, records=[record("501", "white", [ref])])])
+        world.add("CVE", f"c{i}", f"CVE-2024-{i:04d}")
+        world.report(ref, "white", ["501"], [f"i{i}", f"c{i}"])
+    return world
+
+
+def _set_records(driver, uuid: str, *records: Dict[str, Any]) -> None:
+    """The sync rewrote this node's OTX item edge in this run."""
+    edge = Edge(OTX, records=list(records))
+    values = {k: v for k, v in folded(edge).items() if v is not None}
+    _run(
+        driver,
+        f"MATCH (n:{LABEL} {{uuid: $u}})-[r:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+        "SET r.record_tlps = $t, r += $p, r.updated_at = datetime()",
+        u=uuid,
+        f=OTX,
+        t=sorted(link_records.record_entry(x) for x in records),
+        p=values,
+    )
+
+
+def test_s2_t13_thirty_percent_changed_all_visited_and_the_next_build_writes_nothing(client, raw_driver):
+    world = _k7_many(20)
+    build(raw_driver, world)
+    compile_(client, K7)
+    before = own(raw_driver, K7)
+    assert len(before) == 20 and all(link["source_refs"] for link in before.values())
+    start = lc.read_run_start(client)
+    changed = [f"i{i}" for i in range(0, 20, 3)][:6]
+    for uuid in changed:
+        ref = world.nodes[uuid].edges[0].records[0]["r"][0]
+        _run(raw_driver, f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $ref}}) SET r.tlp = 'amber'", ref=ref)
+        _set_records(raw_driver, uuid, record("501", "amber", [ref]))
+    result = settle(client, start)
+    assert result.ok, result
+    k7 = by_kind(result)[K7]
+    assert k7.stats["nodes"] == 6, "the changed nodes, all of them, and no other"
+    assert k7.stats["written"] == 6
+    after = own(raw_driver, K7)
+    for (s, e), link in after.items():
+        if s in changed:
+            assert link["source_refs"] == [] and link["restricted_refs"], s
+        else:
+            assert link == before[(s, e)], s
+    assert compile_(client, K7).stats["written"] == 0, "the settle's values equal the next build's"
+
+
+def _k5_report_world() -> World:
+    """A white pulse W that links kazuar and turla, both with a white OTX record citing it (report_join)."""
+    world = k57t.pair_world()
+    for u in ("m1", "a1"):
+        world.nodes[u].edges.append(Edge(OTX, records=[record("501", "white", [W])]))
+    world.report(W, "white", ["501"], ["m1", "a1"])
+    return world
+
+
+def test_s2_t13_k5_when_only_the_actor_s_otx_record_is_re_tagged_the_malware_is_visited(client, raw_driver):
+    build(raw_driver, _k5_report_world())
+    compile_(client, K5)
+    before = own(raw_driver, K5)[("m1", "a1")]
+    assert before["source_refs"] == [W]
+    start = lc.read_run_start(client)
+    _set_records(raw_driver, "a1", record("501", "amber", [W]))  # the actor's record alone changes
+    result = settle(client, start)
+    assert result.ok and by_kind(result)[K5].stats["nodes"] == 1, "the malware, through the actor"
+    assert own(raw_driver, K5)[("m1", "a1")] != before, "the actor's record changed the link"
+    assert compile_(client, K5).stats["written"] == 0, "the settle's values equal the next build's"
+
+
+def test_s2_t13_k5_when_a_pulse_joins_the_several_actor_set(client, raw_driver):
+    """The pulse pair kazuar::turla of W (g2d) holds while W names one actor; an indicator's OTX record in this run
+    marks W as naming several actors (``sa``), and the settle visits the malware through K5's lookup: the link goes.
+    Without the lookup (no per-run values) the visit set does not hold the malware."""
+    world = k57t.pair_world()
+    for u in ("m1", "a1"):
+        world.nodes[u].edges.append(Edge(OTX, records=[record("71", "white")]))
+    world.report(W, "white", ["501"])
+    world.add(
+        "Indicator", "i1", edges=[Edge(OTX, records=[record("72", "white", [W], pp=[f"kazuar::turla::{pid(W)}"])])]
+    )
+    world.add("Indicator", "i2", edges=[Edge(OTX, records=[record("73", "white")])])
+    build(raw_driver, world)
+    compile_(client, K5)
+    assert set(own(raw_driver, K5)) == {("m1", "a1")}
+    start = lc.read_run_start(client)
+    _set_records(raw_driver, "i2", record("73", "white", [W], sa=[pid(W)]))
+    touched = lc.read_touched(client, [lc.get_kind(K5)], start)
+    malware = {r["id"] for r in _run(raw_driver, f"MATCH (m:Malware:{LABEL}) RETURN elementId(m) AS id")}
+    assert not malware & set(lc.visit_set(client, K5, touched, None)), "no path reaches it without the lookup"
+    values = link_kinds.read_k5_params(client)
+    assert malware <= set(lc.visit_set(client, K5, touched, values))
+    result = settle(client, start)
+    assert result.ok and by_kind(result)[K5].stats["deleted"] == 1
+    assert own(raw_driver, K5) == {}
+
+
+def test_s2_t13_a_deleted_report_s_ends_are_visited(client, raw_driver):
+    world = k57t._k7_world(W, "white", ["501"], "white")
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
+    compile_(client, K7)
+    assert set(own(raw_driver, K7)) == {("i1", "c1")}
+    start = lc.read_run_start(client)
+    _run(raw_driver, f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}) DETACH DELETE r", w=W)
+    quiet = settle(client, start)
+    assert quiet.ok and by_kind(quiet)[K7].stats["nodes"] == 0 and set(own(raw_driver, K7)) == {("i1", "c1")}
+    result = settle(client, start, report_refs=[W])
+    assert result.ok and by_kind(result)[K7].stats["nodes"] == 1 and by_kind(result)[K7].stats["deleted"] == 1
+    assert own(raw_driver, K7) == {}
+
+
+def test_s2_t13_the_run_start_is_neo4j_s_clock_not_python_s(client, raw_driver):
+    """The sync's item writes stamp ``updated_at`` with Neo4j's ``datetime()``; the run start is read from the same
+    clock, so a Python clock minutes ahead of Neo4j's does not hide them (as a run start from that clock would)."""
+    build(raw_driver, _k5_report_world())
+    start = lc.read_run_start(client)
+    python_start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=7)  # the skewed Python clock
+    touch(raw_driver, ["m1"])
+    spec = lc.get_kind(K5)
+    assert lc.read_touched(client, [spec], start).size == 1
+    assert lc.read_touched(client, [spec], python_start).size == 0, "a Python run start would miss the write"
+    assert by_kind(settle(client, start))[K5].stats["nodes"] == 1
+
+
+def test_s2_t13_a_stamp_in_the_run_start_s_millisecond_is_touched(client, raw_driver):
+    """The sync's stamps are offset values (``...Z``); the run start goes back to Neo4j as one too, so a stamp of the
+    same instant reads as written in the run (a named-zone run start, ``...Z[UTC]``, orders after it)."""
+    build(raw_driver, _k5_report_world())
+    start = lc.read_run_start(client)
+    _run(
+        raw_driver,
+        f"MATCH (n:{LABEL} {{uuid: 'm1'}})-[r:SOURCED_FROM]->(:Source) "
+        "SET r.updated_at = datetime({epochMillis: $s.epochMillis})",
+        s=start,
+    )
+    (row,) = _run(
+        raw_driver, f"MATCH (n:{LABEL} {{uuid: 'm1'}})-[r:SOURCED_FROM]->() RETURN r.updated_at = $s AS same", s=start
+    )
+    assert row["same"] is True, "the stamp is the run start's instant"
+    assert lc.read_touched(client, [lc.get_kind(K5)], start).size == 1
+
+
+TOTAL_OWN = 10_000
+
+
+def _scope_graph(driver, holders: int, per_holder: int) -> List[str]:
+    """10,000 own K7 links, none with an input (a build would lose them all): 100 visited indicators, the first
+    *holders* of them with *per_holder* links each, and the rest of the links on 100 indicators outside the visit
+    set. Returns the visited indicators' element ids."""
+    lost = holders * per_holder
+    _run(driver, f"UNWIND range(0, 99) AS j CREATE (:CVE:{LABEL} {{uuid: 'sc' + j, cve_id: 'CVE-2025-' + j}})")
+    _run(driver, f"UNWIND range(0, 99) AS i CREATE (:Indicator:{LABEL} {{uuid: 'si' + i, n: i, inside: true}})")
+    _run(driver, f"UNWIND range(0, 99) AS i CREATE (:Indicator:{LABEL} {{uuid: 'so' + i, n: i, inside: false}})")
+    link = "CREATE (i)-[:INDICATES {edgeguard_managed: true, sources: ['alienvault_otx']}]->(c)"
+    _run(
+        driver,
+        f"MATCH (i:Indicator:{LABEL} {{inside: true}}) WHERE i.n < $h "
+        f"MATCH (c:CVE:{LABEL}) WHERE toInteger(substring(c.uuid, 2)) < $k {link}",
+        h=holders,
+        k=per_holder,
+    )
+    _run(
+        driver,
+        f"UNWIND range(0, $n - 1) AS k MATCH (i:Indicator:{LABEL} {{inside: false, n: k % 100}}) "
+        f"MATCH (c:CVE:{LABEL} {{uuid: 'sc' + (k / 100)}}) {link}",
+        n=TOTAL_OWN - lost,
+    )
+    (count,) = _run(driver, f"MATCH (:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL}) RETURN count(r) AS c")
+    assert count["c"] == TOTAL_OWN
+    return [r["id"] for r in _run(driver, f"MATCH (i:Indicator:{LABEL} {{inside: true}}) RETURN elementId(i) AS id")]
+
+
+@pytest.mark.parametrize("holders, per_holder, refused", [(6, 1, False), (100, 6, True)], ids=["6-lost", "600-lost"])
+def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
+    client, raw_driver, monkeypatch, holders, per_holder, refused
+):
+    """Plan-pass scope (0.6.1.4): 100 visited indicators among 10,000 own links, share 0.05 and floor 0: 6 lost
+    links are deleted (6 <= 0.05 x 10,000), 600 are refused (closed, not deleted)."""
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0.05")
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
+    ids = _scope_graph(raw_driver, holders, per_holder)
+    lost = holders * per_holder
+    result = lc.compile_kind(client, K7, {"link_levels": client.read_link_levels()}, ids, report_phase_failed={})
+    assert len(ids) == 100 and result.stats["nodes"] == 100
+    assert result.stats["own"] == TOTAL_OWN, "the denominator is every own link of the kind"
+    assert result.stats["lost"] == lost, "lost counts the visit set's links only"
+    if refused:
+        assert not result.ok and result.failed == ["refused"]
+        assert result.stats["deleted"] == 0 and result.stats["closed"] == lost
+    else:
+        assert result.ok and result.stats["deleted"] == lost
+    (left,) = _run(raw_driver, f"MATCH (:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL}) RETURN count(r) AS c")
+    assert left["c"] == TOTAL_OWN - (0 if refused else lost), "no link outside the visit set is touched"
+
+
+def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
+    """A malware and an actor the sync creates in this run (``first_imported_at``; their item edges carry no stamp of
+    the run, so only the creation reaches them) give at that settle the malware's K6 links from existing indicators'
+    ``mf``, ``pf`` and MISP tag fact, and the K5 link of an existing pair-table row naming both: each end node's
+    creation visits the start nodes through its kind's lookup."""
+    world = World()
+    world.add(
+        "Indicator",
+        "i1",
+        "198.51.100.1",
+        edges=[Edge("threatfox", records=[record("80", "white", ["threatfox:1"], mf="Emotet")])],
+    )
+    world.add(
+        "Indicator", "i2", "198.51.100.2", edges=[Edge(OTX, records=[record("501", "white", [W], pf=["emotet"])])]
+    )
+    tag = fact("INDICATES", "Malware", "emotet", "misp", "white", "52", m="misp_attribute_tag", c=0.5)
+    world.add("Indicator", "i3", "198.51.100.3", edges=[Edge("misp", facts=[tag])])
+    world.add(
+        "Indicator", "i4", edges=[Edge(OTX, records=[record("72", "white", [W], pp=[f"emotet::turla::{pid(W)}"])])]
+    )
+    world.report(W, "white", ["501"], ["i2"])
+    build(raw_driver, world)
+    for kind in (K5, K6):
+        compile_(client, kind)
+        assert own(raw_driver, kind) == {}
+    start = lc.read_run_start(client)
+    _run(
+        raw_driver,
+        f"MATCH (s:Source:{LABEL} {{source_id: $otx}}) "
+        f"CREATE (m:Malware:{LABEL} {{uuid: 'm1', name: 'emotet', first_imported_at: datetime()}}) "
+        "CREATE (m)-[:SOURCED_FROM {record_tlps: $t}]->(s) "
+        f"CREATE (a:ThreatActor:{LABEL} {{uuid: 'a1', name: 'turla', first_imported_at: datetime()}}) "
+        "CREATE (a)-[:SOURCED_FROM {record_tlps: $t}]->(s)",
+        otx=OTX,
+        t=[link_records.record_entry(record("71", "white"))],
+    )
+    _run(
+        raw_driver,
+        f"MATCH (r:ThreatReport:{LABEL}), (m:Malware:{LABEL}) CREATE (r)-[:REPORTS_MALWARE {{edgeguard_managed: true}}]->(m)",
+    )
+    result = settle(client, start)
+    assert result.ok, result
+    assert set(own(raw_driver, K6)) == {("i1", "m1"), ("i2", "m1"), ("i3", "m1")}
+    assert set(own(raw_driver, K5)) == {("m1", "a1")}
+    for kind in (K5, K6):
+        assert compile_(client, kind).stats["written"] == 0, "the settle's values equal the next build's"
+
+
+# --------------------------------------------------------------------------- #
+# S2-T16: the log lines of a settle and a build with an amber fixture
+# --------------------------------------------------------------------------- #
+
+SENTINELS = ("SENTINEL-MW-NAME", "SENTINEL-ACTOR-NAME", "SENTINEL-TITLE", "SENTINEL-DESCRIPTION")
+
+
+def test_s2_t16_one_line_per_kind_and_pass_with_its_seconds_and_no_sentinel(client, raw_driver, caplog):
+    world = k57t.pair_world("SENTINEL-MW-NAME", "SENTINEL-ACTOR-NAME")
+    for u in ("m1", "a1"):
+        world.nodes[u].edges.append(Edge(OTX, records=[record("501", "amber", [A])]))
+    world.report(A, "amber", ["506"], ["m1", "a1"])
+    world.add(
+        "Indicator",
+        "i1",
+        "198.51.100.9",
+        edges=[Edge(OTX, records=[record("506", "amber", [A], mf="SENTINEL-MW-NAME")])],
+    )
+    world.add("CVE", "c1", "CVE-2024-0001")
+    world.reports[A].links += ["i1", "c1"]
+    start = lc.read_run_start(client)
+    build(raw_driver, world)
+    _run(
+        raw_driver,
+        f"MATCH (n:{LABEL}) WHERE n:Malware OR n:ThreatActor OR n:ThreatReport "
+        "SET n.title = 'SENTINEL-TITLE', n.description = 'SENTINEL-DESCRIPTION', n.tlp = 'amber'",
+    )
+    touch(raw_driver)
+    loggers = ("link_compiler", "link_kinds", "build_relationships", "run_misp_to_neo4j", "neo4j_client")
+    for name in loggers:
+        caplog.set_level(logging.DEBUG, logger=name)
+    assert logging.getLogger("neo4j").getEffectiveLevel() > logging.DEBUG, "the driver logger stays above DEBUG"
+    result = settle(client, start)
+    failures, _stats = build_step(client)
+    assert result.ok and failures == 0
+    assert {k: len(own(raw_driver, k)) for k in (K5, K6, K7)} == {K5: 1, K6: 1, K7: 1}
+    summary = re.compile(r"\[LINK-COMPILE\] (\S+) (settle|build): ")
+    lines = [r.getMessage() for r in caplog.records if summary.match(r.getMessage())]
+    labels = [lc.get_kind(k).label for k in link_tlp.COMPILED_KINDS]
+    expected = [(label, p) for p in ("settle", "build") for label in labels]
+    got = [(m.group(1), m.group(2)) for m in (summary.match(x) for x in lines) if m]
+    assert got == expected, lines
+    for line in lines:
+        assert re.search(r"; \d+\.\d s \(plan \d+\.\d s\)$", line), line
+    for rec in caplog.records:
+        message = rec.getMessage()
+        assert not any(s in message for s in SENTINELS), message
+        assert "|" not in message, "no entry text"
+
+
+# --------------------------------------------------------------------------- #
+# Follow-up (c): the closed form is written only on a change
+# --------------------------------------------------------------------------- #
+
+
+def test_a_held_link_keeps_its_closed_form_and_updated_at_from_pass_to_pass(client, raw_driver, monkeypatch):
+    world = k57t._k7_world(W, "white", ["501"], "white")
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
+    compile_(client, K7)
+    _run(raw_driver, f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}) DETACH DELETE r", w=W)
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0")
+    first = lc.compile_kind(client, K7, {"link_levels": client.read_link_levels()})
+    assert first.stats["closed"] == 1 and first.stats["deleted"] == 0
+    (closed,) = own(raw_driver, K7).values()
+    for _ in range(2):
+        again = lc.compile_kind(client, K7, {"link_levels": client.read_link_levels()})
+        assert again.stats["deleted"] == 0
+        (now,) = own(raw_driver, K7).values()
+        assert now == closed, "nothing written: the closed form and updated_at stay"
+
+
+# --------------------------------------------------------------------------- #
+# Follow-up (f): no UNRECOGNIZED notification from the compiler's statements
+# --------------------------------------------------------------------------- #
+
+UNKNOWN_KEY = "lc_wiring_never_written_key"
+
+
+def test_run_strict_raises_no_unrecognized_notification(client, raw_driver, caplog):
+    statement = f"MATCH (n:{LABEL}) WHERE n.{UNKNOWN_KEY} = 1 RETURN count(n) AS c"
+    caplog.set_level(logging.INFO, logger="neo4j.notifications")
+    with raw_driver.session() as session:  # the control: a session with the server's notifications on
+        summary = session.run(statement).consume()
+    assert any(UNKNOWN_KEY in str(n) for n in (summary.summary_notifications or [])), "the control sees one"
+    assert [r for r in caplog.records if UNKNOWN_KEY in r.getMessage()], "and the driver logs it, statement and all"
+    caplog.clear()
+    assert client.run_strict(statement) == [{"c": 0}]
+    assert not [r for r in caplog.records if UNKNOWN_KEY in r.getMessage()], "no notification line"

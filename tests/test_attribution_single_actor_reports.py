@@ -16,10 +16,10 @@ actor counted as one (canonical threat-actor reference), is applied by:
   keeps what the sources said; 2026-10). An IOC MISP already holds is not pushed again, so a pulse edited
   to name several actors, whose IOCs MISP holds and which brings no new IOC, is marked on no node (a known
   limit, to be closed by a per-pulse MISP record); its new IOCs carry the mark;
-* the sync, when it pairs the items of one pulse (``_build_cross_item_relationships``);
-* ``build_relationships`` step 2d: it links the pairs carried on indicators only when a pulse naming
-  one actor supports them, removes the links an earlier run made from pulses naming several actors,
-  and drops such pulses from the provenance of the others;
+* the link compiler's K5 (2026-12-19, S2c; ``link_kinds``, in the sync's settle and build step 2d): it
+  attributes from a report, a pair or a fact only when no pulse naming several actors supports it, and a
+  link that loses its support is deleted or closed by the compiler (the sync's report rows and step 2d's
+  statements with their removal and trim are gone);
 * the acceptance script ``scripts/verify_fresh_baseline.py`` (its tests: ``tests/test_verify_fresh_baseline.py``).
 
 The statements on a real Neo4j: ``tests/test_attribution_single_actor_reports_neo4j.py``.
@@ -46,8 +46,6 @@ os.environ.setdefault("MISP_API_KEY", "test")
 import json  # noqa: E402
 
 import test_pulse_scoped_linking as _pulse_scoped  # noqa: E402  (its collector harness)
-from build_rel_queries import assigned_query  # noqa: E402
-from test_fresh_baseline_provenance import _bare_syncer  # noqa: E402
 
 import build_relationships  # noqa: E402
 import canonical_threat_actors as cta  # noqa: E402
@@ -160,15 +158,13 @@ class TestActorIdentities:
         fallback, and each read of a property key the database does not hold made Neo4j return an
         ``UnknownPropertyKeyWarning`` notice: 8 per run of the 730-day baseline of 2026-11-01 (4 in the
         count of each of the removal and the trim), WARNING lines in the task log."""
-        for name in (
-            "_q2d_outer",
-            "_q2d_inner",
-            "_q2d_remove_outer",
-            "_q2d_remove_inner",
-            "_q2d_trim_outer",
-            "_q2d_trim_inner",
-        ):
-            assert "report_ids" not in assigned_query(name), name
+        # 2026-12-19 (S2c): step 2d's statements are gone; the link compiler's K5 reads no ``report_ids`` either.
+        import link_compiler
+        import link_tlp
+
+        spec = link_compiler.get_kind(link_tlp.COMPILED_KINDS[0])
+        for text in (link_compiler.compile_statement(spec), link_compiler.plan_statement(spec)):
+            assert ".report_ids" not in text
         assert "report_ids" not in cta.attribution_reports_cypher("r")
         assert "report_ids" not in cta.ATTRIBUTION_CHECK_QUERY
 
@@ -182,14 +178,6 @@ class TestActorIdentities:
         # 2026-11-30 (L4 review): the pulses of an actor's OTX edge, read as a list too
         assert ("UNWIND " + as_list("sf.source_refs") + " AS ref") in cta.REPORT_ACTORS_QUERY
         assert ("all(s IN " + as_list("r.sources") + " WHERE s IN $feeds)") in cta.ATTRIBUTION_CHECK_QUERY
-        assert ("all(s IN " + as_list("r.sources") + " WHERE s IN $report_feeds)") in assigned_query(
-            "_q2d_remove_outer"
-        )
-        trim = assigned_query("_q2d_trim_inner")
-        assert ("[x IN " + as_list("r.source_refs") + " WHERE NOT x IN $several_actor_refs]") in trim
-        assert ("any(x IN " + as_list("r.source_refs") + " WHERE x IN $several_actor_refs)") in assigned_query(
-            "_q2d_trim_outer"
-        )
 
 
 # --------------------------------------------------------------------------- the collector and MISP
@@ -365,8 +353,8 @@ class TestMispRoundTrip:
             assert item["several_actor_pulses_by_name"] == ["p-alias"], attr["type"]
             assert not item.get("several_actor_pulses"), attr["type"]
             items.append(item)
-        rels = _rels(syncer, _dedupe_parsed_items(items))
-        assert "ATTRIBUTED_TO" not in rels and len(rels["INDICATES"]) == 1, "the run attributes nothing"
+        # 2026-12-19 (S2c): the sync writes no report row (the link compiler attributes from the graph).
+        assert syncer._build_cross_item_relationships(_dedupe_parsed_items(items)) == []
 
         client = Neo4jClient.__new__(Neo4jClient)
         client.driver = MagicMock()
@@ -542,7 +530,12 @@ class TestHeldIndicatorsAreNotEdited:
         assert writer.stats["attributes_refreshed"] == 1
 
 
-# --------------------------------------------------------------------------- the sync
+# --------------------------------------------------------------------------- the sync and the build
+# 2026-12-19 (S2c, build spec S2-6, S2-9): the sync writes no ATTRIBUTED_TO (Malware -> ThreatActor) any more and build
+# step 2d no longer runs the same-pulse statements with their removal and trim: the link compiler's K5
+# (``link_kinds``) applies the rule from the report links, the pair table of the OTX records and the several-actor set
+# (``read_k5_params``: the reports' actors and the collector's marks, judged with the canonical reference). Its tests:
+# ``tests/test_link_kinds.py`` and ``tests/test_link_kinds_neo4j.py``.
 def _items(pulse, actors, families, indicators=("203.0.113.5",)):
     items = [{"type": "indicator", "indicator_type": "ipv4", "value": v, "pulse_id": pulse} for v in indicators]
     items += [{"type": "malware", "name": f, "pulse_id": pulse} for f in families]
@@ -550,328 +543,104 @@ def _items(pulse, actors, families, indicators=("203.0.113.5",)):
     return items
 
 
-def _rels(syncer, items):
-    out: dict = {}
-    for r in syncer._build_cross_item_relationships(items):
-        out.setdefault(r["rel_type"], []).append(r)
-    return out
-
-
 class TestTheSync:
-    def test_a_pulse_naming_several_actors_attributes_nothing(self, caplog):
+    def test_a_pulse_attributes_nothing_in_the_sync(self):
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        with caplog.at_level("INFO", logger="run_misp_to_neo4j"):
-            rels = _rels(syncer, _items(LANDSCAPE_PULSE, LANDSCAPE_ACTORS, LANDSCAPE_FAMILIES))
-        assert "ATTRIBUTED_TO" not in rels
-        assert len(rels["INDICATES"]) == len(LANDSCAPE_FAMILIES), "the indicator side is unchanged"
-        assert syncer.stats["reports_with_several_actors"] == 1
-        assert f"report {LANDSCAPE_PULSE} names several actors" in caplog.text
+        for items in (
+            _items(LANDSCAPE_PULSE, LANDSCAPE_ACTORS, LANDSCAPE_FAMILIES),
+            _items("p-one", ["TA542"], ["Emotet"]),
+        ):
+            assert syncer._build_cross_item_relationships(items) == []
+        assert "reports_with_several_actors" not in syncer.stats
 
-    def test_the_collector_mark_holds_when_the_event_carries_one_of_the_actors(self):
-        # After the baseline MISP drops an actor it already holds: this event carries only Turla of
-        # a pulse naming Gamaredon and Turla. Items written before the mark existed are judged by the
-        # actors the event carries.
+    def test_a_malware_attributes_tag_is_a_fact_only(self):
+        """The tag row of a malware's actor (K5) is a fact on the malware's edge to its feed, never a link row."""
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        items = _items("p-two", ["Turla"], ["Kazuar"])
-        assert len(_rels(syncer, items)["ATTRIBUTED_TO"]) == 1, "unmarked: one actor in the event"
-        items[0]["several_actor_pulses"] = ["p-two"]
-        assert "ATTRIBUTED_TO" not in _rels(syncer, items)
-        malware_marked = _items("p-two", ["Turla"], ["Kazuar"], indicators=())
-        malware_marked[0]["several_actor_pulses"] = ["p-two"]
-        assert "ATTRIBUTED_TO" not in _rels(syncer, malware_marked)
-        other_pulse = _items("p-one", ["Turla"], ["Kazuar"])
-        other_pulse[0]["several_actor_pulses"] = ["p-two"]
-        assert len(_rels(syncer, other_pulse)["ATTRIBUTED_TO"]) == 1, "the mark is per pulse"
-        assert syncer.stats["reports_with_several_actors"] == 2
-
-    @pytest.mark.parametrize("path", ["_process_event_attributes", "_process_large_event_paged"])
-    def test_both_event_paths_keep_the_mark(self, monkeypatch, path):
-        # An event with more changed attributes than _ATTR_PAGE_SIZE is synced page by page, and
-        # its report-scoped links are built from slim copies of the items.
-        monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
-        items = _items("p-two", ["Turla"], ["Kazuar"])
-        attrs = [{"uuid": f"u{n}"} for n in range(len(items))]
-
-        def attributions(marked):
-            parsed = {
-                a["uuid"]: dict(i, several_actor_pulses=["p-two"] if marked else [])
-                for a, i in zip(attrs, items, strict=True)
+        record = {"a": "6f3c1d5e-0000-4000-8000-0000000000aa", "l": "white", "e": "7"}
+        rows = [
+            {
+                "rel_type": "ATTRIBUTED_TO",
+                "from_type": "Malware",
+                "from_key": {"name": "emotet"},
+                "to_type": "ThreatActor",
+                "to_key": {"name": "ta542"},
+                "match_type": "misp_attribute_tag",
+                "confidence": 0.7,
+                "misp_event_id": "7",
+                run_misp_to_neo4j.TAG_FACT_KEY: True,
             }
-            syncer = _bare_syncer()
-            syncer.stats["reports_with_several_actors"] = 0
-            syncer.parse_attribute = lambda attr, event: (dict(parsed[attr["uuid"]], misp_event_id="99"), [])
-            rows: list = []
-            syncer._create_relationships = lambda rels, source_id: (rows.extend(rels), len(rels))[1]
-            syncer._write_cross_item_relationships = lambda rels: (rows.extend(rels), len(rels))[1]
-            getattr(syncer, path)("99", {"Event": {"id": "99"}}, attrs)
-            return [r for r in rows if r["rel_type"] == "ATTRIBUTED_TO"]
-
-        assert len(attributions(marked=False)) == 1, "unmarked: one actor in the event"
-        assert attributions(marked=True) == [], "the collector's mark survives the path"
-
-    def test_one_actor_and_the_aliases_of_one_actor_attribute(self):
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        one = _rels(syncer, _items("p-one", ["TA542"], ["Emotet"]))
-        assert [(r["from_key"]["name"], r["to_key"]["name"]) for r in one["ATTRIBUTED_TO"]] == [("Emotet", "TA542")]
-        aliases = _rels(syncer, _items("p-alias", ["The Gentlemen", "Storm-2697"], ["Gentlemen"]))
-        assert {r["to_key"]["name"] for r in aliases["ATTRIBUTED_TO"]} == {"The Gentlemen", "Storm-2697"}
-        assert syncer.stats["reports_with_several_actors"] == 0
-
-    def test_the_whole_pulse_is_judged_before_the_cap(self, monkeypatch):
-        monkeypatch.setattr(MISPToNeo4jSync, "_MAX_REPORT_ACTORS", 1)
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        rels = _rels(syncer, _items("p-two", ["Gamaredon", "Turla"], ["PteroLNK", "Kazuar"]))
-        assert "ATTRIBUTED_TO" not in rels, "not the first actor's: the pulse names two"
-
-    @pytest.mark.parametrize("with_reference", [True, False])
-    def test_a_listed_name_in_misp_names_no_actor_of_its_report(self, monkeypatch, with_reference):
-        # 2026-11-05: MISP still holds threat-actor attributes of a pulse "TAG-124, ClickFix" written before
-        # ClickFix was listed (a scheduled sync, an additive baseline). The sync skips the listed name, so the
-        # report names one actor and its malware is attributed to it, as the collector judges the pulse now.
-        def unavailable(*_a, **_k):
-            raise cta.ReferenceUnavailable("test: not found")
-
-        if not with_reference:
-            monkeypatch.setattr(run_misp_to_neo4j, "load_canonical_reference", unavailable)
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        comment = 'MITRE_USES_TECHNIQUES:{"rt":["T1204"],"pid":"p-listed"}'
-        parsed = [
-            syncer.parse_attribute({"type": "threat-actor", "value": v, "comment": comment, "Tag": []}, _EVENT)[0]
-            for v in ("TAG-124", "ClickFix")
         ]
-        actors = [i for i in parsed if i is not None]
-        assert [a["name"] for a in actors] == (["TAG-124"] if with_reference else ["TAG-124", "ClickFix"])
-        items = _items("p-listed", [], ["MintsLoader"]) + actors
-        rels = _rels(syncer, items)
-        if with_reference:
-            assert [(r["from_key"]["name"], r["to_key"]["name"]) for r in rels["ATTRIBUTED_TO"]] == [
-                ("MintsLoader", "TAG-124")
-            ]
-        else:
-            assert "ATTRIBUTED_TO" not in rels, "without the reference ClickFix counts as a second actor"
-
-    def test_without_the_reference_aliases_count_as_several_and_it_is_logged_once(self, monkeypatch, caplog):
-        def unavailable(*_a, **_k):
-            raise cta.ReferenceUnavailable("test: not found")
-
-        monkeypatch.setattr(run_misp_to_neo4j, "load_canonical_reference", unavailable)
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        with caplog.at_level("WARNING", logger="run_misp_to_neo4j"):
-            first = _rels(syncer, _items("p-alias", ["The Gentlemen", "Storm-2697"], ["Gentlemen"]))
-            second = _rels(syncer, _items("p-one", ["TA542"], ["Emotet"]))
-        assert "ATTRIBUTED_TO" not in first and len(second["ATTRIBUTED_TO"]) == 1
-        assert caplog.text.count("canonical reference unavailable") == 1
+        facts = run_misp_to_neo4j._tag_facts(record, [dict(r, source="alienvault_otx") for r in rows])
+        assert len(facts) == 1
+        item = {"type": "malware", "name": "emotet", "tag": "alienvault_otx", "misp_attribute_id": record["a"]}
+        _item, out = syncer._with_provenance(item, [dict(r) for r in rows])
+        assert out == [], "the link compiler writes the link from the fact"
 
 
-# --------------------------------------------------------------------------- build_relationships step 2d
-_APOC_ROW = {
-    "count": 0,
-    "batches": 1,
-    "errorMessages": {},
-    "failedBatches": 0,
-    "failedOperations": 0,
-    "wasTerminated": False,
-    "batch": {"errors": {}},
-    "operations": {"errors": {}},
-    "updateStatistics": {},
-}
-_REPORT_ACTOR_ROWS = [
-    {"pid": "p-groups", "names": ["gamaredon", "turla"]},
-    {"pid": "p-alias", "names": ["the gentlemen", "storm-2697"]},
-]
+class _Strict:
+    """A client with strict reads (the build compiles the kinds only for such a client)."""
 
-
-def _run_build(
-    monkeypatch,
-    *,
-    report_rows=_REPORT_ACTOR_ROWS,
-    marked=(),
-    reference_ok=True,
-    read_fails=False,
-    read_empty=False,
-    marks_empty=False,
-    failing=None,
-):
-    calls: list = []
-
-    class _Client:
-        def connect(self):
-            return True
-
-        def read_link_levels(self):
-            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
-            import link_tlp
-
-            return link_tlp.EMPTY_LINK_LEVELS
-
-        def close(self):
-            pass
-
-        def run(self, query, parameters=None):
-            calls.append((query, parameters))
-            if query == cta.REPORT_ACTORS_QUERY:
-                if read_fails:
-                    raise RuntimeError("graph not readable")
-                if read_empty:
-                    return []  # ``Neo4jClient.run`` on a terminal error
-                return [{"reports": [dict(r) for r in report_rows], "pulses": 1530}]
-            if query == cta.INDICATOR_MARKED_REPORTS_QUERY:
-                if marks_empty:
-                    return []  # ``Neo4jClient.run`` on a terminal error
-                return [{"pulses": list(marked), "indicators": 7 * len(marked)}]
-            if "apoc.periodic.iterate" in query:
-                names = (failing,) if isinstance(failing, str) else (failing or ())
-                if any(assigned_query(n) in query for n in names):
-                    return [dict(_APOC_ROW, errorMessages={"neo4j down": 1}, failedBatches=1)]
-                return [dict(_APOC_ROW)]
-            # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-            # (and step 1c's counts: nothing to recompute)
-            keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
-            return [{"c": 0, "count": 0, **dict.fromkeys(keys, 0)}]
-
-    monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
-    monkeypatch.setattr(build_relationships, "query_pause", lambda: None)
-    if not reference_ok:
-
-        def unavailable(*_a, **_k):
-            raise cta.ReferenceUnavailable("test: not found")
-
-        monkeypatch.setattr(build_relationships, "load_canonical_reference", unavailable)
-    ok = build_relationships.build_relationships()
-    iterate = [(q, p) for q, p in calls if "apoc.periodic.iterate" in q]
-    return ok, iterate
-
-
-def _step(iterate, outer_name):
-    outer = assigned_query(outer_name)
-    found = [p for q, p in iterate if outer in q]
-    assert len(found) <= 1
-    return found[0]["iterate_params"] if found else None
+    def run_strict(self, query, params=None):
+        raise AssertionError("compile_kind is replaced here")
 
 
 class TestStep2d:
-    def test_links_removes_and_trims_with_the_pulses_naming_several_actors(self, monkeypatch):
-        ok, iterate = _run_build(monkeypatch)
-        assert ok is True
-        expected = {
-            "several_actor_reports": ["p-groups"],
-            "several_actor_refs": ["alienvault_otx:p-groups"],
-            "otx_ref_prefix": "alienvault_otx:",
-            "report_feeds": ["alienvault_otx", "otx_pulse"],
-            "canonical_actor_names": cta.canonical_actor_names(cta.load_canonical_reference()),
-            # 2026-11-30 (build spec L2-1): every step also takes the levels map of feed links (empty here).
-            "link_levels": {},
-        }
-        assert expected["canonical_actor_names"]["storm-2697"] == "the gentlemen"
-        assert "the gentlemen" not in expected["canonical_actor_names"], "a canonical key is not a synonym"
-        # The link statement also takes the ATT&CK software id pattern and the folded Malware names.
-        from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX
+    def test_a_client_without_strict_reads_compiles_nothing(self, monkeypatch, caplog):
+        import link_compiler
+        import link_tlp
 
-        link = dict(expected, software_id_suffix=CYPHER_SOFTWARE_ID_SUFFIX, folded_families={})
-        assert _step(iterate, "_q2d_outer") == link, "Storm-2697 is The Gentlemen: p-alias attributes"
-        assert _step(iterate, "_q2d_remove_outer") == expected
-        assert _step(iterate, "_q2d_trim_outer") == expected
-        order = [
-            next(i for i, (q, _p) in enumerate(iterate) if assigned_query(n) in q)
-            for n in ("_q2d_outer", "_q2d_remove_outer", "_q2d_trim_outer")
-        ]
-        assert order == sorted(order), "link, then remove, then trim (trimming first would strand links)"
-
-    def test_without_the_reference_nothing_is_removed(self, monkeypatch):
-        ok, iterate = _run_build(monkeypatch, reference_ok=False)
-        assert ok is True
-        assert _step(iterate, "_q2d_outer")["several_actor_reports"] == ["p-alias", "p-groups"]
-        assert _step(iterate, "_q2d_remove_outer") is None and _step(iterate, "_q2d_trim_outer") is None
-
-    def test_no_pulse_naming_several_actors_means_no_cleanup(self, monkeypatch):
-        ok, iterate = _run_build(monkeypatch, report_rows=[])
-        assert ok is True and _step(iterate, "_q2d_outer")["several_actor_reports"] == []
-        assert _step(iterate, "_q2d_remove_outer") is None
-
-    def test_a_pulse_marked_only_on_indicators_names_several_actors(self, monkeypatch, caplog):
-        # 2026-10: "p-edited" named one actor when its pairs were written and was edited to name several;
-        # MISP held its actors already, so no actor node records it. The OTX collector's mark on the
-        # indicators makes step 2d skip its pairs and remove the links resting on it.
+        monkeypatch.setattr(link_compiler, "compile_kind", lambda *a, **k: pytest.fail("not compiled"))
         with caplog.at_level("INFO", logger="build_relationships"):
-            ok, iterate = _run_build(monkeypatch, marked=["p-edited", "p-groups"])
-        assert ok is True
-        for name in ("_q2d_outer", "_q2d_remove_outer", "_q2d_trim_outer"):
-            params = _step(iterate, name)
-            assert params["several_actor_reports"] == ["p-edited", "p-groups"], name
-            assert params["several_actor_refs"] == ["alienvault_otx:p-edited", "alienvault_otx:p-groups"], name
-        assert "2 pulse(s) name several actors (2 marked on 14 indicator(s) by the OTX collector)" in caplog.text
+            assert build_relationships._compile_kinds_step(object(), link_tlp.EMPTY_LINK_LEVELS, {}) == 0
+        assert "the client has no strict reads; not compiled" in caplog.text
 
-    def test_a_mark_is_the_collectors_judgement_taken_as_it_is(self, monkeypatch):
-        # The reference makes p-alias one actor on the actor nodes; a mark on it is not re-judged.
-        ok, iterate = _run_build(monkeypatch, marked=["p-alias"])
-        assert ok is True
-        assert _step(iterate, "_q2d_outer")["several_actor_reports"] == ["p-alias", "p-groups"]
+    def test_step_2d_compiles_the_three_kinds_in_order(self, monkeypatch):
+        import link_compiler
+        import link_tlp
 
-    def test_marks_alone_trigger_the_cleanup(self, monkeypatch):
-        ok, iterate = _run_build(monkeypatch, report_rows=[], marked=["p-edited"])
-        assert ok is True
-        assert _step(iterate, "_q2d_remove_outer")["several_actor_reports"] == ["p-edited"]
-        assert _step(iterate, "_q2d_trim_outer") is not None
+        calls: list = []
 
-    def test_without_the_reference_marks_skip_pairs_but_nothing_is_removed(self, monkeypatch):
-        ok, iterate = _run_build(monkeypatch, reference_ok=False, report_rows=[], marked=["p-edited"])
-        assert ok is True
-        assert _step(iterate, "_q2d_outer")["several_actor_reports"] == ["p-edited"]
-        assert _step(iterate, "_q2d_remove_outer") is None and _step(iterate, "_q2d_trim_outer") is None
+        def compile_kind(client, kind, params, visit=None, **kw):
+            calls.append((kind.kind, params, visit, kw))
+            return link_compiler.CompileResult(kind=kind.label, pass_name=kw.get("pass_name") or "build")
 
-    @pytest.mark.parametrize("failure", ["read_fails", "read_empty", "marks_empty"])
-    def test_an_unreadable_graph_skips_the_step_and_fails_the_run(self, monkeypatch, failure):
-        ok, iterate = _run_build(monkeypatch, **{failure: True})
-        assert ok is False
-        for name in ("_q2d_outer", "_q2d_remove_outer", "_q2d_trim_outer"):
-            assert _step(iterate, name) is None
+        monkeypatch.setattr(link_compiler, "compile_kind", compile_kind)
+        stats = build_relationships._StepStats()
+        levels = link_tlp.EMPTY_LINK_LEVELS
+        assert build_relationships._compile_kinds_step(_Strict(), levels, stats) == 0
+        assert [c[0] for c in calls] == list(link_tlp.COMPILED_KINDS)
+        for _kind, params, visit, kw in calls:
+            assert params == {"link_levels": levels} and visit is None and kw == {"pass_name": "build"}
+        assert set(stats) == {link_compiler.get_kind(k).stat_key for k in link_tlp.COMPILED_KINDS}
 
-    def test_a_failed_removal_is_not_followed_by_the_trim(self, monkeypatch):
-        # Trimmed after a partly failed removal, a link resting only on such pulses would keep no
-        # pulse to be judged by; the next run repeats the removal, then trims.
-        ok, iterate = _run_build(monkeypatch, failing="_q2d_remove_outer")
-        assert ok is False
-        assert _step(iterate, "_q2d_remove_outer") is not None and _step(iterate, "_q2d_trim_outer") is None
+    def test_a_kind_that_fails_counts_once_and_the_next_still_runs(self, monkeypatch):
+        import link_compiler
+        import link_tlp
 
-    def test_a_failed_link_statement_is_not_followed_by_the_removal(self, monkeypatch):
-        # A pair in a failed batch could have given a link a pulse naming one actor.
-        ok, iterate = _run_build(monkeypatch, failing="_q2d_outer")
-        assert ok is False
-        assert _step(iterate, "_q2d_remove_outer") is None and _step(iterate, "_q2d_trim_outer") is None
+        seen: list = []
 
-    def test_step_2d_counts_once_in_the_summary(self, monkeypatch, caplog):
-        # The gating makes it structural: after a failed part, no later part of step 2d runs.
-        with caplog.at_level("INFO", logger="build_relationships"):
-            ok, _iterate = _run_build(monkeypatch, failing="_q2d_trim_outer")
-        assert ok is False
-        assert "failures=1/20" in caplog.text
+        def compile_kind(client, kind, params, visit=None, **kw):
+            seen.append(kind.kind)
+            if kind.kind == link_tlp.COMPILED_KINDS[0]:
+                raise RuntimeError("down")
+            result = link_compiler.CompileResult(kind=kind.label, pass_name="build")
+            if kind.kind == link_tlp.COMPILED_KINDS[1]:
+                result.ok, result.failed = False, ["refused"]
+            return result
 
-    def test_the_statements(self):
-        inner = assigned_query("_q2d_inner")
-        for fragment in (
-            'WITH $pair AS pair WITH split(pair, "::") AS parts WHERE size(parts) IN [2, 3] ',
-            'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid ',
-            "AND (pid IS NULL OR NOT pid IN $several_actor_reports) ",
-            "OPTIONAL MATCH (_named:ThreatActor {name: aname}) ",
-            "OPTIONAL MATCH (_canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) ",
-            # one node: a pair is judged by the pulses of the node it links
-            "WITH m, pid, coalesce(_named, _canonical) AS a WHERE a IS NOT NULL ",
-            "WHERE p IN CASE WHEN a.pulse_ids IS NULL THEN [] ",
-            "WHERE pid IS NOT NULL OR size(_shared) = 0 OR any(p IN _shared WHERE NOT p IN $several_actor_reports) ",
-            "CASE WHEN pid IS NOT NULL THEN [$otx_ref_prefix + pid] ",
-            "ELSE [_x IN _mrefs WHERE _x IN _arefs AND NOT _x IN $several_actor_refs] END AS _prov_refs",
+        monkeypatch.setattr(link_compiler, "compile_kind", compile_kind)
+        stats = build_relationships._StepStats()
+        assert build_relationships._compile_kinds_step(_Strict(), link_tlp.EMPTY_LINK_LEVELS, stats) == 2
+        assert seen == list(link_tlp.COMPILED_KINDS)
+
+    def test_the_old_statements_are_gone(self):
+        for name in (
+            "_q2d_remove_outer",
+            "_q2d_trim_outer",
+            "_remove_several_actor_attributions",
+            "_reports_naming_several_actors",
+            "_family_target_params",
         ):
-            assert fragment in inner, fragment
-        remove = assigned_query("_q2d_remove_outer")
-        for fragment in (
-            'r.match_type = "otx_pulse" AND r.edgeguard_managed = true',
-            cta.attribution_reports_cypher("r") + " AS reports",
-            "size(reports) > 0 AND all(p IN reports WHERE p IN $several_actor_reports)",
-            "WHERE s IN $report_feeds)",
-        ):
-            assert fragment in remove
-        assert assigned_query("_q2d_remove_inner") == "WITH $r AS r DELETE r"
-        trim = assigned_query("_q2d_trim_inner")
-        assert "CASE WHEN r.source_refs IS NULL THEN null" in trim
-        for name in ("_q2d_inner", "_q2d_remove_outer", "_q2d_remove_inner", "_q2d_trim_outer", "_q2d_trim_inner"):
-            assert "'" not in assigned_query(name), f"{name}: apoc.periodic.iterate wraps it in single quotes"
+            assert not hasattr(build_relationships, name), name
+        text = (Path(build_relationships.__file__)).read_text()
+        assert "_q2d_inner" not in text and "_q9_inner" not in text and "_q9b_inner" not in text

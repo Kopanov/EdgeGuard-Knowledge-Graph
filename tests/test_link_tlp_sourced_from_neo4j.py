@@ -127,18 +127,19 @@ def test_a_legacy_edge_on_the_batched_cve_write_keeps_the_most_restrictive_item_
 def test_two_rows_of_one_link_in_one_batch_both_reach_it(client, raw_driver):
     # O-D: a statement that reads a link's lists in a WITH and writes them in a SET gets an Eager; each row runs in
     # its own CALL subquery, so the second row reads what the first wrote. Ten records of one link in one batch.
+    # 2026-12-19 (S2c): a Malware -> Technique link (the sync no longer writes Indicator -> Malware, the compiler does).
     with raw_driver.session() as session:
         session.run(
-            f"CREATE (:Indicator:{LABEL} {{indicator_type: 'domain', value: 'it.example', uuid: 'u-i'}}) "
+            f"CREATE (:Technique:{LABEL} {{mitre_id: 'T1566', uuid: 'u-t'}}) "
             f"CREATE (:Malware:{LABEL} {{name: 'itmalware', uuid: 'u-m'}})"
         ).consume()
     rows = [
         {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "it.example", "indicator_type": "domain"},
-            "to_type": "Malware",
-            "to_key": {"name": "itmalware"},
+            "rel_type": "IMPLEMENTS_TECHNIQUE",
+            "from_type": "Malware",
+            "from_key": {"name": "itmalware"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1566"},
             "confidence": 0.6,
             "match_type": "otx_pulse",
             "source": "alienvault_otx",
@@ -151,7 +152,7 @@ def test_two_rows_of_one_link_in_one_batch_both_reach_it(client, raw_driver):
     written = client.create_misp_relationships_batch(rows)
     assert (int(written), written.failed) == (10, 0)
     with raw_driver.session() as session:
-        r = dict(session.run("MATCH ()-[r:INDICATES]->() RETURN properties(r) AS p").single()["p"])
+        r = dict(session.run("MATCH ()-[r:IMPLEMENTS_TECHNIQUE]->() RETURN properties(r) AS p").single()["p"])
     assert r["source_refs"] == sorted(f"alienvault_otx:p{n}" for n in range(0, 10, 2))
     assert r["restricted_refs"] == sorted(f"amber|alienvault_otx:p{n}" for n in range(1, 10, 2))
     assert r["misp_event_ids"] == [str(n) for n in (8, 6, 4, 2, 0)]

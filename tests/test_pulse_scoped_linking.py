@@ -7,7 +7,8 @@ in the same run. After the baseline a known family is a cross-event duplicate in
 dedupe) and is never re-pushed, so a later pulse's IOCs had no family in their event and got no
 INDICATES / ATTRIBUTED_TO. Path: collector ``pulse_malware_families`` / ``pulse_malware_actor_pairs`` →
 ``OTX_META.mf`` / ``.pa`` → parser → ``Indicator.pulse_malware_families`` / ``.pulse_malware_actor_pairs``
-→ build_relationships Q9b (INDICATES) and Q2d (ATTRIBUTED_TO), ``otx_pulse`` 0.6, ON CREATE only.
+→ build_relationships Q9b (INDICATES) and Q2d (ATTRIBUTED_TO), ``otx_pulse`` 0.6, ON CREATE only. Since
+2026-12-19 (S2c) the link compiler's g9b (K6) and g2d (K5) read the same values from each OTX record (``pf``, ``pp``).
 """
 
 from __future__ import annotations
@@ -253,43 +254,39 @@ class TestIndicatorBatchAccumulatesTheLists:
 
 # --------------------------------------------------------------------------- build_relationships steps
 class TestPulseScopedSteps:
-    def test_q9b_links_indicator_to_malware_by_canonical_name_only(self):
-        body = _assigned_string("_q9b_inner")
-        assert "UNWIND i.pulse_malware_families AS fam" in body and "MATCH (m:Malware {name: fname})" in body
-        assert "MERGE (i)-[r:INDICATES]->(m)" in body
-        assert 'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_pulse"' in body
-        unconditional = body.split(" SET r.updated_at", 1)[1]
-        assert "confidence_score" not in unconditional and "match_type" not in unconditional, (
-            "ON CREATE only: never downgrade an IOC-level malware_family (0.8)"
-        )
-        assert "aliases" not in body, "aliases are untrusted (PR-N14) — canonical name only"
-        assert "'" not in body, "double quotes only — wrapped in single quotes for apoc.periodic.iterate"
-        assert "r.edgeguard_managed = true" in body and "r.misp_event_ids" in body
-        skip = _assigned_string("_q9b_skip")
-        # 2026-10: an orphan is a family none of whose names (as given, without an ATT&CK software id,
-        # each through the names the twin merge folded) is a Malware node; tests/test_malware_attack_twins.py
-        # pins the look-up.
-        assert "WHERE NOT EXISTS { MATCH (m:Malware) WHERE m.name IN apoc.coll.toSet([_fv IN [family, " in skip
+    # 2026-12-19 (S2c, build spec S2-9): build steps 9b and 2d are the link compiler's generators g9b (K6) and g2d
+    # (K5, its pair table), which read the families and pairs of each OTX record (``pf``, ``pp``) instead of the node
+    # lists; the statements run on a database in tests/test_link_kind_k6_neo4j.py and test_link_kind_k5_neo4j.py.
+    def test_g9b_links_indicator_to_malware_by_canonical_name_only(self):
+        import link_compiler as lc
+        import link_kinds as lk
 
-    def test_q2d_pairs_malware_and_actor_from_the_indicator_lists(self):
-        outer = _assigned_string("_q2d_outer")
-        assert "UNWIND i.pulse_malware_actor_pairs AS pair RETURN DISTINCT pair" in outer, "one same-pulse pair per row"
-        body = _assigned_string("_q2d_inner")
-        assert body.startswith('WITH $pair AS pair WITH split(pair, "::") AS parts WHERE size(parts) IN [2, 3]')
-        assert "UNWIND fams" not in body and "UNWIND advs" not in body, (
-            "no family × adversary cross product (Bugbot on #145)"
-        )
-        assert "MATCH (m:Malware {name: fname}) " in body
-        assert "OPTIONAL MATCH (_named:ThreatActor {name: aname}) " in body
-        assert "WITH m, pid, coalesce(_named, _canonical) AS a WHERE a IS NOT NULL " in body
-        assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" in body
-        assert 'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_pulse"' in body
-        assert "'" not in body and "aliases" not in body
+        body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9b"]
+        assert "MATCH (e:Malware {name: _k6b_name})" in body and ".pf" in body
+        assert lk.OTX_PULSE_LABEL == "otx_pulse" and lk.OTX_PULSE_CONF == 0.6
+        assert "aliases" not in body, "aliases are untrusted (PR-N14) — canonical name only"
+        assert "'" not in body, "double quotes only"
+        assert "MERGE" not in body, "a generator states assertions; the compile statement writes"
+
+    def test_g2d_pairs_malware_and_actor_from_the_record_pairs(self):
+        import link_kinds as lk
+
+        query = lk.PAIR_TABLE_QUERY
+        assert "UNWIND " + lk.native_as_list("rec.pp") + " AS pair " in query, "one pair of the record per row"
+        assert 'split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3]' in query
+        assert "UNWIND fams" not in query and "UNWIND advs" not in query, "no family × adversary cross product"
+        assert "MATCH (m:Malware {name: fname}) " in query
+        assert "OPTIONAL MATCH (named:ThreatActor {name: aname}) " in query
+        assert "WITH i, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL " in query
+        assert "'" not in query and "aliases" not in query
 
     def test_banners_and_order(self):
         banners = re.findall(r"\[LINK\] (\w+)/20 ", _BUILD_REL)
-        assert banners.index("2c") + 1 == banners.index("2d") and banners.index("9") + 1 == banners.index("9b")
-        assert len(banners) == 20
+        assert banners[:2] == ["2d", "2d"], "the compile step's own lines (``_compile_kinds_step``)"
+        body = _BUILD_REL[_BUILD_REL.index("def build_relationships(") :]
+        assert body.index('"[LINK] 2c/20 ') < body.index("_compile_kinds_step(client") < body.index('"[LINK] 3a/20 ')
+        assert "[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)" in body
+        assert len(set(banners)) == 19, "every step but 9b keeps a banner of its own"
 
     def test_acceptance_check_present(self):
         script = (_SRC.parent / "scripts" / "verify_fresh_baseline.py").read_text()

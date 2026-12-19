@@ -430,9 +430,9 @@ class TestSyncStatesTheSectors:
                 if r["to_type"] == "Sector"
             )
 
-        run("_process_event_attributes", [])
+        run("_process_event_attributes")
         monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", 1)
-        run("_process_large_event_paged", [])
+        run("_process_large_event_paged")
         assert written["_process_large_event_paged"] == written["_process_event_attributes"]
         assert written["_process_event_attributes"] == [
             (("AFFECTS", "CVE-2026-0002", "energy"), ("zone_classification", 0.5, "nvd", ())),

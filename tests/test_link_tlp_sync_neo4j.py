@@ -136,13 +136,16 @@ def reports(client, raw_driver):
     return levels
 
 
-def _ind_mal(ref, event, tlp, **extra):
+# 2026-12-19 (S2c): the rows of these tests were INDICATES Indicator->Malware rows; the link compiler writes that kind
+# now and the sync's writer drops its rows, so they are rows of IMPLEMENTS_TECHNIQUE Malware->Technique, a report-joined
+# kind (``link_tlp.STATING_JOIN``) the writer still writes.
+def _mal_tech(ref, event, tlp, **extra):
     row = {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "it.example", "indicator_type": "domain"},
-        "to_type": "Malware",
-        "to_key": {"name": "itmalware"},
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Malware",
+        "from_key": {"name": "itmalware"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1566"},
         "confidence": 0.6,
         "match_type": "otx_pulse",
         "source": "alienvault_otx",
@@ -160,7 +163,9 @@ def _write(client, rows, levels):
     return written
 
 
-IND_MAL = f"(:Indicator:{LABEL} {{value: 'it.example'}})-[r:INDICATES]->(:Malware:{LABEL})"
+MAL_TECH = f"(:Malware:{LABEL} {{name: 'itmalware'}})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})"
+# A link these tests write by hand (the fragments, not the writer).
+IND_MAL_LINK = f"(:Indicator:{LABEL} {{value: 'it.example'}})-[r:INDICATES]->(:Malware:{LABEL})"
 
 
 def _one(raw_driver, pattern):
@@ -178,8 +183,8 @@ def test_the_levels_map_holds_the_report_nodes_above_white(reports):
 
 def test_a_white_and_an_amber_pulse_in_two_events_split_the_link(client, raw_driver, reports):
     # L1-T3
-    _write(client, [_ind_mal(W, "11", "white"), _ind_mal(A, "12", "amber")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "white"), _mal_tech(A, "12", "amber")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert r["source_refs"] == [W]
     assert r["restricted_refs"] == [f"amber|{A}"]
     assert r["sources"] == ["alienvault_otx"]
@@ -190,9 +195,9 @@ def test_a_white_and_an_amber_pulse_in_two_events_split_the_link(client, raw_dri
 
 
 def test_the_order_of_the_rows_does_not_change_the_link(client, raw_driver, reports):
-    _write(client, [_ind_mal(A, "12", "amber")], reports)
-    _write(client, [_ind_mal(W, "11", "white")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(A, "12", "amber")], reports)
+    _write(client, [_mal_tech(W, "11", "white")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["restricted_refs"], r["sources"]) == ([W], [f"amber|{A}"], ["alienvault_otx"])
     assert (r["misp_event_ids"], r["restricted_event_ids"], r.get("tlp")) == (["11"], ["12"], None)
 
@@ -217,8 +222,8 @@ def test_the_order_of_the_rows_does_not_change_the_link(client, raw_driver, repo
 def test_the_link_level_is_the_least_restrictive_stating_level(
     client, raw_driver, reports, rows, refs, entries, sources, tlp
 ):
-    _write(client, [_ind_mal(ref, ev, lvl) for ref, ev, lvl in rows], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(ref, ev, lvl) for ref, ev, lvl in rows], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert r["source_refs"] == refs
     assert r.get("restricted_refs") == entries
     assert r["sources"] == sources
@@ -231,13 +236,13 @@ def test_the_link_level_is_the_least_restrictive_stating_level(
 def test_a_provisional_row_level_only_tightens(client, raw_driver, reports):
     # L1-T5, at the write (the settler is not run here): a row whose pulse is amber but whose report node is white is
     # restricted; a row whose pulse is white but whose report node is amber is restricted too.
-    _write(client, [_ind_mal(W, "11", "amber")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "amber")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["restricted_refs"], r.get("tlp")) == ([], [f"amber|{W}"], "amber")
     with raw_driver.session() as session:
-        session.run("MATCH ()-[r:INDICATES]->() DELETE r").consume()
-    _write(client, [_ind_mal(A, "12", "white")], reports)
-    r = _one(raw_driver, IND_MAL)
+        session.run("MATCH ()-[r:IMPLEMENTS_TECHNIQUE]->() DELETE r").consume()
+    _write(client, [_mal_tech(A, "12", "white")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["restricted_refs"], r.get("tlp")) == ([], [f"amber|{A}"], "amber")
 
 
@@ -245,9 +250,9 @@ def test_without_a_stating_report_link_the_level_fails_closed(client, raw_driver
     # 0.4: a link that cites a ref above white whose reports do not state it through their report links (here the
     # report links to the malware are gone) takes the most restrictive cited level.
     with raw_driver.session() as session:
-        session.run("MATCH (:ThreatReport)-[e:REPORTS_MALWARE]->() DELETE e").consume()
-    _write(client, [_ind_mal(W, "11", "white"), _ind_mal(A, "12", "amber")], reports)
-    r = _one(raw_driver, IND_MAL)
+        session.run("MATCH (:ThreatReport)-[e:REPORTS_TECHNIQUE]->() DELETE e").consume()
+    _write(client, [_mal_tech(W, "11", "white"), _mal_tech(A, "12", "amber")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["restricted_refs"]) == ([W], [f"amber|{A}"])
     assert r["tlp"] == "amber"
 
@@ -255,29 +260,29 @@ def test_without_a_stating_report_link_the_level_fails_closed(client, raw_driver
 def test_a_partner_report_link_does_not_state_a_pair(client, raw_driver, reports):
     with raw_driver.session() as session:
         session.run(
-            "MATCH (rp {record_ref: $ref})-[e:REPORTS_MALWARE]->() SET e.edgeguard_managed = null", ref=W
+            "MATCH (rp {record_ref: $ref})-[e:REPORTS_TECHNIQUE]->() SET e.edgeguard_managed = null", ref=W
         ).consume()
-    _write(client, [_ind_mal(W, "11", "white"), _ind_mal(A, "12", "amber")], reports)
-    assert _one(raw_driver, IND_MAL)["tlp"] == "amber"
+    _write(client, [_mal_tech(W, "11", "white"), _mal_tech(A, "12", "amber")], reports)
+    assert _one(raw_driver, MAL_TECH)["tlp"] == "amber"
 
 
 def test_the_open_view_rule_keeps_label_confidence_and_times_to_open_assertions(client, raw_driver, reports):
     # L1-T11: a partner amber row creates the link at 0.8; a white OTX row resets the label, the confidence and the
     # time; a later amber row at 0.9 changes none of them. (The sync writes no ``created_at`` on a link.)
-    partner = _ind_mal(
+    partner = _mal_tech(
         None, "21", "amber", source="misp", source_refs=[], match_type="misp_attribute_tag", confidence=0.8
     )
     _write(client, [partner], reports)
-    first = _one(raw_driver, IND_MAL)
+    first = _one(raw_driver, MAL_TECH)
     assert (first["match_type"], first["confidence_score"]) == ("misp_attribute_tag", 0.8)
     assert first["restricted_refs"] == ["amber|misp"] and first["sources"] == [] and first["tlp"] == "amber"
-    _write(client, [_ind_mal(W, "11", "white")], reports)
-    second = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "white")], reports)
+    second = _one(raw_driver, MAL_TECH)
     assert (second["match_type"], second["confidence_score"]) == ("otx_pulse", 0.6)
     assert second["imported_at"] > first["imported_at"]
     assert second.get("tlp") is None and second["restricted_refs"] == ["amber|misp"]
-    _write(client, [_ind_mal(A, "12", "amber", match_type="malware_family", confidence=0.9)], reports)
-    third = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(A, "12", "amber", match_type="malware_family", confidence=0.9)], reports)
+    third = _one(raw_driver, MAL_TECH)
     assert (third["match_type"], third["confidence_score"]) == ("otx_pulse", 0.6)
     assert third["imported_at"] == second["imported_at"]
     assert third["restricted_refs"] == sorted([f"amber|{A}", "amber|misp"])
@@ -318,9 +323,9 @@ def test_cited_ids_come_from_open_assertions(client, raw_driver, reports):
 
 
 def test_an_open_write_keeps_the_stronger_evidence_rule(client, raw_driver, reports):
-    _write(client, [_ind_mal(W, "11", "white", confidence=0.8, match_type="malware_family")], reports)
-    _write(client, [_ind_mal(G, "13", "green", confidence=0.6, match_type="otx_pulse")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "white", confidence=0.8, match_type="malware_family")], reports)
+    _write(client, [_mal_tech(G, "13", "green", confidence=0.6, match_type="otx_pulse")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["match_type"], r["confidence_score"]) == ("malware_family", 0.8)
 
 
@@ -469,36 +474,6 @@ _TEMPLATES = {
         },
         f"(:Tool:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})",
     ),
-    "attributed_to": (
-        {
-            "rel_type": "ATTRIBUTED_TO",
-            "from_type": "Malware",
-            "from_key": {"name": "itmalware"},
-            "to_type": "ThreatActor",
-            "to_key": {"name": "itactor"},
-        },
-        f"(:Malware:{LABEL})-[r:ATTRIBUTED_TO]->(:ThreatActor:{LABEL})",
-    ),
-    "indicates_malware": (
-        {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "it.example", "indicator_type": "domain"},
-            "to_type": "Malware",
-            "to_key": {"name": "itmalware"},
-        },
-        IND_MAL,
-    ),
-    "indicates_cve": (
-        {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "it.example", "indicator_type": "domain"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-        },
-        f"(:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL})",
-    ),
     "targets_indicator": (
         {
             "rel_type": "TARGETS",
@@ -595,7 +570,6 @@ def test_every_curated_template_keeps_an_amber_claim_out_of_the_open_lists(clien
 # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; a partner row without a ref (``misp``) reaches the same
 # three links through the batch writer.
 _PARTNER_ROW_KINDS = {
-    "indicator_vulnerability": "indicates_cve",
     "indicator_sector": "targets_indicator",
     "vulnerability_sector": "affects",
 }
@@ -634,9 +608,6 @@ def test_a_partner_row_without_a_ref_takes_a_level(client, raw_driver, reports, 
 _JOIN_TEMPLATES = {
     "actor_employs": "REPORTS_TECHNIQUE",
     "malware_implements": "REPORTS_TECHNIQUE",
-    "attributed_to": "REPORTS_ACTOR",
-    "indicates_cve": "REPORTS_CVE",
-    "indicates_malware": "REPORTS_MALWARE",
 }
 
 
@@ -684,11 +655,11 @@ def test_a_partner_row_reads_the_levels_of_the_records_a_link_cites(client, raw_
 
 def test_a_green_partner_attribute_keeps_the_link_green(client, raw_driver, reports):
     # O-3: without ``attribute_tlp`` a green F assertion would read as white.
-    row = _ind_mal(
+    row = _mal_tech(
         None, "21", "green", source="threatfox", source_refs=["threatfox:42"], match_type="x", confidence=0.5
     )
     _write(client, [row], reports)
-    r = _one(raw_driver, IND_MAL)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["sources"], r["attribute_tlp"], r["tlp"]) == (
         ["threatfox:42"],
         ["threatfox"],
@@ -696,36 +667,38 @@ def test_a_green_partner_attribute_keeps_the_link_green(client, raw_driver, repo
         "green",
     )
     # A white report states it too: the least level is white, so the link has no ``tlp``; ``attribute_tlp`` stays.
-    _write(client, [_ind_mal(W, "11", "white")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "white")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r.get("tlp"), r["attribute_tlp"]) == (None, "green")
     # A white partner attribute lowers ``attribute_tlp`` (it only falls); an amber one does not raise it.
     _write(
-        client, [_ind_mal(None, "22", "white", source="misp", source_refs=[], match_type="x", confidence=0.5)], reports
+        client, [_mal_tech(None, "22", "white", source="misp", source_refs=[], match_type="x", confidence=0.5)], reports
     )
     _write(
         client,
         [
-            _ind_mal(
+            _mal_tech(
                 None, "23", "amber", source="threatfox", source_refs=["threatfox:43"], match_type="x", confidence=0.5
             )
         ],
         reports,
     )
-    r = _one(raw_driver, IND_MAL)
+    r = _one(raw_driver, MAL_TECH)
     assert r["attribute_tlp"] == "white" and r["restricted_refs"] == ["amber|threatfox:43"]
 
 
 def test_the_python_rule_gives_the_stored_level(client, raw_driver, reports):
     # ``link_tlp.expected_level`` (the rule 18c applies) agrees with the Cypher on the links written above.
-    _write(client, [_ind_mal(W, "11", "white"), _ind_mal(A, "12", "amber"), _ind_mal(S, "14", "amber+strict")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(
+        client, [_mal_tech(W, "11", "white"), _mal_tech(A, "12", "amber"), _mal_tech(S, "14", "amber+strict")], reports
+    )
+    r = _one(raw_driver, MAL_TECH)
     joined = [W, A, S]
     assert link_tlp.expected_level(r, reports.as_param(), joined) == r.get("tlp") is None
     with raw_driver.session() as session:
-        session.run("MATCH ()-[r:INDICATES]->() DELETE r").consume()
-    _write(client, [_ind_mal(G, "13", "green"), _ind_mal(R, "15", "red")], reports)
-    r = _one(raw_driver, IND_MAL)
+        session.run("MATCH ()-[r:IMPLEMENTS_TECHNIQUE]->() DELETE r").consume()
+    _write(client, [_mal_tech(G, "13", "green"), _mal_tech(R, "15", "red")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert r["tlp"] == "green" == link_tlp.expected_level(r, reports.as_param(), [G, R])
 
 
@@ -830,14 +803,14 @@ def test_a_write_that_replaces_a_feed_recomputes_that_feed_alone(client, raw_dri
                 ra=f"amber|{A}",
             ).consume()
             session.run(statement, refs=refs, drop=["11", "12"], link_levels=reports.as_param()).consume()
-        r = _one(raw_driver, IND_MAL)
+        r = _one(raw_driver, IND_MAL_LINK)
         assert (r["source_refs"], r["restricted_refs"], r["sources"]) == (open_refs, entries, sources), refs
         assert "11" not in r["misp_event_ids"] + r["restricted_event_ids"]
         assert "12" not in r["misp_event_ids"] + r["restricted_event_ids"]
         assert {"5", "6"} <= set(r["misp_event_ids"] + r["restricted_event_ids"])
         # threatfox's open ref (``attribute_tlp`` white) keeps the link open in both cases.
         assert r.get("tlp") is None
-        assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, IND_MAL).values())
+        assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, IND_MAL_LINK).values())
 
 
 def test_a_derived_link_inherits_the_restricted_lists_apart(client, raw_driver, reports):
@@ -876,17 +849,17 @@ def test_a_later_stricter_row_moves_the_ref_and_the_events(client, raw_driver, r
     # A ref written open and written again at amber (a provisional level only tightens) leaves the open lists; the
     # feed leaves ``sources`` when no open ref of it is left, and a link left with no open assertion keeps all of its
     # events in the restricted list.
-    _write(client, [_ind_mal(W, "11", "white")], reports)
-    _write(client, [_ind_mal(W, "12", "amber")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(W, "11", "white")], reports)
+    _write(client, [_mal_tech(W, "12", "amber")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert (r["source_refs"], r["restricted_refs"], r["sources"]) == ([], [f"amber|{W}"], [])
     assert (r["misp_event_ids"], r["restricted_event_ids"], r["tlp"]) == ([], ["12", "11"], "amber")
     # A partner's open attribute keeps its feed in ``sources`` when another feed's ref moves.
     _write(
-        client, [_ind_mal(None, "21", "white", source="misp", source_refs=[], match_type="x", confidence=0.5)], reports
+        client, [_mal_tech(None, "21", "white", source="misp", source_refs=[], match_type="x", confidence=0.5)], reports
     )
-    _write(client, [_ind_mal(G, "13", "green"), _ind_mal(G, "14", "amber")], reports)
-    r = _one(raw_driver, IND_MAL)
+    _write(client, [_mal_tech(G, "13", "green"), _mal_tech(G, "14", "amber")], reports)
+    r = _one(raw_driver, MAL_TECH)
     assert r["sources"] == ["misp"] and r["source_refs"] == []
     assert r["restricted_refs"] == sorted([f"amber|{G}", f"amber|{W}"])
     assert r.get("tlp") is None and r["attribute_tlp"] == "white"
@@ -902,3 +875,45 @@ def test_a_curated_claim_never_relabels_a_link_with_an_open_assertion(client, ra
     assert r["sources"] == ["alienvault_otx", "coreideas"]
     assert r["source_refs"] == sorted([W, "coreideas:c5"]) and r["restricted_refs"] == ["amber|coreideas:c6"]
     assert r["claim_tlps"] == sorted(["white|coreideas:c5", "amber|coreideas:c6"]) and r.get("tlp") is None
+
+
+# 2026-12-19 (S2c, S2-6): the link compiler writes ATTRIBUTED_TO Malware->ThreatActor and INDICATES Indicator->Malware
+# and Indicator->CVE; the batch writer has no template for them and drops their rows.
+_COMPILED_ROWS = {
+    "attributed_to": ("ATTRIBUTED_TO", "Malware", {"name": "itmalware"}, "ThreatActor", {"name": "itactor"}),
+    "indicates_malware": (
+        "INDICATES",
+        "Indicator",
+        {"value": "it.example", "indicator_type": "domain"},
+        "Malware",
+        {"name": "itmalware"},
+    ),
+    "indicates_cve": (
+        "INDICATES",
+        "Indicator",
+        {"value": "it.example", "indicator_type": "domain"},
+        "CVE",
+        {"cve_id": "CVE-2024-0001"},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_COMPILED_ROWS))
+def test_the_writer_drops_the_rows_of_the_compiled_kinds(client, raw_driver, reports, name):
+    rel_type, from_type, from_key, to_type, to_key = _COMPILED_ROWS[name]
+    row = {
+        "rel_type": rel_type,
+        "from_type": from_type,
+        "from_key": from_key,
+        "to_type": to_type,
+        "to_key": to_key,
+        "confidence": 0.6,
+        "match_type": "otx_pulse",
+        "source": "alienvault_otx",
+        "source_refs": [W],
+        "misp_event_id": "11",
+        "tlp": "white",
+    }
+    client.create_misp_relationships_batch([row], link_levels=reports.as_param())
+    pattern = f"(:{from_type}:{LABEL})-[r:{rel_type}]->(:{to_type}:{LABEL})"
+    assert rel_props(raw_driver, pattern) == []

@@ -240,6 +240,9 @@ def _sync(client):
 
     sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=client)
     sync.stats = dict(run_misp_to_neo4j._report_phase_stats())
+    # 2026-12-19 (S2c): the settle compiles the link compiler's kinds over the nodes written since the run's start,
+    # which ``run()`` reads first; a test that calls the settle alone reads it here.
+    sync._run_start = sync._read_run_start()
     return sync
 
 

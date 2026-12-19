@@ -44,7 +44,6 @@ import attack_revoked  # noqa: E402
 import build_relationships  # noqa: E402
 import sector_evidence  # noqa: E402
 import stix_exporter  # noqa: E402
-from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
 
@@ -202,27 +201,19 @@ class TestBuildRelationships:
         parent_step = [(q, p) for q, p in technique_steps if "SUBTECHNIQUE_OF" in q]
         assert len(parent_step) == 1 and parent_step[0][1] == {"iterate_params": levels}, "step 1b takes no map"
         assert all(p == {"iterate_params": expected} for q, p in technique_steps if "SUBTECHNIQUE_OF" not in q)
-        # Other steps take no map, except (2026-10) steps 9b and 2d, which take the ATT&CK software id
-        # pattern and the folded Malware names (none here: the fake client's read returns no Malware
-        # row), step 2d's statements, which take the attribution parameters, and (2026-11-02) step 9,
-        # which takes the resolved feed family labels (none here: the read returns no label).
+        # Other steps take no map. Steps 9, 9b and 2d took the family and attribution parameters until 2026-12-19;
+        # since S2c they are the link compiler's K5 and K6, which read those values themselves (not run here: the
+        # fake client has no strict reads).
         from build_rel_queries import assigned_query
 
-        import build_relationships
-
-        software_id_params = {"software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX, "folded_families": {}}
-        attribution_keys = set(build_relationships._attribution_params([], None))
-        link_2d = assigned_query("_q2d_outer")
-        cleanup_2d = [assigned_query(n) for n in ("_q2d_remove_outer", "_q2d_trim_outer")]
         others = [(q, p) for q, p in iterate if ":Technique {mitre_id:" not in q]
         assert all(p is not None and p["iterate_params"]["link_levels"] == {} for _q, p in others)
         others = [
             (q, {"iterate_params": {k: v for k, v in p["iterate_params"].items() if k != "link_levels"}})
             for q, p in others
         ]
-        q9_inner = assigned_query("_q9_inner")
         reported = [assigned_query(n) for n in ("_q5b_inner", "_q6b_inner")]
-        seen = {"2d": 0, "9": 0, "9b": 0, "sector": 0, "reported": 0, "plain": 0}
+        seen = {"sector": 0, "reported": 0, "plain": 0}
         sector_params = [{"iterate_params": sector_evidence.cypher_params(t)} for t in ("AFFECTS", "TARGETS")]
         for q, p in others:
             if any(r in q for r in reported):
@@ -231,23 +222,11 @@ class TestBuildRelationships:
                 assert p == {"iterate_params": {}}, "steps 5b and 6b"
             elif p["iterate_params"] == {}:
                 seen["plain"] += 1
-            elif "sector_confidence" in p["iterate_params"]:
+            else:
                 # 2026-10-16: steps 7a-7d take the sector evidence table, not the map
                 seen["sector"] += 1
                 assert p in sector_params, "sector step"
-            elif link_2d in q:
-                seen["2d"] += 1
-                assert set(p["iterate_params"]) == attribution_keys | set(software_id_params), "step 2d link"
-                assert {k: p["iterate_params"][k] for k in software_id_params} == software_id_params
-            elif any(o in q for o in cleanup_2d):
-                assert set(p["iterate_params"]) == attribution_keys, "step 2d cleanup"
-            elif q9_inner in q:
-                seen["9"] += 1
-                assert p == {"iterate_params": {"family_targets": {}}}, "step 9"
-            elif p is not None:
-                seen["9b"] += 1
-                assert p == {"iterate_params": software_id_params}, "step 9b"
-        assert seen == {"2d": 1, "9": 1, "9b": 1, "sector": 4, "reported": 2, "plain": 5}, seen
+        assert seen == {"sector": 4, "reported": 2, "plain": 5}, seen
         counts = [(q, p) for q, p in calls if "apoc.periodic.iterate" not in q and "$revoked" in q]
         assert len(counts) == 4 and all(p == expected for _q, p in counts)
 

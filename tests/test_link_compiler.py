@@ -181,6 +181,7 @@ def test_batch_size_report_feeds_and_keys():
 def _statements(spec: lc.LinkKind) -> Dict[str, str]:
     return {
         "compile": lc.compile_statement(spec),
+        "close": lc.close_statement(spec),
         "plan": lc.plan_statement(spec),
         "debug": lc.debug_statement(spec),
         "outer": lc.outer_statement(spec),
@@ -239,7 +240,7 @@ def test_the_sector_end_is_merged_first_and_global_is_never_linked():
 @pytest.mark.parametrize("make", [syn.synthetic_kind, _sector_kind])
 def test_the_reads_write_nothing(make):
     for name, text in _statements(make()).items():
-        if name != "compile":
+        if name not in ("compile", "close"):
             assert not WRITE_CLAUSES.search(text), name
 
 
@@ -287,10 +288,28 @@ def test_the_statement_of_a_kind_includes_every_registered_generator():
     assert st["compile"].count(" UNION ALL ") == len(spec.generators) - 1 + 1, "the generators, then the stale branch"
 
 
-def test_the_generators_are_gated_in_the_compile_statement_only():
-    st = _statements(syn.synthetic_kind())
-    assert 'WITH n WHERE $lc_mode = "compile" CALL (n) {' in st["compile"]
-    assert "$lc_mode" not in st["plan"] and "$lc_mode" not in st["debug"]
+def test_the_close_is_a_statement_of_its_own_without_generator_text():
+    """Follow-up (d) of S2b (2026-12-19, S2c): a failed batch is closed by ``close_statement``, which holds no
+    generator body and reads no per-run value; no statement has a mode parameter any more."""
+    spec = _kind(generators=(syn.generator("t1", "lc_in"), syn.generator("t2", "lc_in2")))
+    st = _statements(spec)
+    for g in spec.generators:
+        assert g.body not in st["close"], g.gid
+    assert set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", st["close"])) == {"lc_ids"}
+    assert all("$lc_mode" not in text for text in st.values())
+    assert st["close"].count("SET _lc_r += _lc_w") == 1
+    assert "DELETE" not in st["close"] and "MERGE" not in st["close"], "a close never deletes or creates a link"
+    assert lc._closed("_lc_r") in st["close"]
+
+
+def test_the_closed_form_is_written_only_on_change():
+    """Follow-up (c) of S2b: the closed-form map is null when the stored link holds every closed-form field already
+    (value and type), so a link kept closed pass after pass keeps its ``updated_at``."""
+    closed = lc._closed("r")
+    assert "CASE WHEN " + lc._same("r", "_lc_m", link_tlp.CLOSED_FORM_FIELDS) + " THEN null ELSE" in closed
+    for f in link_tlp.CLOSED_FORM_FIELDS:
+        assert f"valueType(r.{f}) = valueType(_lc_m.{f})" in closed, f
+    assert "updated_at: datetime()" in closed
 
 
 def test_the_batch_binds_start_nodes_by_element_id():
@@ -403,8 +422,12 @@ class FakeClient:
                     "cites": self.cites if first else [0] * len(self.cites),
                 }
             ]
-        assert query == lc.compile_statement(spec), "one statement text for every batch"
-        mode = params["lc_mode"]
+        if query == lc.close_statement(spec):
+            mode = "close"
+            assert set(params) == {"lc_ids"}, "the close reads no per-run value"
+        else:
+            assert query == lc.compile_statement(spec), "one statement text for every batch"
+            mode = "compile"
         key = (mode, batch)
         self.attempts[key] = self.attempts.get(key, 0) + 1
         self.calls.append((mode, batch, dict(params)))
@@ -492,7 +515,7 @@ def test_a_batch_that_fails_twice_closes_its_nodes_and_the_next_batches_run(kind
     assert not result.ok and result.failed == ["batch"]
     closes = [c for c in client.calls if c[0] == "close"]
     assert [c[1] for c in closes] == [("id3", "id4", "id5")]
-    assert closes[0][2]["lc_close_lost"] is True and closes[0][2]["lc_close_yielded"] is True
+    assert closes[0][2] == {"lc_ids": ["id3", "id4", "id5"]}
     assert [c[1] for c in client.calls if c[0] == "compile"][-1] == ("id6",), "the next batch still runs"
     assert result.stats["closed"] == 3 and result.stats["batches_failed"] == 1
     (line,) = _lines(caplog, "LINK-COMPILE-FAILED")
@@ -583,7 +606,8 @@ def test_a_plan_batch_that_fails_twice_fails_the_plan(kind, caplog, pass_name):
 
 def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, monkeypatch):
     """``$link_levels`` is ``LinkLevels.as_param()`` (report nodes above white, and every missing ref at amber) in the
-    plan, compile and close statements; ``$stating_join`` follows ``link_tlp.STATING_JOIN`` for the kind."""
+    plan and compile statements; ``$stating_join`` follows ``link_tlp.STATING_JOIN`` for the kind. The close reads
+    neither (2026-12-19, S2c: a statement of its own, ``close_statement``)."""
     levels = link_tlp.LinkLevels({"alienvault_otx:p1": "red"}, {"alienvault_otx": ["alienvault_otx:p9"]}, ("cisa_ics",))
     want = {"alienvault_otx:p1": "red", "alienvault_otx:p9": "amber"}
     assert levels.as_param() == want
@@ -600,10 +624,12 @@ def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, mo
     client.fail = lambda mode, batch, attempt: RuntimeError("x") if mode == "compile" and batch[0] == "d" else None
     monkeypatch.setitem(link_tlp.STATING_JOIN, syn.KIND, ("REPORTS_INDICATOR", "REPORTS_MALWARE"))
     lc.compile_kind(client, syn.KIND, {"link_levels": levels})
-    modes = {p.get("lc_mode", "plan") for p in seen}
-    assert modes == {"plan", "compile", "close"}
-    for p in seen:
-        assert p["link_levels"] == want and p["stating_join"] is True, p.get("lc_mode", "plan")
+    closes = [p for p in seen if set(p) == {"lc_ids"}]
+    assert closes == [{"lc_ids": ["d"]}]
+    others = [p for p in seen if set(p) != {"lc_ids"}]
+    assert {"lc_close_lost" in p for p in others} == {True, False}, "plan and compile statements"
+    for p in others:
+        assert p["link_levels"] == want and p["stating_join"] is True
 
 
 def test_no_levels_map_is_a_plan_failure(kind):
@@ -611,17 +637,17 @@ def test_no_levels_map_is_a_plan_failure(kind):
     result = lc.compile_kind(client, syn.KIND, {}, ["a"], report_phase_failed={})
     assert result.failed == ["plan"]
     closes = [c for c in client.calls if c[0] == "close"]
-    assert closes and closes[0][2]["link_levels"] == {}, "the close still runs without the map"
+    assert closes and closes[0][2] == {"lc_ids": ["a"]}, "the close still runs without the map"
 
 
 def test_the_close_passes_every_parameter_the_statement_names(kind):
-    """A per-run value that could not be read is passed as null to the close (it runs no generator)."""
+    """The close statement names ``$lc_ids`` only: a per-run value that could not be read is not needed."""
     client = FakeClient(["a"])
     client.fail = lambda mode, batch, attempt: RuntimeError("x") if mode == "compile" else None
     _compile(client, visit=["a"], report_phase_failed={})
     (close,) = [c for c in client.calls if c[0] == "close"]
-    names = set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", lc.compile_statement(kind)))
-    assert names <= set(close[2])
+    names = set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", lc.close_statement(kind)))
+    assert names == set(close[2]) == {"lc_ids"}
 
 
 def test_a_refusal_closes_the_lost_links_fails_and_counts(kind, caplog, monkeypatch):

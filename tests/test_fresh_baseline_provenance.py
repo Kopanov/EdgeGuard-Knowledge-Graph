@@ -4,16 +4,12 @@
 
 What changed, and what this file pins:
 
-* ``run_misp_to_neo4j.MISPToNeo4jSync._build_cross_item_relationships`` pairs
-  items only within one OTX pulse (``item["pulse_id"]`` plus any extra
-  ``report_ids`` collected by ``_dedupe_parsed_items``) and emits only
-  Indicator→Malware INDICATES and Malware→ThreatActor ATTRIBUTED_TO, each
-  stamped ``confidence 0.6`` / ``match_type "otx_pulse"`` / ``report_id`` /
-  ``misp_event_id``. EMPLOYS_TECHNIQUE and EXPLOITS are never derived from
-  co-membership any more; sector TARGETS / AFFECTS from ``zone`` are unchanged.
-  Both call sites route those edges with ``source_id="otx_pulse"``, and the
-  paged large-event path keeps ``pulse_id`` / ``report_ids`` / ``misp_event_id``
-  in its slim accumulator.
+* ``run_misp_to_neo4j.MISPToNeo4jSync._build_cross_item_relationships`` emits
+  the sector TARGETS / AFFECTS rows from ``zone`` only. 2026-12-19 (S2c): the
+  report rows it wrote for items of one OTX pulse (INDICATES, ATTRIBUTED_TO)
+  went to the link compiler; EMPLOYS_TECHNIQUE and EXPLOITS are never derived
+  from co-membership. ``_dedupe_parsed_items`` still collects a duplicate's
+  pulse in ``report_ids``.
 * ``collectors.misp_writer``: ``_technique_meta`` round-trips ``uses_techniques``
   (``t``), ``reported_techniques`` (``rt``) and ``pulse_id`` (``pid``) through the
   ``MITRE_USES_TECHNIQUES:`` comment; ``_tlp_tag`` stamps exactly one
@@ -64,7 +60,6 @@ import neo4j_client as neo4j_client_mod  # noqa: E402
 from collectors.misp_writer import MISPWriter, _technique_meta, _tlp_tag  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import (  # noqa: E402
-    _REPORT_SCOPED_SOURCE_ID,
     MISPToNeo4jSync,
     _dedupe_parsed_items,
     _extract_tlp_tag,
@@ -192,157 +187,37 @@ def _inner_queries() -> list[tuple[str, int, str]]:
 
 
 class TestCrossItemBuilderReportScope:
-    def test_class_constants_pin_the_stamp_values(self):
-        assert MISPToNeo4jSync._REPORT_LINK_CONFIDENCE == 0.6
-        assert MISPToNeo4jSync._REPORT_LINK_MATCH_TYPE == "otx_pulse"
-        assert MISPToNeo4jSync._MAX_REPORT_INDICATORS == 2000
-        assert MISPToNeo4jSync._MAX_REPORT_MALWARE == 50
-        assert MISPToNeo4jSync._MAX_REPORT_ACTORS == 10
-        # 2026-10 (relationship provenance): the feed, not the evidence label ``otx_pulse``.
-        assert _REPORT_SCOPED_SOURCE_ID == "alienvault_otx"
+    """2026-12-19 (S2c, build spec S2-6): the builder writes the zone rows only. INDICATES (Indicator->Malware,
+    Indicator->CVE) and ATTRIBUTED_TO (Malware->ThreatActor) of items sharing a report are the link compiler's
+    (``link_kinds``), so the report rows, their caps and their constants are gone."""
 
-    def test_same_pulse_emits_indicates_and_attributed_to_with_exact_stamps(self, syncer):
-        rels = syncer._build_cross_item_relationships([_ind("203.0.113.5"), _mal("Emotet"), _act("TA542")])
-        assert len(rels) == 2
-        by_type = {r["rel_type"]: r for r in rels}
-        assert by_type["INDICATES"] == {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "203.0.113.5", "indicator_type": "ipv4"},
-            "to_type": "Malware",
-            "to_key": {"name": "Emotet"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "report_id": "pulse-1",
-            "source": "alienvault_otx",
-            "source_refs": ["alienvault_otx:pulse-1"],
-            "misp_event_id": "777",
-            # 2026-11-29 (``link_tlp``): a report record's row (R) at its provisional level, here the default (the
-            # items and the event state none)
-            "kind": "R",
-            "tlp": "white",
-        }
-        assert by_type["ATTRIBUTED_TO"] == {
-            "rel_type": "ATTRIBUTED_TO",
-            "from_type": "Malware",
-            "from_key": {"name": "Emotet"},
-            "to_type": "ThreatActor",
-            "to_key": {"name": "TA542"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "report_id": "pulse-1",
-            "source": "alienvault_otx",
-            "source_refs": ["alienvault_otx:pulse-1"],
-            "misp_event_id": "777",
-            # 2026-11-29 (``link_tlp``): a report record's row (R) at its provisional level, here the default (the
-            # items and the event state none)
-            "kind": "R",
-            "tlp": "white",
-        }
+    def test_the_report_row_constants_are_gone(self):
+        import run_misp_to_neo4j
 
-    def test_two_pulses_never_pair_across(self, syncer):
+        for name in (
+            "_REPORT_LINK_CONFIDENCE",
+            "_REPORT_LINK_MATCH_TYPE",
+            "_MAX_REPORT_INDICATORS",
+            "_MAX_REPORT_MALWARE",
+            "_MAX_REPORT_CVES",
+            "_MAX_REPORT_ACTORS",
+        ):
+            assert not hasattr(MISPToNeo4jSync, name), name
+        assert not hasattr(run_misp_to_neo4j, "_REPORT_SCOPED_SOURCE_ID")
+
+    def test_same_pulse_emits_no_report_row(self, syncer):
         items = [
-            _ind("1.1.1.1", "A"),
-            _mal("MalA", "A"),
-            _act("ActA", "A"),
-            _ind("2.2.2.2", "B"),
-            _mal("MalB", "B"),
-            _act("ActB", "B"),
+            _ind("203.0.113.5"),
+            _mal("Emotet"),
+            _act("TA542"),
+            {"type": "vulnerability", "cve_id": "CVE-2021-44228", "value": "CVE-2021-44228", "pulse_id": "pulse-1"},
         ]
-        rels = syncer._build_cross_item_relationships(items)
-        assert len(rels) == 4
-        indicates = {(r["from_key"]["value"], r["to_key"]["name"], r["report_id"]) for r in _by_type(rels)["INDICATES"]}
-        assert indicates == {("1.1.1.1", "MalA", "A"), ("2.2.2.2", "MalB", "B")}
-        attributed = {
-            (r["from_key"]["name"], r["to_key"]["name"], r["report_id"]) for r in _by_type(rels)["ATTRIBUTED_TO"]
-        }
-        assert attributed == {("MalA", "ActA", "A"), ("MalB", "ActB", "B")}
-
-    def test_items_without_pulse_id_are_never_paired(self, syncer):
-        items = [_ind("1.1.1.1", None), _mal("Emotet", None), _act("TA542", None)]
         assert syncer._build_cross_item_relationships(items) == []
 
-    @pytest.mark.parametrize("bad_pulse", ["", "   ", None, 123, ["pulse-1"], {"id": "pulse-1"}])
-    def test_blank_or_non_string_pulse_id_is_ignored(self, syncer, bad_pulse):
-        items = [_ind("1.1.1.1", None, pulse_id=bad_pulse), _mal("Emotet", None, pulse_id=bad_pulse)]
+    def test_items_of_two_pulses_emit_no_report_row(self, syncer):
+        items = [_ind("1.1.1.1", "A"), _mal("MalA", "A"), _ind("2.2.2.2", "B"), _mal("MalB", "B")]
+        items = _dedupe_parsed_items(items + [_ind("1.1.1.1", "B")])
         assert syncer._build_cross_item_relationships(items) == []
-
-    def test_pulse_id_is_stripped_before_grouping(self, syncer):
-        rels = syncer._build_cross_item_relationships([_ind("1.1.1.1", " p1 "), _mal("Emotet", "p1")])
-        assert len(rels) == 1
-        assert rels[0]["report_id"] == "p1"
-
-    def test_mixed_pulse_and_orphan_items_only_pair_the_pulse_ones(self, syncer):
-        items = [
-            _ind("1.1.1.1", "A"),
-            _mal("MalA", "A"),
-            _mal("OrphanMalware", None),
-            _act("ActA", "A"),
-            _act("OrphanActor", None),
-        ]
-        rels = syncer._build_cross_item_relationships(items)
-        assert {r["to_key"]["name"] for r in _by_type(rels)["INDICATES"]} == {"MalA"}
-        assert {r["to_key"]["name"] for r in _by_type(rels)["ATTRIBUTED_TO"]} == {"ActA"}
-        assert len(rels) == 2
-
-    def test_indicators_without_value_and_entities_without_name_are_skipped(self, syncer):
-        items = [
-            {"type": "indicator", "indicator_type": "ipv4", "value": "", "pulse_id": "A"},
-            {"type": "indicator", "indicator_type": "ipv4", "pulse_id": "A"},
-            {"type": "malware", "name": "", "pulse_id": "A"},
-            {"type": "malware", "pulse_id": "A"},
-            {"type": "actor", "name": "", "pulse_id": "A"},
-            {"type": "actor", "pulse_id": "A"},
-            _ind("1.1.1.1", "A"),
-            _mal("Real", "A"),
-            _act("RealActor", "A"),
-        ]
-        rels = syncer._build_cross_item_relationships(items)
-        assert len(rels) == 2
-        assert {r["rel_type"] for r in rels} == {"INDICATES", "ATTRIBUTED_TO"}
-        assert all(r["from_key"] and r["to_key"] for r in rels)
-
-    def test_indicator_type_defaults_to_unknown_in_from_key(self, syncer):
-        items = [{"type": "indicator", "value": "evil.example", "pulse_id": "A"}, _mal("M", "A")]
-        rels = syncer._build_cross_item_relationships(items)
-        assert len(rels) == 1
-        assert rels[0]["from_key"] == {"value": "evil.example", "indicator_type": "unknown"}
-
-    def test_per_report_caps_are_honoured_and_keep_first_items(self, syncer, monkeypatch):
-        monkeypatch.setattr(MISPToNeo4jSync, "_MAX_REPORT_INDICATORS", 3)
-        monkeypatch.setattr(MISPToNeo4jSync, "_MAX_REPORT_MALWARE", 2)
-        monkeypatch.setattr(MISPToNeo4jSync, "_MAX_REPORT_ACTORS", 1)
-        # Two names of one actor (canonical reference): a pulse naming two different actors would
-        # attribute nothing (2026-10, tests/test_attribution_single_actor_reports.py).
-        items = (
-            [_ind(f"10.0.0.{i}") for i in range(5)]
-            + [_mal(f"M{i}") for i in range(3)]
-            + [_act(name) for name in ("The Gentlemen", "Storm-2697")]
-        )
-        rels = _by_type(syncer._build_cross_item_relationships(items))
-        assert len(rels["INDICATES"]) == 3 * 2
-        assert len(rels["ATTRIBUTED_TO"]) == 2 * 1
-        assert {r["from_key"]["value"] for r in rels["INDICATES"]} == {"10.0.0.0", "10.0.0.1", "10.0.0.2"}
-        assert {r["to_key"]["name"] for r in rels["INDICATES"]} == {"M0", "M1"}
-        assert {r["to_key"]["name"] for r in rels["ATTRIBUTED_TO"]} == {"The Gentlemen"}
-
-    def test_caps_apply_per_report_not_across_reports(self, syncer, monkeypatch):
-        monkeypatch.setattr(MISPToNeo4jSync, "_MAX_REPORT_MALWARE", 1)
-        items = [
-            _ind("1.1.1.1", "A"),
-            _mal("A1", "A"),
-            _mal("A2", "A"),
-            _ind("2.2.2.2", "B"),
-            _mal("B1", "B"),
-            _mal("B2", "B"),
-        ]
-        indicates = _by_type(syncer._build_cross_item_relationships(items))["INDICATES"]
-        assert {(r["to_key"]["name"], r["report_id"]) for r in indicates} == {("A1", "A"), ("B1", "B")}
-
-    def test_default_indicator_cap_is_2000_per_pulse(self, syncer):
-        items = [_ind(f"10.{(i >> 16) & 255}.{(i >> 8) & 255}.{i & 255}") for i in range(2001)] + [_mal("M")]
-        indicates = _by_type(syncer._build_cross_item_relationships(items))["INDICATES"]
-        assert len(indicates) == 2000
 
     def test_employs_technique_and_exploits_are_never_emitted(self, syncer):
         items = [
@@ -352,11 +227,7 @@ class TestCrossItemBuilderReportScope:
             {"type": "vulnerability", "cve_id": "CVE-2021-44228", "value": "CVE-2021-44228", "pulse_id": "pulse-1"},
             _mal("Emotet"),
         ]
-        rels = syncer._build_cross_item_relationships(items)
-        types = {r["rel_type"] for r in rels}
-        assert "EMPLOYS_TECHNIQUE" not in types
-        assert "EXPLOITS" not in types
-        assert types == {"INDICATES", "ATTRIBUTED_TO"}
+        assert syncer._build_cross_item_relationships(items) == []
 
     def test_zone_targets_and_affects_still_emitted_without_any_pulse(self, syncer):
         items = [
@@ -388,18 +259,18 @@ class TestCrossItemBuilderReportScope:
             assert "report_id" not in r and r["match_type"] == "zone_classification"
 
     def test_misp_event_id_taken_from_first_item_that_has_one(self, syncer):
-        items = [_mal("M", misp_event_id=""), _act("A", misp_event_id="42")]
+        items = [_mal("M", misp_event_id=""), _ind("1.1.1.1", misp_event_id="42", zone=["energy"])]
         rels = syncer._build_cross_item_relationships(items)
         assert [r["misp_event_id"] for r in rels] == ["42"]
 
     def test_missing_event_id_everywhere_stamps_empty_string(self, syncer):
-        items = [{"type": "malware", "name": "M", "pulse_id": "p"}, {"type": "actor", "name": "A", "pulse_id": "p"}]
+        items = [{"type": "indicator", "indicator_type": "ipv4", "value": "1.1.1.1", "zone": ["energy"]}]
         rels = syncer._build_cross_item_relationships(items)
         assert rels and all(r["misp_event_id"] == "" for r in rels)
 
 
 # ===========================================================================
-# 2. _dedupe_parsed_items collects extra report ids; builder links to all of them
+# 2. _dedupe_parsed_items collects extra report ids
 # ===========================================================================
 
 
@@ -437,34 +308,6 @@ class TestDedupeCollectsReportIds:
         )
         assert kept["report_ids"] == ["p2", "p3"]
 
-    def test_builder_links_deduped_item_to_every_report(self, syncer):
-        items = _dedupe_parsed_items(
-            [
-                _ind("1.1.1.1", "p1"),
-                _mal("MalA", "p1"),
-                _ind("1.1.1.1", "p2"),  # same IOC, second pulse → report_ids ["p2"]
-                _mal("MalB", "p2"),
-            ]
-        )
-        assert len(items) == 3
-        rels = syncer._build_cross_item_relationships(items)
-        indicates = {(r["to_key"]["name"], r["report_id"]) for r in rels if r["rel_type"] == "INDICATES"}
-        assert indicates == {("MalA", "p1"), ("MalB", "p2")}
-        assert all(r["match_type"] == "otx_pulse" and r["confidence"] == 0.6 for r in rels)
-
-    def test_report_ids_alone_without_pulse_id_still_pairs(self, syncer):
-        items = [{"indicator_type": "ipv4", "value": "1.1.1.1", "report_ids": ["p2"]}, _mal("MalB", "p2")]
-        rels = syncer._build_cross_item_relationships(items)
-        assert [(r["rel_type"], r["report_id"]) for r in rels] == [("INDICATES", "p2")]
-
-    def test_report_ids_entries_are_validated_like_pulse_id(self, syncer):
-        items = [
-            {"indicator_type": "ipv4", "value": "1.1.1.1", "report_ids": ["", "   ", None, 5, " p2 "]},
-            _mal("MalB", "p2"),
-        ]
-        rels = syncer._build_cross_item_relationships(items)
-        assert [(r["rel_type"], r["report_id"]) for r in rels] == [("INDICATES", "p2")]
-
 
 # ===========================================================================
 # 3. Routing + paged path keep report provenance
@@ -495,7 +338,7 @@ class TestCreateRelationshipsRouting:
             len(rels),
         )[1]
         syncer._build_cross_item_relationships = MagicMock(
-            return_value=[{"rel_type": "INDICATES", "report_id": "p1"}, {"rel_type": "TARGETS"}]
+            return_value=[{"rel_type": "AFFECTS"}, {"rel_type": "TARGETS"}]
         )
         syncer.parse_attribute = lambda attr, event: (
             {"indicator_type": "ipv4", "value": attr["value"], "tag": "misp"},
@@ -515,19 +358,16 @@ class TestCreateRelationshipsRouting:
         text = _RUN_MISP.read_text()
         assert '_create_relationships(cross_rels, "misp_cooccurrence")' not in text
         assert "_write_cross_item_relationships(cross_rels)" in text, (
-            "report-scoped edges must be routed through the helper that writes the builder's rows"
+            "the zone rows must be routed through the helper that writes the builder's rows"
         )
-        # The report-scoped rows name the feed; ``otx_pulse`` is the evidence label (match_type).
-        assert '_REPORT_SCOPED_SOURCE_ID = "alienvault_otx"' in text
-        assert '"source": _REPORT_SCOPED_SOURCE_ID' in text
+        # 2026-12-19 (S2c): no report-scoped row is built any more (the link compiler writes those kinds).
+        assert "_REPORT_SCOPED_SOURCE_ID" not in text
 
 
 class TestPagedPathKeepsReportProvenance:
-    """``_process_large_event_paged`` accumulates slim copies of each page's
-    items for the cross-item build after the last page. The slim key list
-    now carries ``pulse_id`` / ``report_ids`` / ``misp_event_id``; before the
-    fix, large OTX events (which hold most of the data) produced no
-    report-scoped links and no event stamp."""
+    """``_process_large_event_paged`` accumulates slim copies of each page's items for the zone rows built after the
+    last page. 2026-12-19 (S2c): the copies keep what the zone rows read (``misp_event_id``, the zones, the stated
+    zones and refs, the level); the report ids went with the report rows."""
 
     _PARSED = {
         "a1": {
@@ -536,7 +376,8 @@ class TestPagedPathKeepsReportProvenance:
             "value": "1.1.1.1",
             "pulse_id": "p1",
             "misp_event_id": "99",
-            "tag": "misp",
+            "tag": "alienvault_otx",
+            "zone": ["energy"],
             "description": "x" * 400,
             "relationships": [],
         },
@@ -544,10 +385,11 @@ class TestPagedPathKeepsReportProvenance:
         "a3": {
             "type": "indicator",
             "indicator_type": "ipv4",
-            "value": "1.1.1.1",
+            "value": "2.2.2.2",
             "pulse_id": "p2",
             "misp_event_id": "99",
-            "tag": "misp",
+            "tag": "alienvault_otx",
+            "zone": ["finance"],
         },
         "a4": {"type": "malware", "name": "MalB", "pulse_id": "p2", "misp_event_id": "99", "tag": "misp"},
     }
@@ -560,12 +402,12 @@ class TestPagedPathKeepsReportProvenance:
     def _attrs(self):
         return [{"uuid": k} for k in self._PARSED]
 
-    def test_slim_copies_keep_pulse_id_and_event_id_across_pages(self, monkeypatch):
+    def test_slim_copies_keep_the_event_id_and_zones_across_pages(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)  # 4 attrs → 2 pages
         syncer = self._syncer_with_parsed()
         captured: dict = {}
 
-        def fake_builder(items, reports=None, event_tags=None):
+        def fake_builder(items, event_tags=None):
             captured["items"] = items
             return []
 
@@ -575,30 +417,14 @@ class TestPagedPathKeepsReportProvenance:
         parsed, cross, errors = syncer._process_large_event_paged("99", {"Event": {"id": "99"}}, self._attrs())
         assert (parsed, cross, errors) == (4, 0, 0)
         slim = captured["items"]
-        assert len(slim) == 4, "per-page dedupe only: the IOC appears once per page"
+        assert len(slim) == 4
         for s in slim:
             assert s["misp_event_id"] == "99"
-            assert s["pulse_id"] in {"p1", "p2"}
             assert "description" not in s and "relationships" not in s, "accumulator stays slim"
-        assert {s.get("value") or s.get("name") for s in slim} == {"1.1.1.1", "MalA", "MalB"}
+            assert "pulse_id" not in s and "report_ids" not in s, "no report row reads them"
+        assert {tuple(s.get("zone") or ()) for s in slim if s["type"] == "indicator"} == {("energy",), ("finance",)}
 
-    def test_slim_copies_keep_report_ids_collected_by_dedupe(self, monkeypatch):
-        monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 10)  # single page → in-page dedupe
-        syncer = self._syncer_with_parsed()
-        captured: dict = {}
-        syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: (
-            captured.setdefault("items", items) and []
-        )
-        syncer._create_relationships = MagicMock(return_value=0)
-
-        syncer._process_large_event_paged("99", {"Event": {"id": "99"}}, self._attrs())
-        slim = captured["items"]
-        assert len(slim) == 3
-        (ioc,) = [s for s in slim if s.get("value") == "1.1.1.1"]
-        assert ioc["pulse_id"] == "p1"
-        assert ioc["report_ids"] == ["p2"]
-
-    def test_paged_path_links_ioc_to_malware_of_both_pulses_via_otx_pulse(self, monkeypatch):
+    def test_paged_path_writes_the_zone_rows_and_no_report_row(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
         syncer = self._syncer_with_parsed()
         calls: list[tuple[list, str]] = []
@@ -606,23 +432,11 @@ class TestPagedPathKeepsReportProvenance:
 
         parsed, cross, errors = syncer._process_large_event_paged("99", {"Event": {"id": "99"}}, self._attrs())
         assert (parsed, cross, errors) == (4, 2, 0)
-        # 2026-10 (relationship provenance): the rows carry their own feed and pulse record;
-        # the call-level source id is only the fallback for a row without one.
         assert [source_id for _, source_id in calls] == ["misp"]
         (rels, _) = calls[0]
-        assert {
-            (
-                r["rel_type"],
-                r["to_key"]["name"],
-                r["report_id"],
-                r["misp_event_id"],
-                r["source"],
-                tuple(r["source_refs"]),
-            )
-            for r in rels
-        } == {
-            ("INDICATES", "MalA", "p1", "99", "alienvault_otx", ("alienvault_otx:p1",)),
-            ("INDICATES", "MalB", "p2", "99", "alienvault_otx", ("alienvault_otx:p2",)),
+        assert {(r["rel_type"], r["to_key"]["name"], r["misp_event_id"], r["source"]) for r in rels} == {
+            ("TARGETS", "energy", "99", "alienvault_otx"),
+            ("TARGETS", "finance", "99", "alienvault_otx"),
         }
         assert syncer.stats["events_processed"] == 1
         assert syncer.stats["relationship_rows_written"] == 2
@@ -1130,11 +944,12 @@ class TestBuildRelationshipsSource:
             assert "misp_cooccurrence" not in body, f"{name}@{line} stamps misp_cooccurrence"
             assert "eid IN i.misp_event_ids" not in body, f"{name}@{line} re-introduces the event-id join"
 
-    def test_only_q9_merges_indicates(self):
+    def test_no_build_statement_merges_indicates(self):
+        """2026-12-19 (S2c, build spec S2-9): steps 9 and 9b are gone; the link compiler writes INDICATES (step 2d)."""
         indicates = [name for name, _, body in _inner_queries() if "[r:INDICATES]" in body]
-        # 2026-10 (regular-update linking): Q9b links an IOC to the families named by its pulse(s) from
-        # the indicator side (otx_pulse 0.6, ON CREATE only); the sync still pairs same-run items.
-        assert indicates == ["_q9_inner", "_q9b_inner"], "IOC-level family match (Q9) + pulse-scoped (Q9b) only"
+        assert indicates == []
+        text = _BUILD_REL.read_text()
+        assert "_compile_kinds_step(client, link_levels, stats)" in text
 
     def test_5b_actor_techniques_from_the_report_links(self):
         """2026-11-30 (build spec L2-3): 5b links an actor and a technique one OTX report names, from the report
@@ -1205,6 +1020,11 @@ class TestBuildRelationshipsSource:
         assert "4" not in steps and {"5b", "6b"} <= set(steps)
         # 2026-11-02: step 2 keeps its banner and runs no query (no writer produces Malware.attributed_to)
         steps.remove("2")
+        # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
+        # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
+        steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
+        steps.remove("9")
+        assert "9b" not in steps
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]
         assert len(merges) == len(steps), (
             f"{len(steps)} [LINK] steps but {len(merges)} MERGE inner queries — "
@@ -1219,13 +1039,16 @@ class TestBuildRelationshipsSource:
 # ===========================================================================
 
 
-def _indicates_rel(**overrides):
+# 2026-12-19 (S2c): the sync's writer has no template for INDICATES Indicator->Malware or ATTRIBUTED_TO
+# Malware->ThreatActor any more (the link compiler writes them); the set clause is pinned on two report-scoped kinds it
+# still writes.
+def _implements_rel(**overrides):
     rel = {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "203.0.113.5", "indicator_type": "ipv4"},
-        "to_type": "Malware",
-        "to_key": {"name": "emotet"},
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Malware",
+        "from_key": {"name": "emotet"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1059"},
         "confidence": 0.6,
         "match_type": "otx_pulse",
         "report_id": "pulse-1",
@@ -1237,13 +1060,13 @@ def _indicates_rel(**overrides):
     return rel
 
 
-def _attributed_rel(**overrides):
+def _employs_rel(**overrides):
     rel = {
-        "rel_type": "ATTRIBUTED_TO",
-        "from_type": "Malware",
-        "from_key": {"name": "emotet"},
-        "to_type": "ThreatActor",
-        "to_key": {"name": "ta542"},
+        "rel_type": "EMPLOYS_TECHNIQUE",
+        "from_type": "ThreatActor",
+        "from_key": {"name": "ta542"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1059"},
         "confidence": 0.6,
         "match_type": "otx_pulse",
         "report_id": "pulse-1",
@@ -1265,7 +1088,7 @@ class TestBatchRelationshipSetClause:
     def test_set_clause_writes_ownership_match_type_and_provenance(self):
         import relationship_provenance as rp
 
-        for query, _rows in self._run([_indicates_rel(), _attributed_rel()]):
+        for query, _rows in self._run([_implements_rel(), _employs_rel()]):
             assert "r.edgeguard_managed = true" in query
             # 2026-11-29 (``link_tlp``): the label follows the stronger evidence under the open-view rule.
             assert (
@@ -1281,11 +1104,11 @@ class TestBatchRelationshipSetClause:
             assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
             assert "r.source_id" not in query and "r.report_ids" not in query
 
-    def test_indicates_rows_carry_match_type_and_report_id(self):
-        rows = [r for q, rows in self._run([_indicates_rel()]) if "[r:INDICATES]" in q for r in rows]
+    def test_implements_rows_carry_match_type_and_report_id(self):
+        rows = [r for q, rows in self._run([_implements_rel()]) if "[r:IMPLEMENTS_TECHNIQUE]" in q for r in rows]
         assert len(rows) == 1
         row = rows[0]
-        assert row["value"] == "203.0.113.5" and row["malware"] == "emotet"
+        assert row["entity"] == "emotet" and row["mitre_id"] == "T1059"
         assert row["source"] == "alienvault_otx"
         assert row["source_refs"] == ["alienvault_otx:pulse-1"]
         assert row["confidence"] == 0.6
@@ -1293,20 +1116,20 @@ class TestBatchRelationshipSetClause:
         assert row["match_type"] == "otx_pulse"
         assert "source_id" not in row and "report_id" not in row
 
-    def test_attributed_to_rows_carry_match_type_and_report_id(self):
-        rows = [r for q, rows in self._run([_attributed_rel()]) if "[r:ATTRIBUTED_TO]" in q for r in rows]
+    def test_employs_rows_carry_match_type_and_report_id(self):
+        rows = [r for q, rows in self._run([_employs_rel()]) if "[r:EMPLOYS_TECHNIQUE]" in q for r in rows]
         assert len(rows) == 1
         row = rows[0]
-        assert row["malware"] == "emotet" and row["actor"] == "ta542"
+        assert row["actor"] == "ta542" and row["mitre_id"] == "T1059"
         assert row["match_type"] == "otx_pulse"
         assert row["source"] == "alienvault_otx" and row["source_refs"] == ["alienvault_otx:pulse-1"]
 
     def test_missing_match_type_and_blank_refs_are_dropped(self):
-        rel = _indicates_rel()
+        rel = _implements_rel()
         del rel["match_type"]
         del rel["source"]
         rel["source_refs"] = ["   ", None]
-        rows = [r for q, rows in self._run([rel], source_id="misp") if "[r:INDICATES]" in q for r in rows]
+        rows = [r for q, rows in self._run([rel], source_id="misp") if "[r:IMPLEMENTS_TECHNIQUE]" in q for r in rows]
         assert rows[0]["match_type"] is None, "coalesce(row.match_type, r.match_type) must then keep the old value"
         assert rows[0]["source_refs"] == [], "blank record ids must not be appended to r.source_refs"
         assert rows[0]["source"] == "misp", "a row without a feed falls back to the batch's source id"

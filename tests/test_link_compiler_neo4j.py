@@ -230,7 +230,7 @@ def _explain(driver, spec: lc.LinkKind) -> List[Tuple[str, str]]:
     value has no fixture: ``EXPLAIN`` plans without running)."""
     statement = lc.compile_statement(spec)
     params: Dict[str, Any] = dict.fromkeys(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", statement))
-    params.update(lc_ids=["x"], lc_mode="compile", lc_close_lost=False, lc_close_yielded=False, lc_close_prefixes=[])
+    params.update(lc_ids=["x"], lc_close_lost=False, lc_close_yielded=False, lc_close_prefixes=[])
     params.update(link_levels={}, stating_join=spec.kind in link_tlp.STATING_JOIN)
     with driver.session() as session:
         return _operators(session.run(f"EXPLAIN {statement}", params).consume().plan)
@@ -286,7 +286,8 @@ def test_the_batch_statement_binds_start_nodes_by_id_and_never_seeks_a_record_re
     small = lc.LinkKind(spec.rel_type, spec.start, spec.end, spec.generators, batch_size=2)
     result = lc.compile_kind(client, small, {"link_levels": client.read_link_levels()})
     assert result.ok and result.stats["batches"] == 3
-    batches = [(q, p) for q, p in sent if p.get("lc_mode") == "compile"]
+    # a compile batch carries the close flags (2026-12-19, S2c: no mode parameter)
+    batches = [(q, p) for q, p in sent if "lc_close_lost" in p]
     assert len(batches) == 3 and len({q for q, _p in batches}) == 1, "one statement text for every batch"
     statement, params = batches[0]
     with raw_driver.session() as session:
@@ -969,7 +970,16 @@ def test_a_compile_batch_that_fails_twice_closes_its_nodes_links(client, raw_dri
     real = client.run_strict
 
     def spy(query, params=None):
-        mode = (params or {}).get("lc_mode", "plan" if "lc_ids" in (params or {}) else "other")
+        # 2026-12-19 (S2c): the statements carry no mode parameter; a compile batch has the close flags, the close
+        # statement is its own text.
+        values = params or {}
+        spec = lc.get_kind(syn.KIND)
+        if "lc_close_lost" in values:
+            mode = "compile"
+        elif query == lc.close_statement(spec):
+            mode = "close"
+        else:
+            mode = "plan" if "lc_ids" in values else "other"
         sent.append(mode)
         if mode == "compile" and ids[2][0] in params["lc_ids"]:
             raise RuntimeError("injected compile failure")

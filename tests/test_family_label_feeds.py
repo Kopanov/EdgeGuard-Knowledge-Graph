@@ -24,7 +24,6 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from build_rel_queries import assigned_query  # noqa: E402
 
 import relationship_provenance as rp  # noqa: E402
 from collectors import otx_collector as oc  # noqa: E402
@@ -91,8 +90,15 @@ def test_an_otx_indicator_reaches_the_sync_without_a_malware_family():
 
 
 def test_q9_reads_the_family_label_feeds_and_9b_credits_otx():
-    q9 = assigned_query("_q9_inner")
-    # 2026-11-29: ``prov_with`` names the report feeds once, to tell an R assertion from an F one (``_prov_cands``).
-    assert f"WHERE s IN {rp.FAMILY_LABEL_FEEDS}" in q9 and "alienvault_otx" not in q9.replace(rp._REPORT_FEEDS, "")
-    q9b = assigned_query("_q9b_inner")
-    assert f"{rp.OTX_FEEDS} AS _feeds" in q9b and "i.pulse_malware_families" in q9b
+    """2026-12-19 (S2c): steps 9 and 9b are the link compiler's g9 and g9b (K6). g9 credits the record that carries
+    the label (``mf``), whatever its feed, with that record's feed, refs and event: an OTX record carries no ``mf``, so
+    OTX is never credited for a feed's label; g9b reads only the OTX records' pulse families (``pf``)."""
+    import link_compiler as lc
+    import link_kinds as lk
+
+    bodies = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}
+    g9, g9b = bodies["g9"], bodies["g9b"]
+    assert "_k6g_c.mf IS NOT NULL" in g9 and "feed: _k6g_rec.f" in g9
+    assert "source_id =" not in g9, "every feed's records"
+    assert "_k6g_rec.pf" not in g9 and "pulse_malware_families" not in g9
+    assert '_k6b_ns.source_id = "alienvault_otx"' in g9b and "size(_k6b_c.pf) > 0" in g9b

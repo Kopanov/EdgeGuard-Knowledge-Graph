@@ -811,18 +811,19 @@ def test_an_unknown_relationship_type_is_counted_and_logged(caplog):
          "to_type": "Malware", "to_key": {"name": "emotet"}, "match_type": "m"},
         {"rel_type": "INDICATES", "from_type": "Indicator", "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
          "to_type": "Vulnerability", "to_key": {"cve_id": "CVE-2024-1"}, "match_type": "m"},
-        {"rel_type": "INDICATES", "from_type": "Indicator", "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-         "to_type": "Malware", "to_key": {"name": "emotet"}, "match_type": "m"},
+        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "ta542"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "m"},
     ]  # fmt: skip
     with caplog.at_level(logging.INFO, logger="neo4j_client"):
         result = client.create_misp_relationships_batch(rows, source_id="misp")
+    # (2026-12-19, S2c: the known row is an actor technique row; INDICATES to Malware is the link compiler's)
     assert result.unknown_type == 3 and int(result) == 1 and result.failed == 0
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert errors == [
         "[REL-UNKNOWN-TYPE] INDICATES/Vulnerability: 1 rows dropped",
         "[REL-UNKNOWN-TYPE] RELATED_TO/Malware: 2 rows dropped",
     ]
-    assert len(sent) == 1 and "MERGE (i)-[r:INDICATES]->(m)" in sent[0]
+    assert len(sent) == 1 and "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)" in sent[0]
 
 
 def test_known_types_log_no_unknown_type_line(caplog):
@@ -830,8 +831,8 @@ def test_known_types_log_no_unknown_type_line(caplog):
     client.driver = SimpleNamespace(session=lambda **kw: MagicMock())
     with caplog.at_level(logging.ERROR, logger="neo4j_client"):
         result = client.create_misp_relationships_batch(
-            [{"rel_type": "ATTRIBUTED_TO", "from_type": "Malware", "from_key": {"name": "emotet"},
-              "to_type": "ThreatActor", "to_key": {"name": "ta542"}, "match_type": "m"}],
+            [{"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "ta542"},
+              "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "m"}],
             source_id="misp",
         )  # fmt: skip
     assert result.unknown_type == 0 and "[REL-UNKNOWN-TYPE]" not in caplog.text

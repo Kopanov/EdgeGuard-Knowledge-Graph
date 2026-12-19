@@ -42,6 +42,7 @@ from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 from link_tlp import (
     ASSERTION_KINDS,
     CAMPAIGN_LINK_TYPES,
+    COMPILED_KINDS,
     CURATED_SOURCES,
     ENTRY_SEPARATOR,
     MAX_NUMERIC_EVENT_ID_DIGITS,
@@ -891,7 +892,17 @@ def settle_visit_predicate(rel_var: str = "r") -> str:
 
 
 def _settle_kinds(rel_type: str) -> Sequence[Kind]:
-    return [kind for kind in STATING_JOIN if kind[0] == rel_type]
+    return [kind for kind in STATING_JOIN if kind[0] == rel_type and kind not in COMPILED_KINDS]
+
+
+def settle_skips_compiled(rel_type: str, src: str = "s", trg: str = "t") -> str:
+    """Cypher: true for a link of ``rel_type`` that the settler visits by its kind: not one of the kinds the link
+    compiler writes (``link_tlp.COMPILED_KINDS``, pinned by the start and end labels; 2026-12-19, S2c, build spec
+    S2-8): the sync's settle compiles those instead (``link_compiler.settle_kinds``)."""
+    kinds = [kind for kind in COMPILED_KINDS if kind[0] == rel_type]
+    if not kinds:
+        return "true"
+    return "NOT (" + " OR ".join(f"({_kind_match(kind, src, trg)})" for kind in kinds) + ")"
 
 
 def _kind_match(kind: Kind, src: str, trg: str) -> str:
@@ -901,7 +912,8 @@ def _kind_match(kind: Kind, src: str, trg: str) -> str:
 def settle_visit_query(rel_type: str) -> str:
     """The settler's read for one link type: the element ids of the links it visits (``settle_visit_predicate``), and
     the refs it will move to the restricted list and back to the open list, and the links of a ``STATING_JOIN`` kind
-    whose R level fails closed (unjoined). Projects ids and counts only. Double quotes only."""
+    whose R level fails closed (unjoined). Never a link of a kind the link compiler writes (2026-12-19, S2c,
+    ``settle_skips_compiled``). Projects ids and counts only. Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
     kinds = _settle_kinds(rel_type)
@@ -915,7 +927,7 @@ def settle_visit_query(rel_type: str) -> str:
         else "0"
     )
     return (
-        f"MATCH (s)-[r:{rel_type}]->(t) WHERE {settle_visit_predicate('r')} "
+        f"MATCH (s)-[r:{rel_type}]->(t) WHERE {settle_visit_predicate('r')} AND {settle_skips_compiled(rel_type)} "
         f"WITH s, r, t, {_settle_r_refs('r', '_sq_x')} AS _sq_open, "
         f"[_sq_e IN {_settle_r_entries('r', '_sq_f')} | {entry_key('_sq_e')}] AS _sq_closed "
         "RETURN collect(elementId(r)) AS ids, "

@@ -429,7 +429,8 @@ def test_s2_t1_plan_shape_and_one_text_per_batch(client, raw_driver, conformance
     )
     result = lc.compile_kind(client, small, params(client))
     assert result.ok and result.stats["batches"] >= 3
-    batches = [(q, p) for q, p in sent if p.get("lc_mode") == "compile"]
+    # a compile batch carries the close flags (2026-12-19, S2c: no mode parameter)
+    batches = [(q, p) for q, p in sent if "lc_close_lost" in p]
     assert len(batches) == result.stats["batches"] and len({q for q, _p in batches}) == 1
     statement, p = batches[0]
     for text in (statement, lc.plan_statement(spec), lc.debug_statement(spec), lc.outer_statement(spec)):
@@ -524,7 +525,7 @@ def test_s2_t14_k7_no_report_cap(client, raw_driver, monkeypatch):
     real = client.run_strict
 
     def spy(query, p=None):
-        if (p or {}).get("lc_mode") == "compile":
+        if "lc_close_lost" in (p or {}):
             sent.append(query)
         return real(query, p)
 

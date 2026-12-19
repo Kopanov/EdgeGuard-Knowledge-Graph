@@ -297,7 +297,8 @@ class TestEveryStepGetsTheLevelsMap:
         levels = link_tlp.LinkLevels({"alienvault_otx:a1": "amber"}, {"alienvault_otx": ["alienvault_otx:gone"]}, ())
         ok, statements = _run_build(monkeypatch, _Client(levels))
         assert ok is True
-        assert len(statements) == 19
+        # 2026-12-19 (S2c): 16; steps 2d, 9 and 9b are the link compiler's, which passes the map itself
+        assert len(statements) == 16
         for s in statements:
             assert s["params"] is not None, s["label"]
             assert s["params"]["link_levels"] == {"alienvault_otx:a1": "amber", "alienvault_otx:gone": "amber"}, s[
@@ -309,9 +310,10 @@ class TestEveryStepGetsTheLevelsMap:
         by = {s["label"]: s["params"] for s in statements}
         assert "revoked" in by["Indicator → Technique (attack_ids)"]
         assert "revoked" in by["Tool → Technique (MITRE explicit)"]
-        assert "software_id_suffix" in by["Indicator → Malware (same pulse)"]
-        assert "family_targets" in by["Indicator → Malware (family match)"]
-        assert "several_actor_reports" in by["Malware → ThreatActor (same pulse)"]
+        # 2026-12-19 (S2c): the family and pair parameters of steps 9, 9b and 2d are the link compiler's K5 and K6
+        # per-run values (``link_kinds.read_k5_params``, ``read_k6_params``)
+        assert not {"Indicator → Malware (same pulse)", "Indicator → Malware (family match)"} & set(by)
+        assert "Malware → ThreatActor (same pulse)" not in by
 
 
 # --------------------------------------------------------------------------- L2-T3: order and a failed levels read
@@ -335,8 +337,7 @@ NUMBERED = [
     "7c",
     "7d",
     "8",
-    "9",
-    "9b",
+    "9",  # 2026-12-19 (S2c): one line for 9 and 9b, both compiled in step 2d
     "10",
 ]
 

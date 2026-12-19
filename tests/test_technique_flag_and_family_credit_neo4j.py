@@ -4,14 +4,17 @@
   sub-technique, because the MISP round trip carries no flag (all 506 dotted Technique nodes of the
   hosted graph on 2026-10-16); the next merge of a sub-technique now sets ``true`` on the stored node
   (the baseline or a full sync; an incremental sync merges only the attributes MISP changed).
-* Q9 (``build_relationships``, ``Indicator → Malware`` by family) names in ``r.sources`` only the
-  feeds that state the indicator's ``malware_family``. OTX was listed among them although its
-  collector never writes one, so a family-labelled IOC an OTX pulse also listed got OTX, with that
-  pulse and its MISP event, on its Q9 link. Step 9b still credits OTX where the pulse names the family
-  by the node's name, that name with an ATT&CK software id, or a name the twin merge folded into the
-  node (``merged_from``); a pulse that names it only by another alias, which Q9 matches, does not.
+* ``Indicator → Malware`` by family names in ``r.sources`` only the feeds that state the indicator's
+  family. OTX was listed among them although its collector never writes one, so a family-labelled IOC
+  an OTX pulse also listed got OTX, with that pulse and its MISP event, on its link. OTX is still
+  credited where the pulse names the family by the node's name, that name with an ATT&CK software id,
+  or a name the twin merge folded into the node (``merged_from``); a pulse that names it only by
+  another alias, which the family label matches, does not.
 
-Steps run as production runs them, through ``_safe_run_batched`` and ``apoc.periodic.iterate``.
+2026-12-19 (S2c): the link compiler's K6 writes these links (generators ``g9``, the family label of a record,
+``mf``, and ``g9b``, the families an OTX record's pulse names, ``pf``), as the build's step 2d and the sync's
+settle run it; the fixture holds the record entries the sync writes (``SOURCED_FROM.record_tlps``), where it
+held the node lists and the edge refs that build steps 9 and 9b read.
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``,
 writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
 """
@@ -29,12 +32,13 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from build_rel_queries import assigned_query  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 from test_attack_revoked_objects import _parse, _technique  # noqa: E402
 from test_entity_description_source import mitre_items, synced, written  # noqa: E402
 
-import build_relationships  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
+import link_records  # noqa: E402
 import neo4j_client  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
@@ -45,29 +49,41 @@ CREATE (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}})
 CREATE (:Source:{LABEL} {{source_id: 'mitre_attck'}})
 CREATE (:Malware:{LABEL} {{name: 'emotet', uuid: 'u-emotet', source: ['threatfox'], aliases: ['Heodo', 'geodo'],
         merged_from: ['geodo']}})
-CREATE (listed:Indicator:{LABEL} {{value: '198.51.100.7', indicator_type: 'ipv4', uuid: 'u-listed',
-        source: ['threatfox', 'alienvault_otx'], malware_family: 'Emotet'}})
-CREATE (listed)-[:SOURCED_FROM {{source: 'threatfox', source_refs: ['threatfox:1001'], misp_event_ids: ['21']}}]->(tf)
-CREATE (listed)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'],
-        misp_event_ids: ['31']}}]->(otx)
-CREATE (named:Indicator:{LABEL} {{value: '198.51.100.8', indicator_type: 'ipv4', uuid: 'u-named',
-        source: ['threatfox', 'alienvault_otx'], malware_family: 'Emotet', pulse_malware_families: ['Emotet']}})
-CREATE (named)-[:SOURCED_FROM {{source: 'threatfox', source_refs: ['threatfox:1002'], misp_event_ids: ['22']}}]->(tf)
-CREATE (named)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p2'],
-        misp_event_ids: ['32']}}]->(otx)
-CREATE (alias:Indicator:{LABEL} {{value: '198.51.100.9', indicator_type: 'ipv4', uuid: 'u-alias',
-        source: ['threatfox', 'alienvault_otx'], malware_family: 'Heodo', pulse_malware_families: ['Heodo']}})
-CREATE (alias)-[:SOURCED_FROM {{source: 'threatfox', source_refs: ['threatfox:1003'], misp_event_ids: ['23']}}]->(tf)
-CREATE (alias)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p3'],
-        misp_event_ids: ['33']}}]->(otx)
-CREATE (folded:Indicator:{LABEL} {{value: '198.51.100.10', indicator_type: 'ipv4', uuid: 'u-folded',
-        source: ['threatfox', 'alienvault_otx'], malware_family: 'Geodo', pulse_malware_families: ['Geodo']}})
-CREATE (folded)-[:SOURCED_FROM {{source: 'threatfox', source_refs: ['threatfox:1004'], misp_event_ids: ['24']}}]->(tf)
-CREATE (folded)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p4'],
-        misp_event_ids: ['34']}}]->(otx)
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1059.001', uuid: 'u-ps', is_subtechnique: false}})
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1059', uuid: 'u-csi', is_subtechnique: false}})
 """
+# Per indicator: its value, the ThreatFox record (ref, event, family label) and the OTX record (ref, event, the
+# families its pulse names).
+INDICATORS = [
+    ("listed", "198.51.100.7", ("threatfox:1001", "21", "Emotet"), ("alienvault_otx:p1", "31", [])),
+    ("named", "198.51.100.8", ("threatfox:1002", "22", "Emotet"), ("alienvault_otx:p2", "32", ["Emotet"])),
+    ("alias", "198.51.100.9", ("threatfox:1003", "23", "Heodo"), ("alienvault_otx:p3", "33", ["Heodo"])),
+    ("folded", "198.51.100.10", ("threatfox:1004", "24", "Geodo"), ("alienvault_otx:p4", "34", ["Geodo"])),
+]
+
+
+def _write_indicators(session) -> None:
+    for n, (name, value, (tf_ref, tf_event, family), (otx_ref, otx_event, pulse)) in enumerate(INDICATORS, 1):
+        tf_record = {"a": f"{tf_event}/{n}", "e": tf_event, "l": "white", "r": [tf_ref], "mf": family}
+        otx_record = {"a": f"{otx_event}/{n}", "e": otx_event, "l": "white", "r": [otx_ref]}
+        if pulse:
+            otx_record["pf"] = pulse
+        session.run(
+            f"MATCH (tf:Source:{LABEL} {{source_id: 'threatfox'}}), (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}}) "
+            f"CREATE (i:Indicator:{LABEL} {{value: $v, indicator_type: 'ipv4', uuid: $u}}) "
+            "CREATE (i)-[:SOURCED_FROM {record_tlps: [$tf], source_refs: [$tf_ref], misp_event_ids: [$tf_event]}]->(tf) "
+            "CREATE (i)-[:SOURCED_FROM {record_tlps: [$otx], source_refs: [$otx_ref], misp_event_ids: [$otx_event]}]->(otx)",
+            v=value,
+            u=f"u-{name}",
+            tf=link_records.record_entry(tf_record),
+            tf_ref=tf_ref,
+            tf_event=tf_event,
+            otx=link_records.record_entry(otx_record),
+            otx_ref=otx_ref,
+            otx_event=otx_event,
+        ).consume()
+
+
 # ``listed``: ThreatFox labels the IOC and an OTX pulse lists it without naming the family.
 # ``named``: the OTX pulse names the family too (the shape of all 12 Q9 links crediting OTX on the
 # hosted graph of 2026-10-16). ``alias`` / ``folded``: ThreatFox and the pulse name the family by an
@@ -84,8 +100,9 @@ def raw_driver():
 @pytest.fixture
 def client(raw_driver):
     with raw_driver.session() as session:
-        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n")
-        session.run(FIXTURE)
+        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+        session.run(FIXTURE).consume()
+        _write_indicators(session)
     c = neo4j_client.Neo4jClient(
         URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
     )
@@ -97,29 +114,14 @@ def client(raw_driver):
     assert foreign == 0, "the test wrote a node without the test label"
 
 
-def _run_step(client, outer_name, inner_name, stat_key, skip_name, params=None):
-    ok = build_relationships._safe_run_batched(
-        client,
-        stat_key,
-        assigned_query(outer_name),
-        assigned_query(inner_name),
-        {},
-        stat_key,
-        skip_query=assigned_query(skip_name),
-        params=params,
-    )
-    assert ok, f"{stat_key} failed"
-
-
 def _q9(client):
-    # 2026-11-02: the labels are resolved once per run (``$family_targets``), as build_relationships does.
-    params = build_relationships._family_target_params(client)
-    _run_step(client, "_q9_outer", "_q9_inner", "indicates_family", "_q9_skip", params=params)
+    """The family-label links: K6 compiled (its ``g9`` and ``g9b`` together, as the build's step 2d runs it)."""
+    result = lc.compile_kind(client, link_kinds.K6, {"link_levels": client.read_link_levels()})
+    assert result.ok, result
+    return result
 
 
-def _q9b(client):
-    params = build_relationships._software_id_params(client)
-    _run_step(client, "_q9b_outer", "_q9b_inner", "indicates_pulse", "_q9b_skip", params=params)
+_q9b = _q9
 
 
 def _indicates(driver) -> dict:
@@ -155,7 +157,10 @@ def test_q9_names_only_the_feeds_that_state_the_family(client, raw_driver):
     _q9(client)
     links = _indicates(raw_driver)
     assert links["198.51.100.7"] == THREATFOX_ONLY, "OTX listed the IOC but stated no family"
-    assert links["198.51.100.8"]["sources"] == ["threatfox"], "Q9 alone credits the label feed only"
+    rows = lc.debug_kind(client, link_kinds.K6, {"link_levels": client.read_link_levels()})
+    (named,) = [r for r in rows if r["start_uuid"] == "u-named"]
+    assert {a["feed"] for a in named["assertions"] if a["g"] == "g9"} == {"threatfox"}, "g9 credits the label feed"
+    assert {a["feed"] for a in named["assertions"] if a["g"] == "g9b"} == {"alienvault_otx"}, "g9b the pulse's"
 
 
 def test_9b_still_credits_otx_where_its_pulse_names_the_family(client, raw_driver):
@@ -170,9 +175,8 @@ def test_9b_still_credits_otx_where_its_pulse_names_the_family(client, raw_drive
         "confidence": 0.8,
     }, "the pulse names the family: 9b adds OTX's provenance and keeps Q9's evidence and confidence"
     assert links["198.51.100.7"] == THREATFOX_ONLY, "9b links only the families a pulse names"
-    # A second run of both steps changes nothing.
-    _q9(client)
-    _q9b(client)
+    # A second compile changes nothing.
+    assert _q9(client).stats["written"] == 0
     assert _indicates(raw_driver) == links
 
 

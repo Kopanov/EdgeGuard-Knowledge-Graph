@@ -99,11 +99,12 @@ class TestFixANullEmptyAliasFilter:
         assert "_safe_run_batched(" not in block
 
     def test_q9_reads_no_alias_in_cypher(self):
-        """Since 2026-11-02 Q9's inner and skip statements compare no alias: the resolver does (next test)."""
-        from build_rel_queries import assigned_query
+        """Since 2026-11-02 Q9's inner and skip statements compare no alias: the resolver does (next test). Since
+        2026-12-19 (S2c) Q9 is the link compiler's g9 (K6), which compares none either."""
+        import link_compiler as lc
+        import link_kinds as lk
 
-        for name in ("_q9_inner", "_q9_skip"):
-            assert "m.aliases" not in assigned_query(name), name
+        assert "aliases" not in {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
 
     def test_q9_resolver_ignores_null_and_whitespace_aliases(self):
         """The filter the Q9 alias comprehension carried, in ``family_resolution``: a NULL, empty,

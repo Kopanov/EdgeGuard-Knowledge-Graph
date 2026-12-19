@@ -153,7 +153,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 19
+    assert len(sent) == 16  # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -281,13 +281,15 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 # The ``[OK]`` lines of build_relationships on the 730-day baseline of 2026-11-01 (task log
 # build_relationships.log): label, outer rows, relationships created. Left out: step 2 ("Malware →
 # ThreatActor", 0 rows, 0 created), which runs no query now, and step 2d's removal and trim (0 rows, 0
-# created each), which run only when pulses name several actors and the reference is loaded.
+# created each), which ran only when pulses named several actors and the reference was loaded. Since 2026-12-19
+# (S2c) steps 2d, 9 and 9b (the lines marked) are the link compiler's K5 and K6; the client here has no strict reads,
+# so the build leaves them out and the summary adds up the other steps.
 OK_LINES_730_DAY = [
     ("Technique → Tactic", 824, 1024),
     ("Technique → Technique (SUBTECHNIQUE_OF)", 506, 506),
     ("ThreatActor → Malware (USES_MALWARE)", 151, 692),
     ("ThreatActor → Tool (USES_TOOL)", 105, 475),
-    ("Malware → ThreatActor (same pulse)", 3022, 106),
+    ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
     ("Indicator → Vulnerability (EXPLOITS)", 0, 0),
     ("Indicator → CVE (EXPLOITS)", 0, 0),
     ("ThreatActor → Technique (ATT&CK explicit)", 177, 4854),
@@ -299,8 +301,8 @@ OK_LINES_730_DAY = [
     ("ThreatActor -> Sector (TARGETS)", 841, 477),
     ("Malware -> Sector (TARGETS)", 3648, 1905),
     ("Indicator → Technique (attack_ids)", 130419, 1565094),
-    ("Indicator → Malware (family match)", 16886, 13201),
-    ("Indicator → Malware (same pulse)", 76406, 17184),
+    ("Indicator → Malware (family match)", 16886, 13201),  # compiled
+    ("Indicator → Malware (same pulse)", 76406, 17184),  # compiled
     ("Tool → Technique (MITRE explicit)", 95, 869),
 ]
 
@@ -372,10 +374,10 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
         ok, gauge = _run_with_figures(monkeypatch)
     assert ok is True
     line = _summary(caplog)
-    # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up; the line said
-    # total_edges=664687.
+    # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
+    # total_edges=664687); without the three compiled steps (30,491 created, 96,314 rows) 1,663,159 and 568,373.
     assert line.startswith(
-        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1693650 outer_rows=664687 failures=0/20 "
+        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1663159 outer_rows=568373 failures=0/20 "
     )
     assert "total_edges" not in line
     assert "indicator_uses_technique=130419/1565094" in line
@@ -426,10 +428,12 @@ def test_a_plain_dict_records_rows_only():
     assert stats == {"in_tactic": 824}
 
 
-def test_step_2d_removals_and_trims_are_not_outer_rows_of_links():
-    """They change existing links: listed in ``per_query``, left out of ``outer_rows`` (as of ``total_edges``)."""
+def test_only_the_technique_removals_are_not_outer_rows_of_links():
+    """Removals and trims change existing links: listed in ``per_query``, left out of ``outer_rows``. Since 2026-12-19
+    (S2c) step 2d's removal and trim are gone (the link compiler's K5 deletes a stale link itself)."""
+    assert not [k for k in br._NOT_LINK_STEPS if k.startswith("attributed_to")]
     stats = br._StepStats()
-    br._safe_run_batched(_ApocClient(_apoc_row(3022, 106)), "2d", "o", "i", stats, "attributed_to_pulse")
-    removed = "attributed_to_several_actor_pulses_removed"
-    br._safe_run_batched(_ApocClient(_apoc_row(12, 0)), "2d removed", "o", "i", stats, removed)
-    assert br._summary_counts(stats) == (106, 3022, f"attributed_to_pulse=3022/106, {removed}=12/0")
+    br._safe_run_batched(_ApocClient(_apoc_row(643, 13265)), "5b", "o", "i", stats, "employs_technique_reported")
+    removed = "employs_technique_otx_removed"
+    br._safe_run_batched(_ApocClient(_apoc_row(12, 0)), "5b removed", "o", "i", stats, removed)
+    assert br._summary_counts(stats) == (13265, 643, f"{removed}=12/0, employs_technique_reported=643/13265")

@@ -47,10 +47,10 @@ def test_cross_item_pairs_only_within_one_pulse_not_across_the_pool(syncer: MISP
     merged = _dedupe_parsed_items([mal_a, act_a, mal_b, act_b])
     merged_rels = syncer._build_cross_item_relationships(merged)
 
-    assert per_event == 2
-    assert len(merged_rels) == 2
-    pairs = {(r["from_key"]["name"], r["to_key"]["name"]) for r in merged_rels}
-    assert pairs == {("MalA", "ActorA"), ("MalB", "ActorB")}, "no cross-pulse ATTRIBUTED_TO may be emitted"
+    # 2026-12-19 (S2c): the builder pairs no pulse any more (the link compiler's K5 writes ATTRIBUTED_TO from the
+    # report links, per pulse); neither the pool nor the events give a row.
+    assert per_event == 0
+    assert merged_rels == []
 
 
 def test_actor_and_technique_in_one_event_no_longer_pair(syncer: MISPToNeo4jSync):

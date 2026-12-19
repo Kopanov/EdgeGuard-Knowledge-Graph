@@ -133,8 +133,12 @@ class TestPRN30CrossCheckerH2EventIdCap:
         # 14 steps: step 2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to). 2026-11-30: steps 5
         # and 6 share one builder (``_attack_technique_inner``), and so do 5b and 6b (``_reported_technique_inner``):
         # 12 sites in the text. The strip of the removal of 5b and 6b (``_strip_inner``) recomputes the ATT&CK part
-        # through it too: 13.
-        assert text.count("_prov_with(") - zone_sites == 13, "every other step except 2d binds its events via prov_with"
+        # through it too: 13. 2026-12-19 (S2c): steps 9 and 9b are the link compiler's (its derive caps the events with
+        # ``link_tlp.cap_event_ids``' rule and the same constant): 11.
+        assert text.count("_prov_with(") - zone_sites == 11, "every other step binds its events via prov_with"
+        import link_tlp
+
+        assert link_tlp.MAX_RESTRICTED_EVENT_IDS == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
         for builder in (
             build_relationships._attack_technique_inner,
             build_relationships._reported_technique_inner,
@@ -145,9 +149,9 @@ class TestPRN30CrossCheckerH2EventIdCap:
         assert f")[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
             relationship_provenance.zone_prov_with("v", '["energy"]')
         )
-        # 2026-12-19 (S1b): step 2d caps its intersection by the fixed rule of ``capped_event_ids``, with the constant.
-        assert text.count("CRITICAL_MAX_EVENT_IDS_PER_EDGE)") == 1, "step 2d caps its intersection"
-        assert '_capped_event_ids("[_x IN _mevents WHERE _x IN _aevents]", CRITICAL_MAX_EVENT_IDS_PER_EDGE)' in text
+        # 2026-12-19 (S1b): step 2d capped its intersection by the fixed rule of ``capped_event_ids``; since S2c the step
+        # is the link compiler's K5.
+        assert text.count("CRITICAL_MAX_EVENT_IDS_PER_EDGE)") == 0
         assert "_q4_inner" not in text, "Q4 co-occurrence query must stay removed (2026-10)"
         # Negative pin: no hardcoded ``[0..200]`` should remain in actual
         # code (comments may legitimately reference the literal in

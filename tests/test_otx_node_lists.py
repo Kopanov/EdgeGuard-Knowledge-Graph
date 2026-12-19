@@ -235,6 +235,8 @@ def _summary(caplog) -> str:
 
 class TestTheStep:
     def test_it_runs_after_1b_and_before_2b_and_2d(self, monkeypatch, caplog):
+        # 2026-12-19 (S2c): step 2d is the link compiler's (``_compile_kinds_step``, after 2b and 2c); this client
+        # has no strict reads, so the build leaves it out and reads no pair table.
         client = _Client({"Malware": {"nodes": 4, "stale": 2}, "ThreatActor": {"nodes": 3, "stale": 1}})
         with caplog.at_level(logging.INFO):
             ok, sent = _run_build(monkeypatch, client)
@@ -244,9 +246,9 @@ class TestTheStep:
         counts = [events.index(("run", br._node_list_count_query(label))) for label in LABELS]
         writes = [events.index(("step", br._NODE_LIST_STEP[label])) for label in LABELS]
         at_2b = events.index(("step", "ThreatActor → Malware (USES_MALWARE)"))
-        at_2d_read = events.index(("run", cta.REPORT_ACTORS_QUERY))
-        at_2d = events.index(("step", "Malware → ThreatActor (same pulse)"))
-        assert at_1b < counts[0] < writes[0] < counts[1] < writes[1] < at_2b < at_2d_read < at_2d
+        assert ("run", cta.REPORT_ACTORS_QUERY) not in events
+        assert ("step", "Malware → ThreatActor (same pulse)") not in events
+        assert at_1b < counts[0] < writes[0] < counts[1] < writes[1] < at_2b
         for label in LABELS:
             (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP[label]]
             assert step["outer"] == br._node_list_outer(label) and step["inner"] == br._node_list_inner()
@@ -369,22 +371,26 @@ class TestReportActorsQuery:
             "count(pid) AS pulses RETURN reports, pulses"
         )
 
-    def test_the_build_logs_counts_only(self, monkeypatch, caplog):
-        class _Several(_Client):
-            def run(self, query, *args, **kwargs):
+    def test_the_build_logs_counts_only(self, caplog):
+        """2026-12-19 (S2c): the link compiler's K5 reads the several-actor pulses once per pass
+        (``link_kinds.read_k5_params``) and logs counts only, never a pulse id or an actor name."""
+        import link_kinds as lk
+
+        class _Several:
+            def run_strict(self, query, params=None):
                 if query == cta.REPORT_ACTORS_QUERY:
                     return [
                         {"reports": [{"pid": "pid-amber-0d1e", "names": ["turla", "gamaredon group"]}], "pulses": 3}
                     ]
-                return super().run(query, *args, **kwargs)
+                if query == lk.INDICATOR_MARKED_RECORDS_QUERY:
+                    return [{"pulses": [], "indicators": 0}]
+                return []
 
         with caplog.at_level(logging.DEBUG):
-            ok, sent = _run_build(monkeypatch, _Several())
-        assert ok is True
-        assert "[ATTRIBUTION] 1 pulse(s) name several actors" in caplog.text
+            values = lk.read_k5_params(_Several())
+        assert "ATTRIBUTED_TO: 1 pulse(s) name several actors" in caplog.text
         assert "pid-amber-0d1e" not in caplog.text and "gamaredon" not in caplog.text
-        (step,) = [s for s in sent if s["label"] == "Malware → ThreatActor (same pulse)"]
-        assert step["params"]["several_actor_reports"] == ["pid-amber-0d1e"]
+        assert values["k5_several_refs"] == ["alienvault_otx:pid-amber-0d1e"]
 
 
 # --------------------------------------------------------------------------- L4-T3: check 19c

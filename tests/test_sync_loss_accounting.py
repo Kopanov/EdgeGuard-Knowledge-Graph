@@ -109,13 +109,15 @@ def _actor_employs(i: int) -> dict:
     }
 
 
-def _attributed_to(i: int) -> dict:
+def _implements(i: int) -> dict:
+    """2026-12-19 (S2c): a malware technique row (the batch writer has no ATTRIBUTED_TO group any more; the link
+    compiler writes that link)."""
     return {
-        "rel_type": "ATTRIBUTED_TO",
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
         "from_type": "Malware",
         "from_key": {"name": f"Family-{i}"},
-        "to_type": "ThreatActor",
-        "to_key": {"name": f"APT-{i}"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": f"T{2000 + i}"},
     }
 
 
@@ -257,8 +259,8 @@ def test_single_item_merge_exception_returns_false_and_counts_one_error():
 
 
 def test_permanently_failed_relationship_rows_are_returned_as_failed():
-    client, calls = _rel_client("ATTRIBUTED_TO")
-    rels = [_actor_employs(1), _actor_employs(2), _attributed_to(1), _attributed_to(2), _attributed_to(3)]
+    client, calls = _rel_client("IMPLEMENTS_TECHNIQUE")
+    rels = [_actor_employs(1), _actor_employs(2), _implements(1), _implements(2), _implements(3)]
     result = client.create_misp_relationships_batch(rels, source_id="misp")
     assert isinstance(result, RelationshipBatchResult)
     assert result == 2, "written rows keep the int semantics"
@@ -269,7 +271,7 @@ def test_permanently_failed_relationship_rows_are_returned_as_failed():
 
 def test_fully_successful_relationship_batch_reports_zero_failed():
     client, _calls = _rel_client("no-query-matches-this")
-    rels = [_actor_employs(1), _attributed_to(1)]
+    rels = [_actor_employs(1), _implements(1)]
     result = client.create_misp_relationships_batch(rels, source_id="misp")
     assert result == 2
     assert result.failed == 0

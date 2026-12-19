@@ -150,6 +150,8 @@ class TestReportIdsRoundTripThroughMisp:
         )
 
     def test_cross_item_linking_pairs_on_every_report_id(self):
+        """2026-12-19 (S2c): the sync pairs nothing by report id any more; the link compiler's K6 joins the report
+        links of every pulse an item names (``report_ids`` reach the item's records)."""
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
         items = [
             {"type": "malware", "name": "Emotet", "pulse_id": "p1", "report_ids": ["p2"], "misp_event_id": "7"},
@@ -160,7 +162,7 @@ class TestReportIdsRoundTripThroughMisp:
         pairs = {
             (r["from_key"]["value"], r["to_key"]["name"], r["report_id"]) for r in rels if r["rel_type"] == "INDICATES"
         }
-        assert pairs == {("1.1.1.1", "Emotet", "p2")}, "the folded-in pulse links; the unrelated pulse does not"
+        assert pairs == set()
 
 
 # --------------------------------------------------------------------------- 2. evidence labels land
@@ -251,26 +253,7 @@ class TestBatchRowsCarryMatchType:
             "confidence": 0.9,
             "match_type": "misp_attribute_tag",
         },
-        {
-            "rel_type": "ATTRIBUTED_TO",
-            "from_type": "Malware",
-            "from_key": {"name": "Emotet"},
-            "to_type": "ThreatActor",
-            "to_key": {"name": "APT28"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "report_id": "p1",
-        },
-        {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.1.1.1"},
-            "to_type": "Malware",
-            "to_key": {"name": "Emotet"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-            "report_id": "p1",
-        },
+        # (2026-12-19, S2c: the ATTRIBUTED_TO and INDICATES same-pulse rows left; the link compiler writes those)
     ]
 
     def test_every_row_of_every_type_carries_the_producers_match_type(self):
@@ -278,12 +261,12 @@ class TestBatchRowsCarryMatchType:
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         rows = [r for _, batch in captured for r in batch]
         # AFFECTS and EXPLOITS fan out to both the Vulnerability and the CVE target label,
-        # so 9 definitions become 11 rows; every one of them must carry the label.
-        assert len(rows) == 11, f"expected 9 rels → 11 rows, got {len(rows)}"
+        # so 7 definitions become 9 rows; every one of them must carry the label.
+        assert len(rows) == 9, f"expected 7 rels → 9 rows, got {len(rows)}"
         missing = [r for r in rows if not r.get("match_type")]
         assert not missing, missing
         labels = sorted({r["match_type"] for r in rows})
-        assert labels == ["misp_attribute_tag", "otx_pulse", "zone_classification"]
+        assert labels == ["misp_attribute_tag", "zone_classification"]
 
     def test_set_clause_reads_the_row_label(self):
         client, captured = _capturing_client()

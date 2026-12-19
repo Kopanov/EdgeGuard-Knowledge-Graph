@@ -407,27 +407,6 @@ _SYNC_ROWS = [
         "to_key": {"mitre_id": "T1"},
     },
     {
-        "rel_type": "ATTRIBUTED_TO",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "ThreatActor",
-        "to_key": {"name": "a"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Malware",
-        "to_key": {"name": "m"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
         "rel_type": "TARGETS",
         "from_type": "Indicator",
         "from_key": {"value": "x", "indicator_type": "domain"},
@@ -443,6 +422,31 @@ _SYNC_ROWS = [
     },
     {
         "rel_type": "EXPLOITS",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
+]
+# The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
+# for them.
+_COMPILED_ROWS = [
+    {
+        "rel_type": "ATTRIBUTED_TO",
+        "from_type": "Malware",
+        "from_key": {"name": "m"},
+        "to_type": "ThreatActor",
+        "to_key": {"name": "a"},
+    },
+    {
+        "rel_type": "INDICATES",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "Malware",
+        "to_key": {"name": "m"},
+    },
+    {
+        "rel_type": "INDICATES",
         "from_type": "Indicator",
         "from_key": {"value": "x", "indicator_type": "domain"},
         "to_type": "CVE",
@@ -502,7 +506,7 @@ class TestEveryTemplateWritesTheLevels:
         )
         written, captured = _capture(_SYNC_ROWS + curated, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        assert len(captured) == 18, "12 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
+        assert len(captured) == 15, "9 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -511,6 +515,13 @@ class TestEveryTemplateWritesTheLevels:
             assert all(row["kind"] in ("R", "F", "C") and row["tlp"] in KNOWN for row in rows)
             if "_curated" in query or "RETURN count(r) AS matched" in query:
                 assert {row["kind"] for row in rows} == {"C"} and {row["tlp"] for row in rows} == {"amber"}
+
+    def test_the_compiled_kinds_have_no_template(self):
+        """2026-12-19 (S2c, build spec S2-6): a row of a kind the link compiler writes reaches no statement; it is
+        counted as a type no group writes."""
+        written, captured = _capture(_COMPILED_ROWS, link_levels={})
+        assert captured == []
+        assert written.unknown_type == 3 and written.failed == 0
 
     def test_a_curated_group_row_is_c_whatever_it_states(self):
         rows = _curated_claim_rows(
@@ -529,7 +540,7 @@ class TestEveryTemplateWritesTheLevels:
             assert {row["kind"] for row in sent} == {"C"}
 
     def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
-        rows = [dict(_SYNC_ROWS[5], source="threatfox", source_refs=["threatfox:1"])]
+        rows = [dict(_SYNC_ROWS[4], source="threatfox", source_refs=["threatfox:1"])]
         _, captured = _capture(rows)
         assert captured[0][1][0]["tlp"] == "white" and captured[0][1][0]["kind"] == "F"
         _, captured = _capture([dict(rows[0], tlp="tlp:ex")])
@@ -625,9 +636,14 @@ class TestRowLevels:
                 "tlp": "amber",
             },
         ]
+        # 2026-12-19 (S2c): the report rows are gone (the link compiler writes INDICATES); a zone row carries its
+        # item's level and the event's tags.
+        items[0]["zone"] = ["energy"]
+        items[0]["tlp"] = "green"
         rels = sync._build_cross_item_relationships(items, event_tags=["tlp:white"])
-        (row,) = [r for r in rels if r["rel_type"] == "INDICATES"]
-        assert (row["kind"], row["tlp"]) == ("R", "amber"), "the most restrictive of the two items"
+        assert not [r for r in rels if r["rel_type"] in ("INDICATES", "ATTRIBUTED_TO")]
+        (row,) = [r for r in rels if r["rel_type"] == "TARGETS"]
+        assert (row["kind"], row["tlp"]) == ("F", "green"), "the item's level"
         assert "_item_levels" not in row
 
     def test_the_report_rows_read_this_run_give_their_level(self):
@@ -815,9 +831,11 @@ class TestAFailedLevelsReadFailsTheRun:
             raise RuntimeError("down")
 
         sync, ok = self._run(monkeypatch, fail)
-        # The read at the start of the run and the settler's read after the report phase both fail.
-        assert ok is False and sync.stats["link_tlp_errors"] == 2
+        # The read at the start of the run and the settler's read after the report phase both fail; 2026-12-19
+        # (S2c): the compiled kinds' touched read then fails too (the same client gave no run start), closing nothing.
+        assert ok is False and sync.stats["link_tlp_errors"] == 3
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=touched ValueError") == 1
         assert "feed-link level step(s) failed" in (sync._last_sync_failure_reason or "")
 
     def test_a_good_read_reaches_the_run(self, monkeypatch):
@@ -864,13 +882,31 @@ class TestSettlerStatements:
             assert rp.settle_write_statement(rel_type).endswith("SET r.tlp = _st_tlp")
 
     def test_the_report_join_follows_the_end_labels_of_each_kind(self):
-        write = rp.settle_write_statement("INDICATES")
-        assert "WHEN s:Indicator AND t:Malware THEN" in write and "WHEN s:Indicator AND t:CVE THEN" in write
-        assert "REPORTS_MALWARE" in write and "REPORTS_CVE" in write
-        read = rp.settle_visit_query("INDICATES")
-        assert "WHEN s:Indicator AND t:Malware THEN" in read and "sum(0) AS unjoined" not in read
+        write = rp.settle_write_statement("EMPLOYS_TECHNIQUE")
+        assert "WHEN s:ThreatActor AND t:Technique THEN" in write
+        assert "REPORTS_ACTOR" in write and "REPORTS_TECHNIQUE" in write
+        read = rp.settle_visit_query("EMPLOYS_TECHNIQUE")
+        assert "WHEN s:ThreatActor AND t:Technique THEN" in read and "sum(0) AS unjoined" not in read
         assert "sum(0) AS unjoined" in rp.settle_visit_query("TARGETS")
         assert "REPORTS_" not in rp.settle_write_statement("TARGETS")
+
+    def test_the_settler_leaves_the_compiled_kinds_to_the_link_compiler(self):
+        """2026-12-19 (S2c, build spec S2-8): L1's settler visits no link of ``link_tlp.COMPILED_KINDS``, pinned by
+        the start and end labels; it keeps the other kinds of the same types (a campaign's ATTRIBUTED_TO)."""
+        assert link_tlp.COMPILED_KINDS == (
+            ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
+            ("INDICATES", "Indicator", "Malware"),
+            ("INDICATES", "Indicator", "CVE"),
+        )
+        for rel_type in ("INDICATES", "ATTRIBUTED_TO"):
+            read = rp.settle_visit_query(rel_type)
+            assert "AND NOT (" in read and rp.settle_skips_compiled(rel_type) in read
+            write = rp.settle_write_statement(rel_type)
+            assert "REPORTS_" not in write, "no compiled kind's report join is left in the write"
+        assert "NOT ((s:Malware AND t:ThreatActor))" in rp.settle_visit_query("ATTRIBUTED_TO")
+        assert "(s:Indicator AND t:Malware)" in rp.settle_skips_compiled("INDICATES")
+        assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
+        assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
     def test_a_type_must_be_a_plain_identifier(self, bad):

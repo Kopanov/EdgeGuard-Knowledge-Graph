@@ -10,9 +10,9 @@ Pinned here:
 * ``_process_single_event`` writes only attributes whose MISP ``timestamp`` is at or after
   the run's ``since``; an attribute without a usable timestamp counts as changed.
 * An event with no changed attribute is counted as processed and makes no Neo4j call.
-* Unchanged items that share an OTX pulse with a changed item still feed the report-scoped
-  cross-item build (so new indicators link to older malware of the same pulse), but are
-  not written again.
+* Unchanged items are neither written nor parsed (2026-12-19, S2c: they fed only the report-scoped
+  rows of the cross-item build, which the link compiler replaced; it links a new indicator to the
+  older malware of its pulse from the graph, in the settle).
 * The large-event paging decision uses the number of changed attributes.
 * A full sync (``since`` is None) and ``EDGEGUARD_SYNC_ATTRIBUTE_FILTER=false`` keep the
   whole-event behaviour.
@@ -64,9 +64,9 @@ def _syncer(attributes, since=SINCE):
 
     real_build = MISPToNeo4jSync._build_cross_item_relationships
 
-    def build(items, reports=None, event_tags=None):
+    def build(items, event_tags=None):
         syncer.cross_input.extend(items)
-        return real_build(syncer, items, reports=reports, event_tags=event_tags)
+        return real_build(syncer, items, event_tags=event_tags)
 
     syncer._build_cross_item_relationships = build
     syncer.rels = []
@@ -117,14 +117,17 @@ class TestIncrementalWritesOnlyChangedAttributes:
         syncer._process_single_event("7", "EdgeGuard-test")
         assert _written_keys(syncer) == ["1.1.1.1"]
 
-    def test_unchanged_item_of_the_same_pulse_links_but_is_not_rewritten(self):
+    def test_unchanged_item_of_the_same_pulse_is_not_parsed_nor_rewritten(self):
         attrs = [_attr("ioc-new", NEW), _attr("mal-old", OLD), _attr("mal-other-pulse", OLD), _attr("ioc-old", OLD)]
         syncer = _syncer(attrs)
+        parsed_uuids = []
+        parse = syncer.parse_attribute
+        syncer.parse_attribute = lambda attr, event: (parsed_uuids.append(attr["uuid"]), parse(attr, event))[1]
         syncer._process_single_event("7", "EdgeGuard-test")
         assert _written_keys(syncer) == ["1.1.1.1"]
-        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1", "MalA"]
-        indicates = [(r["rel_type"], r["to_key"]["name"]) for r in syncer.rels if r["rel_type"] == "INDICATES"]
-        assert indicates == [("INDICATES", "MalA")]
+        assert parsed_uuids == ["ioc-new"], "no report context is parsed any more"
+        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1"]
+        assert not [r for r in syncer.rels if r["rel_type"] == "INDICATES"]
 
     def test_paging_decision_uses_the_changed_count(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
@@ -143,17 +146,17 @@ class TestIncrementalWritesOnlyChangedAttributes:
         assert (parsed, errors) == (2, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "MalA"]
         assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1", "MalA"]
-        assert cross == 1
+        assert cross == 0, "no report row (2026-12-19, S2c); the items have no zone"
 
-    def test_paged_path_links_unchanged_item_of_the_same_pulse(self, monkeypatch):
+    def test_paged_path_writes_only_the_changed_items_and_no_report_row(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 1)
         attrs = [_attr("ioc-new", NEW), _attr("ioc-old", NEW), _attr("mal-old", OLD), _attr("mal-other-pulse", NEW)]
         syncer = _syncer(attrs)
         parsed, cross, errors = syncer._process_single_event("7", "EdgeGuard-test")
         assert (parsed, errors) == (3, 0)
         assert _written_keys(syncer) == ["1.1.1.1", "9.9.9.9", "MalB"], "unchanged MalA is not rewritten"
-        indicates = sorted(r["to_key"]["name"] for r in syncer.rels if r["rel_type"] == "INDICATES")
-        assert indicates == ["MalA", "MalB"], "new p1 IOC links to the unchanged p1 malware"
+        assert sorted(i.get("value") or i.get("name") for i in syncer.cross_input) == ["1.1.1.1", "9.9.9.9", "MalB"]
+        assert not [r for r in syncer.rels if r["rel_type"] == "INDICATES"]
 
 
 class TestWholeEventBehaviourKept:

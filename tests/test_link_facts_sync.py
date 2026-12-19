@@ -182,8 +182,10 @@ class TestTagFacts:
             "INDICATES": "misp_attribute_tag",
             "TARGETS": "zone_classification",
         }
-        # the link rows stay, without the mark
-        assert {r["rel_type"] for r in rows} >= {"EXPLOITS", "INDICATES", "TARGETS"}
+        # the link rows stay, without the mark; 2026-12-19 (S2c): the INDICATES row to Malware does not (a fact only:
+        # the link compiler's K6 writes the link)
+        assert {r["rel_type"] for r in rows} >= {"EXPLOITS", "TARGETS"}
+        assert not [r for r in rows if r["rel_type"] == "INDICATES"]
         assert not any(rm.TAG_FACT_KEY in r for r in rows)
 
     def test_an_actor_s_technique_tag_is_a_fact_with_its_cited_ids(self, sync, monkeypatch):
