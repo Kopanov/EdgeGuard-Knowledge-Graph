@@ -1036,6 +1036,16 @@ def _dw_level_ord(expr: str, var: str) -> str:
     )
 
 
+def level_ord(expr: str, var: str) -> str:
+    """Cypher: the position in ``TLP_LEVELS`` of the level ``expr`` names, as the derive reads a level (white 0 up to
+    red 5; unknown, null and a value that is not a string at amber's 3). The positions are the total order of 0.4.1,
+    so ``apoc.coll.max`` of them is ``link_tlp.strictest_total``. ``var`` prefixes the fragment's own variables
+    (2026-12-19, S2b: the generators of the compiled kinds)."""
+    if not var or not var.replace("_", "").isalnum() or var.startswith(_DW_PREFIX):
+        raise ValueError(f"level_ord: not a plain variable prefix: {var!r}")
+    return _dw_level_ord(expr, var)
+
+
 def _dw_least(ords: str) -> str:
     """Cypher: the least open of a list of level positions (0.4.1); null for an empty list."""
     return f"apoc.coll.min({ords})"

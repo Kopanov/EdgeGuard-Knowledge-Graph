@@ -32,8 +32,9 @@ that holds one is left to the partner, and an own link on it yields (build spec 
   and ``[LINK-COMPILE-RETRY]`` (a batch retried). Lines print kinds, counts, feeds and exception types only.
 
 ``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests, check
-18e). ``register`` adds a kind to the registry; S2a registers none, so nothing here runs on a real graph yet (the
-tests register a synthetic kind).
+18e). ``register`` adds a kind to the registry. 2026-12-19 (S2b): ``link_kinds`` registers the real kinds (K5
+``ATTRIBUTED_TO`` Malware->ThreatActor, K7 ``INDICATES`` Indicator->CVE) when this module is imported; nothing calls
+``compile_kind`` for them outside the tests yet (S2c wires the settle and the build).
 
 Every fragment uses double quotes only, as the other link writers do.
 """
@@ -45,7 +46,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
 from config import VALID_ZONES, link_removal_max_share, link_removal_min_links
@@ -110,12 +111,15 @@ class Reads:
     """One line of a generator's reader declaration (build spec 0.5.10): the node it reads (``label``), what it reads
     there (``what``: records, facts, lists or report links, as text for the docs and the settle), and how that node,
     when the run touched it (or created it, ``created``), reaches the kind's start nodes: ``path`` is a Cypher pattern
-    from ``(t)``, the touched node, to ``(n)``, a start node; empty when the node is the start node itself."""
+    from ``(t)``, the touched node, to ``(n)``, a start node; ``lookup`` names a per-run lookup where no graph path
+    reaches them (2026-12-19, S2b: the pair table of g2d, the scan of 0.5.10 for a created end node); both empty when
+    the node is the start node itself."""
 
     label: str
     what: str
     path: str = ""
     created: bool = False
+    lookup: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,13 +145,17 @@ class Generator:
 @dataclass(frozen=True)
 class LinkKind:
     """A compiled kind (S2-2.1): the type, its start and end labels, its generators, the client-side batch size
-    (``None``: 500 for a kind with a report join, 5,000 otherwise)."""
+    (``None``: 500 for a kind with a report join, 5,000 otherwise). ``params``: the per-run values its generators read
+    besides the levels map (2026-12-19, S2b; 0.5.5: the pair table, the several-actor set), read once per pass by
+    ``read_params(client)`` when the caller did not pass them; a failed read fails the plan pass (0.8)."""
 
     rel_type: str
     start: str
     end: str
     generators: Tuple[Generator, ...]
     batch_size: Optional[int] = None
+    params: Tuple[str, ...] = ()
+    read_params: Optional[Callable[[Any], Dict[str, Any]]] = None
 
     @property
     def kind(self) -> link_tlp.Kind:
@@ -225,6 +233,11 @@ def validate(spec: LinkKind) -> None:
         raise ValueError(f"{spec.label}: no generator")
     if spec.batch_size is not None and spec.batch_size < 1:
         raise ValueError(f"{spec.label}: batch size below 1")
+    for name in spec.params:
+        if not _IDENT.fullmatch(name or ""):
+            raise ValueError(f"{spec.label}: not a parameter name: {name!r}")
+    if bool(spec.params) != (spec.read_params is not None):
+        raise ValueError(f"{spec.label}: per-run parameters need their reader, and a reader its parameters")
     gids = [g.gid for g in spec.generators]
     if len(set(gids)) != len(gids):
         raise ValueError(f"{spec.label}: a generator id is used twice")
@@ -686,15 +699,33 @@ def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
 
 
 def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
-    """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map) and ``stating_join``."""
+    """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map), ``link_bare_feeds``
+    (the report feeds without report nodes, whose refs keep their record's level, 0.5.3; from a ``LinkLevels``, else
+    as passed, else none), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
+    ``t``: a generator names no feed link type, 0.5.1; 2026-12-19, S2b)."""
     out = dict(params)
     levels = out.get("link_levels")
     if levels is None:
         raise ValueError("compile_kind: params has no link_levels (the levels map of the pass)")
     if isinstance(levels, link_tlp.LinkLevels):
         out["link_levels"] = levels.as_param()
+        out["link_bare_feeds"] = list(levels.feeds_without_nodes)
+    out.setdefault("link_bare_feeds", [])
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
+    out["link_type"] = spec.rel_type
     return out
+
+
+def _with_kind_params(client: Any, spec: LinkKind, base: Dict[str, Any]) -> Dict[str, Any]:
+    """*base* with the kind's per-run values (``LinkKind.params``), read once by ``read_params`` when one is missing
+    (0.5.5). Raises when the read fails or does not give every value: the caller's plan pass fails (0.8)."""
+    if spec.read_params is None or all(name in base for name in spec.params):
+        return base
+    read = dict(spec.read_params(client))
+    missing = [name for name in spec.params if name not in read]
+    if missing:
+        raise ValueError(f"{spec.label}: the per-run read gave no {missing}")
+    return {**base, **{name: read[name] for name in spec.params if name not in base}}
 
 
 def _unhealthy_feeds(
@@ -756,7 +787,7 @@ def compile_kind(
     cites: Dict[str, int] = dict.fromkeys(spec.report_feeds, 0)
     batches: List[List[str]] = []
     try:
-        base = _cypher_params(spec, params)
+        base = _with_kind_params(client, spec, _cypher_params(spec, params))
         if visit is None:
             ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
         stats["nodes"] = len(ids)
@@ -990,7 +1021,7 @@ def debug_kind(
     fields of ``link_tlp.DERIVED_FIELDS``), ``unjoined``, ``partner`` (a partner link holds the pair). Raises on a
     failed read."""
     spec = get_kind(kind)
-    base = _cypher_params(spec, params)
+    base = _with_kind_params(client, spec, _cypher_params(spec, params))
     if ids is None:
         ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
     out: List[Dict[str, Any]] = []
@@ -998,3 +1029,7 @@ def debug_kind(
     for batch in _chunks(sorted({str(x) for x in ids if x}), spec.batch):
         out.extend(dict(r) for r in _run(client, statement, {**base, "lc_ids": batch}))
     return out
+
+
+# The real kinds (2026-12-19, S2b): imported last, so ``link_kinds`` finds every name above when it registers them.
+import link_kinds  # noqa: E402,F401

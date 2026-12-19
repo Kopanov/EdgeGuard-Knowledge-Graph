@@ -1,8 +1,9 @@
 """The link compiler's framework without a graph (2026-12-19, build spec slice S2a: S2-2, the framework clauses of
 S2-T1, the plan decisions of 0.6.1, the failure semantics of 0.8 for one kind, the lines of 0.6.4).
 
-S2a registers no real kind; these tests use the synthetic kind of ``link_compiler_synthetic`` (registered only here)
-and a fake client that answers the compiler's statements. The live behaviour is in ``test_link_compiler_neo4j.py``.
+These tests use the synthetic kind of ``link_compiler_synthetic`` (registered only here) and a fake client that
+answers the compiler's statements. The real kinds ``link_kinds`` registers (2026-12-19, S2b) are tested in
+``test_link_kinds.py``. The live behaviour is in ``test_link_compiler_neo4j.py``.
 """
 
 from __future__ import annotations
@@ -40,9 +41,12 @@ def _defaults(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-def test_s2a_registers_no_real_kind():
-    """S2a builds the framework only: no kind is compiled on a real graph yet."""
-    assert lc.registered_kinds() == []
+REAL_KINDS = [("ATTRIBUTED_TO", "Malware", "ThreatActor"), ("INDICATES", "Indicator", "CVE")]
+
+
+def test_the_registry_holds_the_real_kinds_of_s2b():
+    """The framework imports ``link_kinds``, which registers K5 and K7 (2026-12-19, S2b); S2a registered none."""
+    assert [k.kind for k in lc.registered_kinds()] == REAL_KINDS
 
 
 # --------------------------------------------------------------------------- #
@@ -79,12 +83,12 @@ def test_register_and_unregister():
     try:
         assert lc.register(spec) is spec
         assert lc.get_kind(syn.KIND) is spec
-        assert lc.registered_kinds() == [spec]
+        assert [k.kind for k in lc.registered_kinds()] == REAL_KINDS + [syn.KIND]
         with pytest.raises(ValueError, match="registered already"):
             lc.register(spec)
     finally:
         lc.unregister(syn.KIND)
-    assert lc.registered_kinds() == []
+    assert [k.kind for k in lc.registered_kinds()] == REAL_KINDS
     with pytest.raises(KeyError):
         lc.get_kind(syn.KIND)
 
@@ -134,7 +138,7 @@ def test_register_and_unregister():
 def test_the_registry_refuses_a_kind_that_breaks_a_contract(spec, match):
     with pytest.raises(ValueError, match=match):
         lc.register(spec())
-    assert lc.registered_kinds() == []
+    assert [k.kind for k in lc.registered_kinds()] == REAL_KINDS
 
 
 def test_a_reader_path_may_reach_the_start_nodes_through_the_kinds_own_links():
