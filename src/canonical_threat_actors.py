@@ -158,6 +158,17 @@ INDICATOR_MARKED_REPORTS_QUERY = (
     'UNWIND i.several_actor_pulses AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
     "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
 )
+# 2026-12-19 (S2b, build spec S2-3.1, 0.5.5): the same marks read from the records, for the link compiler's K5
+# (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
+# only removes an attribution). No node list is read. Build step 2d keeps ``INDICATOR_MARKED_REPORTS_QUERY`` until
+# slice S2c replaces it with the compiler. One row always: ``pulses`` and ``indicators``.
+INDICATOR_MARKED_RECORDS_QUERY = (
+    f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) WHERE sf.record_tlps IS NOT NULL '
+    "UNWIND sf.record_tlps AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
+    'UNWIND CASE WHEN rec.sa IS NULL THEN [] WHEN valueType(rec.sa) STARTS WITH "LIST" THEN rec.sa ELSE [rec.sa] END '
+    'AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
+    "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
+)
 # What ``r.sources`` holds on a same-pulse attribution: the feed, or on graphs built before 2026-10-14
 # the evidence name the link carried there.
 REPORT_ATTRIBUTION_FEEDS = ("alienvault_otx", "otx_pulse")

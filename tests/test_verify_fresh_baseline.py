@@ -1044,6 +1044,27 @@ def _link_level_rows(s: str, params: Dict[str, Any]) -> Optional[List[Dict[str, 
     return None
 
 
+def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
+    """2026-12-19, check 18e (build spec S2-10): the compiled kinds' own reads on a graph whose sync and build have not
+    written their inputs yet: no pair table row, no record family label, no start node, no own link ("not
+    exercised"). The reads they share with other checks (the actors' pulses, the folded names, the Malware names)
+    are answered there."""
+    import canonical_threat_actors
+    import link_compiler
+    import link_kinds
+
+    specs = link_compiler.registered_kinds()
+    if s in {link_compiler.outer_statement(k) for k in specs}:
+        return []
+    if s in {link_compiler.own_count_statement(k) for k in specs}:
+        return [{"own": 0}]
+    if s == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
+        return [{"pulses": [], "indicators": 0}]
+    if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
+        return []
+    return None
+
+
 def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Rows a correct fresh baseline would return, keyed on fragments of each check's Cypher."""
     s = statement
@@ -1052,6 +1073,9 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     link_level_rows = _link_level_rows(s, params)
     if link_level_rows is not None:
         return link_level_rows
+    compiled_rows = _compiled_kind_rows(s)
+    if compiled_rows is not None:
+        return compiled_rows
     # 2026-11-28: the report statements first: ``_report_rows`` answers only a statement equal to one of
     # ``report_graph_checks`` and so shadows nothing, while the 17w fragment ``AS over_`` also occurs in 17e's.
     report_rows = _report_rows(s, params)
@@ -1238,6 +1262,19 @@ class TestHealthyBaselinePasses:
     def test_all_mandatory_checks_pass_on_a_correct_graph(self, vfb, monkeypatch):
         rep = _run(vfb, monkeypatch)
         assert rep.failed == [], [c["check"] for c in rep.failed]
+
+    def test_18e_is_not_exercised_before_the_kinds_have_inputs(self, vfb, monkeypatch):
+        """2026-12-19 (S2-10): check 18e runs with the other link checks, on every compiled kind; with no input and
+        no own link it is informational, never a pass."""
+        check = _check(_run(vfb, monkeypatch), "links_match_their_records")
+        assert check["ok"] is None and check["mandatory"] is True
+        kinds = check["detail"]["kinds"]
+        assert set(kinds) == {
+            "ATTRIBUTED_TO:Malware->ThreatActor",
+            "INDICATES:Indicator->Malware",
+            "INDICATES:Indicator->CVE",
+        }
+        assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
     def test_19c_judges_the_node_lists_of_a_correct_graph(self, vfb, monkeypatch):
         """2026-11-30 (build spec L4): check 19c runs in a full run, judges the 619 + 3,253 nodes and passes; its
@@ -3246,8 +3283,9 @@ class TestMalwareTwinsFolded:
         assert base_params == {"bases": ["mimikatz"], "mitre_source": "mitre_attck"}
         # Check 10a4 looks a family up as step 9b does: as given and without the ATT&CK software id,
         # each through the names the twin merge folded (the same expression, the same map).
-        ((_folded_st, folded_params),) = [(st, p) for st, p in seen if st == CYPHER_FOLDED_FAMILIES_READ]
-        assert folded_params == {"mitre_source": "mitre_attck"}
+        # 2026-12-19: check 18e reads the map too, once per kind that looks families up (K5's pair table, K6's g9b)
+        folded_reads = [p for st, p in seen if st == CYPHER_FOLDED_FAMILIES_READ]
+        assert len(folded_reads) == 3 and all(p == {"mitre_source": "mitre_attck"} for p in folded_reads)
         ((pulse_st, pulse_params),) = [(st, p) for st, p in seen if "pulse_malware_families" in st]
         assert pulse_params == {
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,

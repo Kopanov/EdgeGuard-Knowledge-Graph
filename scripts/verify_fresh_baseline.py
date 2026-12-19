@@ -155,6 +155,14 @@ record key ``a`` (a canonical uuid or ``<event>/<id>``), the required keys prese
 never stored empty, one entry per record and edge, one item edge per record and node, no entry on a report node's
 edge and no ``record_tlps`` on a curated claim edge, within the size bounds. Informational while no edge carries
 either list.
+Since 2026-12-19 18e (``links_match_their_records``) compares the links of the compiled kinds (``ATTRIBUTED_TO``
+Malware->ThreatActor, ``INDICATES`` Indicator->Malware and Indicator->CVE) with what their records state, through
+the link compiler's read-only debug entry (``link_compiler.check_kind``): it fails on a stored link whose derived
+fields differ (value or value type), a stated pair without a link, an own link no record states (closed links
+included), an own link beside a partner's, a missing count, a failed read or a compiler that cannot be loaded; at most
+five ``src_uuid -> trg_uuid`` examples per class. A kind with no input and no own link is "not exercised". Until slice
+S2c makes the compiler the writer of these kinds, the links written by the sync and the build differ from the
+compiler's and 18e reports them.
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -2426,12 +2434,125 @@ def _link_input_checks(rep: Report) -> None:
     rep.add("link_inputs_well_formed", *link_inputs_verdict(count, rows))
 
 
+# Check 18e (2026-12-19, build spec S2-10, slice S2b): the links of the compiled kinds equal what their records state.
+# Read only: per kind, the link compiler's debug entry (its generators and the derive) over every start node with a
+# generator input or an own link, compared with the stored links in the same statement
+# (``link_compiler.check_statement``; it is built from the kind's generators, so it lives with the debug entry, not in
+# ``link_tlp``). The kinds are K5, K6, K7 (``link_kinds``; S3 widens it).
+LINKS_MATCH_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
+# 18e's runtime budget on the iMac graph (S2-10): above it the time is reported, not failed.
+LINKS_MATCH_BUDGET_SECONDS = 600
+
+
+def links_match_records_verdict(
+    kinds: Mapping[str, Optional[Mapping[str, Any]]],
+) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """18e ``links_match_their_records``. *kinds*: per compiled kind (its label), ``link_compiler.check_kind``'s
+    row, or None when its read failed.
+
+    A defect (``LINKS_MATCH_DEFECTS``): ``differs`` (an own link's derived fields are not the derive of its
+    assertions, nulls and value types included; times left out), ``missing`` (a stated pair with no own link and no
+    partner link), ``stale`` (an own link no generator states, a closed one included), ``beside_partner`` (an own
+    link on a pair a partner link holds: it should have yielded). Every class fails; there is no warn-only class. A
+    kind whose read failed, a missing count, or batches that saw another number of own links than the kind's count
+    fail (fail closed). A kind with no generator input and no own link is "not exercised" (informational).
+    Examples ``<start uuid> -> <end uuid>``, at most 5 per class and kind; the fields that differ by name only."""
+    verdicts: List[Optional[bool]] = []
+    per_kind: Dict[str, Any] = {}
+    totals: Dict[str, Optional[int]] = {d: 0 for d in LINKS_MATCH_DEFECTS}
+    seconds = 0.0
+    for label, row in kinds.items():
+        if row is None:
+            verdicts.append(False)
+            per_kind[label] = {"defects": None, "note": "the read failed"}
+            for d in LINKS_MATCH_DEFECTS:
+                totals[d] = None
+            continue
+        nodes, own, seen = _count(row, "nodes"), _count(row, "own"), _count(row, "own_links")
+        counts = {d: _count(row, d) for d in LINKS_MATCH_DEFECTS}
+        missing_count = nodes is None or own is None or seen is None or any(v is None for v in counts.values())
+        defects: Optional[int] = None if missing_count else sum(v for v in counts.values() if v is not None)
+        detail: Dict[str, Any] = {
+            "judged_start_nodes": nodes,
+            "pairs": _count(row, "pairs"),
+            "own_links": own,
+            "defects": defects,
+            **counts,
+            "examples": {d: list(row.get(f"{d}_examples") or [])[:5] for d in LINKS_MATCH_DEFECTS if counts[d]},
+            "differs_fields": dict(row.get("differs_fields") or {}),
+            "seconds": row.get("seconds"),
+        }
+        if not missing_count and own != seen:
+            defects = None
+            detail["defects"] = None
+            detail["note"] = (
+                f"the batches saw {seen} own link(s) of {own} counted: the graph changed, or a batch was lost"
+            )
+        elif missing_count:
+            detail["note"] = "a count is missing"
+        elif nodes == 0 and own == 0:
+            detail["note"] = "not exercised: no generator input and no own link"
+        verdict = rgc.set_verdict(defects, nodes)
+        verdicts.append(verdict)
+        per_kind[label] = detail
+        for d in LINKS_MATCH_DEFECTS:
+            total = totals[d]
+            totals[d] = None if total is None or counts[d] is None or defects is None else total + int(counts[d] or 0)
+        if isinstance(row.get("seconds"), (int, float)) and not isinstance(row.get("seconds"), bool):
+            seconds += float(row["seconds"])
+    out: Dict[str, Any] = {**totals, "kinds": per_kind, "seconds": round(seconds, 1)}
+    if not kinds:
+        verdicts.append(False)
+        out["note"] = "no compiled kind was judged"
+    if seconds > LINKS_MATCH_BUDGET_SECONDS:
+        out["runtime_note"] = f"above the runtime budget of {LINKS_MATCH_BUDGET_SECONDS} s (reported, not failed)"
+    return rgc.combined_verdict(verdicts), out
+
+
+class _HttpLinkClient:
+    """The link compiler's client over the HTTP read endpoint (``run_strict``: one read statement, raising on an
+    error), for check 18e."""
+
+    def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        return _post(query, params or {}, timeout=LINKS_MATCH_BUDGET_SECONDS)
+
+
+def _links_match_records_check(rep: Report, levels: Any) -> None:
+    """Check 18e (2026-12-19, build spec S2-10): per compiled kind, ``link_compiler.check_kind`` with the levels map
+    the other link checks read. The link compiler is loaded here only; its check reads no setting of the services, so
+    the base run needs no ``MISP_API_KEY`` (the compiler imports ``config`` only to compile). A kind whose read raises
+    (one statement past ``LINKS_MATCH_BUDGET_SECONDS``, an unreadable canonical threat-actor reference) is judged as
+    failed (its exception type is named, never its text)."""
+    try:
+        import link_compiler
+    except Exception as exc:  # noqa: BLE001 - named by its type; the check fails closed
+        rep.add(
+            "links_match_their_records",
+            False,
+            {"note": f"the link compiler could not be loaded ({type(exc).__name__})"},
+        )
+        return
+    client = _HttpLinkClient()
+    rows: Dict[str, Optional[Mapping[str, Any]]] = {}
+    errors: Dict[str, str] = {}
+    for spec in link_compiler.registered_kinds():
+        try:
+            rows[spec.label] = link_compiler.check_kind(client, spec, {"link_levels": levels})
+        except Exception as exc:  # noqa: BLE001 - named by its type; the kind fails closed
+            rows[spec.label] = None
+            errors[spec.label] = type(exc).__name__
+    ok, detail = links_match_records_verdict(rows)
+    if errors:
+        detail["read_errors"] = errors
+    rep.add("links_match_their_records", ok, detail)
+
+
 def _link_level_checks(rep: Report) -> None:
     """Checks 17z1, 17z2, 18a and 18b (2026-11-29): the levels map is read as the sync reads it
     (``link_tlp.load_link_levels``), then one scan judges the links (``link_tlp.CHECK_LINK_LEVELS_QUERY``). Then
     (2026-11-30) checks 19a, 19b and 18c for the two OTX technique kinds with the same map (``_otx_technique_checks``),
-    check 19c of the OTX node lists (``_otx_node_list_checks``), and (2026-12-11) check 18f of the record inputs
-    (``_link_input_checks``)."""
+    check 19c of the OTX node lists (``_otx_node_list_checks``), (2026-12-11) check 18f of the record inputs
+    (``_link_input_checks``) and (2026-12-19) check 18e of the compiled kinds (``_links_match_records_check``)."""
     levels = link_tlp.load_link_levels(lambda statement, params: _post(statement, params))
     rows = _post(link_tlp.CHECK_LINK_LEVELS_QUERY, link_tlp.check_link_levels_params(levels, LINK_LEVEL_SKIPPED_TYPES))
     for name, (ok, detail) in link_level_verdicts(levels, rows).items():
@@ -2439,6 +2560,7 @@ def _link_level_checks(rep: Report) -> None:
     _otx_technique_checks(rep, levels)
     _otx_node_list_checks(rep, levels)
     _link_input_checks(rep)
+    _links_match_records_check(rep, levels)
 
 
 def _cutoff_seconds(sync_cutoff: Optional[str]) -> Optional[int]:

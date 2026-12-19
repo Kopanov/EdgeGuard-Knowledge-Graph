@@ -31,9 +31,13 @@ that holds one is left to the partner, and an own link on it yields (build spec 
   ``[LINK-COMPILE-INPUT]``, ``[LINK-COMPILE-YIELD]``, ``[LINK-COMPILE-FAILED]``; ``[LINK-COMPILE-HOLD]`` (share 0)
   and ``[LINK-COMPILE-RETRY]`` (a batch retried). Lines print kinds, counts, feeds and exception types only.
 
-``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests, check
-18e). ``register`` adds a kind to the registry; S2a registers none, so nothing here runs on a real graph yet (the
-tests register a synthetic kind).
+``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests).
+``check_kind`` (check 18e, S2-10) compares the same pairs with the stored links, read only: per kind the counts of
+``differs``, ``missing``, ``stale`` and ``beside_partner`` with at most five ``src_uuid -> trg_uuid`` examples each.
+``register`` adds a kind to the registry. 2026-12-19 (S2b): ``link_kinds`` registers the real kinds (K5
+``ATTRIBUTED_TO`` Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE) when
+this module is imported; nothing calls ``compile_kind`` for them outside the tests yet (S2c wires the settle and the
+build), so check 18e reports the links today's writers leave as defects until then.
 
 Every fragment uses double quotes only, as the other link writers do.
 """
@@ -45,10 +49,9 @@ import re
 import time
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from config import VALID_ZONES, link_removal_max_share, link_removal_min_links
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with
 
@@ -64,6 +67,9 @@ __all__ = [
     "LinkKind",
     "Reads",
     "StaleDecision",
+    "LINK_CHECK_DEFECTS",
+    "check_kind",
+    "check_statement",
     "compile_kind",
     "compile_statement",
     "debug_kind",
@@ -95,9 +101,26 @@ _GID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,39}")
 _BODY_RETURN = re.compile(r"\bRETURN\s.*\be\s*,.*\ba\s*$", re.DOTALL)
 _PARAM = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _STARTS_RETURN = re.compile(r"\bRETURN\s+(DISTINCT\s+)?n\s*$")
-# The sectors a link may name (``global`` is the "no sector" marker, never linked), with their node uuids.
-_SECTOR_ZONES: Tuple[str, ...] = tuple(sorted(z for z in VALID_ZONES if z != "global"))
-_SECTOR_UUIDS: Dict[str, str] = {z: compute_node_uuid("Sector", {"name": z}) for z in _SECTOR_ZONES}
+
+
+def _config() -> Any:
+    """The services' settings module, imported when first used (2026-12-19, S2b): ``config`` requires the services'
+    secrets (``NEO4J_PASSWORD``, ``MISP_API_KEY``) at import, and check 18e (``check_kind``, read only, run by the
+    acceptance script on an operator's machine) needs none of them. Only a compile pass (the removal settings) and a
+    kind that ends at a ``Sector`` (the zones) read it."""
+    import config
+
+    return config
+
+
+def _sector_zones() -> Tuple[str, ...]:
+    """The sectors a link may name (``global`` is the "no sector" marker, never linked)."""
+    return tuple(sorted(z for z in _config().VALID_ZONES if z != "global"))
+
+
+def _sector_uuids() -> Dict[str, str]:
+    """The node uuid of each sector of ``_sector_zones``."""
+    return {z: compute_node_uuid("Sector", {"name": z}) for z in _sector_zones()}
 
 
 # --------------------------------------------------------------------------- #
@@ -110,12 +133,15 @@ class Reads:
     """One line of a generator's reader declaration (build spec 0.5.10): the node it reads (``label``), what it reads
     there (``what``: records, facts, lists or report links, as text for the docs and the settle), and how that node,
     when the run touched it (or created it, ``created``), reaches the kind's start nodes: ``path`` is a Cypher pattern
-    from ``(t)``, the touched node, to ``(n)``, a start node; empty when the node is the start node itself."""
+    from ``(t)``, the touched node, to ``(n)``, a start node; ``lookup`` names a per-run lookup where no graph path
+    reaches them (2026-12-19, S2b: the pair table of g2d, the scan of 0.5.10 for a created end node); both empty when
+    the node is the start node itself."""
 
     label: str
     what: str
     path: str = ""
     created: bool = False
+    lookup: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,13 +167,17 @@ class Generator:
 @dataclass(frozen=True)
 class LinkKind:
     """A compiled kind (S2-2.1): the type, its start and end labels, its generators, the client-side batch size
-    (``None``: 500 for a kind with a report join, 5,000 otherwise)."""
+    (``None``: 500 for a kind with a report join, 5,000 otherwise). ``params``: the per-run values its generators read
+    besides the levels map (2026-12-19, S2b; 0.5.5: the pair table, the several-actor set), read once per pass by
+    ``read_params(client)`` when the caller did not pass them; a failed read fails the plan pass (0.8)."""
 
     rel_type: str
     start: str
     end: str
     generators: Tuple[Generator, ...]
     batch_size: Optional[int] = None
+    params: Tuple[str, ...] = ()
+    read_params: Optional[Callable[[Any], Dict[str, Any]]] = None
 
     @property
     def kind(self) -> link_tlp.Kind:
@@ -225,6 +255,11 @@ def validate(spec: LinkKind) -> None:
         raise ValueError(f"{spec.label}: no generator")
     if spec.batch_size is not None and spec.batch_size < 1:
         raise ValueError(f"{spec.label}: batch size below 1")
+    for name in spec.params:
+        if not _IDENT.fullmatch(name or ""):
+            raise ValueError(f"{spec.label}: not a parameter name: {name!r}")
+    if bool(spec.params) != (spec.read_params is not None):
+        raise ValueError(f"{spec.label}: per-run parameters need their reader, and a reader its parameters")
     gids = [g.gid for g in spec.generators]
     if len(set(gids)) != len(gids):
         raise ValueError(f"{spec.label}: a generator id is used twice")
@@ -306,7 +341,7 @@ def _partner_held(spec: LinkKind, start: str, end: str) -> str:
 def _sector_merge(zone: str) -> str:
     """Cypher: ``MERGE`` the ``Sector`` named *zone* as ``e`` (0.6.2.2.4, as ``build_relationships`` steps 7a-7d do):
     stamped EdgeGuard's on create only, its uuid the deterministic one of ``node_identity``."""
-    uuid_case = f"CASE {zone} " + " ".join(f'WHEN "{z}" THEN "{u}"' for z, u in _SECTOR_UUIDS.items()) + " END"
+    uuid_case = f"CASE {zone} " + " ".join(f'WHEN "{z}" THEN "{u}"' for z, u in _sector_uuids().items()) + " END"
     return (
         f"MERGE (e:Sector {{name: {zone}}}) "
         f"ON CREATE SET e.uuid = {uuid_case}, e.edgeguard_managed = true, e.first_imported_at = datetime() "
@@ -325,7 +360,7 @@ def _pair_rows(spec: LinkKind, *, write: bool, gated: bool) -> str:
     gate = 'WITH n WHERE $lc_mode = "compile" ' if gated else ""
     head = f"{gate}CALL (n) {{ {gens} }} WITH n, e, a WHERE e IS NOT NULL AND a IS NOT NULL "
     if spec.sector:
-        group = f"AND e IN {_cy_list(_SECTOR_ZONES)} WITH n, e AS _lc_z, collect(a) AS _lc_as "
+        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, collect(a) AS _lc_as "
         end = _sector_merge("_lc_z") if write else "OPTIONAL MATCH (e:Sector {name: _lc_z}) "
         group += end + "WITH n, e, _lc_z AS _lc_end, _lc_as "
     else:
@@ -686,15 +721,33 @@ def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
 
 
 def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
-    """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map) and ``stating_join``."""
+    """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map), ``link_bare_feeds``
+    (the report feeds without report nodes, whose refs keep their record's level, 0.5.3; from a ``LinkLevels``, else
+    as passed, else none), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
+    ``t``: a generator names no feed link type, 0.5.1; 2026-12-19, S2b)."""
     out = dict(params)
     levels = out.get("link_levels")
     if levels is None:
         raise ValueError("compile_kind: params has no link_levels (the levels map of the pass)")
     if isinstance(levels, link_tlp.LinkLevels):
         out["link_levels"] = levels.as_param()
+        out["link_bare_feeds"] = list(levels.feeds_without_nodes)
+    out.setdefault("link_bare_feeds", [])
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
+    out["link_type"] = spec.rel_type
     return out
+
+
+def _with_kind_params(client: Any, spec: LinkKind, base: Dict[str, Any]) -> Dict[str, Any]:
+    """*base* with the kind's per-run values (``LinkKind.params``), read once by ``read_params`` when one is missing
+    (0.5.5). Raises when the read fails or does not give every value: the caller's plan pass fails (0.8)."""
+    if spec.read_params is None or all(name in base for name in spec.params):
+        return base
+    read = dict(spec.read_params(client))
+    missing = [name for name in spec.params if name not in read]
+    if missing:
+        raise ValueError(f"{spec.label}: the per-run read gave no {missing}")
+    return {**base, **{name: read[name] for name in spec.params if name not in base}}
 
 
 def _unhealthy_feeds(
@@ -756,7 +809,7 @@ def compile_kind(
     cites: Dict[str, int] = dict.fromkeys(spec.report_feeds, 0)
     batches: List[List[str]] = []
     try:
-        base = _cypher_params(spec, params)
+        base = _with_kind_params(client, spec, _cypher_params(spec, params))
         if visit is None:
             ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
         stats["nodes"] = len(ids)
@@ -781,7 +834,7 @@ def compile_kind(
                 cites[feed] += count
         unhealthy = _unhealthy_feeds(client, spec, params.get("link_levels"), report_phase_failed)
         decision = decide_stale(
-            own, lost, yielded, cites, unhealthy, link_removal_max_share(), link_removal_min_links()
+            own, lost, yielded, cites, unhealthy, _config().link_removal_max_share(), _config().link_removal_min_links()
         )
         stats.update(own=own, lost=lost, plan_yielded=yielded)
     except Exception as e:  # noqa: BLE001 - named by its type; the kind does not compile
@@ -929,8 +982,8 @@ def _log_decision(
             spec.label,
             stats["lost"],
             stats["own"],
-            f"{link_removal_max_share():g}",
-            link_removal_min_links(),
+            f"{_config().link_removal_max_share():g}",
+            _config().link_removal_min_links(),
         )
     if decision.hold:
         logger.warning(
@@ -990,7 +1043,7 @@ def debug_kind(
     fields of ``link_tlp.DERIVED_FIELDS``), ``unjoined``, ``partner`` (a partner link holds the pair). Raises on a
     failed read."""
     spec = get_kind(kind)
-    base = _cypher_params(spec, params)
+    base = _with_kind_params(client, spec, _cypher_params(spec, params))
     if ids is None:
         ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
     out: List[Dict[str, Any]] = []
@@ -998,3 +1051,119 @@ def debug_kind(
     for batch in _chunks(sorted({str(x) for x in ids if x}), spec.batch):
         out.extend(dict(r) for r in _run(client, statement, {**base, "lc_ids": batch}))
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Check 18e links_match_their_records (S2-10; 2026-12-19, S2b)
+# --------------------------------------------------------------------------- #
+
+# The defect classes of 18e, in report order. ``unowned_kind`` (an own feed link of a kind not compiled) comes with S3.
+LINK_CHECK_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
+LINK_CHECK_EXAMPLES = 5
+
+
+def _field_differs(rel: str, new: str, var: str) -> str:
+    """Cypher: the derived fields whose stored value on *rel* is not the derived one in *new*, in value or in
+    ``valueType`` (the change test of graft 4, per field), as a list of field names."""
+    fields = "[" + ", ".join(f'"{f}"' for f in link_tlp.DERIVED_FIELDS) + "]"
+    return (
+        f"[{var} IN {fields} WHERE NOT coalesce(valueType({rel}[{var}]) = valueType({new}[{var}]) "
+        f"AND {rel}[{var}] = {new}[{var}], {rel}[{var}] IS NULL AND {new}[{var}] IS NULL)]"
+    )
+
+
+def check_statement(spec: LinkKind) -> str:
+    """Check 18e's read over one batch of start nodes (S2-10, read only): the debug entry's pairs (the generators and
+    the derive, ``_pair_rows`` as ``debug_statement`` reads them) compared with the stored links of the kind. Per
+    stated pair: ``missing`` when neither an own nor a partner link joins it, ``differs`` when the own link's
+    derived fields are not the derive (nulls and value types included; times left out), ``beside_partner`` when an
+    own link sits on a pair a partner link holds (it should have yielded, O-C8). Per own link to an end no generator
+    states: ``beside_partner`` when a partner link joins the pair, else ``stale``. One row: ``nodes``, ``pairs``,
+    ``own_links`` (the own links of the batch's nodes), per class its count and up to ``LINK_CHECK_EXAMPLES``
+    examples (``<start uuid> -> <end uuid>``), and ``differs_fields`` (per differing link, the field names)."""
+    t, s, end = spec.rel_type, spec.start, spec.end
+    ex = 'coalesce(n.uuid, "?") + " -> " + coalesce(_lc_e.uuid, "?")'
+    stated = (
+        "UNWIND _lc_pairs AS _lc_x "
+        "WITH n, _lc_x.e AS _lc_e, _lc_x.v AS _lc_v, _lc_x.h AS _lc_h "
+        f"OPTIONAL MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e) "
+        f"WITH n, _lc_e, _lc_h, _lc_r, CASE WHEN _lc_r IS NULL THEN [] ELSE {_field_differs('_lc_r', '_lc_v', '_lc_f')} "
+        "END AS _lc_fs "
+        'RETURN CASE WHEN _lc_h AND _lc_r IS NOT NULL THEN "beside_partner" WHEN _lc_h THEN null '
+        'WHEN _lc_r IS NULL THEN "missing" WHEN size(_lc_fs) > 0 THEN "differs" ELSE null END AS _lc_d, '
+        f"{ex} AS _lc_ex, _lc_fs, CASE WHEN _lc_r IS NULL THEN 0 ELSE 1 END AS _lc_o "
+    )
+    unstated = (
+        f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
+        f"WHERE NOT elementId(_lc_e) IN [_lc_x IN _lc_pairs WHERE _lc_x.e IS NOT NULL | elementId(_lc_x.e)] "
+        f'RETURN CASE WHEN {_partner_held(spec, "n", "_lc_e")} THEN "beside_partner" ELSE "stale" END AS _lc_d, '
+        f"{ex} AS _lc_ex, [] AS _lc_fs, 1 AS _lc_o "
+    )
+    counts = ", ".join(
+        f'size([_lc_y IN _lc_all WHERE _lc_y.d = "{d}"]) AS {d}, '
+        f'[_lc_y IN _lc_all WHERE _lc_y.d = "{d}" | _lc_y.x][..{LINK_CHECK_EXAMPLES}] AS {d}_examples'
+        for d in LINK_CHECK_DEFECTS
+    )
+    return (
+        f"UNWIND $lc_ids AS _lc_id MATCH (n:{s}) WHERE elementId(n) = _lc_id "
+        + _pairs_collect(spec, write=False, gated=False)
+        + "OPTIONAL CALL (n, _lc_pairs) { "
+        + stated
+        + "UNION ALL "
+        + unstated
+        + "} "
+        "WITH n, size(_lc_pairs) AS _lc_np, sum(coalesce(_lc_o, 0)) AS _lc_no, "
+        "collect(CASE WHEN _lc_d IS NOT NULL THEN {d: _lc_d, x: _lc_ex, f: _lc_fs} END) AS _lc_ds "
+        "WITH count(n) AS nodes, sum(_lc_np) AS pairs, sum(_lc_no) AS own_links, "
+        "reduce(_lc_a = [], _lc_l IN collect(_lc_ds) | _lc_a + _lc_l) AS _lc_all "
+        f"RETURN nodes, pairs, own_links, {counts}, "
+        '[_lc_y IN _lc_all WHERE _lc_y.d = "differs" | _lc_y.f] AS differs_fields'
+    )
+
+
+def check_kind(client: Any, kind: Union[link_tlp.Kind, LinkKind], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """Check 18e for one kind (S2-10, read only): the kind's per-run values (read as a compile reads them), its
+    outer rows (every start node with a generator input or an own link), the own links of the kind (one count), then
+    ``check_statement`` per batch. Returns ``kind``, ``nodes``, ``pairs``, ``own`` (every own link of the kind),
+    ``own_links`` (those the batches saw), per class of ``LINK_CHECK_DEFECTS`` its count and examples (at most
+    ``LINK_CHECK_EXAMPLES``), ``differs_fields`` (field -> links) and ``seconds``. Counts, field names and node
+    uuids only. Raises on a failed read; the caller judges a missing count."""
+    spec = get_kind(kind)
+    t0 = time.monotonic()
+    base = _with_kind_params(client, spec, _cypher_params(spec, params))
+    ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
+    own_rows = _run(client, own_count_statement(spec), {})
+    out: Dict[str, Any] = {
+        "kind": spec.label,
+        "nodes": 0,
+        "pairs": 0,
+        "own": own_rows[0].get("own") if own_rows else None,
+        "own_links": 0,
+        **{d: 0 for d in LINK_CHECK_DEFECTS},
+        **{f"{d}_examples": [] for d in LINK_CHECK_DEFECTS},
+        "differs_fields": {},
+    }
+    statement = check_statement(spec)
+    fields: Dict[str, int] = {}
+    for batch in _chunks(sorted(set(ids)), spec.batch):
+        rows = _run(client, statement, {**base, "lc_ids": batch})
+        row = rows[0] if rows else {}
+        for key in ("nodes", "pairs", "own_links", *LINK_CHECK_DEFECTS):
+            value = row.get(key)
+            if out.get(key) is None or not isinstance(value, int) or isinstance(value, bool):
+                out[key] = None
+            else:
+                out[key] += value
+        for d in LINK_CHECK_DEFECTS:
+            room = LINK_CHECK_EXAMPLES - len(out[f"{d}_examples"])
+            out[f"{d}_examples"].extend([str(x) for x in row.get(f"{d}_examples") or []][: max(room, 0)])
+        for names in row.get("differs_fields") or []:
+            for name in names or []:
+                fields[str(name)] = fields.get(str(name), 0) + 1
+    out["differs_fields"] = dict(sorted(fields.items()))
+    out["seconds"] = round(time.monotonic() - t0, 1)
+    return out
+
+
+# The real kinds (2026-12-19, S2b): imported last, so ``link_kinds`` finds every name above when it registers them.
+import link_kinds  # noqa: E402,F401
