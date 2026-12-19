@@ -79,7 +79,7 @@
 ### 3. CISA KEV (Known Exploited Vulnerabilities)
 
 **Website:** https://www.cisa.gov/known-exploited-vulnerabilities-catalog  
-**Data Feed:** `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (the file `src/collectors/cisa_collector.py:81` fetches; the `/json` address under the catalogue page does not resolve).
+**Data Feed:** `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (the file `CISACollector.base_url` in `src/collectors/cisa_collector.py` fetches; the `/json` address under the catalogue page does not resolve).
 
 | Aspect | Details |
 |--------|---------|
@@ -355,10 +355,11 @@ For production use, implement these delays:
 
 ---
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — CISA KEV data feed: the code reference names `CISACollector.base_url`, not a line number.
 - 2026-12-03 — VirusTotal looks up only hashes MISP holds at an open TLP level.
 - 2026-11-08 — CISA ICS advisories are collected by default (`EDGEGUARD_ENABLE_CISA_ICS=false` turns them off).
 - 2026-11-01 — Environment variables: Airflow runs the scheduled DAGs and every baseline, also without Docker (the block called it optional); the block sets a PostgreSQL metadata database with placeholder credentials and names SQLite as development only.

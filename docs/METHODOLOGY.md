@@ -332,8 +332,8 @@ sources assert it), not folded into a single multiplier.
 
 | Relationship | Source | Logic |
 |-------------|--------|-------|
-| `EMPLOYS_TECHNIQUE` | MITRE | ThreatActor employs Technique (attribution — from STIX `uses`) |
-| `IMPLEMENTS_TECHNIQUE` | MITRE | Malware / Tool implements Technique (capability — from STIX `uses`) |
+| `EMPLOYS_TECHNIQUE` | MITRE; OTX report links (step 5b); curated packages | ThreatActor employs Technique (attribution — from STIX `uses`, or one OTX report that states both) |
+| `IMPLEMENTS_TECHNIQUE` | MITRE; OTX report links (step 6b); curated packages | Malware / Tool implements Technique (capability — from STIX `uses`, or for a Malware one OTX report that states both) |
 | `USES_TECHNIQUE` | OTX | The indicator's OTX report lists the technique (from `attack_ids`; not that the indicator executed it) |
 | `ATTRIBUTED_TO` | OTX | Malware attributed to ThreatActor: named in the same OTX pulse when the pulse's actors are one actor (`otx_pulse`, 0.6). The exact match of a malware's own `attributed_to` claim (`exact`, 1.0) writes nothing: no writer produces that claim |
 | `INDICATOR_RESOLVES_TO` (planned) | DNS | Indicator → IP; not written |
@@ -347,7 +347,7 @@ Also written: `USES_MALWARE` / `USES_TOOL` (MITRE explicit, 0.95), `SUBTECHNIQUE
 
 ### 5.2 Relationship Quality
 
-- **EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE**: High quality - direct from MITRE STIX `uses` relationships. Two types separate attribution (actor→technique) from capability (malware/tool→technique), so that Cypher queries and LLM/GraphRAG retrieval can tell the two semantics apart; both collapse back to STIX `uses` on export.
+- **EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE**: High quality from MITRE STIX `uses` (`mitre_explicit`, 0.95); medium from one OTX report that states the pair through its report links (`otx_pulse`, 0.6); curated claims 0.85. Two types separate attribution (actor→technique) from capability (malware/tool→technique), so that Cypher queries and LLM/GraphRAG retrieval can tell the two semantics apart; both collapse back to STIX `uses` on export.
 - **ATTRIBUTED_TO**: Medium (0.6, `otx_pulse`) when malware and actor are named in the same OTX pulse and the pulse's actors are one actor. The exact label (1.0, the malware's own `attributed_to` naming the actor) is on no link: no collector, sync path or merge writes `Malware.attributed_to`. A pulse naming several actors does not say which malware is whose and attributes nothing; aliases of one actor count as one. EdgeGuard does not attribute by whole-event co-occurrence, because a large MISP event can link one malware to up to 152 actors.
 - **EXPLOITS**: High quality - deterministic CVE ID match (confidence 1.0)
 - **INDICATES**: Medium quality - same OTX pulse (0.6, `otx_pulse`) or malware_family name match (0.8); to a CVE only from the same OTX pulse (0.6), which says that one report names the indicator and the CVE. No `INDICATES` edge comes from whole-event co-occurrence.
@@ -498,10 +498,11 @@ Future enhancements include embedding-based classification for better context un
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — §5.1 and §5.2: `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` also come from one OTX report that states the pair (steps 5b / 6b, `otx_pulse` 0.6) and from curated claims (0.85), besides MITRE.
 - 2026-11-28 — §4.1: the table of deduplication keys has no `Vulnerability`; EdgeGuard declares no constraint on ResilMesh's finding.
 - 2026-11-28 — §8.2: the constraint example is `cve_key`; EdgeGuard declares none on `Vulnerability`.
 - 2026-11-28 — Report nodes: the sync makes each report record bound to EdgeGuard one `ThreatReport` (OTX pulse) or `VulnerabilityAdvisory` (CISA ICS advisory) node, with its text only when the record is white, clear or green, and deletes the node when the record leaves MISP; it read none of the records before.

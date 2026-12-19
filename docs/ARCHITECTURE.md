@@ -251,7 +251,7 @@ When data is pushed to MISP, it gets tagged with:
 
 | Relationship | From → To | How it is created |
 |---|---|---|
-| `SOURCED_FROM` | Node → Source | Every merge; carries `raw_data`, `confidence`, `imported_at`, `updated_at`, `source_reported_first_at`, `source_reported_last_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`, that source's `misp_event_ids[]` and `source_refs[]`, which the links derived after the sync copy; the zones this source's records gave the node (`zones`), the part of them the source stated itself (`stated_zones`: CISA ICS, and OTX for the sectors a pulse's own industries name) and which record stated which zone (`stated_refs`); on an Indicator's edge, that source's latest report (`last_recorded_at`, `last_reported_at`, `last_reported_source`, `last_reported_ref`, forward only). A CVE's edge replaces `raw_data` with the source's latest record on every write from MISP; other labels keep the record that created the edge. **One edge per (entity, source) pair** — multi-source IOCs preserve full per-source provenance. See [KNOWLEDGE_GRAPH.md → SOURCED_FROM edge schema](KNOWLEDGE_GRAPH.md#sourced_from-edge-schema). |
+| `SOURCED_FROM` | Node → Source | Every merge; carries `raw_data`, `confidence`, `imported_at`, `updated_at`, `source_reported_first_at`, `source_reported_last_at`, `src_uuid`, `trg_uuid`, `edgeguard_managed`, that source's `misp_event_ids[]` and `source_refs[]`, which the links derived after the sync copy; `record_tlps` (one entry per MISP attribute of the source) and `link_facts` (one per tag row), both internal and never exported; `tlp`; on an edge with entries, `misp_event_ids`, `source_refs`, `zones` and `tlp` follow the entries; the zones this source's records gave the node (`zones`), the part of them the source stated itself (`stated_zones`: CISA ICS, and OTX for the sectors a pulse's own industries name) and which record stated which zone (`stated_refs`); on an Indicator's edge, that source's latest report (`last_recorded_at`, `last_reported_at`, `last_reported_source`, `last_reported_ref`, forward only). A CVE's edge replaces `raw_data` with the source's latest record on every write from MISP; other labels keep the record that created the edge. A curated claim edge (subject → the curated `Source`) holds only the claims' facts and their `tlp`. **One edge per (entity, source) pair** — multi-source IOCs preserve full per-source provenance. See [KNOWLEDGE_GRAPH.md → SOURCED_FROM edge schema](KNOWLEDGE_GRAPH.md#sourced_from-edge-schema). |
 | `EMPLOYS_TECHNIQUE` | ThreatActor / Campaign → Technique | Attribution — MITRE STIX **`uses`** → `uses_techniques` on actor (`match_type='mitre_explicit'`, 0.95); one OTX report that states the actor and the technique through its report links (`match_type='otx_pulse'`, 0.6, `build_relationships.py` step 5b; a report that is not open is in `restricted_refs`); a curated package's claim, written by the sync: the package's curated label and 0.85 on a link it creates, only its provenance on an existing link. |
 | `IMPLEMENTS_TECHNIQUE` | Malware / Tool → Technique | Capability — MITRE STIX **`uses`** → `uses_techniques` (`mitre_explicit`, 0.95); one OTX report that states the malware and the technique through its report links (`otx_pulse`, 0.6, step 6b); a malware's curated-package claim as for `EMPLOYS_TECHNIQUE`. MISP round-trip via **`MITRE_USES_TECHNIQUES:`** (`t` / `rt` / `pid`) → `build_relationships.py`. |
 | `USES_TECHNIQUE` | Indicator → Technique | Report — the OTX report the indicator came from lists the technique (not that the indicator executed it): pulse `attack_ids` inherited by each indicator of the pulse → `build_relationships.py` (`match_type='otx_attack_ids'`, 0.6, the confidence of every link from a pulse's ATT&CK ids). |
@@ -268,7 +268,7 @@ When data is pushed to MISP, it gets tagged with:
 | `RUNS` | ThreatActor → Campaign | Built by `enrichment_jobs.build_campaign_nodes()` for an actor with an `ATTRIBUTED_TO` or `USES_MALWARE` link to a malware with an active indicator (`r.evidence_types`, `src/campaign_evidence.py`); an indicator of a malware many actors share counts only through a link that a record reporting it cites; a campaign whose actor has no campaign evidence left is deleted with its links |
 | `PART_OF_CAMPAIGN` | Malware / Indicator → Campaign | Built by `enrichment_jobs.build_campaign_nodes()`; a type of its own because `PART_OF` is ResilMesh's asset hierarchy |
 
-All relationship `sources` arrays are accumulated as sets — no duplicates on re-sync.
+On the links the sync and the relationship build add to, `sources` grows as a set (no duplicates on re-sync) and names open assertions only. Report links and campaign links replace their lists on every write, and the settler and steps 5b/6b move or remove a record whose level or report changed ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Levels of a link").
 `imported_at` is set once on first creation (`ON CREATE SET`) and never overwritten.
 
 **Source-truthful timestamps on `SOURCED_FROM` edges:**
@@ -299,9 +299,12 @@ per-source `SOURCED_FROM` edge or inherit them from the links they are
 built on (`src/relationship_provenance.py`; [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md),
 "Relationship provenance"). This includes the `INDICATES` (both the
 report-scoped and the family-match pattern), `EXPLOITS`, `TARGETS` and
-`AFFECTS` links. `r.misp_event_ids[]` accumulates via the
+`AFFECTS` links. On the links the sync and the relationship build add to,
+`r.misp_event_ids[]` accumulates via the
 `apoc.coll.toSet(coalesce + CASE)` pattern, the same shape as the node-level
-array, so a re-sync is idempotent. Readers use
+array, so a re-sync is idempotent; on a link built from records it holds the
+events of the open assertions only (the others are in `r.restricted_event_ids[]`),
+and report links and campaign links replace it on every write. Readers use
 list-membership predicates (`eid IN n.misp_event_ids`); no scalar
 `_misp_event_id` field exists.
 
@@ -531,10 +534,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — `SOURCED_FROM`: the row names `record_tlps`, `link_facts` and `tlp`, the entries an item edge's lists follow, and the curated claim edge. Relationship lists: only the links the sync and the relationship build add to grow as sets; report and campaign links replace theirs, and `misp_event_ids` on a link built from records holds open events only.
 - 2026-11-30 — OTX node lists: a node's `reported_techniques` and `pulse_ids` come from the open OTX reports that name it (build step 1c); the sync no longer writes them. The post-sync diagram names step 1c.
 - 2026-11-30 — OTX technique links: steps 5b and 6b derive the `otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` links from the report links of one OTX report, not from `reported_techniques`, which stays in MISP (`rt`).
 - 2026-11-29 — Curated claims: each claim's level is in `r.claim_tlps` and a link's `r.tlp` is the least level of its assertions; it was the package's level on every link a claim touched.

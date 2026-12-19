@@ -8,7 +8,7 @@
 ## § "Where MISP runs" for the path differences (Apache vs php-fpm).
 ##
 ## Settings here are field-tested against the EdgeGuard 730-day baseline
-## (single events of up to ~150K attributes: the OTX event of a 730-day baseline). See PR-N4 +
+## (single events of up to ~150K attributes: the OTX event of a 730-day baseline). See
 ## docs/MISP_TUNING.md for the full backend-tuning playbook.
 
 services:
@@ -61,7 +61,7 @@ services:
     # memory for InnoDB buffer pool and query cache. 4g is the old
     # default and was OOM-prone during baseline.
     mem_limit: 8g
-    # MySQL CLI flags applied at startup. These match the PR-N4 TL;DR
+    # MySQL CLI flags applied at startup. These match the TL;DR
     # in docs/MISP_TUNING.md and supersede whatever the image's default
     # my.cnf ships with. For a more permanent layout, mount a custom
     # my.cnf at /etc/mysql/conf.d/zz-edgeguard.cnf instead.

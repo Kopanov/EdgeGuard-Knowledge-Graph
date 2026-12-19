@@ -7,7 +7,8 @@
 > same gate** for Airflow UI/API triggers with `{"fresh_baseline": true}`.
 > The DAG-side gate reads `EDGEGUARD_LAST_BACKUP_AT` from the **airflow
 > container environment** (passed through by docker-compose), auto-skips on
-> a clean install (Neo4j and MISP reachable and empty; under
+> a clean install (every probe succeeded, Neo4j holds no EdgeGuard-managed
+> node and MISP no EdgeGuard event; under
 > `wipe_scope` `all` the whole Neo4j database empty, see
 > [Auto-skip on clean installs](#auto-skip-on-clean-installs)), and accepts an
 > explicit `{"skip_backup_check": true}` conf bypass (logged at WARNING; the
@@ -340,10 +341,11 @@ update into a wrapper.
 
 ---
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The note on the DAG-side gate states the clean-install rule of the default scope (no EdgeGuard node and no EdgeGuard event; partner nodes may remain), as the section on the auto-skip does.
 - 2026-12-03 — Under `--wipe-all` (`wipe_scope` `all`) the clean-install auto-skip needs the whole Neo4j database to be empty (a readable total node count of 0), not only no EdgeGuard node: a database holding only partner nodes was wiped without a backup. An unreadable total (a count query without a row included) enforces the gate, a failed EdgeGuard count without a row no longer reads as 0, and the DAG accepts the CLI's attestation for `wipe_scope` `all` only with `backup_check_wipe_scope` `all`.
 - 2026-10-25 — Audit trail: `ensure_sources` writes a line when it deletes `Source` nodes keyed by a registry alias that have no relationship (`source_alias_cleanup`).
 - 2026-10-25 — URLhaus re-reads its abuse.ch `recent.csv` export (the keyless 30-day download answers HTTP 410 since 2026-10).

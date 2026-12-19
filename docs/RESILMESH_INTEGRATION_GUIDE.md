@@ -695,7 +695,7 @@ except Exception as e:
 
 EdgeGuard's ResilMesh integration today:
 
-- ✅ **Shared Neo4j database** — EdgeGuard writes the threat-intelligence layer (`Indicator`, `Malware`, `ThreatActor`, `Campaign`, `Technique`, `Tactic`, `Tool`, `Sector`, `Source`, `CVE` + `CVSSv*`) with `edgeguard_managed` on every node it creates and `edgeguard_enriched` on partner nodes it writes to; 22 relationship types, every edge stamped (`edgeguard_managed`, provenance), and every claim between threat-intelligence entities evidence-labelled (`match_type`); the structural `SOURCED_FROM`, `HAS_CVSS_*`, `REFERS_TO` and `INVOLVES` carry no `match_type`.
+- ✅ **Shared Neo4j database** — EdgeGuard writes the threat-intelligence layer (`Indicator`, `Malware`, `ThreatActor`, `Campaign`, `Technique`, `Tactic`, `Tool`, `Sector`, `Source`, `CVE` + `CVSSv*`, the report records `ThreatReport` / `VulnerabilityAdvisory`, and `Alert` from inbound alerts) with `edgeguard_managed` on every node it creates and `edgeguard_enriched` on partner nodes it writes to; 29 relationship types (21 between items, 8 report links), every edge stamped (`edgeguard_managed`, provenance), and every claim between threat-intelligence entities evidence-labelled (`match_type`); the structural `SOURCED_FROM`, `HAS_CVSS_*`, `REFERS_TO` and `INVOLVES` carry no `match_type`.
 - ✅ **Schema-compatible helpers** for the ResilMesh topology / identity / mission labels and their relationships (the tables above) — available to an alert or import path; the scheduled pipeline does not write them.
 - ✅ **Vulnerability ↔ CVE bridge job** (`REFERS_TO`, both directions) for every `Vulnerability` node carrying `cve_id`, one pair per finding.
 - ✅ **Inbound alert enrichment** — `resilmesh.alerts.zone.*` → `Alert` node, `Indicator`, `INVOLVES`, enrichment chain.
@@ -714,10 +714,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The summary names the report record and `Alert` nodes and counts 29 relationship types (the 8 report links included).
 - 2026-11-29 — The alert enrichment reads open links only: a link at amber, amber+strict or red adds no malware, actor, technique or CVE.
 - 2026-11-28 — `Vulnerability` is ResilMesh's finding: `merge_resilmesh_vulnerability` and the single-pair `REFERS_TO` helpers are gone; the bridge job links each finding to its CVE.
 - 2026-10-23 — The summary no longer lists inbound payload validation as missing: the alert processor rejects a payload without an `alert_id` or whose `threat` is not an object; what is missing is a schema agreed with ResilMesh. What each missing part needs is in ROADMAP.md, which lists `INDICATOR_RESOLVES_TO` and `Malware → Host` with the other planned work.

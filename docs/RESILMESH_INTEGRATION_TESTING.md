@@ -8,7 +8,7 @@ This guide explains how to verify that EdgeGuard correctly integrates with the R
 
 ### 1. High-level integration model
 
-EdgeGuard maintains its own **threat intelligence graph** (indicators, CVEs, vulnerabilities, malware, actors, techniques, sources, zones).
+EdgeGuard maintains its own **threat intelligence graph** (indicators, CVEs with their CVSS sub-nodes, malware, actors, techniques, tactics, tools, campaigns, report records, sources, sectors).
 
 ResilMesh defines a **mission/asset/vulnerability graph** in Neo4j using the node and relationship types from:
 
@@ -142,10 +142,11 @@ ResilMesh then works on a Neo4j graph that holds **both**:
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The integration model lists the nodes EdgeGuard writes (it named vulnerabilities, which are ResilMesh's findings).
 - 2026-11-28 — The `Vulnerability` writer and the single-pair `IN` / `REFERS_TO` helpers are gone; the bridge example runs `bridge_vulnerability_cve`.
 - 2026-11-02 — End-to-end test: `python src/run_pipeline.py` writes nothing to Neo4j (it loaded a reduced graph through a STIX import).
 - 2026-11-01 — Who should run what: the CVSS sub-nodes and their edges are written by `merge_cve()` and, in the sync, by the CVSS statement of its CVE batches (`merge_cves_batch`); the text named `merge_cve()` alone.

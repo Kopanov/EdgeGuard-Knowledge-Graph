@@ -144,6 +144,14 @@ graph TB
     TA -->|TARGETS| S
     M -->|TARGETS| S
     TOOL[Tool] -->|IMPLEMENTS_TECHNIQUE| T
+    TR[ThreatReport] -->|REPORTS_INDICATOR| I
+    TR -->|REPORTS_CVE| CVE
+    TR -->|REPORTS_MALWARE| M
+    TR -->|REPORTS_ACTOR| TA
+    TR -->|REPORTS_TECHNIQUE| T
+    TR -->|STATES_TARGETED_SECTOR| S
+    VA[VulnerabilityAdvisory] -->|ADVISES_ON_CVE| CVE
+    VA -->|STATES_DEPLOYMENT_SECTOR| S
 
     %% Edge legend:
     %%   EMPLOYS_TECHNIQUE    = attribution  (who is doing the TTP)
@@ -169,15 +177,25 @@ graph TB
     %% ThreatActor / Malware -[:EXPLOITS]-> CVE comes only from curated
     %% packages; ThreatActor / Malware -[:TARGETS]-> Sector from
     %% build_relationships Q7c / Q7d.
+    %%
+    %% Report layer: one ThreatReport per OTX pulse and one
+    %% VulnerabilityAdvisory per CISA ICS advisory, with the links the sync
+    %% writes from the record (src/report_links.py).
+    %%
+    %% SOURCED_FROM (not drawn): every EdgeGuard node has one edge per source
+    %% to its Source node, the per-source provenance; record_tlps / link_facts
+    %% on it are internal, never exported.
 
     classDef core fill:#2563eb,stroke:#1d4ed8,color:#fff
     classDef vuln fill:#dc2626,stroke:#b91c1c,color:#fff
     classDef infra fill:#059669,stroke:#047857,color:#fff
     classDef enriched fill:#7c3aed,stroke:#6d28d9,color:#fff
+    classDef report fill:#d97706,stroke:#b45309,color:#fff
 
     class TA,M,I core
     class V,CVE,CVSS vuln
     class S,TOOL infra
+    class TR,VA report
     class CAMP,T,TAC enriched
 ```
 
@@ -343,10 +361,11 @@ campaign builder and 6/6 FIRST EPSS. Jobs 2/6, 3/6 and 6/6 are not drawn above.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Knowledge graph schema: the report layer (`ThreatReport`, `VulnerabilityAdvisory` and their links) and a legend line on `SOURCED_FROM`.
 - 2026-11-28 — The sync DAG runs daily at 03:00 UTC (was every 72 hours) and skips its chain when the last sync started at or after the latest 02:00 UTC (was less than 24 hours ago).
 - 2026-11-08 — CISA ICS advisories run by default: the diagrams count 11 sources and 1 flag-guarded (MalwareBazaar).
 - 2026-11-03 — Retry diagram: a MISP batch has three retries (it had four), the event lookups keep four, and the retries end sooner when the next wait would reach the push's cap on failure time (`EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`).

@@ -14,7 +14,7 @@
 | 2 | NVD | ~500 | ✅ Auto-tagged | CVE database; carries CISA's SSVC decision points | ✅ Active |
 | 3 | CISA KEV | ~500 | ✅ Auto-tagged | Known exploits | ✅ Active |
 | 4 | MITRE ATT&CK | the whole ATT&CK bundle whenever it changed (ETag) | N/A | TTPs & relationships | ✅ Active |
-| 5 | VirusTotal | grows by ≤ 400 lookups/day (free-tier budget) | ✅ Auto-tagged | Enrichment of hashes already in MISP (lookups, not a feed) | ✅ Active |
+| 5 | VirusTotal | grows by ≤ 400 lookups/day (free-tier budget) | ✅ Auto-tagged | Enrichment of open-TLP (white, clear, green) hashes already in MISP (lookups, not a feed) | ✅ Active |
 | 6 | ThreatFox | the IOCs of the last 7 days (7,398 on the 730-day baseline; about 1,100 new per day), ≤ 10,000 per run | ✅ Auto-tagged | Malware IOCs | ✅ Active |
 | 7 | AbuseIPDB | the blacklist: at most one request per run of at most 10,000 addresses (the free plan's maximum per request; 10,000 on the 730-day baseline); 5 blacklist requests per UTC day on the free plan: an answer is reused for the rest of its UTC day, and a 429 fails the task ([COLLECTORS.md § 5](COLLECTORS.md#5-abuseipdb-collector)) | ✅ Auto-tagged | IP reputation | ✅ Active |
 | 8 | URLhaus | the `recent.csv` export, the URLs added in the past 30 days (about 63,000 on 2026-10-24, about 2,100 a day on average), ≤ 100,000 per run; abuse.ch Auth-Key required | ✅ Auto-tagged | Malware URLs | ✅ Active |
@@ -111,7 +111,7 @@
 
 | Attribute | Value |
 |-----------|-------|
-| URL | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (per `src/collectors/cisa_collector.py:81`) |
+| URL | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (`CISACollector.base_url` in `src/collectors/cisa_collector.py`) |
 | Format | JSON |
 | Auth | None (public) |
 | Update | Every 4 hours (`edgeguard_medium_freq` → `collect_cisa`) and baseline |
@@ -130,7 +130,7 @@
 
 **Scope:** every run, the baseline and the run every 4 hours, takes the **whole catalogue** (1,748 entries on 2026-10-16), not only the entries added within a window: a KEV entry is a CVE known to be exploited, so its age is no reason to leave it out (Log4Shell, added to the catalogue in 2021-12, lies outside a 730-day window). `EDGEGUARD_KEV_BASELINE_WHOLE_CATALOGUE=false` applies the `dateAdded` window of the baseline length instead; an entry outside it is then neither added nor edited, so it follows no revision, and where NVD's record (the NVD KEV sweep) alone gives its KEV fields, that record only fills them on the `CVE` node. `EDGEGUARD_CISA_INCREMENTAL_DAYS` is not read.
 
-**Revisions:** CISA revises entries in place (26 ransomware uses Unknown → Known, a moved due date and an extended description between 2026-05-22 and 2026-10-16, all on entries older than 30 days) and publishes no per-entry modification date. Every run therefore compares each catalogue entry with EdgeGuard's stored MISP copy: a CVE MISP lacks is added, a copy that differs is edited in place (its `NVD_META` and tags, `ransomware:known` included), so MISP holds CISA's latest statement and the sync carries it to the `CVE` node, whose four KEV fields the KEV record owns. At most `EDGEGUARD_KEV_MAX_EDITS_PER_RUN` (500) edits per run, the rest on the next run; `EDGEGUARD_KEV_UPDATE_EXISTING=false` adds new entries only. An entry removed from the catalogue is counted and logged, not removed. `notes`, `cwes` and `forensicTriage` are in MISP (`NVD_META`: `cisa_notes`, `cisa_cwes`, `cisa_forensic_triage`), so a change to them is an edit; the sync does not set them on the `CVE` node yet. Details: [COLLECTORS.md § 3](COLLECTORS.md#revisions-every-run-compares-the-catalogue-with-misp).
+**Revisions:** CISA revises entries in place (26 ransomware uses Unknown → Known, a moved due date and an extended description between 2026-05-22 and 2026-10-16, all on entries older than 30 days) and publishes no per-entry modification date. Every run therefore compares each catalogue entry with EdgeGuard's stored MISP copy: a CVE MISP lacks is added, a copy that differs is edited in place (its `NVD_META` and tags, `ransomware:known` included), so MISP holds CISA's latest statement and the sync carries it to the `CVE` node, whose four KEV fields the KEV record owns. At most `EDGEGUARD_KEV_MAX_EDITS_PER_RUN` (500) edits per run, the rest on the next run; `EDGEGUARD_KEV_UPDATE_EXISTING=false` adds new entries only. An entry removed from the catalogue is counted and logged, not removed. `notes`, `cwes` and `forensicTriage` are in MISP (`NVD_META`: `cisa_notes`, `cisa_cwes`, `cisa_forensic_triage`), so a change to them is an edit, and the sync sets them on the `CVE` node (`cisa_notes`, `cisa_cwes`, `cisa_forensic_triage`, [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#cve-source-facts)). Details: [COLLECTORS.md § 3](COLLECTORS.md#revisions-every-run-compares-the-catalogue-with-misp).
 
 ---
 
@@ -336,10 +336,11 @@ No malware family is mapped to a sector by name, and no source is hard-coded to 
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — CISA KEV: the sync sets `cisa_notes`, `cisa_cwes` and `cisa_forensic_triage` on the `CVE` node (the revisions text said it did not yet); the feed URL row names `CISACollector.base_url`, not a line number. VirusTotal (sources table): only open-TLP hashes are looked up.
 - 2026-11-28 — CISA ICS (§ 4b), per-run cap: `EDGEGUARD_INCREMENTAL_LIMIT` does not apply because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said the cursor would stay at that advisory, which an item limit no longer does); how an item limit set by `EDGEGUARD_MAX_ENTRIES` counts; the large advisories from the 2026-11-27 collection.
 - 2026-11-28 — FIRST EPSS (§ 8b): the enrichment job reads FIRST's daily file after every sync, which now runs daily at 03:00 UTC (was every 72 hours).
 - 2026-11-28 — CISA KEV (§ 4), NVD (§ 6), MITRE ATT&CK (§ 5), CWE list (§ 9b): the source facts MISP holds are node properties: KEV's texts, ids and names, NVD's analysis state, tagged URLs, CNA names and CVSS scorers, ATT&CK's platforms, domains and page URL; a CISA ICS record's CWE names come from the pinned list at sync.

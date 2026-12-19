@@ -544,7 +544,7 @@ echo "    # docs/SETUP_GUIDE.md § 4)."
 echo ""
 warn "Airflow API server must run on port 8082 (not 8080) alongside ResilMesh:"
 echo "    # Airflow 3.x: the port moved from [webserver] to [api] — the old"
-echo "    # AIRFLOW__WEBSERVER__WEB_SERVER_PORT key silently does nothing (PR #26)."
+echo "    # AIRFLOW__WEBSERVER__WEB_SERVER_PORT key silently does nothing."
 echo "    export AIRFLOW__API__PORT=8082"
 echo "    export AIRFLOW__API__BASE_URL=http://localhost:8082   # task-execution API derives from base_url, not port"
 
