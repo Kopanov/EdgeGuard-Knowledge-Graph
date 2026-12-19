@@ -474,10 +474,12 @@ class TestBuildSteps:
         assert rp.sorted_set("x") == "apoc.coll.sort(apoc.coll.toSet([_sv IN x WHERE _sv IS NOT NULL | toString(_sv)]))"
         capped = rp.capped_event_ids("x", 5)
         assert capped.startswith("[_ids IN [apoc.coll.toSet([_ei IN x WHERE _ei IS NOT NULL | toString(_ei)])] | ")
-        # 2026-12-19 (S1b, D5): numeric = 1 to 18 ASCII digits, tested before ``toInteger`` and without a quote
+        # 2026-12-19 (S1b, D5): numeric = 1 to 18 ASCII digits, tested before ``toInteger`` and without a quote;
+        # (S2a) one character at a time, so scientific notation (``"1e19"``) is text and never reaches ``toInteger``
         numeric = (
             "(CASE WHEN size(_ei) >= 1 AND size(_ei) <= 18 "
-            "THEN coalesce(toString(toInteger(toString(1) + _ei)) = toString(1) + _ei, false) ELSE false END)"
+            "THEN all(_eic IN range(0, size(_ei) - 1) WHERE "
+            "coalesce(toString(toInteger(substring(_ei, _eic, 1))) = substring(_ei, _eic, 1), false)) ELSE false END)"
         )
         assert f"reverse(apoc.coll.sort(apoc.coll.toSet([_ei IN _ids WHERE {numeric} | toInteger(_ei)]" in capped
         assert f"+ apoc.coll.sort([_ei IN _ids WHERE NOT {numeric}]))[0..5]][0]" in capped

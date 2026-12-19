@@ -40,10 +40,12 @@ from __future__ import annotations
 from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 
 from link_tlp import (
+    ASSERTION_KINDS,
     CAMPAIGN_LINK_TYPES,
     CURATED_SOURCES,
     ENTRY_SEPARATOR,
     MAX_NUMERIC_EVENT_ID_DIGITS,
+    PRECEDENCE,
     PUBLIC_TLP,
     REPORT_FEEDS,
     REPORT_REF_PREFIXES,
@@ -231,11 +233,16 @@ def capped_event_ids(ids: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
     (``link_tlp.MAX_NUMERIC_EVENT_ID_DIGITS``), tested before ``toInteger`` (which also reads ``"1.5"``, ``"-3"`` and
     ``" 7"``); a numeric id is normalised to its integer form, then deduped (``"0362"`` and ``"362"`` are one id). So
     the list equals ``link_tlp.cap_event_ids``'s. The test holds no quote (the fragment also runs inside the quoted
-    inner statement of ``apoc.periodic.iterate``): ``"1" + id`` read back through ``toInteger`` is itself only for
-    ASCII digits, and the length bound keeps ``toInteger`` within its 64-bit range (it raises above it)."""
+    inner statement of ``apoc.periodic.iterate``): each character, read back through ``toInteger``, is itself only
+    for an ASCII digit, and the length bound keeps ``toInteger`` of the whole id within its 64-bit range.
+
+    2026-12-19 (S2a): the test reads one character at a time. Read whole, ``toInteger`` also parses scientific
+    notation and raised on an id such as ``"1e19"`` (``"11e19"`` is above 64 bits), which failed every statement
+    that caps such a list (the compile and the closed form included); such an id is text, as in Python."""
     numeric = (
         f"(CASE WHEN size(_ei) >= 1 AND size(_ei) <= {MAX_NUMERIC_EVENT_ID_DIGITS} "
-        "THEN coalesce(toString(toInteger(toString(1) + _ei)) = toString(1) + _ei, false) ELSE false END)"
+        "THEN all(_eic IN range(0, size(_ei) - 1) WHERE "
+        "coalesce(toString(toInteger(substring(_ei, _eic, 1))) = substring(_ei, _eic, 1), false)) ELSE false END)"
     )
     return (
         f"[_ids IN [apoc.coll.toSet([_ei IN {ids} WHERE _ei IS NOT NULL | toString(_ei)])] | "
@@ -989,6 +996,231 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         f"WHEN size(_st_rev) = 0 THEN null ELSE {capped_event_ids('_st_rev', max_events)} END "
         f"WITH {keep}, {tlp} AS _st_tlp "
         f"SET {tlp_set}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The derive in Cypher (2026-12-19, slice S2a, build spec 0.4, S2-1)
+# ---------------------------------------------------------------------------
+# ``derive_with`` is the Cypher form of ``link_tlp.derive``: the compiler (``link_compiler``) groups a kind's
+# assertions per pair and derives the link's public fields from them. A level is its position in ``TLP_LEVELS``, which
+# is the total order of 0.4.1 (rank, then position: white before clear) because the ranks never fall along that tuple
+# (checked here). Text sorts with ``apoc.coll.sort`` and compares with ``<``, both in Neo4j's order (UTF-16 code
+# units), as ``link_tlp.text_order`` sorts the Python side. Double quotes only.
+if any(TLP_RANK[a] > TLP_RANK[b] for a, b in zip(TLP_LEVELS, TLP_LEVELS[1:], strict=False)):  # pragma: no cover
+    raise RuntimeError("TLP_LEVELS is no longer in rank order: derive_with needs another level order")
+_DW_LEVELS = _cy_list(TLP_LEVELS)
+_DW_RANKS = "[" + ", ".join(str(TLP_RANK[lvl]) for lvl in TLP_LEVELS) + "]"
+_DW_OPEN = "[" + ", ".join(str(i) for i in sorted(TLP_LEVELS.index(lvl) for lvl in PUBLIC_TLP)) + "]"
+_DW_UNKNOWN = TLP_LEVELS.index(UNKNOWN_TLP_GATES_AS)
+_DW_WHITE_RANK = TLP_RANK["white"]
+_DW_PRECEDENCE = "{" + ", ".join(f"{label}: {i}" for i, label in enumerate(PRECEDENCE)) + "}"
+_DW_NO_PRECEDENCE = len(PRECEDENCE)
+_DW_KINDS = _cy_list(ASSERTION_KINDS)
+_DW_FAILED = "derive_with: an assertion list that is empty, malformed or outside the input domain"
+# The variables the fragment binds; the assertion list may not use the prefix.
+_DW_PREFIX = "_dw_"
+
+
+def _dw_level_ord(expr: str, var: str) -> str:
+    """Cypher: the position in ``TLP_LEVELS`` of the level ``expr`` names (``link_tlp.level_of``: trimmed, lower case,
+    a ``tlp:`` prefix dropped); anything else, null and a value that is not a string included, is amber's."""
+    s, t = f"{var}_s", f"{var}_t"
+    whens = " ".join(f"WHEN {_cy_str(lvl)} THEN {i}" for i, lvl in enumerate(TLP_LEVELS))
+    return (
+        f'CASE WHEN valueType({expr}) STARTS WITH "STRING" THEN '
+        f"[{s} IN [toLower(trim({expr}))] | [{t} IN "
+        f'[CASE WHEN {s} STARTS WITH "tlp:" THEN trim(substring({s}, 4)) ELSE {s} END] | '
+        f"CASE {t} {whens} ELSE {_DW_UNKNOWN} END][0]][0] "
+        f"ELSE {_DW_UNKNOWN} END"
+    )
+
+
+def _dw_least(ords: str) -> str:
+    """Cypher: the least open of a list of level positions (0.4.1); null for an empty list."""
+    return f"apoc.coll.min({ords})"
+
+
+def _dw_strictest(ords: str) -> str:
+    """Cypher: the most restrictive of a list of level positions (0.4.1); null for an empty list."""
+    return f"apoc.coll.max({ords})"
+
+
+def _dw_well_formed(x: str) -> str:
+    """Cypher: whether the assertion map ``x`` is one ``link_tlp.Assertion.of`` reads and ``link_tlp.derive`` accepts:
+    ``kind`` R, F or C; ``feed`` and ``key`` text; ``stated`` null or a bool; ``events`` and ``cited`` null or lists;
+    ``label`` null or text; ``conf`` null or a number; an R key a report ref and an F key none (0.5.3, D4)."""
+
+    def typed(expr: str, kind: str) -> str:
+        return f'valueType({expr}) STARTS WITH "{kind}"'
+
+    return (
+        "coalesce("
+        f"{typed(x + '.kind', 'STRING')} AND {x}.kind IN {_DW_KINDS} "
+        f"AND {typed(x + '.feed', 'STRING')} AND {typed(x + '.key', 'STRING')} "
+        f"AND ({x}.stated IS NULL OR {typed(x + '.stated', 'BOOLEAN')}) "
+        f"AND ({x}.events IS NULL OR {typed(x + '.events', 'LIST')}) "
+        f"AND ({x}.cited IS NULL OR {typed(x + '.cited', 'LIST')}) "
+        f"AND ({x}.label IS NULL OR {typed(x + '.label', 'STRING')}) "
+        f"AND ({x}.conf IS NULL OR {typed(x + '.conf', 'INTEGER')} OR {typed(x + '.conf', 'FLOAT')}) "
+        f'AND ({x}.kind = "C" OR ({x}.kind = "R") = {is_report_ref(x + ".key", "_dw_rp")}), false)'
+    )
+
+
+def _dw_source_refs(keys: str) -> str:
+    """Cypher: ``source_refs`` (0.4.3.1), the sorted open ref keys of the key table ``keys``."""
+    return f'apoc.coll.sort([_dw_y IN {keys} WHERE _dw_y.o IN {_DW_OPEN} AND _dw_y.key CONTAINS ":" | _dw_y.key])'
+
+
+def _dw_or_null(expr: str, var: str) -> str:
+    """Cypher: the list ``expr``, null when it is empty."""
+    return f"[{var} IN [{expr}] | CASE WHEN size({var}) = 0 THEN null ELSE {var} END][0]"
+
+
+def _dw_better(x: str, b: str) -> str:
+    """Cypher: whether assertion ``x`` comes before ``b`` by the label rule (0.4.5): confidence descending (none as
+    -1), then ``PRECEDENCE``, then label (none last)."""
+    cx, cb = f"coalesce({x}.conf, -1.0)", f"coalesce({b}.conf, -1.0)"
+    px = f"coalesce({_DW_PRECEDENCE}[{x}.label], {_DW_NO_PRECEDENCE})"
+    pb = f"coalesce({_DW_PRECEDENCE}[{b}.label], {_DW_NO_PRECEDENCE})"
+    label = f"({x}.label IS NOT NULL AND ({b}.label IS NULL OR {x}.label < {b}.label))"
+    return f"({cx} > {cb} OR ({cx} = {cb} AND ({px} < {pb} OR ({px} = {pb} AND {label}))))"
+
+
+def derive_with(var: str) -> str:
+    """Cypher of the derive (build spec 0.4; 2026-12-19, S2a, S2-1): a ``CALL ({var}) {{ ... }}`` subquery that reads
+    the assertion list ``var`` (maps with the fields of ``link_tlp.Assertion``: ``kind``, ``feed``, ``key``, ``level``,
+    ``events``, ``label``, ``conf``, ``cited``, ``stated``; ``g``, ``rec`` and ``ref`` are not read) and the parameter
+    ``$stating_join`` (true for a kind in ``link_tlp.STATING_JOIN``), and binds ``_v``, a map of the derived fields
+    (``link_tlp.DERIVED_FIELDS``), and ``_unjoined``. Every field equals ``link_tlp.derive``'s, nulls and value types
+    included (a confidence as a float; a list empty or null as the derive gives it); a differential test ties them.
+
+    Event lists take ``capped_event_ids`` (0.4.6). It fails (``apoc.util.validatePredicate``) where the derive raises:
+    no assertion, a malformed assertion, an R assertion whose key is no report ref or an F assertion on one (0.5.3,
+    D4); the compile treats that as a failed batch (0.8). One difference stays: a level padded with a space that
+    Cypher's ``trim`` keeps (a no-break space) reads as amber here and as its level in Python, only more closed."""
+    if not var or not var.replace("_", "").isalnum() or not var.isascii() or var[0].isdigit():
+        raise ValueError(f"derive_with: not a plain variable name: {var!r}")
+    if var.startswith(_DW_PREFIX):
+        raise ValueError(f"derive_with: the list variable may not start with {_DW_PREFIX!r}")
+    a, x = "_dw_a", "_dw_x"
+    norm = (
+        f"[{x} IN {var} | {{kind: {x}.kind, feed: {x}.feed, key: {x}.key, o: {_dw_level_ord(x + '.level', '_dw_l')}, "
+        f"ev: [_dw_e IN coalesce({x}.events, []) WHERE _dw_e IS NOT NULL | toString(_dw_e)], "
+        f"label: {x}.label, conf: toFloat({x}.conf), "
+        f"ci: [_dw_e IN coalesce({x}.cited, []) WHERE _dw_e IS NOT NULL | toString(_dw_e)], "
+        f"st: coalesce({x}.stated = true, false)}}]"
+    )
+    key_level = (
+        f'CASE WHEN _dw_k.key CONTAINS ":" THEN {_dw_strictest("_dw_k.os")} '
+        f"WHEN any(_dw_o IN _dw_k.os WHERE _dw_o IN {_DW_OPEN}) "
+        f"THEN {_dw_least(f'[_dw_o IN _dw_k.os WHERE _dw_o IN {_DW_OPEN}]')} "
+        f"ELSE {_dw_strictest('_dw_k.os')} END"
+    )
+    entry = f"{_DW_LEVELS}[_dw_y.o] + {_SEP} + _dw_y.key"
+    best = f"reduce(_dw_b = null, {x} IN _dw_p | CASE WHEN _dw_b IS NULL OR {_dw_better(x, '_dw_b')} THEN {x} ELSE _dw_b END)"
+    r_part = (
+        "CASE WHEN size(_dw_rk) = 0 THEN null "
+        f"WHEN _dw_join AND any(_dw_y IN _dw_rk WHERE _dw_y.st) THEN {_dw_least('[_dw_y IN _dw_rk WHERE _dw_y.st | _dw_y.o]')} "
+        f"WHEN _dw_join THEN {_dw_strictest('[_dw_y IN _dw_rk | _dw_y.o]')} "
+        f"ELSE {_dw_least('[_dw_y IN _dw_rk | _dw_y.o]')} END"
+    )
+    restricted_events = capped_event_ids(
+        f"reduce(_dw_acc = [], {x} IN [_dw_z IN {a} WHERE NOT _dw_z.key IN _dw_ok] | _dw_acc + {x}.ev)"
+    )
+    claims = f'apoc.coll.sort([_dw_y IN _dw_kt WHERE "C" IN _dw_y.kinds | {entry}])'
+    f_open = f'[_dw_y IN _dw_kt WHERE _dw_y.o IN {_DW_OPEN} AND "F" IN _dw_y.kinds | _dw_y.o]'
+    return (
+        f"CALL ({var}) {{ "
+        f"WITH {var} WHERE apoc.util.validatePredicate("
+        f"size({var}) = 0 OR any({x} IN {var} WHERE NOT {_dw_well_formed(x)}), {_cy_str(_DW_FAILED)}, []) "
+        f"WITH {norm} AS {a} "
+        f"WITH {a}, [_dw_kk IN apoc.coll.toSet([{x} IN {a} | {x}.key]) | {{key: _dw_kk, "
+        f"os: [{x} IN {a} WHERE {x}.key = _dw_kk | {x}.o], kinds: [{x} IN {a} WHERE {x}.key = _dw_kk | {x}.kind], "
+        f'st: any({x} IN {a} WHERE {x}.key = _dw_kk AND {x}.kind = "R" AND {x}.st)}}] AS _dw_k0 '
+        f"WITH {a}, [_dw_k IN _dw_k0 | {{key: _dw_k.key, kinds: _dw_k.kinds, st: _dw_k.st, o: {key_level}}}] AS _dw_kt "
+        f"WITH {a}, _dw_kt, [_dw_y IN _dw_kt WHERE _dw_y.o IN {_DW_OPEN} | _dw_y.key] AS _dw_ok "
+        f"WITH {a}, _dw_kt, _dw_ok, [{x} IN {a} WHERE {x}.key IN _dw_ok AND {x}.o IN {_DW_OPEN}] AS _dw_c, "
+        f'[_dw_y IN _dw_kt WHERE "R" IN _dw_y.kinds] AS _dw_rk '
+        f"WITH {a}, _dw_kt, _dw_ok, _dw_c, _dw_rk, "
+        f"apoc.coll.sort([_dw_y IN _dw_kt WHERE NOT _dw_y.o IN {_DW_OPEN} | {entry}]) AS _dw_rr, "
+        f"CASE WHEN size(_dw_c) > 0 THEN _dw_c ELSE {a} END AS _dw_p, "
+        f'[_dw_y IN _dw_kt WHERE NOT "R" IN _dw_y.kinds | _dw_y.o] AS _dw_parts, '
+        f"($stating_join = true AND any(_dw_y IN _dw_rk WHERE {_DW_RANKS}[_dw_y.o] > {_DW_WHITE_RANK})) AS _dw_join "
+        f"WITH {a}, _dw_kt, _dw_ok, _dw_c, _dw_rr, _dw_p, _dw_parts, {r_part} AS _dw_rp, "
+        "(_dw_join AND NOT any(_dw_y IN _dw_rk WHERE _dw_y.st)) AS _dw_u "
+        f"WITH {a}, _dw_kt, _dw_ok, _dw_c, _dw_rr, _dw_p, _dw_u, {best} AS _dw_best, "
+        f"{_dw_least('_dw_parts + CASE WHEN _dw_rp IS NULL THEN [] ELSE [_dw_rp] END')} AS _dw_t "
+        "RETURN {"
+        f"sources: apoc.coll.sort(apoc.coll.toSet([{x} IN _dw_c | {x}.feed])), "
+        f"source_refs: {_dw_source_refs('_dw_kt')}, "
+        "restricted_refs: CASE WHEN size(_dw_rr) = 0 THEN null ELSE _dw_rr END, "
+        f"misp_event_ids: {capped_event_ids(f'reduce(_dw_acc = [], {x} IN _dw_c | _dw_acc + {x}.ev)')}, "
+        "restricted_event_ids: CASE WHEN size(_dw_rr) = 0 THEN null "
+        f"ELSE {_dw_or_null(restricted_events, '_dw_re')} END, "
+        f"claim_tlps: {_dw_or_null(claims, '_dw_cl')}, "
+        f"attribute_tlp: {_DW_LEVELS}[{_dw_least(f_open)}], "
+        f"tlp: CASE WHEN {_DW_RANKS}[_dw_t] <= {_DW_WHITE_RANK} THEN null ELSE {_DW_LEVELS}[_dw_t] END, "
+        "match_type: _dw_best.label, confidence_score: _dw_best.conf, "
+        f"cited_ids: {_dw_or_null(f'apoc.coll.sort(apoc.coll.toSet(reduce(_dw_acc = [], {x} IN _dw_p | _dw_acc + {x}.ci)))', '_dw_ci')}"
+        "} AS _v, _dw_u AS _unjoined }"
+    )
+
+
+_CF_AMBER = TLP_LEVELS.index(UNKNOWN_TLP_GATES_AS)
+
+
+def _cf_list(expr: str) -> str:
+    """Cypher: the stored value ``expr`` as a list of text (``link_tlp._stored_list``): null as ``[]``, a scalar as a
+    one-element list, null items dropped."""
+    listed = f'CASE WHEN {expr} IS NULL THEN [] WHEN valueType({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
+    return f"[_cf_x IN {listed} WHERE _cf_x IS NOT NULL | toString(_cf_x)]"
+
+
+def _cf_entry(text: str) -> str:
+    """Cypher map ``{k, o}`` of a stored entry (``link_tlp._stored_entry``): the key after the first ``|`` and the
+    level position of the part before it; a text without ``|`` is a key at amber."""
+    level = f"split({text}, {_SEP})[0]"
+    return (
+        f"CASE WHEN {text} CONTAINS {_SEP} THEN {{k: substring({text}, size({level}) + 1), "
+        f"o: {_dw_level_ord(level, '_cf_l')}}} ELSE {{k: {text}, o: {_CF_AMBER}}} END"
+    )
+
+
+def closed_form(rel_var: str) -> str:
+    """Cypher map: the closed form of the stored link ``rel_var`` (build spec 0.6.3, graft 3; 2026-12-19, S2a), the
+    fields of ``link_tlp.CLOSED_FORM_FIELDS``: the stored values moved to the restricted side, nothing opened
+    (``link_tlp.closed_form`` is its Python model; a differential test ties them). ``restricted_refs``: per key the
+    strictest of its stored entry, ``amber|<ref>`` per stored ``source_refs`` entry and ``amber|<feed>`` per stored
+    ``sources`` feed with no ref in ``source_refs``; ``restricted_event_ids``: the capped union of both stored event
+    lists; the open lists ``[]``; ``claim_tlps`` raised to at least amber; ``attribute_tlp`` null; ``tlp`` at least
+    amber. The link compiler adds ``updated_at``. It reads the stored link: it is not a generator. Double quotes
+    only."""
+    r = rel_var
+    refs = _cf_list(f"{r}.source_refs")
+    entries = (
+        f"[_cf_s IN {_cf_list(f'{r}.restricted_refs')} | {_cf_entry('_cf_s')}] "
+        f"+ [_cf_s IN {refs} | {{k: _cf_s, o: {_CF_AMBER}}}] "
+        f"+ [_cf_f IN {_cf_list(f'{r}.sources')} WHERE NOT any(_cf_s IN {refs} WHERE split(_cf_s, {_COLON})[0] = _cf_f) "
+        f"| {{k: _cf_f, o: {_CF_AMBER}}}]"
+    )
+    restricted = (
+        f"[_cf_es IN [{entries}] | apoc.coll.sort([_cf_k IN apoc.coll.toSet([_cf_y IN _cf_es | _cf_y.k]) | "
+        f"{_DW_LEVELS}[apoc.coll.max([_cf_y IN _cf_es WHERE _cf_y.k = _cf_k | _cf_y.o])] + {_SEP} + _cf_k])][0]"
+    )
+    events = capped_event_ids(f"{_cf_list(f'{r}.restricted_event_ids')} + {_cf_list(f'{r}.misp_event_ids')}")
+    claims = (
+        f"apoc.coll.sort(apoc.coll.toSet([_cf_s IN {_cf_list(f'{r}.claim_tlps')} | "
+        f"[_cf_y IN [{_cf_entry('_cf_s')}] | "
+        f"{_DW_LEVELS}[CASE WHEN _cf_y.o > {_CF_AMBER} THEN _cf_y.o ELSE {_CF_AMBER} END] + {_SEP} + _cf_y.k][0]]))"
+    )
+    tlp = f"[_cf_t IN [{_dw_level_ord(f'{r}.tlp', '_cf_tl')}] | CASE WHEN _cf_t > {_CF_AMBER} THEN _cf_t ELSE {_CF_AMBER} END][0]"
+    return (
+        "{sources: [], source_refs: [], misp_event_ids: [], "
+        f"restricted_refs: {_dw_or_null(restricted, '_cf_rr')}, "
+        f"restricted_event_ids: {_dw_or_null(events, '_cf_re')}, "
+        f"claim_tlps: {_dw_or_null(claims, '_cf_cl')}, "
+        f"attribute_tlp: null, tlp: {_DW_LEVELS}[{tlp}]}}"
     )
 
 

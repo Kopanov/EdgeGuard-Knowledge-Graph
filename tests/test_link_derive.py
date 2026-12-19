@@ -751,8 +751,8 @@ DERIVE_MUTANTS: List[Tuple[str, List[Tuple[str, str, str]]]] = [
         [
             (
                 "derive",
-                "sorted(key for key in open_keys if is_ref_key(key))",
-                "sorted(key for key in key_level if is_ref_key(key))",
+                "sorted((key for key in open_keys if is_ref_key(key)), key=text_order)",
+                "sorted((key for key in key_level if is_ref_key(key)), key=text_order)",
             )
         ],
     ),

@@ -800,6 +800,63 @@ groups:
             [REPORT-BINDING-ORG] in the sync log for the stage. See docs/RUNBOOK.md § "Report records in the
             MISP → Neo4j sync".
 
+      - alert: EdgeGuardLinkRemovalRefused
+        # 2026-12-19 (link compiler, S2a): a compile pass of a link kind closed the kind's stale links instead of
+        # deleting them ([LINK-COMPILE-REFUSED] or [LINK-COMPILE-INPUT] at ERROR): more links lost every record than
+        # max(EDGEGUARD_LINK_REMOVAL_MAX_SHARE x the kind's own links, EDGEGUARD_LINK_REMOVAL_MIN_LINKS), or a report
+        # feed the kind reads was unhealthy (its report phase failed, or it has refs and no report node). The step
+        # fails, and the closed links stay closed until a pass deletes or reopens them. Any increase fires it: a
+        # pass increments the counter once per kind. Second clause: increase() is 0 for a series that has just been
+        # created, as for the first refusal of a kind.
+        expr: |
+          sum by (kind) (increase(edgeguard_link_removal_refused_total[26h])) > 0
+          or
+          (
+            sum by (kind) (edgeguard_link_removal_refused_total) > 0
+              unless
+            sum by (kind) (edgeguard_link_removal_refused_total offset 26h)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: build_relationships
+        annotations:
+          summary: "Link compiler refused to delete stale {{ $labels.kind }} links in the last 26 hours"
+          description: |
+            A compile pass of {{ $labels.kind }} (the sync's settle or build_relationships) closed its stale
+            links instead of deleting them and failed: too many links lost every record, or a report feed it
+            reads was unhealthy. The [LINK-COMPILE-REFUSED] and [LINK-COMPILE-INPUT] lines of the task log give
+            the counts and the feed. Find the cause first (a failed report phase, a feed that delivered nothing);
+            raise EDGEGUARD_LINK_REMOVAL_MAX_SHARE for one run only after checking the input. See
+            docs/CONFIGURATION.md § "Relationship build".
+
+      - alert: EdgeGuardLinkInputsOversize
+        # 2026-12-19 (link compiler, S2a): a write of the MISP->Neo4j sync left a SOURCED_FROM record or fact list
+        # (record_tlps, link_facts) above its bound: 4,096 entries, 1 MiB of text or a 16 KiB entry
+        # ([LINK-INPUTS-OVERSIZE] at ERROR with the node's and the source's uuids). The list is stored whole and the
+        # run goes on; acceptance check 18f fails on it. Any increase fires it. Second clause: increase() is 0 for
+        # a series that has just been created, as for the first oversize list ever.
+        expr: |
+          sum by (list) (increase(edgeguard_link_inputs_oversize_total[26h])) > 0
+          or
+          (
+            sum by (list) (edgeguard_link_inputs_oversize_total) > 0
+              unless
+            sum by (list) (edgeguard_link_inputs_oversize_total offset 26h)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: sync
+        annotations:
+          summary: "MISP->Neo4j sync stored an oversize {{ $labels.list }} list in the last 26 hours"
+          description: |
+            A SOURCED_FROM edge holds a {{ $labels.list }} list above its bound (4,096 entries, 1 MiB of text
+            or one entry above 16 KiB). The list is stored whole, so nothing is lost, but acceptance check 18f
+            (link_inputs_well_formed) fails and every read of the edge costs more. The [LINK-INPUTS-OVERSIZE]
+            lines of the sync log name the node and source uuids; look at the MISP events of that node for a
+            runaway attribute or tag. See docs/RUNBOOK.md § "Link inputs on SOURCED_FROM".
+
       # PR-N31 (post-PR-N29 follow-up, 2026-04-25): MISP fetch fallback
       # alerts. The PyMISP / requests-restSearch fallback in
       # ``fetch_edgeguard_events`` is engaged only when the primary
