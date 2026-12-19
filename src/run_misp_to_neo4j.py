@@ -1203,6 +1203,13 @@ TAG_FACT_KEY = "_tag_fact"
 # S1-4.2 (O-D2): the tool sector tag rows an item did not build, kept in its record map (a private key the entry never
 # holds) and counted as ``tool_sector_tag_rows_dropped`` when the item is written (``_count_record_inputs``).
 TOOL_SECTOR_DROPPED_KEY = "_tool_sector_rows_dropped"
+# 2026-12-19 (S1b): the record keys of copies of another source that ``_dedupe_parsed_items`` dropped (an open owner
+# point of 0.2.1/0.2.2: such a copy writes no edge of its own), kept in the kept item's first record map (never written:
+# ``link_records.record_entry`` takes its own keys only) and counted as ``records_other_source_copy_dropped``.
+OTHER_SOURCE_COPY_DROPPED_KEY = "_other_source_copies_dropped"
+# 2026-12-19 (S1b, S1-4.3): the curated attributes of one subject in one event that ``_dedupe_parsed_items`` folded
+# into the kept item, each ``{"misp_attribute_id", "curated_facts"}``; written by ``_write_curated_claim_facts``.
+CURATED_COPIES_KEY = "curated_copies"
 
 
 def _end_key(rel: Mapping[str, Any]) -> Optional[str]:
@@ -1402,6 +1409,19 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                 # attribute of the value keeps its own entry, its own level and event, on the source's edge. A copy of
                 # another source writes no edge of its own here, so its record is not kept (as its node write).
                 same_source = canonical_source_id(item.get("tag")) == canonical_source_id(kept.get("tag"))
+                # Open owner point (0.2.1/0.2.2): until it is decided, the dropped copy's record keys are counted
+                # (``records_other_source_copy_dropped``), carried on the kept item's first record, never written.
+                if not same_source and item.get("records") and kept.get("records"):
+                    noted = kept["records"][0].setdefault(OTHER_SOURCE_COPY_DROPPED_KEY, [])
+                    for record in item["records"]:
+                        if record.get("a") not in noted:
+                            noted.append(record.get("a"))
+                # 2026-12-19 (S1b, S1-4.3): a second curated attribute of one subject keeps its claims: a row of its
+                # own (its own key and prefix) for ``_write_curated_claim_facts``, never a node write.
+                if item.get("curated") and isinstance(item.get("curated_facts"), dict):
+                    kept.setdefault(CURATED_COPIES_KEY, []).append(
+                        {"misp_attribute_id": item.get("misp_attribute_id"), "curated_facts": item["curated_facts"]}
+                    )
                 if same_source and item.get("records") and isinstance(kept.get("records"), list):
                     kept_keys = {r.get("a") for r in kept["records"]}
                     added = set()
@@ -2194,9 +2214,10 @@ def _int_or_zero(value: Any) -> int:
 
 
 def _numeric_key(value: str) -> Tuple[int, str]:
-    """Sort key of MISP ids: numbers in numeric order, then any other text."""
+    """Sort key of MISP ids: numbers in numeric order, then any other text. 2026-12-19 (S1b, D5): an id is a number
+    only with 1 to 18 ASCII digits, as ``link_tlp.cap_event_ids`` and the Cypher ``capped_event_ids`` read it."""
     text = str(value)
-    return (int(text), "") if text.isdigit() else (1 << 62, text)
+    return (int(text), "") if link_tlp._is_digits(text) else (1 << 62, text)
 
 
 def _report_phase_stats() -> Dict[str, Any]:
@@ -2401,12 +2422,20 @@ class MISPToNeo4jSync:
             "records_without_uuid": 0,
             "record_dates_unparsed": 0,
             "link_inputs_large": 0,
+            # records of copies of another source in one event, not stored (an open owner point of 0.2.1/0.2.2)
+            "records_other_source_copy_dropped": 0,
             # 2026-12-19 (S1b, build spec S1-4, S1-13): curated claims under a source that is not a registered curated
             # source (no fact written), curated claims whose subject is not in the graph (written at a later run that
             # finds it; every curated event is re-read in every run) and tool sector tag rows not stored (O-D2).
             "curated_claims_unregistered_source": 0,
             "curated_claims_subject_missing": 0,
             "tool_sector_tag_rows_dropped": 0,
+            # 2026-12-19 (S1b, S1-4.6, S1-4.7): attributes of a curated source without claims (no node written;
+            # ``sync_to_neo4j``), curated package events outside the window re-read in full, and re-read listings
+            # that were truncated or failed (the windowed run goes on; ``_curated_events_not_listed``).
+            "curated_source_items_skipped": 0,
+            "curated_events_reread": 0,
+            "curated_reread_incomplete": 0,
             # 2026-11-28: list-source values ``feed_facts.parse`` did not lift, "<source>|<prop>|<reason>" -> count
             # ([FEED-FACT]); reported in the run summary, not errors (MISP keeps them).
             "feed_facts_dropped": {},
@@ -5432,23 +5461,23 @@ class MISPToNeo4jSync:
                     if self._sync_single_item(item):
                         success += 1
                     else:
-                        item_value = (item.get("value") or item.get("name") or "N/A")[:50]
+                        # 2026-12-19 (S1b, B3 rule 6): the attribute's record key, never the value or name.
                         logger.warning(
-                            "[ITEM-UNROUTABLE] Item not synced (%s, %s): no merge path accepted it",
+                            "[ITEM-UNROUTABLE] Item not synced (%s, attribute=%s): no merge path accepted it",
                             item_type or "unknown",
-                            item_value,
+                            item.get("misp_attribute_id") or "N/A",
                         )
                         self.stats["items_unroutable"] = int(self.stats.get("items_unroutable", 0) or 0) + 1
                 except Exception as e:
                     item_type = item.get("type", "unknown")
-                    # PR-G1 Bug Hunter audit (HIGH): ``dict.get(k, default)``
-                    # returns ``None`` — not the default — when the key exists
-                    # with a None value. ``None[:50]`` then raises TypeError
-                    # INSIDE the error-recovery path, aborting the whole sync
-                    # after most of the work succeeded. Use ``or`` chaining so
-                    # a None-valued key falls through to the next fallback.
-                    item_value = (item.get("value") or item.get("name") or "N/A")[:50]
-                    logger.warning(f"[WARN] Error syncing {item_type} ({item_value}): {type(e).__name__}: {e}")
+                    # 2026-12-19 (S1b, B3 rule 6): the attribute's record key and the error's class, never the value
+                    # or name. No slice of a value that may be None (a present-but-None key) in this path.
+                    logger.warning(
+                        "[WARN] Error syncing %s (attribute=%s): %s",
+                        item_type,
+                        item.get("misp_attribute_id") or "N/A",
+                        type(e).__name__,
+                    )
                     errors += 1
 
         if indicators:
@@ -5664,17 +5693,19 @@ class MISPToNeo4jSync:
                         # returned-False cases (terminal Neo4j errors, malformed
                         # data). Real errors. Increment ``errors`` so the sync
                         # task fails appropriately.
-                        m_name = (raw_name or "?")[:30]
+                        # 2026-12-19 (S1b, B3 rule 6): the attribute's record key, never the name.
                         logger.warning(
-                            "[MERGE-RETURNED-FALSE] Malware %s source=%s — merge_malware returned False "
+                            "[MERGE-RETURNED-FALSE] Malware attribute=%s source=%s — merge_malware returned False "
                             "AFTER placeholder pre-check (so this is a TERMINAL error, not a defensive reject). "
                             "Investigate Neo4j logs.",
-                            m_name,
+                            malware.get("misp_attribute_id") or "?",
                             source_id,
                         )
                         errors += 1
                 except Exception as e:
-                    logger.warning(f"Error syncing malware: {e}")
+                    logger.warning(
+                        "Error syncing malware (attribute=%s): %s", malware.get("misp_attribute_id"), type(e).__name__
+                    )
                     errors += 1
             logger.info(f"  ✓ {len(malware_items)} malware")
 
@@ -5718,21 +5749,21 @@ class MISPToNeo4jSync:
                         # PR-N19 Fix #3: identify the actor on merge-returned-False.
                         # PR-N28: terminal-error-only branch (placeholder pre-check
                         # already filtered defensive rejects above).
-                        a_name = (raw_name or "?")[:30]
+                        # 2026-12-19 (S1b, B3 rule 6): the attribute's record key, never the name.
                         logger.warning(
-                            "[MERGE-RETURNED-FALSE] ThreatActor %s source=%s — merge_actor returned False "
+                            "[MERGE-RETURNED-FALSE] ThreatActor attribute=%s source=%s — merge_actor returned False "
                             "AFTER placeholder pre-check (TERMINAL error, not a defensive reject).",
-                            a_name,
+                            actor.get("misp_attribute_id") or "?",
                             source_id,
                         )
                         errors += 1
                 except Exception as e:
-                    # PR-G1 Bug Hunter audit (HIGH): ``or`` chain guards
-                    # against ``actor.get("name")`` returning None on a
-                    # present-but-null key — see the companion fix in
-                    # ``_sync_single_item`` at ~line 2693.
-                    actor_name = (actor.get("name") or "unknown")[:30]
-                    logger.warning(f"[WARN] Error syncing actor ({actor_name}): {type(e).__name__}: {e}")
+                    # 2026-12-19 (S1b, B3 rule 6): the attribute's record key and the error's class, never the name.
+                    logger.warning(
+                        "[WARN] Error syncing actor (attribute=%s): %s",
+                        actor.get("misp_attribute_id"),
+                        type(e).__name__,
+                    )
                     errors += 1
             logger.info(f"  ✓ {len(actors)} actors")
 
@@ -5747,7 +5778,8 @@ class MISPToNeo4jSync:
                         success += 1
                     else:
                         # PR-N19 Fix #3: identify the tool on merge-returned-False.
-                        t_id = (tool.get("mitre_id") or tool.get("name") or "?")[:30]
+                        # 2026-12-19 (S1b, B3 rule 6): the ATT&CK id or the attribute's record key, never the name.
+                        t_id = (tool.get("mitre_id") or tool.get("misp_attribute_id") or "?")[:40]
                         logger.warning(
                             "[MERGE-RETURNED-FALSE] Tool %s source=%s — merge_tool returned False. "
                             "Likely cause: missing/empty mitre_id (PR-N13 None-guard), or terminal Neo4j error.",
@@ -5756,12 +5788,10 @@ class MISPToNeo4jSync:
                         )
                         errors += 1
                 except Exception as e:
-                    # PR-G1 Bug Hunter audit (HIGH): ``or`` chain guards
-                    # against ``tool.get("name")`` returning None on a
-                    # present-but-null key — matches the actor / CVE / item
-                    # sites above.
-                    tool_name = (tool.get("name") or "unknown")[:30]
-                    logger.warning(f"[WARN] Error syncing tool ({tool_name}): {type(e).__name__}: {e}")
+                    # 2026-12-19 (S1b, B3 rule 6): the attribute's record key and the error's class, never the name.
+                    logger.warning(
+                        "[WARN] Error syncing tool (attribute=%s): %s", tool.get("misp_attribute_id"), type(e).__name__
+                    )
                     errors += 1
             logger.info(f"  ✓ {len(tools)} tools")
 
@@ -5799,16 +5829,35 @@ class MISPToNeo4jSync:
         # never merged (MERGE would create the node if the package named one the graph lacks).
         # Its claims are written by the caller as MATCH-only relationships.
         curated = [i for i in items if i.get("curated")]
+        # 2026-12-19 (S1b, build spec S1-4.3): the curated attributes ``_dedupe_parsed_items`` folded into a kept item
+        # (CURATED_COPIES_KEY) write their claims too; the key never reaches a node write.
+        carriers = [i for i in items if i.get("curated") or i.get(CURATED_COPIES_KEY)]
+        if carriers:
+            # their claims as facts on the subjects' curated claim edges
+            self._write_curated_claim_facts(carriers)
+            for i in carriers:
+                i.pop(CURATED_COPIES_KEY, None)
         if curated:
             items = [i for i in items if not i.get("curated")]
             logger.info(
                 "[NEO4J SYNC] %d curated package attribute(s): relationships and claim facts only, no node merge",
                 len(curated),
             )
-            # 2026-12-19 (S1b, build spec S1-4.3): their claims as facts on the subjects' curated claim edges.
-            self._write_curated_claim_facts(curated)
-            if not items:
-                return 0, 0, []
+        # 2026-12-19 (S1b, build spec 0.2.1, S1-4.6): an attribute of a curated source without claims (no
+        # CURATED_CLAIMS comment) writes no node: a node never lists a curated source in n.source, and a curated
+        # edge holds facts only, never a record entry. Counted (``curated_source_items_skipped``), record keys only.
+        stray = [i for i in items if canonical_source_id(i.get("tag")) in curated_source_ids()]
+        if stray:
+            items = [i for i in items if canonical_source_id(i.get("tag")) not in curated_source_ids()]
+            stats = self.__dict__.setdefault("stats", {})
+            stats["curated_source_items_skipped"] = int(stats.get("curated_source_items_skipped", 0) or 0) + len(stray)
+            logger.warning(
+                "[CURATED-FACTS] %d attribute(s) of a curated source without claims: no node written (first: %s)",
+                len(stray),
+                ", ".join(str(i.get("misp_attribute_id") or "?") for i in stray[:5]),
+            )
+        if not items:
+            return 0, 0, []
 
         self._count_record_inputs(items)
 
@@ -5865,12 +5914,16 @@ class MISPToNeo4jSync:
         rows: List[Dict[str, Any]] = []
         unregistered = 0
         for item in items:
-            data = item.get("curated_facts")
-            if not isinstance(data, dict):
-                continue
-            unregistered += int(data.get("unregistered") or 0)
-            if data.get("subject"):
-                rows.append({"a": item.get("misp_attribute_id"), "subject": data["subject"], "facts": data["facts"]})
+            own = [item] if item.get("curated") else []
+            for attribute in own + list(item.get(CURATED_COPIES_KEY) or ()):
+                data = attribute.get("curated_facts")
+                if not isinstance(data, dict):
+                    continue
+                unregistered += int(data.get("unregistered") or 0)
+                if data.get("subject"):
+                    rows.append(
+                        {"a": attribute.get("misp_attribute_id"), "subject": data["subject"], "facts": data["facts"]}
+                    )
         if unregistered:
             stats["curated_claims_unregistered_source"] = (
                 int(stats.get("curated_claims_unregistered_source", 0) or 0) + unregistered
@@ -5903,6 +5956,7 @@ class MISPToNeo4jSync:
         without_uuid: List[str] = []
         unparsed = 0
         tool_sector = 0
+        other_source: set = set()
         for item in items:
             for record in item.get("records") or ():
                 if not isinstance(record, dict):
@@ -5911,6 +5965,11 @@ class MISPToNeo4jSync:
                     without_uuid.append(str(record.get("a")))
                 unparsed += int(record.get(RECORD_DATES_UNPARSED_KEY) or 0)
                 tool_sector += int(record.get(TOOL_SECTOR_DROPPED_KEY) or 0)
+                other_source.update(str(a) for a in record.get(OTHER_SOURCE_COPY_DROPPED_KEY) or ())
+        if other_source:
+            stats["records_other_source_copy_dropped"] = int(
+                stats.get("records_other_source_copy_dropped", 0) or 0
+            ) + len(other_source)
         if tool_sector:
             stats["tool_sector_tag_rows_dropped"] = int(stats.get("tool_sector_tag_rows_dropped", 0) or 0) + tool_sector
         if without_uuid:
@@ -5940,24 +5999,28 @@ class MISPToNeo4jSync:
         ]
         (logger.warning if any(values) else logger.info)(
             "[LINK-INPUTS] records without a canonical attribute uuid: %d; record dates not parsed: %d; "
-            "SOURCED_FROM lists above 512 entries: %d",
+            "SOURCED_FROM lists above 512 entries: %d; records of copies of another source not stored: %d",
             *values,
+            int(stats.get("records_other_source_copy_dropped", 0) or 0),
         )
         # 2026-12-19 (S1b, S1-4, S1-13): the facts' counts; WARNING when a curated claim had no registered source.
-        unregistered, missing, tool_sector = (
+        unregistered, missing, tool_sector, skipped = (
             int(stats.get(k, 0) or 0)
             for k in (
                 "curated_claims_unregistered_source",
                 "curated_claims_subject_missing",
                 "tool_sector_tag_rows_dropped",
+                "curated_source_items_skipped",
             )
         )
-        (logger.warning if unregistered else logger.info)(
+        (logger.warning if unregistered or skipped else logger.info)(
             "[LINK-FACTS] curated claims under an unregistered source (no fact): %d; curated claims whose subject is "
-            "not in the graph: %d; tool sector tag rows not stored: %d",
+            "not in the graph: %d; tool sector tag rows not stored: %d; curated source attributes without claims "
+            "(no node): %d",
             unregistered,
             missing,
             tool_sector,
+            skipped,
         )
 
     def _sync_single_item(self, item: Dict) -> bool:
@@ -8148,10 +8211,28 @@ class MISPToNeo4jSync:
         """The curated package events a windowed listing did not hold (2026-12-19, S1b, build spec S1-4.7): read from
         a listing without a window (``fetch_edgeguard_events(since=None)``), kept by ``_is_curated_package_event``.
         ``run()`` adds them to the run's events; they are synced after the others, in full (``_process_listed_event``).
-        Logs counts and event ids only."""
+        Logs counts and event ids only. The windowed listing was complete, so a re-read listing that is truncated or
+        fails does not fail the run (its cursor still moves): WARNING and ``curated_reread_incomplete``; the curated
+        events it missed are read at a later run."""
         started = time.monotonic()
         listed_ids = {str(ev.get("id")) for ev in listed if isinstance(ev, dict)}
-        every = self.fetch_edgeguard_events(since=None)
+        window_truncated = self.stats.get("events_index_truncated", False)
+        try:
+            every = self.fetch_edgeguard_events(since=None)
+        except Exception as e:
+            self.stats["curated_reread_incomplete"] = int(self.stats.get("curated_reread_incomplete", 0) or 0) + 1
+            logger.warning(
+                "[CURATED-REREAD] the listing without a window failed (%s): no curated event re-read in this run",
+                type(e).__name__,
+            )
+            return []
+        if self.stats.get("events_index_truncated") and not window_truncated:
+            self.stats["events_index_truncated"] = window_truncated
+            self.stats["curated_reread_incomplete"] = int(self.stats.get("curated_reread_incomplete", 0) or 0) + 1
+            logger.warning(
+                "[CURATED-REREAD] the listing without a window was truncated at its page limit: the curated events "
+                "past it are not re-read in this run (the window itself was complete)"
+            )
         extra = [
             ev
             for ev in every

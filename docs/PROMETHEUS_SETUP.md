@@ -203,7 +203,7 @@ So one source can appear as `otx` in one panel and as `alienvault_otx` in anothe
 | `edgeguard_misp_unmapped_attribute_types_total` | Counter | `attr_type` | MISP attribute types outside EdgeGuard's mapping (no alert) |
 | `edgeguard_sync_feed_fact_values_dropped_total` | Counter | `source`, `reason` | List-source values of a MISP attribute's `TF_META` comment the MISP → Neo4j sync did not lift into the graph (`src/feed_facts.py`), by source and reason: `type`, `over_cap`, `list_capped`, `unexpected_source`, `inconsistent`; logged as `[FEED-FACT]` per event and in the run summary; MISP keeps the values (no alert, so no zero start) |
 | `edgeguard_misp_unmapped_source_tags_total` | Counter | `source_tag` | MISP `source:*` tags outside EdgeGuard's source mapping (no alert) |
-| `edgeguard_link_inputs_oversize_total` | Counter | `list` | Writes of the MISP → Neo4j sync that left a `SOURCED_FROM` record or fact list (`list` = `record_tlps` or `link_facts`) above its bound: 4,096 entries, 1 MiB of text or one entry above 16 KiB; the list is stored whole and the write succeeds; logged as `[LINK-INPUTS-OVERSIZE]` with the node uuid (no alert). A list above 512 entries is logged as `[LINK-INPUTS-LARGE]` and counted in the run summary (`link_inputs_large`) |
+| `edgeguard_link_inputs_oversize_total` | Counter | `list` | `SOURCED_FROM` record or fact lists (`list` = `record_tlps` or `link_facts`) that a write of the MISP → Neo4j sync left above their bound: 4,096 entries, 1 MiB of text or one entry above 16 KiB; each edge and list counts once per run, however many writes touch it; the list is stored whole and the write succeeds; logged as `[LINK-INPUTS-OVERSIZE]` with the node's and the source's uuids (no alert). A list above 512 entries is logged as `[LINK-INPUTS-LARGE]` and counted in the run summary (`link_inputs_large`) |
 
 ### Neo4j Metrics
 
@@ -874,7 +874,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Link records (S1b): the counter `edgeguard_link_inputs_oversize_total{list}` (a `SOURCED_FROM` record or fact list above its bound, stored whole; no alert).
+- 2026-12-19 — Link records (S1b): the counter `edgeguard_link_inputs_oversize_total{list}` (a `SOURCED_FROM` record or fact list above its bound, stored whole, counted once per edge and list per run; no alert).
 - 2026-11-30 — OTX technique links: the counter `edgeguard_otx_technique_link_removal_refused_total{rel_type}` (a removal refused by the share guard of steps 5b and 6b; no alert: the step fails).
 - 2026-11-29 — Feed-link levels: the gauges `edgeguard_sync_link_tlp_links_settled`, `edgeguard_sync_link_tlp_refs`, `edgeguard_sync_link_tlp_missing_refs`, `edgeguard_sync_link_tlp_unjoined_links`, `edgeguard_sync_link_tlp_errors` and `edgeguard_sync_link_rows_report_feed_without_ref` (set every run; no alert: a failed step fails the run, which the sync alerts already read).
 - 2026-11-28 — The MISP→Neo4j sync runs daily at 03:00 UTC: `EdgeGuardNeo4jSyncStale` 57 hours at the default limit (was 122), the `misp_to_neo4j` staleness 33 hours (was 98), and the new `EdgeGuardNeo4jSyncRunFailed` (warning) for a task of the sync DAG that failed on its last attempt in the last 26 hours, which no rule read before (the failure series of the DAG's tasks start at 0); 51 alert rules. The 3-day window of `EdgeGuardNeo4jFullSyncRequestPending` and the 4-day window of `EdgeGuardSyncReportRecordsRejected` stay.

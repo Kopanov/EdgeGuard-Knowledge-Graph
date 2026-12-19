@@ -67,7 +67,17 @@ def test_item_1_exit_modules_never_name_either_list():
 # --------------------------------------------------------------------------- item 2
 _REL = re.compile(r"-\[\s*(\w*)\s*:\s*SOURCED_FROM\b[^\]]*\]")
 # An untyped relationship to a ``Source`` node: only ``SOURCED_FROM`` reaches one, so its variable is judged too.
-_UNTYPED_TO_SOURCE = re.compile(r"-\[\s*(\w+)\s*\]\s*->\s*\(\s*\w*\s*:\s*Source\b")
+_UNTYPED_TO_SOURCE = re.compile(
+    r"-\[\s*(\w+)\s*\]\s*->\s*\(\s*\w*\s*:\s*Source\b"
+    # 2026-12-19 (S1b): read from the Source side too
+    r"|\(\s*\w*\s*:\s*Source\b[^()]*\)\s*<-\[\s*(\w+)\s*\]"
+)
+# 2026-12-19 (S1b): any other untyped relationship variable (``-[r]-(m)``, ``-[r]->(m)``, ``<-[r]-(m)``) may be a
+# ``SOURCED_FROM`` edge when its far end can be a ``Source``: it may be read by name (``r.confidence``; item 1 bans the
+# two list names), counted or read through ``type``, ``startNode``, ``endNode``, ``elementId`` or ``id``, never returned
+# whole.
+_UNTYPED_ANY = re.compile(r"<?-\[\s*(\w+)\s*\]->?")
+_WHOLE_SAFE_CALLS = ("type(", "startNode(", "endNode(", "elementId(", "id(", "count(", "count(DISTINCT ")
 _PATH = re.compile(r"\b\w+\s*=\s*\([^()]*\)\s*<?-\[[^\]]*SOURCED_FROM")
 # Any relationship pattern of the type, whatever stands for its variable (an f-string placeholder renders as ``<?>``).
 _ANY_REL = re.compile(r"\[[^\]]*SOURCED_FROM")
@@ -117,8 +127,16 @@ def statement_defects(text: str, allowed: Optional[Set[str]] = ALLOWED) -> List[
     if len(_ANY_REL.findall(text)) > len(_REL.findall(text)):
         out.append("a SOURCED_FROM pattern the rule cannot read")
     variables = {m.group(1) for m in _REL.finditer(text) if m.group(1)}
-    variables |= {m.group(1) for m in _UNTYPED_TO_SOURCE.finditer(text)}
+    variables |= {m.group(1) or m.group(2) for m in _UNTYPED_TO_SOURCE.finditer(text)}
     body = _UNTYPED_TO_SOURCE.sub("", _REL.sub("", text))
+    generic = {m.group(1) for m in _UNTYPED_ANY.finditer(body)} - variables
+    generic_body = _UNTYPED_ANY.sub("", body)
+    for var in sorted(generic):
+        for m in re.finditer(rf"(?<![\w.$]){re.escape(var)}\b", generic_body):
+            if re.match(r"\.\w", generic_body[m.end() :]):
+                continue
+            if not generic_body[: m.start()].endswith(_WHOLE_SAFE_CALLS):
+                out.append(f"{var} (an untyped relationship) used bare")
     for var in variables:
         for m in re.finditer(rf"(?<![\w.$]){re.escape(var)}\b", body):
             prop = re.match(r"\.(\w+)", body[m.end() :])
@@ -130,7 +148,9 @@ def statement_defects(text: str, allowed: Optional[Set[str]] = ALLOWED) -> List[
 
 
 def _reads_sourced_from(text: str) -> bool:
-    return bool(_ANY_REL.search(text) or _PATH.search(text) or _UNTYPED_TO_SOURCE.search(text))
+    return bool(
+        _ANY_REL.search(text) or _PATH.search(text) or _UNTYPED_TO_SOURCE.search(text) or _UNTYPED_ANY.search(text)
+    )
 
 
 def _docstrings(tree: ast.AST) -> Set[ast.AST]:
@@ -201,10 +221,27 @@ def test_item_2_exit_statements_read_only_the_seen_dates_of_sourced_from():
         "MATCH (n)-[<?>:SOURCED_FROM]->(:Source) RETURN <?>",
         "MATCH (n)-[r]->(:Source) RETURN properties(r) AS p",
         "MATCH (n)-[r]->(s:Source) RETURN r.record_tlps AS x",
+        # 2026-12-19 (S1b): read from the Source side, and generic neighbour patterns whose far end can be a Source
+        "MATCH (s:Source)<-[r]-(n) RETURN properties(r)",
+        "MATCH (n:Malware)-[r]-(m) RETURN properties(r) AS p",
+        "MATCH (n:Malware)-[r]->(m) RETURN r {.*} AS p",
+        "MATCH (n:Malware)<-[r]-(m) RETURN r",
     ],
 )
 def test_item_2_the_statement_rule_can_fail(statement):
+    assert _reads_sourced_from(statement)
     assert statement_defects(statement)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "MATCH (n:Malware)-[r]-(m) RETURN type(r) AS t, startNode(r) = n AS out, r.confidence AS c",
+        "MATCH (n:Malware)<-[r]-(m) WHERE elementId(r) = $id RETURN endNode(r).name AS name",
+    ],
+)
+def test_item_2_a_generic_neighbour_read_by_name_or_type_passes(statement):
+    assert _reads_sourced_from(statement) and statement_defects(statement) == []
 
 
 def test_item_2_the_scan_judges_f_strings_and_chains_whole(tmp_path):
@@ -364,17 +401,27 @@ def test_item_8_neither_list_is_a_list_source_fact():
 
 # --------------------------------------------------------------------------- item 12 (S1b)
 def cloud_recipe_defects(doc: str) -> List[str]:
-    """The cloud copy recipes (*doc*, ``docs/CLOUD_SYNC.md``): each Cypher block that copies ``properties(r)`` strips
-    both lists (``apoc.map.removeKeys(properties(r), [...])``), and the doc says a copy is an internal graph."""
+    """The cloud copy recipes (*doc*, ``docs/CLOUD_SYNC.md``): each Cypher block that copies ``properties(<v>)`` of a
+    relationship variable ``<v>`` strips both lists (``apoc.map.removeKeys(properties(<v>), [...])``), no block runs
+    an ``apoc.export.*`` procedure (it writes both lists into a file), and the doc says a copy is an internal graph
+    and, when it names ``apoc.export``, that an export file is an internal copy (2026-12-19, S1b)."""
     out = []
     for block in re.findall(r"```cypher\n(.*?)```", doc, re.S):
-        if "properties(r)" not in block:
-            continue
-        stripped = re.search(r"apoc\.map\.removeKeys\(\s*properties\(r\)\s*,\s*\[([^\]]*)\]", block)
-        if stripped is None or not all(name in stripped.group(1) for name in NAMES):
+        if "apoc.export." in block:
             out.append(block.strip().splitlines()[0])
+            continue
+        rel_vars = set(re.findall(r"-\[\s*(\w+)\s*[:\]]", block))
+        for var in sorted(rel_vars & set(re.findall(r"properties\(\s*(\w+)\s*\)", block))):
+            stripped = re.search(
+                rf"apoc\.map\.removeKeys\(\s*properties\(\s*{re.escape(var)}\s*\)\s*,\s*\[([^\]]*)\]", block
+            )
+            if stripped is None or not all(name in stripped.group(1) for name in NAMES):
+                out.append(block.strip().splitlines()[0])
+                break
     if "internal graph" not in doc:
         out.append("no 'internal graph' statement")
+    if "apoc.export" in doc and "internal copy" not in doc:
+        out.append("no 'internal copy' statement for an export file")
     return out
 
 
@@ -386,6 +433,19 @@ def test_item_12_the_cloud_recipe_rule():
     both = whole.replace("properties(r) AS", 'apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"]) AS')
     assert cloud_recipe_defects(both) == []
     assert cloud_recipe_defects(both.replace("internal graph", "copy")) == ["no 'internal graph' statement"]
+    # 2026-12-19 (S1b): any relationship variable, an export procedure, and an export file named in the text
+    other = whole.replace("[r]", "[rel]").replace("properties(r)", "properties(rel)")
+    assert cloud_recipe_defects(other) == ["MATCH (a)-[rel]->(b) RETURN properties(rel) AS props"]
+    nodes = "```cypher\nMATCH (n)-[r]->(m) RETURN properties(n) AS props\n```\nA copy is an internal graph.\n"
+    assert cloud_recipe_defects(nodes) == [], "a node's properties hold neither list"
+    export = "```cypher\nCALL apoc.export.cypher.all('x.cypher', {})\n```\nA copy is an internal graph.\n"
+    assert cloud_recipe_defects(export) == [
+        "CALL apoc.export.cypher.all('x.cypher', {})",
+        "no 'internal copy' statement for an export file",
+    ]
+    named = both + "Use `apoc.export.cypher.all` to move a graph.\n"
+    assert cloud_recipe_defects(named) == ["no 'internal copy' statement for an export file"]
+    assert cloud_recipe_defects(named + "An export file is an internal copy.\n") == []
 
 
 def test_item_12_the_cloud_recipes_strip_both_lists():

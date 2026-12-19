@@ -210,15 +210,31 @@ class TestItemRecords:
         assert [r["a"] for r in kept["records"]] == [U1]
 
     def test_a_copy_of_another_source_keeps_no_record_on_the_kept_item(self, sync):
+        # Pins TODAY's value of an open owner point (0.2.1/0.2.2: should a copy of another source in one event keep
+        # its record on its own feed's edge?). Whichever way it is decided, this test changes with it. Until then the
+        # dropped copy is counted, never written.
         misp, _ = sync.parse_attribute(_attr(U1), _event("1"))
         other = dict(misp, tag="threatfox", records=[dict(misp["records"][0], a=U2)])
         kept = rm._dedupe_parsed_items([misp, other])
         assert [r["a"] for item in kept if item.get("tag") == "misp" for r in item["records"]] == [U1]
+        assert kept[0]["records"][0][rm.OTHER_SOURCE_COPY_DROPPED_KEY] == [U2]
+        fresh, _ = sync.parse_attribute(_attr(U1), _event("1"))
+        assert link_records.record_inputs(kept[0]["records"]) == link_records.record_inputs(fresh["records"]), (
+            "the note is never written"
+        )
+        sync._count_record_inputs(kept)
+        sync._count_record_inputs(kept)
+        assert sync.stats["records_other_source_copy_dropped"] == 2, "counted per write"
 
 
 class TestRunCounters:
     def test_the_counters_are_in_the_stats_and_logged_as_counts(self, sync, caplog):
-        for key in ("records_without_uuid", "record_dates_unparsed", "link_inputs_large"):
+        for key in (
+            "records_without_uuid",
+            "record_dates_unparsed",
+            "link_inputs_large",
+            "records_other_source_copy_dropped",
+        ):
             assert key in rm.MISPToNeo4jSync(neo4j_client=MagicMock()).stats
         sync.neo4j = MagicMock()
         sync.neo4j.take_link_input_counts.return_value = {"link_inputs_large": 2}
@@ -228,7 +244,8 @@ class TestRunCounters:
         assert (sync.stats["record_dates_unparsed"], sync.stats["link_inputs_large"]) == (2, 2)
         (rec,) = [r for r in caplog.records if "[LINK-INPUTS]" in r.getMessage()]
         assert rec.levelno == logging.WARNING and rec.getMessage().endswith(
-            "0; record dates not parsed: 2; SOURCED_FROM lists above 512 entries: 2"
+            "0; record dates not parsed: 2; SOURCED_FROM lists above 512 entries: 2; records of copies of another "
+            "source not stored: 0"
         )
 
 
@@ -270,6 +287,20 @@ class TestLinkInputSizes:
         warnings = [r for r in caplog.records if "[LINK-INPUTS-LARGE]" in r.getMessage()]
         errors = [r for r in caplog.records if "[LINK-INPUTS-OVERSIZE]" in r.getMessage()]
         assert len(warnings) == 1 and len(errors) == 3 and all(r.levelno == logging.ERROR for r in errors)
+
+    def test_each_edge_counts_once_per_run(self, caplog):
+        # Two curated edges of one subject share its src_uuid: both count; the same edge rewritten by a later batch
+        # of the run counts once, until the run's take.
+        client = _client()
+        row = {"src_uuid": "u1", "list": "link_facts", "entries": 513, "bytes": 100, "largest": 10}
+        with caplog.at_level(logging.WARNING, logger="neo4j_client"):
+            client._note_link_input_sizes([dict(row, trg_uuid="s1"), dict(row, trg_uuid="s2")])
+            client._note_link_input_sizes([dict(row, trg_uuid="s1")])
+        assert client.take_link_input_counts() == {"link_inputs_large": 2}
+        lines = [r.getMessage() for r in caplog.records if "[LINK-INPUTS-LARGE]" in r.getMessage()]
+        assert len(lines) == 2 and "to source s1" in lines[0] and "to source s2" in lines[1]
+        client._note_link_input_sizes([dict(row, trg_uuid="s1")])
+        assert client.take_link_input_counts() == {"link_inputs_large": 1}, "a new run counts it again"
 
     def test_nothing_to_note(self):
         client = _client()
@@ -314,3 +345,10 @@ class TestEventCapD5:
         assert cap(["0362", "362", "1.5", "-3"]) == ["362", "-3", "1.5"]
         assert cap(["9" * 19, "9" * 18, "10"]) == ["9" * 18, "10", "9" * 19]
         assert cap(["5", "40", "300"], 2) == ["300", "40"]
+
+    def test_the_sync_s_event_order_reads_ids_by_the_same_rule(self):
+        # spec D5, "every place agrees": the order of the re-read and settle paths (``_numeric_key``) takes an id as a
+        # number only with 1 to 18 ASCII digits; 19 digits and non-ASCII digits sort with the text ids.
+        ids = ["9" * 19, "\uff11\uff12", "10", "9" * 18, "abc", "2"]
+        assert sorted(ids, key=rm._numeric_key) == ["2", "10", "9" * 18, "9" * 19, "abc", "\uff11\uff12"]
+        assert [rm._numeric_key(i)[0] < (1 << 62) for i in ids] == [link_tlp._is_digits(i) for i in ids]

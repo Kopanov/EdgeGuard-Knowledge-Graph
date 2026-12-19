@@ -238,6 +238,25 @@ def test_the_single_write_and_the_cve_batch_carry_facts(client, raw_driver, sync
     assert _edges(raw_driver, "CVE", "cve_id", "CVE-2026-0102")["nvd"]["_facts"] == []
 
 
+def test_a_cve_fact_follows_its_attribute_to_another_feed(client, raw_driver, sync):
+    # S1-3 / S1-4.1 on the CVE batch: the sector fact moves with its attribute; the old edge keeps the other
+    # attribute's entry and fact, then goes when its last attribute moves.
+    cve = "CVE-2026-0104"
+    keep = _attr(13, "vulnerability", cve, tags=[_tag_of("nvd"), "sector:energy"])
+    move = _attr(14, "vulnerability", cve, tags=[_tag_of("nvd"), "sector:healthcare"])
+    _write(sync, raw_driver, [(keep, _event(82)), (move, _event(82))])
+    assert set(_edges(raw_driver, "CVE", "cve_id", cve)) == {"nvd"}
+    _write(
+        sync, raw_driver, [(_attr(14, "vulnerability", cve, tags=[_tag_of("misp"), "sector:healthcare"]), _event(82))]
+    )
+    edges = _edges(raw_driver, "CVE", "cve_id", cve)
+    assert [(f["a"], f["k"]) for f in edges["nvd"]["_facts"]] == [(_uuid(13), "energy")]
+    assert [(f["a"], f["k"], f["f"]) for f in edges["misp"]["_facts"]] == [(_uuid(14), "healthcare", "misp")]
+    _write(sync, raw_driver, [(_attr(13, "vulnerability", cve, tags=[_tag_of("misp"), "sector:energy"]), _event(82))])
+    edges = _edges(raw_driver, "CVE", "cve_id", cve)
+    assert set(edges) == {"misp"} and sorted(f["a"] for f in edges["misp"]["_facts"]) == [_uuid(13), _uuid(14)]
+
+
 def test_a_fact_whose_end_node_is_missing_stays(client, raw_driver, sync):
     v = "missing-end.it.example"
     _write(
@@ -352,6 +371,80 @@ def test_the_curated_claim_edge_has_exactly_its_form(client, raw_driver, sync):
             c=list(curated_source_ids()),
         ).single()["c"]
         assert listed == 0
+
+
+def _curated_listed(raw_driver):
+    """S1-4.6: the number of nodes that list a curated source in n.source."""
+    with raw_driver.session() as session:
+        return session.run(
+            "MATCH (n) WHERE any(s IN coalesce(n.source, []) WHERE s IN $c) RETURN count(n) AS c",
+            c=list(curated_source_ids()),
+        ).single()["c"]
+
+
+def test_an_attribute_of_a_curated_source_without_claims_writes_no_node_and_no_record(client, raw_driver, sync):
+    # S1-4.6 / 0.2.1 guard: an attribute tagged with a curated source whose comment holds no claims (hand-made or
+    # edited MISP data) writes no node, so n.source never lists the curated source and the curated edge never holds a
+    # record entry; claims that arrive later for the same subject keep the edge's exact form.
+    plain = _attr(40, "threat-actor", "example group 10", tags=[_tag_of(CURATED), "tlp:white"])
+    sync._process_event_attributes("178", _package_event(), [plain])
+    _label_all(raw_driver)
+    with raw_driver.session() as session:
+        assert session.run("MATCH (n:ThreatActor {name: 'example group 10'}) RETURN count(n) AS c").single()["c"] == 0
+    assert sync.stats["curated_source_items_skipped"] == 1 and _curated_listed(raw_driver) == 0
+    # the subject exists through a feed: the curated attribute without claims still adds no edge to the curated Source
+    _actor(sync, raw_driver, name="example group 10", n=41)
+    sync._process_event_attributes("178", _package_event(), [plain])
+    _label_all(raw_driver)
+    assert set(_edges(raw_driver, "ThreatActor", "name", "example group 10")) == {"misp"}
+    assert _curated_listed(raw_driver) == 0
+    # its claims arrive: the curated edge has exactly the claim edge's form (facts only, no record_tlps)
+    claimed = _package_attr(40, [{"p": "uses_technique", "o": "T1001", "id": "c1"}], name="example group 10")
+    sync._process_event_attributes("178", _package_event(), [claimed])
+    _label_all(raw_driver)
+    claim = _edges(raw_driver, "ThreatActor", "name", "example group 10")[CURATED]
+    assert set(claim) - {"_facts"} == CLAIM_PROPS and [f["k"] for f in claim["_facts"]] == ["T1001"]
+    assert _curated_listed(raw_driver) == 0
+
+
+def test_gc_r4c_a_ref_claim_and_a_bare_claim_on_one_curated_edge(client, raw_driver, sync):
+    # GC-R4C (curated facts): #1 the ATT&CK edge record X1 (white, event 21); #2 claim coreideas:c1 (green) and #3 a
+    # bare claim of the same source (no ref, green), two package attributes of one subject in event 31; #2' c1
+    # re-tagged amber+strict. The facts keep their own identities (r=[ref] and r=[]) and the curated edge's tlp is
+    # the strictest of its facts.
+    technique = 'misp-galaxy:mitre-attack-pattern="X - T1001"'
+    attack = _attr(50, "threat-actor", ACTOR, tags=[_tag_of("mitre_attck"), "tlp:white", technique])
+    _write(sync, raw_driver, [(attack, _event(21))])
+    ref = _package_attr(51, [{"p": "uses_technique", "o": "T1001", "id": "c1"}], tags=("tlp:green",))
+    bare = _package_attr(52, [{"p": "uses_technique", "o": "T1001"}], tags=("tlp:green",))
+    event = _package_event("31", tags=())
+    _write(sync, raw_driver, [(ref, event), (bare, event)])
+
+    def facts():
+        edges = _edges(raw_driver, "ThreatActor", "name", ACTOR)
+        return edges, sorted(
+            (f["a"], f["t"], f["k"], f["q"], tuple(f["r"]), f["l"], f["e"]) for f in edges[CURATED]["_facts"]
+        )
+
+    edges, got = facts()
+    assert got == [
+        (_uuid(51), "EMPLOYS_TECHNIQUE", "T1001", "C", (f"{CURATED}:c1",), "green", "31"),
+        (_uuid(52), "EMPLOYS_TECHNIQUE", "T1001", "C", (), "green", "31"),
+    ]
+    assert edges[CURATED]["tlp"] == "green"
+    attack_facts = [(f["a"], f["k"], f["l"], f["e"]) for f in edges["mitre_attck"]["_facts"]]
+    assert attack_facts == [(_uuid(50), "T1001", "white", "21")]
+    # #2' alone: c1 re-tagged amber+strict; the bare claim keeps its own fact and level
+    retagged = _package_attr(51, [{"p": "uses_technique", "o": "T1001", "id": "c1"}], tags=("tlp:amber+strict",))
+    _write(sync, raw_driver, [(retagged, event)])
+    edges, got = facts()
+    assert got == [
+        (_uuid(51), "EMPLOYS_TECHNIQUE", "T1001", "C", (f"{CURATED}:c1",), "amber+strict", "31"),
+        (_uuid(52), "EMPLOYS_TECHNIQUE", "T1001", "C", (), "green", "31"),
+    ]
+    assert edges[CURATED]["tlp"] == "amber+strict"
+    assert [(f["a"], f["l"]) for f in edges["mitre_attck"]["_facts"]] == [(_uuid(50), "white")], "the ATT&CK edge stays"
+    assert "record_tlps" not in edges[CURATED] and _curated_listed(raw_driver) == 0
 
 
 def test_checks_8_and_12b_pass_on_the_curated_edge(client, raw_driver, sync):
@@ -557,5 +650,47 @@ def test_the_sync_logs_no_marker_and_no_fact_or_entry_text(client, raw_driver, s
         if any(m in record.getMessage() for m in MARKERS + (name.lower(),))
         or '{"a":' in record.getMessage()
         or '"to":' in record.getMessage()
+    ]
+    assert leaks == [], "\n".join(map(str, leaks))
+
+
+def test_a_failed_write_logs_no_marker_and_no_name(client, raw_driver, sync, caplog):
+    # S1-T15, the failure paths (B3 rule 6): an amber node whose edge write fails (a stored entry that does not parse,
+    # so apoc.convert.fromJsonMap raises in the edge statement) and a record the writer refuses (a fact that is not
+    # JSON, D3). The failure lines name the node by its uuid and the attribute by its record key, never by the name,
+    # and print the error's class and code, never the server's message (which can quote the entry).
+    _title, desc, name = MARKERS
+    family = f"family {name}"
+    event = _event(303, ["tlp:amber"])
+    malware = _attr(37, "malware-type", family, tags=[_tag_of("misp"), "tlp:amber"], comment=desc)
+    sync._process_event_attributes("303", event, [malware])
+    _label_all(raw_driver)
+    with raw_driver.session() as session:
+        session.run(
+            "MATCH (:Malware {name: $n})-[r:SOURCED_FROM]->() SET r.record_tlps = r.record_tlps + [$bad]",
+            n=family.lower(),
+            bad=f'["{name} {desc}"]',
+        ).consume()
+    caplog.clear()
+    caplog.set_level(logging.DEBUG)
+    sync._process_event_attributes("303", event, [malware])
+    node = compute_node_uuid("Malware", {"name": family.lower()})
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith(("neo4j_client", "run_misp_to_neo4j"))]
+    assert any("SOURCED_FROM relationship error (terminal)" in m and node in m for m in lines), lines
+    assert any("[MERGE-RETURNED-FALSE] Malware" in m and _uuid(37) in m for m in lines), lines
+    # the refused record: a fact that is not JSON fails the write before anything is stored
+    bad_fact = {"a": _uuid(38), "t": "INDICATES", "to": "Malware", "k": "x", "q": "F", "f": "misp", "l": "amber"}
+    bad_fact.update(e="303", c=float("nan"))
+    refused = {"name": f"refused {name}", "tag": "misp", "source": ["misp"], "confidence_score": 0.5}
+    refused.update(records=[{"a": _uuid(38), "e": "303", "l": "amber", "r": []}], facts=[bad_fact])
+    assert client.merge_malware(refused, source_id="misp") is False
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith(("neo4j_client", "run_misp_to_neo4j"))]
+    refused_node = compute_node_uuid("Malware", {"name": f"refused {name}".lower()})
+    assert any("merge_node_with_source FAILED" in m and refused_node in m and "ValueError" in m for m in lines), lines
+    ours = [r for r in caplog.records if not (r.name == "neo4j" or r.name.startswith("neo4j."))]
+    leaks = [
+        (record.name, record.levelname, record.getMessage()[:160])
+        for record in ours
+        if any(m in record.getMessage() for m in MARKERS + (name.lower(),)) or '{"a":' in record.getMessage()
     ]
     assert leaks == [], "\n".join(map(str, leaks))

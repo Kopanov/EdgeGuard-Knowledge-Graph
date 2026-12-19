@@ -1320,7 +1320,7 @@ CALL (n, row) {{
     WHERE _cs.source_id IN [_g IN row.groups | _g.source] AND _c.link_facts IS NOT NULL
     WITH _c, _c.link_facts AS _l
     WHERE {sizes}
-    RETURN collect({{src_uuid: _c.src_uuid, list: "link_facts", entries: size(_l),
+    RETURN collect({{src_uuid: _c.src_uuid, trg_uuid: _c.trg_uuid, list: "link_facts", entries: size(_l),
         bytes: reduce(_b = 0, _x IN _l | _b + size(_x)),
         largest: reduce(_m = 0, _x IN _l | CASE WHEN size(_x) > _m THEN size(_x) ELSE _m END)}}) AS _sizes
 }}
@@ -1344,7 +1344,28 @@ def _link_input_sizes_return(rel_var: str) -> str:
              reduce(_m = 0, _x IN _li[1] | CASE WHEN size(_x) > _m THEN size(_x) ELSE _m END) AS _largest
         WHERE _entries > {link_records.LARGE_LIST_ENTRIES} OR _bytes > {link_records.MAX_LIST_BYTES}
             OR _largest > {link_records.MAX_ENTRY_BYTES}
-        RETURN {r}.src_uuid AS src_uuid, _list AS list, _entries AS entries, _bytes AS bytes, _largest AS largest"""
+        RETURN {r}.src_uuid AS src_uuid, {r}.trg_uuid AS trg_uuid, _list AS list, _entries AS entries,
+            _bytes AS bytes, _largest AS largest"""
+
+
+# Node keys that are public ids (a CVE id, an ATT&CK id), which a log line may print; any other key (a name, a value)
+# is printed as the node's uuid (2026-12-19, S1b, build spec B3 rule 6).
+_PUBLIC_ID_KEYS = frozenset({"cve_id", "mitre_id"})
+
+
+def _log_node_key(label: str, key_props: Mapping[str, Any]) -> str:
+    """How a log line names a node (B3 rule 6): ``cve_id=<id>`` / ``mitre_id=<id>`` for a node keyed by a public id,
+    else its uuid, never a name or a value whose tlp may not be open."""
+    if key_props and set(key_props) <= _PUBLIC_ID_KEYS:
+        return ", ".join(f"{k}={v}" for k, v in key_props.items())
+    return compute_node_uuid(label, dict(key_props))
+
+
+def _cypher_order(value: Any) -> bytes:
+    """Sort key that orders text as Neo4j orders strings (2026-12-19, S1b): by UTF-16 code unit, which differs from
+    Python's code-point order only for text beyond the Basic Multilingual Plane. A Python cut of a list the Cypher
+    also cuts with ``apoc.coll.sort`` (S1-6) then keeps the same items."""
+    return str(value).encode("utf-16-be")
 
 
 def _record_params(data: Mapping[str, Any]) -> Dict[str, List[str]]:
@@ -4870,7 +4891,7 @@ class Neo4jClient:
                     )
                     # 2026-12-19 (S1b, S1-6): a capped list keeps its sorted first N (strings first)
                     if prop in _ARRAY_ITEM_CAPS:
-                        out = sorted(dict.fromkeys(out), key=lambda v: (not isinstance(v, str), str(v)))
+                        out = sorted(dict.fromkeys(out), key=lambda v: (not isinstance(v, str), _cypher_order(v)))
                     out = out[:cap]
                 return out
 
@@ -4980,7 +5001,7 @@ class Neo4jClient:
                 logger.debug(
                     "MERGE %s(%s): promoting %s to node properties",
                     label,
-                    compute_node_uuid(label, key_props),
+                    _log_node_key(label, key_props),
                     list(params_extra.keys()),
                 )
 
@@ -5004,7 +5025,7 @@ class Neo4jClient:
                 if existing_record:
                     existing_conf = existing_record.get("existing_confidence")
                     existing_src = existing_record.get("existing_source")
-                    key_str = ", ".join(f"{k}={v}" for k, v in key_props.items())
+                    key_str = _log_node_key(label, key_props)  # S1b, B3 rule 6
                     if existing_conf is not None and confidence < existing_conf:
                         logger.info(
                             f"AUDIT: Keeping the higher confidence of {label}({key_str}): "
@@ -5137,14 +5158,15 @@ class Neo4jClient:
             # so the @retry_with_backoff outer layer or the calling
             # batch context can surface the failure rather than treat
             # it as a silent skip.
-            key_repr = ", ".join(f"{k}={v}" for k, v in key_props.items())
+            # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
+            code = getattr(e, "code", "")
             logger.error(
-                "merge_node_with_source FAILED for %s(%s) source=%s: %s: %s",
+                "merge_node_with_source FAILED for %s(%s) source=%s: %s%s",
                 label,
-                key_repr,
+                _log_node_key(label, key_props),
                 source_id,
                 type(e).__name__,
-                e,
+                f" [{code}]" if code else "",
             )
             return False
 
@@ -5349,14 +5371,15 @@ class Neo4jClient:
             # Since the result is read here, an execution error of this statement (a source timestamp
             # the server cannot convert, for one) reaches this line, and merge_node_with_source
             # returns this False without a line of its own.
-            key_repr = ", ".join(f"{k}={v}" for k, v in key_props.items())
+            # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
+            code = getattr(e, "code", "")
             logger.warning(
-                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s: %s",
+                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s%s",
                 label,
-                key_repr,
+                _log_node_key(label, key_props),
                 source_id,
                 type(e).__name__,
-                e,
+                f" [{code}]" if code else "",
             )
             return False
 
@@ -5366,11 +5389,12 @@ class Neo4jClient:
         entries, ``MAX_LIST_BYTES`` of text or with an entry above ``MAX_ENTRY_BYTES``: ERROR ``[LINK-INPUTS-OVERSIZE]``
         and the counter ``edgeguard_link_inputs_oversize_total{list}``; above ``LARGE_LIST_ENTRIES`` entries: WARNING
         ``[LINK-INPUTS-LARGE]`` and ``link_inputs_large`` (``take_link_input_counts``). The list is stored whole and
-        the write succeeds. Counts and the node uuid only."""
+        the write succeeds. Counts and uuids only. Each edge and list is logged and counted once between two
+        ``take_link_input_counts`` (once per run), however many writes of the run touch it."""
         counts: Dict[str, int] = self.__dict__.setdefault("_link_input_counts", {"link_inputs_large": 0})
-        seen: set = set()
+        seen: set = self.__dict__.setdefault("_link_input_seen", set())
         for row in rows or ():
-            key = (row.get("src_uuid"), row.get("list"))
+            key = (row.get("src_uuid"), row.get("trg_uuid"), row.get("list"))
             if key in seen:
                 continue
             seen.add(key)
@@ -5384,9 +5408,10 @@ class Neo4jClient:
                 or largest > link_records.MAX_ENTRY_BYTES
             ):
                 logger.error(
-                    "[LINK-INPUTS-OVERSIZE] SOURCED_FROM of node %s: %s holds %d entries, %d bytes (largest entry %d "
-                    "bytes), above its bound; stored whole, check 18f fails",
+                    "[LINK-INPUTS-OVERSIZE] SOURCED_FROM of node %s to source %s: %s holds %d entries, %d bytes "
+                    "(largest entry %d bytes), above its bound; stored whole, check 18f fails",
                     row.get("src_uuid"),
+                    row.get("trg_uuid"),
                     list_name,
                     entries,
                     size,
@@ -5399,8 +5424,9 @@ class Neo4jClient:
                         logger.debug("link-inputs-oversize metric increment failed", exc_info=True)
             elif entries > link_records.LARGE_LIST_ENTRIES:
                 logger.warning(
-                    "[LINK-INPUTS-LARGE] SOURCED_FROM of node %s: %s holds %d entries (above %d)",
+                    "[LINK-INPUTS-LARGE] SOURCED_FROM of node %s to source %s: %s holds %d entries (above %d)",
                     row.get("src_uuid"),
+                    row.get("trg_uuid"),
                     list_name,
                     entries,
                     link_records.LARGE_LIST_ENTRIES,
@@ -5411,6 +5437,7 @@ class Neo4jClient:
         ``link_inputs_large`` to its run's stats."""
         counts = dict(self.__dict__.get("_link_input_counts") or {"link_inputs_large": 0})
         self.__dict__["_link_input_counts"] = {"link_inputs_large": 0}
+        self.__dict__["_link_input_seen"] = set()
         return counts
 
     def merge_curated_claim_facts(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:

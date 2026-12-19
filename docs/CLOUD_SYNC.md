@@ -335,6 +335,14 @@ The common thread: uuid is the **portable identifier** that survives the
 choice of transfer mechanism. Pick the mechanism for cost/cadence
 reasons; the identifier is the same either way.
 
+Every mechanism above copies the whole graph or a part of it, so its output
+(an `apoc.export.*` file, a dump, a JSON export) is an internal copy: it holds
+the restricted nodes and links and, on each `SOURCED_FROM` edge, the two
+internal lists `record_tlps` and `link_facts`. Keep such a file where the
+graph itself is kept; never hand it to a partner. A hand-written export that
+reads edge properties leaves both lists out, as the recipes below do
+(`apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"])`).
+
 ---
 
 ## Recipes
@@ -826,7 +834,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph; Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact.
+- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact.
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.

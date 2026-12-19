@@ -260,6 +260,48 @@ def test_a_record_moved_to_another_feed_leaves_the_old_edge(client, raw_driver, 
     assert edges["alienvault_otx"]["misp_event_ids"] == ["91", "90"]
 
 
+def test_a_record_moved_to_another_feed_leaves_the_old_edge_on_the_single_write(client, raw_driver):
+    # S1-3 on merge_node_with_source: the record's prefix is stripped from the node's other item edges in the same
+    # statement; the old edge is recomputed from the record left, then deleted when it holds none.
+    data = {"name": "movefamily", "confidence_score": 0.5}
+    misp = dict(data, tag="misp", source=["misp"])
+    assert client.merge_malware(dict(misp, misp_event_id="93", records=[_record(13, 93, "amber")]), source_id="misp")
+    assert client.merge_malware(dict(misp, misp_event_id="94", records=[_record(14, 94, "white")]), source_id="misp")
+    tf = dict(data, tag="threatfox", source=["threatfox"])
+    assert client.merge_malware(
+        dict(tf, misp_event_id="93", records=[_record(13, 93, "amber", ["threatfox:9"])]), source_id="threatfox"
+    )
+    _label_all(raw_driver)
+    edges = _edges(raw_driver, "Malware", "name", "movefamily")
+    assert [m["a"] for m in edges["threatfox"]["_entries"]] == [_uuid(13)]
+    assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(14)]
+    assert (edges["misp"]["tlp"], edges["misp"]["misp_event_ids"]) == ("white", ["94"]), "recomputed"
+    assert client.merge_malware(dict(tf, misp_event_id="94", records=[_record(14, 94, "white")]), source_id="threatfox")
+    _label_all(raw_driver)
+    edges = _edges(raw_driver, "Malware", "name", "movefamily")
+    assert set(edges) == {"threatfox"}, "the old edge, left with no entry and no fact, is deleted"
+    assert [m["a"] for m in edges["threatfox"]["_entries"]] == [_uuid(13), _uuid(14)]
+
+
+def test_a_record_moved_to_another_feed_leaves_the_old_edge_on_the_cve_batch(client, raw_driver):
+    base = {"cve_id": "CVE-2024-0095", "confidence_score": 0.5, "description": "x"}
+    nvd = dict(base, tag="nvd", source=["nvd"])
+    records = [_record(15, 95, "amber"), _record(16, 96, "white")]
+    assert client.merge_cves_batch([(dict(nvd, misp_event_id="95", records=records), "nvd")]) == [True]
+    misp = dict(base, tag="misp", source=["misp"])
+    assert client.merge_cves_batch([(dict(misp, misp_event_id="95", records=records[:1]), "misp")]) == [True]
+    _label_all(raw_driver)
+    edges = _edges(raw_driver, "CVE", "cve_id", "CVE-2024-0095")
+    assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(15)]
+    assert [m["a"] for m in edges["nvd"]["_entries"]] == [_uuid(16)]
+    assert (edges["nvd"]["tlp"], edges["nvd"]["misp_event_ids"]) == ("white", ["96"]), "recomputed"
+    assert client.merge_cves_batch([(dict(misp, misp_event_id="96", records=records[1:]), "misp")]) == [True]
+    _label_all(raw_driver)
+    edges = _edges(raw_driver, "CVE", "cve_id", "CVE-2024-0095")
+    assert set(edges) == {"misp"}, "the old edge, left with no entry and no fact, is deleted"
+    assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(15), _uuid(16)]
+
+
 def test_an_old_edge_with_a_fact_left_stays_and_stores_null(client, raw_driver):
     data = {"indicator_type": "domain", "value": "facts.it.example", "confidence_score": 0.5}
     rec = _record(12, 92, "white")
@@ -297,7 +339,7 @@ def test_the_entries_hold_the_pulse_lists_and_the_record_dates(client, raw_drive
         "source_refs": ["alienvault_otx:p1"],
         "zone": ["energy", "global"],
         "pulse_malware_families": ["fam-b", "fam-a"],
-        "pulse_malware_actor_pairs": ["fam-a|actor-x"],
+        "pulse_malware_actor_pairs": ["fam-a::actor-x", "fam-b::actor-y::p1"],
         "several_actor_pulses": ["p1"],
     }
     dated = dict(
@@ -335,7 +377,7 @@ def test_the_entries_hold_the_pulse_lists_and_the_record_dates(client, raw_drive
     assert (m["fs"], m["ls"]) == ("2025-06-01T08:00:00Z", "2025-07-01T00:00:00Z")
     assert (m["pf"], m["pp"], m["sa"], m["r"], m["z"]) == (
         ["fam-a", "fam-b"],
-        ["fam-a|actor-x"],
+        ["fam-a::actor-x", "fam-b::actor-y::p1"],
         ["p1"],
         ["alienvault_otx:p1"],
         ["energy", "global"],
@@ -420,6 +462,28 @@ def test_gc_p_caps_two_arrival_orders_keep_the_same_items(client, raw_driver):
     assert {name: sorted(t) for name, t in kept.items()} == {
         n: expected for n in ("caps-a", "caps-b", "caps-c", "caps-d")
     }
+
+
+def test_gc_p_caps_text_beyond_the_basic_plane_keeps_the_same_items_in_any_order(client, raw_driver):
+    # Neo4j orders strings by UTF-16 code unit: U+1F600 (a surrogate pair, D83D) sorts before U+FF01, the reverse of
+    # Python's code-point order. The Python cut of an incoming list uses Neo4j's order, so one write of 257 names and
+    # the same names in two writes keep the same 256.
+    names = [f"a{n:03d}" for n in range(254)] + ["\uff01x", "\U0001f600x", "b"]
+    data = {"tag": "mitre_attck", "source": ["mitre_attck"], "confidence_score": 0.9}
+    assert client.merge_actor(dict(data, name="caps-e", uses_malware=names), source_id="mitre_attck")
+    first, second = [n for n in names if n != "\uff01x"], ["\uff01x"]
+    for half in (first, second):
+        assert client.merge_actor(dict(data, name="caps-f", uses_malware=half), source_id="mitre_attck")
+    _label_all(raw_driver)
+    with raw_driver.session() as session:
+        kept = {
+            r["name"]: sorted(r["m"])
+            for r in session.run(
+                "MATCH (a:ThreatActor) WHERE a.name IN ['caps-e', 'caps-f'] RETURN a.name AS name, a.uses_malware AS m"
+            ).data()
+        }
+    assert kept["caps-e"] == kept["caps-f"] and len(kept["caps-e"]) == 256
+    assert "\U0001f600x" in kept["caps-e"] and "\uff01x" not in kept["caps-e"] and "b" in kept["caps-e"]
 
 
 # --------------------------------------------------------------------------- D5: the event cap, Python = Cypher

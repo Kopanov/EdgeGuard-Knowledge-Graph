@@ -368,6 +368,63 @@ class TestCuratedClaimFacts:
         assert sync.neo4j.merge_curated_claim_facts.call_count == 1
         assert not sync.neo4j.merge_actor.called and not sync.neo4j.merge_node_with_source.called
 
+    def test_an_attribute_of_a_curated_source_without_claims_writes_no_node(self, sync, caplog):
+        # S1-4.6 guard: an attribute tagged with a curated source whose comment holds no claims is not a feed item;
+        # its node write would list the curated source in n.source and put a record on a curated edge (0.2.1).
+        plain = _attr(U2, "threat-actor", "Example Group 10", tags=[_tag_of(CURATED), "tlp:white"])
+        item, _rows = sync.parse_attribute(plain, _event("178", [_tag_of(CURATED)]))
+        assert item["curated"] is False and item["records"], "the parser still reads it as an item"
+        feed, _rows = sync.parse_attribute(
+            _attr(U1, "threat-actor", "Example Group 11", tags=[_tag_of("misp")]), _event("9")
+        )
+        sync.neo4j.merge_actor.return_value = True
+        with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+            sync.sync_to_neo4j([item, feed])
+        (call,) = sync.neo4j.merge_actor.call_args_list
+        assert call.args[0]["name"] == feed["name"], "only the feed item is written"
+        assert sync.stats["curated_source_items_skipped"] == 1
+        (line,) = [r for r in caplog.records if "without claims" in r.getMessage()]
+        assert line.levelno == logging.WARNING and U2 in line.getMessage()
+        assert "Example Group 10" not in caplog.text and "example group 10" not in caplog.text
+        # alone, nothing is written at all
+        sync.neo4j.reset_mock()
+        assert sync.sync_to_neo4j([item]) == (0, 0, [])
+        assert not sync.neo4j.merge_actor.called and sync.stats["curated_source_items_skipped"] == 2
+
+    def test_two_package_attributes_of_one_subject_in_one_event_both_write_their_claims(self, sync):
+        one, _ = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        attr = _attr(
+            U2,
+            "threat-actor",
+            "Example Group 7",
+            tags=[_tag_of(CURATED), "tlp:white"],
+            comment=_claims_comment([{"p": "uses_technique", "o": "T1005"}]),
+        )
+        two, _ = sync.parse_attribute(attr, _event("178", [_tag_of(CURATED)]))
+        (kept,) = rm._dedupe_parsed_items([one, two])
+        sync.neo4j.merge_curated_claim_facts.return_value = {}
+        sync.sync_to_neo4j([kept])
+        (call,) = sync.neo4j.merge_curated_claim_facts.call_args_list
+        assert [(row["a"], [f["k"] for f in row["facts"]]) for row in call.args[0]] == [
+            (U1, ["T1001"]),
+            (U2, ["T1005"]),
+        ]
+        assert rm.CURATED_COPIES_KEY not in kept, "the copies never reach a node write"
+
+    def test_a_curated_copy_of_a_feed_item_writes_its_claims_and_the_feed_node(self, sync):
+        feed, _ = sync.parse_attribute(
+            _attr(U2, "threat-actor", "Example Group 7", tags=[_tag_of("misp"), "tlp:white"]), _event("178")
+        )
+        package, _ = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        (kept,) = rm._dedupe_parsed_items([feed, package])
+        sync.neo4j.merge_curated_claim_facts.return_value = {}
+        sync.neo4j.merge_actor.return_value = True
+        sync.sync_to_neo4j([kept])
+        (call,) = sync.neo4j.merge_curated_claim_facts.call_args_list
+        assert [row["a"] for row in call.args[0]] == [U1]
+        (node,) = sync.neo4j.merge_actor.call_args_list
+        assert rm.CURATED_COPIES_KEY not in node.args[0], "never in the node write (raw_data)"
+
     def test_the_claim_logs_name_no_subject(self, caplog):
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             rm._curated_claim_rows(
@@ -387,6 +444,9 @@ class TestFactCounters:
             "curated_claims_unregistered_source",
             "curated_claims_subject_missing",
             "tool_sector_tag_rows_dropped",
+            "curated_source_items_skipped",
+            "curated_events_reread",
+            "curated_reread_incomplete",
         ):
             assert rm.MISPToNeo4jSync(neo4j_client=MagicMock()).stats[key] == 0
         sync.neo4j = MagicMock()
@@ -398,7 +458,8 @@ class TestFactCounters:
             sync._log_record_inputs()
         (rec,) = [r for r in caplog.records if "[LINK-FACTS]" in r.getMessage()]
         assert rec.levelno == logging.WARNING and rec.getMessage().endswith(
-            ": 2; curated claims whose subject is not in the graph: 3; tool sector tag rows not stored: 4"
+            ": 2; curated claims whose subject is not in the graph: 3; tool sector tag rows not stored: 4; curated "
+            "source attributes without claims (no node): 0"
         )
         caplog.clear()
         sync.stats.update(curated_claims_unregistered_source=0)
@@ -460,6 +521,50 @@ class TestCuratedReread:
         sync, calls, processed = _run_sync(monkeypatch, [], rows)
         assert sync.run(incremental=False) is True
         assert calls == [None] and [e for e, _ in processed] == ["1", "5"]
+
+    def test_a_truncated_re_read_listing_does_not_fail_the_windowed_run(self, monkeypatch, caplog):
+        sync, calls, processed = _run_sync(monkeypatch, [_row(1)], [_row(1), _row(7, ["EdgeGuard", _tag_of(CURATED)])])
+        listing = sync.fetch_edgeguard_events
+
+        def truncated(since=None, sector=None):
+            if since is None:
+                sync.stats["events_index_truncated"] = True
+            return listing(since=since, sector=sector)
+
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", truncated)
+        with caplog.at_level(logging.WARNING, logger="run_misp_to_neo4j"):
+            assert sync.run(incremental=True) is True
+        assert sync.stats["events_index_truncated"] is False and sync.stats["curated_reread_incomplete"] == 1
+        assert [e for e, _ in processed] == ["1", "7"], "the curated events it did list are read"
+        assert any("[CURATED-REREAD]" in r.getMessage() and "truncated" in r.getMessage() for r in caplog.records)
+
+    def test_a_failed_re_read_listing_does_not_fail_the_windowed_run(self, monkeypatch, caplog):
+        sync, calls, processed = _run_sync(monkeypatch, [_row(1)], [])
+        listing = sync.fetch_edgeguard_events
+
+        def failing(since=None, sector=None):
+            if since is None:
+                raise rm._MispFallbackHardError("listing failed")
+            return listing(since=since, sector=sector)
+
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", failing)
+        with caplog.at_level(logging.WARNING, logger="run_misp_to_neo4j"):
+            assert sync.run(incremental=True) is True
+        assert sync.stats["curated_reread_incomplete"] == 1 and [e for e, _ in processed] == ["1"]
+        assert any("_MispFallbackHardError" in r.getMessage() for r in caplog.records)
+
+    def test_a_truncated_window_still_fails_the_run(self, monkeypatch):
+        sync, calls, processed = _run_sync(monkeypatch, [_row(1)], [_row(1)])
+        listing = sync.fetch_edgeguard_events
+
+        def truncated_window(since=None, sector=None):
+            if since is not None:
+                sync.stats["events_index_truncated"] = True
+            return listing(since=since, sector=sector)
+
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", truncated_window)
+        assert sync.run(incremental=True) is False
+        assert sync.stats["events_index_truncated"] is True and sync.stats["curated_reread_incomplete"] == 0
 
     def test_the_re_read_logs_counts_and_event_ids_only(self, monkeypatch, caplog):
         sync, _calls, _processed = _run_sync(
