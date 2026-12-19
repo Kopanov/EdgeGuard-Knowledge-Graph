@@ -295,6 +295,8 @@ This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tr
 
 After every MISP→Neo4j sync (`edgeguard_neo4j_sync`) the following jobs run automatically in sequence.
 
+**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor) and `INDICATES` (Indicator → Malware, Indicator → CVE) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
+
 **Worker memory:** The sync task calls `run_misp_to_neo4j.sync_to_neo4j()`, which chunks merges by **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**). **`0`** or **`all`** = single Python-side pass (**OOM risk** on huge backfills). See [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) and [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync).
 
 ### 1. build_relationships
@@ -303,8 +305,9 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 
 | Relationship | Method | Confidence / properties |
 |-------------|--------|-------------------------|
-| `(Indicator)-[:INDICATES]->(Malware)` | Same OTX pulse (`pulse_id`) in the MISP→Neo4j sync (`match_type='otx_pulse'`, the pulse in `r.source_refs[]`), or `malware_family` name match in `build_relationships.py` Q9; there is no whole-event `misp_event_ids[]` co-occurrence query | **0.6** (`otx_pulse`) / **0.8** (`malware_family`) |
-| `(Indicator)-[:INDICATES]->(CVE)` | Same OTX pulse (`pulse_id`) in the MISP→Neo4j sync (not a `build_relationships` step): the indicator and the CVE are named in the same pulse, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_pulse'` |
+| `(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both, the pulse pairs the indicators' OTX records carry (only from a pulse whose actors are one actor), and the malware's threat-actor tag facts | **0.6** (`otx_pulse`) / the attribute's confidence (`misp_attribute_tag`) |
+| `(Indicator)-[:INDICATES]->(Malware)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both and the pulse families of the indicator's OTX records (`otx_pulse`), the family label of each of its records (`malware_family`, Q9), its malware tag facts; there is no whole-event `misp_event_ids[]` co-occurrence query | **0.6** (`otx_pulse`) / **0.8** (`malware_family`) |
+| `(Indicator)-[:INDICATES]->(CVE)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links the indicator and the CVE, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_pulse'` |
 | `(Indicator)-[:EXPLOITS]->(CVE\|Vulnerability)` | Indicator `cve_id` matches node `cve_id` | **1.0**, `match_type='cve_tag'` |
 | `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)` | `t.mitre_id IN a.uses_techniques` — **explicit STIX from MITRE bundle** (Q5); also one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and `REPORTS_TECHNIQUE`, Q5b) | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
 | `(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN m.uses_techniques` — **same STIX `uses` rows** (malware → attack-pattern) | **0.95** (`match_type='mitre_explicit'`) |
@@ -514,10 +517,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Link compiler (S2c): the sync no longer writes report-scoped relationship rows; the settle inside the sync task and `build_relationships` step 2d compile `ATTRIBUTED_TO` and both `INDICATES` kinds from the records (the relationship table names step 2d for all three).
 - 2026-11-30 — `EMPLOYS_TECHNIQUE` (Q5b): from the report links of one OTX report, not from `a.reported_techniques`.
 - 2026-11-28 — `EDGEGUARD_INCREMENTAL_LIMIT`: CISA ICS keeps its own cap because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said an advisory naming 200 or more CVEs would hold the cursor, which an item limit no longer does).
 - 2026-11-28 — MERGE examples: the label is `CVE`, the one EdgeGuard writes.

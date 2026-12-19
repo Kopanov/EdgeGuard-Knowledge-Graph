@@ -846,3 +846,32 @@ def test_the_closed_form_is_idempotent_on_its_fields():
     stored = {"sources": ["misp"], "source_refs": ["threatfox:9"], "misp_event_ids": ["3"], "tlp": "green"}
     once = link_tlp.closed_form(stored)
     assert link_tlp.closed_form(once) == once
+
+
+def _workflow(name: str) -> Dict[str, Any]:
+    import yaml
+
+    data = yaml.safe_load((TESTS.parent / ".github" / "workflows" / name).read_text())
+    data["on"] = data.pop(True, data.get("on"))  # YAML 1.1 reads the key "on" as true
+    return data
+
+
+def test_s2_13_the_fuzz_job_runs_200_per_kind_nightly_and_by_hand_never_on_a_pull_request():
+    """S2-13 (2026-12-19, S2c): a nightly and manual job runs the model test and the fuzz at 200 scenarios per
+    compiled kind; it is never triggered by a push or a pull request, and CI's integration step keeps the small
+    default (no scenario count set)."""
+    fuzz = _workflow("link-compiler-fuzz.yml")
+    assert set(fuzz["on"]) == {"schedule", "workflow_dispatch"}
+    (job,) = fuzz["jobs"].values()
+    step = next(s for s in job["steps"] if "pytest" in str(s.get("run", "")))
+    assert step["env"]["EDGEGUARD_LINK_FUZZ_SCENARIOS"] == "200"
+    assert step["env"]["EDGEGUARD_LINK_MODEL_SCENARIOS"] == "200"
+    assert step["env"]["EDGEGUARD_IT_NEO4J_REQUIRED"] == "1"
+    for name in ("tests/test_link_compiler_model_neo4j.py", "tests/test_link_compiler_fuzz_neo4j.py"):
+        assert name in step["run"], name
+    ci = _workflow("ci.yml")
+    assert "pull_request" in ci["on"]
+    for job in ci["jobs"].values():
+        for s in job.get("steps", []):
+            env = s.get("env") or {}
+            assert "EDGEGUARD_LINK_FUZZ_SCENARIOS" not in env and "EDGEGUARD_LINK_MODEL_SCENARIOS" not in env

@@ -377,6 +377,9 @@ def _fake_client(attack_rows, graph_rows, *, apply_exc=None):
         if "elementId(rep) AS report" in query:  # the report links a batch moves (2026-11-28)
             result.__iter__ = lambda s: iter([])
             return result
+        if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
+            result.__iter__ = lambda s: iter([])
+            return result
         if "apoc.refactor.mergeNodes" in query:
             if apply_exc is not None:
                 raise apply_exc

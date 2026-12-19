@@ -57,7 +57,7 @@ EdgeGuard is a **Graph-Augmented xAI Threat Intelligence System** for edge infra
 │                     Neo4j                                  │
 │  • Indicator, CVE, Malware, ThreatActor, Technique, …     │
 │  • ``zone`` and ``source`` as arrays on nodes               │
-│  • Report-scoped relationships (same OTX pulse) per event  │
+│  • Zone relationships per event; records on SOURCED_FROM   │
 └─────────────────────────┬───────────────────────────────────┘
                           │
                           ▼
@@ -71,7 +71,8 @@ EdgeGuard is a **Graph-Augmented xAI Threat Intelligence System** for edge infra
 │     (EMPLOYS/IMPLEMENTS_TECHNIQUE, otx_pulse 0.6),          │
 │     Actor/Malware pulse_ids, reported_techniques from the   │
 │     open OTX reports that name them (step 1c),              │
-│     malware_family name match → Malware (INDICATES, 0.8),   │
+│     step 2d: the link compiler's ATTRIBUTED_TO and INDICATES│
+│     (Malware, CVE) from the records over every start node,  │
 │     CVE-tag EXPLOITS, sector edges — no event co-occurrence │
 │  2. enrichment_jobs — Vulnerability↔CVE bridge, actor alias │
 │     merge, Malware twin merge, indicator aging, campaigns   │
@@ -84,11 +85,12 @@ EdgeGuard is a **Graph-Augmented xAI Threat Intelligence System** for edge infra
 **Airflow (the production path and the baseline path on every install)** — `dags/edgeguard_pipeline.py` calls `MISPToNeo4jSync().run()`:
 
 ```
-Collectors → MISP → [per MISP event] parse_attribute() → dedupe → cross-item edges (same event only)
+Collectors → MISP → [per MISP event] parse_attribute() → dedupe → zone edges (same event only)
               → sync_to_neo4j() (Python chunks) → create_misp_relationships_batch() (UNWIND batches) → Neo4j
+→ [after every event] report phase → settler → link compiler settle (ATTRIBUTED_TO, INDICATES)
 ```
 
-No STIX bundle is materialized on this path: each MISP attribute is parsed into EdgeGuard item dicts. **Report-scoped** relationships produced during sync are built from **one event’s item list only**, and inside it only between items that share the same OTX `pulse_id`: `Indicator → INDICATES → Malware`, `Indicator → INDICATES → CVE` (at most 50 CVEs per pulse; the `CVE` node is matched, never created) and `Malware → ATTRIBUTED_TO → ThreatActor` (the latter only when the pulse's actors are one actor; the aliases of one actor count as one, and the OTX collector marks a pulse naming several actors on every item of it, `several_actor_pulses`, or `several_actor_pulses_by_name` when it judged without the canonical reference: only the former is stored on `Indicator` nodes), `match_type='otx_pulse'`, confidence 0.6, `r.sources = ['alienvault_otx']`, the pulse in `r.source_refs[]` (`alienvault_otx:<pulse id>`). Items without a pulse id are never paired, and nothing is paired across the whole per-source, per-day event (see the `_build_cross_item_relationships` docstring in `run_misp_to_neo4j.py`). **Node** merges use Python-side chunks (`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`); **relationship** writes use **`EDGEGUARD_REL_BATCH_SIZE`** (default **500** definitions per UNWIND). Optional **`EDGEGUARD_DEBUG_GC`** enables `gc.collect()` after each node chunk (diagnostics; can hurt RAM on small workers).
+No STIX bundle is materialized on this path: each MISP attribute is parsed into EdgeGuard item dicts. The sync writes no report-scoped relationship rows: it stores each attribute's record (`record_tlps`) and tag facts (`link_facts`) on the item's `SOURCED_FROM` edge, and the link compiler (`src/link_compiler.py`, kinds in `src/link_kinds.py`) writes `Malware → ATTRIBUTED_TO → ThreatActor`, `Indicator → INDICATES → Malware` and `Indicator → INDICATES → CVE` from those records and the report links, at the end of the sync (the settle, over the nodes the run touched) and in `build_relationships.py` step 2d (over every start node). Nothing is paired across the whole per-source, per-day event, and no report-scoped pair is capped (see [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler"). **Node** merges use Python-side chunks (`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`); **relationship** writes use **`EDGEGUARD_REL_BATCH_SIZE`** (default **500** definitions per UNWIND). Optional **`EDGEGUARD_DEBUG_GC`** enables `gc.collect()` after each node chunk (diagnostics; can hurt RAM on small workers).
 
 **CLI / `run_pipeline.py` (development only)** — **`python src/run_pipeline.py`** runs the enabled collectors once into MISP and writes nothing to Neo4j; the MISP → Neo4j sync above is the one path from MISP into the graph. Its `--baseline`, `--fresh-baseline`, `--baseline-days` and `--stix-flow` exit with code 2: every baseline runs through the `edgeguard_baseline` DAG ([AIRFLOW_DAGS.md § One baseline path](AIRFLOW_DAGS.md#one-baseline-path)).
 
@@ -255,9 +257,9 @@ When data is pushed to MISP, it gets tagged with:
 | `EMPLOYS_TECHNIQUE` | ThreatActor / Campaign → Technique | Attribution — MITRE STIX **`uses`** → `uses_techniques` on actor (`match_type='mitre_explicit'`, 0.95); one OTX report that states the actor and the technique through its report links (`match_type='otx_pulse'`, 0.6, `build_relationships.py` step 5b; a report that is not open is in `restricted_refs`); a curated package's claim, written by the sync: the package's curated label and 0.85 on a link it creates, only its provenance on an existing link. |
 | `IMPLEMENTS_TECHNIQUE` | Malware / Tool → Technique | Capability — MITRE STIX **`uses`** → `uses_techniques` (`mitre_explicit`, 0.95); one OTX report that states the malware and the technique through its report links (`otx_pulse`, 0.6, step 6b); a malware's curated-package claim as for `EMPLOYS_TECHNIQUE`. MISP round-trip via **`MITRE_USES_TECHNIQUES:`** (`t` / `rt` / `pid`) → `build_relationships.py`. |
 | `USES_TECHNIQUE` | Indicator → Technique | Report — the OTX report the indicator came from lists the technique (not that the indicator executed it): pulse `attack_ids` inherited by each indicator of the pulse → `build_relationships.py` (`match_type='otx_attack_ids'`, 0.6, the confidence of every link from a pulse's ATT&CK ids). |
-| `ATTRIBUTED_TO` | Malware → ThreatActor | Same-OTX-pulse links from the sync and `build_relationships.py` step 2d (`match_type='otx_pulse'`, 0.6), only from a pulse whose actors are one actor (step 2d removes the same-pulse attributions that rest only on pulses naming several actors). No attribution is derived from whole-event co-occurrence. Actor/malware `aliases` survive the MISP round-trip via `alias:` tags. The exact match of a malware's own `attributed_to` claim against an actor's `name` or `aliases` (`match_type='exact'`, 1.0, step 2) writes nothing: no collector, sync path or merge writes `Malware.attributed_to`, so the step runs no query. |
-| `INDICATES` | Indicator → Malware | Same-OTX-pulse link from the sync (`match_type='otx_pulse'`, 0.6) and source-asserted `malware_family` match (`build_relationships.py` Q9, 0.8). No query links by whole-event `misp_event_ids[]` co-occurrence. |
-| `INDICATES` | Indicator → CVE | Same-OTX-pulse link from the sync (`match_type='otx_pulse'`, 0.6): the indicator and the CVE are named in the same pulse (at most 50 CVEs and 2,000 indicators per pulse; the pulse in `r.source_refs[]`). "Named in the same report", not an exploitation claim; the `CVE` node is matched by `cve_id`, never created by the link. |
+| `ATTRIBUTED_TO` | Malware → ThreatActor | The link compiler, from the records: an OTX report that links both, the pulse pairs the indicators carry, and the malware's threat-actor tag facts (`otx_pulse` 0.6, `misp_attribute_tag`), only from a pulse whose actors are one actor; written at the sync's settle and in `build_relationships.py` step 2d. No attribution is derived from whole-event co-occurrence. Actor/malware `aliases` survive the MISP round-trip via `alias:` tags. The exact match of a malware's own `attributed_to` claim against an actor's `name` or `aliases` (`match_type='exact'`, 1.0, step 2) writes nothing: no collector, sync path or merge writes `Malware.attributed_to`, so the step runs no query. |
+| `INDICATES` | Indicator → Malware | The link compiler, from the records: an OTX report that links both and the pulse families of the indicator's OTX records (`otx_pulse`, 0.6), the family label of each record (`malware_family`, 0.8) and the indicator's malware tag facts; written at the sync's settle and in `build_relationships.py` step 2d. No query links by whole-event `misp_event_ids[]` co-occurrence. |
+| `INDICATES` | Indicator → CVE | The link compiler, from an OTX report that links both (`match_type='otx_pulse'`, 0.6, no cap on a report's indicators or CVEs; the pulse in `r.source_refs[]`), at the sync's settle and in `build_relationships.py` step 2d. "Named in the same report", not an exploitation claim; the `CVE` node is matched by `cve_id`, never created by the link. |
 | `EXPLOITS` | Indicator → CVE/Vulnerability; ThreatActor / Malware → CVE | Indicator tagged with matching `cve_id` (`match_type='cve_tag'`, 1.0; no collector writes such a tag); never derived from event co-membership or a shared report. Actor and malware links come only from curated packages (the package's curated label, 0.85, on the link a claim creates; MATCH on existing nodes; each claim's level, the package's TLP level, in `r.claim_tlps`, and `r.tlp` the least level of the link's assertions, null for white or clear). |
 | `IN_TACTIC` | Technique → Tactic | MITRE ATT&CK tactic phases |
 | `SUBTECHNIQUE_OF` | Technique → Technique | Sub-technique → parent technique (MITRE dotted id) |
@@ -268,7 +270,7 @@ When data is pushed to MISP, it gets tagged with:
 | `RUNS` | ThreatActor → Campaign | Built by `enrichment_jobs.build_campaign_nodes()` for an actor with an `ATTRIBUTED_TO` or `USES_MALWARE` link to a malware with an active indicator (`r.evidence_types`, `src/campaign_evidence.py`); an indicator of a malware many actors share counts only through a link that a record reporting it cites; a campaign whose actor has no campaign evidence left is deleted with its links |
 | `PART_OF_CAMPAIGN` | Malware / Indicator → Campaign | Built by `enrichment_jobs.build_campaign_nodes()`; a type of its own because `PART_OF` is ResilMesh's asset hierarchy |
 
-On the links the sync and the relationship build add to, `sources` grows as a set (no duplicates on re-sync) and names open assertions only. Report links and campaign links replace their lists on every write, and the settler and steps 5b/6b move or remove a record whose level or report changed ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Levels of a link").
+On the links the sync and the relationship build add to, `sources` grows as a set (no duplicates on re-sync) and names open assertions only. Report links and campaign links replace their lists on every write, the link compiler writes each of its links whole from its records, and the settler and steps 5b/6b move or remove a record whose level or report changed ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Levels of a link").
 `imported_at` is set once on first creation (`ON CREATE SET`) and never overwritten.
 
 **Source-truthful timestamps on `SOURCED_FROM` edges:**
@@ -297,9 +299,9 @@ afterwards (`build_relationships.py`, the campaign and Vulnerability↔CVE
 links of `enrichment_jobs.py`) copy them from the subject node's
 per-source `SOURCED_FROM` edge or inherit them from the links they are
 built on (`src/relationship_provenance.py`; [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md),
-"Relationship provenance"). This includes the `INDICATES` (both the
-report-scoped and the family-match pattern), `EXPLOITS`, `TARGETS` and
-`AFFECTS` links. On the links the sync and the relationship build add to,
+"Relationship provenance"). This includes the `EXPLOITS`, `TARGETS` and `AFFECTS` links; the link
+compiler derives `ATTRIBUTED_TO` and `INDICATES` from their records
+(`relationship_provenance.derive_with`). On the links the sync and the relationship build add to,
 `r.misp_event_ids[]` accumulates via the
 `apoc.coll.toSet(coalesce + CASE)` pattern, the same shape as the node-level
 array, so a re-sync is idempotent; on a link built from records it holds the
@@ -538,6 +540,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Link compiler (S2c): `ATTRIBUTED_TO` and both `INDICATES` kinds are written by the link compiler from the records, at the sync's settle and in build step 2d; the sync no longer writes report-scoped rows (no per-pulse caps), and steps 9 and 9b are compiled in step 2d (their slots only log).
 - 2026-12-19 — `SOURCED_FROM`: the row names `record_tlps`, `link_facts` and `tlp`, the entries an item edge's lists follow, and the curated claim edge. Relationship lists: only the links the sync and the relationship build add to grow as sets; report and campaign links replace theirs, and `misp_event_ids` on a link built from records holds open events only.
 - 2026-11-30 — OTX node lists: a node's `reported_techniques` and `pulse_ids` come from the open OTX reports that name it (build step 1c); the sync no longer writes them. The post-sync diagram names step 1c.
 - 2026-11-30 — OTX technique links: steps 5b and 6b derive the `otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` links from the report links of one OTX report, not from `reported_techniques`, which stays in MISP (`rt`).

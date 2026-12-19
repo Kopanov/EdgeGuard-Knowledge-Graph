@@ -687,14 +687,15 @@ class TestTheDocs:
             ("`n.pulse_ids[]` on `Malware` / `ThreatActor` nodes: the ids of the open OTX pulses (white, clear or "
              "green) whose report names the node through its EdgeGuard report link",
              "never a tactic id or an invalid one",
-             "`build_relationships` step 1c writes them from the report links, before step 2d reads `pulse_ids`; the "
-             "sync no longer writes them",
+             # 2026-12-19 (S2c, follow-up e): no link writer reads the node lists; the link compiler reads the records
+             "`build_relationships` step 1c writes them from the report links; the sync no longer writes them, and no "
+             "link writer reads them (the link compiler reads the OTX records)",
              "A pulse that is not open adds nothing: a node never names a restricted pulse or the techniques it states",
              "Check 19c (`otx_node_report_lists`)",
              "step 2d takes as naming several actors both the pulses whose report links name several actors and the "
              "pulses marked there",
              "A pulse's actors are those its OTX report links with an EdgeGuard `REPORTS_ACTOR`, at any level",
-             "A pair without a pulse id is skipped when every pulse both nodes' `pulse_ids[]` share names several "
+             "A pair without a pulse id is dropped only when every pulse both nodes' OTX records cite names several "
              "actors",
              "the open pulses whose reports name it are in `n.pulse_ids[]` (build step 1c, from the report links)",
              # review findings 3 and 4: a held node's lists follow the report links too
@@ -771,6 +772,9 @@ class TestTheDocs:
         "a known limit to be closed by a per-pulse MISP record",
         "Actor/Malware → Technique from OTX pulse ids",
         "The pulses are step 2d's: those recorded on two or more actor nodes",
+        # 2026-12-19 (S2c, follow-up e): the bare-pair rule and step 2d read the OTX records, not the node lists
+        "before step 2d reads `pulse_ids`",
+        "both nodes' `pulse_ids[]` share",
         # the rules the review of 2026-11-30 replaced (findings 2 to 5)
         "Node properties keep the ids as the source gave them (`attack_ids`, `reported_techniques`, `uses_techniques`)",
         "keeps its stored lists",

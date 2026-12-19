@@ -28,7 +28,6 @@ import json
 import logging
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import MagicMock
 
@@ -674,7 +673,6 @@ def test_an_alias_merge_of_open_lists_stays_open_and_the_next_build_equals_the_r
     """L4-T9: the actor alias merge combines two nodes' open-only lists (``combine``): the union stays open-only; the
     next build writes the recompute (sorted) from the report links the merge moved."""
     import enrichment_jobs
-    import neo4j_client
 
     reference = {
         "schema_version": 1,
@@ -703,8 +701,9 @@ def test_an_alias_merge_of_open_lists_stays_open_and_the_next_build_equals_the_r
     _build(monkeypatch)
     assert _lists(raw_driver, "ThreatActor", "clop")[:2] == ([_pid(W)], ["T1566"])
     assert _lists(raw_driver, "ThreatActor", "cl0p")[:2] == ([_pid(W3)], ["T1059"]), "the amber A2 adds nothing"
-    res = enrichment_jobs.merge_alias_duplicate_actors(SimpleNamespace(driver=neo4j_client._TimeoutDriver(raw_driver)))
-    assert res["merged"] == 1 and res["errors"] == 0
+    # 2026-12-19 (S2c): the merge job compiles the link compiler's kinds after the merge, which needs a Neo4jClient
+    res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert res["merged"] == 1 and res["errors"] == 0 and res["link_compile_failed"] == 0
     pulses, techniques, _u = _lists(raw_driver, "ThreatActor", "clop")
     assert sorted(pulses) == sorted([_pid(W), _pid(W3)]) and sorted(techniques) == ["T1059", "T1566"]
     assert _pid(A2) not in pulses and "T1003" not in techniques, "the union of open-only lists stays open-only"
