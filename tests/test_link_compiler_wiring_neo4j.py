@@ -548,13 +548,19 @@ def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
     assert left["c"] == TOTAL_OWN - (0 if refused else lost), "no link outside the visit set is touched"
 
 
-@pytest.mark.parametrize("touched", ["an OTX actor", "a MISP-only malware"])
+@pytest.mark.parametrize(
+    "touched",
+    ["an OTX actor", "a MISP-only malware", "an OTX actor, no levels map", "a merge onto an OTX actor"],
+)
 def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(client, raw_driver, monkeypatch, touched):
     """K5's plan-pass scope (2026-12-19, S2c, owner decision; the deviation from 0.6.1.4 / 0.7.4): 100 own
-    ``ATTRIBUTED_TO`` links no record states, share 0.05 and floor 0. A run that touched an OTX input of the kind (an
-    actor's OTX record) visits the whole kind: the plan counts its 100 lost links, the guard refuses (closed, not
-    deleted) and the settle fails. A run that touched only a malware without an OTX edge keeps the narrow visit set:
-    its one lost link is deleted (1 <= 0.05 x 100) and the settle succeeds."""
+    ``ATTRIBUTED_TO`` links no record states, share 0.05 and floor 0. A sync run that touched an OTX input of the kind
+    (an actor's OTX record) visits the whole kind: the plan counts its 100 lost links, the guard refuses (closed, not
+    deleted) and the settle fails. The same run without a levels map closes its visit set, so every own link of the
+    kind (the failure's reach follows the whole-kind visit; an owner question). A run that touched only a malware
+    without an OTX edge keeps the narrow visit set: its one lost link is deleted (1 <= 0.05 x 100) and the settle
+    succeeds. The compile after a merge onto that OTX actor is no sync run: it keeps the narrow lookups and visits no
+    malware (the actor has no own link)."""
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0.05")
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
     world = World()
@@ -571,10 +577,26 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
         "CREATE (m)-[:ATTRIBUTED_TO {edgeguard_managed: true, sources: ['misp'], misp_event_ids: ['1']}]->(a)",
     )
     assert len(own(raw_driver, K5)) == 100
+    if touched == "a merge onto an OTX actor":
+        (ax,) = _run(raw_driver, f"MATCH (a:ThreatActor:{LABEL} {{uuid: 'ax'}}) RETURN elementId(a) AS id")
+        results = {lc.get_kind(K5).label: r for r in lc.compile_after_merge(client, "ThreatActor", [ax["id"]], {})}
+        k5 = results[lc.get_kind(K5).label]
+        assert k5.ok and k5.stats["nodes"] == 0, "the narrow lookups: no malware reaches the actor"
+        assert len(own(raw_driver, K5)) == 100 and not [p for p in own(raw_driver, K5).values() if p.get("tlp")]
+        return
     start = lc.read_run_start(client)
-    touch(raw_driver, ["ax"] if touched == "an OTX actor" else ["m0"])
-    result = settle(client, start)
+    touch(raw_driver, ["m0"] if touched == "a MISP-only malware" else ["ax"])
+    if touched == "an OTX actor, no levels map":
+        result = lc.settle_kinds(client, None, run_start=start, report_phase_failed={})
+    else:
+        result = settle(client, start)
     k5 = by_kind(result)[K5]
+    if touched == "an OTX actor, no levels map":
+        assert not k5.ok and not result.ok and k5.stats["nodes"] == 100
+        assert k5.stats["closed"] == 100 and all(p.get("tlp") for p in own(raw_driver, K5).values()), (
+            "every own link of the kind"
+        )
+        return
     assert k5.stats["own"] == 100, "the denominator is every own link of the kind"
     if touched == "an OTX actor":
         assert k5.stats["nodes"] == 100 and k5.stats["lost"] == 100, "the whole kind, its lost links counted"

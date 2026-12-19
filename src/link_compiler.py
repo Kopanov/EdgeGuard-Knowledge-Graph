@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from link_records import ENTRY_FORM, is_entry_parse_error
+from link_records import ENTRY_FORM, SOURCED_REMOVED_AT, is_entry_parse_error
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -789,10 +789,10 @@ def _run_entries(client: Any, spec: "LinkKind", statement: str, params: Dict[str
     """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
     accepted follow-up b). When it fails on a ``record_tlps`` or ``link_facts`` entry it cannot parse
     (``link_records.is_entry_parse_error``), it is read again over the entries of ``link_records.ENTRY_FORM`` only
-    (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and its refs read as missing
-    (amber) through the levels map, which skips it the same way. The entries skipped on the batch's start nodes are
-    counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``). Any
-    other error, or a failure of the second read, is raised."""
+    (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and the refs of its edge read red
+    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way.
+    The entries skipped on the batch's start nodes are counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the
+    metric (``link_tlp.note_malformed_entries``). Any other error, or a failure of the second read, is raised."""
     try:
         return _run(client, statement, params)
     except Exception as e:  # noqa: BLE001 - only a parse error is read again
@@ -1167,15 +1167,24 @@ def read_run_start(client: Any) -> Any:
 @dataclass(frozen=True)
 class Touched:
     """The settle's touched nodes (0.7.2), element ids: ``nodes`` per label (a ``SOURCED_FROM`` edge written at or
-    after the run start, refs that include a changed or missing report ref, an end of a report link of ``reports``),
-    ``created`` per label (``first_imported_at`` at or after the run start), ``reports`` (the report nodes whose level
-    changed or whose links the run wrote or deleted) and ``report_refs`` (their refs, those of deleted reports
-    included: the own links that cite one are visited)."""
+    after the run start, a ``SOURCED_FROM`` edge a write deleted since then (``removed``), refs that include a changed
+    or missing report ref, an end of a report link of ``reports``), ``created`` per label (``first_imported_at`` at or
+    after the run start), ``reports`` (the report nodes whose level changed or whose links the run wrote or deleted)
+    and ``report_refs`` (their refs, those of deleted reports included: the own links that cite one are visited).
+
+    ``removed`` per label (2026-12-19, S2c; 0.7.2 "nodes whose edge the run deleted"): the nodes whose
+    ``SOURCED_FROM`` edge a write deleted at or after the run start (``SOURCED_REMOVED_AT``: a record moved to another
+    feed by a ``source:`` tag edit, a curated claim withdrawn); they are in ``nodes`` too. The deleted edge's feed is
+    not kept. ``sync_run`` (2026-12-19, S2c): the touched nodes of a sync run (``read_touched``); the compile after a
+    merge builds its own (false), so a kind's lookup that widens for the sync's settle only (``ATTRIBUTED_TO``, owner
+    decision) keeps its narrow visit set there."""
 
     nodes: Mapping[str, frozenset] = field(default_factory=dict)
     created: Mapping[str, frozenset] = field(default_factory=dict)
     reports: frozenset = frozenset()
     report_refs: frozenset = frozenset()
+    removed: Mapping[str, frozenset] = field(default_factory=dict)
+    sync_run: bool = False
 
     def of(self, label: str, *, created: bool = False) -> frozenset:
         """The touched nodes of *label*, with the nodes created in the run when *created*."""
@@ -1213,7 +1222,8 @@ def _label_rows(rows: Iterable[Mapping[str, Any]], into: Dict[str, set]) -> None
 
 def touched_statements(labels: Sequence[str], created: Sequence[str]) -> Dict[str, str]:
     """The reads of ``read_touched`` (0.7.2), by name: ``written`` (a ``SOURCED_FROM`` edge written at or after
-    ``$run_start``), ``refs`` (an edge whose ``source_refs`` hold a ref of ``$refs``), ``reports`` (the report nodes of
+    ``$run_start``), ``removed`` (``SOURCED_REMOVED_AT`` at or after ``$run_start``: a ``SOURCED_FROM`` edge a write
+    deleted), ``refs`` (an edge whose ``source_refs`` hold a ref of ``$refs``), ``reports`` (the report nodes of
     ``$report_refs``) and their ``ends``, and ``created`` (``first_imported_at`` at or after ``$run_start``). Each
     returns ``labels`` (those of *labels*) and ``id``, or ``id`` for the reports."""
     pick = "[_lc_l IN labels(n) WHERE _lc_l IN $labels] AS labels, elementId(n) AS id"
@@ -1223,6 +1233,13 @@ def touched_statements(labels: Sequence[str], created: Sequence[str]) -> Dict[st
         "written": (
             "MATCH (n)-[_lc_sf:SOURCED_FROM]->(:Source) WHERE _lc_sf.updated_at >= $run_start "
             f"WITH DISTINCT n WHERE {has_label} RETURN {pick}"
+        ),
+        "removed": (
+            "CALL () { "
+            + " UNION ".join(f"MATCH (n:{lbl}) WHERE n.{SOURCED_REMOVED_AT} >= $run_start RETURN n" for lbl in labels)
+            + f" }} RETURN {pick}"
+            if labels
+            else "RETURN null AS id LIMIT 0"
         ),
         "refs": (
             "MATCH (n)-[_lc_sf:SOURCED_FROM]->(:Source) WHERE _lc_sf.source_refs IS NOT NULL "
@@ -1261,8 +1278,13 @@ def read_touched(
     statements = touched_statements(labels, created_labels)
     nodes: Dict[str, set] = {label: set() for label in labels}
     created: Dict[str, set] = {label: set() for label in created_labels}
+    removed: Dict[str, set] = {label: set() for label in labels}
     base = {"labels": labels, "run_start": run_start}
     _label_rows(_run(client, statements["written"], base), nodes)
+    if labels:
+        _label_rows(_run(client, statements["removed"], base), removed)
+        for label, ids in removed.items():
+            nodes[label].update(ids)
     ref_list = sorted({str(r) for r in refs if r})
     if ref_list:
         _label_rows(_run(client, statements["refs"], {**base, "refs": ref_list}), nodes)
@@ -1281,6 +1303,8 @@ def read_touched(
         created={k: frozenset(v) for k, v in created.items()},
         reports=frozenset(reports),
         report_refs=frozenset(report_list),
+        removed={k: frozenset(v) for k, v in removed.items() if v},
+        sync_run=True,
     )
 
 
@@ -1593,10 +1617,11 @@ def compile_after_merge(
 ) -> List[CompileResult]:
     """The compile after an alias or twin merge of *label* nodes (S2-14, 0.8): per kind of ``merged_kinds(label)``, a
     pass over the merged nodes (*canonicals*, element ids: the visit set of a touched node of *label*, ``visit_set``,
-    with the kind's lookups) and the start nodes of their former own links (*starts*, per kind label). The levels map
-    and the kind's per-run values are read first; a kind that cannot start closes the own links of what it has
-    (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a failure of the graph:
-    each result says it (``ok``)."""
+    with the kind's lookups; not a sync run's touched nodes, so ``ATTRIBUTED_TO`` keeps its narrow lookups here, not
+    the whole kind of the sync's settle: 2026-12-19, S2c) and the start nodes of their former own links (*starts*, per
+    kind label). The levels map and the kind's per-run values are read first; a kind that cannot start closes the own
+    links of what it has (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a
+    failure of the graph: each result says it (``ok``)."""
     specs = merged_kinds(label)
     nodes = frozenset(str(x) for x in canonicals if x)
     touched = Touched(nodes={label: nodes})

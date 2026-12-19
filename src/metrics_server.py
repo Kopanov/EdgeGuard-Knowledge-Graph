@@ -757,8 +757,8 @@ def record_link_inputs_oversize(list_name: str) -> None:
 
 # 2026-12-19 (S2c, the owner's accepted follow-up b): record or fact entries a whole-graph read of the link compiler
 # skipped because they are not of the entry form (``link_records.ENTRY_FORM``; [LINK-ENTRIES-MALFORMED]): the levels
-# map (the refs of their edges then read as missing, amber) and the per-pass reads of the kinds. Check 18f names the
-# edges. ``read``: one of ``_LINK_ENTRY_READS``.
+# map (the refs of their edges then read red, owner decision 2026-12-19) and the per-pass reads of the kinds. Check 18f
+# names the edges. ``read``: one of ``_LINK_ENTRY_READS``.
 LINK_ENTRIES_MALFORMED = Counter(
     "edgeguard_link_entries_malformed_total",
     "Record or fact entries (SOURCED_FROM record_tlps, link_facts) a read of the link compiler skipped because they "

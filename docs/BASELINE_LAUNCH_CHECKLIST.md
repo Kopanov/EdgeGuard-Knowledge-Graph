@@ -316,8 +316,8 @@ clearing:
    release is not supported. Its `ATTRIBUTED_TO` Malware → ThreatActor and `INDICATES`
    links were written by the old writers, so the link compiler's removal guard refuses
    the first settle or build that would rewrite them (RUNBOOK § "Link compiler"), and no
-   later run repairs it. Deploy, then continue with steps 1–5 here (snapshot, wipe and
-   re-feed in one command).
+   later run repairs it. Finish the deploy checks of this step below, then continue with
+   steps 1–5 here (snapshot, wipe and re-feed in one command).
    With the monitoring stack running, restart Prometheus after an update that changes `prometheus/alerts.yml`: `docker compose -f docker-compose.yml -f docker-compose.monitoring.yml restart prometheus`. The file is mounted on its own, so neither the recreate above nor `/-/reload` loads the new rules ([docs/PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md)).
    The `api` and `graphql` images contain `src/` (the `Dockerfile` copies it at build
    time), so rebuilding only the Airflow image (built on `apache/airflow:3.3.2-python3.12`)
@@ -800,7 +800,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Link compiler (S2c): this release needs a wipe and a fresh baseline (step 0: a kept graph is not supported; the kept-graph full-sync note is gone); 18a fails an R entry only when it is more open than its report's level (an equal or stricter one passes). 13b reads the several-actor marks from the indicators' OTX records, as the compiler does (it read the node list, which only grows). 18e expects 0 defects for `ATTRIBUTED_TO` Malware → ThreatActor and both `INDICATES` kinds after a fresh baseline (the compiler is their only writer). 13b judges every EdgeGuard `ATTRIBUTED_TO` link, reads both ref lists and fails on a missing count; 10a6 reads the report a link cites from both lists.
+- 2026-12-19 — Link compiler (S2c): this release needs a wipe and a fresh baseline (step 0: a kept graph is not supported; the kept-graph full-sync note is gone; step 0's deploy checks come before steps 1–5); 18a fails an R entry only when it is more open than its report's level (an equal or stricter one passes). 13b reads the several-actor marks from the indicators' OTX records, as the compiler does (it read the node list, which only grows). 18e expects 0 defects for `ATTRIBUTED_TO` Malware → ThreatActor and both `INDICATES` kinds after a fresh baseline (the compiler is their only writer). 13b judges every EdgeGuard `ATTRIBUTED_TO` link, reads both ref lists and fails on a missing count; 10a6 reads the report a link cites from both lists.
 - 2026-12-19 — Record inputs (18f): the sync now writes `record_tlps` and `link_facts`, so the check is exercised; it also flags an unknown key, a value of the wrong type, an inner list not sorted or with a repeat, and an optional list stored as `[]`.
 - 2026-12-19 — Links match their records (S2b): new row for 18e `links_match_their_records` (the links of the three compiled kinds against the compiler's derive, read only; defects until the compiler writes these kinds).
 - 2026-12-11 — Record inputs: new row for 18f `link_inputs_well_formed` (the entries of `SOURCED_FROM.record_tlps` and `SOURCED_FROM.link_facts`; not exercised until the sync writes them); 18c reads the stating reports when a cited report level is above white (it read them only for a link citing a ref of the levels map).

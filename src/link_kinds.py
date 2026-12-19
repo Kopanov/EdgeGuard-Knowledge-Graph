@@ -512,8 +512,9 @@ def tolerant_rows(
     the plain read; when it fails on an entry it cannot parse (``link_records.is_entry_parse_error``), *tolerant*, the
     same read over the entries of ``link_records.ENTRY_FORM`` only, and *count*, the entries it skipped (a WARNING
     ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric, ``link_tlp.note_malformed_entries``). Any other error, or a
-    failure of the second read, is raised: the plan pass fails (0.8). The skipped entries' refs read as missing
-    (amber) through the levels map, which skips them the same way."""
+    failure of the second read, is raised: the plan pass fails (0.8). The refs of the skipped entries' edges read red
+    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips them the same
+    way."""
     try:
         return lc._run(client, fast, params)
     except Exception as e:  # noqa: BLE001 - only a parse error is read again
@@ -677,9 +678,14 @@ def _names(client: Any, ids: List[str]) -> List[str]:
 
 def k5_otx_inputs_touched(client: Any, touched: lc.Touched) -> bool:
     """Whether the run touched an OTX input of K5 (2026-12-19, S2c, owner decision): an OTX report ref
-    (``touched.report_refs``), or an indicator, actor or malware (created ones included) with an OTX item edge.
-    Raises on a failed read."""
+    (``touched.report_refs``: a ref whose report changed or whose links the run wrote or deleted, and every OTX ref
+    without a report node, which the sync passes on every run), an indicator, actor or malware whose
+    ``SOURCED_FROM`` edge a write deleted in the run (``touched.removed``: the deleted edge's feed is not kept, so it
+    may have been the OTX edge a ``source:`` tag edit emptied), or an indicator, actor or malware (created ones
+    included) with an OTX item edge. Raises on a failed read."""
     if any(ref.startswith(OTX_REPORT_REF_PREFIX) for ref in touched.report_refs):
+        return True
+    if any(touched.removed.get(label) for label in ("Indicator", "ThreatActor", "Malware")):
         return True
     ids = sorted(
         touched.of("Indicator", created=True)
@@ -696,12 +702,15 @@ def k5_otx_inputs_touched(client: Any, touched: lc.Touched) -> bool:
 def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
     """K5's start nodes the settle reaches through lookups (0.5.10, 0.7.2).
 
-    2026-12-19 (S2c, owner decision): when the run touched an OTX input of the kind (``k5_otx_inputs_touched``) and the
-    per-run values were read, every start node of the kind (``link_compiler.outer_statement``, as the build reads
-    them): the pair table and the several-actor set are whole-graph values that one record, one actor or one pulse can
-    change for any malware, so the settle compiles the whole kind and its plan pass counts the lost links over it (a
-    refused removal fails the settle, 0.8). This is a recorded deviation from "a daily settle never reads a whole kind"
-    (0.6.1.4, 0.7.4). Otherwise the narrow lookups below: the malware of the pair-table rows that name
+    2026-12-19 (S2c, owner decision): in the sync's settle (``touched.sync_run``), when the run touched an OTX input
+    of the kind (``k5_otx_inputs_touched``) and the per-run values were read, every start node of the kind
+    (``link_compiler.outer_statement``, as the build reads them): the pair table and the several-actor set are
+    whole-graph values that one record, one actor or one pulse can change for any malware, so the settle compiles the
+    whole kind and its plan pass counts the lost links over it (a refused removal fails the settle, 0.8). The visit
+    set is also what a failing kind closes (``fail_kind``, a failed plan pass), so such a failure closes every own
+    link of the kind. This is a recorded deviation from "a daily settle never reads a whole kind" (0.6.1.4, 0.7.4).
+    The compile after a merge (``link_compiler.compile_after_merge``, ``sync_run`` false) and every run that touched
+    no OTX input keep the narrow lookups below: the malware of the pair-table rows that name
     a touched indicator, a touched or created actor, or an affected pid; for each affected pid, the ends of its report's
     ``REPORTS_MALWARE`` links, the malware whose OTX records cite it and the start nodes of own links that cite its
     ref; the malware whose facts name a created actor. The affected pids: those of the OTX reports the run relinked or
@@ -712,7 +721,7 @@ def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     when the run touched an indicator or an actor, the start nodes of every own link that carries an OTX assertion
     (``link_compiler.visit_feed_statement``): every pair-table row is an OTX assertion, so the kind closes every link
     a touched record could have stated, a pair without a pulse id included. Raises on a failed read."""
-    if values is not None and k5_otx_inputs_touched(client, touched):
+    if touched.sync_run and values is not None and k5_otx_inputs_touched(client, touched):
         return _ids(client, lc.outer_statement(lc.get_kind(K5)), {"k5_pairs": values.get("k5_pairs") or {}})
     indicators = sorted(touched.of("Indicator"))
     actors = touched.of("ThreatActor", created=True)

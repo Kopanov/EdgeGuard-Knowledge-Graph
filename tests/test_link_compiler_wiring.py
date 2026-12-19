@@ -27,6 +27,7 @@ for _p in (ROOT / "src", ROOT / "tests"):
 
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -187,6 +188,28 @@ def _ok_compile(calls):
     return compile_kind
 
 
+def test_the_touched_read_takes_the_nodes_whose_edge_a_write_deleted():
+    """0.7.2 (2026-12-19, S2c): a node whose ``SOURCED_FROM`` edge a write deleted since the run start (its
+    ``sourced_removed_at``) is touched, and kept apart in ``removed``; the read marks itself a sync run's."""
+    sent: List[Any] = []
+
+    class Reads:
+        def run_strict(self, query, params=None):
+            sent.append((query, params))
+            if f"n.{link_records.SOURCED_REMOVED_AT} >= $run_start" in query:
+                return [{"labels": ["Indicator"], "id": "i-moved"}]
+            return []
+
+    touched = lc.read_touched(Reads(), COMPILED, "2026-12-19T00:00:00Z")
+    assert touched.removed == {"Indicator": frozenset({"i-moved"})}
+    assert "i-moved" in touched.of("Indicator") and touched.sync_run is True
+    (query, params) = next(x for x in sent if link_records.SOURCED_REMOVED_AT in x[0])
+    assert params["run_start"] == "2026-12-19T00:00:00Z"
+    labels, _created = lc._declared(COMPILED)
+    assert all(f"MATCH (n:{label}) WHERE n.sourced_removed_at >= $run_start" in query for label in labels)
+    assert lc.Touched().sync_run is False, "a Touched built by hand (the merge's) is not a sync run's"
+
+
 class TestS2T13SettleFailures:
     LEVELS = link_tlp.LinkLevels({}, {"alienvault_otx": [], "cisa_ics": []}, ())
 
@@ -239,14 +262,20 @@ class TestS2T13SettleFailures:
         # 2026-12-19 (S2c): no retry of a read that cannot have a run start.
         assert "[LINK-COMPILE-RETRY]" not in caplog.text and caplog.text.count("[LINK-TLP-FAILED]") == 1
 
-    def test_the_settle_times_its_touched_read_and_itself(self, monkeypatch):
-        calls: List[str] = []
-        sync = _settled_sync(_Client(calls), monkeypatch, _ok_compile(calls))
-        sync._settle_compiled_kinds(self.LEVELS, [], [])
-        assert isinstance(sync.stats["link_compile_touched_seconds"], float)
-        assert sync.stats["link_compile_touched_seconds"] >= 0.0
+    def test_the_settle_times_its_touched_read_and_itself(self, monkeypatch, caplog):
+        # 2026-12-19 (S2c): a clock that moves half a second per read, so a time left at its 0.0 default fails.
+        ticks = iter(range(100_000))
+        monkeypatch.setattr(lc.time, "monotonic", lambda: next(ticks) * 0.5)
         result = lc.settle_kinds(_Client([]), self.LEVELS, run_start="t")
-        assert 0.0 <= result.touched_seconds <= result.seconds
+        assert 0.0 < result.touched_seconds < result.seconds
+        calls: List[str] = []
+        sync, _double = self._sync_with_settler(monkeypatch, calls)
+        with caplog.at_level("INFO"):
+            sync._settle_link_tlp()
+        touched, total = sync.stats["link_compile_touched_seconds"], sync.stats["link_tlp_settle_seconds"]
+        assert isinstance(touched, float) and isinstance(total, float)
+        assert 0.0 < touched < total, (touched, total)
+        assert f"; touched read {touched:.2f} s; settle {total:.2f} s" in caplog.text
 
     def _sync_with_settler(self, monkeypatch, calls, failing_label=None):
         from test_link_tlp import _SettlerDouble

@@ -1199,8 +1199,9 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             SET {o}.record_tlps = [_rt IN [{kept}] | CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]
             SET {recomputed},
                 {o}.updated_at = datetime()
-            WITH {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
+            WITH {node_var}, {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
             DELETE {o}
+            SET {node_var}.{link_records.SOURCED_REMOVED_AT} = datetime()
         }}"""
 
 
@@ -1260,8 +1261,9 @@ def _strip_other_fact_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             SET {f}.tlp = CASE WHEN {f}.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
                     THEN {_facts_level(f)} ELSE {f}.tlp END,
                 {f}.updated_at = datetime()
-            WITH {f} WHERE {f}.record_tlps IS NULL AND {f}.link_facts IS NULL
+            WITH {node_var}, {f} WHERE {f}.record_tlps IS NULL AND {f}.link_facts IS NULL
             DELETE {f}
+            SET {node_var}.{link_records.SOURCED_REMOVED_AT} = datetime()
         }}"""
 
 
@@ -1297,9 +1299,10 @@ CALL (n, row) {{
     SET _fo.tlp = CASE WHEN _fo.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
             THEN {_facts_level("_fo")} ELSE _fo.tlp END,
         _fo.updated_at = datetime()
-    WITH _fo, _fsrc
+    WITH n, _fo, _fsrc
     WHERE _fo.record_tlps IS NULL AND _fo.link_facts IS NULL AND NOT _fsrc.source_id IN [_g IN row.groups | _g.source]
     DELETE _fo
+    SET n.{link_records.SOURCED_REMOVED_AT} = datetime()
 }}
 CALL (n, row) {{
     UNWIND row.groups AS _g

@@ -36,7 +36,10 @@ clean pass (share 1, no fault):
 
 K5 draws two more changes (2026-12-19, S2c): an indicator drops the pairs of pulses their malware does not cite, and an
 actor moves off a pulse two actors cite. After a clean settle of a change that wrote a K5 OTX input, every K5 start
-node is compared with fresh (the whole-kind settle), not only the visited ones.
+node is compared with fresh (the whole-kind settle), not only the visited ones. In the fuzz worlds the narrow lookups
+already reach most of these changes, so at the per-PR size (20 scenarios) the fuzz alone does not catch a settle that
+no longer visits the whole kind (the nightly 200 does): the deterministic tests below (B4, B5, the whole-kind-only
+test, the source-tag edits) guard that class on every PR.
 
 ``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
 
@@ -55,8 +58,11 @@ open sibling with a restricted entry; 17z1, 17z2, 18a, 18e and 18f pass); check 
 later record withdraws, as the compiler does; the settle reaches the link of a pair-carrying indicator whose pair is
 dropped, and closes the lookups' superset when K5's per-run read or its lookup fails; K5's settle visits the whole
 kind when the run touched an OTX input (2026-12-19, owner decision), so a pair dropped from a pulse its malware does
-not cite and a pulse leaving the several-actor set both give the fresh value at that settle (B4, B5); a tag fact
-citing a pulse that names several actors gives no attribution; a corrupt entry reads its refs red.
+not cite and a pulse leaving the several-actor set both give the fresh value at that settle (B4, B5), and an OTX ref
+without a report node makes every run settle the whole kind; a ``source:`` tag edit that empties and deletes an
+indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
+deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
+attribution; a corrupt entry reads its refs red.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -1255,7 +1261,8 @@ def test_b5_a_pulse_leaves_the_several_actor_set(client, raw_driver, monkeypatch
 
 def test_k5_s_settle_visits_the_whole_kind_only_when_the_run_touched_an_otx_input(client, raw_driver, monkeypatch):
     """Two malware with own K5 links; a run that re-tags one OTX actor visits every K5 start node; a run that writes
-    only a CVE (no K5 input) visits none."""
+    only a CVE (no K5 input) visits none, until an OTX ref without a report node exists: the sync passes every missing
+    ref to the settle on every run, so the CVE-only run then visits the whole kind too."""
     inputs = Inputs()
     for i in range(2):
         _add(inputs, "otx_mal", FAMILIES[i], "white", {"pid": PIDS[i]})
@@ -1272,6 +1279,141 @@ def test_k5_s_settle_visits_the_whole_kind_only_when_the_run_touched_an_otx_inpu
     ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[cve.uuid], pulses=[])
     assert ok and nodes == 0, "no K5 input: no K5 start node"
     _k5_equals_fresh(client, raw_driver)
+    # An OTX indicator citing a pulse without a report node: every run passes that missing ref to the settle as a
+    # touched OTX report ref, so even a CVE-only run settles the whole kind (2026-12-19, S2c; RUNBOOK).
+    orphan = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": PIDS[3]})
+    assert PIDS[3] not in inputs.pulses
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[orphan.uuid], pulses=[])[0]
+    assert client.read_link_levels().missing.get("alienvault_otx") == [f"alienvault_otx:{PIDS[3]}"]
+    cve.level = "white"
+    ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[cve.uuid], pulses=[])
+    assert ok and nodes == 2, "a missing OTX ref is a touched OTX input on every run"
+    _k5_equals_fresh(client, raw_driver)
+
+
+# --------------------------------------------------------------------------- #
+# A written edge deleted (2026-12-19, S2c): a source: tag edit, a curated claim withdrawn
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("new_kind", ["misp_ind", "tf_ind"], ids=["to MISP", "to ThreatFox"])
+@pytest.mark.parametrize("pair", ["pid-less", "with pid"])
+def test_a_source_tag_edit_that_empties_an_indicator_s_otx_edge(client, raw_driver, monkeypatch, pair, new_kind):
+    """fuzzfam-a -> turla rests on indicator d0's pair (in pulse P1; without a pulse id, or with P4). d0's attribute
+    then loses its OTX ``source:`` tag (same uuid, another feed): the strip empties and deletes its OTX edge, so d0
+    has no OTX edge left and no pair-table row. The deletion stamps d0 (``sourced_removed_at``), the settle reads it as
+    touched and as a K5 OTX input (the deleted edge's feed is not kept), visits the whole kind and removes the link:
+    stored equals fresh at that settle."""
+    p1, p2, p3, p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    pa = f"{FAMILIES[0]}::{ACTORS[0]}" + ("" if pair == "pid-less" else f"::{p4}")
+    d0 = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [pa]})
+    for p in PIDS:
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert len(hist.own_links(raw_driver)[K5]) == 1
+    d0.kind, d0.meta = new_kind, {}
+    ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[d0.uuid], pulses=[])
+    edges = _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[:SOURCED_FROM]->(s:Source) RETURN collect(s.source_id) AS s",
+        v=DOMAINS[0],
+    )
+    assert "alienvault_otx" not in edges[0]["s"], "the OTX edge is gone"
+    assert ok and nodes >= 1
+    assert _k5_equals_fresh(client, raw_driver)[K5] == {}, "no record states the pair any more"
+    assert hist.written(hist.build(client)) == 0, "the settle's values equal the next build's"
+
+
+def test_a_source_tag_edit_that_moves_an_actor_off_a_several_actor_pulse(client, raw_driver, monkeypatch):
+    """Pulse P1 lists fuzzfam-a with adversary turla, and actors turla and kimsuky cite it in their OTX records: it
+    names several actors, so the pair fuzzfam-a::turla::P1 gives nothing. Kimsuky's attribute loses its OTX
+    ``source:`` tag (a MISP actor now): its OTX edge is deleted and P1 names one actor. The settle reads kimsuky as
+    touched by the deletion and as a K5 OTX input, visits the whole kind and opens the link (stored equals fresh)."""
+    p1, p2, _p3, p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p1})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p1})
+    kimsuky = _add(inputs, "otx_act", ACTORS[1], "white", {"pid": p1})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p2, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]})
+    inputs.pulses[p1] = Pulse(p1, "white", malware=[FAMILIES[0]], adversary=ACTORS[0])
+    inputs.pulses[p2] = Pulse(p2, "white")
+    inputs.pulses[p4] = Pulse(p4, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "P1 names several actors"
+    kimsuky.kind, kimsuky.meta = "misp_act", {}
+    ok, _nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[kimsuky.uuid], pulses=[])
+    assert ok
+    edges = _cypher(
+        raw_driver,
+        "MATCH (:ThreatActor {name: $v})-[:SOURCED_FROM]->(s:Source) RETURN collect(s.source_id) AS s",
+        v=ACTORS[1],
+    )
+    assert edges[0]["s"] == ["misp"], "the OTX edge is gone"
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert link.get("source_refs") == [f"alienvault_otx:{p1}"] and not link.get("tlp"), "P1 names one actor"
+    assert hist.written(hist.build(client)) == 0, "the settle's values equal the next build's"
+
+
+def test_a_withdrawn_curated_claim_is_settled(client, raw_driver, monkeypatch):
+    """A curated claim (a fact of the curated source, not tied to a report) attributes fuzzfam-a (a MISP malware) to
+    turla. The claim is withdrawn (its attribute now carries none): the curated write strips the fact and deletes the
+    facts-only claim edge, and writes no other edge of the malware. The deletion stamps the malware, so the settle
+    visits it and removes the attribution (stored equals fresh)."""
+    curated = "coreideas"
+    _cypher(
+        raw_driver,
+        f"CREATE (:Source:{LABEL} {{source_id: $s, uuid: $u}})",
+        s=curated,
+        u=compute_node_uuid("Source", {"source_id": curated}),
+    )
+    inputs = Inputs()
+    _add(inputs, "misp_mal", FAMILIES[0], "white", {})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": PIDS[2]})
+    inputs.pulses[PIDS[2]] = Pulse(PIDS[2], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    key = "99999999-9999-4999-8999-000000000001"
+    fact = {
+        "a": key,
+        "t": "ATTRIBUTED_TO",
+        "to": "ThreatActor",
+        "k": ACTORS[0],
+        "q": "C",
+        "f": curated,
+        "r": [],
+        "l": "white",
+        "e": "501",
+        "m": "curated",
+        "c": 0.9,
+        "ci": [],
+    }
+
+    def claim(facts: List[Dict[str, Any]]) -> bool:
+        sync = _sync(client)
+        out = client.merge_curated_claim_facts(
+            [{"a": key, "subject": ["Malware", "name", FAMILIES[0]], "facts": facts}]
+        )
+        _label_all(raw_driver)
+        assert out["attributes_written"] == 1, out
+        ok, _results = _settle(sync, client, monkeypatch, None)
+        return ok
+
+    assert claim([fact])
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert link.get("sources") == [curated]
+    assert claim([])
+    edges = _cypher(
+        raw_driver,
+        "MATCH (:Malware {name: $v})-[:SOURCED_FROM]->(s:Source) RETURN collect(s.source_id) AS s",
+        v=FAMILIES[0],
+    )
+    assert edges[0]["s"] == ["misp"], "the claim edge is gone"
+    assert _k5_equals_fresh(client, raw_driver)[K5] == {}, "the withdrawn claim's attribution goes at the settle"
+    assert hist.written(hist.build(client)) == 0
 
 
 # --------------------------------------------------------------------------- #

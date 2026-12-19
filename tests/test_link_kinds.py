@@ -457,15 +457,43 @@ class _VisitClient:
         ({"nodes": {"Malware": frozenset({"m1"})}}, 1, True),
         ({"created": {"ThreatActor": frozenset({"a1"})}}, 1, True),
         ({"report_refs": frozenset({"alienvault_otx:p1"})}, 0, True),
+        ({"nodes": {"Indicator": frozenset({"i1"})}, "removed": {"Indicator": frozenset({"i1"})}}, 0, True),
+        ({"nodes": {"ThreatActor": frozenset({"a1"})}, "removed": {"ThreatActor": frozenset({"a1"})}}, 0, True),
+        ({"nodes": {"Malware": frozenset({"m1"})}, "removed": {"Malware": frozenset({"m1"})}}, 0, True),
+        ({"nodes": {"CVE": frozenset({"c1"})}, "removed": {"CVE": frozenset({"c1"})}}, 0, False),
         ({"nodes": {"Indicator": frozenset({"i1"})}}, 0, False),
         ({"report_refs": frozenset({"cisa_ics:x"})}, 0, False),
         ({}, 0, False),
+        ({"nodes": {"ThreatActor": frozenset({"a1"})}, "sync_run": False}, 1, False),
+        ({"report_refs": frozenset({"alienvault_otx:p1"}), "sync_run": False}, 0, False),
     ],
-    ids=["otx-indicator", "otx-actor", "otx-malware", "created-actor", "otx-ref", "no-otx-edge", "ics-ref", "nothing"],
+    ids=[
+        "otx-indicator",
+        "otx-actor",
+        "otx-malware",
+        "created-actor",
+        "otx-ref",
+        "removed-edge-indicator",
+        "removed-edge-actor",
+        "removed-edge-malware",
+        "removed-edge-cve",
+        "no-otx-edge",
+        "ics-ref",
+        "nothing",
+        "merge-otx-actor",
+        "merge-otx-ref",
+    ],
 )
 def test_k5_s_settle_visits_the_whole_kind_when_the_run_touched_an_otx_input(touched, otx, whole):
+    """The sync's settle (``sync_run``) visits the whole kind when the run touched an OTX input, a node whose
+    ``SOURCED_FROM`` edge a write deleted included (its feed is not kept; 2026-12-19, S2c); the compile after a merge
+    (``sync_run`` false) keeps the narrow lookups."""
     client = _VisitClient(otx)
-    ids = lk.k5_visit_lookup(client, lc.Touched(**touched), {"k5_pairs": {"m-pairs": []}, "k5_several_refs": []})
+    ids = lk.k5_visit_lookup(
+        client,
+        lc.Touched(**{"sync_run": True, **touched}),
+        {"k5_pairs": {"m-pairs": []}, "k5_several_refs": []},
+    )
     outer = lc.outer_statement(lc.get_kind(lk.K5))
     assert (ids == ["m-all-1", "m-all-2"]) is whole
     assert (outer in client.sent) is whole

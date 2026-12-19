@@ -43,6 +43,7 @@ __all__ = [
     "RECORD_OPTIONAL_KEYS",
     "RECORD_REQUIRED_KEYS",
     "RECORD_TLPS",
+    "SOURCED_REMOVED_AT",
     "decode",
     "encode",
     "entry_defects",
@@ -66,6 +67,11 @@ __all__ = [
 RECORD_TLPS = "record_tlps"
 LINK_FACTS = "link_facts"
 LIST_NAMES: Tuple[str, ...] = (RECORD_TLPS, LINK_FACTS)
+# 2026-12-19 (S2c; build spec 0.7.2 "nodes whose edge the run deleted", S4-6): the node property a write sets to
+# ``datetime()`` when it deletes one of the node's ``SOURCED_FROM`` edges (an edge its strip left with no entry and no
+# fact: a record moved to another feed, a curated claim withdrawn). A deleted edge leaves no ``updated_at`` to read, so
+# the settle's touched read (``link_compiler.read_touched``) reads this.
+SOURCED_REMOVED_AT = "sourced_removed_at"
 
 # Build spec 0.2.2: the keys of a ``record_tlps`` entry.
 RECORD_REQUIRED_KEYS: Tuple[str, ...] = ("a", "e", "l", "r")
@@ -148,7 +154,9 @@ def _entry_form() -> str:
 # parses (a nested object, ``NaN`` and an integer of more than 18 digits are left out: APOC parses the first two, so
 # they are skipped although they parse, and fails on the third). ``encode`` writes only such text. A read that meets an
 # entry ``apoc.convert.fromJsonMap`` cannot parse (``is_entry_parse_error``) reads again with the entries of this form
-# only: the others are skipped and counted, and the refs of the edges that hold them read as missing (amber).
+# only: the others are skipped and counted, and the refs of the edges that hold them read red
+# (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that no such edge
+# carries reads as missing, amber).
 ENTRY_FORM = _entry_form()
 _ENTRY_FORM = re.compile(ENTRY_FORM)
 
