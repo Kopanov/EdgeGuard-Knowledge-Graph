@@ -1,8 +1,11 @@
 """``SOURCED_FROM.tlp`` and the statement shape of the feed-link writers on a real Neo4j (2026-11-29, build spec L1-3,
 O-D).
 
-``SOURCED_FROM.tlp`` keeps the most restrictive level of the items a source gave a node, and only tightens; the build
-reads it as the level of that source's assertion (kind F). It is written by the three writers of the edge: the
+``SOURCED_FROM.tlp`` of an edge without record entries keeps the most restrictive level of the items a source gave a
+node, and only tightens; the build reads it as the level of that source's assertion (kind F). 2026-12-19 (S1b, build
+spec 0.2.2, O-D1): an edge with record entries takes its level from them, so it may loosen when a record is re-tagged
+(``tests/test_link_records_writers_neo4j.py``); the items written here carry no record, so their edges keep the old
+rule, as an edge written before S1b does. It is written by the three writers of the edge: the
 single write (``merge_node_with_source``), the batched indicator write and the batched CVE write. The node's own
 ``tlp`` keeps its rule. The levels of the statement shape the writers rely on are checked too: two rows of one link in
 one batch both reach the link (each runs in its own ``CALL`` subquery), and the stored lists are what the next row
@@ -11,6 +14,7 @@ reads. Same guards as ``tests/test_actor_alias_merge_neo4j.py``.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -71,7 +75,7 @@ def _edge(raw_driver, label, key, value, source):
 
 
 def test_the_single_write_keeps_the_most_restrictive_item_level(client, raw_driver):
-    # L1-T14
+    # L1-T14; 2026-12-19 (S1b): items without records, so an edge without entries
     data = {"name": "itmalware", "tag": "alienvault_otx", "source": ["alienvault_otx"], "confidence_score": 0.6}
     assert client.merge_malware(dict(data, tlp="green"), source_id="alienvault_otx")
     _label_all(raw_driver)
@@ -95,6 +99,7 @@ def test_the_single_write_keeps_the_most_restrictive_item_level(client, raw_driv
 
 
 def test_the_batched_indicator_write_keeps_the_most_restrictive_item_level(client, raw_driver):
+    # 2026-12-19 (S1b): items without records, so an edge without entries keeps only tightening
     item = {"indicator_type": "domain", "value": "it.example", "tag": "alienvault_otx", "confidence_score": 0.6}
     ok, errors = client.merge_indicators_batch([dict(item, tlp="green")], source_id="alienvault_otx")
     assert (ok, errors) == (1, 0)
@@ -106,6 +111,7 @@ def test_the_batched_indicator_write_keeps_the_most_restrictive_item_level(clien
 
 
 def test_the_batched_cve_write_keeps_the_most_restrictive_item_level(client, raw_driver):
+    # 2026-12-19 (S1b): items without records, so an edge without entries keeps only tightening
     record = {"cve_id": "CVE-2024-0001", "tag": "nvd", "source": ["nvd"], "confidence_score": 0.9, "description": "x"}
     assert client.merge_cves_batch([(dict(record, tlp="green"), "nvd")]) == [True]
     _label_all(raw_driver)
@@ -189,7 +195,15 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
     assert client.merge_indicators_batch([item], source_id="misp") == (1, 0)
     _label_all(raw_driver)
     assert _edge(raw_driver, "Indicator", "value", "amber-event.it.example", "misp") == ("amber", "white")
-    assert link_tlp.F_TLP_KEY not in _raw_data(raw_driver, "Indicator", "value", "amber-event.it.example", "misp")
+    raw = _raw_data(raw_driver, "Indicator", "value", "amber-event.it.example", "misp")
+    assert link_tlp.F_TLP_KEY not in raw and "records" not in raw
+    # 2026-12-19 (S1b): the parsed item carries its record; the edge's one entry holds the attribute's F level.
+    with raw_driver.session() as session:
+        entries = session.run(
+            "MATCH (:Indicator {value: $v})-[r:SOURCED_FROM]->(:Source {source_id: 'misp'}) RETURN r.record_tlps AS e",
+            v="amber-event.it.example",
+        ).single()["e"]
+    assert [json.loads(e)["l"] for e in entries] == ["amber"]
     # The build reads the feed's assertion at that level (``prov_with``'s candidate).
     with raw_driver.session() as session:
         cands = session.run(

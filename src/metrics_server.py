@@ -734,6 +734,25 @@ NEO4J_CVE_BATCH_FALLBACKS = Counter(
 
 _CVE_BATCH_FALLBACK_REASONS = frozenset({"retries_exhausted", "non_retryable", "batch_writer_error"})
 
+# 2026-12-19 (S1b, build spec 0.2.4): SOURCED_FROM edges whose record or fact list (``record_tlps``, ``link_facts``)
+# a write left above 4,096 entries, 1 MiB of text or an entry of 16 KiB ([LINK-INPUTS-OVERSIZE] ERROR with the node
+# uuid). The list is stored whole (never cut, the run not failed); acceptance check 18f fails on it. ``list``:
+# ``record_tlps`` or ``link_facts``.
+LINK_INPUTS_OVERSIZE = Counter(
+    "edgeguard_link_inputs_oversize_total",
+    "Writes of the MISP->Neo4j sync that left a SOURCED_FROM record or fact list above its bound (4,096 entries, "
+    "1 MiB of text or a 16 KiB entry; stored whole, [LINK-INPUTS-OVERSIZE]). list: record_tlps or link_facts.",
+    ["list"],
+)
+
+_LINK_INPUT_LISTS = frozenset({"record_tlps", "link_facts"})
+
+
+def record_link_inputs_oversize(list_name: str) -> None:
+    """Count one SOURCED_FROM list a write left above its bound (``list_name`` ``record_tlps`` or ``link_facts``; any
+    other value counts as ``other``) — see LINK_INPUTS_OVERSIZE (2026-12-19)."""
+    LINK_INPUTS_OVERSIZE.labels(list=list_name if list_name in _LINK_INPUT_LISTS else "other").inc()
+
 
 def record_cve_batch_fallback(reason: str) -> None:
     """Count one CVE batch written one CVE at a time after its batched write failed (``reason`` one of

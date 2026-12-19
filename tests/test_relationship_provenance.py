@@ -328,9 +328,13 @@ class TestWriters:
             source_refs=["threatfox:77", None],
         )
         query, params = calls[0]
-        assert "r.misp_event_ids = apoc.coll.toSet(coalesce(r.misp_event_ids, [])" in query
-        assert "r.source_refs = apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce($source_refs, []))" in query
+        # 2026-12-19 (S1b): an edge without record entries keeps the accumulating rule; one with entries takes both
+        # lists from them (checked on Neo4j in tests/test_link_records_writers_neo4j.py)
+        assert "r.misp_event_ids = CASE WHEN r.record_tlps IS NOT NULL THEN " in query
+        assert "ELSE apoc.coll.toSet(coalesce(r.misp_event_ids, [])" in query
+        assert "ELSE apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce($source_refs, [])) END" in query
         assert params["misp_event_id"] == "12" and params["source_refs"] == ["threatfox:77"]
+        assert params["recs"] == [] and params["rec_prefixes"] == []
 
     def test_cvss_edges_name_the_feed(self):
         client, calls = _client_with_fake_driver()
@@ -451,8 +455,14 @@ class TestBuildSteps:
         assert rp.sorted_set("x") == "apoc.coll.sort(apoc.coll.toSet([_sv IN x WHERE _sv IS NOT NULL | toString(_sv)]))"
         capped = rp.capped_event_ids("x", 5)
         assert capped.startswith("[_ids IN [apoc.coll.toSet([_ei IN x WHERE _ei IS NOT NULL | toString(_ei)])] | ")
-        assert "reverse(apoc.coll.sort(apoc.coll.toSet([_ei IN _ids WHERE toInteger(_ei) IS NOT NULL" in capped
-        assert "+ apoc.coll.sort([_ei IN _ids WHERE toInteger(_ei) IS NULL]))[0..5]][0]" in capped
+        # 2026-12-19 (S1b, D5): numeric = 1 to 18 ASCII digits, tested before ``toInteger`` and without a quote
+        numeric = (
+            "(CASE WHEN size(_ei) >= 1 AND size(_ei) <= 18 "
+            "THEN coalesce(toString(toInteger(toString(1) + _ei)) = toString(1) + _ei, false) ELSE false END)"
+        )
+        assert f"reverse(apoc.coll.sort(apoc.coll.toSet([_ei IN _ids WHERE {numeric} | toInteger(_ei)]" in capped
+        assert f"+ apoc.coll.sort([_ei IN _ids WHERE NOT {numeric}]))[0..5]][0]" in capped
+        assert '"' not in capped and "'" not in capped
         for fragment in (
             rp.inherited_prov_set("r", ["_at"], replace=True),
             rp.inherited_prov_set("r", ["_at"]),

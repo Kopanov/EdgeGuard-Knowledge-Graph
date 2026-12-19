@@ -36,6 +36,7 @@ import urllib3
 
 import country_codes
 import cve_source_facts  # noqa: E402  — 2026-11-28: the CVE source facts NVD_META holds
+import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``record_tlps``)
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
 import report_links
@@ -472,6 +473,22 @@ def _item_report_ids(item: Dict[str, Any]) -> set:
     return ids
 
 
+def attribute_record_key(attr: Dict[str, Any], event_id: Any) -> Tuple[str, bool]:
+    """The record key of one MISP attribute (2026-12-19, S1b, build spec 0.2.1) and whether it is its uuid.
+
+    The key is the attribute's uuid in lower case when that is a canonical uuid, the whole text
+    (``link_records.is_uuid_key``: ``report_records.is_canonical_uuid`` also accepts a trailing newline); else
+    ``"<event id>/<attribute numeric id>"`` (no uuid holds a ``/``), which the sync counts as
+    ``records_without_uuid``. Every item of the attribute carries it as ``misp_attribute_id``; an attribute that gives
+    neither (no uuid and no numeric ids, which MISP never sends) gets ``""`` as before (the node writers skip it), and
+    its item then carries no record (``link_records.is_record_key``)."""
+    uuid = str(attr.get("uuid") or "").lower()
+    if link_records.is_uuid_key(uuid):
+        return uuid, True
+    key = f"{str(event_id or '').strip()}/{str(attr.get('id') or '').strip()}"
+    return (key if link_records.is_record_key(key) else ""), False
+
+
 def _event_order_key(full_event: Dict[str, Any]) -> Callable[[Dict[str, Any]], int]:
     """Sort key giving a parsed item its attribute's position in *full_event* (2026-10-18).
 
@@ -482,9 +499,10 @@ def _event_order_key(full_event: Dict[str, Any]) -> Callable[[Dict[str, Any]], i
     """
     positions: Dict[str, int] = {}
     for index, attr in enumerate(coerce_misp_attribute_list(full_event.get("Attribute"))):
-        attr_uuid = str(attr.get("uuid") or "")
-        if attr_uuid:
-            positions.setdefault(attr_uuid, index)
+        # 2026-12-19 (S1b): the item's ``misp_attribute_id`` is the attribute's record key (``attribute_record_key``)
+        attr_key, _is_uuid = attribute_record_key(attr, full_event.get("id"))
+        if attr_key:
+            positions.setdefault(attr_key, index)
     missing = len(positions)
     return lambda item: positions.get(str(item.get("misp_attribute_id") or ""), missing)
 
@@ -1157,6 +1175,54 @@ def _curated_claim_rows(
     return rows
 
 
+# 2026-12-19 (S1b): a record map's count of its dates that did not parse (``link_records.record_dates``); a private
+# key the entry never holds (``link_records.record_entry`` takes the keys of build spec 0.2.2 only), counted as
+# ``record_dates_unparsed`` when the item is written (``_count_record_inputs``).
+RECORD_DATES_UNPARSED_KEY = "_dates_unparsed"
+
+
+def _item_record(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The record of one parsed item (2026-12-19, S1b, build spec 0.2.1-0.2.2), as a map of the entry keys, or None
+    when the item has no record key (``attribute_record_key``).
+
+    ``a`` the record key (``misp_attribute_id``); ``e`` the MISP event id; ``l`` the attribute's own F level (the most
+    restrictive ``tlp:`` tag of the attribute and its event, never below the item's level, ``link_tlp.F_TLP_KEY``;
+    unknown read as amber), not folded with the copies of the value; ``r`` the item's refs; ``z``, ``sz`` and ``sr`` its
+    zones, stated zones and stated refs; ``mf`` its malware family; ``pf``, ``pp`` and ``sa`` its pulse families, pulse
+    pairs and several-actor marks (the node lists are still written as before); ``fs`` and ``ls`` its first and last
+    seen dates, composed by ``link_records.record_dates``. ``link_records.record_entry`` sorts the lists and leaves
+    out every empty optional key."""
+    a = item.get("misp_attribute_id")
+    if not link_records.is_record_key(a):
+        return None
+    from config import EDGEGUARD_DEFAULT_TLP
+
+    dates, unparsed = link_records.record_dates(
+        item.get("first_seen_at_source"),
+        item.get("last_seen_at_source"),
+        item.get("reported_at"),
+        item.get("recorded_at"),
+    )
+    family = item.get("malware_family")
+    record: Dict[str, Any] = {
+        "a": a,
+        "e": str(item.get("misp_event_id") or ""),
+        "l": link_tlp.level_of(item.get(link_tlp.F_TLP_KEY) or item.get("tlp") or EDGEGUARD_DEFAULT_TLP),
+        "r": [str(x) for x in (item.get("source_refs") or []) if x],
+        "z": list(item.get("zone") or []),
+        "sz": list(item.get("stated_zones") or []),
+        "sr": list(item.get("stated_refs") or []),
+        "pf": [str(x) for x in (item.get("pulse_malware_families") or []) if x],
+        "pp": [str(x) for x in (item.get("pulse_malware_actor_pairs") or []) if x],
+        "sa": [str(x) for x in (item.get("several_actor_pulses") or []) if x],
+        **dates,
+        RECORD_DATES_UNPARSED_KEY: unparsed,
+    }
+    if isinstance(family, str) and family.strip():
+        record["mf"] = family.strip()
+    return record
+
+
 def _merge_duplicate_report(kept: Dict[str, Any], dup: Dict[str, Any]) -> None:
     """Fold the report of ``dup`` (the same indicator and source as ``kept``) into ``kept``: the
     later report time with its reference and kind (an equal time goes to the smaller reference),
@@ -1232,11 +1298,20 @@ def _dedupe_parsed_items(items: List[Dict]) -> List[Dict]:
                     kept_refs = kept.setdefault("source_refs", [])
                     if ref not in kept_refs:
                         kept_refs.append(ref)
+                # ... and, from a copy of the same source, its record (2026-12-19, S1b, build spec S1-2.3): every
+                # attribute of the value keeps its own entry, its own level and event, on the source's edge. A copy of
+                # another source writes no edge of its own here, so its record is not kept (as its node write).
+                same_source = canonical_source_id(item.get("tag")) == canonical_source_id(kept.get("tag"))
+                if same_source and item.get("records") and isinstance(kept.get("records"), list):
+                    kept_keys = {r.get("a") for r in kept["records"]}
+                    for record in item["records"]:
+                        if record.get("a") not in kept_keys:
+                            kept["records"].append(record)
+                            kept_keys.add(record.get("a"))
                 # ... and, from a copy of the same source, the most restrictive F level (2026-11-29,
                 # ``link_tlp.F_TLP_KEY``): the source's edge and its F rows then hold the stricter copy's level.
-                if item.get(link_tlp.F_TLP_KEY) and canonical_source_id(item.get("tag")) == canonical_source_id(
-                    kept.get("tag")
-                ):
+                # 2026-12-19 (S1b): the fold stays for the link rows of the sync until S3; the records are per copy.
+                if item.get(link_tlp.F_TLP_KEY) and same_source:
                     folded = [lvl for lvl in (kept.get(link_tlp.F_TLP_KEY), item[link_tlp.F_TLP_KEY]) if lvl]
                     kept[link_tlp.F_TLP_KEY] = link_tlp.most_restrictive(folded)
                 # ... and the pulses among them that name several actors (2026-10), judged with the
@@ -2214,6 +2289,12 @@ class MISPToNeo4jSync:
             # 0 expected), and the CVE source facts left out by a bound per field (``_count_cve_source_skips``).
             "cve_unbatched_records": 0,
             "cve_source_values_skipped": {},
+            # 2026-12-19 (S1b, build spec 0.2.1-0.2.4, S1-13): records keyed "<event id>/<attribute id>" (no canonical
+            # attribute uuid), record dates that did not parse (left out of their entries) and SOURCED_FROM edges
+            # whose record or fact list passed 512 entries (``Neo4jClient.take_link_input_counts``).
+            "records_without_uuid": 0,
+            "record_dates_unparsed": 0,
+            "link_inputs_large": 0,
             # 2026-11-28: list-source values ``feed_facts.parse`` did not lift, "<source>|<prop>|<reason>" -> count
             # ([FEED-FACT]); reported in the run summary, not errors (MISP keeps them).
             "feed_facts_dropped": {},
@@ -3804,6 +3885,11 @@ class MISPToNeo4jSync:
             if refs:
                 rel.setdefault("source_refs", list(refs))
             self._link_row_level(rel, _row_item_levels(item), attribute_tags, event_tags)
+        # 2026-12-19 (S1b, build spec 0.2.1-0.2.2): the item's record, which its node writer stores as the one
+        # ``record_tlps`` entry of this attribute on the node's edge to its feed. A curated subject writes no node.
+        if not item.get("curated"):
+            record = _item_record(item)
+            item["records"] = [record] if record is not None else []
         return item, relationships
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
@@ -4025,9 +4111,10 @@ class MISPToNeo4jSync:
         # MISP attribute UUID — stable cross-instance identifier (unlike attr.id which
         # is a per-instance auto-increment). Captured once and threaded into every
         # item dict so Neo4j nodes carry direct traceability back to the originating
-        # MISP attribute. Falls back to "" — merge_indicators_batch / merge_node_with_source
-        # treat empty as "absent" and skip the array append.
-        attr_misp_uuid = str(attr.get("uuid", "") or "")
+        # MISP attribute. 2026-12-19 (S1b, build spec 0.2.1): the record key, lower case and canonical; an
+        # attribute without a canonical uuid gets "<event id>/<attribute id>" (``attribute_record_key``), counted
+        # ``records_without_uuid`` when its item is written (``_count_record_inputs``).
+        attr_misp_uuid, _ = attribute_record_key(attr, event_info.get("id"))
 
         # MISP event id — used to stamp provenance on relationships built by this
         # parser so edges carry the originating event back to MISP (mirrors the
@@ -5597,6 +5684,8 @@ class MISPToNeo4jSync:
             if not items:
                 return 0, 0, []
 
+        self._count_record_inputs(items)
+
         indexed = list(enumerate(items))
         indexed.sort(key=lambda iv: (_neo4j_sync_item_sort_rank(iv[1]), iv[0]))
         sorted_items = [iv[1] for iv in indexed]
@@ -5638,6 +5727,52 @@ class MISPToNeo4jSync:
                 gc.collect()
 
         return total_success, total_errors, []
+
+    def _count_record_inputs(self, items: List[Dict]) -> None:
+        """Count the records the writes of *items* store (2026-12-19, S1b, build spec 0.2.1, S1-13): those keyed
+        ``"<event id>/<attribute id>"`` (no canonical attribute uuid; ``records_without_uuid``, one WARNING per call
+        with the count and the first keys) and the record dates that did not parse (``record_dates_unparsed``, left
+        out of their entries). Counts and record keys only."""
+        stats = self.__dict__.setdefault("stats", {})
+        without_uuid: List[str] = []
+        unparsed = 0
+        for item in items:
+            for record in item.get("records") or ():
+                if not isinstance(record, dict):
+                    continue
+                if not link_records.is_uuid_key(record.get("a")):
+                    without_uuid.append(str(record.get("a")))
+                unparsed += int(record.get(RECORD_DATES_UNPARSED_KEY) or 0)
+        if without_uuid:
+            stats["records_without_uuid"] = int(stats.get("records_without_uuid", 0) or 0) + len(without_uuid)
+            logger.warning(
+                "[RECORD-KEY] %d record(s) without a canonical attribute uuid, keyed <event id>/<attribute id> "
+                "(first: %s)",
+                len(without_uuid),
+                ", ".join(without_uuid[:5]),
+            )
+        if unparsed:
+            stats["record_dates_unparsed"] = int(stats.get("record_dates_unparsed", 0) or 0) + unparsed
+
+    def _log_record_inputs(self) -> None:
+        """The run summary line of the record inputs (2026-12-19, S1b): the counts of ``_count_record_inputs`` and the
+        writer's count of ``SOURCED_FROM`` lists above 512 entries (``Neo4jClient.take_link_input_counts``; each such
+        edge is also logged by the writer, with its uuid). WARNING when any is above 0."""
+        stats = self.__dict__.setdefault("stats", {})
+        take = getattr(getattr(self, "neo4j", None), "take_link_input_counts", None)
+        counts = take() if callable(take) else None
+        if isinstance(counts, dict):
+            large = counts.get("link_inputs_large")
+            if isinstance(large, int):
+                stats["link_inputs_large"] = int(stats.get("link_inputs_large", 0) or 0) + large
+        values = [
+            int(stats.get(k, 0) or 0) for k in ("records_without_uuid", "record_dates_unparsed", "link_inputs_large")
+        ]
+        (logger.warning if any(values) else logger.info)(
+            "[LINK-INPUTS] records without a canonical attribute uuid: %d; record dates not parsed: %d; "
+            "SOURCED_FROM lists above 512 entries: %d",
+            *values,
+        )
 
     def _sync_single_item(self, item: Dict) -> bool:
         """Sync a single item to Neo4j and create its relationships."""
@@ -8438,6 +8573,8 @@ class MISPToNeo4jSync:
                     cve_unbatched,
                     self.stats.get("cve_unbatched_first"),
                 )
+            # 2026-12-19 (S1b): the record inputs of the run (counts only; ``_count_record_inputs``, 0.2.4 bounds).
+            self._log_record_inputs()
             # 2026-11-28: CVE source facts left out by a bound (never cut; ``cve_source_facts``), one line per run.
             cve_skips = self.stats.get("cve_source_values_skipped") or {}
             if cve_skips:

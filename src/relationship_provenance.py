@@ -43,6 +43,7 @@ from link_tlp import (
     CAMPAIGN_LINK_TYPES,
     CURATED_SOURCES,
     ENTRY_SEPARATOR,
+    MAX_NUMERIC_EVENT_ID_DIGITS,
     PUBLIC_TLP,
     REPORT_FEEDS,
     REPORT_REF_PREFIXES,
@@ -103,7 +104,8 @@ def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PE
 
     ``feeds_expr`` is a Cypher list of canonical source ids. ``_prov_refs`` /
     ``_prov_events`` are the record ids and MISP event ids on the node's ``SOURCED_FROM``
-    edges to those feeds; events are capped like every other ``r.misp_event_ids`` write. ``_prov_cands``
+    edges to those feeds; events are capped like every other ``r.misp_event_ids`` write (2026-12-19, S1b: by the fixed
+    rule of ``capped_event_ids``, never the order the edges are read in). ``_prov_cands``
     (2026-11-29) are the same edges as assertions for ``split_with``, one per edge: a report feed's (R) refs take their
     own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``: the F level of its items
     (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``). ``carry`` (2026-11-30)
@@ -118,8 +120,11 @@ def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PE
         f"{_feed_candidate('_srcc.source_id', 'coalesce(_sfc.source_refs, [])', 'coalesce(_sfc.misp_event_ids, [])', f'coalesce(_sfc.tlp, {node_var}.tlp)')}] AS _prov_cands "
         f"WITH {keep}, _feeds, _prov_cands, "
         "reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.source_refs, [])) AS _prov_refs, "
-        "[_e IN reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.misp_event_ids, [])) "
-        f"WHERE _e IS NOT NULL AND size(_e) > 0][0..{max_events}] AS _prov_events "
+        + capped_event_ids(
+            '[_e IN reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.misp_event_ids, [])) WHERE toString(_e) <> ""]',
+            max_events,
+        )
+        + " AS _prov_events "
     )
 
 
@@ -220,12 +225,23 @@ def capped_event_ids(ids: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
     full and an incremental sync) kept different ids once the union held more than ``N``. The top
     ``N`` by a fixed order is the same however the union is assembled, and an accumulating write
     that keeps the top ``N`` of its stored list and the incoming ids keeps the top ``N`` of all of
-    them. Ids are compared as strings (an id stored as a number is read as its string)."""
+    them. Ids are compared as strings (an id stored as a number is read as its string).
+
+    2026-12-19 (S1b, build spec 0.4.6): an id is numeric only when it is 1 to 18 ASCII digits
+    (``link_tlp.MAX_NUMERIC_EVENT_ID_DIGITS``), tested before ``toInteger`` (which also reads ``"1.5"``, ``"-3"`` and
+    ``" 7"``); a numeric id is normalised to its integer form, then deduped (``"0362"`` and ``"362"`` are one id). So
+    the list equals ``link_tlp.cap_event_ids``'s. The test holds no quote (the fragment also runs inside the quoted
+    inner statement of ``apoc.periodic.iterate``): ``"1" + id`` read back through ``toInteger`` is itself only for
+    ASCII digits, and the length bound keeps ``toInteger`` within its 64-bit range (it raises above it)."""
+    numeric = (
+        f"(CASE WHEN size(_ei) >= 1 AND size(_ei) <= {MAX_NUMERIC_EVENT_ID_DIGITS} "
+        "THEN coalesce(toString(toInteger(toString(1) + _ei)) = toString(1) + _ei, false) ELSE false END)"
+    )
     return (
         f"[_ids IN [apoc.coll.toSet([_ei IN {ids} WHERE _ei IS NOT NULL | toString(_ei)])] | "
         "([_en IN reverse(apoc.coll.sort(apoc.coll.toSet("
-        "[_ei IN _ids WHERE toInteger(_ei) IS NOT NULL | toInteger(_ei)]))) | toString(_en)] "
-        f"+ apoc.coll.sort([_ei IN _ids WHERE toInteger(_ei) IS NULL]))[0..{max_events}]][0]"
+        f"[_ei IN _ids WHERE {numeric} | toInteger(_ei)]))) | toString(_en)] "
+        f"+ apoc.coll.sort([_ei IN _ids WHERE NOT {numeric}]))[0..{max_events}]][0]"
     )
 
 

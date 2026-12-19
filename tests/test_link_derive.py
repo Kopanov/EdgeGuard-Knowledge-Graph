@@ -381,12 +381,14 @@ def test_a_confidence_is_a_float_whatever_the_input_order():
         assert got == confs[0] and type(got) is float
 
 
-def test_the_event_cap_takes_any_number_of_digits():
-    # the integer order without ``int()`` (which refuses more than 4,300 digits): length, then text
+def test_the_event_cap_reads_1_to_18_digits_as_a_number():
+    # 2026-12-19 (S1b, D5): an id is numeric only with 1 to 18 ASCII digits (as the Cypher of
+    # ``relationship_provenance.capped_event_ids``, whose ``toInteger`` raises above 64 bits); a longer one is text
     cap = link_tlp.cap_event_ids
     long_id = "9" * 5000
-    assert cap([long_id, "7", "0" * 4400 + "8"]) == [long_id, "8", "7"]
-    assert cap(["999999999999999999999", "7", "00", "0"]) == ["999999999999999999999", "7", "0"]
+    assert cap([long_id, "7", "0" * 4400 + "8"]) == ["7", "0" * 4400 + "8", long_id]
+    assert cap(["999999999999999999999", "7", "00", "0"]) == ["7", "0", "999999999999999999999"]
+    assert cap(["999999999999999999", "1000000000000000000"]) == ["999999999999999999", "1000000000000000000"]
     assert cap(["١٢"]) == ["١٢"], "a non-ASCII digit is not numeric"
 
 

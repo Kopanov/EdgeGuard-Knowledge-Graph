@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from report_records import tlp_level
@@ -47,7 +48,12 @@ __all__ = [
     "fact_identity",
     "fact_prefix",
     "is_record_key",
+    "is_uuid_key",
     "list_defects",
+    "record_date",
+    "record_dates",
+    "record_entry",
+    "record_inputs",
     "record_prefix",
     "records_on_several_edges",
 ]
@@ -82,8 +88,9 @@ _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 def encode(obj: Mapping[str, Any]) -> str:
     """The one text form of an entry (and of a prefix's object): sorted keys, compact separators, ASCII only. JSON
     escaping encodes every character (``|``, ``:``, quotes, backslashes, control and non-ASCII characters), so nothing
-    is rejected and nothing is dropped."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    is rejected and nothing is dropped. ``NaN`` and ``Infinity`` are not JSON (RFC 8259): an object holding one raises
+    ``ValueError`` (2026-12-19, S1b), so a writer fails instead of storing an entry no JSON parser reads."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def record_prefix(a: str) -> str:
@@ -100,6 +107,12 @@ def is_record_key(value: Any) -> bool:
     if not isinstance(value, str):
         return False
     return _UUID_KEY.fullmatch(value) is not None or _EVENT_ATTRIBUTE_KEY.fullmatch(value) is not None
+
+
+def is_uuid_key(value: Any) -> bool:
+    """Whether *value* is a record key of the uuid form: a canonical lower-case uuid, the whole text (a trailing
+    newline included, unlike ``report_records.is_canonical_uuid``)."""
+    return isinstance(value, str) and _UUID_KEY.fullmatch(value) is not None
 
 
 def _pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -269,3 +282,127 @@ def records_on_several_edges(record_keys_per_edge: Iterable[Sequence[str]]) -> i
         for key in set(keys):
             count[key] = count.get(key, 0) + 1
     return sum(n - 1 for n in count.values() if n > 1)
+
+
+# --------------------------------------------------------------------------- the writers' side (S1b, 2026-12-19)
+
+# The optional list keys of a record entry (sorted, distinct; absent when empty) and its optional text keys (absent
+# when empty). ``x`` is only ever set by a guard (S4), never by the sync.
+_RECORD_LIST_KEYS: Tuple[str, ...] = ("z", "sz", "sr", "pf", "pp", "sa")
+_RECORD_TEXT_KEYS: Tuple[str, ...] = ("mf", "fs", "ls")
+
+
+def _text_list(values: Any) -> List[str]:
+    """The sorted distinct non-empty strings of *values* (a string counts as a one-item list; None as none)."""
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    return sorted({str(v) for v in values if v is not None and str(v) != ""})
+
+
+def record_entry(record: Mapping[str, Any]) -> str:
+    """The ``record_tlps`` entry of one record map (build spec 0.2.2): ``a``, ``e``, ``l`` and ``r`` always (``r``
+    may be ``[]``); every optional list sorted and distinct, and left out when empty; every optional text left out when
+    empty; no other key. ``l`` is lower case. Raises ``ValueError`` when ``a`` is not a record key, ``e`` or ``l`` is
+    not a string, or a value is not JSON (``encode``)."""
+    a = record.get("a")
+    if not is_record_key(a):
+        raise ValueError("record_entry: the record key is not canonical")
+    e, level = record.get("e"), record.get("l")
+    if not isinstance(e, str) or not isinstance(level, str) or not level:
+        raise ValueError("record_entry: e and l must be strings")
+    obj: Dict[str, Any] = {"a": a, "e": e, "l": level.strip().lower(), "r": _text_list(record.get("r"))}
+    for key in _RECORD_LIST_KEYS:
+        values = _text_list(record.get(key))
+        if values:
+            obj[key] = values
+    for key in _RECORD_TEXT_KEYS:
+        value = record.get(key)
+        if isinstance(value, str) and value:
+            obj[key] = value
+    return encode(obj)
+
+
+def record_inputs(records: Iterable[Mapping[str, Any]]) -> Tuple[List[str], List[str]]:
+    """What a writer sends for the records of one item (build spec 0.2.2): ``$recs``, the sorted entries, one per
+    record key (the first record of a key is kept), and ``$rec_prefixes``, the sorted prefixes of those keys. Both are
+    ``[]`` for no record."""
+    by_key: Dict[str, str] = {}
+    for record in records or ():
+        a = record.get("a")
+        if isinstance(a, str) and a not in by_key:
+            by_key[a] = record_entry(record)
+    return sorted(by_key.values()), sorted(record_prefix(a) for a in by_key)
+
+
+def _as_utc(value: Any) -> Optional[datetime]:
+    """The instant *value* names, in UTC: None for no value (None, an empty or blank string); ``ValueError`` for a
+    value that names none (a string ``datetime.fromisoformat`` does not read, any other type). A value without a zone
+    is UTC, as Neo4j reads a zone-less ``datetime()`` string; a date is its midnight in UTC."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, date):
+        moment = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        moment = datetime.fromisoformat(text)
+    else:
+        raise ValueError("record date: not a date")
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _iso_second(moment: datetime) -> str:
+    """``YYYY-MM-DDTHH:MM:SSZ`` of a UTC instant (fractions cut), so string order is time order."""
+    return f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z"
+
+
+def record_date(value: Any) -> Optional[str]:
+    """One record date as an entry stores it (build spec 0.2.2, O-D35): *value* in UTC, ``YYYY-MM-DDTHH:MM:SSZ``,
+    fractions of a second cut. None for no value; ``ValueError`` for a value that does not parse (the caller leaves it
+    out and counts it, ``record_dates_unparsed``)."""
+    try:
+        moment = _as_utc(value)
+    except (TypeError, OverflowError) as exc:  # an instant out of range in UTC
+        raise ValueError("record date: out of range") from exc
+    return None if moment is None else _iso_second(moment)
+
+
+def record_dates(first_seen: Any, last_seen: Any, reported: Any, recorded: Any) -> Tuple[Dict[str, str], int]:
+    """The ``fs`` and ``ls`` of one record (build spec 0.2.2 "Record dates") from the item's four dates: the source's
+    first-seen and last-seen claims (``first_seen_at_source``, ``last_seen_at_source``), its report time
+    (``reported_at``) and the MISP record time (``recorded_at``), each read by ``record_date``, composed by the edge
+    rules of ``indicator_seen_dates.edge_first`` and ``edge_last`` applied to this one record: ``fs`` = first-seen,
+    else the report; ``ls`` = last-seen, else the report when it is earlier than the record time, else first-seen,
+    else the report. Returns the keys that have a date (``{}`` for none) and how many of the four dates did not parse
+    (each left out, as if absent)."""
+    unparsed = 0
+    dates: List[Optional[str]] = []
+    for value in (first_seen, last_seen, reported, recorded):
+        try:
+            dates.append(record_date(value))
+        except ValueError:
+            dates.append(None)
+            unparsed += 1
+    fsa, lsa, rep, rec = dates
+    first = fsa if fsa is not None else rep
+    if lsa is not None:
+        last: Optional[str] = lsa
+    elif rep is not None and rec is not None and rep < rec:
+        last = rep
+    elif fsa is not None:
+        last = fsa
+    else:
+        last = rep
+    out: Dict[str, str] = {}
+    if first is not None:
+        out["fs"] = first
+    if last is not None:
+        out["ls"] = last
+    return out, unparsed

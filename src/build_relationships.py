@@ -108,6 +108,7 @@ from relationship_provenance import PROV_VARS as _PROV_VARS  # noqa: E402
 from relationship_provenance import SPLIT_VARS as _SPLIT_VARS  # noqa: E402
 from relationship_provenance import as_list as _as_list  # noqa: E402
 from relationship_provenance import attribute_tlp_set as _attribute_tlp_set  # noqa: E402
+from relationship_provenance import capped_event_ids as _capped_event_ids  # noqa: E402
 from relationship_provenance import entry_key as _entry_key  # noqa: E402
 from relationship_provenance import family_feeds as _family_feeds  # noqa: E402
 from relationship_provenance import link_tlp_set as _link_tlp_set  # noqa: E402
@@ -2030,7 +2031,10 @@ def build_relationships():
             "WITH m, a, " + _OTX_FEEDS + " AS _feeds, "
             "     CASE WHEN pid IS NOT NULL THEN [$otx_ref_prefix + pid] "
             "     ELSE [_x IN _mrefs WHERE _x IN _arefs AND NOT _x IN $several_actor_refs] END AS _prov_refs, "
-            f"     [_x IN _mevents WHERE _x IN _aevents][0..{CRITICAL_MAX_EVENT_IDS_PER_EDGE}] AS _prov_events "
+            # 2026-12-19 (S1b, build spec S1-6): the fixed cap rule of every other event list, not arrival order.
+            "     "
+            + _capped_event_ids("[_x IN _mevents WHERE _x IN _aevents]", CRITICAL_MAX_EVENT_IDS_PER_EDGE)
+            + " AS _prov_events "
             "MERGE (m)-[r:ATTRIBUTED_TO]->(a) "
             'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_pulse", r.created_at = datetime() '
             "SET r.updated_at = datetime(), r.edgeguard_managed = true, "
