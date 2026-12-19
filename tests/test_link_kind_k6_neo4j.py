@@ -1,0 +1,595 @@
+"""The compiled kind K6 ``INDICATES`` Indicator->Malware on a real Neo4j (2026-12-19, build spec slice S2b: S2-4).
+
+Generators ``report_join`` (``REPORTS_INDICATOR`` and ``REPORTS_MALWARE``), ``g9`` (per record with a family label
+``mf``, through ``$family_targets``), ``g9b`` (per OTX record with pulse families ``pf``) and ``facts`` (``t`` =
+``INDICATES``, ``to`` = ``Malware``), compiled with ``link_compiler.compile_kind`` directly (nothing else calls it
+before slice S2c):
+
+* S2-T3: every golden case of K6 (``tests/fixtures/link_derive_golden.json``) at compile level, and GC-EV6004 as
+  re-based by the spec (its frozen value);
+* S2-T1: the batch statement's plan with the pass's parameters, one text for every batch;
+* S2-T4: conformance: the Python models of g9, g9b, the report join and the facts (``link_kinds_model``) equal the
+  debug entry on a seeded fixture;
+* S2-T14 (K6): no report cap; S2-T18 (c); S2-T20 (a), (c), (d), (f); GC-DEL-SYNCROW (the K6 half);
+* S2-T7 (K6): g9b asserting a family with another record's refs fails an assertion.
+
+Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+for _p in (TESTS.parent / "src", TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import link_kinds_model as mdl  # noqa: E402
+import test_link_kinds_neo4j as lkn  # noqa: E402  (fixtures and helpers; no test is imported)
+from link_kinds_model import OTX, A, Edge, W, World, fact, record  # noqa: E402
+from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
+from test_link_kinds_neo4j import (  # noqa: E402
+    CASES,
+    REF_INDEX,
+    _operators,
+    _shape_problems,
+    assert_fields,
+    build,
+    compile_,
+    debug,
+    fields,
+    levels,
+    own,
+    params,
+)
+
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
+import link_tlp  # noqa: E402
+from family_resolution import resolve_feed_families  # noqa: E402
+
+raw_driver, client = lkn.raw_driver, lkn.client  # the fixtures
+
+pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
+
+K6 = link_kinds.K6
+SEED = 20261219
+TF = "threatfox"
+TF1 = "threatfox:1"
+
+
+def tf(*records: Dict[str, Any]) -> Edge:
+    return Edge(TF, records=list(records))
+
+
+def otx(*records: Dict[str, Any]) -> Edge:
+    return Edge(OTX, records=list(records))
+
+
+def misp_tag(level: str, e: str = "52", c: float = 0.5, k: str = "emotet") -> Dict[str, Any]:
+    return fact("INDICATES", "Malware", k, "misp", level, e, m="misp_attribute_tag", c=c)
+
+
+def k6_world(*ind_edges: Edge) -> World:
+    world = World()
+    world.add("Indicator", "i1", "198.51.100.7", edges=list(ind_edges))
+    world.add("Malware", "m1", "emotet")
+    return world
+
+
+# --------------------------------------------------------------------------- #
+# The golden cases (S2-T3), one fixture graph per case
+# --------------------------------------------------------------------------- #
+
+
+def _gc_s2_1(mf: bool, states: Tuple[str, ...]) -> World:
+    extra = {"mf": "Emotet"} if mf else {}
+    world = k6_world(otx(record("501", "white", [W], **extra), record("506", "amber", [A], **extra)))
+    world.report(W, "white", ["501"], ["i1", "m1"] if W in states else [])
+    world.report(A, "amber", ["506"], ["i1", "m1"] if A in states else [])
+    return world
+
+
+def _facts_edge(*facts: Dict[str, Any], records: Optional[List[Dict[str, Any]]] = None) -> Edge:
+    return Edge("misp", records=records, facts=list(facts))
+
+
+def _gc_g2() -> World:
+    return k6_world(_facts_edge(misp_tag("white", "80")), tf(record("80", "amber", [TF1], mf="Emotet")))
+
+
+def _gc_h1() -> World:
+    world = k6_world(tf(record("80", "amber", [TF1], mf="Emotet")))
+    world.report(W, "amber", ["501"], ["i1", "m1"])
+    return world
+
+
+def _gc_h4(level: str) -> World:
+    return k6_world(_facts_edge(misp_tag(level)), tf(record("80", "amber", [TF1], mf="Emotet")))
+
+
+def _gc_i1() -> World:
+    records = [record("52", "amber", mf="Emotet"), record("53", "white", mf="Emotet")]
+    return k6_world(_facts_edge(misp_tag("amber", "52"), misp_tag("white", "53"), records=records))
+
+
+def _gc_i3() -> World:
+    world = k6_world(
+        otx(record("70", "white", pf=["emotet"]), record("506", "green", [A], pf=["emotet"])),
+        tf(record("80", "green", [TF1], mf="Emotet")),
+    )
+    world.report(A, "green", ["506"], ["i1", "m1"])
+    return world
+
+
+def _gc_i6(level: str) -> World:
+    return k6_world(
+        _facts_edge(misp_tag(level), records=[record("52", "white")]),  # the misp record has no mf: g9 skips it
+        tf(record("80", "amber", [TF1], mf="Emotet")),
+    )
+
+
+def _gc_q6() -> World:
+    world = k6_world(_facts_edge(misp_tag("white")))
+    world.report(W, "amber", ["501"], ["i1", "m1"])
+    return world
+
+
+def _gc_q8_report() -> World:
+    world = k6_world(_facts_edge(misp_tag("white", c=0.6)))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    return world
+
+
+def _gc_moved() -> World:
+    world = k6_world(_facts_edge(misp_tag("white", k="qakbot")))
+    world.add("Malware", "m2", "qakbot")
+    return world
+
+
+def _gc_del_syncrow_after() -> World:
+    """GC-DEL-SYNCROW after W was deleted: the indicator's pulse families do not name the malware."""
+    return k6_world(otx(record("501", "white", [W], pf=["qakbot"])))
+
+
+I1M1, I1M2 = ("i1", "m1"), ("i1", "m2")
+GOLDEN_WORLDS = {
+    "GC-S2-1 (a) no report states the pair": (lambda: _gc_s2_1(True, ()), I1M1),
+    "GC-S2-1 (a) report A states it": (lambda: _gc_s2_1(True, (A,)), I1M1),
+    "GC-S2-1 (a) reports W and A state it": (lambda: _gc_s2_1(True, (W, A)), I1M1),
+    "GC-S2-1 (b) no record carries mf, no report states the pair": (lambda: _gc_s2_1(False, ()), I1M1),
+    "GC-S2-1 (b) report A states it": (lambda: _gc_s2_1(False, (A,)), I1M1),
+    "GC-S2-1 (b) reports W and A state it": (lambda: _gc_s2_1(False, (W, A)), I1M1),
+    "GC-R5 (a)": (lambda: k6_world(_facts_edge(misp_tag("amber", c=0.9))), I1M1),
+    "GC-R6": (lambda: k6_world(otx(record("501", "amber", [W], pf=["emotet"]))), I1M1),
+    "GC-G2": (_gc_g2, I1M1),
+    "GC-H1 9 and 9b": (_gc_h1, I1M1),
+    "GC-H4 -40 misp green": (lambda: _gc_h4("green"), I1M1),
+    "GC-H4 misp white": (lambda: _gc_h4("white"), I1M1),
+    "GC-H6 -7 (g9)": (lambda: k6_world(Edge("misp", records=[record("52", "white", mf="Emotet")])), I1M1),
+    "GC-I1": (_gc_i1, I1M1),
+    "GC-I3 row kept": (_gc_i3, I1M1),
+    "GC-I4 P4": (
+        lambda: k6_world(tf(record("80", "white", [TF1], mf="Emotet")), otx(record("71", "amber", pf=["emotet"]))),
+        I1M1,
+    ),
+    "GC-I4 h4-i3-9+9b": (
+        lambda: k6_world(tf(record("80", "white", mf="Emotet")), otx(record("71", "amber", pf=["emotet"]))),
+        I1M1,
+    ),
+    "GC-I5 late-threatfox-open-9": (lambda: k6_world(tf(record("80", "amber", [TF1], mf="Emotet"))), I1M1),
+    "GC-I6 white-white-white": (lambda: _gc_i6("white"), I1M1),
+    "GC-I6 green-green-green": (lambda: _gc_i6("green"), I1M1),
+    "GC-I6 amber-white-green": (lambda: _gc_i6("white"), I1M1),
+    "GC-OB-retag ob-retag-9": (
+        lambda: k6_world(tf(record("80", "amber", [TF1], mf="Emotet")), _facts_edge(misp_tag("amber"))),
+        I1M1,
+    ),
+    "GC-Q6": (_gc_q6, I1M1),
+    "GC-Q8 family and a MISP tag at 0.9": (
+        lambda: k6_world(tf(record("80", "white", [TF1], mf="Emotet")), _facts_edge(misp_tag("white", c=0.9))),
+        I1M1,
+    ),
+    "GC-Q8 report and a MISP tag at one confidence": (_gc_q8_report, I1M1),
+    "GC-DEL-SYNCROW": (_gc_del_syncrow_after, I1M1),
+    "GC-DEL-ATTR fresh": (lambda: k6_world(_facts_edge(misp_tag("white", k="someone-else"))), I1M1),
+    "GC-MOVED I to qakbot": (_gc_moved, I1M2),
+    "GC-MOVED I to emotet": (_gc_moved, I1M1),
+}
+
+
+def test_every_golden_case_of_k6_has_a_fixture():
+    """S2-T3's list for K6: every case of the golden file with this kind is compiled here."""
+    assert {cid for cid, c in CASES.items() if tuple(c["kind"]) == K6} == set(GOLDEN_WORLDS)
+
+
+@pytest.mark.parametrize("case_id", sorted(GOLDEN_WORLDS))
+def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
+    """The debug entry's assertions (``stated`` of a broad R assertion at white is not compared: the lazy join of
+    0.5.6 does not run there, and the derive does not read it) and the stored link's derived fields."""
+    case = CASES[case_id]
+    make, pair = GOLDEN_WORLDS[case_id]
+    build(raw_driver, make())
+    rows = debug(client, K6)
+    want = case["expected"]
+    if want is None:
+        assert pair not in rows, "no generator states the pair"
+        compile_(client, K6)
+        assert pair not in own(raw_driver, K6)
+        return
+    assert set(rows) == {pair}, "one stated pair"
+    assert mdl.bag(mdl.lazy(rows[pair]["assertions"])) == mdl.bag(mdl.lazy(case["assertions"]))
+    assert rows[pair]["unjoined"] == want["unjoined"]
+    assert compile_(client, K6).stats["written"] == 1
+    stored = own(raw_driver, K6)
+    assert set(stored) == {pair}
+    assert_fields(stored[pair], want, case_id)
+    assert_fields(rows[pair]["derived"], want, case_id)
+    assert compile_(client, K6).stats["written"] == 0, "a second compile writes nothing"
+
+
+def test_gc_ev6004_as_re_based_by_the_spec(client, raw_driver):
+    """GC-EV6004 (S2, frozen here): a ThreatFox record ``threatfox:2`` at amber+strict (80) with ``mf`` and its fact,
+    the OTX record with no ref and ``pf``, amber (71). No node-level assertion (D6)."""
+    tf_fact = fact(
+        "INDICATES", "Malware", "emotet", TF, "amber+strict", "80", ["threatfox:2"], m="misp_attribute_tag", c=0.5
+    )
+    edge = Edge(TF, records=[record("80", "amber+strict", ["threatfox:2"], mf="Emotet")], facts=[tf_fact])
+    build(raw_driver, k6_world(edge, otx(record("71", "amber", pf=["emotet"]))))
+    rows = debug(client, K6)
+    gens = sorted((a["g"], a["kind"], a["key"], a["level"]) for a in rows[I1M1]["assertions"])
+    assert gens == [
+        ("facts", "F", "threatfox:2", "amber+strict"),
+        ("g9", "F", "threatfox:2", "amber+strict"),
+        ("g9b", "F", OTX, "amber"),
+    ]
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    want = {
+        "sources": [],
+        "source_refs": [],
+        "restricted_refs": ["amber+strict|threatfox:2", f"amber|{OTX}"],
+        "misp_event_ids": [],
+        "restricted_event_ids": ["80", "71"],
+        "claim_tlps": None,
+        "attribute_tlp": None,
+        "tlp": "amber",
+        "match_type": "malware_family",
+        "confidence_score": 0.8,
+        "cited_ids": None,
+    }
+    assert fields(link) == want
+
+
+def test_gc_del_syncrow_k6_a_deleted_report_takes_its_join_link(client, raw_driver):
+    """GC-DEL-SYNCROW (the K6 half): report W is the only input of an Indicator->Malware link (the indicator's pulse
+    families name another malware); W goes, the compile deletes the link."""
+    world = _gc_del_syncrow_after()
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert set(own(raw_driver, K6)) == {I1M1}
+    with raw_driver.session() as session:
+        session.run(f"MATCH (r:ThreatReport:{LABEL}) DETACH DELETE r").consume()
+    assert compile_(client, K6).stats["deleted"] == 1
+    assert own(raw_driver, K6) == {}
+
+
+# --------------------------------------------------------------------------- #
+# S2-T4 conformance and S2-T1 plan shape on a seeded fixture
+# --------------------------------------------------------------------------- #
+
+
+def _conformance_world(rng: random.Random) -> World:
+    """A seeded fixture that exercises every generator of K6 and every input form: records of OTX, ThreatFox and
+    MISP with and without refs, family labels in other spellings (a separator-free match, an alias, a placeholder,
+    an unknown family), pulse families in other cases and with blanks, report refs at every level, a missing ref,
+    closed records, pre-S1 edges, records on the malware that raise a report join, F, R and C facts by name and
+    alias, and a fact of another type."""
+    world = World()
+    refs = [f"alienvault_otx:{i:024x}" for i in range(1, 8)]
+    lvls = ["white", "clear", "green", "amber", "amber+strict", "red", None, "tlp:AMBER"]
+    names = ["emotet", "qakbot", "salat stealer", "agent tesla", "cobalt strike", "lockbit"]
+    for i, name in enumerate(names):
+        world.add("Malware", f"m{i}", name, aliases=[f"fam-alias-{i}"])
+    for i in range(10):
+        world.add("Indicator", f"i{i}", f"198.51.100.{i}")
+    labels = ["Emotet", "SalatStealer", "fam-alias-1", "Unknown malware", "nobody-family", " Lockbit "]
+    pfs = ["EMOTET", " qakbot ", "salat stealer", "unknown", "", "nobody", "Agent Tesla"]
+    for ref in refs[:6]:  # refs[6] has no report node (missing)
+        links = [f"i{j}" for j in rng.sample(range(10), rng.randint(1, 4))]
+        links += [f"m{j}" for j in rng.sample(range(6), rng.randint(1, 2))]
+        world.report(ref, rng.choice(lvls), [str(rng.randint(500, 520)) for _ in range(rng.randint(0, 2))], links)
+    for node in world.of("Indicator"):
+        for feed in (OTX, TF, "misp"):
+            if rng.random() < 0.3:
+                continue
+            if rng.random() < 0.15:
+                node.edges.append(
+                    Edge(feed, tlp=rng.choice(["white", "amber", None]), refs=rng.sample(refs, 1), events=["9"])
+                )
+                continue
+            recs = []
+            for _ in range(rng.randint(1, 3)):
+                extra: Dict[str, Any] = {"x": True} if rng.random() < 0.15 else {}
+                if feed == OTX:
+                    rec_refs = rng.sample(refs, rng.randint(0, 2))
+                    if rng.random() < 0.7:
+                        extra["pf"] = rng.sample(pfs, rng.randint(1, 3))
+                    if rng.random() < 0.2:
+                        extra["mf"] = rng.choice(labels)
+                else:
+                    rec_refs = rng.sample([f"{feed}:{k}" for k in range(1, 4)], rng.randint(0, 1))
+                    if rng.random() < 0.8:
+                        extra["mf"] = rng.choice(labels)
+                recs.append(record(str(rng.randint(60, 80)), rng.choice(lvls[:6] + ["tlp:green"]), rec_refs, **extra))
+            node.edges.append(Edge(feed, records=recs))
+        fs = []
+        for _ in range(rng.randint(0, 3)):
+            q = rng.choice(["F", "F", "R", "C"])
+            feed = {"F": "misp", "R": OTX, "C": "coreideas"}[q]
+            r = rng.sample(refs, rng.randint(1, 2)) if q == "R" else (["coreideas:c1"] if q == "C" else [])
+            k = rng.choice(names + [f"fam-alias-{rng.randrange(6)}", "nobody"])
+            extra = {"m": rng.choice(["misp_attribute_tag", None]), "c": rng.choice([0.5, 1, None])}
+            fs.append(fact("INDICATES", "Malware", k, feed, rng.choice(lvls[:6]), "52", r, q=q, **extra))
+        fs.append(fact("USES_MALWARE", "Malware", "emotet", "misp", "white", "53"))  # another type: no link
+        node.edges.append(Edge("coreideas" if rng.random() < 0.2 else "misp", facts=fs))
+    for node in world.of("Malware"):
+        if rng.random() < 0.6:
+            node.edges.append(
+                otx(
+                    *[
+                        record(
+                            str(rng.randint(60, 80)), rng.choice(lvls[:6]), rng.sample(refs, 1), x=rng.random() < 0.2
+                        )
+                        for _ in range(2)
+                    ]
+                )
+            )
+    # Fixed parts, so every rule is exercised whatever the seed draws: report refs[3] (amber) and refs[4] (white)
+    # link i9 and m0; i9's OTX record carries both with pf naming m0 (stated above white, never at white), another
+    # names m0 by the label "Emotet" with refs[3], its ThreatFox record too; m0 carries refs[4] at red (the raise from
+    # the end node).
+    for ref, tlp in ((refs[3], "amber"), (refs[4], "white")):
+        world.reports[ref].tlp = tlp
+        world.reports[ref].links = sorted(set(world.reports[ref].links) | {"i9", "m0"})
+    world.nodes["i9"].edges = [
+        otx(record("83", "white", [refs[3], refs[4]], pf=["Emotet"]), record("86", "white", [refs[3]], mf="Emotet")),
+        tf(record("84", "white", [TF1], mf="Emotet")),
+    ]
+    world.nodes["m0"].edges.append(Edge("misp", records=[record("85", "red", [refs[4]])]))
+    return world
+
+
+def _targets(world: World) -> Dict[str, List[str]]:
+    """``$family_targets`` from the fixture alone: the record labels resolved as step 9 resolves them."""
+    labels = {rec.get("mf") for n in world.of("Indicator") for e in n.edges for rec in e.records or [] if rec.get("mf")}
+    nodes = [{"name": n.name, "aliases": n.aliases, "source": None, "mitre_id": None} for n in world.of("Malware")]
+    return resolve_feed_families(sorted(labels), nodes).targets
+
+
+@pytest.fixture
+def conformance_world(client, raw_driver):
+    world = _conformance_world(random.Random(SEED))
+    build(raw_driver, world)
+    return world
+
+
+def test_s2_t4_k6_generators_equal_their_python_models(client, raw_driver, conformance_world):
+    targets = _targets(conformance_world)
+    assert {"Emotet", "SalatStealer", "fam-alias-1", " Lockbit "} <= set(targets), "exact, separator-free, alias"
+    model = mdl.k6(conformance_world, levels(client), targets)
+    rows = debug(client, K6)
+    want, got = mdl.model_bags(model), mdl.debug_bags(rows.values())
+    assert set(got) == set(want)
+    for pair in want:
+        assert got[pair] == want[pair], pair
+    flat = [x for xs in want.values() for x in xs]
+    kinds = {(x[0], x[1]) for x in flat}
+    assert {("report_join", "R"), ("g9", "R"), ("g9", "F"), ("g9b", "R"), ("g9b", "F")} <= kinds
+    assert {("facts", "R"), ("facts", "F"), ("facts", "C")} <= kinds
+    assert any(x[0] in ("g9", "g9b") and x[9] for x in flat), "a stated broad R assertion"
+    assert any(x[0] == "g9b" and x[1] == "R" and x[4] == "white" and not x[9] for x in flat), "white: not joined"
+    assert len({x[4] for x in flat}) >= 4, "several levels"
+    for pair, row in rows.items():
+        assert fields(row["derived"]) == fields(link_tlp.derive(row["assertions"], K6)), pair
+
+
+def test_the_compile_stores_the_debug_entry_s_derive(client, raw_driver, conformance_world):
+    rows = debug(client, K6)
+    compile_(client, K6)
+    stored = own(raw_driver, K6)
+    assert set(stored) == set(rows)
+    for pair, row in rows.items():
+        assert fields(stored[pair]) == fields(row["derived"]), pair
+    assert compile_(client, K6).stats["written"] == 0
+
+
+def test_s2_t1_plan_shape_and_one_text_per_batch(client, raw_driver, conformance_world, monkeypatch):
+    sent: List[Tuple[str, Dict[str, Any]]] = []
+    real = client.run_strict
+
+    def spy(query, p=None):
+        sent.append((query, dict(p or {})))
+        return real(query, p)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+    spec = lc.get_kind(K6)
+    small = lc.LinkKind(spec.rel_type, spec.start, spec.end, spec.generators, 3, spec.params, spec.read_params)
+    result = lc.compile_kind(client, small, params(client))
+    assert result.ok and result.stats["batches"] >= 3
+    batches = [(q, p) for q, p in sent if p.get("lc_mode") == "compile"]
+    assert len(batches) == result.stats["batches"] and len({q for q, _p in batches}) == 1
+    statement, p = batches[0]
+    assert "Indicator {value:" not in statement and "i.value =" not in statement, "start nodes by identity (S2-16)"
+    with raw_driver.session() as session:
+        session.run(f"CREATE INDEX {REF_INDEX} IF NOT EXISTS FOR (r:ThreatReport) ON (r.record_ref)").consume()
+        session.run("CALL db.awaitIndexes(60)").consume()
+        try:
+            for verb in ("EXPLAIN", "PROFILE"):
+                plan = session.run(f"{verb} {statement}", p).consume()
+                ops = _operators(plan.profile if verb == "PROFILE" else plan.plan)
+                assert _shape_problems(ops) == [], [op for op, _d in ops]
+        finally:
+            session.run(f"DROP INDEX {REF_INDEX} IF EXISTS").consume()
+
+
+# --------------------------------------------------------------------------- #
+# S2-T14 (K6), S2-T18 (c), S2-T20 (a), (c), (d), (f)
+# --------------------------------------------------------------------------- #
+
+
+def test_s2_t14_k6_no_report_cap(client, raw_driver, monkeypatch):
+    """A report listing 2,001 indicators and naming one malware links all 2,001; a report naming 51 malware links
+    each indicator it lists to all 51 (the sync's caps of 2,000 indicators and 50 malware go, Q5)."""
+    with raw_driver.session() as session:
+        session.run(f'UNWIND range(0, 2000) AS i CREATE (:Indicator:{LABEL} {{uuid: "i" + toString(i)}})').consume()
+        session.run(
+            f'UNWIND range(0, 51) AS i CREATE (:Malware:{LABEL} {{uuid: "m" + toString(i), name: "capfam" + toString(i)}})'
+        ).consume()
+        session.run(
+            f'CREATE (r:ThreatReport:{LABEL} {{record_ref: $a, tlp: "white", misp_event_ids: ["601"]}}) '
+            f"WITH r MATCH (i:Indicator:{LABEL}) CREATE (r)-[:REPORTS_INDICATOR {{edgeguard_managed: true}}]->(i) "
+            f'WITH DISTINCT r MATCH (m:Malware:{LABEL} {{uuid: "m0"}}) '
+            "CREATE (r)-[:REPORTS_MALWARE {edgeguard_managed: true}]->(m)",
+            a=W,
+        ).consume()
+        session.run(
+            f'CREATE (r:ThreatReport:{LABEL} {{record_ref: $b, tlp: "white", misp_event_ids: ["602"]}}) '
+            f'WITH r MATCH (i:Indicator:{LABEL}) WHERE i.uuid IN ["i0", "i1", "i2"] '
+            "CREATE (r)-[:REPORTS_INDICATOR {edgeguard_managed: true}]->(i) "
+            f'WITH DISTINCT r MATCH (m:Malware:{LABEL}) WHERE m.uuid <> "m0" '
+            "CREATE (r)-[:REPORTS_MALWARE {edgeguard_managed: true}]->(m)",
+            b=A,
+        ).consume()
+    sent: List[str] = []
+    real = client.run_strict
+
+    def spy(query, p=None):
+        if (p or {}).get("lc_mode") == "compile":
+            sent.append(query)
+        return real(query, p)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+    result = compile_(client, K6)
+    stored = own(raw_driver, K6)
+    assert {i for (i, m) in stored if m == "m0"} == {f"i{j}" for j in range(2001)}
+    assert {m for (i, m) in stored if i == "i1"} == {f"m{j}" for j in range(52)}
+    assert len(stored) == 2001 + 3 * 51 == result.stats["written"] == result.stats["created"]
+    assert result.stats["batches"] == 5 and len(set(sent)) == 1, "five batches of 500, one statement text"
+
+
+def test_s2_t18_c_a_white_threatfox_family_and_an_amber_pulse(client, raw_driver):
+    """A white ThreatFox record with ``mf`` and an amber pulse R ref on one pair: ``sources [threatfox]``,
+    ``attribute_tlp`` white, ``tlp`` null."""
+    world = k6_world(tf(record("80", "white", [TF1], mf="Emotet")))
+    world.report(A, "amber", ["506"], ["i1", "m1"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link["sources"] == [TF] and link["source_refs"] == [TF1] and link["restricted_refs"] == [f"amber|{A}"]
+    assert link["attribute_tlp"] == "white" and link.get("tlp") is None
+
+
+def test_s2_t20_a_k6_g9_a_hand_tagged_record_in_a_white_pulse(client, raw_driver):
+    """g9: an indicator record with ``mf``, ``r`` = [W], ``l`` amber (hand tag); W's report white: ``amber|W``."""
+    world = k6_world(otx(record("501", "amber", [W], mf="Emotet")))
+    world.report(W, "white", ["501"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link["sources"] == [] and link["restricted_refs"] == [f"amber|{W}"]
+    assert link["match_type"] == "malware_family"
+
+
+def test_s2_t20_c_k6_report_join_raised_from_the_end_node(client, raw_driver):
+    """The report join, the raise from the end node: the malware's OTX record carries W at amber (hand tag); the
+    indicator's record is white."""
+    world = k6_world(otx(record("501", "white", [W])))
+    world.nodes["m1"].edges.append(otx(record("501", "amber", [W])))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link["restricted_refs"] == [f"amber|{W}"] and link["sources"] == [] and link["tlp"] == "amber"
+
+
+def test_s2_t20_d_k6_g9_a_folded_attribute_keeps_each_ref_s_level(client, raw_driver):
+    """g9: an attribute folded from white W and amber A (``l`` amber: the strictest of its refs' map levels) keeps W
+    open and A restricted; the report join keeps W open."""
+    world = k6_world(otx(record("501", "amber", [W, A], mf="Emotet")))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    world.report(A, "amber", ["506"], ["i1", "m1"])
+    build(raw_driver, world)
+    rows = debug(client, K6)
+    levels_by = {(a["g"], a["key"]): a["level"] for a in rows[I1M1]["assertions"]}
+    assert levels_by == {
+        ("g9", W): "white",
+        ("g9", A): "amber",
+        ("report_join", W): "white",
+        ("report_join", A): "amber",
+    }
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link["source_refs"] == [W] and link["restricted_refs"] == [f"amber|{A}"] and link.get("tlp") is None
+
+
+@pytest.mark.parametrize("generator", ["g9", "report_join"])
+def test_s2_t20_f_a_closed_entry_raises_every_ref_to_amber(client, raw_driver, generator):
+    if generator == "g9":
+        world = k6_world(otx(record("501", "white", [W], mf="Emotet", x=True)))
+        world.report(W, "white", ["501"])
+    else:
+        world = k6_world(otx(record("501", "white", [W], x=True)))
+        world.report(W, "white", ["501"], ["i1", "m1"])
+    build(raw_driver, world)
+    rows = debug(client, K6)
+    assert [a["g"] for a in rows[I1M1]["assertions"]] == [generator]
+    compile_(client, K6)
+    assert own(raw_driver, K6)[I1M1]["restricted_refs"] == [f"amber|{W}"]
+
+
+# --------------------------------------------------------------------------- #
+# S2-T7 (K6): g9b asserting a family with another record's refs
+# --------------------------------------------------------------------------- #
+
+
+def _assert_the_family_carries_its_record_s_ref_only(driver) -> None:
+    link = own(driver, K6)[I1M1]
+    assert link["source_refs"] == [W] and link.get("restricted_refs") is None, link
+
+
+@pytest.mark.parametrize("mutant", [False, True], ids=["as-built", "another-record-s-refs-mutant"])
+def test_s2_t7_g9b_asserts_a_family_with_its_record_s_refs_only(client, raw_driver, monkeypatch, mutant):
+    """The indicator's OTX record W names the family; its record A (amber) names none. g9b asserts W only; the
+    mutant takes the refs of every OTX record of the indicator and asserts A too."""
+    world = k6_world(otx(record("501", "white", [W], pf=["emotet"]), record("506", "amber", [A])))
+    world.report(W, "white", ["501"])
+    world.report(A, "amber", ["506"])
+    build(raw_driver, world)
+    spec = lc.get_kind(K6)
+    if mutant:
+        gen = spec.generators[2]
+        assert gen.gid == "g9b"
+        union = f"apoc.coll.toSet(reduce(_k6b_u = [], _k6b_z IN {link_kinds._records('n', '_k6z', OTX)} | _k6b_u + _k6b_z.r))"
+        body = gen.body.replace("ELSE _k6b_rec.r END AS _k6b_ref", f"ELSE {union} END AS _k6b_ref")
+        assert body != gen.body
+        mutated = lc.Generator(gen.gid, body, gen.starts, gen.reads, gen.report_feeds, gen.report_join)
+        gens = spec.generators[:2] + (mutated,) + spec.generators[3:]
+        mutated_spec = lc.LinkKind(
+            spec.rel_type, spec.start, spec.end, gens, spec.batch_size, spec.params, spec.read_params
+        )
+        lc.validate(mutated_spec)
+        monkeypatch.setitem(lc._REGISTRY, K6, mutated_spec)  # the registry's order is kept
+    compile_(client, K6)
+    if mutant:
+        with pytest.raises(AssertionError):
+            _assert_the_family_carries_its_record_s_ref_only(raw_driver)
+    else:
+        _assert_the_family_carries_its_record_s_ref_only(raw_driver)

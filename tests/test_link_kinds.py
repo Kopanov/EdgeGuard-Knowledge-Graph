@@ -1,6 +1,7 @@
-"""The compiled kinds K5 and K7 without a graph (2026-12-19, build spec slice S2b): the statement contracts of S2-T1
-for their generators, S2-16 (start nodes by identity), the reader declarations of 0.5.10, the per-run reads of 0.5.5
-and the S2-T7 mutant "a generator reads a feed link". The live behaviour is in ``test_link_kinds_neo4j.py``.
+"""The compiled kinds K5, K6 and K7 without a graph (2026-12-19, build spec slice S2b): the statement contracts of
+S2-T1 for their generators, S2-16 (start nodes by identity), the reader declarations of 0.5.10, the per-run reads of
+0.5.5 and S2-4 and the S2-T7 mutant "a generator reads a feed link". The live behaviour is in
+``test_link_kinds_neo4j.py`` and ``test_link_kind_k6_neo4j.py``.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import link_compiler as lc  # noqa: E402
 import link_kinds as lk  # noqa: E402
 import link_tlp  # noqa: E402
 
-KINDS = [lk.K5, lk.K7]
+KINDS = [lk.K5, lk.K6, lk.K7]
 # The relationship types a generator may traverse: the item edges and the report layer (inputs, never feed links).
 INPUT_TYPES = {"SOURCED_FROM", "REPORTS_MALWARE", "REPORTS_ACTOR", "REPORTS_INDICATOR", "REPORTS_CVE"}
 _REL = re.compile(r"-\[\s*(\w*)\s*(?::\s*([A-Za-z_|]+))?[^\]]*\]-")
@@ -52,28 +53,30 @@ def feed_link_reads(spec: lc.LinkKind) -> List[str]:
                     problems.append(f"{g.gid}: -[{var}:{types}]-")
                 elif types == "SOURCED_FROM" and var:
                     item_vars.add(var)
-            wrapped = set(re.findall(r"\{sf: (\w+)\}", text))  # an item edge carried in a map (``_records``)
+            wrapped = set(re.findall(r"\{sf: (\w+)[,}]", text))  # an item edge carried in a map (``_records``)
             for var, sf, fld in re.findall(r"\b(\w+)(\.sf)?\.(" + "|".join(FEED_LINK_FIELDS) + r")\b", text):
                 if not (var in item_vars or (sf and wrapped <= item_vars)):
                     problems.append(f"{g.gid}: {var}{sf}.{fld}")
     return problems
 
 
-def test_s2b_registers_k5_and_k7_with_their_generators():
-    assert [k.kind for k in lc.registered_kinds()] == KINDS
+def test_s2b_registers_k5_k6_and_k7_with_their_generators():
+    assert [k.kind for k in lc.registered_kinds()] == KINDS, "in the build's kind order (0.10)"
     assert [g.gid for g in lc.get_kind(lk.K5).generators] == ["report_join", "g2d", "facts"]
+    assert [g.gid for g in lc.get_kind(lk.K6).generators] == ["report_join", "g9", "g9b", "facts"]
     assert [g.gid for g in lc.get_kind(lk.K7).generators] == ["report_join"]
-    assert lc.get_kind(lk.K5).batch == lc.get_kind(lk.K7).batch == lc.REPORT_JOIN_BATCH_SIZE
+    assert {lc.get_kind(k).batch for k in KINDS} == {lc.REPORT_JOIN_BATCH_SIZE}
     assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs")
+    assert lc.get_kind(lk.K6).params == lk.K6_PARAMS and lc.get_kind(lk.K6).read_params is lk.read_k6_params
     assert lc.get_kind(lk.K7).params == () and lc.get_kind(lk.K7).read_params is None
     assert all(k in link_tlp.STATING_JOIN for k in KINDS)
 
 
-@pytest.mark.parametrize("kind", KINDS, ids=["K5", "K7"])
+@pytest.mark.parametrize("kind", KINDS, ids=["K5", "K6", "K7"])
 def test_s2_t1_statement_contracts(kind):
     spec = lc.get_kind(kind)
     lc.validate(spec)  # quotes, reserved prefixes, no feed link type, no node list, RETURN e, a; reader declarations
-    for name, text in statements(spec).items():
+    for name, text in {**statements(spec), "check": lc.check_statement(spec)}.items():
         assert "'" not in text and "\\" not in text and "\n" not in text, name
         assert "Indicator {value:" not in text and "i.value =" not in text, (name, "S2-16")
         assert "per_row" not in text, name
@@ -111,14 +114,15 @@ def test_s2_t7_a_generator_reading_a_feed_link_is_caught():
 
 def test_the_report_joins_expand_from_the_start_node_through_the_report_layer():
     k5 = lc.get_kind(lk.K5).generators[0]
+    k6 = lc.get_kind(lk.K6).generators[0]
     k7 = lc.get_kind(lk.K7).generators[0]
-    assert k5.report_join and k7.report_join
-    for g, kind, k in ((k5, lk.K5, "_k5j_"), (k7, lk.K7, "_k7j_")):
+    assert k5.report_join and k6.report_join and k7.report_join
+    for g, kind, k in ((k5, lk.K5, "_k5j_"), (k6, lk.K6, "_k6j_"), (k7, lk.K7, "_k7j_")):
         a, b = link_tlp.STATING_JOIN[kind]
         assert g.body.startswith(f"MATCH (n)<-[{k}a:{a}]-({k}rp:ThreatReport)-[{k}b:{b}]->(e:{kind[2]}) ")
         assert 'STARTS WITH "alienvault_otx:"' in g.body
     assert "WHERE NOT _k5j_ref IN $k5_several_refs" in k5.body, "the several-actor set (0.5.5)"
-    assert "several" not in k7.body
+    assert "several" not in k7.body and "several" not in k6.body
     assert '"otx_pulse"' in k5.body and "0.6" in k5.body and "stated: true" in k5.body
 
 
@@ -137,6 +141,15 @@ def test_the_reader_declarations_of_0_5_10():
     assert g2d["ThreatActor"].path == "(t)<-[:ATTRIBUTED_TO {edgeguard_managed: true}]-(n)"
     facts = decl(lk.K5, "facts")
     assert facts["Malware"].path == "" and facts["ThreatActor"].created and facts["ThreatActor"].lookup
+    k6 = decl(lk.K6, "report_join")
+    assert k6["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)" and k6["Indicator"].path == ""
+    assert k6["Malware"].path == "(t)<-[:REPORTS_MALWARE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)"
+    for gid in ("g9", "g9b", "facts"):
+        g = decl(lk.K6, gid)
+        assert g["Indicator"].path == "" and not g["Indicator"].lookup, gid
+        assert g["Malware"].created and "element ids of the indicators" in g["Malware"].lookup, (gid, "S2-16.2")
+    for gid in ("g9", "g9b"):
+        assert decl(lk.K6, gid)["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)", "the lazy join (0.5.6)"
     k7 = decl(lk.K7, "report_join")
     assert k7["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)" and k7["Indicator"].path == ""
     assert k7["CVE"].path == "(t)<-[:REPORTS_CVE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)"
@@ -147,6 +160,26 @@ def test_the_facts_generator_matches_the_tag_row_s_end():
     assert "WHERE _k5f_f.t = $link_type AND _k5f_f.to = " in body
     assert "MATCH (e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])" in body
     assert lc.get_kind(lk.K5).generators[2].report_feeds == link_tlp.REPORT_FEEDS
+    k6 = lc.get_kind(lk.K6).generators[3]
+    assert 'WHERE _k6f_f.t = $link_type AND _k6f_f.to = "Malware" ' in k6.body, "t = INDICATES, to = Malware"
+    assert "MATCH (e:Malware) WHERE e.name = _k6f_f.k OR _k6f_f.k IN coalesce(e.aliases, [])" in k6.body, "q_ind_mal"
+    assert k6.report_feeds == link_tlp.REPORT_FEEDS
+
+
+def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
+    """S2-4.2, S2-4.3, O-D10: g9 reads each record's ``mf`` through ``$family_targets``; g9b each OTX record's ``pf``
+    with that record's refs; neither reads the node's family fields, and step 9's "every feed" fallback is gone."""
+    _rj, g9, g9b, _f = lc.get_kind(lk.K6).generators
+    assert "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name" in g9.body
+    assert "MATCH (e:Malware {name: _k6g_name})" in g9.body
+    assert 'WHERE _k6b_ns.source_id = "alienvault_otx"' in g9b.body and "_k6b_rec.pf" in g9b.body
+    assert "$software_id_suffix" in g9b.body and "$folded_families" in g9b.body and "$placeholders" in g9b.body
+    for g in (g9, g9b):
+        assert "malware_family" not in g.body.replace('"malware_family"', ""), "no node family field"
+        assert "family_feeds" not in g.body and "n.source" not in g.body
+        assert "$k6_report_events[" in g.body, "a broad R ref's events are its report node's (0.5.4)"
+        assert "THEN false" not in g.body and "ELSE false END" in g.body, "stated by the lazy join (0.5.6)"
+    assert '"malware_family", conf: 0.8' in g9.body and '"otx_pulse", conf: 0.6' in g9b.body
 
 
 def test_the_marks_query_reads_the_records_not_the_node_list():
@@ -231,3 +264,57 @@ def test_the_compile_passes_the_type_and_the_feeds_without_report_nodes():
     assert out["link_type"] == "ATTRIBUTED_TO" and out["link_bare_feeds"] == ["alienvault_otx"]
     assert out["stating_join"] is True and out["link_levels"] == {"alienvault_otx:p": "amber"}
     assert lc._cypher_params(lc.get_kind(lk.K7), {"link_levels": {}})["link_bare_feeds"] == []
+
+
+class _K6Client:
+    """Answers the per-run reads of K6 from canned rows."""
+
+    def __init__(self, fail: str = "") -> None:
+        self.fail = fail
+        self.sent: List[str] = []
+
+    def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
+        self.sent.append(query)
+        if self.fail and self.fail in query:
+            raise RuntimeError("read failed")
+        if query == lk.FAMILY_LABELS_QUERY:
+            return [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
+        if query == lk.CYPHER_MALWARE_NAMES_READ:
+            return [{"name": "salat stealer", "aliases": [], "source": ["alienvault_otx"], "mitre_id": None}]
+        if query == lk.REPORT_EVENTS_QUERY:
+            return [
+                {"ref": "alienvault_otx:p1", "events": ["501"]},
+                {"ref": "cisa_ics:ICSA-1", "events": []},
+                {"ref": "not-a-ref", "events": ["9"]},
+            ]
+        return []
+
+
+def test_read_k6_params_resolves_the_record_labels_once(monkeypatch):
+    client = _K6Client()
+    out = lk.read_k6_params(client)
+    assert out["family_targets"] == {"SalatStealer": ["salat stealer"]}, "step 9's resolution, placeholders none"
+    assert out["k6_report_events"] == {"alienvault_otx:p1": ["501"], "cisa_ics:ICSA-1": []}
+    assert out["software_id_suffix"] and "unknown" in out["placeholders"] and out["folded_families"] == {}
+    assert set(out) == set(lk.K6_PARAMS)
+    assert len(client.sent) == 4, "each read once per pass"
+    assert "record_tlps" in lk.FAMILY_LABELS_QUERY and "malware_family" not in lk.FAMILY_LABELS_QUERY
+    assert "'" not in lk.FAMILY_LABELS_QUERY + lk.REPORT_EVENTS_QUERY
+
+
+@pytest.mark.parametrize("which", ["record_tlps", "m.aliases", "merged_from", "misp_event_ids"])
+def test_a_failed_k6_read_raises(which):
+    """0.5.5, 0.8: a failed per-run read of K6 is a plan failure."""
+    with pytest.raises(RuntimeError):
+        lk.read_k6_params(_K6Client(fail=which))
+
+
+def test_the_18e_statement_is_read_only_and_reports_every_class():
+    for kind in KINDS:
+        text = lc.check_statement(lc.get_kind(kind))
+        for verb in ("MERGE", "CREATE", "SET ", "DELETE", "REMOVE"):
+            assert verb not in text.replace("toSet(", ""), (kind, verb)
+        for d in lc.LINK_CHECK_DEFECTS:
+            assert f"AS {d}, " in text and f"AS {d}_examples" in text, (kind, d)
+        assert 'coalesce(n.uuid, "?") + " -> " + coalesce(_lc_e.uuid, "?")' in text, "examples are node uuids"
+    assert lc.LINK_CHECK_DEFECTS == ("differs", "missing", "stale", "beside_partner")

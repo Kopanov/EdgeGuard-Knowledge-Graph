@@ -20,6 +20,21 @@ by build step 2d.
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
   keyed by the fact's feed; the fact's level, event, label, confidence and cited ids.
 
+**K6** ``INDICATES`` Indicator -> Malware (start node: the indicator):
+
+* ``report_join``: an OTX report that links the indicator with ``REPORTS_INDICATOR`` and the malware with
+  ``REPORTS_MALWARE``. One R assertion per report, as for K5.
+* ``g9``: per record entry of any feed with a family label ``mf``: the malware the label resolves to (step 9's name
+  resolution, ``$family_targets``, read once per pass by ``read_k6_params``), one R assertion per report ref the
+  record carries (``stated`` by the lazy join), one F assertion keyed by the record's feed when it carries none
+  (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10).
+* ``g9b``: per OTX record entry with pulse families ``pf`` (the record's own list, never the node's): the malware named
+  by any name variant of a family (``cypher_family_name_variants``, placeholders skipped), one R assertion per report
+  ref of that record, F ``alienvault_otx`` when it has none (GAP-7) (``otx_pulse``, 0.6). A broad R ref takes the
+  report node's events (``$k6_report_events``), else the record's event (GAP-10).
+* ``facts``: the indicator's ``link_facts`` with ``t`` = ``INDICATES`` and ``to`` = ``Malware``, the malware matched by
+  name or alias as the sync's tag row matched it.
+
 **K7** ``INDICATES`` Indicator -> CVE (start node: the indicator): ``report_join`` over ``REPORTS_INDICATOR`` and
 ``REPORTS_CVE``. No several-actor rule and no cap (the sync's report caps go, Q5).
 
@@ -59,6 +74,7 @@ from canonical_threat_actors import (
     load_canonical_reference,
     several_actor_reports,
 )
+from family_resolution import CYPHER_MALWARE_NAMES_READ, resolve_feed_families
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
@@ -67,15 +83,22 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "K5",
+    "K6",
     "K7",
     "K5_SPEC",
+    "K6_SPEC",
     "K7_SPEC",
     "K5_PARAMS",
+    "K6_PARAMS",
+    "FAMILY_LABELS_QUERY",
     "PAIR_TABLE_QUERY",
+    "REPORT_EVENTS_QUERY",
     "read_k5_params",
+    "read_k6_params",
 ]
 
 K5: link_tlp.Kind = ("ATTRIBUTED_TO", "Malware", "ThreatActor")
+K6: link_tlp.Kind = ("INDICATES", "Indicator", "Malware")
 K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
 OTX = link_tlp.OTX_FEED
 # The labels and confidences of the generators (build spec 0.5.7, golden D10).
@@ -95,26 +118,30 @@ _WHITE_RANK = TLP_RANK["white"]
 
 
 def _records(node: str, p: str, feed: Optional[str] = None) -> str:
-    """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, l, r,
-    x, es}``: per ``record_tlps`` entry its key, level, refs, whether it is closed and its event as a list; an item
-    edge with neither list (a graph written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's
-    level (null as amber) with the edge's events. A curated edge (facts only) gives none. *p* prefixes the
-    variables."""
+    """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
+    r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed,
+    its event as a list, its family label (``mf``, or null) and its pulse families (``pf``, a list); an item edge
+    with neither list (a graph written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's
+    level (null as amber) with the edge's events and no family. A curated edge (facts only) gives none. *p*
+    prefixes the variables."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     entry = (
-        f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, l: {p}m.l, r: {native_as_list(f'{p}m.r')}, "
-        f"x: coalesce({p}m.x = true, false), "
-        f"es: CASE WHEN {p}m.e IS NULL THEN [] ELSE [toString({p}m.e)] END}}][0]"
+        f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, "
+        f"r: {native_as_list(f'{p}m.r')}, x: coalesce({p}m.x = true, false), "
+        f"es: CASE WHEN {p}m.e IS NULL THEN [] ELSE [toString({p}m.e)] END, "
+        f"mf: {p}m.mf, pf: {native_as_list(f'{p}m.pf')}}}][0]"
     )
     level = f'coalesce({p}e.sf.tlp, "{UNKNOWN_TLP_GATES_AS}")'
     events = f"[{p}v IN {native_as_list(f'{p}e.sf.misp_event_ids')} WHERE {p}v IS NOT NULL | toString({p}v)]"
     refs = f"[{p}v IN {native_as_list(f'{p}e.sf.source_refs')} WHERE {p}v IS NOT NULL | toString({p}v)]"
+    bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: []"
     fallback = (
-        f"CASE WHEN size({refs}) = 0 THEN [{{a: null, l: {level}, r: [], x: false, es: {events}}}] "
-        f"ELSE [{p}f IN {refs} | {{a: null, l: {level}, r: [{p}f], x: false, es: {events}}}] END"
+        f"CASE WHEN size({refs}) = 0 THEN [{{a: null, {bare}, r: []}}] "
+        f"ELSE [{p}f IN {refs} | {{a: null, {bare}, r: [{p}f]}}] END"
     )
     return (
-        f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} | {{sf: {p}r}}] | "
+        f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} "
+        f"| {{sf: {p}r, f: {p}s.source_id}}] | "
         f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {p}e.sf.record_tlps | {entry}] "
         f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END)"
     )
@@ -465,6 +492,238 @@ K5_SPEC = lc.LinkKind(
 
 
 # --------------------------------------------------------------------------- #
+# K6 INDICATES Indicator -> Malware
+# --------------------------------------------------------------------------- #
+
+K6_PARAMS = ("family_targets", "folded_families", "software_id_suffix", "placeholders", "k6_report_events")
+MALWARE_FAMILY_LABEL = "malware_family"
+MALWARE_FAMILY_CONF = 0.8
+
+
+def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: float) -> str:
+    """A per-record generator of K6 (g9, g9b; 0.5.3, 0.5.4, 0.5.6). *records*: a Cypher list of the start node's
+    records that name a family; *ends*: clauses that, with the record bound as ``{p}rec``, bind each end node ``e``
+    the record's family names. Per end node, the record asserts each of its refs, or, with none, its feed: a report
+    ref (R, broad) at the R level of 0.5.3 (its map level raised by the record), with the report node's events
+    (``$k6_report_events``; the record's event when the ref has no report node, GAP-10), ``stated`` by the lazy
+    join (only above white: a report links both ends with the ref, 0.5.6); another ref, or the feed, F at the
+    record's level (at least amber when it is closed) with the record's event."""
+    rec, ref, lo, isr, pos = f"{p}rec", f"{p}ref", f"{p}lo", f"{p}isr", f"{p}pos"
+    f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
+    r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
+    stated_refs = (
+        "["
+        + link_tlp.stated_pair_match(K6, "n", "e", report=f"{p}rp", start_link=f"{p}ja", end_link=f"{p}jb")
+        + f" | toString({p}rp.record_ref)]"
+    )
+    events = (
+        f"CASE WHEN {isr} AND $k6_report_events[{ref}] IS NOT NULL "
+        f"THEN [{p}v IN $k6_report_events[{ref}] | toString({p}v)] ELSE {rec}.es END"
+    )
+    stated = f"CASE WHEN {isr} AND {_RANKS}[{pos}] > {_WHITE_RANK} THEN {ref} IN {stated_refs} ELSE false END"
+    return (
+        f"UNWIND {records} AS {rec} "
+        f"{ends}"
+        f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
+        f"WITH n, e, {rec}, {ref}, {level_ord(rec + '.l', p + 'll')} AS {lo}, "
+        f"({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"WITH n, e, {rec}, {ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
+        f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '
+        f"key: coalesce({ref}, {rec}.f), level: {_LEVELS}[{pos}], events: {events}, "
+        f'label: "{label}", conf: {conf}, cited: [], stated: {stated}, rec: {rec}.a}} AS a'
+    )
+
+
+def _g9_body() -> str:
+    """g9 (S2-4.2, O-D10): every record of the indicator with a family label (``mf``, any feed) asserts its refs, or
+    its feed, to the Malware nodes the label names (``$family_targets``, keyed by the label as stored: the
+    resolution of ``family_resolution.resolve_feed_families``, read once per pass). ``malware_family`` 0.8."""
+    p = "_k6g_"
+    records = f"[{p}c IN {_records('n', p + 'n')} WHERE {p}c.mf IS NOT NULL AND trim(toString({p}c.mf)) <> " + '""]'
+    ends = f"UNWIND coalesce($family_targets[toString({p}rec.mf)], []) AS {p}name MATCH (e:Malware {{name: {p}name}}) "
+    return _per_record_body("g9", p, records, ends, MALWARE_FAMILY_LABEL, MALWARE_FAMILY_CONF)
+
+
+def _g9b_body() -> str:
+    """g9b (S2-4.3, GAP-7): every OTX record of the indicator with pulse families (``pf``) asserts its refs to each
+    family's Malware node, found by its name as step 9b finds it (lower-case and trimmed; as given and without an
+    ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
+    asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
+    ``otx_pulse`` 0.6."""
+    p = "_k6b_"
+    records = f"[{p}c IN {_records('n', p + 'n', OTX)} WHERE size({p}c.pf) > 0]"
+    fam = f"{p}fam"
+    names = (
+        f"apoc.coll.toSet(reduce({p}acc = [], {fam} IN {p}rec.pf | {p}acc + "
+        + cypher_family_name_variants(f"toLower(trim(toString({fam})))")
+        + "))"
+    )
+    ends = (
+        f"UNWIND {names} AS {p}name WITH n, {p}rec, {p}name "
+        f'WHERE {p}name <> "" AND NOT {p}name IN $placeholders '
+        f"MATCH (e:Malware {{name: {p}name}}) "
+        f"WITH DISTINCT n, e, {p}rec "
+    )
+    return _per_record_body("g9b", p, records, ends, OTX_PULSE_LABEL, OTX_PULSE_CONF)
+
+
+_K6_STATED_READ = lc.Reads(
+    "ThreatReport",
+    "REPORTS_INDICATOR and REPORTS_MALWARE links (the lazy join of 0.5.6)",
+    "(t)-[:REPORTS_INDICATOR]->(n)",
+)
+
+K6_REPORT_JOIN = lc.Generator(
+    gid="report_join",
+    body=_report_join(K6, "_k6j_"),
+    starts=(
+        "MATCH (n:Indicator)<-[_k6js:REPORTS_INDICATOR]-(_k6jr:ThreatReport) WHERE _k6js.edgeguard_managed = true "
+        "AND EXISTS { MATCH (_k6jr)-[_k6jm:REPORTS_MALWARE]->(:Malware) WHERE _k6jm.edgeguard_managed = true } "
+        "RETURN DISTINCT n"
+    ),
+    reads=(
+        lc.Reads(
+            "ThreatReport",
+            "REPORTS_INDICATOR and REPORTS_MALWARE links of the OTX reports",
+            "(t)-[:REPORTS_INDICATOR]->(n)",
+        ),
+        lc.Reads("Indicator", "item-edge records that carry the report ref (the raise of 0.5.3)"),
+        lc.Reads(
+            "Malware",
+            "item-edge records that carry the report ref (the raise of 0.5.3)",
+            "(t)<-[:REPORTS_MALWARE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)",
+        ),
+    ),
+    report_feeds=(OTX,),
+    report_join=True,
+)
+
+K6_G9 = lc.Generator(
+    gid="g9",
+    body=_g9_body(),
+    starts=(
+        "MATCH (n:Indicator)-[_k6gs:SOURCED_FROM]->(:Source) WHERE _k6gs.record_tlps IS NOT NULL "
+        'AND any(_k6gt IN _k6gs.record_tlps WHERE _k6gt CONTAINS "mf") RETURN DISTINCT n'
+    ),
+    reads=(
+        lc.Reads("Indicator", "item-edge records with a family label (mf)"),
+        lc.Reads(
+            "Malware",
+            "name and aliases (the family targets, read once per pass)",
+            created=True,
+            lookup="the element ids of the indicators with a record whose mf resolves to the malware "
+            "(one scan of Indicator item edges with record_tlps)",
+        ),
+        _K6_STATED_READ,
+    ),
+    report_feeds=link_tlp.REPORT_FEEDS,
+)
+
+K6_G9B = lc.Generator(
+    gid="g9b",
+    body=_g9b_body(),
+    starts=(
+        f'MATCH (n:Indicator)-[_k6bs:SOURCED_FROM]->(:Source {{source_id: "{OTX}"}}) '
+        "WHERE _k6bs.record_tlps IS NOT NULL "
+        'AND any(_k6bt IN _k6bs.record_tlps WHERE _k6bt CONTAINS "pf") RETURN DISTINCT n'
+    ),
+    reads=(
+        lc.Reads("Indicator", "OTX item-edge records with pulse families (pf)"),
+        lc.Reads(
+            "Malware",
+            "name (the family's node)",
+            created=True,
+            lookup="the element ids of the indicators with an OTX record whose pf names the malware "
+            "(one scan of Indicator item edges with record_tlps)",
+        ),
+        _K6_STATED_READ,
+    ),
+    report_feeds=(OTX,),
+)
+
+K6_FACTS = lc.Generator(
+    gid="facts",
+    body=_facts_body("_k6f_", "Malware", "(e:Malware) WHERE e.name = _k6f_f.k OR _k6f_f.k IN coalesce(e.aliases, [])"),
+    starts="MATCH (n:Indicator)-[_k6fs:SOURCED_FROM]->(:Source) WHERE _k6fs.link_facts IS NOT NULL RETURN DISTINCT n",
+    reads=(
+        lc.Reads("Indicator", "link_facts with t = INDICATES and to = Malware"),
+        lc.Reads(
+            "Malware",
+            "name and aliases (the fact's end)",
+            created=True,
+            lookup="the element ids of the indicators whose facts name the malware "
+            "(one scan of Indicator edges with link_facts)",
+        ),
+    ),
+    report_feeds=link_tlp.REPORT_FEEDS,
+)
+
+
+# K6's per-run values (0.5.5, S2-4): the family labels of the records (``mf``), resolved to Malware names as step 9
+# resolves ``Indicator.malware_family`` (``family_resolution.resolve_feed_families``); the report nodes' events (a
+# broad R ref's events, 0.5.4). The labels are read from the entries that hold an ``mf`` key (a coarse text filter
+# first, then the parse).
+FAMILY_LABELS_QUERY = (
+    "MATCH (:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL "
+    'UNWIND [t IN sf.record_tlps WHERE t CONTAINS "mf"] AS t '
+    "WITH apoc.convert.fromJsonMap(t).mf AS family WHERE family IS NOT NULL "
+    "RETURN toString(family) AS family, count(*) AS records"
+)
+REPORT_EVENTS_QUERY = (
+    "MATCH (r) WHERE ("
+    + " OR ".join(f"r:{label}" for label in sorted(set(link_tlp.REPORT_LABELS.values())))
+    + ") AND r.record_ref IS NOT NULL "
+    "RETURN toString(r.record_ref) AS ref, [v IN "
+    + native_as_list("r.misp_event_ids")
+    + " WHERE v IS NOT NULL | toString(v)] AS events"
+)
+
+
+def read_k6_params(client: Any) -> Dict[str, Any]:
+    """K6's per-run values, read once per pass: ``family_targets`` (each record family label, as stored, to the
+    Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
+    ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
+    plan-pass failure, 0.8)."""
+    labels = {str(r.get("family")): r.get("records") for r in lc._run(client, FAMILY_LABELS_QUERY, {})}
+    nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
+    resolution = resolve_feed_families(list(labels), nodes)
+    folded = folded_family_names(
+        dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
+    )
+    events: Dict[str, List[str]] = {}
+    for row in lc._run(client, REPORT_EVENTS_QUERY, {}):
+        ref = row.get("ref")
+        if isinstance(ref, str) and link_tlp.is_report_ref(ref):
+            events[ref] = sorted(set(events.get(ref, [])) | {str(v) for v in row.get("events") or []})
+    logger.info(
+        "[LINK-COMPILE] INDICATES Indicator->Malware: %d record family label(s), %d name a Malware node "
+        "(%d ambiguous, %d placeholder(s)); %d report node(s)",
+        len(labels),
+        len(resolution.targets),
+        len(resolution.ambiguous),
+        len(resolution.placeholders),
+        len(events),
+    )
+    return {
+        "family_targets": resolution.targets,
+        "folded_families": folded,
+        "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
+        "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
+        "k6_report_events": events,
+    }
+
+
+K6_SPEC = lc.LinkKind(
+    rel_type=K6[0],
+    start=K6[1],
+    end=K6[2],
+    generators=(K6_REPORT_JOIN, K6_G9, K6_G9B, K6_FACTS),
+    params=K6_PARAMS,
+    read_params=read_k6_params,
+)
+
+
+# --------------------------------------------------------------------------- #
 # K7 INDICATES Indicator -> CVE
 # --------------------------------------------------------------------------- #
 
@@ -494,6 +753,6 @@ K7_REPORT_JOIN = lc.Generator(
 
 K7_SPEC = lc.LinkKind(rel_type=K7[0], start=K7[1], end=K7[2], generators=(K7_REPORT_JOIN,))
 
-for _spec in (K5_SPEC, K7_SPEC):
+for _spec in (K5_SPEC, K6_SPEC, K7_SPEC):
     if _spec.kind not in [k.kind for k in lc.registered_kinds()]:
         lc.register(_spec)

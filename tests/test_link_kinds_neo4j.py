@@ -649,7 +649,7 @@ def _assert_no_several_actor_link(driver) -> None:
 
 
 @pytest.mark.parametrize("mutant", [False, True], ids=["as-built", "several-actor-exclusion-dropped-mutant"])
-def test_s2_t7_the_several_actor_exclusion(client, raw_driver, mutant):
+def test_s2_t7_the_several_actor_exclusion(client, raw_driver, monkeypatch, mutant):
     build(raw_driver, _several_actor_world())
     spec = lc.get_kind(K5)
     if mutant:
@@ -657,29 +657,23 @@ def test_s2_t7_the_several_actor_exclusion(client, raw_driver, mutant):
         body = gen.body.replace("WHERE NOT _k5j_ref IN $k5_several_refs ", "")
         assert body != gen.body
         mutated = lc.Generator(gen.gid, body, gen.starts, gen.reads, gen.report_feeds, gen.report_join)
-        lc.unregister(K5)
-        lc.register(
-            lc.LinkKind(
-                spec.rel_type,
-                spec.start,
-                spec.end,
-                (mutated,) + spec.generators[1:],
-                spec.batch_size,
-                spec.params,
-                spec.read_params,
-            )
+        mutated_spec = lc.LinkKind(
+            spec.rel_type,
+            spec.start,
+            spec.end,
+            (mutated,) + spec.generators[1:],
+            spec.batch_size,
+            spec.params,
+            spec.read_params,
         )
-    try:
-        compile_(client, K5)
-        if mutant:
-            with pytest.raises(AssertionError):
-                _assert_no_several_actor_link(raw_driver)
-        else:
+        lc.validate(mutated_spec)
+        monkeypatch.setitem(lc._REGISTRY, K5, mutated_spec)  # the registry's order is kept
+    compile_(client, K5)
+    if mutant:
+        with pytest.raises(AssertionError):
             _assert_no_several_actor_link(raw_driver)
-    finally:
-        if mutant:
-            lc.unregister(K5)
-            lc.register(spec)
+    else:
+        _assert_no_several_actor_link(raw_driver)
 
 
 def test_a_failed_per_run_read_fails_the_plan_and_compiles_nothing(client, raw_driver, monkeypatch):

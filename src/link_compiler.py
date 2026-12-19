@@ -31,10 +31,13 @@ that holds one is left to the partner, and an own link on it yields (build spec 
   ``[LINK-COMPILE-INPUT]``, ``[LINK-COMPILE-YIELD]``, ``[LINK-COMPILE-FAILED]``; ``[LINK-COMPILE-HOLD]`` (share 0)
   and ``[LINK-COMPILE-RETRY]`` (a batch retried). Lines print kinds, counts, feeds and exception types only.
 
-``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests, check
-18e). ``register`` adds a kind to the registry. 2026-12-19 (S2b): ``link_kinds`` registers the real kinds (K5
-``ATTRIBUTED_TO`` Malware->ThreatActor, K7 ``INDICATES`` Indicator->CVE) when this module is imported; nothing calls
-``compile_kind`` for them outside the tests yet (S2c wires the settle and the build).
+``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests).
+``check_kind`` (check 18e, S2-10) compares the same pairs with the stored links, read only: per kind the counts of
+``differs``, ``missing``, ``stale`` and ``beside_partner`` with at most five ``src_uuid -> trg_uuid`` examples each.
+``register`` adds a kind to the registry. 2026-12-19 (S2b): ``link_kinds`` registers the real kinds (K5
+``ATTRIBUTED_TO`` Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE) when
+this module is imported; nothing calls ``compile_kind`` for them outside the tests yet (S2c wires the settle and the
+build), so check 18e reports the links today's writers leave as defects until then.
 
 Every fragment uses double quotes only, as the other link writers do.
 """
@@ -65,6 +68,9 @@ __all__ = [
     "LinkKind",
     "Reads",
     "StaleDecision",
+    "LINK_CHECK_DEFECTS",
+    "check_kind",
+    "check_statement",
     "compile_kind",
     "compile_statement",
     "debug_kind",
@@ -1028,6 +1034,118 @@ def debug_kind(
     statement = debug_statement(spec)
     for batch in _chunks(sorted({str(x) for x in ids if x}), spec.batch):
         out.extend(dict(r) for r in _run(client, statement, {**base, "lc_ids": batch}))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Check 18e links_match_their_records (S2-10; 2026-12-19, S2b)
+# --------------------------------------------------------------------------- #
+
+# The defect classes of 18e, in report order. ``unowned_kind`` (an own feed link of a kind not compiled) comes with S3.
+LINK_CHECK_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
+LINK_CHECK_EXAMPLES = 5
+
+
+def _field_differs(rel: str, new: str, var: str) -> str:
+    """Cypher: the derived fields whose stored value on *rel* is not the derived one in *new*, in value or in
+    ``valueType`` (the change test of graft 4, per field), as a list of field names."""
+    fields = "[" + ", ".join(f'"{f}"' for f in link_tlp.DERIVED_FIELDS) + "]"
+    return (
+        f"[{var} IN {fields} WHERE NOT coalesce(valueType({rel}[{var}]) = valueType({new}[{var}]) "
+        f"AND {rel}[{var}] = {new}[{var}], {rel}[{var}] IS NULL AND {new}[{var}] IS NULL)]"
+    )
+
+
+def check_statement(spec: LinkKind) -> str:
+    """Check 18e's read over one batch of start nodes (S2-10, read only): the debug entry's pairs (the generators and
+    the derive, ``_pair_rows`` as ``debug_statement`` reads them) compared with the stored links of the kind. Per
+    stated pair: ``missing`` when neither an own nor a partner link joins it, ``differs`` when the own link's
+    derived fields are not the derive (nulls and value types included; times left out), ``beside_partner`` when an
+    own link sits on a pair a partner link holds (it should have yielded, O-C8). Per own link to an end no generator
+    states: ``beside_partner`` when a partner link joins the pair, else ``stale``. One row: ``nodes``, ``pairs``,
+    ``own_links`` (the own links of the batch's nodes), per class its count and up to ``LINK_CHECK_EXAMPLES``
+    examples (``<start uuid> -> <end uuid>``), and ``differs_fields`` (per differing link, the field names)."""
+    t, s, end = spec.rel_type, spec.start, spec.end
+    ex = 'coalesce(n.uuid, "?") + " -> " + coalesce(_lc_e.uuid, "?")'
+    stated = (
+        "UNWIND _lc_pairs AS _lc_x "
+        "WITH n, _lc_x.e AS _lc_e, _lc_x.v AS _lc_v, _lc_x.h AS _lc_h "
+        f"OPTIONAL MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e) "
+        f"WITH n, _lc_e, _lc_h, _lc_r, CASE WHEN _lc_r IS NULL THEN [] ELSE {_field_differs('_lc_r', '_lc_v', '_lc_f')} "
+        "END AS _lc_fs "
+        'RETURN CASE WHEN _lc_h AND _lc_r IS NOT NULL THEN "beside_partner" WHEN _lc_h THEN null '
+        'WHEN _lc_r IS NULL THEN "missing" WHEN size(_lc_fs) > 0 THEN "differs" ELSE null END AS _lc_d, '
+        f"{ex} AS _lc_ex, _lc_fs, CASE WHEN _lc_r IS NULL THEN 0 ELSE 1 END AS _lc_o "
+    )
+    unstated = (
+        f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
+        f"WHERE NOT elementId(_lc_e) IN [_lc_x IN _lc_pairs WHERE _lc_x.e IS NOT NULL | elementId(_lc_x.e)] "
+        f'RETURN CASE WHEN {_partner_held(spec, "n", "_lc_e")} THEN "beside_partner" ELSE "stale" END AS _lc_d, '
+        f"{ex} AS _lc_ex, [] AS _lc_fs, 1 AS _lc_o "
+    )
+    counts = ", ".join(
+        f'size([_lc_y IN _lc_all WHERE _lc_y.d = "{d}"]) AS {d}, '
+        f'[_lc_y IN _lc_all WHERE _lc_y.d = "{d}" | _lc_y.x][..{LINK_CHECK_EXAMPLES}] AS {d}_examples'
+        for d in LINK_CHECK_DEFECTS
+    )
+    return (
+        f"UNWIND $lc_ids AS _lc_id MATCH (n:{s}) WHERE elementId(n) = _lc_id "
+        + _pairs_collect(spec, write=False, gated=False)
+        + "OPTIONAL CALL (n, _lc_pairs) { "
+        + stated
+        + "UNION ALL "
+        + unstated
+        + "} "
+        "WITH n, size(_lc_pairs) AS _lc_np, sum(coalesce(_lc_o, 0)) AS _lc_no, "
+        "collect(CASE WHEN _lc_d IS NOT NULL THEN {d: _lc_d, x: _lc_ex, f: _lc_fs} END) AS _lc_ds "
+        "WITH count(n) AS nodes, sum(_lc_np) AS pairs, sum(_lc_no) AS own_links, "
+        "reduce(_lc_a = [], _lc_l IN collect(_lc_ds) | _lc_a + _lc_l) AS _lc_all "
+        f"RETURN nodes, pairs, own_links, {counts}, "
+        '[_lc_y IN _lc_all WHERE _lc_y.d = "differs" | _lc_y.f] AS differs_fields'
+    )
+
+
+def check_kind(client: Any, kind: Union[link_tlp.Kind, LinkKind], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """Check 18e for one kind (S2-10, read only): the kind's per-run values (read as a compile reads them), its
+    outer rows (every start node with a generator input or an own link), the own links of the kind (one count), then
+    ``check_statement`` per batch. Returns ``kind``, ``nodes``, ``pairs``, ``own`` (every own link of the kind),
+    ``own_links`` (those the batches saw), per class of ``LINK_CHECK_DEFECTS`` its count and examples (at most
+    ``LINK_CHECK_EXAMPLES``), ``differs_fields`` (field -> links) and ``seconds``. Counts, field names and node
+    uuids only. Raises on a failed read; the caller judges a missing count."""
+    spec = get_kind(kind)
+    t0 = time.monotonic()
+    base = _with_kind_params(client, spec, _cypher_params(spec, params))
+    ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
+    own_rows = _run(client, own_count_statement(spec), {})
+    out: Dict[str, Any] = {
+        "kind": spec.label,
+        "nodes": 0,
+        "pairs": 0,
+        "own": own_rows[0].get("own") if own_rows else None,
+        "own_links": 0,
+        **{d: 0 for d in LINK_CHECK_DEFECTS},
+        **{f"{d}_examples": [] for d in LINK_CHECK_DEFECTS},
+        "differs_fields": {},
+    }
+    statement = check_statement(spec)
+    fields: Dict[str, int] = {}
+    for batch in _chunks(sorted(set(ids)), spec.batch):
+        rows = _run(client, statement, {**base, "lc_ids": batch})
+        row = rows[0] if rows else {}
+        for key in ("nodes", "pairs", "own_links", *LINK_CHECK_DEFECTS):
+            value = row.get(key)
+            if out.get(key) is None or not isinstance(value, int) or isinstance(value, bool):
+                out[key] = None
+            else:
+                out[key] += value
+        for d in LINK_CHECK_DEFECTS:
+            room = LINK_CHECK_EXAMPLES - len(out[f"{d}_examples"])
+            out[f"{d}_examples"].extend([str(x) for x in row.get(f"{d}_examples") or []][: max(room, 0)])
+        for names in row.get("differs_fields") or []:
+            for name in names or []:
+                fields[str(name)] = fields.get(str(name), 0) + 1
+    out["differs_fields"] = dict(sorted(fields.items()))
+    out["seconds"] = round(time.monotonic() - t0, 1)
     return out
 
 

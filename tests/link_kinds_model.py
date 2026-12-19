@@ -219,24 +219,35 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
         if e.records is not None:
             for x in e.records:
                 out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": x.get("x") is True})
-                out[-1]["es"] = [str(x["e"])]
+                out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
         elif e.facts is None:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
                 out.append({"l": level, "r": [ref] if ref else [], "x": False, "es": list(e.events)})
+                out[-1].update(f=e.feed, mf=None, pf=[])
     return out
 
 
-def _a(g: str, kind: str, key: str, level: int, events: Iterable[str], stated: bool) -> Dict[str, Any]:
+def _a(
+    g: str,
+    kind: str,
+    key: str,
+    level: int,
+    events: Iterable[str],
+    stated: bool,
+    feed: str = OTX,
+    label: str = "otx_pulse",
+    conf: float = 0.6,
+) -> Dict[str, Any]:
     return {
         "g": g,
         "kind": kind,
-        "feed": OTX,
+        "feed": feed,
         "key": key,
         "level": TLP_LEVELS[level],
         "events": sorted(set(events)),
-        "label": "otx_pulse",
-        "conf": 0.6,
+        "label": label,
+        "conf": conf,
         "cited": [],
         "stated": stated,
     }
@@ -447,12 +458,111 @@ def k7(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
 
 
 # --------------------------------------------------------------------------- #
+# K6: g9, g9b (per record), the report join and the facts
+# --------------------------------------------------------------------------- #
+
+K6 = ("INDICATES", "Indicator", "Malware")
+
+
+def stated_refs(world: World, start: str, end: str) -> set:
+    """The refs of the reports that link both nodes (the lazy join of 0.5.6)."""
+    return {rp.ref for rp in world.reports.values() if start in rp.links and end in rp.links}
+
+
+def _per_record(
+    world: World,
+    levels: Levels,
+    g: str,
+    ind: Node,
+    rec: Mapping[str, Any],
+    ends: Iterable[Node],
+    label: str,
+    conf: float,
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """One record's assertions to each of *ends* (0.5.3, 0.5.4, 0.5.6): a report ref R at its map level raised by
+    the record, with the report's events (the record's when the ref has no report), ``stated`` only above white
+    when a report links both ends with it; another ref, or the feed when it has none, F at the record's level
+    (amber at least when closed) with the record's event."""
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    lo = ord_of(rec["l"])
+    for end in ends:
+        for ref in rec["r"] or [None]:
+            if ref is not None and link_tlp.is_report_ref(ref):
+                level = levels.raised(rec, ref, levels.map_ord(ref, lo))
+                rp = world.reports.get(ref)
+                events = [str(v) for v in rp.events] if rp is not None else rec["es"]
+                stated = link_tlp.TLP_RANK[TLP_LEVELS[level]] > 1 and ref in stated_refs(world, ind.uuid, end.uuid)
+                _add(out, ind.uuid, end.uuid, _a(g, "R", ref, level, events, stated, rec["f"], label, conf))
+            else:
+                level = max(lo, AMBER) if rec["x"] else lo
+                key = ref if ref is not None else rec["f"]
+                _add(out, ind.uuid, end.uuid, _a(g, "F", key, level, rec["es"], False, rec["f"], label, conf))
+    return out
+
+
+def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
+    """g9 (S2-4.2): every record with ``mf`` asserts its refs, or its feed, to the nodes *targets* names for the
+    label (``malware_family`` 0.8)."""
+    by_name = {n.name: n for n in world.of("Malware")}
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for ind in world.of("Indicator"):
+        for rec in records_of(ind):
+            mf = rec.get("mf")
+            if not isinstance(mf, str) or not mf.strip():
+                continue
+            ends = [by_name[x] for x in targets.get(mf, []) if x in by_name]
+            for pair, xs in _per_record(world, levels, "g9", ind, rec, ends, "malware_family", 0.8).items():
+                out.setdefault(pair, []).extend(xs)
+    return out
+
+
+def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node
+    (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
+    by_name = {n.name: n for n in world.of("Malware")}
+    placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for ind in world.of("Indicator"):
+        for rec in records_of(ind, OTX):
+            names = sorted({f.strip().lower() for f in rec["pf"]} - placeholders - {""})
+            ends = [by_name[x] for x in names if x in by_name]
+            for pair, xs in _per_record(world, levels, "g9b", ind, rec, ends, "otx_pulse", 0.6).items():
+                out.setdefault(pair, []).extend(xs)
+    return out
+
+
+def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for part in (
+        report_join(world, K6, levels),
+        g9(world, levels, targets),
+        g9b(world, levels),
+        facts(world, K6, levels),
+    ):
+        for pair, xs in part.items():
+            out.setdefault(pair, []).extend(xs)
+    return out
+
+
+def lazy(xs: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+    """*xs* with ``stated`` false on a broad R assertion at white or clear (0.5.6: the lazy join runs only above
+    white; the derive reads ``stated`` of a key above white only). The golden corpus states some white ones."""
+    out = []
+    for x in xs:
+        x = dict(x)
+        if x.get("g") != "report_join" and x.get("kind") == "R" and link_tlp.TLP_RANK.get(x.get("level"), 9) <= 1:
+            x["stated"] = False
+        out.append(x)
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Comparison
 # --------------------------------------------------------------------------- #
 
 
 def norm(x: Mapping[str, Any]) -> Tuple[Any, ...]:
-    """An assertion as a comparable tuple (``rec`` left out: the derive ignores it)."""
+    """An assertion as a comparable tuple (``rec`` left out and events as a set: the derive reads them so)."""
     conf = x.get("conf")
     return (
         x.get("g"),
@@ -460,7 +570,7 @@ def norm(x: Mapping[str, Any]) -> Tuple[Any, ...]:
         x.get("feed"),
         x.get("key"),
         x.get("level"),
-        tuple(sorted(str(v) for v in x.get("events") or [])),
+        tuple(sorted({str(v) for v in x.get("events") or []})),  # a set: the derive reads repeats once
         x.get("label"),
         float(conf) if isinstance(conf, (int, float)) and not isinstance(conf, bool) else conf,
         tuple(sorted(x.get("cited") or [])),
