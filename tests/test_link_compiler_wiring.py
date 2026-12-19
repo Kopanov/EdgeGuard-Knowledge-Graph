@@ -234,8 +234,19 @@ class TestS2T13SettleFailures:
         sync = _settled_sync(_Client(calls), monkeypatch, _ok_compile(calls))
         sync._run_start = None
         sync._settle_compiled_kinds(self.LEVELS, [], [])
-        assert [c for c in calls if c != "touched"] == [] and sync._compiled_settle_ok is False
+        assert calls == [] and sync._compiled_settle_ok is False, "no touched read, no visit, no compile, no close"
         assert "[LINK-TLP-FAILED] stage=touched ValueError" in caplog.text
+        # 2026-12-19 (S2c): no retry of a read that cannot have a run start.
+        assert "[LINK-COMPILE-RETRY]" not in caplog.text and caplog.text.count("[LINK-TLP-FAILED]") == 1
+
+    def test_the_settle_times_its_touched_read_and_itself(self, monkeypatch):
+        calls: List[str] = []
+        sync = _settled_sync(_Client(calls), monkeypatch, _ok_compile(calls))
+        sync._settle_compiled_kinds(self.LEVELS, [], [])
+        assert isinstance(sync.stats["link_compile_touched_seconds"], float)
+        assert sync.stats["link_compile_touched_seconds"] >= 0.0
+        result = lc.settle_kinds(_Client([]), self.LEVELS, run_start="t")
+        assert 0.0 <= result.touched_seconds <= result.seconds
 
     def _sync_with_settler(self, monkeypatch, calls, failing_label=None):
         from test_link_tlp import _SettlerDouble
@@ -301,3 +312,80 @@ class TestTheRunStartIsAnOffsetValue:
         start = lc.read_run_start(Client())
         assert start.tzinfo is dt.timezone.utc
         assert start == named, "the same instant"
+
+
+# --------------------------------------------------------------------------- #
+# The run start is read before any event (2026-12-19, S2c)
+# --------------------------------------------------------------------------- #
+
+
+class TestTheRunStartIsReadBeforeAnyEvent:
+    """``run`` reads the run start on Neo4j's clock before it fetches an event; a failed read is read once more, and
+    when that fails too the run ends there (ERROR ``[LINK-TLP-FAILED] stage=run_start <type>``, the run fails), so no
+    record is written that no settle would carry to its links. A test double that is no ``Neo4jClient`` keeps None."""
+
+    @staticmethod
+    def _sync(monkeypatch, client):
+        import run_misp_to_neo4j as rm
+
+        monkeypatch.setenv("EDGEGUARD_SYNC_MIN_EVENTS", "0")
+        sync = rm.MISPToNeo4jSync(neo4j_client=client)
+        monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
+        monkeypatch.setattr(sync, "connect", lambda: True)
+        monkeypatch.setattr(sync, "_run_report_phase", lambda *_a, **_k: None)
+        monkeypatch.setattr(sync, "_settle_link_tlp", lambda *_a, **_k: None)
+        monkeypatch.setattr(rm, "record_collection_success", lambda *a, **k: None)
+        monkeypatch.setattr(rm, "record_collection_failure", lambda *a, **k: None)
+        fetched: List[Any] = []
+
+        def fetch(since=None, sector=None):
+            fetched.append(since)
+            return []
+
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", fetch)
+        return sync, fetched
+
+    @staticmethod
+    def _client(fails: int):
+        import datetime as dt
+
+        from neo4j.exceptions import ServiceUnavailable
+
+        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
+        reads = {"n": 0}
+
+        def run_strict(query, params=None, **kw):
+            assert query == lc.RUN_START_QUERY
+            reads["n"] += 1
+            if reads["n"] <= fails:
+                raise ServiceUnavailable("SENTINEL-NEO4J-TEXT")
+            return [{"now": dt.datetime(2026, 12, 19, tzinfo=dt.timezone.utc)}]
+
+        client.run_strict = run_strict
+        client.read_link_levels = lambda: link_tlp.EMPTY_LINK_LEVELS
+        client.close = lambda: None
+        return client, reads
+
+    def test_two_failed_reads_end_the_run_before_any_event(self, monkeypatch, caplog):
+        client, reads = self._client(fails=2)
+        sync, fetched = self._sync(monkeypatch, client)
+        assert sync.run(incremental=False) is False
+        assert reads["n"] == 2 and fetched == [], "read twice; no event fetched"
+        assert sync.stats["link_tlp_errors"] == 1
+        assert "[LINK-TLP-FAILED] stage=run_start ServiceUnavailable" in caplog.text
+        assert "reading it once more" in caplog.text and "SENTINEL-NEO4J-TEXT" not in caplog.text
+        assert "run start could not be read" in sync.get_stats()["last_failure_reason"]
+
+    def test_one_failed_read_is_read_once_more_and_the_run_goes_on(self, monkeypatch, caplog):
+        client, reads = self._client(fails=1)
+        sync, fetched = self._sync(monkeypatch, client)
+        sync.run(incremental=False)
+        assert reads["n"] == 2 and fetched == [None], "the events are fetched"
+        assert sync._run_start is not None and "stage=run_start" not in caplog.text
+
+    def test_a_test_double_keeps_none(self, monkeypatch, caplog):
+        from unittest.mock import MagicMock
+
+        sync, fetched = self._sync(monkeypatch, MagicMock())
+        sync.run(incremental=False)
+        assert fetched == [None] and sync._run_start is None and "stage=run_start" not in caplog.text

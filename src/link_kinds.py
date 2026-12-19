@@ -20,7 +20,12 @@ report and tag rows and build steps 2d, 9 and 9b are gone.
   ``stated`` by the lazy join (0.5.6).
 * ``facts``: the malware's ``link_facts`` with ``t`` = ``ATTRIBUTED_TO`` and ``to`` = ``ThreatActor``, the actor
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
-  keyed by the fact's feed; the fact's level, event, label, confidence and cited ids.
+  keyed by the fact's feed; the fact's level, event, label, confidence and cited ids. A ref of a pulse that names
+  several actors (``$k5_several_refs``) asserts nothing (2026-12-19, S2c, owner decision: such a pulse gives no
+  attribution from any source, a hand-added tag included; an analyst states one with a curated claim).
+
+The settle visits the whole of K5 whenever its run touched an OTX input of the kind (an OTX indicator, actor or
+malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decision).
 
 **K6** ``INDICATES`` Indicator -> Malware (start node: the indicator):
 
@@ -290,13 +295,15 @@ def _g2d_body() -> str:
     )
 
 
-def _facts_body(p: str, end_label: str, end_match: str) -> str:
+def _facts_body(p: str, end_label: str, end_match: str, exclude: Optional[str] = None) -> str:
     """The tag facts of the start node (0.5.3): its ``link_facts`` entries on every ``SOURCED_FROM`` edge whose
     ``t`` is the kind's type (``$link_type``) and ``to`` is *end_label*, the end node matched by *end_match* (the
     fact as ``{p}f``). One assertion per ref (R for a report ref, at the R level of 0.5.3 with the fact's level as
     the record's; C for a curated claim), else one keyed by the fact's feed, at the fact's level; the fact's event,
-    label, confidence and cited ids; never ``stated``."""
+    label, confidence and cited ids; never ``stated``. *exclude* (a list parameter, K5's ``$k5_several_refs``;
+    2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing)."""
     f, ref, fr = f"{p}f", f"{p}k", f"{p}fr"
+    drop = f"WITH * WHERE {ref} IS NULL OR NOT {ref} IN {exclude} " if exclude else ""
     is_r = f'({ref} IS NOT NULL AND {f}.q <> "C" AND {is_report_ref(ref, p + "q")})'
     r_level = _raised(fr, ref, _map_ord(ref, level_ord(f + ".l", p + "fo"), p + "mo"), p + "r")
     return (
@@ -307,7 +314,7 @@ def _facts_body(p: str, end_label: str, end_match: str) -> str:
         f'WHERE {f}.t = $link_type AND {f}.to = "{end_label}" '
         f"MATCH {end_match} "
         f"UNWIND CASE WHEN size({native_as_list(f + '.r')}) = 0 THEN [null] ELSE {native_as_list(f + '.r')} END "
-        f"AS {ref} "
+        f"AS {ref} {drop}"
         f"WITH n, e, {f}, {ref}, {is_r} AS {p}isr, {{l: {f}.l, r: {native_as_list(f + '.r')}, x: false}} AS {fr} "
         'RETURN e, {g: "facts", '
         f'kind: CASE WHEN {f}.q = "C" THEN "C" WHEN {p}isr THEN "R" ELSE "F" END, feed: {f}.f, '
@@ -383,7 +390,10 @@ K5_G2D = lc.Generator(
 K5_FACTS = lc.Generator(
     gid="facts",
     body=_facts_body(
-        "_k5f_", "ThreatActor", "(e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])"
+        "_k5f_",
+        "ThreatActor",
+        "(e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])",
+        exclude="$k5_several_refs",
     ),
     starts=("MATCH (n:Malware)-[_k5fs:SOURCED_FROM]->(:Source) WHERE _k5fs.link_facts IS NOT NULL RETURN DISTINCT n"),
     reads=(
@@ -393,6 +403,11 @@ K5_FACTS = lc.Generator(
             "name and aliases (the fact's end)",
             created=True,
             lookup="the malware whose facts name the actor (one scan of Malware edges with link_facts)",
+        ),
+        lc.Reads(
+            "Indicator",
+            "the sa marks of its OTX records (the several-actor set, 0.5.5: a ref of such a pulse asserts nothing)",
+            lookup="several-actor set: the whole kind when the run touched an OTX input",
         ),
     ),
     report_feeds=link_tlp.REPORT_FEEDS,
@@ -515,14 +530,22 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     """K5's per-run values (0.5.5), read once per pass: ``k5_several_refs``, the refs of the OTX pulses that name
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
     ``REPORT_ACTORS_QUERY``, and the ``sa`` marks of every Indicator OTX record entry at any level,
-    ``INDICATOR_MARKED_RECORDS_QUERY``), and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a map from the
-    malware's element id to its rows. Raises when a read fails, the canonical reference's included (a plan-pass
+    ``INDICATOR_MARKED_RECORDS_QUERY``; the pulses of an Indicator OTX edge that holds an entry the read cannot parse
+    count as marked, 2026-12-19, S2c, owner decision), and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a
+    map from the malware's element id to its rows. Raises when a read fails, the canonical reference's included (a plan-pass
     failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
     otx_entries = malformed_count_query("Indicator", ("record_tlps",), OTX)
+    # The marks read parses the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
+    # entry it cannot parse counts its pulses as naming several actors).
     marked_rows = tolerant_rows(
-        client, K5[0], INDICATOR_MARKED_RECORDS_QUERY, INDICATOR_MARKED_RECORDS_TOLERANT_QUERY, {}, otx_entries
+        client,
+        K5[0],
+        INDICATOR_MARKED_RECORDS_QUERY,
+        INDICATOR_MARKED_RECORDS_TOLERANT_QUERY,
+        {},
+        malformed_count_query("Indicator", ("record_tlps", "link_facts"), OTX),
     )
     if len(marked_rows) != 1:
         raise RuntimeError("the several-actor marks: no row")
@@ -611,6 +634,12 @@ K5_PID_MALWARE_QUERY = (
     "WHERE any(x IN " + native_as_list("sf.source_refs") + " WHERE toString(x) IN $refs) RETURN n } "
     "RETURN DISTINCT elementId(n) AS id"
 )
+# Whether a batch of touched nodes holds one with an OTX item edge (2026-12-19, S2c, owner decision: such a node is an
+# OTX input of K5, and the settle then visits the whole kind).
+K5_OTX_TOUCHED_QUERY = (
+    "UNWIND $lc_ids AS _id MATCH (t) WHERE elementId(t) = _id "
+    "AND EXISTS { MATCH (t)-[:SOURCED_FROM]->(:Source {source_id: $otx}) } RETURN count(t) AS n"
+)
 # The names a created end node goes by (a fact names it by its name or an alias).
 END_NAMES_QUERY = (
     "UNWIND $lc_ids AS _id MATCH (t) WHERE elementId(t) = _id "
@@ -646,8 +675,33 @@ def _names(client: Any, ids: List[str]) -> List[str]:
     return sorted(names)
 
 
+def k5_otx_inputs_touched(client: Any, touched: lc.Touched) -> bool:
+    """Whether the run touched an OTX input of K5 (2026-12-19, S2c, owner decision): an OTX report ref
+    (``touched.report_refs``), or an indicator, actor or malware (created ones included) with an OTX item edge.
+    Raises on a failed read."""
+    if any(ref.startswith(OTX_REPORT_REF_PREFIX) for ref in touched.report_refs):
+        return True
+    ids = sorted(
+        touched.of("Indicator", created=True)
+        | touched.of("ThreatActor", created=True)
+        | touched.of("Malware", created=True)
+    )
+    for batch in lc._chunks(ids, lc.VISIT_BATCH_SIZE):
+        rows = lc._run(client, K5_OTX_TOUCHED_QUERY, {"lc_ids": batch, "otx": OTX})
+        if rows and int(rows[0].get("n") or 0) > 0:
+            return True
+    return False
+
+
 def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
-    """K5's start nodes the settle reaches through lookups (0.5.10, 0.7.2): the malware of the pair-table rows that name
+    """K5's start nodes the settle reaches through lookups (0.5.10, 0.7.2).
+
+    2026-12-19 (S2c, owner decision): when the run touched an OTX input of the kind (``k5_otx_inputs_touched``) and the
+    per-run values were read, every start node of the kind (``link_compiler.outer_statement``, as the build reads
+    them): the pair table and the several-actor set are whole-graph values that one record, one actor or one pulse can
+    change for any malware, so the settle compiles the whole kind and its plan pass counts the lost links over it (a
+    refused removal fails the settle, 0.8). This is a recorded deviation from "a daily settle never reads a whole kind"
+    (0.6.1.4, 0.7.4). Otherwise the narrow lookups below: the malware of the pair-table rows that name
     a touched indicator, a touched or created actor, or an affected pid; for each affected pid, the ends of its report's
     ``REPORTS_MALWARE`` links, the malware whose OTX records cite it and the start nodes of own links that cite its
     ref; the malware whose facts name a created actor. The affected pids: those of the OTX reports the run relinked or
@@ -658,6 +712,8 @@ def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     when the run touched an indicator or an actor, the start nodes of every own link that carries an OTX assertion
     (``link_compiler.visit_feed_statement``): every pair-table row is an OTX assertion, so the kind closes every link
     a touched record could have stated, a pair without a pulse id included. Raises on a failed read."""
+    if values is not None and k5_otx_inputs_touched(client, touched):
+        return _ids(client, lc.outer_statement(lc.get_kind(K5)), {"k5_pairs": values.get("k5_pairs") or {}})
     indicators = sorted(touched.of("Indicator"))
     actors = touched.of("ThreatActor", created=True)
     created = sorted(touched.created.get("ThreatActor", frozenset()))

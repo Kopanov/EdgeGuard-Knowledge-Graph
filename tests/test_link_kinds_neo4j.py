@@ -232,6 +232,30 @@ def _gc_t6_9108() -> World:
     return world
 
 
+def _tag_citing(ref: str) -> Edge:
+    """A hand-added MISP tag fact of the pair that cites the OTX pulse *ref* (an R fact)."""
+    return Edge(
+        "misp",
+        facts=[fact("ATTRIBUTED_TO", "ThreatActor", "turla", "misp", "white", "52", [ref], m="misp_attribute_tag")],
+    )
+
+
+def _gc_k5_tag(several: bool) -> World:
+    """GC-K5-SEVERAL-TAG (2026-12-19, S2c, owner decision): a pulse naming several actors gives no K5 attribution
+    from any source, a hand-added tag fact included. Pulse A2 is several-actor (an indicator's ``sa`` mark); pulse W
+    names one actor (its report node lists the pair, white). *several*: kazuar's tag fact cites A2, so no link, while
+    another malware's tag fact cites W and links (the non-vacuous half). Otherwise kazuar's tag fact cites W and links
+    as before, A2 being several-actor too."""
+    world = pair_world()
+    world.report(W, "white", ["501"])
+    world.add("Indicator", "i1", edges=[otx(record("72", "white", sa=[pid(A2)]))])
+    world.nodes["m1"].edges.append(_tag_citing(A2 if several else W))
+    if several:
+        world.add("Malware", "m2", "uroburos")
+        world.nodes["m2"].edges.append(_tag_citing(W))
+    return world
+
+
 def _k7_world(report: str, level: str, events: List[str], record_level: Optional[str] = None, **kw: Any) -> World:
     world = World()
     edges = [otx(record(events[0], record_level, [report], **kw))] if record_level else []
@@ -271,12 +295,17 @@ GOLDEN_WORLDS = {
     "GC-T6 r6v-trim misp first (fresh)": (K5, _gc_t6_r6v),
     "GC-T6 2d-9212": (K5, _gc_t6_9212),
     "GC-T6 2d-9108-pairs-edge": (K5, _gc_t6_9108),
+    "GC-K5-SEVERAL-TAG several-actor pulse": (K5, lambda: _gc_k5_tag(True)),
+    "GC-K5-SEVERAL-TAG one-actor pulse": (K5, lambda: _gc_k5_tag(False)),
     "GC-R4": (K7, lambda: _k7_world(A, "amber", ["506"])),
     "GC-RJ-RAISE": (K7, lambda: _k7_world(W, "white", ["501"], "amber")),
     "GC-ID-TWIN (K7)": (K7, gc_id_twin),
 }
 # The pairs a no-link case (expected null) must not hold, and the one its world links (non-vacuous).
-NO_LINK_PAIRS = {"GC-ID-TWIN (K7)": ((("i2", "c1"), ("i3", "c1")), ("i1", "c1"))}
+NO_LINK_PAIRS = {
+    "GC-ID-TWIN (K7)": ((("i2", "c1"), ("i3", "c1")), ("i1", "c1")),
+    "GC-K5-SEVERAL-TAG several-actor pulse": ((("m1", "a1"),), ("m2", "a1")),
+}
 
 
 def test_every_golden_case_of_k5_and_k7_has_a_fixture():

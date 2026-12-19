@@ -2009,7 +2009,8 @@ def _actor_alias_merge_enabled() -> bool:
 
 def _load_actor_reference() -> Optional[CanonicalReference]:
     """The canonical threat-actor reference, or ``None`` (one warning) when it is unavailable.
-    Never raises: a missing or bad file must not fail enrichment."""
+    Never raises: the merge runs without it (on ATT&CK aliases alone). The link compile after a merge that
+    merged anything then fails for the attribution kind (it needs the reference) and counts in ``errors``."""
     try:
         reference = load_canonical_reference()
     except ReferenceUnavailable as exc:

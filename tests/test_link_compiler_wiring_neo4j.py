@@ -30,7 +30,7 @@ import logging
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import pytest
 
@@ -66,11 +66,11 @@ AMBER_CASES = {
     "GC-R4": (K7, lambda: k57t.GOLDEN_WORLDS["GC-R4"][1]()),
     "GC-RJ-RAISE": (K7, lambda: k57t.GOLDEN_WORLDS["GC-RJ-RAISE"][1]()),
 }
-# Check 18a's level_mismatch reads a restricted entry's level from the levels map alone; the compiler raises a report
-# join to the level of the record that carries it (GC-RJ-RAISE: an amber record citing a white report gives
-# ``amber|W``). The check's verdict there is the owner's question (2026-12-19, S2c), so the case is a strict xfail on
-# that check alone (``assert_checks_pass`` judges 18a last).
-CHECK_18A_OPEN = {"GC-RJ-RAISE"}
+# The cases on which check 18a is a strict xfail (``assert_checks_pass`` judges 18a last). None since the owner's
+# decision of 2026-12-19 (S2c): 18a's level_mismatch fails an R entry more open than its report's map level only, so
+# a report join the compiler raised to the level of the record that carries it (GC-RJ-RAISE: an amber record citing a
+# white report gives ``amber|W``) passes.
+CHECK_18A_OPEN: Set[str] = set()
 # The acceptance checks S2-T8 names, by their report names.
 CHECKS = {
     "17z1": "feed_links_rest_on_an_open_record",
@@ -231,6 +231,103 @@ def test_s2_t8_amber_end_to_end(client, raw_driver, vfb, monkeypatch, case_id, p
             f"18a's defect is the level mismatch alone: {by_type}",
         )
         assert checks[CHECKS["18a"]]["ok"] is not False, f"18a level_mismatch {by_type['level_mismatch']}"
+
+
+# --------------------------------------------------------------------------- #
+# Check 18a's level_mismatch is one-sided (2026-12-19, S2c, owner decision)
+# --------------------------------------------------------------------------- #
+
+
+def _18a(vfb, monkeypatch, driver, rel: str) -> Tuple[Any, Dict[str, Any]]:
+    """Check 18a's verdict and its counts for the link type *rel*."""
+    check = run_checks(vfb, monkeypatch, driver)[CHECKS["18a"]]
+    return check["ok"], check["detail"]["by_type"].get(rel, {})
+
+
+def _raised_world(case: str) -> Tuple[link_tlp.Kind, World]:
+    """The raises of S2-T20 the compiler makes (a restricted entry stricter than its report's map level)."""
+    if case == "a g9 raise":
+        world = k6t.k6_world(k6t.otx(record("501", "amber", [W], mf="Emotet")))
+        world.report(W, "white", ["501"])
+        return K6, world
+    if case == "an end-node raise":
+        world = k6t.k6_world(k6t.otx(record("501", "white", [W])))
+        world.nodes["m1"].edges.append(k6t.otx(record("501", "amber", [W])))
+        world.report(W, "white", ["501"], ["i1", "m1"])
+        return K6, world
+    if case == "a g2d pid pair":
+        world = k57t.pair_world()
+        world.report(W, "white", ["501"])
+        world.add(
+            "Indicator", "i1", edges=[Edge(OTX, records=[record("72", "amber", pp=[f"kazuar::turla::{pid(W)}"])])]
+        )
+        return K5, world
+    if case == "a closed entry (K7)":
+        return K7, k57t._k7_world(W, "white", ["501"], "white", x=True)
+    if case == "a closed entry (K6 g9)":
+        world = k6t.k6_world(k6t.otx(record("501", "white", [W], mf="Emotet", x=True)))
+        world.report(W, "white", ["501"])
+        return K6, world
+    assert case == "a report join raise (GC-RJ-RAISE)"
+    return K7, k57t._k7_world(W, "white", ["501"], "amber")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a g9 raise",
+        "an end-node raise",
+        "a g2d pid pair",
+        "a closed entry (K7)",
+        "a closed entry (K6 g9)",
+        "a report join raise (GC-RJ-RAISE)",
+    ],
+)
+def test_18a_passes_an_entry_the_compiler_raised_above_its_report(client, raw_driver, vfb, monkeypatch, case):
+    """S2-T20 (a), (b), (c), (e), (f): the compiler gives ``amber|W`` for a white report W; 18a passes it."""
+    kind, world = _raised_world(case)
+    build(raw_driver, world)
+    compile_(client, kind)
+    (link,) = own(raw_driver, kind).values()
+    assert link["restricted_refs"] == [f"amber|{W}"], link
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, kind[0])
+    assert ok is True and counts["level_mismatch"] == 0, counts
+
+
+def test_18a_fails_an_entry_more_open_than_its_report_on_a_compiled_kind(client, raw_driver, vfb, monkeypatch):
+    """The K7 link carries ``amber|W``; report W turns red and no pass has run since: the entry is more open than its
+    report, and 18a fails on it (18e reports the link too)."""
+    build(raw_driver, k57t._k7_world(W, "white", ["501"], "amber"))
+    compile_(client, K7)
+    assert own(raw_driver, K7)[("i1", "c1")]["restricted_refs"] == [f"amber|{W}"]
+    _run(raw_driver, f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}) SET r.tlp = 'red'", w=W)
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, "INDICATES")
+    assert ok is False and counts["level_mismatch"] == 1, counts
+
+
+@pytest.mark.parametrize(
+    "entry, report, fails",
+    [("amber", "red", True), ("amber", "amber+strict", True), ("amber", "amber", False), ("red", "amber", False)],
+    ids=["amber-in-red", "amber-in-amber+strict", "equal", "stricter"],
+)
+def test_18a_judges_an_old_writer_kind_one_sided(client, raw_driver, vfb, monkeypatch, entry, report, fails):
+    """An ``EMPLOYS_TECHNIQUE`` link (no compiled kind; the old writer's) with the entry ``<entry>|A`` for report A at
+    *report*: 18a fails it only when the entry is more open than the report."""
+    world = World()
+    world.report(A, report, ["506"])
+    build(raw_driver, world)
+    _run(
+        raw_driver,
+        f"CREATE (a:ThreatActor:{LABEL} {{uuid: 'a1', name: 'turla'}}) "
+        f"CREATE (t:Technique:{LABEL} {{uuid: 't1', mitre_id: 'T1001'}}) "
+        "CREATE (a)-[:EMPLOYS_TECHNIQUE {edgeguard_managed: true, sources: [], source_refs: [], "
+        "restricted_refs: [$e], tlp: $e_level}]->(t)",
+        e=f"{entry}|{A}",
+        e_level=entry,
+    )
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, "EMPLOYS_TECHNIQUE")
+    assert counts["level_mismatch"] == (1 if fails else 0), counts
+    assert (ok is False) is fails, (ok, counts)
 
 
 def _expect(guard: bool, condition: bool, reason: str) -> None:
@@ -431,8 +528,9 @@ def _scope_graph(driver, holders: int, per_holder: int) -> List[str]:
 def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
     client, raw_driver, monkeypatch, holders, per_holder, refused
 ):
-    """Plan-pass scope (0.6.1.4): 100 visited indicators among 10,000 own links, share 0.05 and floor 0: 6 lost
-    links are deleted (6 <= 0.05 x 10,000), 600 are refused (closed, not deleted)."""
+    """Plan-pass scope (0.6.1.4), for ``INDICATES`` (K7; K6 visits the same way): 100 visited indicators among 10,000
+    own links, share 0.05 and floor 0: 6 lost links are deleted (6 <= 0.05 x 10,000), 600 are refused (closed, not
+    deleted). K5 reads its whole kind when the run touched an OTX input of it (the next test)."""
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0.05")
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
     ids = _scope_graph(raw_driver, holders, per_holder)
@@ -448,6 +546,45 @@ def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
         assert result.ok and result.stats["deleted"] == lost
     (left,) = _run(raw_driver, f"MATCH (:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL}) RETURN count(r) AS c")
     assert left["c"] == TOTAL_OWN - (0 if refused else lost), "no link outside the visit set is touched"
+
+
+@pytest.mark.parametrize("touched", ["an OTX actor", "a MISP-only malware"])
+def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(client, raw_driver, monkeypatch, touched):
+    """K5's plan-pass scope (2026-12-19, S2c, owner decision; the deviation from 0.6.1.4 / 0.7.4): 100 own
+    ``ATTRIBUTED_TO`` links no record states, share 0.05 and floor 0. A run that touched an OTX input of the kind (an
+    actor's OTX record) visits the whole kind: the plan counts its 100 lost links, the guard refuses (closed, not
+    deleted) and the settle fails. A run that touched only a malware without an OTX edge keeps the narrow visit set:
+    its one lost link is deleted (1 <= 0.05 x 100) and the settle succeeds."""
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0.05")
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
+    world = World()
+    for i in range(100):
+        world.add("Malware", f"m{i}", f"fam{i}")
+        world.add("ThreatActor", f"a{i}", f"actor{i}")
+    world.nodes["m0"].edges.append(Edge("misp", records=[record("1", "white")]))
+    world.add("ThreatActor", "ax", "turla", edges=[Edge(OTX, records=[record("507", "white", [A2])])])
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
+    _run(
+        raw_driver,
+        f"MATCH (m:Malware:{LABEL}), (a:ThreatActor:{LABEL}) WHERE substring(m.uuid, 1) = substring(a.uuid, 1) "
+        "CREATE (m)-[:ATTRIBUTED_TO {edgeguard_managed: true, sources: ['misp'], misp_event_ids: ['1']}]->(a)",
+    )
+    assert len(own(raw_driver, K5)) == 100
+    start = lc.read_run_start(client)
+    touch(raw_driver, ["ax"] if touched == "an OTX actor" else ["m0"])
+    result = settle(client, start)
+    k5 = by_kind(result)[K5]
+    assert k5.stats["own"] == 100, "the denominator is every own link of the kind"
+    if touched == "an OTX actor":
+        assert k5.stats["nodes"] == 100 and k5.stats["lost"] == 100, "the whole kind, its lost links counted"
+        assert not k5.ok and k5.failed == ["refused"] and not result.ok, "a refusal fails the settle"
+        assert k5.stats["deleted"] == 0 and k5.stats["closed"] == 100
+        assert len(own(raw_driver, K5)) == 100, "closed, not deleted"
+    else:
+        assert k5.stats["nodes"] == 1 and k5.stats["lost"] == 1, "the narrow visit set"
+        assert k5.ok and result.ok and k5.stats["deleted"] == 1
+        assert len(own(raw_driver, K5)) == 99
 
 
 def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):

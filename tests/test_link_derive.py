@@ -542,6 +542,8 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
     # 2026-12-19 (S2c, the owner's accepted follow-up i): GC-EV6004 (re-based) and GC-ID-TWIN are derive cases now.
     assert "GC-EV6004" not in {k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]}
     assert {"GC-EV6004", "GC-ID-TWIN"} <= named
+    # 2026-12-19 (S2c, owner decision): a tag fact citing a several-actor pulse states no K5 link.
+    assert "GC-K5-SEVERAL-TAG" in named
     for case in cases:
         assert case["golden_section"] in ("3.1", "3.2", "3.3", "3.4", "G")
         assert tuple(case["kind"])[0] in link_tlp.FEED_LINK_TYPES

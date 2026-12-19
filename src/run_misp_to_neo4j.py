@@ -40,6 +40,7 @@ import link_compiler  # 2026-12-19 (S2c): the settle compiles the kinds of the l
 import link_records  # 2026-12-19 (S1b): the record entries of SOURCED_FROM (``record_tlps``)
 import link_tlp  # 2026-11-29: the level model of feed links (``link_tlp``)
 import log_guards
+import neo4j_client as neo4j_client_module
 import report_links
 import report_nodes
 import report_records
@@ -137,6 +138,15 @@ if not SSL_VERIFY:
 # Configuration constants (defined before _pymisp_client_kwargs uses them at call time)
 MISP_CONNECT_TIMEOUT = 30  # Connection timeout (seconds)
 MISP_REQUEST_TIMEOUT = 300  # Read timeout (seconds) — large events (95K+ attrs) need time
+
+
+class RunStartUnreadable(Exception):
+    """The run start could not be read from Neo4j twice (2026-12-19, S2c): ``error_type`` is the last error's type
+    name (never its message). ``MISPToNeo4jSync.run`` ends the run before it fetches any event."""
+
+    def __init__(self, error_type: str) -> None:
+        super().__init__(error_type)
+        self.error_type = error_type
 
 
 class _MispFallbackHardError(Exception):
@@ -6069,17 +6079,34 @@ class MISPToNeo4jSync:
         return levels
 
     def _read_run_start(self) -> Any:
-        """The run start on Neo4j's clock (2026-12-19, S2c; ``link_compiler.read_run_start``), or None when the client
-        has no strict reads (a test double) or the read failed: the settle then has no touched nodes and fails
-        (``[LINK-TLP-FAILED] stage=touched``), closing nothing."""
+        """The run start on Neo4j's clock (2026-12-19, S2c; ``link_compiler.read_run_start``). A failed read is read
+        once more (WARNING ``[LINK-TLP] the run start could not be read from Neo4j: <type>; reading it once more``); a
+        second failure is raised (``RunStartUnreadable``, the error type only): ``run`` then ends the run before it
+        fetches any event, so no record is written that no settle would carry to its links.
+
+        A client that is no ``Neo4jClient`` (a test double) gives None when it has no strict reads or its read fails
+        (WARNING): the settle then compiles nothing, or fails at its touched read (``[LINK-TLP-FAILED] stage=touched``)
+        and closes nothing."""
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
             return None
-        try:
-            return link_compiler.read_run_start(neo4j)
-        except Exception as exc:  # noqa: BLE001 — named by its type only
-            logger.warning("[LINK-TLP] the run start could not be read from Neo4j: %s", type(exc).__name__)
-            return None
+        if not isinstance(neo4j, neo4j_client_module.Neo4jClient):
+            try:
+                return link_compiler.read_run_start(neo4j)
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                logger.warning("[LINK-TLP] the run start could not be read from Neo4j: %s", type(exc).__name__)
+                return None
+        for attempt in (1, 2):
+            try:
+                return link_compiler.read_run_start(neo4j)
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                if attempt == 2:
+                    raise RunStartUnreadable(type(exc).__name__) from None
+                logger.warning(
+                    "[LINK-TLP] the run start could not be read from Neo4j: %s; reading it once more",
+                    type(exc).__name__,
+                )
+        return None
 
     def _note_report_refs_relinked(self, refs: Iterable[str]) -> None:
         """Keep the refs of the report records whose links this run wrote, rebuilt or deleted, their nodes included
@@ -6090,7 +6117,7 @@ class MISPToNeo4jSync:
 
     def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
         """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
-        ``[LINK-TLP-FAILED] stage=<levels|visit|stamp> <error type>`` (and the link type of a visit), never a
+        ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp> <error type>`` (and the link type of a visit), never a
         message."""
         stats = self.__dict__.setdefault("stats", {})
         stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
@@ -6122,14 +6149,16 @@ class MISPToNeo4jSync:
         A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
         again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. When the levels
         map cannot be read, the compiled kinds close the own links of their visit sets (0.8). The counts go to
-        ``stats`` (``link_tlp_*``) and one INFO line ``[LINK-TLP] settled ...``. A Neo4j client without the settler (a
-        test double) is skipped."""
+        ``stats`` (``link_tlp_*``) and one INFO line ``[LINK-TLP] settled ...``, which ends with the seconds of the
+        touched read (``link_compile_touched_seconds``) and of the whole settle (``link_tlp_settle_seconds``;
+        2026-12-19, S2c). A Neo4j client without the settler (a test double) is skipped."""
         neo4j = getattr(self, "neo4j", None)
         reader = getattr(neo4j, "read_link_levels", None)
         settle = getattr(neo4j, "settle_link_tlp", None)
         if not callable(reader) or not callable(settle):
             return
         stats = self.__dict__.setdefault("stats", {})
+        t0 = time.monotonic()
         try:
             levels = reader()
             if not isinstance(levels, link_tlp.LinkLevels):
@@ -6168,13 +6197,14 @@ class MISPToNeo4jSync:
         for rel_type, n in compiled.items():
             settled[rel_type] = settled.get(rel_type, 0) + n
         stats["link_tlp_links_settled"] = settled
+        stats["link_tlp_settle_seconds"] = round(time.monotonic() - t0, 3)
         if result is None:
             # The settler raised: its ERROR line stands alone (no summary of a settle that did not run).
             return
         logger.info(
             "[LINK-TLP] settled %d link(s) over %d kinds; %d nodes visited; %d ref(s) restricted; %d opened; "
             "%d missing ref(s) by feed (%s); %d link(s) without a stating report (fail closed); "
-            "%d report-feed row(s) without a ref (attribute level)",
+            "%d report-feed row(s) without a ref (attribute level); touched read %.2f s; settle %.2f s",
             sum(settled.values()),
             int(stats.get("link_compile_kinds", 0) or 0),
             int(stats.get("link_compile_visited", 0) or 0),
@@ -6184,6 +6214,8 @@ class MISPToNeo4jSync:
             ", ".join(f"{feed} {missing[feed]}" for feed in link_tlp.REPORT_FEEDS),
             int(stats.get("link_tlp_unjoined", 0) or 0),
             int(stats.get("link_rows_report_feed_without_ref", 0) or 0),
+            float(stats.get("link_compile_touched_seconds", 0.0) or 0.0),
+            float(stats["link_tlp_settle_seconds"]),
         )
         if not l1_ok or self.__dict__.get("_compiled_settle_ok") is not True:
             return
@@ -6228,6 +6260,7 @@ class MISPToNeo4jSync:
             report_phase_failed=phase_failed,
         )
         stats = self.__dict__.setdefault("stats", {})
+        stats["link_compile_touched_seconds"] = round(result.touched_seconds, 3)
         if result.touched_failed:
             # ``settle_kinds`` logged ``[LINK-TLP-FAILED] stage=touched``; it is counted here.
             stats["link_tlp_errors"] = int(stats.get("link_tlp_errors", 0) or 0) + 1
@@ -8508,9 +8541,7 @@ class MISPToNeo4jSync:
         # take their level from it (a ref not in it is white). A failed read counts ``link_tlp_errors`` and the rows
         # keep their own provisional levels.
         self._link_levels = self._read_link_levels()
-        # 2026-12-19 (S2c, build spec 0.7.2): the run start on Neo4j's clock, read once at the start, for the settle's
-        # touched nodes (the writers set ``updated_at`` with ``datetime()``, so the Python clock is never compared).
-        self._run_start = self._read_run_start()
+        self._run_start = None
         self._report_refs_relinked = set()
 
         # Initialized up-front so the accounting gauges always have a value
@@ -8519,6 +8550,22 @@ class MISPToNeo4jSync:
         events_index_total = 0
 
         try:
+            # 2026-12-19 (S2c, build spec 0.7.2): the run start on Neo4j's clock, read once at the start, for the
+            # settle's touched nodes (the writers set ``updated_at`` with ``datetime()``, so the Python clock is never
+            # compared). When it cannot be read (twice), the run ends here, before any event is fetched or written:
+            # ERROR ``[LINK-TLP-FAILED] stage=run_start <type>`` (``link_tlp_errors``), the run fails.
+            try:
+                self._run_start = self._read_run_start()
+            except RunStartUnreadable as exc:
+                self._link_tlp_failed("run_start", exc.error_type)
+                msg = (
+                    "the run start could not be read from Neo4j (grep -F [LINK-TLP-FAILED]); the run ended before "
+                    "fetching any event"
+                )
+                self._last_sync_failure_reason = msg
+                self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
+                record_collection_failure("misp_to_neo4j", msg)
+                return False
             # Fetch events from MISP
             events = self.fetch_edgeguard_events(since=since, sector=sector)
 

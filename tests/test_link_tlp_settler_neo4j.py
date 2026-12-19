@@ -732,10 +732,12 @@ _BROKEN = [
     ("stale_feed_in_sources", "SET r.source_refs = []", {"z1"}),
     # 17z2 and 18a: an amber record named in source_refs, and a key in both lists.
     ("amber_in_source_refs", "SET r.source_refs = r.source_refs + $a", {"z2", "a"}),
-    # 18a: an entry of no known restricted level, an R entry at another level than its node's, an empty list,
-    # events without refs, two entries of one key.
+    # 18a: an entry of no known restricted level, an R entry more open than its node's level (the node raised to red
+    # under its amber entry), an empty list, events without refs, two entries of one key. An R entry stricter than its
+    # node's level passes (2026-12-19, S2c, owner decision: the compiler raises a report join to its record's level).
     ("white_entry", "SET r.restricted_refs = ['white|' + $a]", {"a"}),
-    ("level_mismatch", "SET r.restricted_refs = ['red|' + $a]", {"a"}),
+    ("level_mismatch", "WITH r MATCH (rep:ThreatReport {record_ref: $a}) SET rep.tlp = 'red'", {"a"}),
+    ("stricter_entry", "SET r.restricted_refs = ['red|' + $a]", set()),
     ("empty_list", "SET r.claim_tlps = []", {"a"}),
     ("events_without_refs", "SET r.restricted_refs = null", {"a"}),
     ("duplicate_key", "SET r.restricted_refs = ['amber|' + $a, 'red|' + $a]", {"a"}),

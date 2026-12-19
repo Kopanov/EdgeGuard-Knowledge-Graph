@@ -21,7 +21,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import test_link_kind_k6_neo4j as k6t  # noqa: E402
 import test_link_kinds_neo4j as k57t  # noqa: E402
-from link_kinds_model import A2, OTX, Edge, W, fact, pid, record  # noqa: E402
+from link_kinds_model import A2, OTX, A, Edge, W, fact, pid, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_link_kinds_neo4j import build, compile_, params  # noqa: E402
 
@@ -122,10 +122,13 @@ def _malformed_edge(driver, uuid: str, feed: str = OTX) -> None:
 
 def test_k5_per_pass_reads_skip_a_malformed_entry(client, raw_driver, caplog):
     """Follow-up (b): the several-actor marks and the pair table read past an entry they cannot parse (counted, a
-    WARNING with counts only) and still give the rows of the well-formed entries."""
+    WARNING with counts only) and still give the rows of the well-formed entries. The pulses of an Indicator OTX edge
+    that holds such an entry count as naming several actors (2026-12-19, S2c, owner decision): W, the pulse of i1's
+    edge, joins A2 there."""
     world = k57t.pair_world()
     world.report(W, "white", ["501"])
-    world.add("Indicator", "i1", edges=[k57t.otx(record("72", "white", [W], pp=[f"kazuar::turla::{pid(W)}"]))])
+    # The pair names pulse A, which is not on i1's edge: the corrupt edge makes W several-actor, not A.
+    world.add("Indicator", "i1", edges=[k57t.otx(record("72", "white", [W], pp=[f"kazuar::turla::{pid(A)}"]))])
     world.add("Indicator", "i2", edges=[k57t.otx(record("73", "white", [A2], sa=[pid(A2)]))])
     build(raw_driver, world)
     _malformed_edge(raw_driver, "i1")
@@ -133,9 +136,9 @@ def test_k5_per_pass_reads_skip_a_malformed_entry(client, raw_driver, caplog):
     before = _counted(K5[0])
     caplog.set_level(logging.WARNING, logger="link_tlp")
     values = link_kinds.read_k5_params(client)
-    assert sorted(values["k5_several_refs"]) == [A2], "the mark of the well-formed entry is read"
+    assert sorted(values["k5_several_refs"]) == sorted([A2, W]), "the well-formed mark, and the corrupt edge's pulse"
     ((row,),) = values["k5_pairs"].values()
-    assert row["pid"] == pid(W)
+    assert row["pid"] == pid(A)
     assert _counted(K5[0]) == before + 4, "two entries, each skipped by the two reads"
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED] ATTRIBUTED_TO" in r.getMessage()]
     assert len(lines) == 2 and all(": 2 record or fact entries skipped" in x for x in lines), lines
@@ -161,8 +164,8 @@ def test_k6_per_pass_reads_skip_a_malformed_entry(client, raw_driver):
 def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_checks(client, raw_driver, kind):
     """Follow-up (b) in the batch statements: the generators parse an entry the plain statement cannot read only
     after a parse error, then over the entries of the entry form (the plan, the compile, the debug entry and 18e).
-    The node still compiles; the edge's refs read as missing (amber, through the levels map); the skipped entry is
-    counted under the link type. K7: a bad record entry beside the record of report W; K6: a bad fact entry beside a
+    The node still compiles; the edge's refs read red through the levels map (2026-12-19, S2c, owner decision: the
+    skipped entry's level is unknown); the skipped entry is counted under the link type. K7: a bad record entry beside the record of report W; K6: a bad fact entry beside a
     MISP tag fact."""
     if kind == "K7":
         spec, world, edge_feed, bad = K7, k57t._k7_world(W, "white", ["501"], "white"), OTX, "{bad"
@@ -187,7 +190,7 @@ def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_che
     (pair,) = entries
     k57t.assert_fields(link["p"], entries[pair]["derived"])
     if kind == "K7":
-        assert link["p"]["tlp"] == "amber" and link["p"]["restricted_refs"] == [f"amber|{W}"], "W reads as missing"
+        assert link["p"]["tlp"] == "red" and link["p"]["restricted_refs"] == [f"red|{W}"], "W reads red"
     else:
         assert link["p"]["misp_event_ids"] == ["52"], "the well-formed fact still asserts the link"
     row = lc.check_kind(client, spec, params(client))

@@ -193,6 +193,38 @@ class TestLevelsMap:
         }
         assert link_tlp.MISSING_REFS_QUERIES["cisa_ics"] not in calls, "a feed without report nodes is not read"
 
+    @pytest.mark.parametrize("node_level", [None, "white", "green", "amber", "amber+strict", "red"])
+    def test_a_ref_an_unparsable_entry_forces_reads_red_whatever_its_node(self, node_level):
+        """2026-12-19 (S2c, owner decision): the refs of an item edge that holds an entry the read cannot parse
+        (``forced``) read red, the strictest level, over any stored map level (none, white, green, amber, ...); a
+        missing ref no such edge carries keeps amber (0.5.3)."""
+        forced = "alienvault_otx:f"
+
+        def run(query, params):
+            if query == link_tlp.FEEDS_WITH_NODES_QUERY:
+                return [{"feed": "alienvault_otx", "nodes": 2}, {"feed": "cisa_ics", "nodes": 0}]
+            if query == link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]:
+                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`")
+            if query == link_tlp.MISSING_REFS_TOLERANT_QUERIES["alienvault_otx"]:
+                assert params == {"entry_re": link_tlp.ENTRY_FORM}
+                return [{"refs": ["alienvault_otx:gone"], "malformed": 1, "forced": [forced]}]
+            if query == link_tlp.LEVELS_QUERY:
+                return [] if node_level in (None, "white") else [{"record_ref": forced, "tlp": node_level}]
+            raise AssertionError(query)
+
+        levels = link_tlp.load_link_levels(run)
+        assert levels.forced == (forced,)
+        assert levels.missing == {"alienvault_otx": [forced, "alienvault_otx:gone"]}
+        assert levels.as_param()[forced] == link_tlp.MALFORMED_REF_LEVEL == "red"
+        assert levels.as_param()["alienvault_otx:gone"] == "amber"
+        params = link_tlp.check_link_levels_params(levels, ["SOURCED_FROM"])
+        assert forced in params["restricted_keys"] and params["rank"] == dict(link_tlp.TLP_RANK)
+
+    def test_without_a_forced_ref_as_param_is_unchanged(self):
+        levels = link_tlp.LinkLevels({"alienvault_otx:g": "green"}, {"alienvault_otx": ["alienvault_otx:m"]}, ())
+        assert levels.forced == ()
+        assert levels.as_param() == {"alienvault_otx:g": "green", "alienvault_otx:m": "amber"}
+
     def test_the_statements_project_refs_and_levels_only(self):
         for query in [link_tlp.LEVELS_QUERY, link_tlp.FEEDS_WITH_NODES_QUERY, link_tlp.CHANGED_QUERY]:
             assert "'" not in query
@@ -1075,8 +1107,11 @@ class TestSettlerRun:
         assert (
             "[LINK-TLP] settled 5 link(s) over 0 kinds; 0 nodes visited; 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
             "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed); "
-            "0 report-feed row(s) without a ref (attribute level)"
+            "0 report-feed row(s) without a ref (attribute level); touched read 0.00 s; settle "
         ) in caplog.text
+        # 2026-12-19 (S2c): the line ends with the seconds of the touched read and of the whole settle.
+        assert re.search(r"\[LINK-TLP\] settled .*; touched read \d+\.\d\d s; settle \d+\.\d\d s$", caplog.text, re.M)
+        assert isinstance(stats["link_tlp_settle_seconds"], float) and stats["link_tlp_settle_seconds"] >= 0.0
 
     def test_a_failed_type_writes_no_stamp_and_fails_the_run_until_the_next_settle(self, caplog):
         # L1-T12

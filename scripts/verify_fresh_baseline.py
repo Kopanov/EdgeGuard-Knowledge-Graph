@@ -2012,7 +2012,9 @@ def link_level_verdicts(
     17z2 ``source_refs_name_open_records_only``: no ``source_refs`` entry names a record that is not open (a missing
     ref counts as amber), a claim that is not open, or a key that is also in ``restricted_refs``.
     18a ``restricted_lists_well_formed``: every entry parses and is at amber, amber+strict or red; an R entry of a feed
-    with report nodes is at its node's level; one entry per key; no key in both lists; no empty list stored;
+    with report nodes is not more open than its node's level (2026-12-19, S2c, owner decision: an equal or stricter
+    entry passes, as the compiler raises a report join to the level of the record that carries it; 18e judges the
+    exact levels of the compiled kinds); one entry per key; no key in both lists; no empty list stored;
     ``restricted_event_ids`` only with ``restricted_refs`` and at most 200; ``claim_tlps`` entries parse, at a known
     level, one per key.
     18b ``curated_claim_levels`` (feed links; a campaign link carries its evidence's curated sources, not claims):

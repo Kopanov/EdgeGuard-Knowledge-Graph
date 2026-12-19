@@ -1380,12 +1380,15 @@ def _visit_without_values(
 class SettleResult:
     """The settle of the compiled kinds (0.7): ``results`` one ``CompileResult`` per kind (none when the touched
     read failed, ``touched_failed``), ``touched`` the touched nodes, ``visited`` the start nodes visited over the
-    kinds; ``ok`` false when the touched read or any kind failed."""
+    kinds; ``ok`` false when the touched read or any kind failed. ``touched_seconds`` (the touched read, its retry
+    included) and ``seconds`` (the whole settle of the kinds; 2026-12-19, S2c: the trial reads the settle's cost)."""
 
     results: List[CompileResult] = field(default_factory=list)
     touched_failed: bool = False
     touched: int = 0
     visited: int = 0
+    touched_seconds: float = 0.0
+    seconds: float = 0.0
 
     @property
     def ok(self) -> bool:
@@ -1413,8 +1416,9 @@ def settle_kinds(
     (input health, 0.6.1). *kinds*: the registered kinds when None, in registration order.
 
     The touched read is retried once; when it fails again no visit set exists: nothing is compiled or closed, ERROR
-    ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Then per kind, independently (a failed kind
-    does not stop the next): its per-run values (``LinkKind.read_params``), its visit set (``visit_set``) and
+    ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Without a run start (*run_start* None)
+    the read is not tried: the same ERROR (``ValueError``) at once, since a retry cannot read a run start. Then per
+    kind, independently (a failed kind does not stop the next): its per-run values (``LinkKind.read_params``), its visit set (``visit_set``) and
     ``compile_kind`` over it. A kind that cannot start (no levels map, a per-run value or a visit read that failed)
     closes the own links of the visit set it has (``fail_kind``; without its values, the lookups give the superset they
     can read without them: 0.8, every link whose inputs the run wrote is closed). When
@@ -1422,7 +1426,15 @@ def settle_kinds(
     each logs its ``[LINK-COMPILE]`` line with 0 nodes."""
     specs = registered_kinds() if kinds is None else [get_kind(k) for k in kinds]
     out = SettleResult()
+    t0 = time.monotonic()
     touched: Optional[Touched] = None
+    if run_start is None:
+        # 2026-12-19 (S2c): a retry would read no run start either (the sync ends a run whose start it cannot read
+        # before it fetches events; a client without strict reads compiles nothing).
+        logger.error("[LINK-TLP-FAILED] stage=touched %s", ValueError.__name__)
+        out.touched_failed = True
+        out.seconds = time.monotonic() - t0
+        return out
     for attempt in (1, 2):
         try:
             touched = read_touched(client, specs, run_start, refs, report_refs)
@@ -1433,13 +1445,16 @@ def settle_kinds(
             else:
                 logger.error("[LINK-TLP-FAILED] stage=touched %s", type(e).__name__)
                 out.touched_failed = True
+                out.touched_seconds = out.seconds = time.monotonic() - t0
                 return out
     assert touched is not None
+    out.touched_seconds = time.monotonic() - t0
     out.touched = touched.size
     if not out.touched and not touched.reports and not touched.report_refs:
         # Nothing the reader declarations name changed: every visit set is empty, so no per-run value is read.
         for spec in specs:
             out.results.append(_finish(spec, CompileResult(kind=spec.label, pass_name="settle"), time.monotonic()))
+        out.seconds = time.monotonic() - t0
         return out
     for spec in specs:
         error: Optional[BaseException] = None if levels is not None else ValueError("no levels map")
@@ -1467,6 +1482,7 @@ def settle_kinds(
                 pass_name="settle",
             )
         )
+    out.seconds = time.monotonic() - t0
     return out
 
 

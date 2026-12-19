@@ -34,6 +34,10 @@ clean pass (share 1, no fault):
 * after a failure no link is more open than fresh (I-snap-2); every pass holds I-snap-1;
 * check 18e (``link_compiler.check_kind``) reports no defect.
 
+K5 draws two more changes (2026-12-19, S2c): an indicator drops the pairs of pulses their malware does not cite, and an
+actor moves off a pulse two actors cite. After a clean settle of a change that wrote a K5 OTX input, every K5 start
+node is compared with fresh (the whole-kind settle), not only the visited ones.
+
 ``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
 
 The round 4, 5 and 6 replays of the L3 fuzz on steps 2d, 9 and 9b are compile-level golden cases (GC-T6, GC-H1,
@@ -49,7 +53,10 @@ The deterministic tests at the end run the same writers (2026-12-19, S2c review)
 relinked or deleted, and the settle visits a link through them alone; S2-T8 end to end per kind (an amber link and an
 open sibling with a restricted entry; 17z1, 17z2, 18a, 18e and 18f pass); check 13b follows a several-actor mark a
 later record withdraws, as the compiler does; the settle reaches the link of a pair-carrying indicator whose pair is
-dropped, and closes the lookups' superset when K5's per-run read or its lookup fails.
+dropped, and closes the lookups' superset when K5's per-run read or its lookup fails; K5's settle visits the whole
+kind when the run touched an OTX input (2026-12-19, owner decision), so a pair dropped from a pulse its malware does
+not cite and a pulse leaving the several-actor set both give the fresh value at that settle (B4, B5); a tag fact
+citing a pulse that names several actors gives no attribution; a corrupt entry reads its refs red.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -319,6 +326,59 @@ def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
     change.attrs.add(attr.uuid)
 
 
+def _pids_of(attr: Attr) -> Set[str]:
+    """The pulses an attribute's OTX record cites (``pulse_id``/``report_ids`` or ``pid``/``rids``)."""
+    meta = attr.meta
+    return {str(x) for x in [meta.get("pulse_id"), meta.get("pid")] + list(meta.get("report_ids") or []) if x} | {
+        str(x) for x in meta.get("rids") or []
+    }
+
+
+def _drop_pairs(rng: random.Random, inputs: Inputs, change: Change) -> bool:
+    """K5 (2026-12-19, S2c): an indicator's OTX record drops the pairs whose pulse (the pair's own, else the
+    indicator's) its malware's OTX records do not cite: no pair-table row names the indicator then, and no path from
+    the touched indicator reaches the malware (B4). False when no indicator carries such a pair."""
+    cited: Dict[str, Set[str]] = {}
+    for attr in inputs.attrs.values():
+        if attr.kind == "otx_mal":
+            cited.setdefault(attr.value, set()).update(_pids_of(attr))
+    carriers = []
+    for attr in inputs.attrs.values():
+        if attr.kind != "otx_ind" or not attr.meta.get("pa"):
+            continue
+        own = str(attr.meta.get("pulse_id") or "")
+        keep = [p for p in attr.meta["pa"] if (p.split("::")[2:] or [own])[0] in cited.get(p.split("::")[0], set())]
+        if keep != list(attr.meta["pa"]):
+            carriers.append((attr, keep))
+    if not carriers:
+        return False
+    attr, keep = carriers[rng.randrange(len(carriers))]
+    attr.meta = {k: v for k, v in attr.meta.items() if k != "pa"}
+    if keep:
+        attr.meta["pa"] = keep
+    change.attrs.add(attr.uuid)
+    return True
+
+
+def _move_actor(rng: random.Random, inputs: Inputs, change: Change) -> bool:
+    """K5 (2026-12-19, S2c): an actor's OTX record moves off a pulse that two or more actors cite (the pulse may
+    leave the several-actor set: a link elsewhere that cites it may open, B5). False when no pulse is cited by two
+    actors."""
+    by_pulse: Dict[str, List[Attr]] = {}
+    for attr in inputs.attrs.values():
+        if attr.kind == "otx_act":
+            for pid in _pids_of(attr):
+                by_pulse.setdefault(pid, []).append(attr)
+    shared = sorted(pid for pid, attrs in by_pulse.items() if len({a.value for a in attrs}) >= 2)
+    if not shared:
+        return False
+    pid = rng.choice(shared)
+    attr = rng.choice(sorted(by_pulse[pid], key=lambda a: a.uuid))
+    attr.meta = {"pid": rng.choice([p for p in PIDS if p != pid])}
+    change.attrs.add(attr.uuid)
+    return True
+
+
 def _mutate(rng: random.Random, inputs: Inputs, kind: link_tlp.Kind, change: Change) -> None:
     if rng.random() < 0.08 and len(inputs.attrs) > 1:
         # GAP-13: an attribute deleted in MISP. The sync does not retract its record before S4, so the graph keeps
@@ -338,7 +398,16 @@ def _mutate(rng: random.Random, inputs: Inputs, kind: link_tlp.Kind, change: Cha
         change.attrs.add(attr.uuid)
         change.gap13.add("event tag edited")
         return
-    op = rng.choice(["retag", "retag", "meta", "tags", "pulse_level", "pulse_members", "pulse"])
+    ops = ["retag", "retag", "meta", "tags", "pulse_level", "pulse_members", "pulse"]
+    if kind == K5:
+        ops += ["drop_pairs", "move_actor"]  # 2026-12-19 (S2c): the inputs of K5's whole-kind settle
+    op = rng.choice(ops)
+    if op == "drop_pairs" and _drop_pairs(rng, inputs, change):
+        return
+    if op == "move_actor" and _move_actor(rng, inputs, change):
+        return
+    if op in ("drop_pairs", "move_actor"):
+        op = "retag"
     if op.startswith("pulse"):
         pid = rng.choice(PIDS)
         if op == "pulse":
@@ -605,6 +674,18 @@ def _visit(sync, client, driver) -> Dict[link_tlp.Kind, Set[str]]:
     return hist.visit_uuids(client, driver, sync._run_start, refs, report_refs)
 
 
+def _otx_input_changed(inputs: Inputs, change: Change) -> bool:
+    """The change wrote a K5 OTX input: an OTX report (changed or deleted) or an OTX attribute."""
+    return bool(change.pulses or change.deleted) or any(
+        inputs.attrs[u].kind.startswith("otx") for u in change.attrs if u in inputs.attrs
+    )
+
+
+def _k5_starts(post: hist.Links, fresh: hist.Links) -> Set[str]:
+    """Every K5 start node with a stored or a fresh link."""
+    return {s for s, _e in set(post.get(K5, {})) | set(fresh.get(K5, {}))}
+
+
 # --------------------------------------------------------------------------- #
 # S2-T6
 # --------------------------------------------------------------------------- #
@@ -646,6 +727,12 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
             # leaves no link anywhere more open than fresh (a start node the visit set misses is caught here).
             assert all(written[k] <= visit[k] for k in hist.KINDS), "the settle visits every start node written"
             starts = {k: visit[k] | written[k] for k in hist.KINDS}
+            if kind == K5 and _otx_input_changed(inputs, change):
+                # 2026-12-19 (S2c, owner decision): a run that touched a K5 OTX input settles the whole kind, so
+                # every K5 start node has the build's value.
+                every = _k5_starts(post, fresh)
+                assert every <= visit[K5], ("the whole kind is visited", sorted(every - visit[K5]))
+                starts[K5] = every
             assert hist.settled(post, fresh, starts) == [], "the settle gives the build's values"
             assert hist.snap2(post, fresh, held) == [], ("no link more open than fresh after a clean settle", fault)
         else:
@@ -808,6 +895,11 @@ def test_the_slice_goal_on_a_graph_the_sync_the_settle_and_the_build_wrote(clien
     for k in hist.KINDS:
         check = lc.check_kind(client, k, {"link_levels": client.read_link_levels()})
         assert check["own"] > 0 and all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+    # 2026-12-19 (S2c, owner decision): check 13b judges the same graph (no attribution rests on or names a pulse
+    # naming several actors), and judges it: the graph holds same-pulse attributions and recorded pulses.
+    rep = vfb.run_checks(False, False)
+    (b13,) = [c for c in rep.checks if c["check"] == "attribution_from_single_actor_reports"]
+    assert b13["ok"] is True, copy.deepcopy(b13)
 
 
 # --------------------------------------------------------------------------- #
@@ -1049,3 +1141,216 @@ def test_the_settle_reaches_the_link_of_a_pair_carrying_indicator(client, raw_dr
         assert not ok and hist.fired(fault, results), "the kind failed"
         (closed,) = post[K5].values()
         assert not closed.get("source_refs") and closed.get("tlp"), "the link took the closed form"
+
+
+# --------------------------------------------------------------------------- #
+# K5's whole-kind settle (2026-12-19, S2c, owner decision): a run that touched a K5 OTX input settles every K5 start
+# node, so the stored links equal fresh after a clean settle, whichever way the change moved them (B4, B5)
+# --------------------------------------------------------------------------- #
+
+
+def _add(inputs: Inputs, what: str, value: str, level: str, meta: Dict[str, Any], tags: Optional[List[str]] = None):
+    attr = Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), level, meta, list(tags or []))
+    inputs.attrs[attr.uuid] = attr
+    return attr
+
+
+def _sync_run(client, raw_driver, monkeypatch, inputs: Inputs, attrs=None, pulses=None) -> Tuple[bool, Any]:
+    """One sync run (its writes and its settle): whether the settle succeeded, and the K5 visit count."""
+    sync = _sync(client)
+    _write(
+        sync,
+        raw_driver,
+        inputs,
+        sorted(inputs.attrs) if attrs is None else attrs,
+        sorted(inputs.pulses) if pulses is None else pulses,
+        [],
+    )
+    ok, results = _settle(sync, client, monkeypatch, None)
+    by_label = {r.kind: r for r in results}
+    return ok, by_label[lc.get_kind(K5).label].stats.get("nodes")
+
+
+def _k5_equals_fresh(client, raw_driver) -> hist.Links:
+    post, fresh = hist.own_links(raw_driver, [K5]), hist.fresh_links(client, [K5])
+    assert hist.differing(post, fresh) == {}, "the stored K5 links equal fresh, both ways"
+    return post
+
+
+@pytest.mark.parametrize("case", ["only input", "an amber record keeps it", "the malware cites the pulse"])
+def test_b4_a_pair_dropped_from_a_pulse_its_malware_does_not_cite(client, raw_driver, monkeypatch, case):
+    """fuzzfam-a -> turla rests on indicator d0's pid-less pair fuzzfam-a::turla in pulse P1, which the malware's own
+    OTX record does not cite (it cites P2): no path from d0 reaches the malware. d0 is re-synced without the pair. The
+    whole-kind settle gives the fresh value at that settle: the link goes (only input), takes the amber record's
+    level (an amber record of d1 states the pair too), or goes when the malware cites P1 (the control)."""
+    p1, p2, p3, p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p1 if case == "the malware cites the pulse" else p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    d0 = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+    if case == "an amber record keeps it":
+        _add(inputs, "otx_ind", DOMAINS[1], "amber", {"pulse_id": p4, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+    for p in PIDS:
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K5].values()
+    assert not before.get("tlp"), "an open link"
+    d0.meta = {"pulse_id": p1}
+    ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[d0.uuid], pulses=[])
+    assert ok and nodes >= 1
+    after = _k5_equals_fresh(client, raw_driver)[K5]
+    if case == "an amber record keeps it":
+        (link,) = after.values()
+        assert link.get("tlp") and not link.get("source_refs"), "the amber record's level"
+    else:
+        assert after == {}, "no record states the pair"
+    assert hist.written(hist.build(client)) == 0, "the settle's values equal the next build's"
+
+
+@pytest.mark.parametrize("fact", [False, True], ids=["no tag fact", "a tag fact cites the pulse"])
+def test_b5_a_pulse_leaves_the_several_actor_set(client, raw_driver, monkeypatch, fact):
+    """Pulse P1 lists fuzzfam-a with adversary turla, and actors turla and kimsuky cite it: it names several actors,
+    so no K5 attribution rests on it (the pair fuzzfam-a::turla::P1 of indicator d0 in pulse P2 included; with
+    *fact*, the malware's hand-added threat-actor tag too, owner decision 2026-12-19). Kimsuky's record moves to P4:
+    P1 names one actor, and the whole-kind settle opens the link at that settle (stored equals fresh), though no
+    node the run wrote reaches the malware."""
+    p1, p2, _p3, p4 = PIDS
+    inputs = Inputs()
+    tags = [f"threat-actor:{ACTORS[0]}"] if fact else []
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p1}, tags)
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p1})
+    kimsuky = _add(inputs, "otx_act", ACTORS[1], "white", {"pid": p1})
+    _add(
+        inputs,
+        "otx_ind",
+        DOMAINS[0],
+        "amber" if fact else "white",
+        {"pulse_id": p2, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]},
+    )
+    inputs.pulses[p1] = Pulse(p1, "white", malware=[FAMILIES[0]], adversary=ACTORS[0])
+    inputs.pulses[p4] = Pulse(p4, "white", adversary=ACTORS[1])
+    inputs.pulses[p2] = Pulse(p2, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    ref = f"alienvault_otx:{p1}"
+    for link in hist.own_links(raw_driver)[K5].values():
+        cited = set(link.get("source_refs") or []) | {
+            str(x).split("|", 1)[-1] for x in link.get("restricted_refs") or []
+        }
+        assert ref not in cited, "no attribution cites the several-actor pulse"
+    kimsuky.meta = {"pid": p4}
+    ok, _nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[kimsuky.uuid], pulses=[])
+    assert ok
+    after = _k5_equals_fresh(client, raw_driver)[K5]
+    malware = _node_uuid(raw_driver, "Malware", "name", FAMILIES[0])
+    actor = _node_uuid(raw_driver, "ThreatActor", "name", ACTORS[0])
+    link = after[(malware, actor)]
+    if fact:  # d0's amber record raises P1's assertion: the link cites P1 on its restricted side
+        assert link.get("restricted_refs") == [f"amber|{ref}"] and link.get("tlp") == "amber", link
+    else:
+        assert link.get("source_refs") == [ref] and not link.get("tlp"), "P1 names one actor: the link opens"
+    assert hist.written(hist.build(client)) == 0, "the settle's values equal the next build's"
+
+
+def test_k5_s_settle_visits_the_whole_kind_only_when_the_run_touched_an_otx_input(client, raw_driver, monkeypatch):
+    """Two malware with own K5 links; a run that re-tags one OTX actor visits every K5 start node; a run that writes
+    only a CVE (no K5 input) visits none."""
+    inputs = Inputs()
+    for i in range(2):
+        _add(inputs, "otx_mal", FAMILIES[i], "white", {"pid": PIDS[i]})
+        _add(inputs, "otx_act", ACTORS[i], "white", {"pid": PIDS[i]})
+        inputs.pulses[PIDS[i]] = Pulse(PIDS[i], "white", malware=[FAMILIES[i]], adversary=ACTORS[i])
+    actor = next(a for a in inputs.attrs.values() if a.kind == "otx_act")
+    cve = _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": PIDS[0]})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert len(hist.own_links(raw_driver)[K5]) == 2
+    actor.level = "green"
+    ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[actor.uuid], pulses=[])
+    assert ok and nodes == 2, "the whole kind"
+    cve.level = "green"
+    ok, nodes = _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[cve.uuid], pulses=[])
+    assert ok and nodes == 0, "no K5 input: no K5 start node"
+    _k5_equals_fresh(client, raw_driver)
+
+
+# --------------------------------------------------------------------------- #
+# A corrupt entry (2026-12-19, S2c, owner decision): its edge's refs read red; its OTX pulses name several actors
+# --------------------------------------------------------------------------- #
+
+
+def _corrupt(raw_driver, value: str) -> None:
+    _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "SET sf.record_tlps = ['{not json']",
+        v=value,
+    )
+
+
+@pytest.mark.parametrize("record_level", ["red", "amber+strict", "amber", "green"])
+@pytest.mark.parametrize("report_level", ["white", "green"])
+def test_a_corrupt_entry_reads_its_refs_red(client, raw_driver, monkeypatch, record_level, report_level):
+    """Indicator d0's OTX record (hand-tagged *record_level*) in pulse P (*report_level*) raises the d0 -> CVE link of
+    P's report join; the entry is then corrupted. Its refs read red (the skipped entry's level is unknown), so the
+    next build gives the link the red closed form whatever the lost level was (B1b: the amber entry of a green
+    report), and checks 18a and 18e pass on it."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], record_level, {"pulse_id": p})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    inputs.pulses[p] = Pulse(p, report_level, indicators=[DOMAINS[0]], cves=[CVES[0]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    _corrupt(raw_driver, DOMAINS[0])
+    levels = client.read_link_levels()
+    ref = f"alienvault_otx:{p}"
+    assert levels.forced == (ref,) and levels.as_param()[ref] == "red"
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K7].values()
+    assert link.get("tlp") == "red" and not link.get("source_refs"), link
+    assert link.get("restricted_refs") == [f"red|{ref}"], link
+    assert hist.snap2(hist.own_links(raw_driver), hist.fresh_links(client)) == []
+    vfb = _vfb()
+
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    rep = vfb.Report()
+    vfb._link_level_checks(rep)
+    checks = {c["check"]: c for c in rep.checks}
+    for name in ("restricted_lists_well_formed", "links_match_their_records"):
+        assert checks[name]["ok"] is not False, copy.deepcopy(checks[name])
+
+
+def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkeypatch):
+    """Pulse P names turla alone, and the only several-actor evidence for it is indicator d1's ``sap`` mark; that
+    entry is corrupted. The corrupt edge's pulses count as naming several actors, in the compiler's read and in check
+    13b's, so the attribution fuzzfam-a -> turla stays away (it would open on a skipped mark) and 13b agrees."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p, "sap": [p]})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[1]], malware=[FAMILIES[0]], adversary=ACTORS[0])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "P is marked several-actor"
+    _corrupt(raw_driver, DOMAINS[1])
+    import link_kinds
+
+    values = link_kinds.read_k5_params(client)
+    assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "no attribution opens on the skipped mark"
+    vfb = _vfb()
+
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"

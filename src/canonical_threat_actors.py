@@ -17,14 +17,17 @@ lists no such name. A name is looked up by the key EdgeGuard writes for it
 
 ``EDGEGUARD_CANONICAL_THREAT_ACTORS`` overrides the path. A file that is missing, unreadable,
 larger than ``MAX_REFERENCE_BYTES``, of another ``schema_version`` or inconsistent raises
-``ReferenceUnavailable``; the merge then runs on ATT&CK aliases alone.
+``ReferenceUnavailable``; the merge then runs on ATT&CK aliases alone, and the link compiler's attribution
+kind (below) fails every pass, a settle, a build or a compile after a merge, writing and removing nothing, until the
+reference is back.
 
 The reference is the reviewed authority on the names it lists: an ATT&CK-alias pair whose duplicate
 it marks ambiguous or never_merge, or gives to another actor (or to itself), is not merged.
 
 It also tells how many actors a source report names (``actor_identities``, 2026-10): malware is
-attributed to an actor from an OTX pulse only when the actors the pulse names are one actor
-(``run_misp_to_neo4j``, ``build_relationships`` step 2d, ``scripts/verify_fresh_baseline.py``).
+attributed to an actor from an OTX pulse only when the actors the pulse names are one actor. The link
+compiler's attribution kind (``link_kinds`` K5, compiled by the sync's settle and the build) reads that set, and
+the acceptance check ``attribution_from_single_actor_reports`` (``scripts/verify_fresh_baseline.py``) judges it.
 """
 
 from __future__ import annotations
@@ -164,16 +167,36 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 # (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
 # only removes an attribution). No node list is read. Check 13b reads it too (2026-12-19, S2c review): the node list
 # that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
+# 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a ``record_tlps`` or ``link_facts`` entry that cannot
+# be parsed may hide a mark, so the pulses of its ``source_refs`` count as marked (they can only remove attributions).
+# The plain read parses the edge's ``link_facts`` entries too, so a corrupt one also leads to the tolerant read; a fact
+# carries no ``sa``.
 def indicator_marked_records_query(tolerant: bool = False) -> str:
     """``INDICATOR_MARKED_RECORDS_QUERY``; *tolerant* (2026-12-19, S2c): the entries of ``link_records.ENTRY_FORM``
-    only (``$entry_re``), the read after the plain one failed on an entry it could not parse."""
-    entries = "[x IN sf.record_tlps WHERE toString(x) =~ $entry_re]" if tolerant else "sf.record_tlps"
-    return (
-        f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) WHERE sf.record_tlps IS NOT NULL '
-        f"UNWIND {entries} AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
-        'UNWIND CASE WHEN rec.sa IS NULL THEN [] WHEN valueType(rec.sa) STARTS WITH "LIST" THEN rec.sa ELSE [rec.sa] END '
-        'AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
+    only (``$entry_re``), the read after the plain one failed on an entry it could not parse, and (owner decision)
+    the OTX pulses of every Indicator OTX edge that holds an entry of the other form, as marked. Both readers (the
+    compiler's K5 and check 13b) read this one statement."""
+    edge = f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
+    entries = as_list("sf.record_tlps") + " + " + as_list("sf.link_facts")
+    present = "WHERE (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
+    marks = (
+        f"WITH i, apoc.convert.fromJsonMap(t) AS rec UNWIND {as_list('rec.sa')} AS pid RETURN i, toString(pid) AS pid"
+    )
+    tail = (
+        'WITH i, trim(pid) AS pid WHERE pid <> "" '
         "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
+    )
+    if not tolerant:
+        return f"CALL () {{ {edge}{present}UNWIND {entries} AS t {marks} }} {tail}"
+    corrupt = (
+        f"{edge}{present}AND any(x IN {entries} WHERE NOT toString(x) =~ $entry_re) "
+        f"UNWIND {as_list('sf.source_refs')} AS ref WITH i, toString(ref) AS ref "
+        f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+        f'RETURN i, substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid'
+    )
+    return (
+        f"CALL () {{ {edge}{present}UNWIND [x IN {entries} WHERE toString(x) =~ $entry_re] AS t {marks} "
+        f"UNION {corrupt} }} {tail}"
     )
 
 

@@ -64,6 +64,7 @@ __all__ = [
     "LINK_INPUTS_PAGE_SIZE",
     "MAX_NUMERIC_EVENT_ID_DIGITS",
     "MAX_RESTRICTED_EVENT_IDS",
+    "MALFORMED_REF_LEVEL",
     "MISSING_REFS_QUERIES",
     "OTX_FEED",
     "OTX_NODE_LIST_LABELS",
@@ -800,8 +801,9 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
     one failed on an entry (``link_records.is_entry_parse_error``). It parses the entries of ``link_records.ENTRY_FORM``
     only (``$entry_re``) and returns two more columns: ``malformed``, the entries of the other form on the feed's item
     edges (skipped), and ``forced``, the refs of the feed the edges that hold one carry (their ``source_refs``, the
-    sync's fold of the entries' ``r``): those refs read as missing (amber) whether or not a report node has them,
-    because the skipped entry's own refs and levels are unknown."""
+    sync's fold of the entries' ``r``): those refs read at ``MALFORMED_REF_LEVEL`` (red; 2026-12-19, S2c, owner
+    decision) whether or not a report node has them and whatever its level, because the skipped entry's own refs and
+    levels are unknown (``LinkLevels.forced``)."""
     if feed not in REPORT_LABELS:
         raise ValueError(f"missing_refs_query: {feed!r} is not a report feed")
     label = REPORT_LABELS[feed]
@@ -928,11 +930,13 @@ _logger = logging.getLogger(__name__)
 def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: int = 0) -> None:
     """The line and the metric of a whole-graph read that skipped entries it could not parse (2026-12-19, S2c, the
     owner's accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries
-    skipped (not of the entry form); <refs> ref(s) of their edges read as missing (amber)`` and
-    ``edgeguard_link_entries_malformed_total{read}``. Counts and names only; check 18f names the edges."""
+    skipped (not of the entry form); <refs> ref(s) of their edges read as red`` and
+    ``edgeguard_link_entries_malformed_total{read}``. Counts and names only; check 18f names the edges. The refs of
+    such an edge read red on every link of every kind that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner
+    decision)."""
     _logger.warning(
         "[LINK-ENTRIES-MALFORMED] %s%s: %d record or fact entries skipped (not of the entry form); %d ref(s) of "
-        "their edges read as missing (amber)",
+        "their edges read as red",
         read,
         f" {feed}" if feed else "",
         skipped,
@@ -946,26 +950,39 @@ def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: int
         _logger.debug("link entries metric not recorded", exc_info=True)
 
 
+# 2026-12-19 (S2c, owner decision): the level of a ref an item edge carries when one of the edge's ``record_tlps`` or
+# ``link_facts`` entries cannot be parsed: the strictest level, whatever its report node says. The skipped entry may
+# have raised the ref above its report (0.5.3), up to red, so no lower level is safe.
+MALFORMED_REF_LEVEL = max(TLP_RANK, key=lambda level: TLP_RANK[level])
+
+
 class LinkLevels(NamedTuple):
     """The levels map of one run (``load_link_levels``).
 
     ``levels``: report ref -> level, for every report node whose level is not white (an unknown level as amber).
     ``missing``: per report feed that has report nodes, the refs without a node that the items' ``SOURCED_FROM`` edges
     carry (in ``source_refs``, in the record entries' ``r`` and in the R facts' ``r``) and, for the OTX feed, that the
-    technique links of steps 5b and 6b cite (``missing_refs_query``).
-    ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level."""
+    technique links of steps 5b and 6b cite (``missing_refs_query``); the refs of ``forced`` too (the settle visits
+    the links that cite a ref of this list).
+    ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level.
+    ``forced`` (2026-12-19, S2c, owner decision): the refs of the item edges that hold an entry the read could not
+    parse (the tolerant read of ``missing_refs_query``); they read at ``MALFORMED_REF_LEVEL`` on every link of every
+    kind that cites them."""
 
     levels: Dict[str, str]
     missing: Dict[str, List[str]]
     feeds_without_nodes: Tuple[str, ...]
+    forced: Tuple[str, ...] = ()
 
     def as_param(self) -> Dict[str, str]:
-        """The ``$link_levels`` parameter: ``levels`` plus ``"amber"`` for every missing ref. A ref not in it is
-        white."""
+        """The ``$link_levels`` parameter: ``levels``, ``"amber"`` for every missing ref without a node (0.5.3) and
+        ``MALFORMED_REF_LEVEL`` for every ref of ``forced``, whatever its node's level. A ref not in it is white."""
         out = dict(self.levels)
         for refs in self.missing.values():
             for ref in refs:
                 out.setdefault(ref, UNKNOWN_TLP_GATES_AS)
+        for ref in self.forced:
+            out[ref] = MALFORMED_REF_LEVEL
         return out
 
 
@@ -981,6 +998,7 @@ def load_link_levels(run: Run) -> LinkLevels:
     counts = {str(r.get("feed")): int(r.get("nodes") or 0) for r in run(FEEDS_WITH_NODES_QUERY, {})}
     with_nodes = [feed for feed in REPORT_FEEDS if counts.get(feed, 0) > 0]
     missing: Dict[str, List[str]] = {}
+    forced_all: set = set()
     for feed in with_nodes:
         refs: List[str] = []
         try:
@@ -994,6 +1012,7 @@ def load_link_levels(run: Run) -> LinkLevels:
             skipped = sum(int(r.get("malformed") or 0) for r in records)
             forced = sorted({str(x) for r in records for x in (r.get("forced") or []) if x})
             refs.extend(forced)
+            forced_all.update(forced)
             note_malformed_entries("levels map", skipped, feed=feed, refs=len(forced))
         for record in records:
             refs.extend(str(x) for x in (record.get("refs") or []) if x)
@@ -1003,7 +1022,9 @@ def load_link_levels(run: Run) -> LinkLevels:
         ref = record.get("record_ref")
         if isinstance(ref, str) and ref:
             levels[ref] = level_of(record.get("tlp"))
-    return LinkLevels(levels, missing, tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes))
+    return LinkLevels(
+        levels, missing, tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes), tuple(sorted(forced_all))
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1068,10 +1089,10 @@ CHECK_LINK_LEVELS_QUERY = (
     # (a campaign link carries no attribute_tlp or claim_tlps: its sources are those of the open evidence it rests on)
     "(size(sources) = 0 OR (NOT type(r) IN $campaign_types AND all(x IN cited_r WHERE x IN $restricted_keys) "
     "AND r.attribute_tlp IS NULL AND size(open_claims) = 0)) AS no_open, "
-    # 18a: the restricted lists and claim_tlps are well formed
+    # 18a: the restricted lists and claim_tlps are well formed (an R entry at least at its map level, 2026-12-19)
     "size([e IN pe WHERE NOT e.ok OR NOT e.l IN $restricted_levels]) AS bad_entries, "
     f"size([e IN pe WHERE e.ok AND {_IS_R.format(x='e.k')} AND {_FEED.format(x='e.k')} IN $settle_feeds "
-    'AND e.l <> coalesce($link_levels[e.k], "white")]) AS level_mismatch, '
+    'AND $rank[e.l] < $rank[coalesce($link_levels[e.k], "white")]]) AS level_mismatch, '
     "size(ekeys) - size(apoc.coll.toSet(ekeys)) AS duplicate_keys, "
     "((r.restricted_refs IS NOT NULL AND size(entries) = 0) OR (r.restricted_event_ids IS NOT NULL "
     "AND size(revents) = 0) OR (r.claim_tlps IS NOT NULL AND size(claims) = 0)) AS empty_list, "
@@ -1513,8 +1534,9 @@ def otx_technique_check_params(levels: LinkLevels) -> Dict[str, Any]:
 
 def check_link_levels_params(levels: LinkLevels, skip_types: Sequence[str]) -> Dict[str, Any]:
     """The parameters of ``CHECK_LINK_LEVELS_QUERY``: the levels map (``LinkLevels.as_param``), the refs it holds
-    at a level that is not open (the missing refs included, at amber), the report feeds that have report nodes, the
-    link types, the curated sources and the levels."""
+    at a level that is not open (the missing refs included, at amber, and the forced refs at red), the report feeds
+    that have report nodes, the link types, the curated sources, the levels and their ranks (``$rank``, ``TLP_RANK``:
+    18a's level_mismatch, 2026-12-19, S2c, owner decision, fails an R entry more open than its map level only)."""
     param = levels.as_param()
     return {
         "skip_types": list(skip_types),
@@ -1529,6 +1551,7 @@ def check_link_levels_params(levels: LinkLevels, skip_types: Sequence[str]) -> D
         "restricted_levels": sorted(level for level in TLP_LEVELS if level not in PUBLIC_TLP),
         "known_levels": sorted(TLP_LEVELS),
         "max_events": MAX_RESTRICTED_EVENT_IDS,
+        "rank": dict(TLP_RANK),
     }
 
 

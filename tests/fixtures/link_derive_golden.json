@@ -6298,6 +6298,79 @@
    "decisions": [],
    "slices": "S2",
    "records": "three Indicators share one 40-hex value: hash, with an OTX record (W, white, 501) whose pf names M and that report W lists with CVE C; x509-fingerprint-sha1, with an SSLBL record; an alert-created unknown without a record. The twin nodes (x509-fingerprint-sha1 and unknown) carry no link of the kind; the hash node is the GC-S2-1 and GC-RJ-RAISE shape"
+  },
+  {
+   "id": "GC-K5-SEVERAL-TAG several-actor pulse",
+   "case": "GC-K5-SEVERAL-TAG",
+   "variant": "several-actor pulse",
+   "golden_section": "G",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-K5-SEVERAL-TAG",
+   "decisions": [
+    "owner decision 2026-12-19: no K5 attribution from a several-actor pulse, from any source"
+   ],
+   "slices": "S2",
+   "records": "pulse A2 names several actors (an indicator OTX record marks it, sa); report W (white, 501) names one; a MISP tag fact of the pair (white, 52) cites A2: no link; another malware's tag fact cites W and links"
+  },
+  {
+   "id": "GC-K5-SEVERAL-TAG one-actor pulse",
+   "case": "GC-K5-SEVERAL-TAG",
+   "variant": "one-actor pulse",
+   "golden_section": "G",
+   "kind": [
+    "ATTRIBUTED_TO",
+    "Malware",
+    "ThreatActor"
+   ],
+   "assertions": [
+    {
+     "g": "facts",
+     "kind": "R",
+     "feed": "misp",
+     "key": "alienvault_otx:6759e5dfca3e1d4cf399f586",
+     "level": "white",
+     "events": [
+      "52"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": null,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "misp"
+    ],
+    "source_refs": [
+     "alienvault_otx:6759e5dfca3e1d4cf399f586"
+    ],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "52"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": null,
+    "match_type": "misp_attribute_tag",
+    "confidence_score": null,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-K5-SEVERAL-TAG",
+   "decisions": [
+    "owner decision 2026-12-19: no K5 attribution from a several-actor pulse, from any source"
+   ],
+   "slices": "S2",
+   "records": "pulse A2 names several actors (an indicator OTX record marks it, sa); report W (white, 501) names one; a MISP tag fact of the pair (white, 52) cites W: the link as before"
   }
  ]
 }

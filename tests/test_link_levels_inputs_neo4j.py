@@ -159,11 +159,12 @@ def test_gc_t6_2d_9108_a_record_without_its_report_node_reads_amber(session):
         '{"r": {"nested": 1}}',  # parses, but not of the entry form: skipped too
     ],
 )
-def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_amber(session, caplog, bad):
+def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, caplog, bad):
     """2026-12-19 (S2c, the owner's accepted follow-up b): an entry the read cannot parse no longer fails the levels
     map. It is skipped and counted (a WARNING with counts only, and the metric), and the refs of the edge that holds it
-    (``source_refs``) read as missing (amber), even a ref whose report node exists, because the skipped entry's own
-    refs and levels are unknown. The edge's other entries are read as before."""
+    (``source_refs``) read red (owner decision, 2026-12-19: ``LinkLevels.forced``, ``MALFORMED_REF_LEVEL``), even a ref
+    whose report node exists, because the skipped entry's own refs and levels are unknown. A ref without a report node
+    that the edge does not carry stays amber (0.5.3). The edge's other entries are read as before."""
     import metrics_server
 
     def counted() -> float:
@@ -189,12 +190,14 @@ def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_amber(session, c
         return
     levels = _levels(session)
     assert levels.missing == {"alienvault_otx": ["alienvault_otx:gone", "alienvault_otx:present"], "cisa_ics": []}
-    assert levels.as_param()["alienvault_otx:present"] == "amber"
+    assert levels.forced == ("alienvault_otx:present",)
+    assert levels.as_param()["alienvault_otx:present"] == "red"
+    assert levels.as_param()["alienvault_otx:gone"] == "amber", "a missing ref the edge does not carry: amber"
     assert counted() == before + 1
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
     assert lines == [
         "[LINK-ENTRIES-MALFORMED] levels map alienvault_otx: 1 record or fact entries skipped (not of the entry "
-        "form); 1 ref(s) of their edges read as missing (amber)"
+        "form); 1 ref(s) of their edges read as red"
     ]
     assert "not json" not in lines[0] and "123456789012345678901" not in lines[0], "no entry text in the log"
 

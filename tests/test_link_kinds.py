@@ -155,6 +155,20 @@ def test_the_reader_declarations_of_0_5_10():
     assert k7["CVE"].path == "(t)<-[:REPORTS_CVE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)"
 
 
+def test_k5_s_facts_drop_the_refs_of_several_actor_pulses_and_k6_s_do_not():
+    """2026-12-19 (S2c, owner decision): a pulse naming several actors gives no K5 attribution from any source, a
+    hand-added tag fact included: the K5 facts generator drops a ref in ``$k5_several_refs`` (as the report join and
+    the pair table do); K6's facts keep every ref."""
+    k5 = lc.get_kind(lk.K5).generators[2]
+    assert k5.gid == "facts"
+    assert "AS _k5f_k WITH * WHERE _k5f_k IS NULL OR NOT _k5f_k IN $k5_several_refs WITH n, e, " in k5.body
+    assert "$k5_several_refs" in lc.get_kind(lk.K5).generators[0].body, "the report join's filter"
+    k6 = lc.get_kind(lk.K6).generators[3]
+    assert k6.gid == "facts" and "several" not in k6.body
+    reads = {r.label: r for r in k5.reads}
+    assert "several-actor" in reads["Indicator"].what and reads["Indicator"].lookup
+
+
 def test_the_facts_generator_matches_the_tag_row_s_end():
     body = lc.get_kind(lk.K5).generators[2].body
     assert "WHERE _k5f_f.t = $link_type AND _k5f_f.to = " in body
@@ -187,6 +201,20 @@ def test_the_marks_query_reads_the_records_not_the_node_list():
     assert "sf.record_tlps" in q and "rec.sa" in q and "several_actor_pulses" not in q
     assert "'" not in q and "\\" not in q
     assert "several_actor_pulses" in cta.INDICATOR_MARKED_REPORTS_QUERY, "today's writers keep theirs until S2c"
+
+
+def test_the_tolerant_marks_read_counts_a_corrupt_edge_s_pulses_as_marked():
+    """2026-12-19 (S2c, owner decision): the plain read parses the edge's ``link_facts`` too (a corrupt fact leads to
+    the tolerant read); the tolerant read adds the OTX pulses of every Indicator OTX edge holding an entry of the other
+    form, from either list. One statement for both readers (K5 and check 13b)."""
+    plain, tolerant = cta.INDICATOR_MARKED_RECORDS_QUERY, cta.INDICATOR_MARKED_RECORDS_TOLERANT_QUERY
+    assert "sf.link_facts" in plain and "$entry_re" not in plain
+    assert tolerant.count("$entry_re") == 2 and " UNION " in tolerant
+    assert "WHERE NOT toString(x) =~ $entry_re" in tolerant and "sf.source_refs" in tolerant
+    assert "(sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL)" in tolerant
+    for q in (plain, tolerant):
+        assert "'" not in q and "\\" not in q
+        assert q.endswith("RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators")
 
 
 class _Client:
@@ -395,3 +423,65 @@ def test_the_generators_parse_only_the_entries_of_the_entry_form_when_asked():
             parses = text.count("apoc.convert.fromJsonMap(")
             assert parses and text.count("$entry_re IS NULL OR toString(") == parses, (spec.label, gen.gid)
     assert lc._cypher_params(lc.get_kind(lk.K7), {"link_levels": {}})["entry_re"] is None
+
+
+# --------------------------------------------------------------------------- #
+# K5's settle visit (2026-12-19, S2c, owner decision): the whole kind when the run touched an OTX input
+# --------------------------------------------------------------------------- #
+
+
+class _VisitClient:
+    """Answers the OTX-input read (``K5_OTX_TOUCHED_QUERY``) with *otx* hits, the outer statement with the whole
+    kind, and every other read with nothing; records the statements."""
+
+    def __init__(self, otx: int = 0) -> None:
+        self.otx = otx
+        self.sent: List[str] = []
+
+    def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
+        self.sent.append(query)
+        if query == lk.K5_OTX_TOUCHED_QUERY:
+            assert params["otx"] == "alienvault_otx" and params["lc_ids"]
+            return [{"n": self.otx}]
+        if query == lc.outer_statement(lc.get_kind(lk.K5)):
+            assert params == {"k5_pairs": {"m-pairs": []}}
+            return [{"id": "m-all-1"}, {"id": "m-all-2"}]
+        return [{"pids": []}] if "AS pids" in query else []
+
+
+@pytest.mark.parametrize(
+    "touched, otx, whole",
+    [
+        ({"nodes": {"Indicator": frozenset({"i1"})}}, 1, True),
+        ({"nodes": {"ThreatActor": frozenset({"a1"})}}, 1, True),
+        ({"nodes": {"Malware": frozenset({"m1"})}}, 1, True),
+        ({"created": {"ThreatActor": frozenset({"a1"})}}, 1, True),
+        ({"report_refs": frozenset({"alienvault_otx:p1"})}, 0, True),
+        ({"nodes": {"Indicator": frozenset({"i1"})}}, 0, False),
+        ({"report_refs": frozenset({"cisa_ics:x"})}, 0, False),
+        ({}, 0, False),
+    ],
+    ids=["otx-indicator", "otx-actor", "otx-malware", "created-actor", "otx-ref", "no-otx-edge", "ics-ref", "nothing"],
+)
+def test_k5_s_settle_visits_the_whole_kind_when_the_run_touched_an_otx_input(touched, otx, whole):
+    client = _VisitClient(otx)
+    ids = lk.k5_visit_lookup(client, lc.Touched(**touched), {"k5_pairs": {"m-pairs": []}, "k5_several_refs": []})
+    outer = lc.outer_statement(lc.get_kind(lk.K5))
+    assert (ids == ["m-all-1", "m-all-2"]) is whole
+    assert (outer in client.sent) is whole
+    if not whole:
+        assert ids == []
+
+
+def test_without_its_values_k5_s_lookup_keeps_its_superset():
+    """The per-run values could not be read (0.8): no whole-kind read (the kind fails and closes the superset of its
+    own links with an OTX assertion, as before)."""
+    client = _VisitClient(1)
+    lk.k5_visit_lookup(client, lc.Touched(nodes={"Indicator": frozenset({"i1"})}), None)
+    assert lc.outer_statement(lc.get_kind(lk.K5)) not in client.sent
+    assert lc.visit_feed_statement(lc.get_kind(lk.K5)) in client.sent
+
+
+def test_the_otx_input_read_takes_ids_only():
+    q = lk.K5_OTX_TOUCHED_QUERY
+    assert "'" not in q and "$lc_ids" in q and "$otx" in q and "elementId(t) = _id" in q

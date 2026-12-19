@@ -433,9 +433,13 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
     return out
 
 
-def facts(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+def facts(
+    world: World, kind: link_tlp.Kind, levels: Levels, exclude: Iterable[str] = ()
+) -> Dict[Pair, List[Dict[str, Any]]]:
     """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
-    alias; one assertion per ref, else one keyed by the fact's feed."""
+    alias; one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts nothing (K5's
+    several-actor set; 2026-12-19, S2c, owner decision)."""
+    skip = set(exclude)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for n in world.of(kind[1]):
         for e in n.edges:
@@ -446,6 +450,8 @@ def facts(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[
                     if not (end.name == f["k"] or f["k"] in end.aliases):
                         continue
                     for ref in sorted(set(f.get("r") or [])) or [None]:
+                        if ref is not None and ref in skip:
+                            continue
                         is_r = ref is not None and f["q"] != "C" and link_tlp.is_report_ref(ref)
                         lo = ord_of(f["l"])
                         if is_r:
@@ -475,7 +481,7 @@ def k5(world: World, levels: Levels, reference: Any) -> Dict[Pair, List[Dict[str
     for part in (
         report_join(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
         g2d(world, levels, pair_table(world, reference, several)),
-        facts(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels),
+        facts(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
     ):
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)
