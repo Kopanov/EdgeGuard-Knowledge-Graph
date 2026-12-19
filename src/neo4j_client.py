@@ -3706,6 +3706,26 @@ class Neo4jClient:
 
             return link_tlp.load_link_levels(_run)
 
+    def write_report_phase_result(self, failed: Iterable[str]) -> int:
+        """Store the report phase's result per report feed (2026-12-19, S2a, build spec S2-15, O-C9):
+        ``Source.report_phase_failed_at`` = now for the feeds in *failed*, null for every other report feed
+        (``link_tlp.REPORT_PHASE_RESULT_WRITE``). Returns the number of ``Source`` nodes written. Raises on any error
+        (the caller counts a report error)."""
+        if not self.driver:
+            raise RuntimeError("no connection to Neo4j")
+        rows = link_tlp.report_phase_result_rows(failed)
+        with self.driver.session() as session:
+            record = session.run(
+                link_tlp.REPORT_PHASE_RESULT_WRITE, {"rows": rows}, timeout=NEO4J_READ_TIMEOUT
+            ).single()
+        return int(record["written"]) if record is not None else 0
+
+    def read_report_phase_failed(self) -> Dict[str, bool]:
+        """The stored result of the last report phase per report feed (2026-12-19, S2a, build spec S2-15,
+        ``link_tlp.read_report_phase_failed``): True when it failed for the feed. The build reads it for the input
+        health of the link compiler (0.6.1). Raises on any error."""
+        return link_tlp.read_report_phase_failed(self._strict_rows)
+
     def _strict_rows(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """The records of one read, raising on any error (2026-11-29: the settler's reads; ``run`` answers an error
         with no rows)."""

@@ -35,6 +35,7 @@ Metrics exposed:
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -866,6 +867,52 @@ OTX_TECHNIQUE_LINK_REMOVAL_REFUSED = Counter(
     "share guard (EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE), by relationship type.",
     ["rel_type"],
 )
+
+# 2026-12-19 (S2a, build spec 0.6.4, S2-12): compile passes of the link compiler that closed the stale links of a kind
+# instead of deleting them, because more were lost than max(EDGEGUARD_LINK_REMOVAL_MAX_SHARE x own links,
+# EDGEGUARD_LINK_REMOVAL_MIN_LINKS) or a report feed it reads was unhealthy ([LINK-COMPILE-REFUSED],
+# [LINK-COMPILE-INPUT]). The step fails too; EdgeGuardLinkRemovalRefused reads the counter. ``kind``:
+# ``link_tlp.kind_label`` (``"<type>:<start>-><end>"``).
+LINK_REMOVAL_REFUSED = Counter(
+    "edgeguard_link_removal_refused_total",
+    "Link compile passes whose deletion of a kind's stale links was refused (closed instead; the share guard "
+    "EDGEGUARD_LINK_REMOVAL_MAX_SHARE with its floor EDGEGUARD_LINK_REMOVAL_MIN_LINKS, or an unhealthy report feed), "
+    "by kind.",
+    ["kind"],
+)
+
+# 2026-12-19 (S2a, build spec 0.6.4): the seconds of the last compile pass of each kind, by kind and pass (``settle``,
+# the sync's settle, or ``build``, build_relationships).
+LINK_COMPILE_SECONDS = Gauge(
+    "edgeguard_link_compile_seconds",
+    "Seconds the last compile pass of a link kind took (plan and compile), by kind and pass (settle or build).",
+    ["kind", "pass"],
+    multiprocess_mode="mostrecent",
+)
+
+_LINK_COMPILE_PASSES = frozenset({"settle", "build"})
+_KIND_LABEL_RE = re.compile(r"[A-Z][A-Z_]{0,39}:[A-Za-z][A-Za-z0-9]{0,39}->[A-Za-z][A-Za-z0-9]{0,39}")
+
+
+def _kind_label(kind: str) -> str:
+    """A kind label as the link metrics take it (``link_tlp.kind_label``); any other text counts as ``other``."""
+    text = str(kind or "")
+    return text if _KIND_LABEL_RE.fullmatch(text) else "other"
+
+
+def record_link_removal_refused(kind: str) -> None:
+    """Count one refused deletion of a kind's stale links by the link compiler (2026-12-19, S2a) — see
+    LINK_REMOVAL_REFUSED. *kind*: ``link_tlp.kind_label``; any other text counts as ``other``."""
+    LINK_REMOVAL_REFUSED.labels(kind=_kind_label(kind)).inc()
+
+
+def record_link_compile_seconds(kind: str, pass_name: str, seconds: float) -> None:
+    """Set the seconds of a kind's last compile pass (2026-12-19, S2a) — see LINK_COMPILE_SECONDS. *pass_name*:
+    ``settle`` or ``build`` (any other value counts as ``other``)."""
+    LINK_COMPILE_SECONDS.labels(
+        kind=_kind_label(kind), **{"pass": pass_name if pass_name in _LINK_COMPILE_PASSES else "other"}
+    ).set(max(0.0, float(seconds)))
+
 
 PIPELINE_ERRORS = Counter("edgeguard_pipeline_errors_total", "Total pipeline errors", ["task", "error_type", "source"])
 

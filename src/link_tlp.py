@@ -68,6 +68,8 @@ __all__ = [
     "OTX_REF_PREFIX",
     "OTX_TECHNIQUE_KINDS",
     "PRECEDENCE",
+    "REPORT_PHASE_FAILED_QUERY",
+    "REPORT_PHASE_RESULT_WRITE",
     "STAMP_QUERIES",
     "FEED_LINK_TYPES",
     "PUBLIC_TLP",
@@ -89,6 +91,7 @@ __all__ = [
     "is_open",
     "is_ref_key",
     "is_report_ref",
+    "kind_label",
     "least_level",
     "least_of",
     "least_total",
@@ -111,10 +114,13 @@ __all__ = [
     "parse_entry",
     "r_join_applies",
     "rank",
+    "read_report_phase_failed",
     "ref_feed",
+    "report_phase_result_rows",
     "row_kind",
     "stated_pair_match",
     "strictest_total",
+    "text_order",
 ]
 
 # The feeds whose records have report nodes, and the ref prefix of each (``"<feed>:"``).
@@ -151,6 +157,14 @@ CAMPAIGN_LINK_TYPES: Tuple[str, ...] = ("RUNS", "PART_OF_CAMPAIGN")
 
 # A kind of link: (type, start label, end label).
 Kind = Tuple[str, str, str]
+
+
+def kind_label(kind: Kind) -> str:
+    """The text that names a kind in logs and metric labels (2026-12-19, S2a): ``"<type>:<start>-><end>"``, for
+    example ``"ATTRIBUTED_TO:Malware->ThreatActor"``."""
+    rel_type, start, end = kind
+    return f"{rel_type}:{start}->{end}"
+
 
 # The kinds a report states through two of its links, with the report link type to the start and to the end
 # (build spec 0.4). Only EdgeGuard-managed report links of a ``ThreatReport`` count.
@@ -456,6 +470,14 @@ def strictest_total(levels: Iterable[Any]) -> Optional[str]:
 MAX_NUMERIC_EVENT_ID_DIGITS = 18
 
 
+def text_order(value: str) -> bytes:
+    """Sort key that orders text as Neo4j does (2026-12-19, S2a): by UTF-16 code unit (``apoc.coll.sort`` and Cypher's
+    ``<`` alike), which differs from Python's code-point order only for text beyond the Basic Multilingual Plane. The
+    derive and the event cap sort with it, so their lists equal those of ``relationship_provenance.derive_with`` for
+    any text (``neo4j_client._cypher_order`` is the same key for the writers' node lists)."""
+    return value.encode("utf-16-be", "surrogatepass")
+
+
 def _is_digits(text: str) -> bool:
     """Whether *text* is a numeric event id: ASCII digits only (``"0"`` to ``"9"``), 1 to
     ``MAX_NUMERIC_EVENT_ID_DIGITS`` of them."""
@@ -469,7 +491,7 @@ def cap_event_ids(ids: Iterable[Any], limit: int = MAX_RESTRICTED_EVENT_IDS) -> 
     of ``relationship_provenance.capped_event_ids`` give the same list."""
     text = {str(i) for i in ids if i is not None}
     numeric = sorted({int(i) for i in text if _is_digits(i)}, reverse=True)
-    others = sorted(i for i in text if not _is_digits(i))
+    others = sorted((i for i in text if not _is_digits(i)), key=text_order)
     return ([str(i) for i in numeric] + others)[:limit]
 
 
@@ -477,11 +499,11 @@ def _entry_text(level: str, key: str) -> str:
     return f"{level}{ENTRY_SEPARATOR}{key}"
 
 
-def _label_order(a: Assertion) -> Tuple[float, int, bool, str]:
+def _label_order(a: Assertion) -> Tuple[float, int, bool, bytes]:
     """The label rule's order (build spec 0.4.5): confidence descending (none as -1), then ``PRECEDENCE``, then label
     (none last)."""
     conf = float(a.conf) if a.conf is not None else -1.0
-    return (-conf, _PRECEDENCE_INDEX.get(a.label or "", len(PRECEDENCE)), a.label is None, a.label or "")
+    return (-conf, _PRECEDENCE_INDEX.get(a.label or "", len(PRECEDENCE)), a.label is None, text_order(a.label or ""))
 
 
 def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
@@ -525,15 +547,15 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     counted = [a for a in items if a.key in open_keys and level_of(a.level) in PUBLIC_TLP]
 
     out: Dict[str, Any] = {}
-    out["sources"] = sorted({a.feed for a in counted})
-    out["source_refs"] = sorted(key for key in open_keys if is_ref_key(key))
-    restricted = sorted(_entry_text(key_level[key], key) for key in key_level if key not in open_keys)
+    out["sources"] = sorted({a.feed for a in counted}, key=text_order)
+    out["source_refs"] = sorted((key for key in open_keys if is_ref_key(key)), key=text_order)
+    restricted = sorted((_entry_text(key_level[key], key) for key in key_level if key not in open_keys), key=text_order)
     out["restricted_refs"] = restricted or None
     out["misp_event_ids"] = cap_event_ids(e for a in counted for e in a.events)
     restricted_events = cap_event_ids(e for a in items if a.key not in open_keys for e in a.events)
     out["restricted_event_ids"] = (restricted_events or None) if restricted else None
     claim_keys = {a.key for a in items if a.kind == "C"}
-    out["claim_tlps"] = sorted(_entry_text(key_level[key], key) for key in claim_keys) or None
+    out["claim_tlps"] = sorted((_entry_text(key_level[key], key) for key in claim_keys), key=text_order) or None
     out["attribute_tlp"] = least_total(key_level[key] for key in open_keys if any(a.kind == "F" for a in by_key[key]))
 
     r_keys = {key for key, group in by_key.items() if any(a.kind == "R" for a in group)}
@@ -556,7 +578,7 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     pool = counted or list(items)
     best = min(pool, key=_label_order)
     out["match_type"], out["confidence_score"] = best.label, best.conf
-    out["cited_ids"] = sorted({c for a in pool for c in a.cited}) or None
+    out["cited_ids"] = sorted({c for a in pool for c in a.cited}, key=text_order) or None
     out["unjoined"] = unjoined
     return out
 
@@ -635,20 +657,48 @@ def _link_cited_refs(kind: Kind) -> str:
     )
 
 
+def _record_refs_part(feed: str) -> str:
+    """Cypher (a ``UNION`` part of ``missing_refs_query``; 2026-12-19, S2a, build spec S2-7): the refs ``r`` of the
+    record entries (``record_tlps``) on the item edges to *feed*'s ``Source``, as ``ref``."""
+    return (
+        f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
+        "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.record_tlps IS NOT NULL "
+        "UNWIND sf.record_tlps AS _mr_t "
+        "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
+    )
+
+
+def _fact_refs_part(feed: str) -> str:
+    """Cypher (a ``UNION`` part of ``missing_refs_query``; 2026-12-19, S2a, build spec S2-7): the refs ``r`` of the R
+    facts (``link_facts`` entries with ``q`` = ``"R"``) on the item edges to *feed*'s ``Source``, as ``ref``."""
+    return (
+        f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
+        "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.link_facts IS NOT NULL "
+        "UNWIND sf.link_facts AS _mr_f WITH apoc.convert.fromJsonMap(_mr_f) AS _mr_m "
+        'WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref RETURN ref'
+    )
+
+
 def missing_refs_query(feed: str) -> str:
     """The distinct refs of *feed* that have no report node: what the levels map counts as amber. One statement per
-    feed. The refs on the ``SOURCED_FROM`` edges of the graph's items (report nodes left out), and for the OTX feed
-    also those the technique links of steps 5b and 6b cite (``OTX_TECHNIQUE_KINDS``): those links take their refs from
-    the reports that state each pair, and the MISP writer keeps a later pulse's ref off the edges of the items it
-    already holds. A record deleted in MISP whose ref only such a link cites then still counts as amber, and the
-    settler never opens it (build spec 0.1, O-21)."""
+    feed. The refs come from the inputs on the ``SOURCED_FROM`` edges of the graph's items to *feed*'s ``Source``
+    (report nodes left out): the edge's ``source_refs``, the refs ``r`` of its record entries (``record_tlps``) and
+    those of its R facts (``link_facts`` with ``q`` = ``"R"``; 2026-12-19, S2a, build spec S2-7: a ref is missing
+    whatever input carries it, GAP-11). For the OTX feed also those the technique links of steps 5b and 6b cite
+    (``OTX_TECHNIQUE_KINDS``): those links take their refs from the reports that state each pair, and the MISP writer
+    keeps a later pulse's ref off the edges of the items it already holds. A record deleted in MISP whose ref only such
+    a link cites then still counts as amber, and the settler never opens it (build spec 0.1, O-21). That part is the
+    one read of a feed link; it stays until slice S3 compiles those kinds (S3-11). An entry that is not JSON fails the
+    read (fail closed: the caller decides what a failed read means; check 18f names the edge)."""
     if feed not in REPORT_LABELS:
         raise ValueError(f"missing_refs_query: {feed!r} is not a report feed")
     label = REPORT_LABELS[feed]
     parts = [
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
-        "UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
+        "UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref",
+        _record_refs_part(feed),
+        _fact_refs_part(feed),
     ]
     if feed == OTX_FEED:
         parts.extend(_link_cited_refs(kind) for _label, kind in sorted(OTX_TECHNIQUE_KINDS.items()))
@@ -688,6 +738,45 @@ def feed_refs_exist_query(feed: str) -> str:
 
 FEED_REFS_EXIST_QUERIES: Dict[str, str] = {feed: feed_refs_exist_query(feed) for feed in REPORT_FEEDS}
 
+# The report phase's result per report feed (2026-12-19, S2a, build spec S2-15, O-C9): at the end of every sync's
+# report phase, ``Source.report_phase_failed_at`` is the time of a phase that failed for that feed, null after one that
+# succeeded. The settle of the same run reads the run's own result (``MISPToNeo4jSync.report_phase_failed_feeds``),
+# the build, a separate task, the stored one (``read_report_phase_failed``). The compiler's input health reads it
+# (build spec 0.6.1): a report feed whose phase failed is unhealthy. A feed whose ``Source`` node does not exist
+# stores nothing (it has no item edge, so no ref) and reads as not failed.
+REPORT_PHASE_RESULT_WRITE = (
+    "UNWIND $rows AS row MATCH (s:Source {source_id: row.feed}) "
+    "SET s.report_phase_failed_at = CASE WHEN row.failed = true THEN datetime() ELSE null END "
+    "RETURN count(s) AS written"
+)
+REPORT_PHASE_FAILED_QUERY = (
+    f"MATCH (s:Source) WHERE s.source_id IN {_cy_list(REPORT_FEEDS)} "
+    "RETURN s.source_id AS feed, s.report_phase_failed_at IS NOT NULL AS failed"
+)
+
+
+def report_phase_result_rows(failed: Iterable[str]) -> List[Dict[str, Any]]:
+    """The ``$rows`` of ``REPORT_PHASE_RESULT_WRITE``: one row per report feed, ``failed`` true for the feeds in
+    *failed*. Raises ``ValueError`` on a name that is not a report feed."""
+    names = set(failed)
+    unknown = sorted(names - set(REPORT_FEEDS))
+    if unknown:
+        raise ValueError(f"report_phase_result_rows: not a report feed: {unknown}")
+    return [{"feed": feed, "failed": feed in names} for feed in REPORT_FEEDS]
+
+
+def read_report_phase_failed(run: Run) -> Dict[str, bool]:
+    """The stored result of the last report phase per report feed (``REPORT_PHASE_FAILED_QUERY``): True when it failed
+    for that feed; False when it succeeded, was never recorded or the feed has no ``Source`` node. *run* as for
+    ``load_link_levels``; raises what it raises."""
+    out = dict.fromkeys(REPORT_FEEDS, False)
+    for record in run(REPORT_PHASE_FAILED_QUERY, {}):
+        feed = record.get("feed")
+        if feed in out and record.get("failed") is True:
+            out[feed] = True
+    return out
+
+
 # The settler's stamp (build spec L1-6 item 6): ``link_tlp_settled`` takes the node's ``tlp`` on every EdgeGuard
 # report node the settler visited (``$changed``, the refs ``CHANGED_QUERY`` read) and on every one without a stamp.
 # Written only after every link type was settled; a node without ``tlp`` is stamped "" (``CHANGED_QUERY`` compares
@@ -706,8 +795,9 @@ class LinkLevels(NamedTuple):
     """The levels map of one run (``load_link_levels``).
 
     ``levels``: report ref -> level, for every report node whose level is not white (an unknown level as amber).
-    ``missing``: per report feed that has report nodes, the refs on ``SOURCED_FROM`` edges (and, for the OTX feed, on
-    the technique links of steps 5b and 6b) without a node (``missing_refs_query``).
+    ``missing``: per report feed that has report nodes, the refs without a node that the items' ``SOURCED_FROM`` edges
+    carry (in ``source_refs``, in the record entries' ``r`` and in the R facts' ``r``) and, for the OTX feed, that the
+    technique links of steps 5b and 6b cite (``missing_refs_query``).
     ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level."""
 
     levels: Dict[str, str]

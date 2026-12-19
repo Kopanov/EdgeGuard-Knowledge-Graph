@@ -854,6 +854,39 @@ def otx_technique_removal_max_share() -> float:
     )
 
 
+# The link compiler's removal guard (2026-12-19, S2a, build spec 0.6.1, S2-12, O-C14): a compile pass of one kind
+# deletes the own links no generator states any more ("lost") only while they are at most
+# max(share x the kind's own links, min links); above that it closes them and fails the step. Links that yield to a
+# partner link are not counted and are always deleted.
+LINK_REMOVAL_MAX_SHARE_DEFAULT = 0.05
+LINK_REMOVAL_MIN_LINKS_DEFAULT = 50
+LINK_REMOVAL_MAX_SHARE_ENV = "EDGEGUARD_LINK_REMOVAL_MAX_SHARE"
+# The name the share had before the compiler (steps 5b and 6b); read when the new name is unset, for one release.
+LINK_REMOVAL_MAX_SHARE_ALIAS_ENV = "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE"
+LINK_REMOVAL_MIN_LINKS_ENV = "EDGEGUARD_LINK_REMOVAL_MIN_LINKS"
+
+
+def link_removal_max_share() -> float:
+    """``EDGEGUARD_LINK_REMOVAL_MAX_SHARE`` (default 0.05, from 0 to 1; 2026-12-19, S2a): the share of a kind's own
+    links one compile pass may delete because no generator states them any more. ``1`` sets no cap; ``0`` closes every
+    stale link and never deletes one (a hold mode: a WARNING, no failure). When the new name is unset or empty,
+    ``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` is read in its place (its name before the compiler, for one
+    release). A value that is not a number, or is outside 0 to 1, uses the default with a WARNING."""
+    name = LINK_REMOVAL_MAX_SHARE_ENV
+    if not (os.getenv(name) or "").strip() and (os.getenv(LINK_REMOVAL_MAX_SHARE_ALIAS_ENV) or "").strip():
+        name = LINK_REMOVAL_MAX_SHARE_ALIAS_ENV
+    return _bounded_env_float(name, LINK_REMOVAL_MAX_SHARE_DEFAULT, lo=0.0, hi=1.0)
+
+
+def link_removal_min_links() -> int:
+    """``EDGEGUARD_LINK_REMOVAL_MIN_LINKS`` (default 50, at least 0; 2026-12-19, S2a, O-C14): the floor of the removal
+    guard: a compile pass refuses to delete only when its lost links are more than
+    ``max(EDGEGUARD_LINK_REMOVAL_MAX_SHARE x own links, this)``, so a small kind does not refuse a normal edit. A value
+    that is not a whole number, or is negative, uses the default."""
+    value = _env_int(LINK_REMOVAL_MIN_LINKS_ENV, LINK_REMOVAL_MIN_LINKS_DEFAULT)
+    return value if value >= 0 else LINK_REMOVAL_MIN_LINKS_DEFAULT
+
+
 # Report links (2026-11-28): the MISP -> Neo4j sync links each report node to the graph's nodes of the members its
 # record states (``Neo4jClient.write_report_links``).
 REPORT_LINK_BATCH_ROWS_DEFAULT = 20000

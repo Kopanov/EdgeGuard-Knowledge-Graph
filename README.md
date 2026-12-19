@@ -437,7 +437,7 @@ For a fresh baseline triggered this way, set `EDGEGUARD_LAST_BACKUP_AT` in `.env
 
 The sync DAG runs daily at 03:00 UTC: its first run after the baseline comes at the next 03:00 UTC, which can be minutes after the baseline ends. To check the baseline's own graph (acceptance, benchmarks), keep `edgeguard_neo4j_sync` paused and unpause it after the checks. Do not start a baseline while a sync run is running ([docs/RUNBOOK.md](docs/RUNBOOK.md), Baseline-day protocol).
 
-**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (51 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
+**4. Monitor.** Watch the `edgeguard` alert groups in Prometheus at `http://localhost:9090` (53 alert rules across 9 groups in `prometheus/alerts.yml`), above all `edgeguard_pipeline_observability` and the MISP fetch-fallback pair in `edgeguard_sync_integrity`. On a critical alert, pause the DAG, triage, then resume; on `EdgeGuardAirflowSchedulerDown` do not pause, since after the restart a paused DAG's run does not continue until it is resumed ([docs/RUNBOOK.md](docs/RUNBOOK.md), "Airflow scheduler or triggerer stopped"). Logs:
 
 ```bash
 docker logs edgeguard_airflow 2>&1 --follow | grep -vE 'DEBUG|INFO'
@@ -627,4 +627,4 @@ EdgeGuard is developed by IICT-BAS and Ratio1 and financed by ResilMesh Open Cal
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-19_

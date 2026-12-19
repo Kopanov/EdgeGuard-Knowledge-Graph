@@ -7302,10 +7302,58 @@ class MISPToNeo4jSync:
         self.stats["report_phase_mode"] = mode
         self._writer_org_cache = {}
         self._report_phase_states = []
+        errors_before = int(self.stats.get("report_errors", 0) or 0)
+        self._report_feed_errors = dict.fromkeys(link_tlp.REPORT_FEEDS, 0)
         try:
             self._report_phase(mode)
         except Exception as exc:  # noqa: BLE001 — counted; never logs the message
             self._report_error("phase", f"{type(exc).__name__}: the report phase stopped")
+        self._record_report_phase_result(errors_before)
+
+    def _count_report_feed_error(self, source: Any, n: int = 1) -> None:
+        """Name the report feed *n* report errors of this phase belong to (2026-12-19, S2a, S2-15): a listing of one of
+        its events, its records' organisation, a write of its records. An error no feed is named for fails every feed
+        (``_record_report_phase_result``)."""
+        feed_errors = getattr(self, "_report_feed_errors", None)
+        if isinstance(feed_errors, dict) and source in feed_errors and n > 0:
+            feed_errors[source] += n
+
+    def _record_report_phase_result(self, errors_before: int) -> None:
+        """The report phase's result per report feed (2026-12-19, S2a, build spec S2-15, O-C9): failed for a feed when
+        an error of this phase was named for it, and for every feed when an error was named for none (the phase
+        stopped, Neo4j unavailable, the stored node states or the writer's organisation not readable, the restrict,
+        link or reconcile steps). Kept for this run's settle (``report_phase_failed_feeds``) and stored as
+        ``Source.report_phase_failed_at`` (now when failed, null when it succeeded) for the build
+        (``Neo4jClient.write_report_phase_result``). A failed store is one more report error (the run fails). The INFO
+        line ``[REPORT-SYNC] phase result`` names feeds only."""
+        errors = int(self.stats.get("report_errors", 0) or 0) - int(errors_before)
+        feed_errors = getattr(self, "_report_feed_errors", None) or {}
+        named = sum(int(n) for n in feed_errors.values())
+        if errors > named:
+            failed = set(link_tlp.REPORT_FEEDS)
+        else:
+            failed = {feed for feed, n in feed_errors.items() if n}
+        self._report_phase_failed = {feed: feed in failed for feed in link_tlp.REPORT_FEEDS}
+        logger.info(
+            "[REPORT-SYNC] phase result: failed for %s; succeeded for %s",
+            ", ".join(sorted(failed)) or "no feed",
+            ", ".join(feed for feed in link_tlp.REPORT_FEEDS if feed not in failed) or "no feed",
+        )
+        writer = getattr(getattr(self, "neo4j", None), "write_report_phase_result", None)
+        if writer is None:
+            logger.warning("[REPORT-SYNC] the Neo4j client cannot store the report phase result: not stored")
+            return
+        try:
+            writer(sorted(failed))
+        except Exception as exc:  # noqa: BLE001 — counted; never logs the message
+            self._report_error("result", f"{type(exc).__name__}: the report phase result was not stored")
+
+    def report_phase_failed_feeds(self) -> Optional[Dict[str, bool]]:
+        """This run's report phase result per report feed (2026-12-19, S2a, build spec S2-15): True when the phase
+        failed for the feed. None before the phase ran in this run. The settle's input health reads it (build spec
+        0.6.1); the build reads the stored value (``Neo4jClient.read_report_phase_failed``)."""
+        result = getattr(self, "_report_phase_failed", None)
+        return dict(result) if isinstance(result, dict) else None
 
     def _report_phase(self, mode: str) -> None:
         stats = self.stats
@@ -7326,6 +7374,8 @@ class MISPToNeo4jSync:
         incomplete = sorted((key for key, entry in inbox.items() if not entry.listing_complete), key=_numeric_key)
         if incomplete:
             stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + len(incomplete)
+            for key in incomplete:
+                self._count_report_feed_error(report_records.event_source(inbox[key].info))
             logger.error(
                 "[REPORT-SYNC-FAILED] stage=listing %d event(s) whose reports could not be listed; their report "
                 "nodes are kept: %s",
@@ -7529,6 +7579,7 @@ class MISPToNeo4jSync:
                 continue
             if mode != "incremental":
                 stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + 1
+                self._count_report_feed_error(source)
                 logger.error(
                     "[REPORT-BINDING-ORG] %s: %d report row(s) rejected because their event's creator organisation "
                     "is not the writer's (/users/view/me) or not on EDGEGUARD_TRUSTED_MISP_ORG_*, and no record of "
@@ -7538,6 +7589,7 @@ class MISPToNeo4jSync:
                 )
             elif org_rejected_stored.get(source):
                 stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + 1
+                self._count_report_feed_error(source)
                 logger.error(
                     "[REPORT-BINDING-ORG] %s: %d report row(s) rejected because their event's creator organisation "
                     "is not the writer's (/users/view/me) or not on EDGEGUARD_TRUSTED_MISP_ORG_*, %d of them records "
@@ -7694,6 +7746,7 @@ class MISPToNeo4jSync:
             else:
                 records[source]["failed"] += 1
                 failed += 1
+                self._count_report_feed_error(source)
             accepted.append(AcceptedReport(node.record_ref, node.label, record, node, event_id, state, selected, ok))
         if failed:
             stats["report_errors"] = int(stats.get("report_errors", 0) or 0) + failed

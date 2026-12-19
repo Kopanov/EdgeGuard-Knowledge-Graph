@@ -206,12 +206,59 @@ class TestLevelsMap:
         assert "'" not in otx
         for rel, start in (("EMPLOYS_TECHNIQUE", "ThreatActor"), ("IMPLEMENTS_TECHNIQUE", "Malware")):
             assert f"MATCH (:{start})-[r:{rel}]->(:Technique) WHERE r.edgeguard_managed = true " in otx
-        assert otx.count(" UNION ") == 2 and otx.startswith("CALL () { MATCH (:Source")
+        # 2026-12-19 (S2a, S2-7): two more parts per feed, the record entries' and the R facts' refs.
+        assert otx.count(" UNION ") == 4 and otx.startswith("CALL () { MATCH (:Source")
         assert "[_mr_e IN CASE WHEN r.restricted_refs IS NULL THEN []" in otx
         assert 'WITH DISTINCT ref WHERE ref STARTS WITH "alienvault_otx:" ' in otx
         assert "NOT EXISTS { MATCH (:ThreatReport {record_ref: ref}) }" in otx
         cisa = link_tlp.MISSING_REFS_QUERIES["cisa_ics"]
-        assert " UNION " not in cisa and "TECHNIQUE" not in cisa
+        assert cisa.count(" UNION ") == 2 and "TECHNIQUE" not in cisa
+
+    def test_the_missing_refs_come_from_every_input_on_the_feeds_edges(self):
+        # 2026-12-19 (S2a, build spec S2-7, GAP-11): beside the edge's source_refs, the record entries' r and the R
+        # facts' r, read from the item edges to the feed's Source (report nodes left out); F and C facts are not refs
+        # of a record of the feed.
+        for feed, query in link_tlp.MISSING_REFS_QUERIES.items():
+            parts = query.split("CALL () { ", 1)[1].split(" } WITH DISTINCT ref", 1)[0].split(" UNION ")
+            source = f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory'
+            assert parts[0] == source + " UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
+            assert parts[1] == (
+                source + " AND sf.record_tlps IS NOT NULL UNWIND sf.record_tlps AS _mr_t "
+                "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
+            )
+            assert parts[2] == (
+                source + " AND sf.link_facts IS NOT NULL UNWIND sf.link_facts AS _mr_f WITH "
+                'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref '
+                "RETURN ref"
+            )
+            assert "'" not in query
+
+    @staticmethod
+    def _levels_map_statements():
+        return [link_tlp.FEEDS_WITH_NODES_QUERY, link_tlp.LEVELS_QUERY, *link_tlp.MISSING_REFS_QUERIES.values()]
+
+    @staticmethod
+    def _link_types_read(query):
+        types = link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES
+        return sorted({t for t in types if re.search(rf"[:|]{t}\b", query)})
+
+    def test_s2_t15_no_statement_of_the_levels_map_reads_a_feed_link_but_the_technique_part(self):
+        # 2026-12-19 (S2a, S2-T15): the levels map reads its inputs only. The one exception, until slice S3 compiles
+        # the technique kinds (S3-11), is the OTX part over the links of steps 5b and 6b (_link_cited_refs).
+        technique = {kind[0] for kind in link_tlp.OTX_TECHNIQUE_KINDS.values()}
+        technique_parts = {link_tlp._link_cited_refs(kind) for kind in link_tlp.OTX_TECHNIQUE_KINDS.values()}
+        for query in self._levels_map_statements():
+            rest = query
+            for part in technique_parts:
+                rest = rest.replace(part, "")
+            assert self._link_types_read(rest) == [], query
+            assert set(self._link_types_read(query)) <= technique
+        assert self._link_types_read(link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]) == sorted(technique)
+
+    @pytest.mark.xfail(strict=True, reason="S3-11 removes the technique-link part of the levels map (build spec S2-7)")
+    def test_s2_t15_no_statement_of_the_levels_map_reads_a_feed_link(self):
+        for query in self._levels_map_statements():
+            assert self._link_types_read(query) == [], query
 
     def test_the_client_read_raises_instead_of_reading_no_level(self):
         client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)

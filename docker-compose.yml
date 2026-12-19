@@ -214,6 +214,11 @@ x-common-env: &common-env
   # a technique link type's OTX links one run may remove because no OTX report states them any more (0 = off, 1 = no
   # cap). Default mirrors src/config.py.
   EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE: ${EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE:-0.05}
+  # 2026-12-19: the link compiler's removal guard (src/config.py link_removal_max_share, link_removal_min_links). The
+  # share is empty by default, so src/config.py reads EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE in its place (one
+  # release); the floor's default mirrors src/config.py.
+  EDGEGUARD_LINK_REMOVAL_MAX_SHARE: ${EDGEGUARD_LINK_REMOVAL_MAX_SHARE:-}
+  EDGEGUARD_LINK_REMOVAL_MIN_LINKS: ${EDGEGUARD_LINK_REMOVAL_MIN_LINKS:-50}
   # 2026-10 configuration forwarding (production-readiness check): variables read by the code
   # that never reached the containers. Set-but-empty keeps the code default in every case below.
   # Environment name — config.is_production_env() is fail-closed: unset or empty is treated as
