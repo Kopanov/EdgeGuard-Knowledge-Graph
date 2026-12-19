@@ -2470,6 +2470,19 @@ class TestAttributionFromSingleActorReports:
         assert c["ok"] is None and c["mandatory"] is True and rep.failed == []
         assert c["detail"]["links"] == 0
 
+    @pytest.mark.parametrize("column", ["resting_on_several_actor_reports", "naming_several_actor_reports"])
+    def test_a_missing_count_fails(self, vfb, monkeypatch, column):
+        """2026-12-19 (S2c, GC-C1): the verdict is ``== 0`` on both counts, so a count the statement did not return
+        (null) fails the check instead of reading as zero."""
+
+        def override(st, rows):
+            if "AS resting_on_several_actor_reports" in st:
+                return [dict(rows[0], **{column: None})]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert _check(rep, "attribution_from_single_actor_reports")["ok"] is False
+
     def test_no_malware_member_is_informational(self, vfb, monkeypatch):
         rep = _run(
             vfb,
@@ -2496,7 +2509,11 @@ class TestAttributionFromSingleActorReports:
         # The statement is shared with the Neo4j integration module, which runs it on a real graph.
         assert seen["attribution"] == canonical_threat_actors.ATTRIBUTION_CHECK_QUERY
         assert canonical_threat_actors.attribution_reports_cypher("r") in seen["attribution"]
-        assert "WHERE r.match_type = 'otx_pulse' AND r.edgeguard_managed = true" in seen["attribution"]
+        # 2026-12-19 (S2c, build spec S2-11, GAP-16): every EdgeGuard attribution is judged (no match_type gate),
+        # with the pulses of both lists and the feeds of restricted entries.
+        assert "WHERE r.edgeguard_managed = true WITH r" in seen["attribution"]
+        assert "match_type" not in seen["attribution"]
+        assert "r.restricted_refs" in seen["attribution"]
         assert "THEN r.sources ELSE [r.sources] END WHERE s IN $feeds)" in seen["attribution"]
         # 2026-10-16: the membership check reads the builder's evidence definition: either link, each
         # in the direction its claim is made, between the member and the campaign's actor.
@@ -3843,8 +3860,11 @@ class TestIndicatorCveReportLinks:
         _run(vfb, monkeypatch, override=capture)
         links, others = seen
         assert links.startswith("MATCH (i:Indicator)-[r:INDICATES]->(c:CVE)")
-        assert "r.match_type = 'otx_pulse'" in links and "x STARTS WITH 'alienvault_otx:'" in links
-        assert "apoc.meta.cypher.type(r.source_refs)" in links, "a scalar source_refs is read as a list"
+        assert "r.match_type = 'otx_pulse'" in links and "toString(x) STARTS WITH 'alienvault_otx:'" in links
+        assert "valueType(r.source_refs)" in links, "a scalar source_refs is read as a list"
+        # 2026-12-19 (S2c, build spec S2-11, GC-R4): a report that is not open is the key of a restricted entry.
+        assert links == " ".join(vfb.INDICATOR_CVE_LINKS_QUERY.split())
+        assert "valueType(r.restricted_refs)" in links
         assert "WHERE NOT x:Malware AND NOT x:CVE" in others
 
     def test_informational_other_targets_never_fail(self, vfb, monkeypatch):

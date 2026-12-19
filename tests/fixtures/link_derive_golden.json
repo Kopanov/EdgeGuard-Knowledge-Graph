@@ -15,7 +15,6 @@
   "GC-F1": "compile level: G row GC-F1, the own link yields to the partner link (S2, S3)",
   "GC-F3": "check verdict: 8 (S3)",
   "GC-G3, GC-H2": "check verdict: 8 (S3)",
-  "GC-EV6004": "G row: re-based in S2 (label malware_family 0.8, O-D6, O-D10); S2 freezes its value",
   "GC-OB-buckets": "points to GC-S1-8 and GC-G2",
   "GC-OB-node": "no derive value (STIX marking, L6)",
   "GC-OB-deleted": "points to GC-DEL-REPORT, GC-DEL-SYNCROW and GC-DEL-ATTR",
@@ -6180,6 +6179,125 @@
    ],
    "slices": "S2",
    "records": "the indicator's OTX record carries W at l amber (hand tag, event 501); report W (white) lists the indicator and CVE C; the raise of 0.5.3"
+  },
+  {
+   "id": "GC-EV6004",
+   "case": "GC-EV6004",
+   "variant": "re-based in S2",
+   "golden_section": "G",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [
+    {
+     "g": "g9",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:2",
+     "level": "amber+strict",
+     "events": [
+      "80"
+     ],
+     "label": "malware_family",
+     "conf": 0.8,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "facts",
+     "kind": "F",
+     "feed": "threatfox",
+     "key": "threatfox:2",
+     "level": "amber+strict",
+     "events": [
+      "80"
+     ],
+     "label": "misp_attribute_tag",
+     "conf": 0.5,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    },
+    {
+     "g": "g9b",
+     "kind": "F",
+     "feed": "alienvault_otx",
+     "key": "alienvault_otx",
+     "level": "amber",
+     "events": [
+      "71"
+     ],
+     "label": "otx_pulse",
+     "conf": 0.6,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber+strict|threatfox:2",
+     "amber|alienvault_otx"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "80",
+     "71"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "malware_family",
+    "confidence_score": 0.8,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": "GC-EV6004 (re-based in S2, label malware_family 0.8)",
+   "decisions": [
+    "O-D6",
+    "O-D10"
+   ],
+   "slices": "S2",
+   "records": "#1 edge record I ThreatFox threatfox:2 amber+strict (80) with mf naming M, and its fact (a MISP tag row, 0.5) on the same edge; #2 edge record I OTX (no ref) amber (71) with pf naming M; no node-level assertion (D6)"
+  },
+  {
+   "id": "GC-ID-TWIN (K6)",
+   "case": "GC-ID-TWIN",
+   "variant": "K6",
+   "golden_section": "G",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "Malware"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-ID-TWIN",
+   "decisions": [],
+   "slices": "S2",
+   "records": "three Indicators share one 40-hex value: hash, with an OTX record (W, white, 501) whose pf names M and that report W lists with CVE C; x509-fingerprint-sha1, with an SSLBL record; an alert-created unknown without a record. The twin nodes (x509-fingerprint-sha1 and unknown) carry no link of the kind; the hash node is the GC-S2-1 and GC-RJ-RAISE shape"
+  },
+  {
+   "id": "GC-ID-TWIN (K7)",
+   "case": "GC-ID-TWIN",
+   "variant": "K7",
+   "golden_section": "G",
+   "kind": [
+    "INDICATES",
+    "Indicator",
+    "CVE"
+   ],
+   "assertions": [],
+   "expected": null,
+   "g_row": "GC-ID-TWIN",
+   "decisions": [],
+   "slices": "S2",
+   "records": "three Indicators share one 40-hex value: hash, with an OTX record (W, white, 501) whose pf names M and that report W lists with CVE C; x509-fingerprint-sha1, with an SSLBL record; an alert-created unknown without a record. The twin nodes (x509-fingerprint-sha1 and unknown) carry no link of the kind; the hash node is the GC-S2-1 and GC-RJ-RAISE shape"
   }
  ]
 }

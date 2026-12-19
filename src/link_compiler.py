@@ -53,6 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
+from link_records import ENTRY_FORM, is_entry_parse_error
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -183,7 +184,10 @@ class LinkKind:
     ``read_params(client)`` when the caller did not pass them; a failed read fails the plan pass (0.8).
     ``visit_lookup(client, touched, values)`` (2026-12-19, S2c): the settle's start nodes the reader declarations
     reach through a per-run lookup (``Reads.lookup``) rather than a graph path, from the touched nodes and the kind's
-    per-run values; it raises when a read fails."""
+    per-run values; it raises when a read fails. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
+    accepted follow-up g): the per-run values one batch of start nodes needs, narrowed from *params* before the batch's
+    statement is sent (the plan, the compile, the debug entry and check 18e); it reads the graph and raises when a read
+    fails (the batch's attempt fails)."""
 
     rel_type: str
     start: str
@@ -193,6 +197,7 @@ class LinkKind:
     params: Tuple[str, ...] = ()
     read_params: Optional[Callable[[Any], Dict[str, Any]]] = None
     visit_lookup: Optional[Callable[[Any, "Touched", Mapping[str, Any]], Iterable[str]]] = None
+    batch_params: Optional[Callable[[Any, Sequence[str], Mapping[str, Any]], Dict[str, Any]]] = None
 
     @property
     def kind(self) -> link_tlp.Kind:
@@ -400,6 +405,16 @@ def _pairs_collect(spec: LinkKind, *, write: bool) -> str:
 _KEPT_ENDS = "[_lc_x IN _lc_pairs WHERE NOT _lc_x.h AND _lc_x.e IS NOT NULL | elementId(_lc_x.e)]"
 
 
+def _second_own(spec: LinkKind, rel: str, start: str, end: str) -> str:
+    """Cypher: whether the own link *rel* is a second own link of its pair (2026-12-19, S2c, the owner's accepted
+    follow-up a): another own link of the kind joins *start* and *end* with a smaller element id. The first own link of
+    a pair is the one the compile writes; every other is stale, in the compile, the plan and check 18e."""
+    return (
+        f"EXISTS {{ MATCH ({start})-[_lc_dup:{spec.rel_type} {{edgeguard_managed: true}}]->({end}) "
+        f"WHERE elementId(_lc_dup) < elementId({rel}) }}"
+    )
+
+
 def _stale_yields(spec: LinkKind) -> str:
     """Cypher: whether the stale own link to ``_lc_e`` yields (0.6.1.2, 0.6.2.2.6): a partner link of the kind joins
     ``n`` and ``_lc_e``, whether or not a generator still states the pair. Such a link is never lost (it is not in the
@@ -481,6 +496,7 @@ def compile_statement(spec: LinkKind) -> str:
         "UNWIND [_lc_x IN _lc_pairs WHERE NOT _lc_x.h] AS _lc_x "
         "WITH n, _lc_x.e AS e, _lc_x.v AS _v "
         f"MERGE (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(e) "
+        f"WITH n, e, _v, _lc_r WHERE NOT {_second_own(spec, '_lc_r', 'n', 'e')} "
         f"WITH n, e, _v, _lc_r, size(keys(_lc_r)) = 1 AS _lc_new, {_same('_lc_r', '_v')} AS _lc_same "
         "WITH _lc_r, _lc_new, _lc_same, CASE WHEN _lc_same AND _lc_r.created_at IS NOT NULL "
         "AND _lc_r.imported_at IS NOT NULL AND _lc_r.updated_at IS NOT NULL THEN null "
@@ -490,7 +506,7 @@ def compile_statement(spec: LinkKind) -> str:
     )
     stale = (
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
-        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} "
+        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         "WITH _lc_r, _lc_y, CASE WHEN _lc_y THEN $lc_close_yielded "
         f"ELSE ($lc_close_lost OR {_cites('_lc_r')}) END AS _lc_close "
@@ -559,7 +575,7 @@ def plan_statement(spec: LinkKind) -> str:
         + _pairs_collect(spec, write=False)
         + "CALL (n, _lc_pairs) { "
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
-        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} "
+        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         "RETURN sum(CASE WHEN _lc_y THEN 1 ELSE 0 END) AS _lc_ny, sum(CASE WHEN _lc_y THEN 0 ELSE 1 END) AS _lc_nl"
         + cite_cols
@@ -754,6 +770,39 @@ def _run(client: Any, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     return list(client.run_strict(query, params))
 
 
+# 2026-12-19 (S2c, follow-up b): the entries of the batch's start nodes that are not of the entry form, counted when a
+# batch statement is read again without them (``_run_entries``).
+BATCH_MALFORMED_STATEMENT = (
+    "UNWIND $lc_ids AS _me_id MATCH (n) WHERE elementId(n) = _me_id "
+    "MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) "
+    "RETURN sum(size([_me_x IN "
+    + native_as_list("_me_sf.record_tlps")
+    + " + "
+    + native_as_list("_me_sf.link_facts")
+    + " WHERE NOT toString(_me_x) =~ $entry_re])) AS malformed"
+)
+
+
+def _run_entries(client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
+    accepted follow-up b). When it fails on a ``record_tlps`` or ``link_facts`` entry it cannot parse
+    (``link_records.is_entry_parse_error``), it is read again over the entries of ``link_records.ENTRY_FORM`` only
+    (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and its refs read as missing
+    (amber) through the levels map, which skips it the same way. The entries skipped on the batch's start nodes are
+    counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``). Any
+    other error, or a failure of the second read, is raised."""
+    try:
+        return _run(client, statement, params)
+    except Exception as e:  # noqa: BLE001 - only a parse error is read again
+        if params.get("entry_re") is not None or not is_entry_parse_error(e):
+            raise
+    tolerant = {**params, "entry_re": ENTRY_FORM}
+    rows = _run(client, statement, tolerant)
+    counted = _run(client, BATCH_MALFORMED_STATEMENT, {"lc_ids": tolerant.get("lc_ids") or [], "entry_re": ENTRY_FORM})
+    link_tlp.note_malformed_entries(spec.rel_type, int((counted[0] if counted else {}).get("malformed") or 0))
+    return rows
+
+
 def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
     return [list(ids[i : i + size]) for i in range(0, len(ids), size)]
 
@@ -771,6 +820,7 @@ def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
         out["link_levels"] = levels.as_param()
         out["link_bare_feeds"] = list(levels.feeds_without_nodes)
     out.setdefault("link_bare_feeds", [])
+    out.setdefault("entry_re", None)  # every entry parsed; ``_run_entries`` reads a failed batch again without them
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
     out["link_type"] = spec.rel_type
     return out
@@ -909,6 +959,13 @@ def compile_kind(
     return _finish(spec, result, t0)
 
 
+def _batch_params(client: Any, spec: LinkKind, params: Dict[str, Any]) -> Dict[str, Any]:
+    """*params* with the kind's per-batch values (``LinkKind.batch_params``) for the batch ``params["lc_ids"]``."""
+    if spec.batch_params is None:
+        return params
+    return {**params, **spec.batch_params(client, list(params.get("lc_ids") or []), params)}
+
+
 def _compile_row(row: Mapping[str, Any]) -> Dict[str, Any]:
     """The counts of a compile batch's row; raises on a missing or malformed count."""
     return {key: _int(row, key) for key in _BATCH_COUNTS}
@@ -943,7 +1000,7 @@ def _attempt(
     n = len(params.get("lc_ids") or [])
     for attempt in (1, 2):
         try:
-            rows = _run(client, statement, params)
+            rows = _run_entries(client, spec, statement, _batch_params(client, spec, params))
             if not rows:
                 raise RuntimeError("no row")
             return dict(check(rows[0]))
@@ -1376,6 +1433,138 @@ def settle_kinds(
 
 
 # --------------------------------------------------------------------------- #
+# The alias and twin merges (2026-12-19, S2c, build spec S2-14)
+# --------------------------------------------------------------------------- #
+
+
+def merged_kinds(label: str) -> List[LinkKind]:
+    """The registered kinds whose start or end label is *label* (the kinds a merge of *label* nodes touches)."""
+    return [spec for spec in registered_kinds() if label in (spec.start, spec.end)]
+
+
+def own_compiled_link(rel: str, node: str, other: str, direction: str) -> str:
+    """Cypher predicate: *rel*, from *node* to *other* (``direction`` ``out``) or from *other* to *node* (``in``), is an
+    own link of a compiled kind (``edgeguard_managed`` true, its type and the two end labels a kind's). The merge
+    strategies never combine such a link (S2-14)."""
+    parts = []
+    for spec in registered_kinds():
+        start, end = (node, other) if direction == "out" else (other, node)
+        parts.append(f'(type({rel}) = "{spec.rel_type}" AND {start}:{spec.start} AND {end}:{spec.end})')
+    kinds = " OR ".join(parts) or "false"
+    return f"(coalesce({rel}.edgeguard_managed, false) = true AND ({kinds}))"
+
+
+def merge_close_part(label: str) -> str:
+    """Cypher, run in a merge batch's transaction before ``apoc.refactor.mergeNodes`` (S2-14, 0.8), with ``c`` (the
+    canonical) and ``dups`` (its duplicates) bound, one row per group: per kind of ``merged_kinds(label)``, the own
+    links of the kind that start or end at a node of the group. A duplicate's are deleted; a canonical's own link
+    that a partner link of the kind beside it would join after the merge (it yields, O-C8), or that is a second own
+    link of its pair (follow-up a), is deleted too; every other canonical own link takes the closed form (0.6.3,
+    written only on a change). So the merge finds no own link of a compiled kind to combine. Columns, for the kind at
+    index ``i``: ``_mc_s<i>`` (the element ids of the start nodes of the links the part deleted or closed, a
+    duplicate's id read as the canonical's: the nodes the compile after the merge visits), ``_mc_d<i>`` (deleted) and
+    ``_mc_c<i>`` (closed); and ``_mc_id``, the canonical's element id (``mergeNodes`` keeps that node)."""
+    parts = []
+    carried: List[str] = []
+    for i, spec in enumerate(merged_kinds(label)):
+        t = spec.rel_type
+        if spec.start == label:
+            pattern = f"(_mc_g)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_mc_o:{spec.end})"
+            partner = (
+                f"EXISTS {{ MATCH (_mc_p:{label})-[_lc_q:{t}]->(_mc_o) WHERE _mc_p IN _mc_all "
+                "AND coalesce(_lc_q.edgeguard_managed, false) <> true }"
+            )
+            twin = (
+                f"EXISTS {{ MATCH (c)-[_lc_dup:{t} {{edgeguard_managed: true}}]->(_mc_o) "
+                "WHERE elementId(_lc_dup) < elementId(_lc_r) }"
+            )
+            start_id = "elementId(c)"
+        else:
+            pattern = f"(_mc_o:{spec.start})-[_lc_r:{t} {{edgeguard_managed: true}}]->(_mc_g)"
+            partner = (
+                f"EXISTS {{ MATCH (_mc_o)-[_lc_q:{t}]->(_mc_p:{label}) WHERE _mc_p IN _mc_all "
+                "AND coalesce(_lc_q.edgeguard_managed, false) <> true }"
+            )
+            twin = (
+                f"EXISTS {{ MATCH (_mc_o)-[_lc_dup:{t} {{edgeguard_managed: true}}]->(c) "
+                "WHERE elementId(_lc_dup) < elementId(_lc_r) }"
+            )
+            start_id = "elementId(_mc_o)"
+        parts.append(
+            f"CALL (c, dups) {{ WITH c, [c] + dups AS _mc_all UNWIND _mc_all AS _mc_g MATCH {pattern} "
+            f"WITH _lc_r, {start_id} AS _mc_s, _mc_g <> c OR {partner} OR {twin} AS _mc_del "
+            # Every decision is made before the first write (the eager collect): a deletion cannot change another's.
+            f"WITH collect({{r: _lc_r, s: _mc_s, d: _mc_del}}) AS _mc_rows "
+            "UNWIND _mc_rows AS _mc_row WITH _mc_row.r AS _lc_r, _mc_row.s AS _mc_s, _mc_row.d AS _mc_del "
+            f"WITH _lc_r, _mc_s, _mc_del, CASE WHEN _mc_del THEN null ELSE {_closed('_lc_r')} END AS _lc_w "
+            "CALL (_lc_r, _mc_del) { WITH _lc_r, _mc_del WHERE _mc_del DELETE _lc_r } "
+            "CALL (_lc_r, _lc_w) { WITH _lc_r, _lc_w WHERE _lc_w IS NOT NULL SET _lc_r += _lc_w } "
+            f"RETURN collect(DISTINCT _mc_s) AS _mc_s{i}, sum(CASE WHEN _mc_del THEN 1 ELSE 0 END) AS _mc_d{i}, "
+            f"sum(CASE WHEN _mc_del THEN 0 ELSE 1 END) AS _mc_c{i} }} "
+        )
+        carried += [f"_mc_s{i}", f"_mc_d{i}", f"_mc_c{i}"]
+        parts.append("WITH c, dups, " + ", ".join(carried) + " ")
+    return "".join(parts) + "WITH c, dups, elementId(c) AS _mc_id" + "".join(f", {x}" for x in carried) + " "
+
+
+def merge_close_rows(label: str, rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
+    """The rows of a statement that ends with ``merge_close_part(label)`` and returns its columns: ``canonicals``
+    (element ids), and per kind label ``starts`` (element ids), ``deleted`` and ``closed``."""
+    specs = merged_kinds(label)
+    out: Dict[str, Any] = {"canonicals": set(), "starts": {s.label: set() for s in specs}}
+    out["deleted"] = dict.fromkeys(out["starts"], 0)
+    out["closed"] = dict.fromkeys(out["starts"], 0)
+    for row in rows:
+        if row.get("_mc_id"):
+            out["canonicals"].add(str(row["_mc_id"]))
+        for i, spec in enumerate(specs):
+            out["starts"][spec.label].update(str(x) for x in row.get(f"_mc_s{i}") or [] if x)
+            out["deleted"][spec.label] += _int(row, f"_mc_d{i}")
+            out["closed"][spec.label] += _int(row, f"_mc_c{i}")
+    return out
+
+
+def compile_after_merge(
+    client: Any, label: str, canonicals: Iterable[str], starts: Mapping[str, Iterable[str]]
+) -> List[CompileResult]:
+    """The compile after an alias or twin merge of *label* nodes (S2-14, 0.8): per kind of ``merged_kinds(label)``, a
+    pass over the merged nodes (*canonicals*, element ids: the visit set of a touched node of *label*, ``visit_set``,
+    with the kind's lookups) and the start nodes of their former own links (*starts*, per kind label). The levels map
+    and the kind's per-run values are read first; a kind that cannot start closes the own links of what it has
+    (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a failure of the graph:
+    each result says it (``ok``)."""
+    specs = merged_kinds(label)
+    nodes = frozenset(str(x) for x in canonicals if x)
+    touched = Touched(nodes={label: nodes})
+    out: List[CompileResult] = []
+    levels: Optional[link_tlp.LinkLevels] = None
+    levels_error: Optional[BaseException] = None
+    try:
+        levels = client.read_link_levels()
+    except Exception as e:  # noqa: BLE001 - every kind fails its plan (0.8)
+        levels_error = e
+    for spec in specs:
+        former = {str(x) for x in starts.get(spec.label, ()) if x}
+        error: Optional[BaseException] = levels_error
+        values: Optional[Dict[str, Any]] = None
+        if error is None:
+            try:
+                values = dict(spec.read_params(client)) if spec.read_params is not None else {}
+            except Exception as e:  # noqa: BLE001 - a plan-pass failure of the kind (0.8)
+                error = e
+        try:
+            visit = set(visit_set(client, spec, touched, values)) | former
+        except Exception as e:  # noqa: BLE001 - the kind closes what it has
+            error = error or e
+            visit = set(touched.of(spec.start)) | former
+        if error is not None or values is None or levels is None:
+            out.append(fail_kind(client, spec, sorted(visit), error or RuntimeError("no values"), pass_name="settle"))
+            continue
+        out.append(compile_kind(client, spec, {"link_levels": levels, **values}, sorted(visit), pass_name="settle"))
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # The debug entry (S2-2.3)
 # --------------------------------------------------------------------------- #
 
@@ -1398,7 +1587,8 @@ def debug_kind(
     out: List[Dict[str, Any]] = []
     statement = debug_statement(spec)
     for batch in _chunks(sorted({str(x) for x in ids if x}), spec.batch):
-        out.extend(dict(r) for r in _run(client, statement, {**base, "lc_ids": batch}))
+        batch_params = _batch_params(client, spec, {**base, "lc_ids": batch})
+        out.extend(dict(r) for r in _run_entries(client, spec, statement, batch_params))
     return out
 
 
@@ -1436,6 +1626,7 @@ def check_statement(spec: LinkKind) -> str:
         "UNWIND _lc_pairs AS _lc_x "
         "WITH n, _lc_x.e AS _lc_e, _lc_x.v AS _lc_v, _lc_x.h AS _lc_h "
         f"OPTIONAL MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e) "
+        f"WHERE NOT {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f"WITH n, _lc_e, _lc_h, _lc_r, CASE WHEN _lc_r IS NULL THEN [] ELSE {_field_differs('_lc_r', '_lc_v', '_lc_f')} "
         "END AS _lc_fs "
         'RETURN CASE WHEN _lc_h AND _lc_r IS NOT NULL THEN "beside_partner" WHEN _lc_h THEN null '
@@ -1445,6 +1636,7 @@ def check_statement(spec: LinkKind) -> str:
     unstated = (
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
         f"WHERE NOT elementId(_lc_e) IN [_lc_x IN _lc_pairs WHERE _lc_x.e IS NOT NULL | elementId(_lc_x.e)] "
+        f"OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f'RETURN CASE WHEN {_partner_held(spec, "n", "_lc_e")} THEN "beside_partner" ELSE "stale" END AS _lc_d, '
         f"{ex} AS _lc_ex, [] AS _lc_fs, 1 AS _lc_o "
     )
@@ -1495,7 +1687,7 @@ def check_kind(client: Any, kind: Union[link_tlp.Kind, LinkKind], params: Mappin
     statement = check_statement(spec)
     fields: Dict[str, int] = {}
     for batch in _chunks(sorted(set(ids)), spec.batch):
-        rows = _run(client, statement, {**base, "lc_ids": batch})
+        rows = _run_entries(client, spec, statement, _batch_params(client, spec, {**base, "lc_ids": batch}))
         row = rows[0] if rows else {}
         for key in ("nodes", "pairs", "own_links", *LINK_CHECK_DEFECTS):
             value = row.get(key)

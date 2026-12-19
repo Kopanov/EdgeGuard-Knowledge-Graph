@@ -245,14 +245,17 @@ def test_the_reads_write_nothing(make):
 
 
 def test_only_the_framework_names_the_link_type():
-    """The type appears in the own-link MERGE, the stale links' MATCH and the partner guard only (0.5.1)."""
+    """The type appears in the own-link MERGE, the stale links' MATCH, the partner guard and (2026-12-19, S2c, follow-up
+    a) the test for a second own link of a pair only (0.5.1)."""
     text = lc.compile_statement(syn.synthetic_kind())
-    assert len(re.findall(r"\bINDICATES\b", text)) == 4
+    assert len(re.findall(r"\bINDICATES\b", text)) == 6
     for pattern in (
         "MERGE (n)-[_lc_r:INDICATES {edgeguard_managed: true}]->(e)",
         "MATCH (n)-[_lc_r:INDICATES {edgeguard_managed: true}]->(_lc_e:LcEnd)",
         "MATCH (n)-[_lc_q:INDICATES]->(e)",  # the partner guard of a stated pair
         "MATCH (n)-[_lc_q:INDICATES]->(_lc_e)",  # a stale own link yields when a partner link joins its pair
+        "MATCH (n)-[_lc_dup:INDICATES {edgeguard_managed: true}]->(e)",  # the written link is the first own link
+        "MATCH (n)-[_lc_dup:INDICATES {edgeguard_managed: true}]->(_lc_e)",  # a second own link is stale
     ):
         assert text.count(pattern) == 1, pattern
     assert "coalesce(_lc_q.edgeguard_managed, false) <> true" in text

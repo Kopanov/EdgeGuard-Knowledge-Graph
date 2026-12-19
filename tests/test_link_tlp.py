@@ -112,8 +112,10 @@ class TestOneRankTable:
                     found.add(node.module.split(".")[0])
             return found - set(sys.stdlib_module_names) - {"__future__"}
 
-        assert top_imports("link_tlp") == {"report_records", "source_registry"}
+        # 2026-12-19 (S2c): link_records (the entry form of follow-up b) joins them; it imports report_records only.
+        assert top_imports("link_tlp") == {"report_records", "source_registry", "link_records"}
         assert top_imports("report_records") == set() and top_imports("source_registry") == set()
+        assert top_imports("link_records") == {"report_records"}
 
     def test_curated_sources_are_re_exported_by_campaign_evidence(self):
         assert campaign_evidence.CURATED_SOURCES is link_tlp.CURATED_SOURCES

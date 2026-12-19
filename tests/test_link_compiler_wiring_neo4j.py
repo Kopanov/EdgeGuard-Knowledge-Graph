@@ -539,6 +539,10 @@ def test_s2_t16_one_line_per_kind_and_pass_with_its_seconds_and_no_sentinel(clie
     for rec in caplog.records:
         message = rec.getMessage()
         assert not any(s in message for s in SENTINELS), message
+        if rec.name.startswith("neo4j"):
+            # The driver's own notice of a label or type the database does not hold yet quotes the statement, whose
+            # Cypher holds the entry separator as a literal (2026-12-19, S2c: seen on an empty database).
+            continue
         assert "|" not in message, "no entry text"
 
 

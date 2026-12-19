@@ -158,6 +158,14 @@ def _gc_del_syncrow_after() -> World:
     return k6_world(otx(record("501", "white", [W], pf=["qakbot"])))
 
 
+def _gc_ev6004() -> World:
+    tf_fact = fact(
+        "INDICATES", "Malware", "emotet", TF, "amber+strict", "80", ["threatfox:2"], m="misp_attribute_tag", c=0.5
+    )
+    edge = Edge(TF, records=[record("80", "amber+strict", ["threatfox:2"], mf="Emotet")], facts=[tf_fact])
+    return k6_world(edge, otx(record("71", "amber", pf=["emotet"])))
+
+
 I1M1, I1M2 = ("i1", "m1"), ("i1", "m2")
 GOLDEN_WORLDS = {
     "GC-S2-1 (a) no report states the pair": (lambda: _gc_s2_1(True, ()), I1M1),
@@ -201,6 +209,9 @@ GOLDEN_WORLDS = {
     "GC-DEL-ATTR fresh": (lambda: k6_world(_facts_edge(misp_tag("white", k="someone-else"))), I1M1),
     "GC-MOVED I to qakbot": (_gc_moved, I1M2),
     "GC-MOVED I to emotet": (_gc_moved, I1M1),
+    # 2026-12-19 (S2c, the owner's accepted follow-up i): the re-based GC-EV6004 and GC-ID-TWIN join the golden file.
+    "GC-EV6004": (_gc_ev6004, I1M1),
+    "GC-ID-TWIN (K6)": (lkn.gc_id_twin, ((("i2", "m1"), ("i3", "m1")), I1M1)),
 }
 
 
@@ -219,6 +230,13 @@ def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
     rows = debug(client, K6)
     want = case["expected"]
     if want is None:
+        if isinstance(pair[0], tuple):  # the pairs that must stay unlinked, and the pair the world links
+            absent, linked = pair
+            assert not set(absent) & set(rows), "no generator states the pair"
+            compile_(client, K6)
+            stored = own(raw_driver, K6)
+            assert not set(absent) & set(stored) and linked in stored
+            return
         assert pair not in rows, "no generator states the pair"
         compile_(client, K6)
         assert pair not in own(raw_driver, K6)
@@ -235,13 +253,10 @@ def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
 
 
 def test_gc_ev6004_as_re_based_by_the_spec(client, raw_driver):
-    """GC-EV6004 (S2, frozen here): a ThreatFox record ``threatfox:2`` at amber+strict (80) with ``mf`` and its fact,
-    the OTX record with no ref and ``pf``, amber (71). No node-level assertion (D6)."""
-    tf_fact = fact(
-        "INDICATES", "Malware", "emotet", TF, "amber+strict", "80", ["threatfox:2"], m="misp_attribute_tag", c=0.5
-    )
-    edge = Edge(TF, records=[record("80", "amber+strict", ["threatfox:2"], mf="Emotet")], facts=[tf_fact])
-    build(raw_driver, k6_world(edge, otx(record("71", "amber", pf=["emotet"]))))
+    """GC-EV6004 (S2, frozen here and, 2026-12-19, in the golden file): a ThreatFox record ``threatfox:2`` at
+    amber+strict (80) with ``mf`` and its fact, the OTX record with no ref and ``pf``, amber (71). No node-level
+    assertion (D6)."""
+    build(raw_driver, _gc_ev6004())
     rows = debug(client, K6)
     gens = sorted((a["g"], a["kind"], a["key"], a["level"]) for a in rows[I1M1]["assertions"])
     assert gens == [

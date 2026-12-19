@@ -19,7 +19,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -166,8 +165,14 @@ def graph(raw_driver, monkeypatch, tmp_path):
     monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(path))
     monkeypatch.delenv(enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG, raising=False)
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
-    client = SimpleNamespace(driver=neo4j_client._TimeoutDriver(raw_driver))
-    return client, raw_driver
+    # 2026-12-19 (S2c, build spec S2-14): the job compiles the merged nodes' links after its last batch, through the
+    # client's reads (``run_strict``, ``read_link_levels``): a Neo4jClient on the test database.
+    client = neo4j_client.Neo4jClient(
+        URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
+    )
+    assert client.connect()
+    yield client, raw_driver
+    client.close()
 
 
 def _one(driver, query, **params):
@@ -496,8 +501,11 @@ class TestMergeOnNeo4j:
         client, driver = graph
         monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(tmp_path / "missing.json"))
         res = enrichment_jobs.merge_alias_duplicate_actors(client)
-        assert res["errors"] == 0 and res["merged"] == 2  # fancy bear -> apt28, medusa -> medusa group
+        assert res["merged"] == 2  # fancy bear -> apt28, medusa -> medusa group
         assert _names(driver) == ["apt28", "apt29", "cl0p", "clop", "medusa group", "unc2452"]
+        # 2026-12-19 (S2c, build spec S2-14, 0.8): without the reference K5 cannot plan (its several-actor set and
+        # canonical names need it), so the compile after the merge fails for K5 and the job counts it.
+        assert (res["errors"], res["link_compile_failed"]) == (1, 1)
 
     def test_the_merge_statement_refuses_a_canonical_that_is_neither_attack_nor_named(self, graph):
         _, driver = graph

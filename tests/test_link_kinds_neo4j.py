@@ -241,6 +241,23 @@ def _k7_world(report: str, level: str, events: List[str], record_level: Optional
     return world
 
 
+TWIN_VALUE = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
+
+
+def gc_id_twin() -> World:
+    """GC-ID-TWIN (2026-12-19, S2c, follow-up i): three Indicators share one 40-hex value: ``hash`` (i1) with an OTX
+    record whose ``pf`` names emotet and whose ref is W, which report W lists with CVE C; ``x509-fingerprint-sha1``
+    (i2) with an SSLBL record; an alert-created ``unknown`` (i3) without a record. Only the hash node is linked."""
+    world = World()
+    world.add("Indicator", "i1", TWIN_VALUE, edges=[otx(record("501", "white", [W], pf=["emotet"]))])
+    world.add("Indicator", "i2", TWIN_VALUE, edges=[Edge("sslbl", records=[record("502", "white")])])
+    world.add("Indicator", "i3", TWIN_VALUE)
+    world.add("Malware", "m1", "emotet")
+    world.add("CVE", "c1", "CVE-2024-0001")
+    world.report(W, "white", ["501"], ["i1", "c1"])
+    return world
+
+
 GOLDEN_WORLDS = {
     "GC-H5": (K5, _gc_h5),
     "GC-I2 W white": (K5, lambda: _gc_i2("white")),
@@ -256,7 +273,10 @@ GOLDEN_WORLDS = {
     "GC-T6 2d-9108-pairs-edge": (K5, _gc_t6_9108),
     "GC-R4": (K7, lambda: _k7_world(A, "amber", ["506"])),
     "GC-RJ-RAISE": (K7, lambda: _k7_world(W, "white", ["501"], "amber")),
+    "GC-ID-TWIN (K7)": (K7, gc_id_twin),
 }
+# The pairs a no-link case (expected null) must not hold, and the one its world links (non-vacuous).
+NO_LINK_PAIRS = {"GC-ID-TWIN (K7)": ((("i2", "c1"), ("i3", "c1")), ("i1", "c1"))}
 
 
 def test_every_golden_case_of_k5_and_k7_has_a_fixture():
@@ -274,6 +294,13 @@ def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
     build(raw_driver, world)
     start, end = ("m1", "a1") if kind == K5 else ("i1", "c1")
     rows = debug(client, kind)
+    if case["expected"] is None:
+        absent, linked = NO_LINK_PAIRS[case_id]
+        assert not set(absent) & set(rows), "no generator states the pair"
+        compile_(client, kind)
+        stored = own(raw_driver, kind)
+        assert not set(absent) & set(stored) and linked in stored
+        return
     assert set(rows) == {(start, end)}, "one stated pair"
     assert mdl.bag(rows[(start, end)]["assertions"]) == mdl.bag(case["assertions"]), "the generators' assertions"
     assert rows[(start, end)]["unjoined"] == case["expected"]["unjoined"]
@@ -727,16 +754,35 @@ def test_a_pulse_id_without_a_report_node_is_amber(client, raw_driver):
 
 @pytest.mark.parametrize("shared_one_actor", [False, True], ids=["all-shared-several", "one-shared-one-actor"])
 def test_a_bare_pair_is_dropped_only_when_every_shared_pulse_names_several_actors(client, raw_driver, shared_one_actor):
-    """0.5.5 (today's rule of step 2d): a pair without a pulse id is dropped when every pulse both nodes name
-    (``pulse_ids``) names several actors; one shared pulse of one actor keeps it."""
+    """0.5.5 (today's rule of step 2d) with the owner's accepted follow-up e (2026-12-19, S2c): a pair without a pulse
+    id is dropped when every pulse both nodes' OTX records cite names several actors; one shared pulse of one actor
+    keeps it. The node lists ``pulse_ids`` say the opposite each time and are not read."""
     world = pair_world()
-    shared = [pid(A), pid(W)] if shared_one_actor else [pid(A)]
-    world.nodes["m1"].pulse_ids = list(shared)
-    world.nodes["a1"].pulse_ids = list(shared)
+    shared = [A, W] if shared_one_actor else [A]
+    world.nodes["m1"].edges.append(otx(record("501", "white", shared)))
+    world.nodes["a1"].edges.append(otx(record("501", "white", shared)))
+    stale_lists = [pid(A)] if shared_one_actor else [pid(A), pid(W)]
+    world.nodes["m1"].pulse_ids = list(stale_lists)
+    world.nodes["a1"].pulse_ids = list(stale_lists)
     world.add("Indicator", "i1", edges=[otx(record("72", "white", pp=["kazuar::turla"], sa=[pid(A)]))])
     build(raw_driver, world)
     compile_(client, K5)
     assert set(own(raw_driver, K5)) == ({("m1", "a1")} if shared_one_actor else set())
+
+
+def test_an_affected_pulse_reaches_the_malware_whose_otx_records_cite_it(client, raw_driver):
+    """0.5.10 with follow-up e (2026-12-19, S2c): the settle's lookup of an affected pid reaches the malware whose OTX
+    edge cites it (``K5_PID_MALWARE_QUERY``), not one whose ``pulse_ids`` alone name it."""
+    world = pair_world()
+    world.nodes["m1"].edges.append(otx(record("501", "white", [A])))
+    world.add("Malware", "m2", "carbon", pulse_ids=[pid(A)])
+    build(raw_driver, world)
+    with raw_driver.session() as session:
+        ids = {
+            r["u"]: r["id"] for r in session.run(f"MATCH (n:Malware:{LABEL}) RETURN n.uuid AS u, elementId(n) AS id")
+        }
+    found = set(link_kinds._ids(client, link_kinds.K5_PID_MALWARE_QUERY, {"refs": [A], "otx": OTX}))
+    assert found == {ids["m1"]}
 
 
 # --------------------------------------------------------------------------- #

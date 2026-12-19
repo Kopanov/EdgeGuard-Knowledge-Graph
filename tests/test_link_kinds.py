@@ -242,13 +242,18 @@ def test_an_unreadable_canonical_reference_fails_the_k5_read(monkeypatch):
     assert lk.PAIR_TABLE_QUERY not in client.sent
 
 
-def test_g2d_declares_its_read_of_the_nodes_pulse_ids():
-    """0.5.10: the pair table drops a pair without a pid by the two nodes' ``pulse_ids`` (a node list build step 1c
-    writes), so g2d declares that read on both nodes."""
-    assert "pulse_ids" in lk.PAIR_TABLE_QUERY
+def test_g2d_reads_the_records_for_the_several_actor_rule_of_a_bare_pair():
+    """0.5.10 with the owner's accepted follow-up e (2026-12-19, S2c): the pair table drops a pair without a pid by the
+    refs both nodes' OTX records cite (their OTX edges' ``source_refs``), no longer by the node lists ``pulse_ids``
+    build step 1c writes; g2d declares the records read on both nodes, and the K5 lookup of an affected pid reads the
+    records too."""
+    for query in (lk.PAIR_TABLE_QUERY, lk.PAIR_TABLE_TOLERANT_QUERY, lk.K5_PID_MALWARE_QUERY):
+        assert "pulse_ids" not in query
+        assert "source_refs" in query
     g2d = next(g for g in lc.get_kind(lk.K5).generators if g.gid == "g2d")
     reads = {r.label: r.what for r in g2d.reads}
-    assert "pulse_ids" in reads["Malware"] and "pulse_ids" in reads["ThreatActor"]
+    assert "pulse_ids" not in reads["Malware"] and "pulse_ids" not in reads["ThreatActor"]
+    assert "OTX records" in reads["Malware"] and "OTX records" in reads["ThreatActor"]
 
 
 def test_the_check_loads_no_service_setting():
@@ -360,3 +365,33 @@ def test_the_18e_statement_is_read_only_and_reports_every_class():
             assert f"AS {d}, " in text and f"AS {d}_examples" in text, (kind, d)
         assert 'coalesce(n.uuid, "?") + " -> " + coalesce(_lc_e.uuid, "?")' in text, "examples are node uuids"
     assert lc.LINK_CHECK_DEFECTS == ("differs", "missing", "stale", "beside_partner")
+
+
+@pytest.mark.parametrize("kind", [lk.K5, lk.K6, lk.K7])
+def test_the_report_join_reads_the_start_records_once_and_filters_the_end_entries(kind):
+    """Follow-up h (2026-12-19, S2c): the report join collects a start node's joined rows and computes its records
+    once, before the rows are unwound; the end node's entries are parsed only when their text holds the joined ref."""
+    text = lk._report_join(kind, "_t")
+    collect, records, unwind = (
+        text.index("collect({e: e, rp: _trp})"),
+        text.index("AS _tns"),
+        text.index("UNWIND _trows AS _trow"),
+    )
+    assert collect < records < unwind
+    assert text.count("apoc.convert.fromJsonMap") == 2, "one parse for the start node, one for the end node"
+    kept = lk.ENTRY_KEPT.format(x="_tey")
+    assert f"[_tey IN _tee.sf.record_tlps WHERE {kept} AND _tey CONTAINS _tref]" in text
+    assert "_tny CONTAINS" not in text, "the start node's entries are not filtered by the ref"
+
+
+def test_the_generators_parse_only_the_entries_of_the_entry_form_when_asked():
+    """Follow-up b (2026-12-19, S2c): every parse of a record or fact entry in a generator is behind ``ENTRY_KEPT``
+    (``$entry_re`` null: every entry; ``link_records.ENTRY_FORM``: the entries of that form), and the compiler passes
+    ``entry_re`` with every batch statement."""
+    for kind in (lk.K5, lk.K6, lk.K7):
+        spec = lc.get_kind(kind)
+        for gen in spec.generators:
+            text = gen.body
+            parses = text.count("apoc.convert.fromJsonMap(")
+            assert parses and text.count("$entry_re IS NULL OR toString(") == parses, (spec.label, gen.gid)
+    assert lc._cypher_params(lc.get_kind(lk.K7), {"link_levels": {}})["entry_re"] is None

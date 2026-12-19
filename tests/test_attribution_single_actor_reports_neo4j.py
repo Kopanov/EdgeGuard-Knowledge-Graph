@@ -10,7 +10,8 @@ forms: ``family::adversary::pulse`` (the OTX
 collector since 2026-10, which writes them only for a pulse naming one actor; ``p5`` is a later pulse
 the nodes do not record, naming Turla as Venomous Bear, a name the actor alias merge folds into Turla)
 and ``family::adversary`` (written before). ``snake`` is a name of Turla the alias merge has not
-folded yet: a pair naming it is judged by that node's pulses, not by Turla's. ``p6`` (2026-10) named Turla
+folded yet: a pair naming it is judged by that node's pulses, not by Turla's (2026-12-19, S2c: the pulses its OTX
+record cites, as the malware's). ``p6`` (2026-10) named Turla
 alone when its pair ``crutch::turla::p6`` was written and an earlier run linked ``tinyturla`` to Turla from
 it; it was then edited to name several actors. MISP held those actors already, so no actor node records
 ``p6``: only the OTX collector's mark says so, on another indicator of the pulse (``four.it.example``,
@@ -86,6 +87,8 @@ CREATE (gam)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
 CREATE (tg)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p3']}}]->(otx)
 CREATE (st)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p3']}}]->(otx)
 CREATE (ptero)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
+CREATE (loader)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p1', 'alienvault_otx:p2']}}]->(otx)
+CREATE (snake)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
 CREATE (kaz)-[:ATTRIBUTED_TO {OTX}, sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p1', 'alienvault_otx:p2']}}]->(turla)
 CREATE (kaz)-[:ATTRIBUTED_TO {OTX}, sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p2']}}]->(gam)
 CREATE (ptero)-[:ATTRIBUTED_TO {OTX}, sources: ['alienvault_otx'], source_refs: ['alienvault_otx:p2']}}]->(gam)
@@ -320,3 +323,61 @@ def test_step_2d_links_and_removes_by_the_pulses_naming_several_actors(client, r
     assert refs[("turla", "RUNS")] == ["alienvault_otx:p1", "alienvault_otx:p5"]
     assert refs[("kazuar", "PART_OF_CAMPAIGN")] == ["alienvault_otx:p1"]
     assert refs[("one.it.example", "PART_OF_CAMPAIGN")] == ["alienvault_otx:p1"]
+
+
+@pytest.mark.parametrize(
+    "props, judged",
+    [
+        # The compiler's link without the old writer's label, its pulse not open: judged, resting on the pulse.
+        ("{edgeguard_managed: true, sources: [], source_refs: [], restricted_refs: ['amber|alienvault_otx:p9']}", 1),
+        # The same with an amber ThreatFox record beside it: named, not resting on the pulse only.
+        (
+            "{edgeguard_managed: true, sources: [], source_refs: [], "
+            "restricted_refs: ['amber|alienvault_otx:p9', 'amber|threatfox:4']}",
+            0,
+        ),
+    ],
+)
+def test_the_check_judges_every_own_link_and_reads_both_lists(raw_driver, props, judged):
+    """S2-11 (2026-12-19, S2c; GAP-16, GC-R4): 13b counts every EdgeGuard ``ATTRIBUTED_TO`` link, whatever its
+    ``match_type``, and reads the pulses and feeds of ``restricted_refs`` too. A partner link stays out."""
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+        session.run(
+            f"CREATE (m:Malware:{LABEL} {{name: 'm9'}}) CREATE (a:ThreatActor:{LABEL} {{name: 'a9'}}) "
+            f"CREATE (m)-[:ATTRIBUTED_TO {props}]->(a) "
+            "CREATE (m)-[:ATTRIBUTED_TO {source_refs: ['alienvault_otx:p9']}]->(a)"
+        ).consume()
+    row = _acceptance(raw_driver, ["p9"])
+    assert row == {
+        "links": 1,
+        "resting_on_several_actor_reports": judged,
+        "naming_several_actor_reports": 1,
+        "without_reports": 0,
+    }
+
+
+def test_10a6_reads_a_restricted_otx_report(raw_driver):
+    """S2-11 (GC-R4): an Indicator->CVE link whose OTX report is not open cites it in ``restricted_refs`` only; 10a6
+    finds its report there, and a link with no OTX report in either list is counted."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "verify_fresh_baseline_attribution_checks",
+        Path(__file__).resolve().parent.parent / "scripts" / "verify_fresh_baseline.py",
+    )
+    assert spec is not None and spec.loader is not None
+    vfb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vfb)
+    with raw_driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
+        session.run(
+            f"CREATE (i:Indicator:{LABEL} {{value: '198.51.100.9'}}) CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-9'}}) "
+            "CREATE (i)-[:INDICATES {match_type: 'otx_pulse', edgeguard_managed: true, sources: [], source_refs: [], "
+            "restricted_refs: ['amber|alienvault_otx:p9']}]->(c) "
+            f"CREATE (j:Indicator:{LABEL} {{value: '198.51.100.10'}}) "
+            "CREATE (j)-[:INDICATES {match_type: 'otx_pulse', edgeguard_managed: true, sources: [], source_refs: [], "
+            "restricted_refs: ['amber|threatfox:4']}]->(c)"
+        ).consume()
+        row = dict(session.run(vfb.INDICATOR_CVE_LINKS_QUERY).single())
+    assert (row["indicator_cve_links"], row["not_otx_pulse"], row["without_otx_report"]) == (2, 0, 1)

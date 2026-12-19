@@ -1,0 +1,226 @@
+"""S2-T19 (2026-12-19, build spec S2-14) on a real Neo4j: the alias merge and the twin merge on nodes with own links of
+the compiled kinds.
+
+Before ``apoc.refactor.mergeNodes``, in the batch's transaction, the canonical node's own links of K5-K7 take the
+closed form (0.6.3) and the duplicate's are deleted, so the merge strategies never combine an own link. After the
+job's last batch the kinds that start or end at the label compile over the merged nodes and the start nodes of their
+former links: the links then equal the derive of the merged inputs (the debug entry), and check 18e finds nothing. A
+compile that fails leaves the links closed (the merged nodes compile at the next build) and the job counts it.
+
+Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any, Dict, Tuple
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+for _p in (TESTS.parent / "src", TESTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import test_link_kinds_neo4j as k57t  # noqa: E402
+from link_kinds_model import A, Edge, W, World, fact, pid, record  # noqa: E402
+from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
+from test_link_kinds_neo4j import assert_fields, build, compile_, debug, own, params  # noqa: E402
+
+import enrichment_jobs  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
+import link_tlp  # noqa: E402
+from canonical_threat_actors import ReferenceUnavailable  # noqa: E402
+
+raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
+
+pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
+
+K5, K6 = link_kinds.K5, link_kinds.K6
+Pair = Tuple[str, str]
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    monkeypatch.delenv(enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG, raising=False)
+    monkeypatch.delenv(enrichment_jobs._MALWARE_TWIN_MERGE_ENV_FLAG, raising=False)
+
+
+def _run(driver, query: str, **kw: Any) -> None:
+    with driver.session() as session:
+        session.run(query, **kw).consume()
+
+
+def _closed(stored: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of the closed form of *stored* (``link_tlp.closed_form``, the model of the Cypher form)."""
+    return {f: v for f, v in link_tlp.closed_form(stored).items() if f in link_tlp.CLOSED_FORM_FIELDS}
+
+
+def _closed_fields(stored: Dict[str, Any]) -> Dict[str, Any]:
+    return {f: stored.get(f) for f in link_tlp.CLOSED_FORM_FIELDS}
+
+
+def _between_merge_and_compile(monkeypatch, kinds) -> Dict[Any, Dict[Pair, Dict[str, Any]]]:
+    """The own links of *kinds* when the job has merged and not compiled yet (the compile after the merge, wrapped)."""
+    seen: Dict[Any, Dict[Pair, Dict[str, Any]]] = {}
+    real = lc.compile_after_merge
+
+    def wrapped(neo4j_client, label, canonicals, starts):
+        for kind in kinds:
+            seen[kind] = own(neo4j_client.driver, kind)
+        return real(neo4j_client, label, canonicals, starts)
+
+    monkeypatch.setattr(lc, "compile_after_merge", wrapped)
+    return seen
+
+
+def _no_defect(client, *kinds) -> None:
+    for kind in kinds:
+        row = lc.check_kind(client, kind, params(client))
+        assert not any(row[d] for d in lc.LINK_CHECK_DEFECTS), (kind, row)
+
+
+# --------------------------------------------------------------------------- #
+# The alias merge: K5 links that end at the actors
+# --------------------------------------------------------------------------- #
+
+
+def _alias_world() -> World:
+    """kazuar is attributed to turla by pulse W and to snake (a name of turla in the committed reference) by pulse A;
+    each pulse names one actor and has its report node."""
+    world = k57t.pair_world()
+    world.add("ThreatActor", "a2", "snake")
+    world.report(W, "white", ["501"])
+    world.report(A, "white", ["506"])
+    world.add("Indicator", "i1", edges=[k57t.otx(record("72", "white", [W], pp=[f"kazuar::turla::{pid(W)}"]))])
+    world.add("Indicator", "i2", edges=[k57t.otx(record("73", "white", [A], pp=[f"kazuar::snake::{pid(A)}"]))])
+    return world
+
+
+def _alias_compiled(client, raw_driver) -> Dict[str, Any]:
+    build(raw_driver, _alias_world())
+    compile_(client, K5)
+    stored = own(raw_driver, K5)
+    assert set(stored) == {("m1", "a1"), ("m1", "a2")}
+    return stored[("m1", "a1")]
+
+
+def test_s2_t19_alias_merge_closes_before_and_compiles_after(client, raw_driver, monkeypatch):
+    before = _alias_compiled(client, raw_driver)
+    seen = _between_merge_and_compile(monkeypatch, (K5,))
+    res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    # Between the merge and the compile: the canonical's link closed, the duplicate's deleted (never combined).
+    assert set(seen[K5]) == {("m1", "a1")}
+    assert _closed_fields(seen[K5][("m1", "a1")]) == _closed(before)
+    # After the compile: the derive of the merged inputs (both pulses now name turla).
+    stored = own(raw_driver, K5)
+    entries = debug(client, K5)
+    assert set(stored) == set(entries) == {("m1", "a1")}
+    assert_fields(stored[("m1", "a1")], entries[("m1", "a1")]["derived"])
+    assert stored[("m1", "a1")]["source_refs"] == sorted([W, A])
+    _no_defect(client, K5)
+
+
+def test_s2_t19_a_failed_compile_after_the_alias_merge_leaves_the_links_closed(client, raw_driver, monkeypatch):
+    """0.8: K5 cannot plan (its per-run read fails): the canonical's link stays in the closed form, the job counts
+    the failure, and the next build compiles it."""
+    before = _alias_compiled(client, raw_driver)
+
+    def unreadable():
+        raise ReferenceUnavailable("the reference cannot be read")
+
+    readable = link_kinds._actor_reference
+    monkeypatch.setattr(link_kinds, "_actor_reference", unreadable)
+    res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert res["merged"] == 1 and (res["errors"], res["link_compile_failed"]) == (1, 1)
+    stored = own(raw_driver, K5)
+    assert set(stored) == {("m1", "a1")}
+    assert _closed_fields(stored[("m1", "a1")]) == _closed(before)
+    monkeypatch.setattr(link_kinds, "_actor_reference", readable)
+    compile_(client, K5)
+    entries = debug(client, K5)
+    assert_fields(own(raw_driver, K5)[("m1", "a1")], entries[("m1", "a1")]["derived"])
+    _no_defect(client, K5)
+
+
+# --------------------------------------------------------------------------- #
+# The twin merge: K6 links that end at the malware, K5 links that start at it
+# --------------------------------------------------------------------------- #
+
+
+def _twin_world() -> World:
+    """The ATT&CK node cobalt strike (S0154) and its OTX twin: a MISP tag on i1 names each (two K6 links), and the
+    twin's MISP edge attributes it to apt29 (a K5 link that starts at the twin)."""
+    world = World()
+    tags = [
+        fact("INDICATES", "Malware", name, "misp", "white", e, m="misp_attribute_tag", c=0.5)
+        for name, e in (("cobalt strike", "52"), ("cobalt strike - s0154", "53"))
+    ]
+    world.add("Indicator", "i1", "198.51.100.7", edges=[Edge("misp", facts=tags)])
+    world.add("Malware", "m1", "cobalt strike")
+    world.add(
+        "Malware",
+        "m2",
+        "cobalt strike - s0154",
+        edges=[
+            Edge(
+                "misp",
+                facts=[fact("ATTRIBUTED_TO", "ThreatActor", "apt29", "misp", "white", "54", m="misp_attribute_tag")],
+            )
+        ],
+    )
+    world.add("ThreatActor", "a1", "apt29")
+    return world
+
+
+def _twin_compiled(client, raw_driver) -> Dict[Pair, Dict[str, Any]]:
+    build(raw_driver, _twin_world())
+    _run(
+        raw_driver,
+        f"MATCH (m:Malware:{LABEL} {{uuid: 'm1'}}) SET m.source = ['mitre_attck'], m.mitre_id = 'S0154' "
+        f"WITH m MATCH (t:Malware:{LABEL} {{uuid: 'm2'}}) SET t.source = ['alienvault_otx']",
+    )
+    compile_(client, K6)
+    compile_(client, K5)
+    k6 = own(raw_driver, K6)
+    assert set(k6) == {("i1", "m1"), ("i1", "m2")} and set(own(raw_driver, K5)) == {("m2", "a1")}
+    return k6
+
+
+def test_s2_t19_twin_merge_closes_before_and_compiles_after(client, raw_driver, monkeypatch):
+    before = _twin_compiled(client, raw_driver)
+    seen = _between_merge_and_compile(monkeypatch, (K5, K6))
+    res = enrichment_jobs.merge_malware_attack_twins(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    # Between the merge and the compile: the canonical's K6 link closed; the twin's K6 and K5 links deleted.
+    assert set(seen[K6]) == {("i1", "m1")} and seen[K5] == {}
+    assert _closed_fields(seen[K6][("i1", "m1")]) == _closed(before[("i1", "m1")])
+    # After the compile: both tags name the merged node (the twin's name is its alias now), and the twin's MISP edge,
+    # moved to the merged node, attributes it to apt29: the K5 link starts at the merged node.
+    for kind, pair in ((K6, ("i1", "m1")), (K5, ("m1", "a1"))):
+        stored = own(raw_driver, kind)
+        entries = debug(client, kind)
+        assert set(stored) == set(entries) == {pair}, kind
+        assert_fields(stored[pair], entries[pair]["derived"], kind)
+    assert sorted(own(raw_driver, K6)[("i1", "m1")]["misp_event_ids"]) == ["52", "53"]
+    _no_defect(client, K5, K6)
+
+
+def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_driver):
+    """The statements: ``_strongest_on_parallel_edges`` leaves own links of the compiled kinds out of its groups, and
+    the close runs in the batch before the merge statement."""
+    for direction in ("out", "in"):
+        block = enrichment_jobs._strongest_on_parallel_edges(direction)
+        assert lc.own_compiled_link("r", "n", "x", direction) in block
+    for statements, label in (
+        (enrichment_jobs._ACTOR_ALIAS_MERGE_STATEMENTS, "ThreatActor"),
+        (enrichment_jobs._MALWARE_TWIN_MERGE_STATEMENTS, "Malware"),
+    ):
+        assert statements.label == label and statements.compiled_close
+        assert lc.merge_close_part(label) in statements.compiled_close
+    assert [s.label for s in lc.merged_kinds("ThreatActor")] == [lc.get_kind(K5).label]
+    assert [s.label for s in lc.merged_kinds("Malware")] == [lc.get_kind(K5).label, lc.get_kind(K6).label]

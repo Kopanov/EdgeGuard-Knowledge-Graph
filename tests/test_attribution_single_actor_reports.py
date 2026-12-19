@@ -151,6 +151,8 @@ class TestActorIdentities:
         fragment = cta.attribution_reports_cypher("r")
         assert "'" not in fragment
         assert "r.source_refs" in fragment and "$otx_ref_prefix" in fragment
+        assert "'" not in cta.attribution_feeds_only_cypher("r", "$feeds")
+        assert "'" not in cta.ATTRIBUTION_CHECK_QUERY
 
     def test_no_statement_reads_the_dropped_report_ids(self):
         """2026-11-02: ``report_ids`` was dropped from relationships in 2026-10 (the acceptance check
@@ -171,13 +173,17 @@ class TestActorIdentities:
     def test_lists_stored_as_a_string_are_read_as_one_entry(self):
         # The actor alias merge's APOC combine stores two equal one-element lists as a string until
         # its normalising statement runs; step 2d and the acceptance check read them through as_list.
+        import link_tlp
         from relationship_provenance import as_list
 
         fragment = cta.attribution_reports_cypher("r")
-        assert as_list("r.source_refs") in fragment
+        # 2026-12-19 (S2c, build spec S2-11): both lists, each read as a list (``link_tlp.cited_refs``)
+        assert link_tlp._cy_as_list("r.source_refs") in fragment
+        assert link_tlp._cy_as_list("r.restricted_refs") in fragment
         # 2026-11-30 (L4 review): the pulses of an actor's OTX edge, read as a list too
         assert ("UNWIND " + as_list("sf.source_refs") + " AS ref") in cta.REPORT_ACTORS_QUERY
         assert ("all(s IN " + as_list("r.sources") + " WHERE s IN $feeds)") in cta.ATTRIBUTION_CHECK_QUERY
+        assert ("all(e IN " + as_list("r.restricted_refs") + " WHERE") in cta.ATTRIBUTION_CHECK_QUERY
 
 
 # --------------------------------------------------------------------------- the collector and MISP

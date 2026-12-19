@@ -56,7 +56,7 @@ Every fragment uses double quotes only. Logs print counts only.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import link_compiler as lc
 import link_tlp
@@ -68,6 +68,7 @@ from attack_software_names import (
 )
 from canonical_threat_actors import (
     INDICATOR_MARKED_RECORDS_QUERY,
+    INDICATOR_MARKED_RECORDS_TOLERANT_QUERY,
     OTX_REPORT_REF_PREFIX,
     REPORT_ACTORS_QUERY,
     CanonicalReference,
@@ -76,6 +77,7 @@ from canonical_threat_actors import (
     several_actor_reports,
 )
 from family_resolution import CYPHER_MALWARE_NAMES_READ, resolve_feed_families
+from link_records import ENTRY_FORM, is_entry_parse_error
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
@@ -120,14 +122,25 @@ _WHITE_RANK = TLP_RANK["white"]
 # --------------------------------------------------------------------------- #
 
 
-def _records(node: str, p: str, feed: Optional[str] = None) -> str:
+# 2026-12-19 (S2c, follow-up b): the filter of a generator's ``record_tlps`` and ``link_facts`` entries. ``$entry_re`` is
+# null in a plain read (every entry is parsed, and a malformed one fails the statement); the link compiler reads a
+# statement that failed on an entry it cannot parse again with ``link_records.ENTRY_FORM`` (``_entry_tolerant``).
+ENTRY_KEPT = "($entry_re IS NULL OR toString({x}) =~ $entry_re)"
+
+
+def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
     r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed,
     its event as a list, its family label (``mf``, or null) and its pulse families (``pf``, a list); an item edge
     with neither list (a graph written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's
     level (null as amber) with the edge's events and no family. A curated edge (facts only) gives none. *p*
-    prefixes the variables."""
+    prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
+    holds it are parsed (a filter before the parse: the caller still tests the parsed refs). ``$entry_re`` (S2c,
+    follow-up b): null, or ``link_records.ENTRY_FORM`` when the statement is read again after a parse error
+    (``link_compiler``): then only the entries of that form are parsed."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
+    keep = f"{ENTRY_KEPT.format(x=p + 'y')}" + (f" AND {p}y CONTAINS {contains}" if contains else "")
+    entries = f"[{p}y IN {p}e.sf.record_tlps WHERE {keep}]"
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, "
         f"r: {native_as_list(f'{p}m.r')}, x: coalesce({p}m.x = true, false), "
@@ -145,7 +158,7 @@ def _records(node: str, p: str, feed: Optional[str] = None) -> str:
     return (
         f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} "
         f"| {{sf: {p}r, f: {p}s.source_id}}] | "
-        f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {p}e.sf.record_tlps | {entry}] "
+        f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] "
         f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END)"
     )
 
@@ -193,19 +206,28 @@ def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> 
     """The report join of *kind* (0.5.3, 0.5.4): one R assertion per OTX report that links both ends through
     EdgeGuard's report links, expanded from the bound start node (no ``record_ref`` seek, 0.6.2.4). Its level is the
     ref's map level raised by the records on either end that carry the ref; its events are the report node's.
-    *exclude*: a parameter list of refs left out (the several-actor set of K5)."""
-    rp, ref = f"{p}rp", f"{p}ref"
+    *exclude*: a parameter list of refs left out (the several-actor set of K5).
+
+    2026-12-19 (S2c, follow-up h): the start node's records that carry a ref are read once per start node that has a
+    joined report (not once per joined row), and the end node's are parsed only for the entries whose text holds the
+    joined ref (the parsed refs decide)."""
+    rp, ref, ns = f"{p}rp", f"{p}ref", f"{p}ns"
     match = link_tlp.stated_pair_match(
         kind, "n", f"e:{kind[2]}", report=rp, start_link=f"{p}a", end_link=f"{p}b", ref_prefix=link_tlp.OTX_REF_PREFIX
     )
     skip = f"WHERE NOT {ref} IN {exclude} " if exclude else ""
     m_ord = f"{p}m"
-    carriers = f"[{p}c IN {_records('n', p + 'n')} + {_records('e', p + 'e')} WHERE {ref} IN {p}c.r]"
+    carriers = f"[{p}c IN {ns} + {_records('e', p + 'e', contains=ref)} WHERE {ref} IN {p}c.r]"
     level = f"apoc.coll.max([{m_ord}] + [{p}x IN {p}cs | {_raised(p + 'x', ref, m_ord, p + 'r')}])"
     map_level = level_ord(f'coalesce($link_levels[{ref}], "white")', p + "k")
+    rows = f"{p}rows"
     return (
         f"MATCH {match} "
-        f"WITH n, e, {rp}, toString({rp}.record_ref) AS {ref} {skip}"
+        f"WITH n, collect({{e: e, rp: {rp}}}) AS {rows} "
+        f"WITH n, {rows}, [{p}c IN {_records('n', p + 'n')} WHERE size({p}c.r) > 0] AS {ns} "
+        f"UNWIND {rows} AS {p}row "
+        f"WITH n, {p}row.e AS e, {p}row.rp AS {rp}, {ns} "
+        f"WITH n, e, {ns}, {rp}, toString({rp}.record_ref) AS {ref} {skip}"
         f"WITH n, e, {rp}, {ref}, {map_level} AS {m_ord}, {carriers} AS {p}cs "
         f"RETURN e, "
         + _assertion("report_join", '"R"', ref, level, _events(f"{rp}.misp_event_ids", p + "ev"), "true", ref)
@@ -280,6 +302,7 @@ def _facts_body(p: str, end_label: str, end_match: str) -> str:
     return (
         f"MATCH (n)-[{p}sf:SOURCED_FROM]->(:Source) WHERE {p}sf.link_facts IS NOT NULL "
         f"UNWIND {p}sf.link_facts AS {p}t "
+        f"WITH * WHERE {ENTRY_KEPT.format(x=p + 't')} "
         f"WITH n, apoc.convert.fromJsonMap({p}t) AS {f} "
         f'WHERE {f}.t = $link_type AND {f}.to = "{end_label}" '
         f"MATCH {end_match} "
@@ -337,13 +360,13 @@ K5_G2D = lc.Generator(
         ),
         lc.Reads(
             "Malware",
-            "its OTX records (the level and events of a pair without a pulse id) and its pulse_ids (the several-actor "
-            "filter of a pair without a pulse id; a node list build step 1c writes)",
+            "its OTX records (the level and events of a pair without a pulse id, and the refs they cite: the "
+            "several-actor filter of such a pair)",
         ),
         lc.Reads(
             "ThreatActor",
-            "its OTX records (the level and events of a pair without a pulse id) and its pulse_ids (the several-actor "
-            "filter of a pair without a pulse id; a node list build step 1c writes)",
+            "its OTX records (the level and events of a pair without a pulse id, and the refs they cite: the "
+            "several-actor filter of such a pair)",
             "(t)<-[:ATTRIBUTED_TO {edgeguard_managed: true}]-(n)",
             created=True,
             lookup="pair table: the malware of the rows that name the actor",
@@ -380,46 +403,64 @@ K5_FACTS = lc.Generator(
 # K5's per-run values (0.5.5): the several-actor set and the pair table
 # --------------------------------------------------------------------------- #
 
+
 # The pair table of g2d (0.5.5): one row per ``pp`` entry of every Indicator OTX record entry, after today's name
 # resolution of step 2d (the family by its name and without an ATT&CK software id, each through the names the twin
 # merge folded; the adversary as named or, when the alias merge folded that name away, its canonical actor;
 # placeholder names dropped) and the several-actor filter: a pair whose pulse names several actors is dropped, and a
-# pair without a pulse id only when every pulse both nodes name (``pulse_ids``) names several actors (today's rule).
-# ``pulse_ids`` is a node list, not a record: build step 1c writes it, from the open reports only, so a settle reads the
-# lists the last build left (g2d declares the read; the settle visits the malware whose ``pulse_ids`` hold a pid whose
-# several-actor judgement may have changed, ``k5_visit_lookup``).
+# pair without a pulse id only when every pulse both nodes' OTX records cite names several actors. 2026-12-19 (S2c,
+# the owner's accepted follow-up e): the pulses both nodes cite are the refs of their OTX records (each OTX item edge's
+# ``source_refs``, the sync's fold of its entries' ``r``; the refs of an edge written before S1), no longer the node
+# lists ``pulse_ids`` the build's step 1c writes from the open reports, so the settle and the build read one input.
 # Per row: the malware's, the actor's and the carrying indicator's element ids, the pid, the carrying record, and
-# whether the pid has a report node with its events. Read once per pass (a read with a ``record_ref`` lookup per pid row: it is not a batch
-# statement).
-PAIR_TABLE_QUERY = (
-    "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
-    "UNWIND sf.record_tlps AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
-    "UNWIND " + native_as_list("rec.pp") + " AS pair "
-    'WITH i, rec, split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3] '
-    "WITH i, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
-    'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
-    "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, rec, fname, aname, pid "
-    'WHERE fname <> "" AND aname <> "" AND NOT fname IN $placeholders AND NOT aname IN $placeholders '
-    "AND (pid IS NULL OR NOT pid IN $several) "
-    "MATCH (m:Malware {name: fname}) "
-    "OPTIONAL MATCH (named:ThreatActor {name: aname}) "
-    "OPTIONAL MATCH (canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
-    "WITH i, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL "
-    "WITH i, rec, m, a, pid, [p IN "
-    + native_as_list("m.pulse_ids")
-    + " WHERE p IN "
-    + native_as_list("a.pulse_ids")
-    + "] AS shared "
-    "WHERE pid IS NOT NULL OR size(shared) = 0 OR any(p IN shared WHERE NOT p IN $several) "
-    "OPTIONAL MATCH (rp:ThreatReport {record_ref: $prefix + pid}) "
-    "RETURN elementId(m) AS malware, elementId(a) AS actor, elementId(i) AS indicator, pid, toString(rec.a) AS rec, "
-    "toString(rec.e) AS e, "
-    "rec.l AS l, [x IN " + native_as_list("rec.r") + " WHERE x IS NOT NULL | toString(x)] AS r, "
-    "coalesce(rec.x = true, false) AS x, rp IS NOT NULL AS has_report, "
-    "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
-    + native_as_list("rp.misp_event_ids")
-    + " WHERE v IS NOT NULL | toString(v)] END AS report_events"
-)
+# whether the pid has a report node with its events. Read once per pass (a read with a ``record_ref`` lookup per pid
+# row: it is not a batch statement).
+def _otx_refs(node: str, p: str) -> str:
+    """Cypher list: the OTX pulse ids the OTX item edges of *node* cite (their ``source_refs``)."""
+    return (
+        f"reduce({p}a = [], {p}r IN [({node})-[{p}s:SOURCED_FROM]->(:Source {{source_id: $otx}}) | {p}s] | {p}a + "
+        f"[{p}x IN {native_as_list(p + 'r.source_refs')} WHERE {p}x IS NOT NULL "
+        f"AND toString({p}x) STARTS WITH $prefix | substring(toString({p}x), size($prefix))])"
+    )
+
+
+def pair_table_query(tolerant: bool = False) -> str:
+    """``PAIR_TABLE_QUERY``; *tolerant* (2026-12-19, S2c, follow-up b): the entries of ``link_records.ENTRY_FORM``
+    only (``$entry_re``), the read after the plain one failed on an entry it could not parse."""
+    entries = "[x IN sf.record_tlps WHERE toString(x) =~ $entry_re]" if tolerant else "sf.record_tlps"
+    return (
+        "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
+        f"UNWIND {entries} AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
+        "UNWIND " + native_as_list("rec.pp") + " AS pair "
+        'WITH i, rec, split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3] '
+        "WITH i, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
+        'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
+        "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, rec, fname, aname, pid "
+        'WHERE fname <> "" AND aname <> "" AND NOT fname IN $placeholders AND NOT aname IN $placeholders '
+        "AND (pid IS NULL OR NOT pid IN $several) "
+        "MATCH (m:Malware {name: fname}) "
+        "OPTIONAL MATCH (named:ThreatActor {name: aname}) "
+        "OPTIONAL MATCH (canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
+        "WITH i, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL "
+        "WITH i, rec, m, a, pid, CASE WHEN pid IS NULL THEN [p IN "
+        + _otx_refs("m", "_ptm")
+        + " WHERE p IN "
+        + _otx_refs("a", "_pta")
+        + "] ELSE [] END AS shared "
+        "WHERE pid IS NOT NULL OR size(shared) = 0 OR any(p IN shared WHERE NOT p IN $several) "
+        "OPTIONAL MATCH (rp:ThreatReport {record_ref: $prefix + pid}) "
+        "RETURN elementId(m) AS malware, elementId(a) AS actor, elementId(i) AS indicator, pid, toString(rec.a) AS rec, "
+        "toString(rec.e) AS e, "
+        "rec.l AS l, [x IN " + native_as_list("rec.r") + " WHERE x IS NOT NULL | toString(x)] AS r, "
+        "coalesce(rec.x = true, false) AS x, rp IS NOT NULL AS has_report, "
+        "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
+        + native_as_list("rp.misp_event_ids")
+        + " WHERE v IS NOT NULL | toString(v)] END AS report_events"
+    )
+
+
+PAIR_TABLE_QUERY = pair_table_query()
+PAIR_TABLE_TOLERANT_QUERY = pair_table_query(tolerant=True)
 
 
 def _actor_reference() -> CanonicalReference:
@@ -437,6 +478,39 @@ def _one_row(client: Any, query: str, params: Dict[str, Any], what: str) -> Dict
     return dict(rows[0])
 
 
+def malformed_count_query(label: str, lists: Tuple[str, ...], feed: Optional[str] = None) -> str:
+    """The entries of *lists* (``record_tlps``, ``link_facts``) on the item edges of *label* (to *feed*'s ``Source``
+    only, when given) that are not of ``link_records.ENTRY_FORM`` (``$entry_re``): one row, ``malformed``."""
+    source = f'(:Source {{source_id: "{feed}"}})' if feed else "(:Source)"
+    entries = " + ".join(f"{native_as_list('sf.' + name)}" for name in lists)
+    present = " OR ".join(f"sf.{name} IS NOT NULL" for name in lists)
+    return (
+        f"MATCH (:{label})-[sf:SOURCED_FROM]->{source} WHERE {present} "
+        f"RETURN sum(size([x IN {entries} WHERE NOT toString(x) =~ $entry_re])) AS malformed"
+    )
+
+
+def tolerant_rows(
+    client: Any, read: str, fast: str, tolerant: str, params: Dict[str, Any], count: str
+) -> List[Dict[str, Any]]:
+    """The rows of a whole-graph read of a kind's inputs (2026-12-19, S2c, the owner's accepted follow-up b): *fast*,
+    the plain read; when it fails on an entry it cannot parse (``link_records.is_entry_parse_error``), *tolerant*, the
+    same read over the entries of ``link_records.ENTRY_FORM`` only, and *count*, the entries it skipped (a WARNING
+    ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric, ``link_tlp.note_malformed_entries``). Any other error, or a
+    failure of the second read, is raised: the plan pass fails (0.8). The skipped entries' refs read as missing
+    (amber) through the levels map, which skips them the same way."""
+    try:
+        return lc._run(client, fast, params)
+    except Exception as e:  # noqa: BLE001 - only a parse error is read again
+        if not is_entry_parse_error(e):
+            raise
+    tolerant_params = {**params, "entry_re": ENTRY_FORM}
+    rows = lc._run(client, tolerant, tolerant_params)
+    skipped = int(_one_row(client, count, tolerant_params, f"{read}: malformed entries").get("malformed") or 0)
+    link_tlp.note_malformed_entries(read, skipped)
+    return rows
+
+
 def read_k5_params(client: Any) -> Dict[str, Any]:
     """K5's per-run values (0.5.5), read once per pass: ``k5_several_refs``, the refs of the OTX pulses that name
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
@@ -446,14 +520,22 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
-    marked = _one_row(client, INDICATOR_MARKED_RECORDS_QUERY, {}, "the several-actor marks")
+    otx_entries = malformed_count_query("Indicator", ("record_tlps",), OTX)
+    marked_rows = tolerant_rows(
+        client, K5[0], INDICATOR_MARKED_RECORDS_QUERY, INDICATOR_MARKED_RECORDS_TOLERANT_QUERY, {}, otx_entries
+    )
+    if len(marked_rows) != 1:
+        raise RuntimeError("the several-actor marks: no row")
+    marked = dict(marked_rows[0])
     several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
     )
-    rows = lc._run(
+    rows = tolerant_rows(
         client,
+        K5[0],
         PAIR_TABLE_QUERY,
+        PAIR_TABLE_TOLERANT_QUERY,
         {
             "otx": OTX,
             "prefix": OTX_REPORT_REF_PREFIX,
@@ -463,6 +545,7 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": folded,
         },
+        otx_entries,
     )
     pairs: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
@@ -512,11 +595,12 @@ K5_MARKED_PIDS_QUERY = (
     "RETURN collect(DISTINCT toString(pid)) AS pids"
 )
 # The malware an affected pid may change: the ends of its report's ``REPORTS_MALWARE`` links, and the malware whose
-# ``pulse_ids`` hold it (a pair without a pulse id is judged by the pulses both nodes name).
+# OTX records cite it (a pair without a pulse id is judged by the pulses both nodes' OTX records cite; 2026-12-19,
+# S2c, follow-up e: the records, no longer the node list ``pulse_ids``).
 K5_PID_MALWARE_QUERY = (
     "CALL () { UNWIND $refs AS ref MATCH (:ThreatReport {record_ref: ref})-[:REPORTS_MALWARE]->(n:Malware) RETURN n "
-    "UNION MATCH (n:Malware) WHERE n.pulse_ids IS NOT NULL "
-    "AND any(p IN " + native_as_list("n.pulse_ids") + " WHERE toString(p) IN $pids) RETURN n } "
+    "UNION MATCH (n:Malware)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) "
+    "WHERE any(x IN " + native_as_list("sf.source_refs") + " WHERE toString(x) IN $refs) RETURN n } "
     "RETURN DISTINCT elementId(n) AS id"
 )
 # The names a created end node goes by (a fact names it by its name or an alias).
@@ -557,7 +641,7 @@ def _names(client: Any, ids: List[str]) -> List[str]:
 def k5_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any]) -> List[str]:
     """K5's start nodes the settle reaches through lookups (0.5.10, 0.7.2): the malware of the pair-table rows that name
     a touched indicator, a touched or created actor, or an affected pid; for each affected pid, the ends of its report's
-    ``REPORTS_MALWARE`` links, the malware whose ``pulse_ids`` hold it and the start nodes of own links that cite its
+    ``REPORTS_MALWARE`` links, the malware whose OTX records cite it and the start nodes of own links that cite its
     ref; the malware whose facts name a created actor. The affected pids: those of the OTX reports the run relinked or
     whose level changed, those the touched actors' OTX edges cite and the ``sa`` marks of the touched indicators. Raises
     on a failed read."""
@@ -574,7 +658,7 @@ def k5_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any])
             out.add(str(malware))
     if pids:
         refs = sorted(OTX_REPORT_REF_PREFIX + p for p in pids)
-        out.update(_ids(client, K5_PID_MALWARE_QUERY, {"refs": refs, "pids": sorted(pids)}))
+        out.update(_ids(client, K5_PID_MALWARE_QUERY, {"refs": refs, "otx": OTX}))
         out.update(_ids(client, lc.visit_cited_statement(lc.get_kind(K5)), {"lc_refs": refs}))
     names = _names(client, created)
     if names:
@@ -765,12 +849,20 @@ K6_FACTS = lc.Generator(
 # resolves ``Indicator.malware_family`` (``family_resolution.resolve_feed_families``); the report nodes' events (a
 # broad R ref's events, 0.5.4). The labels are read from the entries that hold an ``mf`` key (a coarse text filter
 # first, then the parse).
-FAMILY_LABELS_QUERY = (
-    "MATCH (:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL "
-    'UNWIND [t IN sf.record_tlps WHERE t CONTAINS "mf"] AS t '
-    "WITH apoc.convert.fromJsonMap(t).mf AS family WHERE family IS NOT NULL "
-    "RETURN toString(family) AS family, count(*) AS records"
-)
+def family_labels_query(tolerant: bool = False) -> str:
+    """``FAMILY_LABELS_QUERY``; *tolerant* (2026-12-19, S2c, follow-up b): the entries of ``link_records.ENTRY_FORM``
+    only (``$entry_re``)."""
+    guard = " AND toString(t) =~ $entry_re" if tolerant else ""
+    return (
+        "MATCH (:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL "
+        f'UNWIND [t IN sf.record_tlps WHERE t CONTAINS "mf"{guard}] AS t '
+        "WITH apoc.convert.fromJsonMap(t).mf AS family WHERE family IS NOT NULL "
+        "RETURN toString(family) AS family, count(*) AS records"
+    )
+
+
+FAMILY_LABELS_QUERY = family_labels_query()
+FAMILY_LABELS_TOLERANT_QUERY = family_labels_query(tolerant=True)
 REPORT_EVENTS_QUERY = (
     "MATCH (r) WHERE ("
     + " OR ".join(f"r:{label}" for label in sorted(set(link_tlp.REPORT_LABELS.values())))
@@ -786,7 +878,15 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
     ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
     plan-pass failure, 0.8)."""
-    labels = {str(r.get("family")): r.get("records") for r in lc._run(client, FAMILY_LABELS_QUERY, {})}
+    rows = tolerant_rows(
+        client,
+        K6[0],
+        FAMILY_LABELS_QUERY,
+        FAMILY_LABELS_TOLERANT_QUERY,
+        {},
+        malformed_count_query("Indicator", ("record_tlps",)),
+    )
+    labels = {str(r.get("family")): r.get("records") for r in rows}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
     folded = folded_family_names(
@@ -819,20 +919,28 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
 # item edges with records or facts, for every created malware at once: a record whose family label (``mf``) resolves
 # to one of their names (``$labels``, from ``$family_targets``), a record whose pulse families (``pf``) name one by a
 # name variant, a fact that names one by its name or an alias.
-K6_CREATED_MALWARE_QUERY = (
-    "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL "
-    "WITH n, [x IN coalesce(sf.record_tlps, []) WHERE x CONTAINS "
-    + '"mf" OR x CONTAINS "pf" | apoc.convert.fromJsonMap(x)] AS recs, '
-    "[x IN coalesce(sf.link_facts, []) | apoc.convert.fromJsonMap(x)] AS facts "
-    "WHERE any(r IN recs WHERE (r.mf IS NOT NULL AND toString(r.mf) IN $labels) "
-    "OR any(fam IN "
-    + native_as_list("r.pf")
-    + " WHERE any(v IN "
-    + cypher_family_name_variants("toLower(trim(toString(fam)))")
-    + " WHERE v IN $names))) "
-    'OR any(f IN facts WHERE f.t = $link_type AND f.to = "Malware" AND toString(f.k) IN $fact_names) '
-    "RETURN DISTINCT elementId(n) AS id"
-)
+def k6_created_malware_query(tolerant: bool = False) -> str:
+    """``K6_CREATED_MALWARE_QUERY``; *tolerant* (2026-12-19, S2c, follow-up b): the entries of
+    ``link_records.ENTRY_FORM`` only (``$entry_re``)."""
+    guard = " AND toString(x) =~ $entry_re" if tolerant else ""
+    return (
+        "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL "
+        "WITH n, [x IN coalesce(sf.record_tlps, []) WHERE (x CONTAINS "
+        + f'"mf" OR x CONTAINS "pf"){guard} | apoc.convert.fromJsonMap(x)] AS recs, '
+        f"[x IN coalesce(sf.link_facts, []) WHERE true{guard} | apoc.convert.fromJsonMap(x)] AS facts "
+        "WHERE any(r IN recs WHERE (r.mf IS NOT NULL AND toString(r.mf) IN $labels) "
+        "OR any(fam IN "
+        + native_as_list("r.pf")
+        + " WHERE any(v IN "
+        + cypher_family_name_variants("toLower(trim(toString(fam)))")
+        + " WHERE v IN $names))) "
+        'OR any(f IN facts WHERE f.t = $link_type AND f.to = "Malware" AND toString(f.k) IN $fact_names) '
+        "RETURN DISTINCT elementId(n) AS id"
+    )
+
+
+K6_CREATED_MALWARE_QUERY = k6_created_malware_query()
+K6_CREATED_MALWARE_TOLERANT_QUERY = k6_created_malware_query(tolerant=True)
 
 
 def k6_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any]) -> List[str]:
@@ -846,9 +954,11 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any])
     fact_names = sorted({str(x) for r in rows for x in [r.get("name"), *(r.get("aliases") or [])] if x})
     targets = values.get("family_targets") or {}
     labels = sorted(str(label) for label, ends in targets.items() if set(ends or []) & set(names))
-    return _ids(
+    rows = tolerant_rows(
         client,
+        K6[0],
         K6_CREATED_MALWARE_QUERY,
+        K6_CREATED_MALWARE_TOLERANT_QUERY,
         {
             "labels": labels,
             "names": names,
@@ -857,7 +967,31 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any])
             "software_id_suffix": values.get("software_id_suffix", CYPHER_SOFTWARE_ID_SUFFIX),
             "folded_families": values.get("folded_families") or {},
         },
+        malformed_count_query("Indicator", ("record_tlps", "link_facts")),
     )
+    return [str(r["id"]) for r in rows if r.get("id")]
+
+
+# The report refs a batch of K6 start nodes can assert broadly (2026-12-19, S2c, the owner's accepted follow-up g): the
+# refs of their item edges (``source_refs``, the sync's fold of the entries' ``r``; the refs of an edge written before
+# S1), a superset of the refs g9 and g9b read from their records. One read per batch, before the batch's statement.
+K6_BATCH_REFS_QUERY = (
+    "UNWIND $lc_ids AS _id MATCH (n:Indicator) WHERE elementId(n) = _id "
+    "MATCH (n)-[sf:SOURCED_FROM]->(:Source) WHERE sf.source_refs IS NOT NULL "
+    "UNWIND " + native_as_list("sf.source_refs") + " AS ref "
+    "RETURN collect(DISTINCT toString(ref)) AS refs"
+)
+
+
+def k6_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """K6's per-batch value (``LinkKind.batch_params``): ``k6_report_events`` narrowed to the refs the batch's start
+    nodes cite (``K6_BATCH_REFS_QUERY``), instead of every report's events with every batch. Raises on a failed read."""
+    events = params.get("k6_report_events") or {}
+    if not ids or not events:
+        return {"k6_report_events": {}}
+    rows = lc._run(client, K6_BATCH_REFS_QUERY, {"lc_ids": list(ids)})
+    refs = {str(x) for row in rows for x in (row.get("refs") or []) if x}
+    return {"k6_report_events": {ref: events[ref] for ref in sorted(refs) if ref in events}}
 
 
 K6_SPEC = lc.LinkKind(
@@ -868,6 +1002,7 @@ K6_SPEC = lc.LinkKind(
     params=K6_PARAMS,
     read_params=read_k6_params,
     visit_lookup=k6_visit_lookup,
+    batch_params=k6_batch_params,
 )
 
 
