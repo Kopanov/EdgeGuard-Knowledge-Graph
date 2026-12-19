@@ -6172,9 +6172,12 @@ class MISPToNeo4jSync:
             # The settler raised: its ERROR line stands alone (no summary of a settle that did not run).
             return
         logger.info(
-            "[LINK-TLP] settled %d link(s); %d ref(s) restricted; %d opened; %d missing ref(s) by feed (%s); "
-            "%d link(s) without a stating report (fail closed); %d report-feed row(s) without a ref (attribute level)",
+            "[LINK-TLP] settled %d link(s) over %d kinds; %d nodes visited; %d ref(s) restricted; %d opened; "
+            "%d missing ref(s) by feed (%s); %d link(s) without a stating report (fail closed); "
+            "%d report-feed row(s) without a ref (attribute level)",
             sum(settled.values()),
+            int(stats.get("link_compile_kinds", 0) or 0),
+            int(stats.get("link_compile_visited", 0) or 0),
             int(stats.get("link_tlp_refs_restricted", 0) or 0),
             int(stats.get("link_tlp_refs_opened", 0) or 0),
             sum(missing.values()),
@@ -6208,7 +6211,13 @@ class MISPToNeo4jSync:
         report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
         try:
             phase_failed = self.report_phase_failed_feeds()
-        except Exception:  # noqa: BLE001 — input health then comes from the graph (0.6.1)
+        except Exception as exc:  # noqa: BLE001 — input health then comes from the graph (0.6.1)
+            # 2026-12-19 (S2c review): said, not silent; the stored result of the last report phase stands in.
+            logger.warning(
+                "[LINK-TLP] this run's report phase result could not be read (%s): the compiled kinds' input health "
+                "reads the stored one",
+                type(exc).__name__,
+            )
             phase_failed = None
         result = link_compiler.settle_kinds(
             neo4j,
@@ -6234,6 +6243,7 @@ class MISPToNeo4jSync:
                 self._link_tlp_failed("compile", "/".join(kind_result.failed) or "failed", kind_result.kind)
         stats["link_compile_touched"] = result.touched
         stats["link_compile_visited"] = result.visited
+        stats["link_compile_kinds"] = len(result.results)
         return out
 
     def _note_report_levels(

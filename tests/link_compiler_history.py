@@ -15,8 +15,11 @@ S2-T5 (build spec 0.8):
 
 ``Fault`` injects the failure classes of S2-T5 and the gate's G1: a failed batch (every attempt of one kind's compile
 batches raises), a refused deletion (the share guard at 0.001 with the floor 0), a raising generator (the kind's first
-generator fails), a failed settle (the levels map unreadable: the settle closes the visit sets). Times are never
-compared. Counts, kinds and uuids only in the messages.
+generator fails), a failed settle (the levels map unreadable: the settle closes the visit sets); and (2026-12-19, S2c
+review) two more of 0.8: a per-run parameter read that fails (``params``: the kind's ``read_params`` raises) and a
+settle lookup that fails on the per-run values (``lookup``: the kind's ``visit_lookup`` raises when given them).
+``fired`` says whether a drawn fault made its pass fail (a fault over a pass with nothing to do changes nothing): the
+gate counts the faults that fired. Times are never compared. Counts, kinds and uuids only in the messages.
 """
 
 from __future__ import annotations
@@ -39,7 +42,10 @@ import link_tlp  # noqa: E402
 KINDS: Tuple[link_tlp.Kind, ...] = tuple(tuple(k) for k in link_tlp.COMPILED_KINDS)  # type: ignore[misc]
 Pair = Tuple[str, str]
 Links = Dict[link_tlp.Kind, Dict[Pair, Dict[str, Any]]]
-FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle")
+FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle", "params", "lookup")
+# The failure classes the gate's G1 names (each in at least 20 scenarios per kind); the others are counted too.
+G1_FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle")
+SETTLE_ONLY_FAULTS: Tuple[str, ...] = ("settle", "lookup")
 _SHARE_ENVS = ("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE")
 _FLOOR_ENV = "EDGEGUARD_LINK_REMOVAL_MIN_LINKS"
 
@@ -188,13 +194,14 @@ def snap1(pre: Links, post: Links, fresh: Links) -> List[str]:
     return sorted(out)
 
 
-def snap2(post: Links, fresh: Links) -> List[str]:
-    """I-snap-2: the links more open than fresh."""
+def snap2(post: Links, fresh: Links, skip: Optional[Mapping[link_tlp.Kind, Set[Pair]]] = None) -> List[str]:
+    """I-snap-2: the links more open than fresh; the pairs of *skip* (a partner link holds them: the own link beside
+    one yields at the next pass that visits its start node, a partner link being no record) left out."""
     return sorted(
         f"{link_tlp.kind_label(kind)} {s} -> {e}"
         for kind in KINDS
         for (s, e), props in post.get(kind, {}).items()
-        if more_open(props, fresh.get(kind, {}).get((s, e)))
+        if (s, e) not in (skip or {}).get(kind, set()) and more_open(props, fresh.get(kind, {}).get((s, e)))
     )
 
 
@@ -254,6 +261,38 @@ def snap3(links: Links, fresh: Links, visit: Mapping[link_tlp.Kind, Set[str]]) -
 # --------------------------------------------------------------------------- #
 
 
+def faults_for(kind: link_tlp.Kind, names: Sequence[str] = FAULTS) -> Tuple[str, ...]:
+    """The faults of *names* that can hit *kind*: ``params`` only for a kind with per-run values, ``lookup`` only for a
+    kind with a settle lookup."""
+    spec = lc.get_kind(kind)
+    out = []
+    for name in names:
+        if name == "params" and spec.read_params is None:
+            continue
+        if name == "lookup" and spec.visit_lookup is None:
+            continue
+        out.append(name)
+    return tuple(out)
+
+
+# The stages a fired fault fails its kind's pass with (``CompileResult.failed``).
+_FIRED_STAGES = {
+    "batch": {"batch"},
+    "generator": {"batch", "plan"},
+    "refused": {"refused"},
+    "params": {"plan"},
+    "lookup": {"plan"},
+    "settle": {"plan"},
+}
+
+
+def fired(fault: "Fault", results: Sequence[lc.CompileResult]) -> bool:
+    """Whether *fault* made its kind's pass fail with its stage (a drawn fault over a pass with nothing to do, an
+    empty visit set or no lost link, changes nothing and does not count)."""
+    label = lc.get_kind(fault.kind).label
+    return any(r.kind == label and not r.ok and set(r.failed) & _FIRED_STAGES[fault.name] for r in results)
+
+
 @dataclasses.dataclass
 class Fault:
     """One failure of a pass: *name* of ``FAULTS``, *kind* the kind it hits (every kind for ``refused`` and
@@ -265,6 +304,24 @@ class Fault:
     @contextlib.contextmanager
     def active(self, client: Any, monkeypatch: Any) -> Iterator[None]:
         with monkeypatch.context() as m:
+            if self.name in ("params", "lookup"):
+                spec = lc.get_kind(self.kind)
+                if self.name == "params":
+
+                    def broken_params(_client: Any) -> Dict[str, Any]:
+                        raise RuntimeError("injected per-run read fault")
+
+                    m.setitem(lc._REGISTRY, spec.kind, dataclasses.replace(spec, read_params=broken_params))
+                else:
+                    real_lookup = spec.visit_lookup
+                    assert real_lookup is not None
+
+                    def broken_lookup(c: Any, touched: Any, values: Any) -> Any:
+                        if values is not None:
+                            raise RuntimeError("injected lookup fault")
+                        return real_lookup(c, touched, values)
+
+                    m.setitem(lc._REGISTRY, spec.kind, dataclasses.replace(spec, visit_lookup=broken_lookup))
             if self.name == "batch":
                 statement = lc.compile_statement(lc.get_kind(self.kind))
                 real = client.run_strict

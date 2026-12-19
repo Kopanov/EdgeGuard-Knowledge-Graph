@@ -12,17 +12,21 @@ settle_kinds`` with the run start read before the writes, the changed and missin
 touched) and, at random, a build (``compile_kind`` per kind), with partner links added before a build at random.
 
 Faults (``link_compiler_history.Fault``) are injected at random: a failed batch, a refused deletion, a raising
-generator, a failed settle (the levels map unreadable). The snapshots of every pass hold I-snap-1 (a link is its
-pre-pass value, the fresh value or the closed form of its pre-pass value), I-snap-2 after a failure (no link more open
-than fresh) and I-snap-3 in the sync window (a link more open than fresh starts at a node of the settle's visit
-set, and the visit set holds every start node whose item edge the run wrote: golden case GC-OB-window). After a clean
-settle the links of the visited nodes are the fresh value.
+generator, a failed settle (the levels map unreadable), a failed per-run read and a failed settle lookup (2026-12-19,
+S2c review). The snapshots of every pass hold I-snap-1 (a link is its pre-pass value, the fresh value or the closed
+form of its pre-pass value), I-snap-2 after a failure (no link more open than fresh) and I-snap-3 in the sync window (a
+link more open than fresh starts at a node of the settle's visit set, and the visit set holds every start node whose
+item edge the run wrote: golden case GC-OB-window). After a clean settle the links of the visited nodes are the fresh
+value, and no link anywhere is more open than fresh (the pairs a partner link holds left out).
 The scenario ends with a clean build (share 1, no fault). Then: every own link equals the fresh value (hard, every
 field but times); the fresh value equals the Python model (``link_kinds_model`` and ``link_tlp.derive``: Cypher equals
 Python); a second build writes nothing; and a fresh graph of the final world, built once, equals the incremental one
 (incremental equals fresh).
 
-``EDGEGUARD_LINK_MODEL_SCENARIOS`` sets the number of scenarios (per PR: 3; the nightly job: 200). Same guards as
+This is the one history test with an oracle independent of the generators (``link_kinds_model`` and
+``link_tlp.derive``); the fuzz and the slice goal's check 18e compare the graph with the compiler's own debug entry
+(self-consistency). ``EDGEGUARD_LINK_MODEL_SCENARIOS`` sets the number of scenarios (per PR: 6; the nightly job:
+200). Same guards as
 ``tests/test_actor_alias_merge_neo4j.py``.
 """
 
@@ -56,7 +60,7 @@ from family_resolution import resolve_feed_families  # noqa: E402
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
 SEED = 20261219
-SCENARIOS = hist.scenarios("EDGEGUARD_LINK_MODEL_SCENARIOS", 3)
+SCENARIOS = hist.scenarios("EDGEGUARD_LINK_MODEL_SCENARIOS", 6)
 K5, K6, K7 = hist.KINDS
 REFS = [f"alienvault_otx:{i:024x}" for i in range(0x51, 0x56)]  # REFS[4] never has a report node (a missing ref)
 LEVELS = ["white", "white", "green", "amber", "amber+strict", "red", "tlp:AMBER"]
@@ -339,9 +343,13 @@ class _nothing:
 def _fault(rng: random.Random, names: Tuple[str, ...], counts: Dict[str, int]) -> Optional[hist.Fault]:
     if rng.random() >= 0.35:
         return None
-    name = rng.choice(names)
+    kind = rng.choice(hist.KINDS)
+    possible = hist.faults_for(kind, names)
+    if not possible:
+        return None
+    name = rng.choice(possible)
     counts[name] = counts.get(name, 0) + 1
-    return hist.Fault(name, rng.choice(hist.KINDS))
+    return hist.Fault(name, kind)
 
 
 # --------------------------------------------------------------------------- #
@@ -380,12 +388,17 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         result = _settle(client, run_start, step, fault, monkeypatch)
         after = hist.own_links(raw_driver)
         assert hist.snap1(window, after, fresh) == [], ("I-snap-1 settle", fault)
+        held = hist.partner_pairs(raw_driver)
+        if fault is not None and hist.fired(fault, result.results):
+            assert not result.ok, ("a fault that fired fails the settle", fault)
         if not result.ok:
             assert fault is not None, "only an injected fault fails the settle"
-            assert hist.snap2(after, fresh) == [], ("I-snap-2 settle", fault)
+            assert hist.snap2(after, fresh, held) == [], ("I-snap-2 settle", fault)
         else:
             starts = {k: visit[k] | written[k] for k in hist.KINDS}
             assert hist.settled(after, fresh, starts) == [], "the settle gives the build's values"
+            # Anywhere, not only on the visit set (2026-12-19, S2c review): a start node the visit set misses fails.
+            assert hist.snap2(after, fresh, held) == [], "no link more open than fresh after a clean settle"
         if rng.random() < 0.5:
             continue
         # A build, with a partner link added before it at random. A raising generator only after a clean settle with
@@ -394,7 +407,8 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         if rng.random() < 0.25:
             _partner(raw_driver, rng, world, partners)
             added = True
-        names = tuple(f for f in ("batch", "refused", "generator") if f != "generator" or (result.ok and not added))
+        clean = result.ok and not added
+        names = tuple(f for f in ("batch", "refused", "generator", "params") if f in ("batch", "refused") or clean)
         fault = _fault(rng, names, counts)
         pre, fresh = hist.own_links(raw_driver), hist.fresh_links(client)
         with fault.active(client, monkeypatch) if fault else _nothing():
@@ -403,7 +417,7 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         assert hist.snap1(pre, post, fresh) == [], ("I-snap-1 build", fault)
         if not all(r.ok for r in results):
             assert fault is not None, "only an injected fault fails the build"
-            assert hist.snap2(post, fresh) == [], ("I-snap-2 build", fault)
+            assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
     # The clean pass: share 1, no fault. Hard equality with fresh; Cypher equals Python; a second build writes 0.
     hist.clean_settings(monkeypatch)
     assert all(r.ok for r in hist.build(client)), "the clean build"

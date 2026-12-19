@@ -47,6 +47,7 @@ def _wiring_statements() -> Dict[str, str]:
         out[f"touched {name}"] = statement
     for spec in COMPILED:
         out[f"{spec.label} cited"] = lc.visit_cited_statement(spec)
+        out[f"{spec.label} visit feed"] = lc.visit_feed_statement(spec)
         for g in spec.generators:
             out[f"{spec.label} {g.gid}"] = g.body
             for line in g.reads:
@@ -56,6 +57,7 @@ def _wiring_statements() -> Dict[str, str]:
         value = getattr(link_kinds, name)
         if name.endswith("_QUERY") and isinstance(value, str):
             out[name] = value
+    out[f"{lc.get_kind(link_kinds.K6).label} visit created"] = link_kinds.K6_CREATED_MALWARE_LINKS_VISIT
     out["run start"] = lc.RUN_START_QUERY
     return out
 

@@ -1059,7 +1059,8 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in {link_compiler.own_count_statement(k) for k in specs}:
         return [{"own": 0}]
     if s == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
-        return [{"pulses": [], "indicators": 0}]
+        # Shared with check 13b (2026-12-19, S2c review: it reads the records' marks too).
+        return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
         return []
     return None
@@ -2374,6 +2375,28 @@ class TestAttributionFromSingleActorReports:
         assert seen["params"]["feeds"] == ["alienvault_otx", "otx_pulse"]
         assert _check(rep, "campaign_malware_has_evidence")["ok"] is True
 
+    def test_the_marks_are_read_from_the_records_not_the_node_list(self, vfb, monkeypatch):
+        """2026-12-19 (S2c review, build spec S2-3.1): check 13b reads the ``sa`` of the Indicator OTX record entries,
+        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. An entry it
+        cannot parse is skipped: the read is made again over the entries of the entry form."""
+        import canonical_threat_actors
+        import link_records
+
+        seen: List[str] = []
+
+        def post(st, params=None, timeout=180):
+            seen.append(st)
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
+                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`: Caused by: bad entry")
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_TOLERANT_QUERY:
+                assert params == {"entry_re": link_records.ENTRY_FORM}
+                return [{"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}]
+            return _healthy_rows(st, params or {})
+
+        monkeypatch.setattr(vfb, "_post", post)
+        assert vfb._marked_records() == {"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}
+        assert not any("several_actor_pulses" in st for st in seen)
+
     def test_the_pulses_are_step_2ds_union_of_the_actor_nodes_and_the_indicator_marks(self, vfb, monkeypatch):
         """2026-10: the set is the one step 2d uses (``canonical_threat_actors.several_actor_reports``).
         A pulse marked only on indicators counts; a mark is the collector's judgement, taken as it is,
@@ -2384,7 +2407,7 @@ class TestAttributionFromSingleActorReports:
         marks = ["6a189defc88ad66cd0a9d87d", " 6a4fdf500b5e6dffde939998 "]
 
         def marked(st, rows):
-            if st == canonical_threat_actors.INDICATOR_MARKED_REPORTS_QUERY:
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
                 seen["read"] = True
                 return [{"pulses": marks, "indicators": 3}]
             return rows
@@ -2440,11 +2463,13 @@ class TestAttributionFromSingleActorReports:
 
     def test_no_pulse_recorded_on_any_actor_and_no_mark_is_informational(self, vfb, monkeypatch):
         # Nothing to judge: a pass would be vacuous.
+        import canonical_threat_actors
+
         def unrecorded(marks):
             def override(st, rows):
                 if "WITH pid, collect(DISTINCT name) AS names" in st:  # REPORT_ACTORS_QUERY
                     return [{"reports": [], "pulses": 0}]
-                if "UNWIND i.several_actor_pulses AS pid" in st:
+                if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
                     return [{"pulses": marks, "indicators": len(marks)}]
                 return rows
 

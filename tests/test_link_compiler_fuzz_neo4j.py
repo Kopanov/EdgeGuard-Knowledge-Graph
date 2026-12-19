@@ -4,32 +4,52 @@ reference branch's fuzz harness ``l3_reference/fuzz/test_zz_fuzz_neo4j.py``), an
 The writers are the sync's own: MISP attributes as the MISP writer leaves them (``OTX_META``, ``TF_META``,
 ``MITRE_USES_TECHNIQUES`` comments, ``tlp:``, ``threat-actor:`` and ``misp-galaxy:malware`` tags) go through
 ``MISPToNeo4jSync.parse_attribute`` and ``sync_to_neo4j`` (the node writers, ``record_tlps`` and ``link_facts``);
-OTX report records go through ``report_records.build_record``, ``Neo4jClient.merge_reports_batch`` and
-``write_report_links`` (the report phase's writers; the refs it relinked are noted as the phase notes them); a sync
-ends with its settle (``MISPToNeo4jSync._settle_link_tlp``); a build compiles the kinds (``compile_kind`` per kind).
+OTX report records go through ``report_records.build_record``, ``Neo4jClient.merge_reports_batch``, the report phase's
+link pass (``MISPToNeo4jSync._run_report_link_pass``) and its reconcile (``_reconcile_reports``, which deletes the
+report nodes an event no longer lists): the phase itself notes the refs it relinked or deleted, the fuzz notes none;
+a sync ends with its settle (``MISPToNeo4jSync._settle_link_tlp``); a build compiles the kinds (``compile_kind`` per
+kind).
 
 One kind at a time (K5 ``ATTRIBUTED_TO`` Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES``
 Indicator->CVE): each scenario draws the MISP inputs of its kind and a random history of syncs (re-tags, a pulse
 moved, families, pairs and several-actor marks changed, report levels and members changed, reports deleted and back),
 settles and builds, partner links added at random points, and the failure classes of the gate's G1 injected at random
-(a failed batch, a refused deletion, a raising generator, a failed settle). Then, after one clean pass (share 1, no
-fault):
+(a failed batch, a refused deletion, a raising generator, a failed settle; and a failed per-run read and a failed
+settle lookup, 0.8). Each scenario aims at one class (a refusal twice as often, with changes that take inputs away, so
+that its passes have lost links to refuse). A drawn fault counts for G1 only when it made its pass fail
+(``link_compiler_history.fired``), and a fault that fired always fails its pass. The input classes of GAP-13 that
+reach K5-K7 (an attribute deleted in MISP, which the sync does not retract before S4, and an event tag edited) are
+drawn too and counted; a scenario with a deleted attribute asserts 18e = 0 and incremental equals the fresh value of
+the graph's records, not hard equality with a rewrite of the final MISP inputs (GAP-13; S4 moves it to hard
+equality). The node-list class of GAP-13 does not reach K5-K7 (the compiler reads no node list). Then, after one
+clean pass (share 1, no fault):
 
 * incremental equals fresh on every field but times (hard): the final inputs written once and built once, the kinds
   in a shuffled order (a shuffled kind order gives the same graph: GC-P-ORDER);
 * a second build writes no link;
 * the settle gives the build's values: after every clean settle the links of its visited start nodes are the fresh
-  value;
+  value, and no link anywhere is more open than fresh (the pairs a partner link holds left out: a partner link is no
+  record), so a start node the visit set misses is caught where it matters;
 * every partner pair holds the partner link only;
 * after a failure no link is more open than fresh (I-snap-2); every pass holds I-snap-1;
 * check 18e (``link_compiler.check_kind``) reports no defect.
 
-``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 2; the nightly job: 200).
+``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
+
+The round 4, 5 and 6 replays of the L3 fuzz on steps 2d, 9 and 9b are compile-level golden cases (GC-T6, GC-H1,
+GC-I4, GC-EV6004, ``tests/test_link_kinds_neo4j.py`` and ``tests/test_link_kind_k6_neo4j.py``): their final worlds
+are compiled and compared, not replayed as event histories through the settle.
 
 The self-check of the slice goal (``test_the_slice_goal_on_a_graph_the_sync_the_settle_and_the_build_wrote``): on a
 graph the sync, the settle and the build wrote from synthetic MISP records (all three kinds, amber and white, partner
 links, an alias merge), check 18e reports 0 defects for K5-K7 (the gate's G3a) and a second build writes 0 links of
 them (G3b).
+
+The deterministic tests at the end run the same writers (2026-12-19, S2c review): the report phase notes the refs it
+relinked or deleted, and the settle visits a link through them alone; S2-T8 end to end per kind (an amber link and an
+open sibling with a restricted entry; 17z1, 17z2, 18a, 18e and 18f pass); check 13b follows a several-actor mark a
+later record withdraws, as the compiler does; the settle reaches the link of a pair-carrying indicator whose pair is
+dropped, and closes the lookups' superset when K5's per-run read or its lookup fails.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -60,21 +80,24 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 import link_compiler as lc  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
-import report_links as rl  # noqa: E402
 import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
 from canonical_threat_actors import load_canonical_reference  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
+from report_records import ReportRow  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
 SEED = 20261219
-SCENARIOS = hist.scenarios("EDGEGUARD_LINK_FUZZ_SCENARIOS", 5)
+SCENARIOS = hist.scenarios("EDGEGUARD_LINK_FUZZ_SCENARIOS", 20)
 G1_SCENARIOS, G1_PER_CLASS = 200, 20  # the gate's G1: 200 scenarios per kind, each failure class in 20 of them
-# The scenarios each failure class occurred in, per kind (the gate's G1 count); written as JSON to
-# EDGEGUARD_LINK_FUZZ_REPORT when set (the nightly job keeps it).
+# The scenarios each failure class occurred in (a fault that fired: its pass failed), per kind (the gate's G1 count),
+# and those each GAP-13 input class was drawn in; written as JSON to EDGEGUARD_LINK_FUZZ_REPORT when set (the nightly
+# job keeps it).
 OCCURRED: Dict[str, Dict[str, Set[int]]] = {}
+GAP13: Dict[str, Dict[str, Set[int]]] = {}
+GAP13_CLASSES = ("attribute deleted", "event tag edited")
 K5, K6, K7 = hist.KINDS
 SOURCES = ("alienvault_otx", "threatfox", "misp", "nvd", "cisa_ics", "mitre_attck")
 PIDS = [f"{i:024x}" for i in range(0xF1, 0xF5)]
@@ -104,13 +127,15 @@ class Attr:
     kind: str
     value: str
     event: str
-    level: str
+    level: Optional[str]
     meta: Dict[str, Any] = field(default_factory=dict)
     tags: List[str] = field(default_factory=list)
+    event_tags: List[str] = field(default_factory=list)  # the event's own tags (an edited event tlp tag, GAP-13)
 
     def misp(self) -> Dict[str, Any]:
         source = {"otx": "alienvault_otx", "tf_": "threatfox", "mis": None}[self.kind[:3]]
-        tags = ([_tag(source)] if source else []) + [f"tlp:{self.level}"] + list(self.tags)
+        own_level = [f"tlp:{self.level}"] if self.level else []
+        tags = ([_tag(source)] if source else []) + own_level + list(self.tags)
         mtype = {"ind": "domain", "mal": "malware-type", "act": "threat-actor", "cve": "vulnerability"}[self.kind[-3:]]
         comment = ""
         if self.kind in ("otx_ind", "otx_cve"):
@@ -180,7 +205,7 @@ class Inputs:
 
 
 def _event(attr: Attr) -> Dict[str, Any]:
-    return {"id": attr.event, "info": f"EdgeGuard-fuzz-{attr.event}", "Tag": []}
+    return {"id": attr.event, "info": f"EdgeGuard-fuzz-{attr.event}", "Tag": [{"name": t} for t in attr.event_tags]}
 
 
 def _otx_ind_meta(rng: random.Random, kind: link_tlp.Kind) -> Dict[str, Any]:
@@ -276,14 +301,50 @@ class Change:
     attrs: Set[str] = field(default_factory=set)
     pulses: Set[str] = field(default_factory=set)
     deleted: Set[str] = field(default_factory=set)
+    gap13: Set[str] = field(default_factory=set)  # the GAP-13 input classes of this change
+
+
+def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
+    """A change that takes inputs away (so that a pass has lost links for the share guard to judge): a pulse's
+    members emptied, or an attribute's link inputs (pairs, families, tags) dropped, its pulse kept."""
+    if rng.random() < 0.5 and inputs.pulses:
+        pid = rng.choice(sorted(inputs.pulses))
+        pulse = inputs.pulses[pid]
+        pulse.indicators, pulse.cves, pulse.malware, pulse.adversary = [], [], [], ""
+        change.pulses.add(pid)
+        return
+    attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
+    attr.meta = {k: v for k, v in attr.meta.items() if k in ("pulse_id", "pid")}
+    attr.tags = []
+    change.attrs.add(attr.uuid)
 
 
 def _mutate(rng: random.Random, inputs: Inputs, kind: link_tlp.Kind, change: Change) -> None:
+    if rng.random() < 0.08 and len(inputs.attrs) > 1:
+        # GAP-13: an attribute deleted in MISP. The sync does not retract its record before S4, so the graph keeps
+        # it: the change writes nothing.
+        uuid = rng.choice(sorted(inputs.attrs))
+        del inputs.attrs[uuid]
+        change.attrs.discard(uuid)
+        change.gap13.add("attribute deleted")
+        return
+    if rng.random() < 0.08:
+        # GAP-13: the event's tlp tag edited by hand (the attribute's own tag dropped half the time); the sync reads
+        # the event again.
+        attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
+        attr.event_tags = [f"tlp:{rng.choice(LEVELS)}"]
+        if rng.random() < 0.5:
+            attr.level = None
+        change.attrs.add(attr.uuid)
+        change.gap13.add("event tag edited")
+        return
     op = rng.choice(["retag", "retag", "meta", "tags", "pulse_level", "pulse_members", "pulse"])
     if op.startswith("pulse"):
         pid = rng.choice(PIDS)
         if op == "pulse":
-            if pid in inputs.pulses:
+            # The last OTX report is never deleted: a graph without one fails its input health (0.6, the settle
+            # refuses by design), which is no failure class of the gate.
+            if pid in inputs.pulses and len(inputs.pulses) > 1:
                 del inputs.pulses[pid]
                 change.deleted.add(pid)
                 change.pulses.discard(pid)
@@ -367,9 +428,13 @@ def _sync(client) -> rm.MISPToNeo4jSync:
     return sync
 
 
+REPORT_EVENT = "290"  # the MISP event of every fuzz report
+
+
 def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], deleted: List[str]) -> None:
-    """The sync's writes: the attributes' items (one ``sync_to_neo4j``), the changed pulses' report nodes and links,
-    the deleted pulses' report nodes removed (the reconcile); the relinked refs noted."""
+    """The sync's writes: the attributes' items (one ``sync_to_neo4j``), the changed pulses' report nodes, the report
+    phase's link pass over them (``_run_report_link_pass``) and its reconcile (``_reconcile_reports``: the event lists
+    every pulse but the deleted ones). The phase notes the refs it relinked or deleted itself."""
     client = sync.neo4j
     for uuid in attrs:
         attr = inputs.attrs[uuid]
@@ -377,15 +442,13 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
         assert item is not None, attr.kind
         sync.sync_to_neo4j(rm._dedupe_parsed_items([item]))
     _label_all(driver)
-    for pid in deleted:
-        _cypher(driver, "MATCH (r:ThreatReport {record_ref: $ref}) DETACH DELETE r", ref=f"alienvault_otx:{pid}")
     records = [inputs.pulses[pid].record() for pid in pulses if pid in inputs.pulses]
     if records:
         states = {s["record_ref"]: s for s in client.report_node_states() or []}
         rows = [
             rn.node_row(
                 r,
-                misp_event_id="290",
+                misp_event_id=REPORT_EVENT,
                 misp_report_timestamp=1764288000,
                 tlp=r["tlp"],
                 report_tag_tlp=r["tlp"],
@@ -395,12 +458,60 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
         ]
         assert client.merge_reports_batch(rn.THREAT_REPORT, rows, states=states).failed == {}
         _label_all(driver)
-        ctx = rl.load_link_context(client, reference=load_canonical_reference())
-        assert ctx is not None
-        result = client.write_report_links([rl.plan_links(r, ctx, misp_event_ids=["290"]) for r in records])
-        assert not result.failed
+        accepted = [
+            rm.AcceptedReport(
+                record_ref=r["record_ref"],
+                label=rn.THREAT_REPORT,
+                record=r,
+                node=row,
+                event_id=REPORT_EVENT,
+                state=states.get(r["record_ref"]),
+                selected=True,
+                written=True,
+            )
+            for r, row in zip(records, rows, strict=True)
+        ]
+        out = sync._run_report_link_pass(accepted, "full")
+        assert out["errors"] == 0, out
         _label_all(driver)
-    sync._note_report_refs_relinked([f"alienvault_otx:{p}" for p in list(pulses) + list(deleted)])
+    if deleted:
+        _reconcile(sync, client, {f"alienvault_otx:{p}" for p in deleted})
+
+
+def _reconcile(sync, client, gone: Set[str]) -> None:
+    """The report phase's reconcile of the fuzz's event: its listing holds every report node but those of *gone*,
+    which the reconcile deletes (``absent_in_event``)."""
+    states = client.report_node_states() or []
+    listed = tuple(
+        ReportRow(
+            uuid=str(s["uuid"]).lower(),
+            id=None,
+            event_id=REPORT_EVENT,
+            timestamp=None,
+            deleted=False,
+            content=None,
+            tags=None,
+        )
+        for s in states
+        if s.get("record_ref") not in gone
+    )
+    inbox = {
+        REPORT_EVENT: rm.EventReports(
+            event_id=REPORT_EVENT,
+            info=None,
+            orgc=None,
+            event_tags=None,
+            path="view",
+            tags_known=True,
+            listing_complete=True,
+            rows=listed,
+            reads=(),
+            skipped=0,
+        )
+    }
+    errors = int(sync.stats.get("report_errors", 0) or 0)
+    sync._reconcile_reports(inbox, states, "incremental")
+    assert int(sync.stats.get("report_errors", 0) or 0) == errors, "the reconcile deleted the nodes"
 
 
 def _node_uuid(driver, label: str, key: str, value: str) -> Optional[str]:
@@ -435,30 +546,45 @@ def _write_partner(driver, pair: Tuple[link_tlp.Kind, str, str]) -> None:
     )
 
 
-def _fault(rng: random.Random, names: Tuple[str, ...], kind: link_tlp.Kind, n: int) -> Optional[hist.Fault]:
-    if rng.random() >= 0.3:
+def _fault(
+    rng: random.Random, names: Tuple[str, ...], kind: link_tlp.Kind, target: Optional[str] = None
+) -> Optional[hist.Fault]:
+    """A fault for a pass that may suffer *names*: the scenario's *target* class most of the time (each scenario
+    aims at one class, so that every class fires in enough scenarios for G1), now and then another one."""
+    names = hist.faults_for(kind, names)
+    if target in names and rng.random() < 0.6:
+        return hist.Fault(target, kind)
+    if rng.random() >= 0.15 or not names:
         return None
-    fault = hist.Fault(rng.choice(names), kind)
-    OCCURRED.setdefault(lc.get_kind(kind).label, {}).setdefault(fault.name, set()).add(n)
-    return fault
+    return hist.Fault(rng.choice(names), kind)
 
 
-def _settle(sync, client, monkeypatch, fault: Optional[hist.Fault]) -> bool:
-    """The sync's settle, a fault injected; whether it succeeded (no ``link_tlp_errors``)."""
-    with monkeypatch.context() as m:
+def _count(fault: Optional[hist.Fault], results: List[lc.CompileResult], ok: bool, n: int) -> None:
+    """A fault that fired (its pass failed with its stage) counts for G1; it always fails the pass."""
+    if fault is None or not hist.fired(fault, results):
+        return
+    assert not ok, ("a fault that fired fails its pass", fault)
+    OCCURRED.setdefault(lc.get_kind(fault.kind).label, {}).setdefault(fault.name, set()).add(n)
+
+
+def _settle(sync, client, monkeypatch, fault: Optional[hist.Fault]) -> Tuple[bool, List[lc.CompileResult]]:
+    """The sync's settle, a fault injected: whether it succeeded (no ``link_tlp_errors``) and the kinds' results."""
+    captured: List[lc.SettleResult] = []
+    real = lc.settle_kinds
+
+    def settle_kinds(c, levels, **kw):
         if fault is not None and fault.name == "settle":
-            # The settle's compile reads no levels map: every kind closes its visit set (0.8).
-            m.setattr(lc, "settle_kinds", _levels_lost(lc.settle_kinds))
+            levels = None  # the settle's compile reads no levels map: every kind closes its visit set (0.8)
+        result = real(c, levels, **kw)
+        captured.append(result)
+        return result
+
+    with monkeypatch.context() as m:
+        m.setattr(lc, "settle_kinds", settle_kinds)
         with fault.active(client, monkeypatch) if fault is not None and fault.name != "settle" else _nothing():
             sync._settle_link_tlp()
-    return int(sync.stats.get("link_tlp_errors", 0) or 0) == 0
-
-
-def _levels_lost(real):
-    def settle_kinds(client, levels, **kw):
-        return real(client, None, **kw)
-
-    return settle_kinds
+    ok = int(sync.stats.get("link_tlp_errors", 0) or 0) == 0
+    return ok, (captured[0].results if captured else [])
 
 
 class _nothing:
@@ -486,46 +612,63 @@ def _visit(sync, client, driver) -> Dict[link_tlp.Kind, Set[str]]:
 
 def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> None:
     rng = random.Random(SEED * 100 + hist.KINDS.index(kind) * 10_000 + n)
+    label = lc.get_kind(kind).label
+    # Each scenario aims at one failure class; a refusal needs lost links in the pass, so it is aimed at twice as often.
+    classes = hist.faults_for(kind) + ("refused",)
+    target = classes[n % len(classes)]
     inputs = _inputs(rng, kind)
     sync = _sync(client)
     _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
-    assert _settle(sync, client, monkeypatch, None), "the first settle"
+    assert _settle(sync, client, monkeypatch, None)[0], "the first settle"
     assert all(r.ok for r in hist.build(client)), "the first build"
+    gap13: Set[str] = set()
     for _ in range(rng.randint(2, 5)):
         change = Change()
         for _ in range(rng.randint(1, 3)):
             _mutate(rng, inputs, kind, change)
+        if target == "refused":
+            for _ in range(2):
+                _lose(rng, inputs, change)
+        gap13 |= change.gap13
         sync = _sync(client)
         _write(sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted))
         pre, fresh = hist.own_links(raw_driver), hist.fresh_links(client)
         visit = _visit(sync, client, raw_driver)
         written = hist.written_starts(raw_driver, sync._run_start)
-        fault = _fault(rng, hist.FAULTS, kind, n)
-        ok = _settle(sync, client, monkeypatch, fault)
+        fault = _fault(rng, hist.FAULTS, kind, target)
+        ok, results = _settle(sync, client, monkeypatch, fault)
+        _count(fault, results, ok, n)
         post = hist.own_links(raw_driver)
+        held = hist.partner_pairs(raw_driver)
         assert hist.snap1(pre, post, fresh) == [], ("I-snap-1 settle", fault)
         if ok:
-            # The settle gives the build's values on its visit set, which holds every start node the run wrote.
+            # The settle gives the build's values on its visit set, which holds every start node the run wrote, and
+            # leaves no link anywhere more open than fresh (a start node the visit set misses is caught here).
             assert all(written[k] <= visit[k] for k in hist.KINDS), "the settle visits every start node written"
             starts = {k: visit[k] | written[k] for k in hist.KINDS}
             assert hist.settled(post, fresh, starts) == [], "the settle gives the build's values"
+            assert hist.snap2(post, fresh, held) == [], ("no link more open than fresh after a clean settle", fault)
         else:
             assert fault is not None, "only an injected fault fails the settle"
-            assert hist.snap2(post, fresh) == [], ("I-snap-2 settle", fault)
+            assert hist.snap2(post, fresh, held) == [], ("I-snap-2 settle", fault)
         if rng.random() < 0.25:
             _partner(rng, raw_driver, inputs, kind)
             ok = False  # a build that cannot plan keeps the settle's values; a new partner link is a build input
         if rng.random() < 0.5:
-            names = tuple(f for f in ("batch", "refused", "generator") if f != "generator" or ok)
-            fault = _fault(rng, names, kind, n)
+            names = tuple(f for f in ("batch", "refused", "generator", "params") if f in ("batch", "refused") or ok)
+            fault = _fault(rng, names, kind, target)
             pre, fresh = hist.own_links(raw_driver), hist.fresh_links(client)
             with fault.active(client, monkeypatch) if fault else _nothing():
                 results = hist.build(client)
             post = hist.own_links(raw_driver)
+            built = all(r.ok for r in results)
+            _count(fault, results, built, n)
             assert hist.snap1(pre, post, fresh) == [], ("I-snap-1 build", fault)
-            if not all(r.ok for r in results):
+            if not built:
                 assert fault is not None, "only an injected fault fails the build"
-                assert hist.snap2(post, fresh) == [], ("I-snap-2 build", fault)
+                assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
+    for name in gap13:
+        GAP13.setdefault(label, {}).setdefault(name, set()).add(n)
     # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0.
     hist.clean_settings(monkeypatch)
     assert all(r.ok for r in hist.build(client)), "the clean build"
@@ -539,6 +682,10 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
     held = hist.partner_pairs(raw_driver)
     for k, s, e in inputs.partners:
         assert (s, e) in held[k] and (s, e) not in incremental[k], "the pair holds the partner link only"
+    if "attribute deleted" in gap13:
+        # GAP-13: the graph keeps a deleted attribute's record (no retraction before S4), so a rewrite of the final
+        # MISP inputs differs by design; 18e = 0 above is the class's assertion.
+        return
     # Incremental equals fresh: the final inputs written once (attributes in a shuffled order), the kinds built once
     # in a shuffled order.
     _reset(raw_driver)
@@ -561,17 +708,28 @@ def test_s2_t6_fuzz_one_kind_at_a_time(client, raw_driver, monkeypatch, kind, n)
 
 def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
     """After the scenarios (this test runs after them in file order): the count of scenarios each failure class
-    occurred in, per kind, written to ``EDGEGUARD_LINK_FUZZ_REPORT`` when set; at the gate's size (200 per kind) each
-    class occurred in at least 20 scenarios of every kind (G1)."""
-    counts = {k: {f: len(OCCURRED.get(k, {}).get(f, ())) for f in hist.FAULTS} for k in sorted(OCCURRED)}
+    occurred in (a fault that fired: its pass failed with its stage, ``link_compiler_history.fired``), per kind, and
+    those each GAP-13 input class was drawn in, written to ``EDGEGUARD_LINK_FUZZ_REPORT`` when set; at the gate's size
+    (200 per kind) each class of G1 occurred in at least 20 scenarios of every kind (G1)."""
+    counts = {
+        k: {f: len(OCCURRED.get(k, {}).get(f, ())) for f in hist.faults_for(kind)}
+        for kind in hist.KINDS
+        for k in [lc.get_kind(kind).label]
+    }
+    gap13 = {
+        lc.get_kind(kind).label: {c: len(GAP13.get(lc.get_kind(kind).label, {}).get(c, ())) for c in GAP13_CLASSES}
+        for kind in hist.KINDS
+    }
     path = os.getenv("EDGEGUARD_LINK_FUZZ_REPORT")
     if path:
-        Path(path).write_text(json.dumps({"scenarios_per_kind": SCENARIOS, "occurred": counts}, indent=2))
+        Path(path).write_text(
+            json.dumps({"scenarios_per_kind": SCENARIOS, "occurred": counts, "gap13": gap13}, indent=2)
+        )
     if SCENARIOS < G1_SCENARIOS:
         pytest.skip(f"{SCENARIOS} scenarios per kind; the gate's count needs {G1_SCENARIOS}")
-    assert len(counts) == len(hist.KINDS), counts
     for kind, per_class in counts.items():
-        assert all(c >= G1_PER_CLASS for c in per_class.values()), (kind, per_class)
+        assert all(per_class[f] >= G1_PER_CLASS for f in hist.G1_FAULTS), (kind, per_class)
+    assert all(n > 0 for per_class in gap13.values() for n in per_class.values()), gap13
 
 
 # --------------------------------------------------------------------------- #
@@ -618,7 +776,7 @@ def test_the_slice_goal_on_a_graph_the_sync_the_settle_and_the_build_wrote(clien
     sync = _sync(client)
     _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
     _cypher(raw_driver, "MATCH (a:ThreatActor {name: $n}) SET a.source = ['alienvault_otx']", n=synonym)
-    assert _settle(sync, client, monkeypatch, None), "the settle"
+    assert _settle(sync, client, monkeypatch, None)[0], "the settle"
     assert all(r.ok for r in hist.build(client)), "the build"
     for kind in hist.KINDS:
         _partner(rng, raw_driver, inputs, kind)
@@ -650,3 +808,244 @@ def test_the_slice_goal_on_a_graph_the_sync_the_settle_and_the_build_wrote(clien
     for k in hist.KINDS:
         check = lc.check_kind(client, k, {"link_levels": client.read_link_levels()})
         assert check["own"] > 0 and all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
+# The report phase notes the refs it relinked or deleted (0.7.2)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("change", ["members", "deleted"])
+def test_the_report_phase_notes_the_refs_it_relinked_and_deleted(client, raw_driver, monkeypatch, change):
+    """Pulse P lists indicator d0 and CVE c0, whose OTX records cite another pulse Q (both reports exist, so no ref is
+    missing and no record cites P): their K7 link rests on P's report links alone. A run whose report phase rewrites
+    P's members without d0 (the link pass, ``_write_planned_report_links``), or deletes P's node (the reconcile,
+    ``_reconcile_reports``), is seen by the settle only through the refs the phase noted: the link goes at that
+    settle."""
+    p, q = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    for what, value in (("otx_ind", DOMAINS[0]), ("otx_cve", CVES[0])):
+        attr = Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), "white", {"pulse_id": q})
+        inputs.attrs[attr.uuid] = attr
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    inputs.pulses[q] = Pulse(q, "white", indicators=[DOMAINS[3]])
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+    assert _settle(sync, client, monkeypatch, None)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert len(hist.own_links(raw_driver)[K7]) == 1, "the report join links d0 and c0"
+    sync = _sync(client)
+    if change == "members":
+        inputs.pulses[p].indicators = [DOMAINS[3]]
+        _write(sync, raw_driver, inputs, [], [p], [])
+    else:
+        del inputs.pulses[p]
+        _write(sync, raw_driver, inputs, [], [], [p])
+    assert f"alienvault_otx:{p}" in sync.__dict__.get("_report_refs_relinked", set()), "the phase noted P"
+    assert hist.written_starts(raw_driver, sync._run_start)[K7] == set(), "no item edge was written"
+    ok, results = _settle(sync, client, monkeypatch, None)
+    assert ok
+    assert hist.own_links(raw_driver)[K7] == {}, "the settle visited d0 through P"
+    assert hist.written(hist.build(client)) == 0, "the settle's values equal the next build's"
+
+
+# --------------------------------------------------------------------------- #
+# S2-T8 through the sync: amber end to end per kind, with an open sibling
+# --------------------------------------------------------------------------- #
+
+# The acceptance checks S2-T8 names. 18b judges curated claims and 18c the two OTX technique kinds: neither reaches
+# K5-K7, so they must only not fail; the others judge the open sibling link or the amber one and must pass.
+S2_T8_JUDGED = {
+    "17z1": "feed_links_rest_on_an_open_record",
+    "17z2": "source_refs_name_open_records_only",
+    "18a": "restricted_lists_well_formed",
+    "18e": "links_match_their_records",
+    "18f": "link_inputs_well_formed",
+}
+S2_T8_NOT_JUDGED = {"18b": "curated_claim_levels", "18c": "feed_link_levels_follow_records"}
+
+
+def _s2_t8_inputs(kind: link_tlp.Kind) -> Inputs:
+    """An amber pulse naming pair 0 of the kind's ends, a white pulse naming pair 1, and a second amber pulse naming
+    pair 1 too, with OTX attributes at their pulse's level citing it: one amber link and one open sibling that carries
+    a restricted entry (the link 17z1 and 17z2 judge)."""
+    inputs = Inputs()
+    amber, white, amber2 = PIDS[1], PIDS[0], PIDS[2]
+
+    def add(what: str, value: str, level: str, pid: str) -> None:
+        meta = {"pulse_id": pid} if what in ("otx_ind", "otx_cve") else {"pid": pid}
+        attr = Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), level, meta)
+        inputs.attrs[attr.uuid] = attr
+
+    for i, (pid, level) in enumerate(((amber, "amber"), (white, "white"))):
+        if kind == K5:
+            add("otx_mal", FAMILIES[i], level, pid)
+            add("otx_act", ACTORS[i], level, pid)
+        elif kind == K6:
+            add("otx_ind", DOMAINS[i], level, pid)
+            add("otx_mal", FAMILIES[i], level, pid)
+        else:
+            add("otx_ind", DOMAINS[i], level, pid)
+            add("otx_cve", CVES[i], level, pid)
+    for i, (pid, level) in enumerate(((amber, "amber"), (white, "white"), (amber2, "amber"))):
+        pulse, j = Pulse(pid, level), min(i, 1)
+        if kind == K5:
+            pulse.malware, pulse.adversary = [FAMILIES[j]], ACTORS[j]
+        elif kind == K6:
+            pulse.indicators, pulse.malware = [DOMAINS[j]], [FAMILIES[j]]
+        else:
+            pulse.indicators, pulse.cves = [DOMAINS[j]], [CVES[j]]
+        inputs.pulses[pid] = pulse
+    return inputs
+
+
+@pytest.mark.parametrize("kind", hist.KINDS, ids=["K5", "K6", "K7"])
+def test_s2_t8_amber_end_to_end_through_the_sync_the_settle_and_the_build(client, raw_driver, monkeypatch, kind):
+    """S2-T8 (GC-P-AMBER) on the real writers: the MISP attributes and the OTX reports of two amber pulses and a white
+    one (``_s2_t8_inputs``) go through the sync (``parse_attribute``, ``sync_to_neo4j``, the report phase's link
+    pass), its settle and the build. The amber pair's link holds no amber ref in ``source_refs`` (only
+    ``restricted_refs``), the white one is open with the second amber pulse as its restricted entry, the build after
+    the settle writes nothing, and 17z1, 17z2, 18a, 18e and 18f pass on the graph (18b and 18c judge no link of K5-K7:
+    not False)."""
+    inputs = _s2_t8_inputs(kind)
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+    ok, _results = _settle(sync, client, monkeypatch, None)
+    assert ok, "the settle"
+    settled = hist.own_links(raw_driver)[kind]
+    assert hist.written(hist.build(client)) == 0, "the build after the settle writes nothing"
+    links = hist.own_links(raw_driver)[kind]
+    assert links == settled and len(links) == 2, links
+    amber_ref, white_ref = f"alienvault_otx:{PIDS[1]}", f"alienvault_otx:{PIDS[0]}"
+    amber2_ref = f"alienvault_otx:{PIDS[2]}"
+    by_level = {str(p.get("tlp") or "clear").lower(): p for p in links.values()}
+    assert set(by_level) == {"amber", "clear"}, sorted(by_level)
+    amber_link, open_link = by_level["amber"], by_level["clear"]
+    assert amber_ref not in (amber_link.get("source_refs") or [])
+    assert f"amber|{amber_ref}" in (amber_link.get("restricted_refs") or [])
+    assert (open_link.get("source_refs"), open_link.get("restricted_refs")) == ([white_ref], [f"amber|{amber2_ref}"])
+    for other in set(hist.KINDS) - {kind}:
+        assert hist.own_links(raw_driver)[other] == {}, "no other kind's link"
+    vfb = _vfb()
+
+    def post(statement: str, p: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, p or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    rep = vfb.Report()
+    vfb._link_level_checks(rep)
+    checks = {c["check"]: c for c in rep.checks}
+    for number, name in S2_T8_JUDGED.items():
+        assert checks[name]["ok"] is True, (number, copy.deepcopy(checks[name]))
+    for number, name in S2_T8_NOT_JUDGED.items():
+        assert checks[name]["ok"] is not False, (number, copy.deepcopy(checks[name]))
+
+
+# --------------------------------------------------------------------------- #
+# Check 13b reads the records' several-actor marks (S2-3.1)
+# --------------------------------------------------------------------------- #
+
+
+def test_13b_follows_a_withdrawn_several_actor_mark_as_the_compiler_does(client, raw_driver, monkeypatch):
+    """Indicator d1's OTX record marks pulse P as naming several actors (``sap``); P's report and the actors' records
+    name turla alone, and indicator d0 states the pair fuzzfam-a::turla::P. A later run re-syncs d1 without the mark:
+    the records no longer mark P (the node list ``several_actor_pulses`` keeps it: it only grows), so the settle writes
+    fuzzfam-a -> turla citing P, and check 13b, reading the records as the compiler does, passes on it."""
+    p = PIDS[0]
+    inputs = Inputs()
+
+    def add(what: str, value: str, meta: Dict[str, Any]) -> Attr:
+        attr = Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), "white", meta)
+        inputs.attrs[attr.uuid] = attr
+        return attr
+
+    add("otx_mal", FAMILIES[0], {"pid": p})
+    add("otx_act", ACTORS[0], {"pid": p})
+    add("otx_ind", DOMAINS[0], {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
+    marked = add("otx_ind", DOMAINS[1], {"pulse_id": p, "sap": [p]})
+    inputs.pulses[p] = Pulse(p, "white", malware=[FAMILIES[0]], adversary=ACTORS[0])
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+    assert _settle(sync, client, monkeypatch, None)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "P names several actors: no attribution"
+    marked.meta = {"pulse_id": p}
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, [marked.uuid], [], [])
+    assert _settle(sync, client, monkeypatch, None)[0]
+    links = hist.own_links(raw_driver)[K5]
+    assert [v.get("source_refs") for v in links.values()] == [[f"alienvault_otx:{p}"]], "the settle wrote the link"
+    assert hist.written(hist.build(client)) == 0
+    (row,) = _cypher(raw_driver, "MATCH (i:Indicator {value: $v}) RETURN i.several_actor_pulses AS l", v=DOMAINS[1])
+    assert p in (row["l"] or []), "the node list keeps the withdrawn mark"
+    vfb = _vfb()
+
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    assert vfb._marked_records().get("pulses") == [], "the records mark no pulse"
+    rep = vfb.run_checks(False, False)
+    (check,) = [c for c in rep.checks if c["check"] == "attribution_from_single_actor_reports"]
+    assert check["ok"] is True and check["detail"]["links"] == 1, copy.deepcopy(check)
+    assert check["detail"]["pulses_marked_on_indicators"] == 0
+    # The node list's set would fail the same graph (the check's old read).
+    (old,) = post(
+        vfb.ATTRIBUTION_CHECK_QUERY,
+        {"several": [p], "otx_ref_prefix": vfb.OTX_REPORT_REF_PREFIX, "feeds": list(vfb.REPORT_ATTRIBUTION_FEEDS)},
+    )
+    assert old["resting_on_several_actor_reports"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# The settle reaches a pair-carrying indicator's link whatever the run did to it (0.7.2, 0.8)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("case", ["pair dropped", "re-tagged red, per-run read fails", "re-tagged red, lookup fails"])
+def test_the_settle_reaches_the_link_of_a_pair_carrying_indicator(client, raw_driver, monkeypatch, case):
+    """fuzzfam-a -> turla rests on indicator d0's OTX pair fuzzfam-a::turla::P (white). A later run re-syncs d0:
+
+    * without the pair (``pa`` dropped; P still its pulse): no pair-table row names d0 any more, but P is one of the
+      touched indicator's pulses, so the settle visits the link that cites P and deletes it;
+    * re-tagged red while K5's per-run read fails (the canonical reference or the pair table unreadable), or while its
+      lookup fails: the kind fails and closes the superset of its visit set it can read without those values (every
+      own link with an OTX assertion), so no link stays more open than fresh (I-snap-2)."""
+    p = PIDS[0]
+    inputs = Inputs()
+
+    def add(what: str, value: str, meta: Dict[str, Any]) -> Attr:
+        attr = Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), "white", meta)
+        inputs.attrs[attr.uuid] = attr
+        return attr
+
+    add("otx_mal", FAMILIES[0], {"pid": p})
+    add("otx_act", ACTORS[0], {"pid": p})
+    carrier = add("otx_ind", DOMAINS[0], {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
+    inputs.pulses[p] = Pulse(p, "white")
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+    assert _settle(sync, client, monkeypatch, None)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K5].values()
+    assert before.get("source_refs") == [f"alienvault_otx:{p}"] and not before.get("tlp"), before
+    fault = None
+    if case == "pair dropped":
+        carrier.meta = {"pulse_id": p}
+    else:
+        carrier.level = "red"
+        fault = hist.Fault("params" if "per-run" in case else "lookup", K5)
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, [carrier.uuid], [], [])
+    fresh = hist.fresh_links(client)
+    ok, results = _settle(sync, client, monkeypatch, fault)
+    post = hist.own_links(raw_driver)
+    assert hist.snap2(post, fresh) == [], "no link more open than fresh"
+    if fault is None:
+        assert ok and post[K5] == {} and fresh[K5] == {}, "the settle deleted the link no record states"
+    else:
+        assert not ok and hist.fired(fault, results), "the kind failed"
+        (closed,) = post[K5].values()
+        assert not closed.get("source_refs") and closed.get("tlp"), "the link took the closed form"

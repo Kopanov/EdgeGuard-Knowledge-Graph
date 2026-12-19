@@ -162,8 +162,8 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 
 # 2026-12-19 (S2b, build spec S2-3.1, 0.5.5): the same marks read from the records, for the link compiler's K5
 # (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
-# only removes an attribution). No node list is read. Build step 2d keeps ``INDICATOR_MARKED_REPORTS_QUERY`` until
-# slice S2c replaces it with the compiler. One row always: ``pulses`` and ``indicators``.
+# only removes an attribution). No node list is read. Check 13b reads it too (2026-12-19, S2c review): the node list
+# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
 def indicator_marked_records_query(tolerant: bool = False) -> str:
     """``INDICATOR_MARKED_RECORDS_QUERY``; *tolerant* (2026-12-19, S2c): the entries of ``link_records.ENTRY_FORM``
     only (``$entry_re``), the read after the plain one failed on an entry it could not parse."""

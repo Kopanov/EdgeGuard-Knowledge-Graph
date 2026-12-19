@@ -224,3 +224,35 @@ def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_drive
         assert lc.merge_close_part(label) in statements.compiled_close
     assert [s.label for s in lc.merged_kinds("ThreatActor")] == [lc.get_kind(K5).label]
     assert [s.label for s in lc.merged_kinds("Malware")] == [lc.get_kind(K5).label, lc.get_kind(K6).label]
+
+
+def test_a_canonical_own_link_that_yields_at_the_merge_is_deleted_counted_and_logged(
+    client, raw_driver, monkeypatch, caplog
+):
+    """A partner link kazuar -> snake beside the own link kazuar -> turla: at the merge of snake into turla the
+    canonical's own link yields (O-C8) and is deleted before ``mergeNodes``, whatever the share guard says (here 0,
+    which would close a stale link, not delete it). The deletion is counted (``link_canonical_deleted``) and logged at
+    WARNING with counts only (2026-12-19, S2c review: whether the share guard should hold it is an owner question)."""
+    build(raw_driver, _alias_world())
+    compile_(client, K5)
+    _run(
+        raw_driver,
+        f"MATCH (m:Malware:{LABEL} {{uuid: 'm1'}})-[r:ATTRIBUTED_TO]->(a:ThreatActor:{LABEL} {{uuid: 'a2'}}) DELETE r "
+        "WITH DISTINCT 1 AS one "
+        f"MATCH (m:Malware:{LABEL} {{uuid: 'm1'}}), (a:ThreatActor:{LABEL} {{uuid: 'a2'}}) "
+        "CREATE (m)-[:ATTRIBUTED_TO {source: 'partner'}]->(a)",
+    )
+    monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0")
+    seen = _between_merge_and_compile(monkeypatch, (K5,))
+    with caplog.at_level("INFO", logger="enrichment_jobs"):
+        res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert (res["merged"], res["errors"]) == (1, 0)
+    assert seen[K5] == {}, "the canonical's own link was deleted before the merge"
+    assert res["link_canonical_deleted"] == 1
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "enrichment_jobs" and r.levelname == "WARNING" and "canonical" in r.getMessage()
+    ]
+    assert len(warnings) == 1 and "EDGEGUARD_LINK_REMOVAL_MAX_SHARE" in warnings[0], warnings
+    assert "kazuar" not in warnings[0] and "turla" not in warnings[0]

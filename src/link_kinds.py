@@ -578,15 +578,23 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     return {"k5_pairs": pairs, "k5_several_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several]}
 
 
-# The settle's lookups of K5 (0.5.10, 0.7.2; 2026-12-19, S2c). The pulse ids the touched actors' OTX edges cite, and
-# the several-actor marks (``sa``) of the touched indicators' OTX records: with the OTX reports the run relinked, the
-# pids whose several-actor judgement may have changed.
-K5_ACTOR_PIDS_QUERY = (
-    "UNWIND $lc_ids AS _id MATCH (t:ThreatActor) WHERE elementId(t) = _id "
-    "MATCH (t)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) "
-    "UNWIND " + native_as_list("sf.source_refs") + " AS ref WITH toString(ref) AS ref WHERE ref STARTS WITH $prefix "
-    "RETURN collect(DISTINCT substring(ref, size($prefix))) AS pids"
-)
+# The settle's lookups of K5 (0.5.10, 0.7.2; 2026-12-19, S2c). The pulse ids the touched actors' and the touched
+# indicators' OTX edges cite, and the several-actor marks (``sa``) of the touched indicators' OTX records: with the OTX
+# reports the run relinked, the pids whose pairs and several-actor judgement may have changed. The touched indicators'
+# own pulse ids are affected too (2026-12-19, S2c review): a record that drops a pair (``pp``) or a mark (``sa``) of
+# one of its pulses names no row of the pair table any more, and the links that pair stated cite that pulse.
+def _otx_pids_query(label: str) -> str:
+    """The OTX pulse ids the OTX item edges of the *label* nodes ``$lc_ids`` cite (their ``source_refs``)."""
+    return (
+        f"UNWIND $lc_ids AS _id MATCH (t:{label}) WHERE elementId(t) = _id "
+        "MATCH (t)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) "
+        "UNWIND " + native_as_list("sf.source_refs") + " AS ref WITH toString(ref) AS ref "
+        "WHERE ref STARTS WITH $prefix RETURN collect(DISTINCT substring(ref, size($prefix))) AS pids"
+    )
+
+
+K5_ACTOR_PIDS_QUERY = _otx_pids_query("ThreatActor")
+K5_INDICATOR_PIDS_QUERY = _otx_pids_query("Indicator")
 K5_MARKED_PIDS_QUERY = (
     "UNWIND $lc_ids AS _id MATCH (t:Indicator) WHERE elementId(t) = _id "
     "MATCH (t)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
@@ -638,24 +646,34 @@ def _names(client: Any, ids: List[str]) -> List[str]:
     return sorted(names)
 
 
-def k5_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any]) -> List[str]:
+def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
     """K5's start nodes the settle reaches through lookups (0.5.10, 0.7.2): the malware of the pair-table rows that name
     a touched indicator, a touched or created actor, or an affected pid; for each affected pid, the ends of its report's
     ``REPORTS_MALWARE`` links, the malware whose OTX records cite it and the start nodes of own links that cite its
     ref; the malware whose facts name a created actor. The affected pids: those of the OTX reports the run relinked or
-    whose level changed, those the touched actors' OTX edges cite and the ``sa`` marks of the touched indicators. Raises
-    on a failed read."""
+    whose level changed, those the touched actors' and the touched indicators' OTX edges cite and the ``sa`` marks of
+    the touched indicators.
+
+    *values* None (the per-run values could not be read, 0.8; 2026-12-19, S2c review): no pair table. In its place,
+    when the run touched an indicator or an actor, the start nodes of every own link that carries an OTX assertion
+    (``link_compiler.visit_feed_statement``): every pair-table row is an OTX assertion, so the kind closes every link
+    a touched record could have stated, a pair without a pulse id included. Raises on a failed read."""
     indicators = sorted(touched.of("Indicator"))
     actors = touched.of("ThreatActor", created=True)
     created = sorted(touched.created.get("ThreatActor", frozenset()))
     pids = {ref[len(OTX_REPORT_REF_PREFIX) :] for ref in touched.report_refs if ref.startswith(OTX_REPORT_REF_PREFIX)}
     pids.update(_pids(client, K5_ACTOR_PIDS_QUERY, sorted(touched.of("ThreatActor"))))
+    pids.update(_pids(client, K5_INDICATOR_PIDS_QUERY, indicators))
     pids.update(_pids(client, K5_MARKED_PIDS_QUERY, indicators))
     indicator_set = set(indicators)
     out: set = set()
-    for malware, rows in (values.get("k5_pairs") or {}).items():
-        if any(r.get("i") in indicator_set or r.get("a") in actors or r.get("pid") in pids for r in rows):
-            out.add(str(malware))
+    if values is None:
+        if indicators or actors:
+            out.update(_ids(client, lc.visit_feed_statement(lc.get_kind(K5)), {"lc_feed": OTX}))
+    else:
+        for malware, rows in (values.get("k5_pairs") or {}).items():
+            if any(r.get("i") in indicator_set or r.get("a") in actors or r.get("pid") in pids for r in rows):
+                out.add(str(malware))
     if pids:
         refs = sorted(OTX_REPORT_REF_PREFIX + p for p in pids)
         out.update(_ids(client, K5_PID_MALWARE_QUERY, {"refs": refs, "otx": OTX}))
@@ -943,12 +961,24 @@ K6_CREATED_MALWARE_QUERY = k6_created_malware_query()
 K6_CREATED_MALWARE_TOLERANT_QUERY = k6_created_malware_query(tolerant=True)
 
 
-def k6_visit_lookup(client: Any, touched: lc.Touched, values: Mapping[str, Any]) -> List[str]:
+# The start nodes of the own K6 links that end at the created malware ``$lc_ids`` (the lookup's superset without the
+# per-run values).
+K6_CREATED_MALWARE_LINKS_VISIT = (
+    "UNWIND $lc_ids AS _id MATCH (m:Malware) WHERE elementId(m) = _id "
+    "MATCH (n:Indicator)-[:INDICATES {edgeguard_managed: true}]->(m) RETURN DISTINCT elementId(n) AS id"
+)
+
+
+def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
     """K6's start nodes for the Malware nodes created in the run (0.5.10): ``K6_CREATED_MALWARE_QUERY``, run only when
-    the run created one. Raises on a failed read."""
+    the run created one. *values* None (the per-run values could not be read, 0.8): the start nodes of the own links
+    that end at a created malware (no link the run's records could have stated is older than its end node). Raises on
+    a failed read."""
     created = sorted(touched.created.get("Malware", frozenset()))
     if not created:
         return []
+    if values is None:
+        return _ids(client, K6_CREATED_MALWARE_LINKS_VISIT, {"lc_ids": created})
     rows = lc._run(client, END_NAMES_QUERY, {"lc_ids": created})
     names = sorted({str(r["name"]) for r in rows if r.get("name")})
     fact_names = sorted({str(x) for r in rows for x in [r.get("name"), *(r.get("aliases") or [])] if x})

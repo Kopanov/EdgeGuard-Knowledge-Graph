@@ -23,6 +23,7 @@ writes holds the test label, and it deletes them.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import importlib.util
 import logging
@@ -318,10 +319,11 @@ def test_s2_t13_k5_when_only_the_actor_s_otx_record_is_re_tagged_the_malware_is_
     assert compile_(client, K5).stats["written"] == 0, "the settle's values equal the next build's"
 
 
-def test_s2_t13_k5_when_a_pulse_joins_the_several_actor_set(client, raw_driver):
+def test_s2_t13_k5_when_a_pulse_joins_the_several_actor_set(client, raw_driver, monkeypatch):
     """The pulse pair kazuar::turla of W (g2d) holds while W names one actor; an indicator's OTX record in this run
     marks W as naming several actors (``sa``), and the settle visits the malware through K5's lookup: the link goes.
-    Without the lookup (no per-run values) the visit set does not hold the malware."""
+    Without the lookup the visit set does not hold the malware; without the per-run values the lookup reads its
+    superset (2026-12-19, S2c review: every own link with an OTX assertion), which holds it."""
     world = k57t.pair_world()
     for u in ("m1", "a1"):
         world.nodes[u].edges.append(Edge(OTX, records=[record("71", "white")]))
@@ -337,7 +339,11 @@ def test_s2_t13_k5_when_a_pulse_joins_the_several_actor_set(client, raw_driver):
     _set_records(raw_driver, "i2", record("73", "white", [W], sa=[pid(W)]))
     touched = lc.read_touched(client, [lc.get_kind(K5)], start)
     malware = {r["id"] for r in _run(raw_driver, f"MATCH (m:Malware:{LABEL}) RETURN elementId(m) AS id")}
-    assert not malware & set(lc.visit_set(client, K5, touched, None)), "no path reaches it without the lookup"
+    spec = lc.get_kind(K5)
+    with monkeypatch.context() as m:
+        m.setitem(lc._REGISTRY, spec.kind, dataclasses.replace(spec, visit_lookup=None))
+        assert not malware & set(lc.visit_set(client, K5, touched, None)), "no path reaches it without the lookup"
+    assert malware <= set(lc.visit_set(client, K5, touched, None)), "the superset without the values holds it"
     values = link_kinds.read_k5_params(client)
     assert malware <= set(lc.visit_set(client, K5, touched, values))
     result = settle(client, start)
@@ -523,7 +529,9 @@ def test_s2_t16_one_line_per_kind_and_pass_with_its_seconds_and_no_sentinel(clie
     loggers = ("link_compiler", "link_kinds", "build_relationships", "run_misp_to_neo4j", "neo4j_client")
     for name in loggers:
         caplog.set_level(logging.DEBUG, logger=name)
+    caplog.set_level(logging.INFO, logger="neo4j.notifications")
     assert logging.getLogger("neo4j").getEffectiveLevel() > logging.DEBUG, "the driver logger stays above DEBUG"
+    caplog.clear()  # the world's own writes (the test's statements, not the compiler's) are not judged
     result = settle(client, start)
     failures, _stats = build_step(client)
     assert result.ok and failures == 0
@@ -536,13 +544,12 @@ def test_s2_t16_one_line_per_kind_and_pass_with_its_seconds_and_no_sentinel(clie
     assert got == expected, lines
     for line in lines:
         assert re.search(r"; \d+\.\d s \(plan \d+\.\d s\)$", line), line
+    # 2026-12-19 (S2c review, follow-up f): no driver notification at all, so no statement text in the log (the
+    # levels map, the input-health reads and the compiler's statements run in the compiler's session settings).
+    assert [r.getMessage()[:80] for r in caplog.records if r.name.startswith("neo4j.notifications")] == []
     for rec in caplog.records:
         message = rec.getMessage()
         assert not any(s in message for s in SENTINELS), message
-        if rec.name.startswith("neo4j"):
-            # The driver's own notice of a label or type the database does not hold yet quotes the statement, whose
-            # Cypher holds the entry separator as a literal (2026-12-19, S2c: seen on an empty database).
-            continue
         assert "|" not in message, "no entry text"
 
 
@@ -573,6 +580,39 @@ def test_a_held_link_keeps_its_closed_form_and_updated_at_from_pass_to_pass(clie
 # --------------------------------------------------------------------------- #
 
 UNKNOWN_KEY = "lc_wiring_never_written_key"
+
+
+def test_the_input_health_and_levels_reads_raise_no_unrecognized_notification(client, raw_driver, caplog, monkeypatch):
+    """2026-12-19 (S2c review, follow-up f): the reads every pass makes besides its statements (the levels map, the
+    stored report phase result, a feed's refs, the changed report nodes) open their sessions in the compiler's session
+    settings, so a key a graph holds only after a failed report phase (``report_phase_failed_at``) or a label it does
+    not hold yet gets no notification and the driver logs no statement."""
+    import neo4j_client
+
+    opened: List[Dict[str, Any]] = []
+
+    class Recording:
+        def __init__(self, driver: Any) -> None:
+            self._driver = driver
+
+        def session(self, **kwargs: Any) -> Any:
+            opened.append(kwargs)
+            return self._driver.session(**kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._driver, name)
+
+    caplog.set_level(logging.INFO, logger="neo4j.notifications")
+    monkeypatch.setattr(client, "driver", Recording(client.driver))
+    client.read_link_levels()
+    client.read_report_phase_failed()
+    for feed in link_tlp.REPORT_FEEDS:
+        client.report_feed_has_refs(feed)
+    client.read_link_tlp_changed()
+    assert len(opened) == 3 + len(link_tlp.REPORT_FEEDS)
+    disabled = neo4j_client.COMPILER_SESSION_CONFIG["notifications_disabled_categories"]
+    assert all(kw.get("notifications_disabled_categories") == disabled for kw in opened), opened
+    assert [r.getMessage()[:80] for r in caplog.records if r.name.startswith("neo4j")] == []
 
 
 def test_run_strict_raises_no_unrecognized_notification(client, raw_driver, caplog):

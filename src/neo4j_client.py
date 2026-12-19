@@ -3709,7 +3709,10 @@ class Neo4jClient:
         error (``run`` would answer a terminal error with no rows, which reads as "no level")."""
         if not self.driver:
             raise RuntimeError("no connection to Neo4j")
-        with self.driver.session() as session:
+        # 2026-12-19 (S2c review): the session settings of the compiler (``COMPILER_SESSION_CONFIG``): the settle and
+        # the build read the map in every pass, and a key or label the graph does not hold yet would log the whole
+        # statement.
+        with self.driver.session(**COMPILER_SESSION_CONFIG) as session:
 
             def _run(query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
                 return [dict(record) for record in session.run(query, params, timeout=NEO4J_READ_TIMEOUT)]
@@ -3740,10 +3743,13 @@ class Neo4jClient:
         self, query: str, params: Optional[Dict[str, Any]] = None, *, session_config: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
         """The records of one read, raising on any error (2026-11-29: the settler's reads; ``run`` answers an error
-        with no rows)."""
+        with no rows). 2026-12-19 (S2c review): in the compiler's session settings (``COMPILER_SESSION_CONFIG``) unless
+        *session_config* names others: the settle's and the build's input-health reads (``read_report_phase_failed``,
+        ``report_feed_has_refs``, ``read_link_tlp_changed``) read a key the graph holds only after a failed report phase
+        (``report_phase_failed_at``), and the driver would log each such notification with the statement."""
         if not self.driver:
             raise RuntimeError("no connection to Neo4j")
-        with self.driver.session(**(session_config or {})) as session:
+        with self.driver.session(**(COMPILER_SESSION_CONFIG if session_config is None else session_config)) as session:
             return [dict(record) for record in session.run(query, params or {}, timeout=NEO4J_READ_TIMEOUT)]
 
     def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:

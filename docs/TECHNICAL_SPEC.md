@@ -141,7 +141,7 @@ The `CVE` node as EdgeGuard writes it (`merge_cve`); the ResilMesh view of the s
   // OTX pulse names on the node (the link compiler reads the same values from the OTX record entries, pf / pp / sa, not from these lists)
   pulse_malware_families: LIST,      // malware families named by the OTX pulse(s) that listed the IOC, without an ATT&CK software id suffix
   pulse_malware_actor_pairs: LIST,   // "family::adversary::pulse" pairs named by the same pulse, the family without the suffix
-  several_actor_pulses: LIST,        // The OTX pulses that listed the IOC and that the OTX collector judged, with the canonical threat-actor reference, to name several actors (OTX_META.sap; a judgement by name without it, OTX_META.sapn, is not stored); the link compiler attributes nothing from such a pulse
+  several_actor_pulses: LIST,        // The OTX pulses that listed the IOC and that the OTX collector judged, with the canonical threat-actor reference, to name several actors (OTX_META.sap; a judgement by name without it, OTX_META.sapn, is not stored); kept for reading only: it only grows, and the link compiler and check 13b read the marks from the OTX records (SOURCED_FROM.record_tlps), so a withdrawn mark stops counting
   // Not set by the sync: domain and hostnames (written only from an item that carries them; no MISP record
   // carries them). abuse_categories is not written (no MISP key holds it): absent on a rebuilt graph; neither
   // GraphQL nor the REST graph view returns it.
@@ -1192,7 +1192,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Link compiler (S2c): `ATTRIBUTED_TO` and both `INDICATES` rows name the link compiler (the sync's settle and build step 2d) as their writer and the fields of `link_tlp.derive`; the sync path and the per-pulse caps are gone; the node's pulse lists are no longer read by a link writer.
+- 2026-12-19 — Link compiler (S2c): `Indicator.several_actor_pulses` is no longer read by a link writer or check (the records' marks are). `ATTRIBUTED_TO` and both `INDICATES` rows name the link compiler (the sync's settle and build step 2d) as their writer and the fields of `link_tlp.derive`; the sync path and the per-pulse caps are gone; the node's pulse lists are no longer read by a link writer.
 - 2026-12-19 — Link records (S1b): `SOURCED_FROM.record_tlps` on the item edges; their events, refs, zones and `tlp` follow the entries. `SOURCED_FROM.link_facts` (internal, never exported, like `record_tlps`) and the curated claim edge's shape. Node schema: `Malware` and `ThreatActor` list `pulse_ids` and `reported_techniques` (build step 1c); `ThreatActor` also `uses_malware`, `uses_tools` and `merged_from`.
 - 2026-11-30 — Relationship schema: the `otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` links come from the report links of one OTX report (not `reported_techniques`) and, with steps 5 and 6, carry the restricted lists, `attribute_tlp` and `tlp`.
 - 2026-11-29 — Relationship schema: a link built from records keeps its open and restricted assertions apart; new link properties `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `attribute_tlp` and `tlp`, `SOURCED_FROM.tlp`, and the report node key `link_tlp_settled`; a curated claim's level goes to `claim_tlps` (every link a claim touched carried the package's level in `tlp`). "Restricted links" names the links that carry a level: a link the sync writes carries the least level of its assertions, the links the relationship build derives set none of their own yet.

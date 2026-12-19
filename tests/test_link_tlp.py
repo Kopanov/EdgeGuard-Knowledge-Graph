@@ -1073,7 +1073,7 @@ class TestSettlerRun:
         )
         assert stats["link_tlp_missing_refs"] == {"alienvault_otx": 1, "cisa_ics": 0}
         assert (
-            "[LINK-TLP] settled 5 link(s); 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
+            "[LINK-TLP] settled 5 link(s) over 0 kinds; 0 nodes visited; 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
             "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed); "
             "0 report-feed row(s) without a ref (attribute level)"
         ) in caplog.text

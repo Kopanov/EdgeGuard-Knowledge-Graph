@@ -277,7 +277,8 @@ from campaign_evidence import (  # noqa: E402
 )
 from canonical_threat_actors import (  # noqa: E402
     ATTRIBUTION_CHECK_QUERY,
-    INDICATOR_MARKED_REPORTS_QUERY,
+    INDICATOR_MARKED_RECORDS_QUERY,
+    INDICATOR_MARKED_RECORDS_TOLERANT_QUERY,
     OTX_REPORT_REF_PREFIX,
     REPORT_ACTORS_QUERY,
     REPORT_ATTRIBUTION_FEEDS,
@@ -636,6 +637,18 @@ class Report:
 def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     rows = _post(statement, params)
     return rows[0] if rows else {}
+
+
+def _marked_records() -> Dict[str, Any]:
+    """Check 13b's several-actor marks (2026-12-19, S2c review): ``INDICATOR_MARKED_RECORDS_QUERY``, the read the link
+    compiler's K5 makes; when it fails on an entry it cannot parse, the same read over the entries of
+    ``link_records.ENTRY_FORM`` only (the compiler skips such an entry the same way, follow-up b)."""
+    try:
+        return _one(INDICATOR_MARKED_RECORDS_QUERY)
+    except Exception as exc:  # noqa: BLE001 - only a parse error is read again
+        if not link_records.is_entry_parse_error(exc):
+            raise
+    return _one(INDICATOR_MARKED_RECORDS_TOLERANT_QUERY, {"entry_re": link_records.ENTRY_FORM})
 
 
 def _shared_malware_rule(setting: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -3468,10 +3481,12 @@ def run_checks(
     #      none names one in its provenance (the link compiler, at step 2d and the settle, leaves such pulses out of K5).
     #      2026-12-19 (S2c, build spec S2-11): every EdgeGuard ATTRIBUTED_TO link is judged, with the
     #      pulses of both lists (``ATTRIBUTION_CHECK_QUERY``), and a missing count fails the check.
-    #      The pulses naming several actors are step 2d's: those whose actor nodes are several actors
-    #      (2026-11-30, build spec L4-3: the actors a report links at any level, and the pulses on the
+    #      The pulses naming several actors are the compiler's (K5, 0.5.5): those whose actor nodes are several
+    #      actors (2026-11-30, build spec L4-3: the actors a report links at any level, and the pulses on the
     #      actors' OTX ``SOURCED_FROM`` edges; ``REPORT_ACTORS_QUERY``) and those the OTX collector marked on
-    #      indicators (``several_actor_reports``).
+    #      indicators (``several_actor_reports``), read from the ``sa`` of the Indicator OTX record entries
+    #      (``INDICATOR_MARKED_RECORDS_QUERY``, 2026-12-19, S2c review, build spec S2-3.1): the node list
+    #      ``several_actor_pulses`` only grows, so a mark a later record withdrew would fail a correct link.
     #      Informational without the reference (the aliases of one actor cannot be told apart), without
     #      a same-pulse attribution, and when neither an actor records a pulse nor an indicator a mark:
     #      a pass there would be vacuous.
@@ -3481,7 +3496,7 @@ def run_checks(
         actor_reference = None
         reference_error = str(exc)
     report_actors = _one(REPORT_ACTORS_QUERY)
-    marked = _one(INDICATOR_MARKED_REPORTS_QUERY)
+    marked = _marked_records()
     several = several_actor_reports(report_actors.get("reports") or [], marked.get("pulses") or [], actor_reference)
     r = _one(
         ATTRIBUTION_CHECK_QUERY,

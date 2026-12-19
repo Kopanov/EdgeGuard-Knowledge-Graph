@@ -184,7 +184,9 @@ class LinkKind:
     ``read_params(client)`` when the caller did not pass them; a failed read fails the plan pass (0.8).
     ``visit_lookup(client, touched, values)`` (2026-12-19, S2c): the settle's start nodes the reader declarations
     reach through a per-run lookup (``Reads.lookup``) rather than a graph path, from the touched nodes and the kind's
-    per-run values; it raises when a read fails. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
+    per-run values; it raises when a read fails. *values* is None when the per-run values could not be read: the
+    lookup then returns a superset it can read without them (the start nodes of every own link those values could
+    state, 0.8: the kind closes them), so a failed per-run read still closes every link whose inputs the run wrote. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
     accepted follow-up g): the per-run values one batch of start nodes needs, narrowed from *params* before the batch's
     statement is sent (the plan, the compile, the debug entry and check 18e); it reads the graph and raises when a read
     fails (the batch's attempt fails)."""
@@ -196,7 +198,7 @@ class LinkKind:
     batch_size: Optional[int] = None
     params: Tuple[str, ...] = ()
     read_params: Optional[Callable[[Any], Dict[str, Any]]] = None
-    visit_lookup: Optional[Callable[[Any, "Touched", Mapping[str, Any]], Iterable[str]]] = None
+    visit_lookup: Optional[Callable[[Any, "Touched", Optional[Mapping[str, Any]]], Iterable[str]]] = None
     batch_params: Optional[Callable[[Any, Sequence[str], Mapping[str, Any]], Dict[str, Any]]] = None
 
     @property
@@ -1307,6 +1309,26 @@ def visit_cited_statement(spec: LinkKind) -> str:
     )
 
 
+def visit_feed_statement(spec: LinkKind) -> str:
+    """The start nodes of the kind's own links that carry an assertion of the feed ``$lc_feed``: the feed in
+    ``sources``, or a ref of it (``<feed>:...``) in ``source_refs`` or as the key of a ``restricted_refs`` entry (the
+    key of a feed assertion is the feed itself). A lookup's superset when its per-run values cannot be read
+    (2026-12-19, S2c)."""
+    t, s, end = spec.rel_type, spec.start, spec.end
+    listed = ('CASE WHEN {x} IS NULL THEN [] WHEN valueType({x}) STARTS WITH "LIST" THEN {x} ELSE [{x}] END').format
+    keys = (
+        f"[_lc_k IN {listed(x='_lc_r.sources')} + {listed(x='_lc_r.source_refs')} WHERE _lc_k IS NOT NULL | "
+        "toString(_lc_k)] + "
+        f"[_lc_k IN [_lc_s IN {listed(x='_lc_r.restricted_refs')} WHERE _lc_s IS NOT NULL | toString(_lc_s)] | "
+        'CASE WHEN _lc_k CONTAINS "|" THEN substring(_lc_k, size(split(_lc_k, "|")[0]) + 1) ELSE _lc_k END]'
+    )
+    return (
+        f"MATCH (n:{s})-[_lc_r:{t} {{edgeguard_managed: true}}]->(:{end}) "
+        f'WHERE any(_lc_k IN {keys} WHERE _lc_k = $lc_feed OR _lc_k STARTS WITH $lc_feed + ":") '
+        "RETURN DISTINCT elementId(n) AS id"
+    )
+
+
 def visit_set(
     client: Any,
     kind: Union[link_tlp.Kind, LinkKind],
@@ -1316,8 +1338,9 @@ def visit_set(
     """The settle's start nodes of one kind (0.7.2): the touched nodes of its start label, the start nodes every
     reader declaration's path reaches from the touched nodes of its label (the touched reports for a report label;
     the created nodes too for a line that covers them), the start nodes of own links that cite a ref of
-    ``touched.report_refs``, and the kind's lookups (``LinkKind.visit_lookup``) when its per-run *values* were read
-    (None: left out). Sorted element ids. Raises on a failed read."""
+    ``touched.report_refs``, and the kind's lookups (``LinkKind.visit_lookup``) over its per-run *values* (None: they
+    could not be read, and the lookups give the superset they can read without them). Sorted element ids. Raises on a
+    failed read."""
     spec = get_kind(kind)
     reports = set(link_tlp.REPORT_LABELS.values())
     ids = set(touched.of(spec.start))
@@ -1334,9 +1357,23 @@ def visit_set(
     if touched.report_refs:
         rows = _run(client, visit_cited_statement(spec), {"lc_refs": sorted(touched.report_refs)})
         ids.update(str(r["id"]) for r in rows if r.get("id"))
-    if spec.visit_lookup is not None and values is not None:
+    if spec.visit_lookup is not None:
         ids.update(str(x) for x in spec.visit_lookup(client, touched, values) if x)
     return sorted(ids)
+
+
+def _visit_without_values(
+    client: Any, spec: LinkKind, touched: Touched, values: Optional[Mapping[str, Any]]
+) -> List[str]:
+    """The visit set of a kind whose visit read failed (2026-12-19, S2c review; 0.8): when it had its per-run values,
+    the superset its lookups read without them (``visit_set`` with None); when that fails too, or it had none, the
+    touched start nodes alone (the reads that could close more failed)."""
+    if values is not None:
+        try:
+            return visit_set(client, spec, touched, None)
+        except Exception:  # noqa: BLE001 - the touched start nodes are what is left
+            pass
+    return sorted(touched.of(spec.start))
 
 
 @dataclass
@@ -1379,7 +1416,8 @@ def settle_kinds(
     ``[LINK-TLP-FAILED] stage=touched <exception type>``, the settle fails. Then per kind, independently (a failed kind
     does not stop the next): its per-run values (``LinkKind.read_params``), its visit set (``visit_set``) and
     ``compile_kind`` over it. A kind that cannot start (no levels map, a per-run value or a visit read that failed)
-    closes the own links of the visit set it has (``fail_kind``; without its values, the lookups are left out). When
+    closes the own links of the visit set it has (``fail_kind``; without its values, the lookups give the superset they
+    can read without them: 0.8, every link whose inputs the run wrote is closed). When
     nothing is touched (no node, no report, no report ref) every visit set is empty: no kind reads its per-run values,
     each logs its ``[LINK-COMPILE]`` line with 0 nodes."""
     specs = registered_kinds() if kinds is None else [get_kind(k) for k in kinds]
@@ -1414,7 +1452,7 @@ def settle_kinds(
             visit = visit_set(client, spec, touched, values)
         except Exception as e:  # noqa: BLE001 - the kind closes what it has
             error = error or e
-            visit = sorted(touched.of(spec.start))
+            visit = _visit_without_values(client, spec, touched, values)
         out.visited += len(visit)
         if error is not None or values is None:
             out.results.append(fail_kind(client, spec, visit, error or RuntimeError("no values"), pass_name="settle"))
@@ -1462,8 +1500,14 @@ def merge_close_part(label: str) -> str:
     link of its pair (follow-up a), is deleted too; every other canonical own link takes the closed form (0.6.3,
     written only on a change). So the merge finds no own link of a compiled kind to combine. Columns, for the kind at
     index ``i``: ``_mc_s<i>`` (the element ids of the start nodes of the links the part deleted or closed, a
-    duplicate's id read as the canonical's: the nodes the compile after the merge visits), ``_mc_d<i>`` (deleted) and
-    ``_mc_c<i>`` (closed); and ``_mc_id``, the canonical's element id (``mergeNodes`` keeps that node)."""
+    duplicate's id read as the canonical's: the nodes the compile after the merge visits), ``_mc_d<i>`` (deleted),
+    ``_mc_c<i>`` (closed) and ``_mc_y<i>`` (the canonical's own links among the deleted: a yield or a second own link);
+    and ``_mc_id``, the canonical's element id (``mergeNodes`` keeps that node).
+
+    The canonical's deleted links are deleted whatever ``EDGEGUARD_LINK_REMOVAL_MAX_SHARE`` says (share 0 or a refusal
+    would close them, 0.6.1): ``mergeNodes`` (``mergeRels``) would otherwise combine the own link with the partner
+    link or the second own link. They are counted (``_mc_y<i>``, the merge job's log line) and the rule is an owner
+    question (2026-12-19, S2c review)."""
     parts = []
     carried: List[str] = []
     for i, spec in enumerate(merged_kinds(label)):
@@ -1492,28 +1536,31 @@ def merge_close_part(label: str) -> str:
             start_id = "elementId(_mc_o)"
         parts.append(
             f"CALL (c, dups) {{ WITH c, [c] + dups AS _mc_all UNWIND _mc_all AS _mc_g MATCH {pattern} "
-            f"WITH _lc_r, {start_id} AS _mc_s, _mc_g <> c OR {partner} OR {twin} AS _mc_del "
+            f"WITH _lc_r, {start_id} AS _mc_s, _mc_g = c AS _mc_own, _mc_g <> c OR {partner} OR {twin} AS _mc_del "
             # Every decision is made before the first write (the eager collect): a deletion cannot change another's.
-            f"WITH collect({{r: _lc_r, s: _mc_s, d: _mc_del}}) AS _mc_rows "
-            "UNWIND _mc_rows AS _mc_row WITH _mc_row.r AS _lc_r, _mc_row.s AS _mc_s, _mc_row.d AS _mc_del "
-            f"WITH _lc_r, _mc_s, _mc_del, CASE WHEN _mc_del THEN null ELSE {_closed('_lc_r')} END AS _lc_w "
+            f"WITH collect({{r: _lc_r, s: _mc_s, d: _mc_del, y: _mc_own AND _mc_del}}) AS _mc_rows "
+            "UNWIND _mc_rows AS _mc_row "
+            "WITH _mc_row.r AS _lc_r, _mc_row.s AS _mc_s, _mc_row.d AS _mc_del, _mc_row.y AS _mc_y "
+            f"WITH _lc_r, _mc_s, _mc_del, _mc_y, CASE WHEN _mc_del THEN null ELSE {_closed('_lc_r')} END AS _lc_w "
             "CALL (_lc_r, _mc_del) { WITH _lc_r, _mc_del WHERE _mc_del DELETE _lc_r } "
             "CALL (_lc_r, _lc_w) { WITH _lc_r, _lc_w WHERE _lc_w IS NOT NULL SET _lc_r += _lc_w } "
             f"RETURN collect(DISTINCT _mc_s) AS _mc_s{i}, sum(CASE WHEN _mc_del THEN 1 ELSE 0 END) AS _mc_d{i}, "
-            f"sum(CASE WHEN _mc_del THEN 0 ELSE 1 END) AS _mc_c{i} }} "
+            f"sum(CASE WHEN _mc_del THEN 0 ELSE 1 END) AS _mc_c{i}, "
+            f"sum(CASE WHEN _mc_y THEN 1 ELSE 0 END) AS _mc_y{i} }} "
         )
-        carried += [f"_mc_s{i}", f"_mc_d{i}", f"_mc_c{i}"]
+        carried += [f"_mc_s{i}", f"_mc_d{i}", f"_mc_c{i}", f"_mc_y{i}"]
         parts.append("WITH c, dups, " + ", ".join(carried) + " ")
     return "".join(parts) + "WITH c, dups, elementId(c) AS _mc_id" + "".join(f", {x}" for x in carried) + " "
 
 
 def merge_close_rows(label: str, rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     """The rows of a statement that ends with ``merge_close_part(label)`` and returns its columns: ``canonicals``
-    (element ids), and per kind label ``starts`` (element ids), ``deleted`` and ``closed``."""
+    (element ids), and per kind label ``starts`` (element ids), ``deleted``, ``closed`` and ``canonical_deleted``."""
     specs = merged_kinds(label)
     out: Dict[str, Any] = {"canonicals": set(), "starts": {s.label: set() for s in specs}}
     out["deleted"] = dict.fromkeys(out["starts"], 0)
     out["closed"] = dict.fromkeys(out["starts"], 0)
+    out["canonical_deleted"] = dict.fromkeys(out["starts"], 0)
     for row in rows:
         if row.get("_mc_id"):
             out["canonicals"].add(str(row["_mc_id"]))
@@ -1521,6 +1568,7 @@ def merge_close_rows(label: str, rows: Iterable[Mapping[str, Any]]) -> Dict[str,
             out["starts"][spec.label].update(str(x) for x in row.get(f"_mc_s{i}") or [] if x)
             out["deleted"][spec.label] += _int(row, f"_mc_d{i}")
             out["closed"][spec.label] += _int(row, f"_mc_c{i}")
+            out["canonical_deleted"][spec.label] += _int(row, f"_mc_y{i}")
     return out
 
 
@@ -1556,7 +1604,7 @@ def compile_after_merge(
             visit = set(visit_set(client, spec, touched, values)) | former
         except Exception as e:  # noqa: BLE001 - the kind closes what it has
             error = error or e
-            visit = set(touched.of(spec.start)) | former
+            visit = set(_visit_without_values(client, spec, touched, values)) | former
         if error is not None or values is None or levels is None:
             out.append(fail_kind(client, spec, sorted(visit), error or RuntimeError("no values"), pass_name="settle"))
             continue

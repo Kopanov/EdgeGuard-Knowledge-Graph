@@ -1964,7 +1964,7 @@ def _alias_merge_compiled_close_cypher(label: str, canonical_guard: str, duplica
     """Run in a merge batch's transaction before its merge statement (2026-12-19, S2c, build spec S2-14): per group
     (the merge statement's own groups, ``_alias_merge_groups_cypher``), the close of the own links of the compiled
     kinds at its nodes (``link_compiler.merge_close_part``); one row per group with its columns."""
-    columns = ["_mc_id"] + [f"_mc_{x}{i}" for i in range(len(link_compiler.merged_kinds(label))) for x in "sdc"]
+    columns = ["_mc_id"] + [f"_mc_{x}{i}" for i in range(len(link_compiler.merged_kinds(label))) for x in "sdcy"]
     return (
         _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
         + link_compiler.merge_close_part(label)
@@ -2115,8 +2115,8 @@ def _add_compiled_close(into: Dict[str, Any], batch: Mapping[str, Any]) -> None:
     for key in ("starts",):
         for kind, ids in batch[key].items():
             into.setdefault(key, {}).setdefault(kind, set()).update(ids)
-    for key in ("deleted", "closed"):
-        for kind, n in batch[key].items():
+    for key in ("deleted", "closed", "canonical_deleted"):
+        for kind, n in (batch.get(key) or {}).items():
             into.setdefault(key, {})[kind] = into.get(key, {}).get(kind, 0) + n
 
 
@@ -2133,12 +2133,26 @@ def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], 
     results.setdefault("link_compile_failed", 0)
     starts = compiled.get("starts") or {}
     logger.info(
-        "[%s] own links of the compiled kinds before the merge: %s deleted, %s closed; compiling %d merged node(s)",
+        "[%s] own links of the compiled kinds before the merge: %s deleted (of them the canonical's: %s), %s closed; "
+        "compiling %d merged node(s)",
         log_tag,
         dict(sorted((compiled.get("deleted") or {}).items())),
+        dict(sorted((compiled.get("canonical_deleted") or {}).items())),
         dict(sorted((compiled.get("closed") or {}).items())),
         len(canonicals),
     )
+    canonical_deleted = sum((compiled.get("canonical_deleted") or {}).values())
+    if canonical_deleted:
+        # 2026-12-19 (S2c review): a canonical's own link that a partner link would join after the merge, or a second
+        # own link of its pair, is deleted whatever the removal share says (the merge would combine it); an owner
+        # question. Counts only.
+        logger.warning(
+            "[%s] %d own link(s) of the canonical node(s) deleted before the merge (a partner link or a second own "
+            "link would join them); deleted whatever EDGEGUARD_LINK_REMOVAL_MAX_SHARE says",
+            log_tag,
+            canonical_deleted,
+        )
+    results["link_canonical_deleted"] = results.get("link_canonical_deleted", 0) + canonical_deleted
     if not callable(getattr(neo4j_client, "run_strict", None)) or not callable(
         getattr(neo4j_client, "read_link_levels", None)
     ):
