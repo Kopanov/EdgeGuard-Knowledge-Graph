@@ -108,8 +108,8 @@ each CVE of its record, or (with ``--require-cisa-ics``) a CVE of an advisory is
 CVE item cites has no node or does not link that CVE (17r: one direction only; a revised advisory is a warning, the
 links the CVE items do not cite are the CVE-side lag, counted), when an advisory's deployment sectors hold a value
 outside CISA's names that names a tracked sector (17s; another value is a warning) and when a CVE EdgeGuard created or
-enriched holds anything but CPE strings in ``affected_products`` (17t: on a graph kept from before, the one-off cleanup of
-``docs/RUNBOOK.md``); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
+enriched holds anything but CPE strings in ``affected_products`` (17t: a graph kept from an earlier release is not
+supported, so the hint names the wipe and fresh baseline); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
 standard library, read-only) and fails when a record MISP holds up to the ``--sync-state`` cutoff has no node or another
 digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in MISP or does not bind (17o), and when a
 sample of the records (per report label, advisories included: every capped and restricted one, 50 others) planned
@@ -1449,8 +1449,7 @@ _PRE_313_HINT = (
 )
 # 17y(f): a stored ``[]`` stays through a full sync (the batch no longer writes ``[]``, and removes none).
 _EMPTY_RULE_LISTS_HINT = (
-    "an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; rebuild Neo4j, or run the "
-    "one-off cleanup in docs/RUNBOOK.md (Empty rule lists on a graph kept across 2026-11-28)"
+    f"an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; {rgc.KEPT_GRAPH_REMEDY}"
 )
 # The Cypher type ``apoc.meta.cypher.type`` gives each kind (17x).
 _KIND_CYPHER_TYPE = {

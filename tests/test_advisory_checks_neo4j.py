@@ -1,5 +1,5 @@
 """The advisory link checks on a real Neo4j (2026-11-28; acceptance checks 17i and 17k for VulnerabilityAdvisory, 17l,
-17q, 17r, 17s, 17t, and the one-off clean-up of ``docs/RUNBOOK.md`` that 17t points at).
+17q, 17r, 17s and 17t).
 
 ``tests/test_advisory_checks.py`` judges the verdicts on rows; only a database shows what the statements count. This
 module writes the graph one sync of event 201 of the test MISP leaves: the three CVE attributes parsed by the sync
@@ -8,7 +8,7 @@ advisories its attribute names, with the zones they state in ``stated_refs``), t
 (``merge_reports_batch``) and their links (``write_report_links``). Every statement of the checks passes on it, and
 the acceptance script's checks pass; then one defect at a time is planted and the statement counts it and its check
 fails (or warns). A sentinel test puts marker strings in every advisory text a check could reach and checks that no
-statement returns one. The clean-up test runs the RUNBOOK's own Cypher, read from the document; T6-8 (an advisory
+statement returns one. T6-8 (an advisory
 without a CVE) passes 17q on Neo4j; the advisory sample queries of the docs run on the synced graph. The review cases
 (2026-11-28): an amber advisory left out of 17k by both TLP gates, a zone without its Sector node, 17q on null
 counters and pending links, 17r on a node without ``links_pending``, 17t on a CVE EdgeGuard enriched, and 17p /
@@ -57,7 +57,6 @@ from node_identity import compute_node_uuid  # noqa: E402
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
 SCRIPT = TESTS.parent / "scripts" / "verify_fresh_baseline.py"
-RUNBOOK = TESTS.parent / "docs" / "RUNBOOK.md"
 VA = rgc.VULNERABILITY_ADVISORY
 CTX = rl.build_link_context(reference=None, revoked=RevokedAttackIds())
 EVENT = view_event(201)
@@ -455,9 +454,9 @@ def test_a_product_name_in_a_cves_affected_products_fails_17t(linked, raw_driver
     _run(raw_driver, "MATCH (c:CVE {cve_id: 'CVE-2026-109618'}) SET c.affected_products = $p", p=products)
     ok, detail = _cpe(raw_driver)
     assert ok is False and detail["cves_with_non_cpe"] == 1 and detail["examples"] == ["CVE-2026-109618"], detail
-    assert rgc.AFFECTED_PRODUCTS_CLEANUP_DOC in detail["hint"]
+    assert rgc.KEPT_GRAPH_REMEDY in detail["hint"]
     check = _checks(raw_driver, monkeypatch)["cve_affected_products_are_cpe"]
-    assert check["ok"] is False and "RUNBOOK" in check["detail"]["hint"]
+    assert check["ok"] is False and rgc.KEPT_GRAPH_REMEDY in check["detail"]["hint"]
 
 
 def test_a_cve_edgeguard_never_wrote_is_counted_not_judged_by_17t(linked, raw_driver):
@@ -469,7 +468,7 @@ def test_a_cve_edgeguard_never_wrote_is_counted_not_judged_by_17t(linked, raw_dr
 def test_a_partners_cve_edgeguard_enriched_is_judged_by_17t(linked, raw_driver, monkeypatch):
     """Review fix 2026-11-28: a partner's CVE an EdgeGuard item wrote onto (``edgeguard_enriched``, no
     ``edgeguard_managed``) took a CISA ICS record's product names before O9 like a CVE EdgeGuard created: 17t judges
-    it and points at the clean-up."""
+    it and names the wipe and fresh baseline."""
     _run(
         raw_driver,
         f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-1', edgeguard_enriched: true, "
@@ -477,7 +476,7 @@ def test_a_partners_cve_edgeguard_enriched_is_judged_by_17t(linked, raw_driver, 
     )
     ok, detail = _cpe(raw_driver)
     assert ok is False and detail["cves_with_non_cpe"] == 1 and detail["examples"] == ["CVE-2026-1"], detail
-    assert detail["untouched_cves"] == 0 and rgc.AFFECTED_PRODUCTS_CLEANUP_DOC in detail["hint"]
+    assert detail["untouched_cves"] == 0 and rgc.KEPT_GRAPH_REMEDY in detail["hint"]
     assert _checks(raw_driver, monkeypatch)["cve_affected_products_are_cpe"]["ok"] is False
 
 
@@ -502,51 +501,6 @@ def test_t6_8_an_advisory_without_a_cve_passes_17q_and_is_not_cross_checked(clie
     assert ok is True and detail["item_statements"]["judged_advisories"] == 0
     assert detail["item_statements"]["advisories_with_cves"] == 0, "an advisory without a CVE is no lag either"
     assert _row(raw_driver, "MATCH (a:VulnerabilityAdvisory)-[e:ADVISES_ON_CVE]->() RETURN count(e) AS n") == {"n": 0}
-
-
-# ---------------------------------------------------------------------------------------------------- RUNBOOK clean-up
-
-
-def _runbook_cypher() -> Tuple[str, str]:
-    """The count and the clean-up statements of the RUNBOOK section 17t points at, as the document gives them."""
-    text = RUNBOOK.read_text(encoding="utf-8")
-    heading = rgc.AFFECTED_PRODUCTS_CLEANUP_DOC.split("section '", 1)[1].rstrip("'")
-    start = text.index(f"## {heading}\n")
-    section = text[start : text.index("\n## ", start + 1)]
-    blocks = [re.sub(r"\n\s+", "\n", b).strip() for b in re.findall(r"```cypher\n(.*?)```", section, re.S)]
-    assert len(blocks) == 2, blocks
-    return blocks[0], blocks[1]
-
-
-def test_the_runbook_cleanup_leaves_the_cpe_strings_and_passes_17t(client, raw_driver):
-    count, cleanup = _runbook_cypher()
-    _run(
-        raw_driver,
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-2', edgeguard_managed: true, "
-        "affected_products: ['Siemens RUGGEDCOM APE1808']}) "
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-3', edgeguard_managed: true, "
-        "affected_products: ['cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*', 'Vendor Product 1.0']}) "
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-4', edgeguard_managed: true, "
-        "affected_products: ['cpe:2.3:a:vendor:other:2.0:*:*:*:*:*:*:*'], cwe: ['CWE-79']}) "
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-5', affected_products: ['Partner product']}}) "
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-6', edgeguard_managed: true}}) "
-        # a partner's CVE an EdgeGuard item enriched: a CISA ICS record filled its names before O9 (cleaned too)
-        f"CREATE (:CVE:{LABEL} {{cve_id: 'CVE-2026-7', edgeguard_enriched: true, "
-        "affected_products: ['Vendor X Controller', 'cpe:2.3:h:vendor:x:-:*:*:*:*:*:*:*']})",
-    )
-    before = {r["id"]: r["p"] for r in _run(raw_driver, "MATCH (c:CVE) RETURN c.cve_id AS id, properties(c) AS p")}
-    assert _cpe(raw_driver)[0] is False
-    assert _run(raw_driver, count) == [{"cves": 3}]
-    assert _run(raw_driver, cleanup) == [{"cleaned": 3}]
-    after = {r["id"]: r["p"] for r in _run(raw_driver, "MATCH (c:CVE) RETURN c.cve_id AS id, properties(c) AS p")}
-    assert "affected_products" not in after["CVE-2026-2"]
-    assert after["CVE-2026-3"]["affected_products"] == ["cpe:2.3:a:vendor:product:1.0:*:*:*:*:*:*:*"]
-    assert after["CVE-2026-7"]["affected_products"] == ["cpe:2.3:h:vendor:x:-:*:*:*:*:*:*:*"]
-    for cve in ("CVE-2026-4", "CVE-2026-5", "CVE-2026-6"):
-        assert after[cve] == before[cve], cve
-    ok, detail = _cpe(raw_driver)
-    assert ok is True and detail["judged_cves"] == 3 and detail["untouched_cves_with_non_cpe"] == 1
-    assert _run(raw_driver, count) == [{"cves": 0}] and _run(raw_driver, cleanup) == [{"cleaned": 0}]
 
 
 # ---------------------------------------------------------------------------------------------------- no text returned

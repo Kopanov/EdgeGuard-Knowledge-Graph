@@ -5163,8 +5163,8 @@ class TestListSourceFacts:
         assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
 
     def test_empty_rule_lists_name_the_remedy(self, vfb, monkeypatch):
-        """17y(f) on a graph kept across 2026-11-28: a full sync removes no stored ``[]``, so the hint names a
-        rebuild and the one-off cleanup of the RUNBOOK."""
+        """17y(f): a full sync removes no stored ``[]``, and a graph kept from an earlier release is not supported, so
+        the hint names the wipe and fresh baseline of checklist step 0 (S2c, 2026-12-19)."""
 
         def empty_lists(statement, rows):
             if "AS indicators_with_empty_rule_lists" in statement:
@@ -5174,8 +5174,9 @@ class TestListSourceFacts:
         assert "hint" not in _check(_run(vfb, monkeypatch), "feed_fact_precision")["detail"]
         c = _check(_run(vfb, monkeypatch, empty_lists), "feed_fact_precision")
         assert c["ok"] is False and "full sync keeps them" in c["detail"]["hint"]
+        assert vfb.rgc.KEPT_GRAPH_REMEDY in c["detail"]["hint"]
         runbook = (_SRC.parent / "docs" / "RUNBOOK.md").read_text()
-        assert "## Empty rule lists on a graph kept across 2026-11-28" in runbook
+        assert "Empty rule lists" not in runbook.split("## History")[0]
 
     def test_the_precision_statement_names_the_allowed_facts_per_source(self, vfb, monkeypatch):
         import feed_facts

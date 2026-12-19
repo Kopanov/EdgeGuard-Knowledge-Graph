@@ -4,8 +4,8 @@
 The literals the checks keep apart from the writers are pinned against them (the CISA sector names, the words of the
 tracked sectors, the advisory counters); the statements return ids and counts only and use no APOC; each verdict is
 informational on an empty set, fails on a defect and on a missing count, and the warnings (a revised advisory, an
-unresolved CVE without ``--require-cisa-ics``, a sector value of another kind) stay apart. 17t names the RUNBOOK
-section that holds the clean-up of a kept graph. The statements run on a real Neo4j in
+unresolved CVE without ``--require-cisa-ics``, a sector value of another kind) stay apart. 17t names the wipe and
+fresh baseline of checklist step 0 (a graph kept from an earlier release is not supported). The statements run on a real Neo4j in
 ``tests/test_advisory_checks_neo4j.py``; the acceptance script's use of them in ``tests/test_verify_fresh_baseline.py``.
 
 Real data: the 20 distinct ``deployment_sectors`` values of the test MISP's 1,030 CISA ICS records
@@ -32,7 +32,7 @@ import report_graph_checks as rgc  # noqa: E402
 import report_links as rl  # noqa: E402
 
 VA = rgc.VULNERABILITY_ADVISORY
-RUNBOOK = TESTS.parent / "docs" / "RUNBOOK.md"
+CHECKLIST = TESTS.parent / "docs" / "BASELINE_LAUNCH_CHECKLIST.md"
 SECTOR_STRINGS = TESTS / "fixtures" / "report_records_live_2026_11_27" / "ics_sector_strings.json"
 
 STATEMENTS = {
@@ -102,11 +102,35 @@ def test_the_advisory_counters_17i_reads_are_the_whole_number_counters_the_write
     assert "cve_count" in rgc.ROW_KEYS[VA] and "cve_count" in rgc.RESTRICTED_NODE_KEYS[VA]
 
 
-def test_17t_names_the_runbook_section_that_holds_the_cleanup():
-    heading = rgc.AFFECTED_PRODUCTS_CLEANUP_DOC.split("section '", 1)[1].rstrip("'")
-    text = RUNBOOK.read_text(encoding="utf-8")
-    assert f"\n## {heading}\n" in text
-    assert rgc.AFFECTED_PRODUCTS_CLEANUP_DOC.startswith("docs/RUNBOOK.md, ")
+def test_17t_names_the_wipe_and_fresh_baseline_of_checklist_step_0():
+    """S2c (2026-12-19): a graph kept from an earlier release is not supported, so the hint names no clean-up but the
+    wipe and fresh baseline, and checklist step 0 says so."""
+    assert "docs/BASELINE_LAUNCH_CHECKLIST.md, step 0" in rgc.KEPT_GRAPH_REMEDY
+    assert "wipe Neo4j and run a fresh baseline" in rgc.KEPT_GRAPH_REMEDY
+    text = CHECKLIST.read_text(encoding="utf-8")
+    step_0 = text.split("0. **Deploy `main` first.**", 1)[1].split("\n1. ", 1)[0]
+    assert "a graph kept from an earlier\n   release is not supported" in step_0
+    runbook = (TESTS.parent / "docs" / "RUNBOOK.md").read_text(encoding="utf-8").split("\n## History", 1)[0]
+    assert "kept-graph-cveaffected_products" not in runbook and "\n## Kept graph" not in runbook
+
+
+def test_the_runbook_s_links_within_itself_name_its_headings():
+    """S2c (2026-12-19): the hints point at the RUNBOOK's "A kept graph" bullet, which points at the Link compiler
+    section: every ``](#anchor)`` link of the RUNBOOK names one of its headings (GitHub's anchor: lower case, spaces
+    as hyphens, punctuation but hyphens and underscores dropped, a repeat numbered)."""
+    text = (TESTS.parent / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    anchors, seen = set(), {}
+    fenced = False
+    for line in text.split("\n"):
+        fenced = fenced != line.startswith("```")
+        heading = re.match(r"#{1,6} (.*)", line)
+        if heading and not fenced:
+            slug = re.sub(r"[^\w\- ]", "", heading.group(1).strip().lower()).replace(" ", "-")
+            anchors.add(slug if slug not in seen else f"{slug}-{seen[slug]}")
+            seen[slug] = seen.get(slug, 0) + 1
+    links = re.findall(r"\]\(#([^)\s]+)\)", text)
+    assert links and "link-compiler-link-compile" in anchors
+    assert sorted(set(links) - anchors) == []
 
 
 # ---------------------------------------------------------------------------------------------------- the statements
@@ -316,7 +340,7 @@ def test_17t():
     ok, detail = rgc.cve_affected_products_verdict(row)
     assert ok is True and "hint" not in detail
     ok, detail = rgc.cve_affected_products_verdict(dict(row, cves_with_non_cpe=2637, non_cpe_entries=3001))
-    assert ok is False and rgc.AFFECTED_PRODUCTS_CLEANUP_DOC in detail["hint"]
+    assert ok is False and rgc.KEPT_GRAPH_REMEDY in detail["hint"]
     assert rgc.cve_affected_products_verdict(dict(row, untouched_cves=3, untouched_cves_with_non_cpe=3))[0] is True
     assert rgc.cve_affected_products_verdict(dict(row, judged_cves=0))[0] is None
     for column in ("cves_with_non_cpe", "non_cpe_entries", "judged_cves"):
