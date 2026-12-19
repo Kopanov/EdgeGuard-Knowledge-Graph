@@ -40,43 +40,6 @@ from stub_cleanup import drop_modules_for_test  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def test_standalone_helpers_use_bound_endpoint_vars_not_row():
-    """The single-row create_*_relationship functions are NOT UNWIND queries
-    — referencing ``row.src_uuid`` / ``row.trg_uuid`` would crash with
-    "Variable `row` not defined". They must use the MATCHed node's bound
-    variable name (``a``, ``m``, ``i``, ``v``, ``s``, ``t``, ``tool``)."""
-    import neo4j_client
-
-    src_path = neo4j_client.__file__
-    with open(src_path) as fh:
-        source = fh.read()
-
-    # Range covering the standalone helpers (from the first of them to the start of
-    # create_misp_relationships_batch). The actor-technique, malware-actor and
-    # indicator-malware helpers were removed with the in-process STIX loader (2026-11-02).
-    helper_start = source.find("def create_indicator_vulnerability_relationship")
-    helper_end = source.find("def create_misp_relationships_batch")
-    assert helper_start > 0 and helper_end > helper_start, "helper region not found"
-    helper_block = source[helper_start:helper_end]
-
-    # The bug was these literal references — must NOT appear in the helper region.
-    assert "row.src_uuid" not in helper_block, (
-        "broken `row.src_uuid` reference in a non-UNWIND helper — would crash at runtime"
-    )
-    assert "row.trg_uuid" not in helper_block, (
-        "broken `row.trg_uuid` reference in a non-UNWIND helper — would crash at runtime"
-    )
-
-    # Bound-variable form must be present (one of these per query). 2026-11-29: the helpers build their write with
-    # ``_single_link_write(src, trg, ...)``, whose template stamps ``{src}.uuid`` / ``{trg}.uuid``.
-    assert '_single_link_write("i", "v"' in helper_block, "expected i.uuid endpoint stamp (indicator_vulnerability)"
-    assert '_single_link_write("i", "s"' in helper_block, "expected i.uuid endpoint stamp (indicator_sector)"
-    assert '_single_link_write("v", "s"' in helper_block, "expected v.uuid endpoint stamp (vulnerability_sector)"
-    write = neo4j_client._single_link_write("i", "v", label="null", confidence="0.5", mode="explicit")
-    assert "coalesce(r.src_uuid, i.uuid)" in write and "coalesce(r.trg_uuid, v.uuid)" in write
-    assert "row." not in write
-
-
 def test_create_misp_relationships_batch_still_uses_row_vars_for_other_fields():
     """The batch UNWIND queries still use ``row.*`` for other fields
     (``row.source_id``, ``row.confidence``, ``row.misp_event_id``, etc.) —
@@ -617,41 +580,6 @@ def test_cloud_sync_recipe_uses_label_scoped_match():
 
 
 # ---------------------------------------------------------------------------
-# Bugbot 5th-round finding #5 (MED) — standalone Sector helpers stamp uuid
-# ---------------------------------------------------------------------------
-
-
-def test_standalone_sector_helpers_stamp_uuid():
-    """Both ``create_indicator_sector_relationship`` and
-    ``create_vulnerability_sector_relationship`` had an ``ensure_sector_query``
-    that MERGEd a Sector node without ``s.uuid``. The subsequent rel query's
-    ``coalesce(r.trg_uuid, s.uuid)`` then read NULL.
-
-    Fix: pre-compute the deterministic Sector uuid in Python and pass as a
-    ``$sector_uuid`` param to the ensure_sector_query, which now stamps it
-    on creation."""
-    import inspect
-
-    import neo4j_client
-
-    for fn_name in (
-        "create_indicator_sector_relationship",
-        "create_vulnerability_sector_relationship",
-    ):
-        fn = getattr(neo4j_client.Neo4jClient, fn_name)
-        src = inspect.getsource(fn)
-
-        # The Sector uuid must be computed in Python.
-        assert 'compute_node_uuid("Sector"' in src, f"{fn_name} must pre-compute the Sector uuid via compute_node_uuid"
-        # The ensure_sector_query must reference $sector_uuid.
-        assert "$sector_uuid" in src, (
-            f"{fn_name}'s ensure_sector_query must accept the precomputed $sector_uuid param and stamp s.uuid from it"
-        )
-        # ON CREATE SET must include the uuid stamp.
-        assert "s.uuid = $sector_uuid" in src, f"{fn_name} must SET s.uuid = $sector_uuid on Sector creation"
-
-
-# ---------------------------------------------------------------------------
 # Post-PR-#33 fresh-eyes audit (Agent 1 finding) — Campaign uuid stamping
 # ---------------------------------------------------------------------------
 
@@ -1182,30 +1110,12 @@ def test_misp_batch_uses_affects_for_vuln_cve_to_sector(monkeypatch):
     )
 
 
-def test_create_vulnerability_sector_relationship_uses_affects(monkeypatch):
-    """The standalone helper must also emit AFFECTS for Vuln/CVE→Sector
-    (mirrors the batched q_aff_vuln/q_aff_cve change above)."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    src = inspect.getsource(neo4j_client.Neo4jClient.create_vulnerability_sector_relationship)
-    assert "MERGE (v)-[r:AFFECTS]->(s)" in src, (
-        "create_vulnerability_sector_relationship must MERGE AFFECTS for Vuln/CVE→Sector"
-    )
-    assert "MERGE (v)-[r:TARGETS]->(s)" not in src, (
-        "the helper must not emit TARGETS for Vuln/CVE→Sector — TARGETS reserved for Indicator→Sector"
-    )
-
-
 # (Removed) test_backfill_no_longer_lists_targets_for_vuln_or_cve
 # Pinned EDGES_TO_BACKFILL in scripts/backfill_node_uuids.py, deleted in
 # the PR #41 cleanup pass. The canonical write-time guarantee
 # (Vuln/CVE→Sector uses AFFECTS, not TARGETS) is still pinned by
-# test_create_vulnerability_sector_relationship_uses_affects above and
-# test_misp_batch_uses_affects_for_vuln_cve_to_sector below.
+# test_misp_batch_uses_affects_for_vuln_cve_to_sector below (2026-12-19, S1b: the
+# single-item sector writer is gone).
 
 
 def test_merge_missiondependency_refuses_missing_dependency_id(monkeypatch):

@@ -325,7 +325,6 @@ def test_item_5_admin_query_is_off_by_default():
 
 
 # --------------------------------------------------------------------------- item 6 (S1b)
-@pytest.mark.xfail(strict=True, reason="slice S1b (S1-5) adds both lists to the merge strategies")
 def test_item_6_the_merges_keep_both_edges_entries():
     import enrichment_jobs as ej
 
@@ -389,6 +388,5 @@ def test_item_12_the_cloud_recipe_rule():
     assert cloud_recipe_defects(both.replace("internal graph", "copy")) == ["no 'internal graph' statement"]
 
 
-@pytest.mark.xfail(strict=True, reason="slice S1b (S1-11) strips both lists from the cloud copy recipes")
 def test_item_12_the_cloud_recipes_strip_both_lists():
     assert cloud_recipe_defects((ROOT / "docs" / "CLOUD_SYNC.md").read_text(encoding="utf-8")) == []

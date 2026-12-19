@@ -239,12 +239,8 @@ class TestFix2CalibratorGuardRemoved:
     def test_helper_sites_write_their_confidence(self):
         src = self._src()
         assert src.count("r.confidence_score = 0.7,") == 0
-        # create_indicator_vulnerability_relationship (two branches) writes 0.5; the two sector helpers take the
-        # label table's value and never lower a stored link (2026-10-18). 2026-11-29: all three write with the batch
-        # writer's clause (``_single_link_write``), the confidence under the open-view rule.
-        assert src.count('confidence="0.5", mode="explicit"') == 2
-        assert src.count('_single_link_write("i", "s", label="$label", confidence="$confidence", mode="max")') == 1
-        assert src.count('_single_link_write("v", "s", label="$label", confidence="$confidence", mode="max")') == 1
+        # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the batch writer is the one site left.
+        assert "_single_link_write" not in src
         assert src.count("r.confidence_score = 0.6,") == 0
         assert '"row.confidence",' in src
 

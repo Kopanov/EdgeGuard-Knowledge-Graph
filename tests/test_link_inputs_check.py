@@ -96,6 +96,12 @@ DEFECTS = {
     "missing_keys": [node("u", item(link_facts=[lr.encode({"a": U1, "t": "INDICATES"})]))],
     "not_canonical": [node("u", item(record_tlps=['{"a": "' + U1 + '", "e": "52", "l": "white", "r": []}']))],
     "bad_x": [node("u", item(record_tlps=[rec(x="true")]))],
+    # 2026-12-19 (S1b, the owner's default D2)
+    "unknown_keys": [node("u", item(record_tlps=[rec(note=MARKER)]))],
+    "wrong_type": [node("u", item(link_facts=[fact(c="0.5")]))],
+    "unsorted_inner_list": [node("u", item(record_tlps=[rec(z=["healthcare", "energy"])]))],
+    "duplicate_inner_list": [node("u", item(link_facts=[fact(r=["misp:1", "misp:1"])]))],
+    "empty_optional_list": [node("u", item(record_tlps=[rec(pf=[])]))],
     "duplicate_records": [node("u", item(record_tlps=sorted([rec(), rec(l="amber")])))],
     "duplicate_facts": [node("u", item(link_facts=sorted([fact(), fact(l="amber")])))],
     "record_on_two_item_edges": [node("u", item(record_tlps=[rec()]), item(record_tlps=[rec(l="amber")]))],

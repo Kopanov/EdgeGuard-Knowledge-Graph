@@ -122,7 +122,8 @@ class TestPRN30CrossCheckerH2EventIdCap:
         import relationship_provenance
 
         assert relationship_provenance.MAX_EVENT_IDS_PER_EDGE == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
-        assert f"][0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}] AS _prov_events" in (
+        # 2026-12-19 (S1b): the events are capped by the fixed rule of ``capped_event_ids``, cut by the same constant.
+        assert f"[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
             relationship_provenance.prov_with("i", relationship_provenance.OTX_FEEDS)
         )
         # 2026-10-16: the sector steps 7a-7d bind the events of the feeds that gave each sector through
@@ -140,11 +141,13 @@ class TestPRN30CrossCheckerH2EventIdCap:
             build_relationships._strip_inner,
         ):
             for label in ("ThreatActor", "Malware"):
-                assert f"][0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}] AS _prov_events" in builder(label)
+                assert f"[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in builder(label)
         assert f")[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
             relationship_provenance.zone_prov_with("v", '["energy"]')
         )
-        assert text.count("[0..{CRITICAL_MAX_EVENT_IDS_PER_EDGE}]") == 1, "step 2d caps its intersection"
+        # 2026-12-19 (S1b): step 2d caps its intersection by the fixed rule of ``capped_event_ids``, with the constant.
+        assert text.count("CRITICAL_MAX_EVENT_IDS_PER_EDGE)") == 1, "step 2d caps its intersection"
+        assert '_capped_event_ids("[_x IN _mevents WHERE _x IN _aevents]", CRITICAL_MAX_EVENT_IDS_PER_EDGE)' in text
         assert "_q4_inner" not in text, "Q4 co-occurrence query must stay removed (2026-10)"
         # Negative pin: no hardcoded ``[0..200]`` should remain in actual
         # code (comments may legitimately reference the literal in
@@ -182,7 +185,9 @@ class TestPRN30CrossCheckerM1EmptyStringFilter:
         import relationship_provenance
 
         fragment = relationship_provenance.prov_with("i", relationship_provenance.OTX_FEEDS)
-        assert "_e IS NOT NULL AND size(_e) > 0" in fragment
+        # 2026-12-19 (S1b): the filter reads an id stored as a number as its string; the empty string is written with
+        # double quotes, which the single-quoted inner statement of apoc.periodic.iterate leaves intact.
+        assert 'WHERE toString(_e) <> ""' in fragment
         assert "<> ''" not in fragment and "'" not in fragment
         # Negative pin: the unsafe ``<> ''`` pattern must NOT be present
         # (the PR-N7 module-import guard catches this at runtime, but we

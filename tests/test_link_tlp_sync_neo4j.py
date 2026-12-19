@@ -592,35 +592,33 @@ def test_every_curated_template_keeps_an_amber_claim_out_of_the_open_lists(clien
     assert_link_checks_pass(raw_driver, pattern)
 
 
-@pytest.mark.parametrize(
-    "writer, pattern",
-    [
-        ("indicator_vulnerability", f"(:Indicator:{LABEL})-[r:INDICATES]->()"),
-        ("indicator_sector", f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})"),
-        ("vulnerability_sector", f"()-[r:AFFECTS]->(:Sector:{LABEL})"),
-    ],
-)
-def test_the_single_item_writers_take_a_level(client, raw_driver, reports, writer, pattern):
-    # L1-5.7: the three writers take ``tlp`` and the batch writer's clause.
-    call = {
-        "indicator_vulnerability": lambda tlp: client.create_indicator_vulnerability_relationship(
-            "it.example", "CVE-2024-0001", source_id="misp", tlp=tlp
-        ),
-        "indicator_sector": lambda tlp: client.create_indicator_sector_relationship(
-            "it.example", "energy", source_id="misp", tlp=tlp
-        ),
-        "vulnerability_sector": lambda tlp: client.create_vulnerability_sector_relationship(
-            "CVE-2024-0001", "energy", source_id="misp", tlp=tlp
-        ),
-    }[writer]
-    assert call("amber")
+# 2026-12-19 (S1b, S1-7): the single-item link writers are gone; a partner row without a ref (``misp``) reaches the same
+# three links through the batch writer.
+_PARTNER_ROW_KINDS = {
+    "indicator_vulnerability": "indicates_cve",
+    "indicator_sector": "targets_indicator",
+    "vulnerability_sector": "affects",
+}
+
+
+def _partner_row(template, tlp):
+    shape, _ = _TEMPLATES[template]
+    return dict(shape, confidence=0.5, match_type="zone_classification", source="misp", source_refs=[], tlp=tlp)
+
+
+@pytest.mark.parametrize("writer", sorted(_PARTNER_ROW_KINDS))
+def test_a_partner_row_without_a_ref_takes_a_level(client, raw_driver, reports, writer):
+    # L1-5.7 on the batch path: a row without a ref takes ``tlp``.
+    template = _PARTNER_ROW_KINDS[writer]
+    pattern = _TEMPLATES[template][1]
+    _write(client, [_partner_row(template, "amber")], reports)
     props = rel_props(raw_driver, pattern)
     assert props
     for r in props:
         assert_split_invariants(r)
         assert (r["sources"], r["restricted_refs"], r["tlp"]) == ([], ["amber|misp"], "amber")
     assert_link_checks_pass(raw_driver, pattern)  # L1-T17
-    assert call(None)  # EDGEGUARD_DEFAULT_TLP, white in the tests
+    _write(client, [_partner_row(template, None)], reports)  # EDGEGUARD_DEFAULT_TLP, white in the tests
     for r in rel_props(raw_driver, pattern):
         assert_split_invariants(r)
         assert (r["sources"], r["restricted_refs"], r.get("tlp"), r["attribute_tlp"]) == (
@@ -661,39 +659,21 @@ def test_every_report_joined_template_takes_the_stating_records_level(
     assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, pattern).values())
 
 
-_SINGLE_WRITERS = {
-    "indicator_vulnerability": ("indicates_cve", f"(:Indicator:{LABEL})-[r:INDICATES]->(:CVE:{LABEL})"),
-    "indicator_sector": ("targets_indicator", f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})"),
-    "vulnerability_sector": ("affects", f"(:Vulnerability:{LABEL})-[r:AFFECTS]->(:Sector:{LABEL})"),
-}
-
-
-@pytest.mark.parametrize("writer", sorted(_SINGLE_WRITERS))
+@pytest.mark.parametrize("writer", sorted(_PARTNER_ROW_KINDS))
 @pytest.mark.parametrize("level", ["green", "amber"])
-def test_the_single_item_writers_read_the_levels_of_the_records_a_link_cites(
-    client, raw_driver, reports, writer, level
-):
-    # L1-5.7: the single-item writers use the batch writer's clause with the levels map, so a link a green record
-    # already states stays green when a partner's assertion at green or amber reaches it (not open at white).
-    template, pattern = _SINGLE_WRITERS[writer]
-    shape, _ = _TEMPLATES[template]
+def test_a_partner_row_reads_the_levels_of_the_records_a_link_cites(client, raw_driver, reports, writer, level):
+    # L1-5.7 on the batch path: a link a green record already states stays green when a partner's assertion at green
+    # or amber reaches it (not open at white).
+    template = _PARTNER_ROW_KINDS[writer]
+    shape, pattern = _TEMPLATES[template]
+    if writer == "vulnerability_sector":  # the row also reaches the CVE of that id: read the Vulnerability's link
+        pattern = f"(:Vulnerability:{LABEL})-[r:AFFECTS]->(:Sector:{LABEL})"
     green = dict(
         shape, confidence=0.6, match_type="otx_pulse", source="alienvault_otx", source_refs=[G], misp_event_id="13"
     )
     _write(client, [dict(green, tlp="green")], reports)
     assert _one(raw_driver, pattern)["tlp"] == "green"
-    call = {
-        "indicator_vulnerability": lambda: client.create_indicator_vulnerability_relationship(
-            "it.example", "CVE-2024-0001", source_id="misp", tlp=level
-        ),
-        "indicator_sector": lambda: client.create_indicator_sector_relationship(
-            "it.example", "energy", source_id="misp", tlp=level
-        ),
-        "vulnerability_sector": lambda: client.create_vulnerability_sector_relationship(
-            "CVE-2024-0001", "energy", source_id="misp", tlp=level
-        ),
-    }[writer]
-    assert call()
+    _write(client, [_partner_row(template, level)], reports)
     r = _one(raw_driver, pattern)
     assert r["source_refs"] == [G] and r["tlp"] == "green", (writer, level, r)
     assert r["tlp"] == link_tlp.expected_level(

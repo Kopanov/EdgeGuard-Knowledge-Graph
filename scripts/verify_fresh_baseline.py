@@ -2315,6 +2315,12 @@ LINK_INPUT_DEFECTS: Tuple[str, ...] = (
     "missing_keys",
     "not_canonical",
     "bad_x",
+    # 2026-12-19 (S1b, the owner's default D2): the keys and value types of an entry
+    "unknown_keys",
+    "wrong_type",
+    "unsorted_inner_list",
+    "duplicate_inner_list",
+    "empty_optional_list",
     "duplicate_records",
     "duplicate_facts",
     "record_on_two_item_edges",
@@ -2332,8 +2338,9 @@ def link_inputs_verdict(
     A defect (``LINK_INPUT_DEFECTS``): a list that is not a list of strings, ``[]`` stored (it must be null), a list
     not sorted or with a repeated entry, ``oversized`` (above 4,096 entries or 1 MiB of text, or an entry above
     16 KiB); an entry that is not a JSON object, whose first key is not ``a``, whose ``a`` is neither a canonical
-    lower-case uuid nor ``"<event>/<id>"``, that lacks a required key, that does not re-encode to the same text, or
-    whose ``x`` is not ``true``; two entries of one record on an edge, two facts with one identity; one record in the
+    lower-case uuid nor ``"<event>/<id>"``, that lacks a required key, that does not re-encode to the same text,
+    whose ``x`` is not ``true``, that holds a key its format does not name, a value of the wrong type, an inner list
+    not sorted or with a repeat, or an optional list stored as ``[]`` (2026-12-19, S1b); two entries of one record on an edge, two facts with one identity; one record in the
     ``record_tlps`` of two item edges of a node; any entry on a report node's edge, ``record_tlps`` on a curated claim
     edge. Counted, not defects: an unknown level (it reads as amber), a closed entry (``x``), a list above 512 entries
     (``link_inputs_large``). Fails on a defect, a missing count or pages that do not hold the counted edges;

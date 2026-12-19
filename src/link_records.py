@@ -83,6 +83,42 @@ MAX_ENTRY_BYTES = 16 * 1024
 # A record key: MISP's canonical uuid (lower-case 8-4-4-4-12 hex, ``report_records``' form) or, for an attribute
 # without one, ``"<event id>/<attribute numeric id>"`` (no uuid holds a ``/``). Both are matched with ``fullmatch``:
 # ``re.match`` with ``$`` also accepts a trailing newline, which would make ``"<uuid>\n"`` a second key of one record.
+# 2026-12-19 (S1b, the owner's default D2): the type of every key of an entry (build spec 0.2.2, 0.2.3): ``text`` a
+# string, ``list`` a list of strings (sorted, distinct; an optional one never empty), ``number`` a JSON number (not a
+# boolean). ``x`` is judged by its own rule (``bad_x``), ``a`` by the record-key rule (``bad_record_key``).
+_KEY_TYPES: Dict[str, Dict[str, str]] = {
+    RECORD_TLPS: {
+        "a": "key",
+        "e": "text",
+        "l": "text",
+        "r": "list",
+        "z": "list",
+        "sz": "list",
+        "sr": "list",
+        "mf": "text",
+        "pf": "list",
+        "pp": "list",
+        "sa": "list",
+        "fs": "text",
+        "ls": "text",
+        "x": "x",
+    },
+    LINK_FACTS: {
+        "a": "key",
+        "t": "text",
+        "to": "text",
+        "k": "text",
+        "q": "text",
+        "f": "text",
+        "r": "list",
+        "l": "text",
+        "e": "text",
+        "m": "text",
+        "c": "number",
+        "ci": "list",
+    },
+}
+
 _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 
@@ -171,7 +207,11 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     Defects (build spec S1-10): ``unparsable`` (not a JSON object), ``first_key_not_a``, ``bad_record_key`` (``a`` is
     neither a canonical lower-case uuid nor ``"<event>/<id>"``), ``missing_keys`` (a required key absent or null),
     ``not_canonical`` (the text is not ``encode`` of its object), ``bad_x`` (an ``x`` that is not ``true``),
-    ``oversized`` (above ``MAX_ENTRY_BYTES``). No other value is judged."""
+    ``oversized`` (above ``MAX_ENTRY_BYTES``). 2026-12-19 (S1b, the owner's default D2): ``unknown_keys`` (a key the
+    list's format does not name), ``wrong_type`` (a value of another type than its key's, ``_KEY_TYPES``; a required
+    key's null is ``missing_keys``), ``unsorted_inner_list`` and ``duplicate_inner_list`` (a list value not sorted or
+    with a repeat), ``empty_optional_list`` (an optional list stored as ``[]``: the writers leave it out). No value is
+    judged beyond its type."""
     if list_name not in _REQUIRED:
         raise ValueError(f"entry_defects: unknown list {list_name!r}")
     defects: Set[str] = set()
@@ -198,7 +238,38 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
         defects.add("not_canonical")
     if "x" in obj and obj["x"] is not True:
         defects.add("bad_x")
+    defects |= _value_defects(obj, list_name)
     return defects, obj
+
+
+def _value_defects(obj: Mapping[str, Any], list_name: str) -> Set[str]:
+    """The key and value defects of a parsed entry (2026-12-19, S1b, default D2; see ``entry_defects``)."""
+    types = _KEY_TYPES[list_name]
+    required = set(_REQUIRED[list_name])
+    out: Set[str] = set()
+    for key, value in obj.items():
+        kind = types.get(key)
+        if kind is None:
+            out.add("unknown_keys")
+            continue
+        if kind in ("key", "x") or (value is None and key in required):
+            continue
+        if kind == "text":
+            ok = isinstance(value, str)
+        elif kind == "number":
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        else:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if ok:
+                if any(value[i] > value[i + 1] for i in range(len(value) - 1)):
+                    out.add("unsorted_inner_list")
+                if len(set(value)) != len(value):
+                    out.add("duplicate_inner_list")
+                if not value and key not in required:
+                    out.add("empty_optional_list")
+        if not ok:
+            out.add("wrong_type")
+    return out
 
 
 def _utf8_size(text: str) -> int:

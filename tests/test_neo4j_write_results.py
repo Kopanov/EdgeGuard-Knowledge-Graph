@@ -518,10 +518,6 @@ class TestOtherWrites:
         _created, errors = client.create_indexes()
         assert errors == 1
 
-    def test_a_failed_second_statement_of_a_relationship_helper_returns_false(self, bolt):
-        server, client = bolt(fail("MATCH (v:CVE {cve_id: $cve_id})", TYPE_ERROR))
-        assert client.create_indicator_vulnerability_relationship("203.0.113.9", "CVE-2026-1000") is False
-
     def test_a_failed_topology_merge_returns_false(self, bolt):
         server, client = bolt(fail("MERGE (h:Host {hostname: $hostname})", TYPE_ERROR))
         assert client.merge_host({"hostname": "web-01"}) is False

@@ -308,13 +308,32 @@ class TestWriters:
             "a row without a feed uses the batch's"
         )
 
-    def test_single_writers_canonicalise_the_feed_and_drop_source_id(self):
+    def test_batch_writer_canonicalises_the_feed_and_drops_source_id(self):
+        """2026-12-19 (S1b): the single-item sector writers are gone; the batch writer covers both sector links."""
         client, calls = _client_with_fake_driver()
-        assert client.create_indicator_sector_relationship("1.2.3.4", "energy", source_id="otx", indicator_type="ipv4")
-        assert client.create_vulnerability_sector_relationship("CVE-2024-1234", "energy", source_id="cisa")
+        indicator_row = {
+            "rel_type": "TARGETS",
+            "from_type": "Indicator",
+            "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
+            "to_type": "Sector",
+            "to_key": {"name": "energy"},
+            "match_type": "zone_classification",
+        }
+        cve_row = {
+            "rel_type": "AFFECTS",
+            "from_type": "CVE",
+            "from_key": {"cve_id": "CVE-2024-1234"},
+            "to_type": "Sector",
+            "to_key": {"name": "energy"},
+            "match_type": "zone_classification",
+        }
+        client.create_misp_relationships_batch([indicator_row], source_id="otx")
+        client.create_misp_relationships_batch([cve_row], source_id="cisa")
+        assert calls, "the batch writer ran no query"
         for query, _params in calls:
             assert "r.source_id" not in query
-        assert {params["source_id"] for _, params in calls if "source_id" in params} == {"alienvault_otx", "cisa_kev"}
+        sent = [row for _, params in calls for row in params.get("rows", [])]
+        assert {r["source"] for r in sent} == {"alienvault_otx", "cisa_kev"}, sent
 
     def test_sourced_from_edge_keeps_per_source_events_and_records(self):
         client, calls = _client_with_fake_driver()
@@ -584,6 +603,9 @@ class TestEnrichment:
             "restricted_refs",
             "restricted_event_ids",
             "claim_tlps",
+            # 2026-12-19 (S1b, S1-5): a SOURCED_FROM edge's record entries and link facts
+            "record_tlps",
+            "link_facts",
         }
         assert "source_ids" not in enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY
         cypher = enrichment_jobs._ACTOR_ALIAS_MERGE_NORMALISE_CYPHER

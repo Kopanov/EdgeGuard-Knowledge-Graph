@@ -487,7 +487,8 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     """The public fields of the link of *kind* that *assertions* state (build spec 0.4.7): ``DERIVED_FIELDS`` plus
     ``unjoined`` (for the stats; never stored). The input is read as a set: order and repeats do not matter, and
     ``g``, ``rec`` and ``ref`` are not read. Raises ``ValueError`` on no assertion (a pair with no assertion has no
-    link) or an assertion kind other than R, F or C.
+    link) or an assertion kind other than R, F or C, and (2026-12-19, S1b, the owner's default D4) on an input outside
+    the domain of 0.5.3: an R assertion whose key is not a report ref (``is_report_ref``), or an F assertion on one.
 
     Keys (0.4.2): a ref key is at the strictest level of its assertions; a key without a ref is open when one of its
     assertions is open, at the least open such level, else at the strictest. Lists (0.4.3): the open refs, the
@@ -503,6 +504,11 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     bad = sorted({a.kind for a in items if a.kind not in ASSERTION_KINDS})
     if bad:
         raise ValueError(f"derive: unknown assertion kind(s) {bad}")
+    outside = sorted({a.kind for a in items if (a.kind == "R") != is_report_ref(a.key) and a.kind in ("R", "F")})
+    if outside:
+        # 2026-12-19 (S1b, the owner's default D4): outside the input domain of 0.5.3 the monotone property fails;
+        # the compile handles the error per 0.8. Counts only: a key can be a record ref.
+        raise ValueError(f"derive: assertion kind(s) {outside} outside the input domain (an R key is a report ref)")
     by_key: Dict[str, List[Assertion]] = {}
     for a in items:
         by_key.setdefault(a.key, []).append(a)

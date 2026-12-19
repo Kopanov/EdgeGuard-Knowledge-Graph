@@ -77,7 +77,6 @@ from node_identity import (  # noqa: E402
     edge_endpoint_uuids,
     is_placeholder_name,
 )
-from sector_evidence import link_evidence as sector_link_evidence  # noqa: E402  — 2026-10-18
 from sector_labels import SECTOR_LABELLED_NODE_LABELS, SECTOR_LABELS  # noqa: E402  — 2026-11-02
 
 try:
@@ -1359,45 +1358,6 @@ def _record_params(data: Mapping[str, Any]) -> Dict[str, List[str]]:
     return {"recs": recs, "rec_prefixes": rec_prefixes, "facts": facts, "fact_prefixes": fact_prefixes}
 
 
-def _single_link_write(
-    src: str,
-    trg: str,
-    *,
-    label: str,
-    confidence: str,
-    mode: str,
-    kind: Optional[Tuple[str, str, str]] = None,
-) -> str:
-    """The write of a link by one of the single-item writers (2026-11-29; ``create_indicator_vulnerability_relationship``,
-    ``create_indicator_sector_relationship``, ``create_vulnerability_sector_relationship``): the batch writer's
-    clause (``relationship_provenance.split_with`` and its ``SET`` items) for one assertion of ``$source_id``
-    without a ref, at ``$tlp`` and of kind ``$kind``; the label and confidence under the open-view rule in ``mode``.
-    Its parameters: ``$source_id``, ``$tlp``, ``$kind``, ``$link_levels`` and those ``label`` / ``confidence``
-    name."""
-    candidates = "[{feed: $source_id, refs: [], events: [], kind: $kind, level: $tlp}]"
-    return (
-        _rel_prov.split_with(candidates, "r", f"{src}, {trg}")
-        + "\n        SET "
-        + _rel_prov.open_view_set("r", label, confidence, mode, times=("imported_at",))
-        + ",\n            "
-        + _rel_prov.split_prov_set("r")
-        + ",\n            "
-        + _rel_prov.attribute_tlp_set("r")
-        + ",\n            r.edgeguard_managed = true,\n"
-        "            r.updated_at = datetime(),\n"
-        f"            r.src_uuid = coalesce(r.src_uuid, {src}.uuid),\n"
-        f"            r.trg_uuid = coalesce(r.trg_uuid, {trg}.uuid)\n"
-        "        SET " + _rel_prov.link_tlp_set("r", kind, src, trg)
-    )
-
-
-def _single_link_params(source_id: str, tlp: Optional[str], link_levels: Mapping[str, str]) -> Dict[str, Any]:
-    """The level parameters of a single-item link write: the row's level (``EDGEGUARD_DEFAULT_TLP`` when
-    none), its kind (``link_tlp.row_kind`` of a row without a ref) and the levels map (``$link_levels``), so the
-    link's ``tlp`` reads the report refs it already cites at their levels, as the batch writer does."""
-    return {"tlp": _row_link_tlp(tlp), "kind": link_tlp.row_kind(source_id, []), "link_levels": dict(link_levels)}
-
-
 def _zone_param(zones: Any) -> Optional[List[str]]:
     """Zones, or ``stated_refs`` entries, as a parameter list (2026-10-16): ``None`` stays ``None``, a single
     string becomes a list."""
@@ -1919,7 +1879,7 @@ def resolve_vulnerability_cve_id(item: Dict[str, Any]) -> Optional[str]:
 # Source definitions, derived from ``src/source_registry.py``: one entry per registered source,
 # keyed by its canonical id. ``ensure_sources`` creates one ``Source`` node per entry. The
 # ``SOURCED_FROM`` writers (``_upsert_sourced_relationship``, ``merge_indicators_batch``,
-# ``link_to_source``) MATCH the ``Source`` node and never create
+# ``merge_cves_batch``) MATCH the ``Source`` node and never create
 # it, so each resolves the id it is given with ``source_registry.canonical_source_id`` first: an
 # alias (``otx``, ``cisa``, ``feodo``, ``sslbl``, ...) writes to the canonical node, and an id the
 # registry does not know matches no node (the batch writers refuse it).
@@ -7168,285 +7128,6 @@ class Neo4jClient:
             )
         return ReportDeleteResult(tuple(deleted), ok)
 
-    def link_to_source(self, node_label: str, node_key: Dict, source_id: str) -> bool:
-        """Create SOURCED_FROM relationship to Source node."""
-        if not self.driver:
-            return False
-
-        _validate_label(node_label)
-        for k in node_key:
-            _validate_prop_name(k)
-        key_conditions = " AND ".join([f"n.{k} = ${k}" for k in node_key.keys()])
-        # The Source node is keyed by the canonical id; an alias writes to it (``SOURCES`` above).
-        source_id = source_registry.canonical_source_id(source_id) or source_id
-
-        query = f"""
-        MATCH (n:{node_label})
-        WHERE {key_conditions}
-        MATCH (s:Source {{source_id: $source_id}})
-        MERGE (n)-[r:SOURCED_FROM]->(s)
-        SET r.imported_at = datetime(), r.updated_at = datetime(), r.edgeguard_managed = true
-        """
-
-        try:
-            with self.driver.session() as session:
-                params = {**node_key, "source_id": source_id}
-                session.run(query, **params, timeout=NEO4J_READ_TIMEOUT).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Link to source failed: {e}")
-            return False
-
-    def _single_link_levels(self, link_levels: Optional[Mapping[str, str]]) -> Mapping[str, str]:
-        """The levels map a single-item link write reads (2026-11-29): the caller's, else the graph's
-        (``read_link_levels``, which raises on a failed read)."""
-        return link_levels if link_levels is not None else self.read_link_levels().as_param()
-
-    def create_indicator_vulnerability_relationship(
-        self,
-        indicator_value: str,
-        cve_id: str,
-        source_id: str = "misp",
-        indicator_type: Optional[str] = None,
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create INDICATES/EXPLOITS relationship: Indicator -> Vulnerability or CVE.
-
-        Matches the Indicator by value (any type) and links to both Vulnerability
-        and CVE nodes (NVD-rich items are stored under the CVE label), cross-source.
-
-        PR-M3a §5-MD-C1: when ``indicator_type`` is provided, the ``indicator_value``
-        is canonicalized via ``canonicalize_merge_key`` BEFORE the MATCH — matching
-        the canonicalization that ``merge_indicators_batch`` applies before MERGE.
-        Without this, a caller passing ``"DEADBEEF..."`` (mixed case) would MATCH
-        zero nodes because the stored node is at ``"deadbeef..."`` → edge silently
-        dropped. When ``indicator_type`` is None, the raw value is used (backward-
-        compat for callers that haven't been migrated; NOT safe for case-sensitive
-        types — caller takes responsibility).
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the link is written with
-        the batch writer's clause (``_single_link_write``): the level splits the provenance, and the confidence (0.5)
-        follows the open-view rule. ``link_levels`` is the levels map (``LinkLevels.as_param``); when None it is read
-        (``read_link_levels``), and a failed read writes nothing.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        ind = nonempty_graph_string(indicator_value)
-        if ind and indicator_type:
-            canon = canonicalize_merge_key("Indicator", {"indicator_type": indicator_type, "value": ind})
-            ind = canon.get("value", ind)
-        cve = normalize_cve_id_for_graph(cve_id)
-        if not ind or not cve:
-            logger.debug("Skipping indicator↔vulnerability link: missing normalized indicator value or CVE id")
-            return False
-
-        logger.debug(f"Creating indicator-vulnerability relationship: {ind} -> {cve}")
-
-        # Link to Vulnerability nodes (MISP-sourced)
-        query_vuln = f"""
-        MATCH (i:Indicator {{value: $value}})
-        MATCH (v:Vulnerability {{cve_id: $cve_id}})
-        MERGE (i)-[r:INDICATES]->(v)
-        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit")}
-        """
-        # Link to CVE nodes (NVD-sourced, ResilMesh schema)
-        query_cve = f"""
-        MATCH (i:Indicator {{value: $value}})
-        MATCH (v:CVE {{cve_id: $cve_id}})
-        MERGE (i)-[r:INDICATES]->(v)
-        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit", kind=("INDICATES", "Indicator", "CVE"))}
-        """
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    query_vuln, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
-                ).consume()
-                session.run(
-                    query_cve, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
-                ).consume()
-                logger.debug(f"Indicator-vulnerability relationship created: {ind} -> {cve}")
-            return True
-        except Exception as e:
-            logger.warning(f"Indicator-vulnerability relationship error: {e}")
-            return False
-
-    def create_indicator_sector_relationship(
-        self,
-        indicator_value: str,
-        sector_name: str,
-        source_id: str = "misp",
-        indicator_type: Optional[str] = None,
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create TARGETS relationship: Indicator -> Sector.
-
-        PR-M3a §5-MD-C1: Indicator value canonicalization when
-        ``indicator_type`` is provided. See
-        ``create_indicator_vulnerability_relationship`` for the rationale.
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
-        clause (``_single_link_write``), the label and confidence by the stronger evidence under the open-view rule.
-        ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        iv = nonempty_graph_string(indicator_value)
-        if iv and indicator_type:
-            iv = canonicalize_merge_key("Indicator", {"indicator_type": indicator_type, "value": iv}).get("value", iv)
-        sec = nonempty_graph_string(sector_name)
-        if not iv or not sec:
-            logger.debug("Skipping indicator↔sector link: missing indicator value or sector name")
-            return False
-
-        # First ensure the Sector node exists with its deterministic uuid stamped.
-        # Pre-2026-04 the Sector creation here didn't stamp s.uuid — the
-        # subsequent rel query's ``coalesce(r.trg_uuid, s.uuid)`` then read
-        # NULL. Bugbot caught this on PR #33 round 5; same fix as 7a/7b in
-        # build_relationships.py.
-        sec_uuid = compute_node_uuid("Sector", {"name": sec})
-        ensure_sector_query = """
-        MERGE (s:Sector {name: $sector_name})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = $sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, $sector_uuid)
-        """
-
-        # Create the relationship
-        label, confidence = sector_link_evidence(source_id, sec, None, "TARGETS")
-        rel_query = f"""
-        MATCH (i:Indicator {{value: $indicator_value}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (i)-[r:TARGETS]->(s)
-        {_single_link_write("i", "s", label="$label", confidence="$confidence", mode="max")}
-        """
-
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    ensure_sector_query,
-                    sector_name=sec,
-                    sector_uuid=sec_uuid,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-                session.run(
-                    rel_query,
-                    indicator_value=iv,
-                    sector_name=sec,
-                    source_id=source_id,
-                    label=label,
-                    confidence=confidence,
-                    **levels,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Indicator-sector relationship error: {e}")
-            return False
-
-    def create_vulnerability_sector_relationship(
-        self,
-        cve_id: str,
-        sector_name: str,
-        source_id: str = "misp",
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create AFFECTS relationship: Vulnerability/CVE -> Sector.
-
-        PR #33 round 11 (bugbot LOW): edge type changed from TARGETS to
-        AFFECTS to match the canonical schema (TARGETS reserved for
-        Indicator → Sector; Vuln/CVE → Sector is AFFECTS — see
-        build_relationships.py 7b query and ARCHITECTURE.md).
-
-        Handles both label variants:
-        - Vulnerability: items from MISP/non-NVD sources
-        - CVE: items from NVD (stored via merge_cve for ResilMesh compatibility)
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
-        clause (``_single_link_write``). ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        cve = normalize_cve_id_for_graph(cve_id)
-        sec = nonempty_graph_string(sector_name)
-        if not cve or not sec:
-            logger.debug("Skipping vulnerability↔sector link: missing normalized CVE id or sector name")
-            return False
-
-        # Same Sector uuid stamp as create_indicator_sector_relationship (round 5
-        # bugbot fix) — pre-compute the deterministic uuid and stamp on Sector
-        # creation so the rel query's ``coalesce(r.trg_uuid, s.uuid)`` reads a
-        # populated value rather than NULL.
-        sec_uuid = compute_node_uuid("Sector", {"name": sec})
-        ensure_sector_query = """
-        MERGE (s:Sector {name: $sector_name})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = $sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, $sector_uuid)
-        """
-
-        label, confidence = sector_link_evidence(source_id, sec, None, "AFFECTS")
-        rel_props = _single_link_write("v", "s", label="$label", confidence="$confidence", mode="max")
-
-        # Vulnerability label (MISP/non-NVD) — AFFECTS per canonical schema.
-        vuln_query = f"""
-        MATCH (v:Vulnerability {{cve_id: $cve_id}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {rel_props}
-        """
-        # CVE label (NVD — ResilMesh schema) — AFFECTS per canonical schema.
-        cve_query = f"""
-        MATCH (v:CVE {{cve_id: $cve_id}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {rel_props}
-        """
-
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    ensure_sector_query,
-                    sector_name=sec,
-                    sector_uuid=sec_uuid,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-                for query in (vuln_query, cve_query):
-                    session.run(
-                        query,
-                        cve_id=cve,
-                        sector_name=sec,
-                        source_id=source_id,
-                        label=label,
-                        confidence=confidence,
-                        **levels,
-                        timeout=NEO4J_READ_TIMEOUT,
-                    ).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Vulnerability-sector relationship error: {e}")
-            return False
-
     def create_misp_relationships_batch(
         self,
         relationships: List[Dict],
@@ -7456,11 +7137,10 @@ class Neo4jClient:
         """
         Create MISP-derived relationships in bulk via UNWIND.
 
-        Mirrors the semantics of ``create_indicator_sector_relationship`` and
-        ``create_vulnerability_sector_relationship`` (null/blank endpoints skipped). Indicator -> INDICATES -> CVE (2026-10-18, the sync's
+        Null or blank endpoints are skipped. Indicator -> INDICATES -> CVE (2026-10-18, the sync's
         same-report rows) MATCHes the ``CVE`` node by ``cve_id`` and writes the row's label,
-        confidence and provenance like every other row; ``create_indicator_vulnerability_relationship``
-        (no caller) writes neither.
+        confidence and provenance like every other row. 2026-12-19 (S1b): this is the one link writer of the sync;
+        the single-item link writers are gone.
 
         Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
         and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR

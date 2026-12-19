@@ -66,10 +66,14 @@ from indicator_aging import (  # noqa: E402
     load_aging_policy,
 )
 from neo4j_client import (  # noqa: E402
+    _CURATED_SOURCE_IDS_CYPHER,
     APOC_ITERATE_YIELD,
     NEO4J_READ_TIMEOUT,
+    SOURCED_ENTRY_PROPS,
     _dedup_concat_clause,
+    _facts_level,
     _log_if_timed_out,
+    _sourced_entry_values,
     _tlp_most_restrictive_clause,
     _tlp_rank_case,
     apoc_iterate_failures,
@@ -1487,6 +1491,11 @@ _ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY: Dict[str, str] = {
     "zones": "combine",
     "stated_zones": "combine",
     "stated_refs": "combine",
+    # 2026-12-19 (S1b, build spec S1-5): a SOURCED_FROM edge's record entries and link facts (0.2.2, 0.2.3); two
+    # edges of a folded node to one Source keep both sets (the wildcard would drop the duplicate's), and the
+    # normalise step sorts them and recomputes the edge's values from them (``_alias_merge_normalise_cypher``)
+    "record_tlps": "combine",
+    "link_facts": "combine",
     # everything else: keep the canonical's value, never listify
     ".*": "discard",
 }
@@ -1544,7 +1553,9 @@ _ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS: Tuple[str, ...] = (
     "cited_industries",
     "cited_names",
     "claim_tlps",
+    "link_facts",
     "misp_event_ids",
+    "record_tlps",
     "restricted_event_ids",
     "restricted_refs",
     "source_refs",
@@ -1566,6 +1577,8 @@ _ALIAS_MERGE_EDGE_ONLY_PROPS: Tuple[str, ...] = (
     "restricted_refs",
     "restricted_event_ids",
     "claim_tlps",
+    "record_tlps",
+    "link_facts",
 )
 _ACTOR_ALIAS_MERGE_LIST_PROPS: Tuple[str, ...] = tuple(
     sorted(
@@ -1840,6 +1853,9 @@ _SOURCED_FROM_ZONE_LISTS = frozenset({"zones", "stated_zones", "stated_refs"})
 
 _RESTRICTED_ENTRY_LISTS = frozenset({"restricted_refs", "claim_tlps"})
 
+# 2026-12-19 (S1b): the two lists of encoded entries on a SOURCED_FROM edge (build spec 0.2.2, 0.2.3).
+_LINK_INPUT_LISTS = frozenset({"record_tlps", "link_facts"})
+
 
 def _edge_list_normalised(prop: str) -> str:
     """Cypher: the edge list ``r.<prop>`` as a list after a merge. The zone lists of a ``SOURCED_FROM`` edge
@@ -1847,9 +1863,12 @@ def _edge_list_normalised(prop: str) -> str:
     sector is present (``Neo4jClient._sourced_zone_items``), so a folded edge reads as one the sync wrote.
     The entry lists of a link (2026-11-29, ``restricted_refs`` and ``claim_tlps``) keep one entry per key, at the
     most restrictive level among the merged links', sorted; ``restricted_event_ids`` is capped by the fixed rule
-    (``relationship_provenance.capped_event_ids``)."""
+    (``relationship_provenance.capped_event_ids``). The record entries and link facts of a ``SOURCED_FROM`` edge
+    (2026-12-19, S1b) are sorted sets, so the entries of two collapsed edges read as one write's (0.2.2)."""
     ref = f"r.{prop}"
     wrapped = _list_or_wrapped(ref)
+    if prop in _LINK_INPUT_LISTS:
+        return f"CASE WHEN {ref} IS NULL THEN NULL ELSE apoc.coll.sort({wrapped}) END"
     if prop in _RESTRICTED_ENTRY_LISTS:
         return f"CASE WHEN {ref} IS NULL THEN NULL ELSE {_rel_prov._dedupe_entries(wrapped, '_ne')} END"
     if prop == "restricted_event_ids":
@@ -1865,8 +1884,30 @@ def _edge_list_normalised(prop: str) -> str:
     return f"CASE WHEN {ref} IS NULL THEN NULL ELSE apoc.coll.sort({wrapped}) END"
 
 
+def _edge_values_from_inputs() -> str:
+    """The ``SET`` items that recompute a merged edge ``r`` from its link inputs (2026-12-19, S1b, build spec S1-5):
+    an item edge with record entries takes ``tlp``, ``source_refs``, ``misp_event_ids``,
+    ``zones``, ``stated_zones`` and ``stated_refs`` from them, as its writer does (0.2.2,
+    ``neo4j_client._sourced_entry_values``); a curated claim edge (facts only, to a curated ``Source``) takes ``tlp``
+    from its facts (S1-4.3, ``neo4j_client._facts_level``). Every other edge keeps its values."""
+    values = _sourced_entry_values("r")
+    curated = (
+        f'type(r) = "SOURCED_FROM" AND r.record_tlps IS NULL AND r.link_facts IS NOT NULL '
+        f"AND endNode(r).source_id IN {_CURATED_SOURCE_IDS_CYPHER}"
+    )
+    items = []
+    for prop in SOURCED_ENTRY_PROPS:
+        curated_branch = f" WHEN {curated} THEN {_facts_level('r')}" if prop == "tlp" else ""
+        items.append(
+            f"r.{prop} = CASE WHEN r.record_tlps IS NOT NULL THEN {values[prop]}{curated_branch} ELSE r.{prop} END"
+        )
+    return ",\n    ".join(items)
+
+
 def _alias_merge_normalise_cypher(label: str, list_props: Tuple[str, ...]) -> str:
-    """Every list property of the canonicals, and the provenance lists of their edges, as lists."""
+    """Every list property of the canonicals, and the provenance lists of their edges, as lists. 2026-12-19 (S1b):
+    then, in a ``SET`` of its own (it reads the sorted lists), each edge's values from its link inputs
+    (``_edge_values_from_inputs``), so an edge the merge collapsed is the edge its writer would leave."""
     return (
         "UNWIND $canonicals AS cname\n"
         f"MATCH (c:{label} {{name: cname}})\n"
@@ -1876,6 +1917,7 @@ def _alias_merge_normalise_cypher(label: str, list_props: Tuple[str, ...]) -> st
         "SET "
         + ",\n    ".join(f"r.{p} = {_edge_list_normalised(p)}" for p in _ACTOR_ALIAS_MERGE_EDGE_LIST_PROPS)
         + "\n"
+        "SET " + _edge_values_from_inputs() + "\n"
         "RETURN count(r) AS normalised_edges"
     )
 

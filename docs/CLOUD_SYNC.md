@@ -171,10 +171,6 @@ information available at the time of the MERGE.
 Used by every MISP-derived edge MERGE in the codebase, including:
 
 - All 17 query templates in `Neo4jClient.create_misp_relationships_batch`
-- The 3 standalone `Neo4jClient.create_*_relationship` helpers
-  (`create_indicator_vulnerability_relationship`,
-  `create_indicator_sector_relationship`,
-  `create_vulnerability_sector_relationship`; no pipeline path calls them)
 - All 20 link steps in `src/build_relationships.py`
 - The REFERS_TO bridge in `src/enrichment_jobs.py`
 - The HAS_CVSS_v* edges in `Neo4jClient._merge_cvss_node`
@@ -214,10 +210,7 @@ literal. Three places use this:
 
 - **Sector** auto-CREATE in `create_misp_relationships_batch`, the sync's
   writer: each `TARGETS` / `AFFECTS` row carries
-  `sector_uuid = compute_node_uuid("Sector", {"name": sec})`; the uncalled
-  helpers `create_indicator_sector_relationship` /
-  `create_vulnerability_sector_relationship` pass `$sector_uuid` the same
-  way.
+  `sector_uuid = compute_node_uuid("Sector", {"name": sec})`.
 - **Sector** auto-CREATE in `build_relationships.py` steps 7a–7d
   (Indicator, ThreatActor and Malware TARGETS; Vulnerability/CVE AFFECTS) —
   the sector uuids are precomputed at module load from `VALID_ZONES` and
@@ -346,6 +339,16 @@ reasons; the identifier is the same either way.
 
 ## Recipes
 
+**A copy is an internal graph.** A graph these recipes fill holds the same
+restricted (non-open) nodes and links as the local one, so it is read and
+shared under the same rules; partners get data through EdgeGuard's exits
+(REST, GraphQL, STIX), which apply the open view. Every recipe that copies an
+edge's properties leaves out the two internal inputs of the link levels on a
+`SOURCED_FROM` edge, `record_tlps` (one entry per MISP attribute that gave the
+node) and `link_facts` (the link statements of those attributes' tags and of
+curated claims): `apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"])`.
+They are never exported, and a copy needs neither.
+
 ### Recipe 1 — push deltas keyed by uuid
 
 This is the production path from the local graph to the cloud. Producer side
@@ -374,7 +377,7 @@ WHERE r.updated_at >= datetime($since)
   AND r.src_uuid IS NOT NULL AND r.trg_uuid IS NOT NULL
 RETURN type(r) AS rel_type,
        r.src_uuid AS src_uuid, r.trg_uuid AS trg_uuid,
-       properties(r) AS props
+       apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"]) AS props
 ```
 
 Consumer side (cloud) — for each node delta. The MERGE matches on the
@@ -456,7 +459,7 @@ RETURN type(r)                                      AS rel_type,
        r.trg_uuid                                   AS trg_uuid,
        [l IN labels(a) WHERE l IN $primary_labels][0] AS src_label,
        [l IN labels(b) WHERE l IN $primary_labels][0] AS trg_label,
-       properties(r)                                AS props
+       apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"]) AS props
 ```
 
 The uuid index (`CREATE INDEX <label>_uuid` in
@@ -523,7 +526,7 @@ RETURN
     type: type(r),
     src_uuid: r.src_uuid,
     trg_uuid: r.trg_uuid,
-    props: properties(r)
+    props: apoc.map.removeKeys(properties(r), ["link_facts", "record_tlps"])
   }] AS edge_chunks
 ```
 
@@ -816,10 +819,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph; Mechanism A and B no longer list the single-item link writers, which are gone.
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.
