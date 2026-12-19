@@ -48,6 +48,7 @@ __all__ = [
     "CHANGED_QUERY",
     "CHECK_LINK_LEVELS_QUERY",
     "CHECK_RESTRICTED_BREAKDOWN_QUERY",
+    "CLOSED_FORM_FIELDS",
     "CURATED_SOURCES",
     "DERIVED_FIELDS",
     "ENTRY_SEPARATOR",
@@ -83,6 +84,7 @@ __all__ = [
     "UNKNOWN_TLP_GATES_AS",
     "LinkLevels",
     "cap_event_ids",
+    "closed_form",
     "check_link_levels_params",
     "derive",
     "entry",
@@ -581,6 +583,86 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     out["cited_ids"] = sorted({c for a in pool for c in a.cited}, key=text_order) or None
     out["unjoined"] = unjoined
     return out
+
+
+def _stored_list(value: Any) -> List[str]:
+    """A stored link value as a list of text (the closed form's reading): null as ``[]``, a scalar as a one-element
+    list (a list stored as a string is one value), null items dropped, every item as its text."""
+    if value is None:
+        return []
+    items = list(value) if isinstance(value, (list, tuple)) else [value]
+    return [str(x) for x in items if x is not None]
+
+
+def _stored_entry(text: str) -> Tuple[str, str]:
+    """``(level, key)`` of a stored ``"<level>|<key>"`` entry for the closed form: split on the first ``|``, the level
+    read by ``level_of``; a text without ``|`` is a key at amber."""
+    if ENTRY_SEPARATOR in text:
+        level, key = text.split(ENTRY_SEPARATOR, 1)
+        return level_of(level), key
+    return UNKNOWN_TLP_GATES_AS, text
+
+
+CLOSED_FORM_FIELDS: Tuple[str, ...] = (
+    "sources",
+    "source_refs",
+    "misp_event_ids",
+    "restricted_refs",
+    "restricted_event_ids",
+    "claim_tlps",
+    "attribute_tlp",
+    "tlp",
+)
+
+
+def closed_form(stored: Mapping[str, Any]) -> Dict[str, Any]:
+    """The closed form of a stored own link (build spec 0.6.3, graft 3; 2026-12-19, S2a): the fields the link compiler
+    writes on a stale link whose deletion is refused or held, and on the own links of a node it could not compile.
+    It moves the stored values to the restricted side and opens nothing (``CLOSED_FORM_FIELDS``; ``match_type``,
+    ``confidence_score``, ``cited_ids`` and the times are kept, ``updated_at`` is the writer's):
+
+    * ``restricted_refs``: per key the strictest of its stored entry, ``amber|<ref>`` for each stored ``source_refs``
+      entry and ``amber|<feed>`` for each stored ``sources`` feed that has no ref in ``source_refs``; sorted; null
+      when none;
+    * ``restricted_event_ids``: ``cap_event_ids`` of the stored restricted and open event lists; null when empty;
+    * ``sources``, ``source_refs``, ``misp_event_ids``: ``[]``; ``attribute_tlp``: null;
+    * ``claim_tlps``: each entry raised to at least amber; sorted, each once; null when none;
+    * ``tlp``: the strictest of amber and the stored ``tlp``.
+
+    The Python model of ``relationship_provenance.closed_form`` (a differential test ties them). A stored value is
+    read as ``_stored_list`` reads it."""
+    refs = _stored_list(stored.get("source_refs"))
+    keyed: Dict[str, List[str]] = {}
+    for text in _stored_list(stored.get("restricted_refs")):
+        level, key = _stored_entry(text)
+        keyed.setdefault(key, []).append(level)
+    for ref in refs:
+        keyed.setdefault(ref, []).append(UNKNOWN_TLP_GATES_AS)
+    ref_feeds = {ref_feed(ref) for ref in refs}
+    for feed in _stored_list(stored.get("sources")):
+        if feed not in ref_feeds:
+            keyed.setdefault(feed, []).append(UNKNOWN_TLP_GATES_AS)
+    restricted = sorted(
+        (_entry_text(strictest_total(levels) or UNKNOWN_TLP_GATES_AS, key) for key, levels in keyed.items()),
+        key=text_order,
+    )
+    events = cap_event_ids(
+        _stored_list(stored.get("restricted_event_ids")) + _stored_list(stored.get("misp_event_ids"))
+    )
+    claims = set()
+    for text in _stored_list(stored.get("claim_tlps")):
+        level, key = _stored_entry(text)
+        claims.add(_entry_text(strictest_total([level, UNKNOWN_TLP_GATES_AS]) or UNKNOWN_TLP_GATES_AS, key))
+    return {
+        "sources": [],
+        "source_refs": [],
+        "misp_event_ids": [],
+        "restricted_refs": restricted or None,
+        "restricted_event_ids": events or None,
+        "claim_tlps": sorted(claims, key=text_order) or None,
+        "attribute_tlp": None,
+        "tlp": strictest_total([UNKNOWN_TLP_GATES_AS, stored.get("tlp")]),
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -3734,6 +3734,12 @@ class Neo4jClient:
         with self.driver.session() as session:
             return [dict(record) for record in session.run(query, params or {}, timeout=NEO4J_READ_TIMEOUT)]
 
+    def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """The records of one statement, read or write, in its own transaction, raising on any error (2026-12-19, S2a:
+        the link compiler's plan, batch and close statements, ``link_compiler``). No retry here: the caller decides
+        (``run`` answers an error with no rows, which a compile would read as "nothing to do")."""
+        return self._strict_rows(query, params)
+
     def read_link_tlp_changed(self) -> List[str]:
         """The refs of the report nodes whose level the settler has not carried to their links yet
         (``link_tlp.CHANGED_QUERY``). Raises on any error (2026-11-29)."""

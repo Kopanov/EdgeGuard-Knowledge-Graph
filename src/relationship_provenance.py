@@ -1162,6 +1162,63 @@ def derive_with(var: str) -> str:
     )
 
 
+_CF_AMBER = TLP_LEVELS.index(UNKNOWN_TLP_GATES_AS)
+
+
+def _cf_list(expr: str) -> str:
+    """Cypher: the stored value ``expr`` as a list of text (``link_tlp._stored_list``): null as ``[]``, a scalar as a
+    one-element list, null items dropped."""
+    listed = f'CASE WHEN {expr} IS NULL THEN [] WHEN valueType({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
+    return f"[_cf_x IN {listed} WHERE _cf_x IS NOT NULL | toString(_cf_x)]"
+
+
+def _cf_entry(text: str) -> str:
+    """Cypher map ``{k, o}`` of a stored entry (``link_tlp._stored_entry``): the key after the first ``|`` and the
+    level position of the part before it; a text without ``|`` is a key at amber."""
+    level = f"split({text}, {_SEP})[0]"
+    return (
+        f"CASE WHEN {text} CONTAINS {_SEP} THEN {{k: substring({text}, size({level}) + 1), "
+        f"o: {_dw_level_ord(level, '_cf_l')}}} ELSE {{k: {text}, o: {_CF_AMBER}}} END"
+    )
+
+
+def closed_form(rel_var: str) -> str:
+    """Cypher map: the closed form of the stored link ``rel_var`` (build spec 0.6.3, graft 3; 2026-12-19, S2a), the
+    fields of ``link_tlp.CLOSED_FORM_FIELDS``: the stored values moved to the restricted side, nothing opened
+    (``link_tlp.closed_form`` is its Python model; a differential test ties them). ``restricted_refs``: per key the
+    strictest of its stored entry, ``amber|<ref>`` per stored ``source_refs`` entry and ``amber|<feed>`` per stored
+    ``sources`` feed with no ref in ``source_refs``; ``restricted_event_ids``: the capped union of both stored event
+    lists; the open lists ``[]``; ``claim_tlps`` raised to at least amber; ``attribute_tlp`` null; ``tlp`` at least
+    amber. The link compiler adds ``updated_at``. It reads the stored link: it is not a generator. Double quotes
+    only."""
+    r = rel_var
+    refs = _cf_list(f"{r}.source_refs")
+    entries = (
+        f"[_cf_s IN {_cf_list(f'{r}.restricted_refs')} | {_cf_entry('_cf_s')}] "
+        f"+ [_cf_s IN {refs} | {{k: _cf_s, o: {_CF_AMBER}}}] "
+        f"+ [_cf_f IN {_cf_list(f'{r}.sources')} WHERE NOT any(_cf_s IN {refs} WHERE split(_cf_s, {_COLON})[0] = _cf_f) "
+        f"| {{k: _cf_f, o: {_CF_AMBER}}}]"
+    )
+    restricted = (
+        f"[_cf_es IN [{entries}] | apoc.coll.sort([_cf_k IN apoc.coll.toSet([_cf_y IN _cf_es | _cf_y.k]) | "
+        f"{_DW_LEVELS}[apoc.coll.max([_cf_y IN _cf_es WHERE _cf_y.k = _cf_k | _cf_y.o])] + {_SEP} + _cf_k])][0]"
+    )
+    events = capped_event_ids(f"{_cf_list(f'{r}.restricted_event_ids')} + {_cf_list(f'{r}.misp_event_ids')}")
+    claims = (
+        f"apoc.coll.sort(apoc.coll.toSet([_cf_s IN {_cf_list(f'{r}.claim_tlps')} | "
+        f"[_cf_y IN [{_cf_entry('_cf_s')}] | "
+        f"{_DW_LEVELS}[CASE WHEN _cf_y.o > {_CF_AMBER} THEN _cf_y.o ELSE {_CF_AMBER} END] + {_SEP} + _cf_y.k][0]]))"
+    )
+    tlp = f"[_cf_t IN [{_dw_level_ord(f'{r}.tlp', '_cf_tl')}] | CASE WHEN _cf_t > {_CF_AMBER} THEN _cf_t ELSE {_CF_AMBER} END][0]"
+    return (
+        "{sources: [], source_refs: [], misp_event_ids: [], "
+        f"restricted_refs: {_dw_or_null(restricted, '_cf_rr')}, "
+        f"restricted_event_ids: {_dw_or_null(events, '_cf_re')}, "
+        f"claim_tlps: {_dw_or_null(claims, '_cf_cl')}, "
+        f"attribute_tlp: null, tlp: {_DW_LEVELS}[{tlp}]}}"
+    )
+
+
 def row_candidates(row: str = "row") -> str:
     """Cypher: the one assertion of a sync row (``Neo4jClient.create_misp_relationships_batch``): its feed, refs,
     MISP event, kind and level."""
