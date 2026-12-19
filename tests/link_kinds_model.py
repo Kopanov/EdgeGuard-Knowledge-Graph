@@ -58,7 +58,9 @@ def pid(ref: str) -> str:
 @dataclass
 class Edge:
     """One item edge to *feed*'s ``Source``: record entries (maps for ``link_records.record_entry``), fact entries
-    (maps for ``link_records.fact_entry``), or neither (a pre-S1 edge: ``tlp``, ``refs``, ``events``)."""
+    (maps for ``link_records.fact_entry``), or neither (a pre-S1 edge: ``tlp``, ``refs``, ``events``). ``corrupt``
+    (2026-12-19, S2c): ``record_tlps`` texts written as given, beside the records' entries (an entry that is not of
+    ``link_records.ENTRY_FORM`` is one the compiler skips: ``records_of``, ``several_refs``)."""
 
     feed: str
     records: Optional[List[Dict[str, Any]]] = None
@@ -66,6 +68,13 @@ class Edge:
     tlp: Optional[str] = None
     refs: List[str] = field(default_factory=list)
     events: List[str] = field(default_factory=list)
+    corrupt: List[str] = field(default_factory=list)
+
+
+def skips_entries(e: Edge) -> bool:
+    """Whether the compiler skips an entry of *e*'s ``record_tlps``: one of ``corrupt`` is not of
+    ``link_records.ENTRY_FORM`` (2026-12-19, S2c)."""
+    return any(not link_records.has_entry_form(x) for x in e.corrupt)
 
 
 @dataclass
@@ -136,8 +145,11 @@ def folded(e: Edge) -> Dict[str, Any]:
 
 
 def edge_refs(e: Edge) -> List[str]:
-    """The ``source_refs`` an item edge holds: the fold of its entries, else its pre-S1 list."""
-    return folded(e)["source_refs"] if e.records is not None else list(e.refs)
+    """The ``source_refs`` an item edge holds (as ``write_world`` writes them): its own list when given (a pre-S1
+    edge, or the refs a skipped entry carried), else the fold of its entries."""
+    if e.refs or e.records is None:
+        return list(e.refs)
+    return folded(e)["source_refs"]
 
 
 def write_world(driver, world: World, label: str) -> None:
@@ -156,8 +168,8 @@ def write_world(driver, world: World, label: str) -> None:
             ).consume()
             for e in n.edges:
                 props: Dict[str, Any] = {}
-                if e.records is not None:
-                    props["record_tlps"] = sorted(_entry(x) for x in e.records)
+                if e.records is not None or e.corrupt:
+                    props["record_tlps"] = sorted(_entry(x) for x in e.records or []) + list(e.corrupt)
                     if e.tlp is None and not e.refs and not e.events:
                         props.update({k: v for k, v in folded(e).items() if v is not None})
                 if e.facts is not None:
@@ -242,15 +254,20 @@ class Levels:
 
 
 def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
-    """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber)."""
+    """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber).
+    2026-12-19 (S2c): an edge with an entry the compiler skips (``skips_entries``) gives one more record, closed, at
+    ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family."""
     out: List[Dict[str, Any]] = []
     for e in node.edges:
         if feed is not None and e.feed != feed:
             continue
-        if e.records is not None:
-            for x in e.records:
+        if e.records is not None or e.corrupt:
+            for x in e.records or []:
                 out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": x.get("x") is True})
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
+            if skips_entries(e):
+                out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
+                out[-1].update(f=e.feed, mf=None, pf=[])
         elif e.facts is None:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
@@ -326,7 +343,8 @@ def report_join(
 def several_refs(world: World, reference: Any) -> List[str]:
     """The refs of the OTX pulses that name several actors: the actors the reports and the actors' OTX edges name
     (the edge's ``source_refs``: the fold of its entries, ``edge_refs``; judged with *reference*), and the ``sa``
-    marks of every Indicator OTX record."""
+    marks of every Indicator OTX record; the pulses of an Indicator OTX edge with an entry the compiler skips count as
+    marked (D3, 2026-12-19, S2c)."""
     names: Dict[str, set] = {}
     for rp in world.reports.values():
         if rp.ref.startswith(OTX_REPORT_REF_PREFIX):
@@ -347,6 +365,14 @@ def several_refs(world: World, reference: Any) -> List[str]:
         if e.feed == OTX and e.records
         for x in e.records
         for m in x.get("sa") or []
+    ]
+    marks += [
+        pid(r)
+        for i in world.of("Indicator")
+        for e in i.edges
+        if e.feed == OTX and skips_entries(e)
+        for r in edge_refs(e)
+        if str(r).startswith(OTX_REPORT_REF_PREFIX)
     ]
     return [OTX_REPORT_REF_PREFIX + p for p in several_actor_reports(rows, marks, reference)]
 

@@ -790,7 +790,8 @@ def _run_entries(client: Any, spec: "LinkKind", statement: str, params: Dict[str
     accepted follow-up b). When it fails on a ``record_tlps`` or ``link_facts`` entry it cannot parse
     (``link_records.is_entry_parse_error``), it is read again over the entries of ``link_records.ENTRY_FORM`` only
     (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and the refs of its edge read red
-    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way.
+    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
+    where a level is read from the node's own records it reads as a closed red record (``link_kinds.ENTRY_SKIPPED``).
     The entries skipped on the batch's start nodes are counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the
     metric (``link_tlp.note_malformed_entries``). Any other error, or a failure of the second read, is raised."""
     try:

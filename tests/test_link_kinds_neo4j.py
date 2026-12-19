@@ -12,7 +12,9 @@ them before slice S2c):
   fixture;
 * S2-T14 (K5, K7): the sync's report caps do not apply (GC-P-REPORTCAPS);
 * S2-T18 (a), (b); S2-T20 (b), (e), (f);
-* S2-T7 (K5): the several-actor exclusion dropped fails an assertion.
+* S2-T7 (K5): the several-actor exclusion dropped fails an assertion;
+* 2026-12-19 (S2c): a record entry a read skips reads as a closed red record on a node's own records (a pair without
+  a pulse id, a report join's end node), in the compiler and in the Python model alike.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``; every node it
 writes holds the test label, and it deletes them.
@@ -912,3 +914,69 @@ def test_the_name_resolution_of_the_pair_table_and_of_g9b(client, raw_driver):
         session.run(f'MATCH (m:Malware:{LABEL} {{uuid: "m2"}}) SET m.merged_from = ["agenttesla - s0331"]').consume()
     assert set(debug(client, K5)) == {("m1", "a1"), ("m2", "a1"), ("m3", "a1")}
     assert set(debug(client, link_kinds.K6)) == {("i1", "m1"), ("i1", "m2")}
+
+
+# --------------------------------------------------------------------------- #
+# A record entry a read skips, on a node's own records (2026-12-19, S2c)
+# --------------------------------------------------------------------------- #
+
+BAD_ENTRY = "{not json"
+
+
+def _add_bad_entry(driver, uuid: str) -> None:
+    with driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: $u}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = sf.record_tlps + [$x]",
+            u=uuid,
+            f=OTX,
+            x=BAD_ENTRY,
+        ).consume()
+
+
+def _levels_by(rows: Dict[Tuple[str, str], Dict[str, Any]], pair: Tuple[str, str]) -> Dict[Tuple[str, str], str]:
+    return {(a["g"], a["key"]): a["level"] for a in rows[pair]["assertions"]}
+
+
+@pytest.mark.parametrize("where", ["m1", "a1"], ids=["malware", "actor"])
+@pytest.mark.parametrize("level", ["white", "amber"])
+def test_a_skipped_entry_on_a_node_s_own_otx_record_raises_a_bare_pair_to_red(client, raw_driver, where, level):
+    """0.5.5 (GAP-9) with D3: a pair without a pid takes the malware's and the actor's own OTX record levels; an entry
+    of *where*'s OTX edge the read skips (it cannot be parsed) reads as a closed red record, so the bare pair reads red
+    whatever the lost record's level was (it read *level* before). A pair with a pid reads no node record and keeps
+    its level. The Python model (``link_kinds_model.records_of``) gives the same assertions."""
+    world = pair_world()
+    world.nodes["m1"].edges.append(otx(record("501", level if where == "m1" else "white")))
+    world.nodes["a1"].edges.append(otx(record("502", level if where == "a1" else "white")))
+    world.add("Indicator", "i1", edges=[otx(record("503", "white", pp=["kazuar::turla"]))])
+    world.add("Indicator", "i2", edges=[otx(record("504", "white", [W], pp=[f"kazuar::turla::{pid(W)}"]))])
+    world.report(W, "white", ["504"])
+    build(raw_driver, world)
+    assert _levels_by(debug(client, K5), ("m1", "a1")) == {("g2d", OTX): level, ("g2d", W): "white"}
+    _add_bad_entry(raw_driver, where)
+    world.nodes[where].edges[0].corrupt = [BAD_ENTRY]
+    rows = debug(client, K5)
+    assert _levels_by(rows, ("m1", "a1")) == {("g2d", OTX): "red", ("g2d", W): "white"}
+    model = mdl.model_bags(mdl.k5(world, levels(client), load_canonical_reference()))
+    assert mdl.debug_bags(rows.values()) == model
+    compile_(client, K5)
+    link = own(raw_driver, K5)[("m1", "a1")]
+    assert link["source_refs"] == [W] and link["restricted_refs"] == ["red|alienvault_otx"] and link.get("tlp") is None
+    assert compile_(client, K5).stats["written"] == 0
+
+
+def test_a_skipped_entry_on_the_end_node_s_record_reads_its_report_join_red(client, raw_driver):
+    """K7's report join, raised from the end node: the CVE's OTX edge holds an entry the read skips beside a white
+    record of W; the skipped entry reads as a closed red record that carries the edge's refs (W), and W reads red in
+    the levels map too (D3), so the join is red. The model gives the same assertion."""
+    world = World()
+    world.add("Indicator", "i1", "198.51.100.7", edges=[otx(record("501", "white", [W]))])
+    world.add("CVE", "c1", "CVE-2026-0001", edges=[otx(record("502", "white", [W]))])
+    world.report(W, "white", ["501"], ["i1", "c1"])
+    build(raw_driver, world)
+    assert _levels_by(debug(client, K7), ("i1", "c1")) == {("report_join", W): "white"}
+    _add_bad_entry(raw_driver, "c1")
+    world.nodes["c1"].edges[0].corrupt = [BAD_ENTRY]
+    rows = debug(client, K7)
+    assert _levels_by(rows, ("i1", "c1")) == {("report_join", W): "red"}
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k7(world, levels(client)))

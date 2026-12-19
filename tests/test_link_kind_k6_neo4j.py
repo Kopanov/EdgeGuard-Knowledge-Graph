@@ -659,3 +659,43 @@ def test_s2_t7_g9b_asserts_a_family_with_its_record_s_refs_only(client, raw_driv
             _assert_the_family_carries_its_record_s_ref_only(raw_driver)
     else:
         _assert_the_family_carries_its_record_s_ref_only(raw_driver)
+
+
+# --------------------------------------------------------------------------- #
+# A record entry a read skips (2026-12-19, S2c)
+# --------------------------------------------------------------------------- #
+
+
+def _add_bad_entry(driver, uuid: str, feed: str) -> None:
+    with driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: $u}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = sf.record_tlps + [$x]",
+            u=uuid,
+            f=feed,
+            x=lkn.BAD_ENTRY,
+        ).consume()
+
+
+def test_a_skipped_entry_reads_k6_s_report_join_red_and_states_nothing(client, raw_driver):
+    """K6's two reads of records beside a skipped entry (an entry that cannot be parsed). The report join raised from
+    the end node: the malware's OTX edge holds one beside a white record of W, so W reads red (the skipped entry is a
+    closed red record that carries the edge's refs; D3 reads W red in the levels map too). g9: the indicator's
+    ThreatFox edge holds one beside an amber record naming Emotet; the skipped entry states no family, so it asserts
+    nothing and g9's F ``threatfox`` keeps the amber record's level (a skipped entry only raises the levels the node's
+    records raise: a pair without a pulse id, a report join). The model gives the same assertions."""
+    world = k6_world(otx(record("501", "white", [W])), tf(record("80", "amber", mf="Emotet")))
+    world.nodes["m1"].edges.append(otx(record("502", "white", [W])))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    build(raw_driver, world)
+    before = {(a["g"], a["key"]): a["level"] for a in debug(client, K6)[I1M1]["assertions"]}
+    assert before == {("report_join", W): "white", ("g9", TF): "amber"}
+    _add_bad_entry(raw_driver, "m1", OTX)
+    _add_bad_entry(raw_driver, "i1", TF)
+    world.nodes["m1"].edges[0].corrupt = [lkn.BAD_ENTRY]
+    world.nodes["i1"].edges[1].corrupt = [lkn.BAD_ENTRY]
+    rows = debug(client, K6)
+    after = {(a["g"], a["key"]): a["level"] for a in rows[I1M1]["assertions"]}
+    assert after == {("report_join", W): "red", ("g9", TF): "amber"}
+    targets = _targets(world)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k6(world, levels(client), targets))

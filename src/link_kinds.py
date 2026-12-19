@@ -16,7 +16,8 @@ report and tag rows and build steps 2d, 9 and 9b are gone.
   with a pulse id gives R ``alienvault_otx:<pid>`` (the pid's report events, or the carrying record's event when the
   pid has no report node); a pair without one gives F ``alienvault_otx`` at the strictest of the carrying record's
   level (its ``l``, the map level of its report refs, amber when closed) and the two nodes' OTX record levels (each
-  record's ``l``, amber at least when it is closed), with the events both nodes' OTX records share (GAP-8, GAP-9).
+  record's ``l``, amber at least when it is closed; red when the edge holds an entry the read skipped, 2026-12-19,
+  S2c), with the events both nodes' OTX records share (GAP-8, GAP-9).
   ``stated`` by the lazy join (0.5.6).
 * ``facts``: the malware's ``link_facts`` with ``t`` = ``ATTRIBUTED_TO`` and ``to`` = ``ThreatActor``, the actor
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
@@ -50,7 +51,10 @@ for a feed without report nodes, ``$link_bare_feeds``). A record or fact raises 
 when that is stricter than the map level of every report ref it carries, and to at least amber when it is closed
 (``x``); for a report join the records on either end that carry the joined ref raise it (O-C10). Records are the
 ``record_tlps`` entries of the node's item edges; an item edge without entries and without facts (a graph written
-before S1) is read as one record per ref at the edge's level, a null level as amber (0.2.4, GAP-17).
+before S1) is read as one record per ref at the edge's level, a null level as amber (0.2.4, GAP-17). A record entry a
+read skips (not of ``link_records.ENTRY_FORM``) reads as a closed record at ``link_tlp.MALFORMED_REF_LEVEL`` (red) that
+carries its edge's refs and states nothing (2026-12-19, S2c): a pair without a pulse id whose malware or actor holds
+one on its OTX edge, and a report join whose end holds one on an edge that carries the joined ref, read red.
 
 Start nodes by identity (S2-16): every generator reads the start node the compiler binds by element id, its own item
 edges and its own report links; no generator, fact match or lookup finds an Indicator by its value.
@@ -131,6 +135,10 @@ _WHITE_RANK = TLP_RANK["white"]
 # null in a plain read (every entry is parsed, and a malformed one fails the statement); the link compiler reads a
 # statement that failed on an entry it cannot parse again with ``link_records.ENTRY_FORM`` (``_entry_tolerant``).
 ENTRY_KEPT = "($entry_re IS NULL OR toString({x}) =~ $entry_re)"
+# 2026-12-19 (S2c): a record entry a read skips (not of ``ENTRY_FORM``) reads as a closed record at
+# ``link_tlp.MALFORMED_REF_LEVEL`` that carries its edge's refs and states nothing (no family, no pair): wherever a
+# link's level is read from a node's own records, the skipped entry raises it to red, as D3 reads its edge's refs red.
+ENTRY_SKIPPED = "($entry_re IS NOT NULL AND NOT toString({x}) =~ $entry_re)"
 
 
 def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
@@ -142,7 +150,10 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
     prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
     holds it are parsed (a filter before the parse: the caller still tests the parsed refs). ``$entry_re`` (S2c,
     follow-up b): null, or ``link_records.ENTRY_FORM`` when the statement is read again after a parse error
-    (``link_compiler``): then only the entries of that form are parsed."""
+    (``link_compiler``): then only the entries of that form are parsed, and an edge with an entry of another form
+    gives one more record (2026-12-19, S2c): closed, at ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs, no
+    event, no family and no pulse families. It raises every level the node's records raise (a pair without a pulse id,
+    a report join's carriers) and asserts nothing; *contains* does not filter it."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     keep = f"{ENTRY_KEPT.format(x=p + 'y')}" + (f" AND {p}y CONTAINS {contains}" if contains else "")
     entries = f"[{p}y IN {p}e.sf.record_tlps WHERE {keep}]"
@@ -160,10 +171,16 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
         f"CASE WHEN size({refs}) = 0 THEN [{{a: null, {bare}, r: []}}] "
         f"ELSE [{p}f IN {refs} | {{a: null, {bare}, r: [{p}f]}}] END"
     )
+    skipped = (
+        f"CASE WHEN $entry_re IS NULL THEN [] "
+        f"WHEN any({p}z IN {p}e.sf.record_tlps WHERE {ENTRY_SKIPPED.format(x=p + 'z')}) "
+        f'THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, es: [], '
+        f"mf: null, pf: []}}] ELSE [] END"
+    )
     return (
         f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} "
         f"| {{sf: {p}r, f: {p}s.source_id}}] | "
-        f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] "
+        f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] + {skipped} "
         f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END)"
     )
 

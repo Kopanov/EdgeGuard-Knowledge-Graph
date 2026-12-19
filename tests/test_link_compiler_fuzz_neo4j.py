@@ -62,7 +62,8 @@ not cite and a pulse leaving the several-actor set both give the fresh value at 
 without a report node makes every run settle the whole kind; a ``source:`` tag edit that empties and deletes an
 indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
 deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
-attribution; a corrupt entry reads its refs red.
+attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
+without a pulse id red (it never opens).
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -1536,3 +1537,70 @@ def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkey
 
     monkeypatch.setattr(vfb, "_post", post)
     assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+
+
+def _corrupt_node_edge(raw_driver, label: str, name: str, entries: List[str]) -> None:
+    _cypher(
+        raw_driver,
+        f"MATCH (:{label} {{name: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: 'alienvault_otx'}}) "
+        "SET sf.record_tlps = $x",
+        v=name,
+        x=entries,
+    )
+
+
+@pytest.mark.parametrize("where", ["Malware", "ThreatActor"])
+@pytest.mark.parametrize("level", ["red", "amber", "white"])
+def test_a_corrupt_entry_on_a_node_s_own_record_closes_a_pair_without_a_pulse_id(
+    client, raw_driver, monkeypatch, where, level
+):
+    """2026-12-19 (S2c): a pair without a pulse id (indicator d0's ``fuzzfam-a::turla`` in white pulse P1) reads the
+    malware's and the actor's own OTX records; the one on *where*'s edge is hand-tagged *level*, so the link is at
+    *level* (open at white). That record is then corrupted. The skipped entry reads as a closed red record, so after a
+    build the link is red (the closed form: no source, ``red|alienvault_otx``), never open; stored equals fresh, check
+    18e passes and a second build writes nothing (a red or amber pair used to open here)."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], level if where == "Malware" else "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], level if where == "ThreatActor" else "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert before.get("tlp") == (None if level == "white" else level), before
+    _corrupt_node_edge(raw_driver, where, FAMILIES[0] if where == "Malware" else ACTORS[0], ["{not json"])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert link.get("tlp") == "red" and not link.get("sources") and not link.get("source_refs"), link
+    assert link.get("restricted_refs") == ["red|alienvault_otx"], link
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    rep = vfb.Report()
+    vfb._link_level_checks(rep)
+    checks = {c["check"]: c for c in rep.checks}
+    assert checks["links_match_their_records"]["ok"] is not False, copy.deepcopy(checks["links_match_their_records"])
+
+
+def test_a_corrupt_entry_on_a_node_s_own_record_leaves_a_pair_with_a_pulse_id(client, raw_driver, monkeypatch):
+    """The control: a pair with a pulse id reads the carrying record and its pulse's level only, not the nodes' own
+    records, so a corrupt entry on the malware's OTX edge (which cites another pulse) leaves it open."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "red", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _corrupt_node_edge(raw_driver, "Malware", FAMILIES[0], ["{not json"])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert not link.get("tlp") and link.get("source_refs") == [f"alienvault_otx:{p1}"], link
