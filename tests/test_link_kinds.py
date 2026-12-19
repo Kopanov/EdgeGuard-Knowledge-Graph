@@ -228,6 +228,48 @@ def test_a_failed_per_run_read_raises(monkeypatch, which):
         lk.read_k5_params(_Client(fail=which))
 
 
+def test_an_unreadable_canonical_reference_fails_the_k5_read(monkeypatch):
+    """0.5.5, 0.8: ``$canonical_actor_names`` and the several-actor set need the reference; a reference that cannot
+    be read is a failed per-run read (a plan failure), never a pass that tells a pulse's actors apart by name."""
+
+    def unavailable():
+        raise cta.ReferenceUnavailable("missing")
+
+    monkeypatch.setattr(lk, "load_canonical_reference", unavailable)
+    client = _Client()
+    with pytest.raises(cta.ReferenceUnavailable):
+        lk.read_k5_params(client)
+    assert lk.PAIR_TABLE_QUERY not in client.sent
+
+
+def test_g2d_declares_its_read_of_the_nodes_pulse_ids():
+    """0.5.10: the pair table drops a pair without a pid by the two nodes' ``pulse_ids`` (a node list build step 1c
+    writes), so g2d declares that read on both nodes."""
+    assert "pulse_ids" in lk.PAIR_TABLE_QUERY
+    g2d = next(g for g in lc.get_kind(lk.K5).generators if g.gid == "g2d")
+    reads = {r.label: r.what for r in g2d.reads}
+    assert "pulse_ids" in reads["Malware"] and "pulse_ids" in reads["ThreatActor"]
+
+
+def test_the_check_loads_no_service_setting():
+    """Check 18e runs on an operator's machine without the services' secrets: importing the link compiler and
+    building every kind's check statement does not import ``config`` (which requires ``MISP_API_KEY``)."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k not in ("MISP_API_KEY", "MISP_URL", "NEO4J_PASSWORD")}
+    code = (
+        "import sys; sys.path.insert(0, 'src'); import link_compiler as lc; "
+        "[lc.check_statement(s) for s in lc.registered_kinds()]; "
+        "assert 'config' not in sys.modules, 'config imported'; print(len(lc.registered_kinds()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=TESTS.parent, env=env, capture_output=True, text=True, timeout=120
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == "3"
+
+
 def test_the_compile_fills_the_per_run_values_and_a_failed_read_fails_the_plan(monkeypatch):
     calls: List[int] = []
 

@@ -32,7 +32,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import link_kinds_model as mdl  # noqa: E402
 import test_link_kinds_neo4j as lkn  # noqa: E402  (fixtures and helpers; no test is imported)
-from link_kinds_model import OTX, A, Edge, W, World, fact, record  # noqa: E402
+from link_kinds_model import A2, OTX, A, Edge, W, World, fact, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_link_kinds_neo4j import (  # noqa: E402
     CASES,
@@ -267,18 +267,68 @@ def test_gc_ev6004_as_re_based_by_the_spec(client, raw_driver):
     assert fields(link) == want
 
 
+def _delete_report(driver, ref: str) -> None:
+    with driver.session() as session:
+        session.run(f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $ref}}) DETACH DELETE r", ref=ref).consume()
+
+
 def test_gc_del_syncrow_k6_a_deleted_report_takes_its_join_link(client, raw_driver):
     """GC-DEL-SYNCROW (the K6 half): report W is the only input of an Indicator->Malware link (the indicator's pulse
-    families name another malware); W goes, the compile deletes the link."""
+    families name another malware); W goes while another OTX report stays, and the compile deletes the link."""
+    world = _gc_del_syncrow_after()
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert set(own(raw_driver, K6)) == {I1M1}
+    _delete_report(raw_driver, W)
+    assert compile_(client, K6).stats["deleted"] == 1
+    assert own(raw_driver, K6) == {}
+
+
+def test_gc_p_health_the_last_report_gone_refuses_the_deletion(client, raw_driver):
+    """Input health (0.6.1): the indicator's OTX edge carries W (the sync's fold of its entries) and the last OTX
+    report node goes: the feed has refs and no report node, so the compile closes the lost link and deletes none."""
     world = _gc_del_syncrow_after()
     world.report(W, "white", ["501"], ["i1", "m1"])
     build(raw_driver, world)
     compile_(client, K6)
-    assert set(own(raw_driver, K6)) == {I1M1}
-    with raw_driver.session() as session:
-        session.run(f"MATCH (r:ThreatReport:{LABEL}) DETACH DELETE r").consume()
-    assert compile_(client, K6).stats["deleted"] == 1
-    assert own(raw_driver, K6) == {}
+    _delete_report(raw_driver, W)
+    result = lc.compile_kind(client, K6, params(client))
+    assert not result.ok and result.failed == ["refused"] and result.stats["deleted"] == 0
+    link = own(raw_driver, K6)[I1M1]
+    assert link["sources"] == [] and link["restricted_refs"] == [f"amber|{W}"] and link["tlp"] == "amber"
+
+
+def test_gc_del_report_a_g9b_record_still_citing_w_gives_an_amber_only_link(client, raw_driver):
+    """GC-DEL-REPORT: report W (white) states (I, M) and I's OTX record carries W with ``pf`` naming M; W's report
+    is deleted (another OTX report stays): the report join goes, g9b still cites W, now missing, so the link is
+    amber-only (``restricted_refs [amber|W]``, ``sources []``, ``tlp`` amber), as in a fresh build."""
+    world = k6_world(otx(record("501", "white", [W], pf=["emotet"])))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert own(raw_driver, K6)[I1M1]["source_refs"] == [W]
+    _delete_report(raw_driver, W)
+    assert [(a["g"], a["kind"], a["key"], a["level"]) for a in debug(client, K6)[I1M1]["assertions"]] == [
+        ("g9b", "R", W, "amber")
+    ]
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link["sources"] == [] and link["source_refs"] == [] and link["restricted_refs"] == [f"amber|{W}"]
+    assert link["restricted_event_ids"] == ["501"] and link["tlp"] == "amber"
+
+
+def test_g9b_reads_otx_records_only(client, raw_driver):
+    """S2-4.3: g9b reads the indicator's OTX records only: its OTX record with ``pf`` names qakbot (so the indicator
+    is a start node of g9b); its ThreatFox record with ``pf`` naming emotet asserts nothing."""
+    world = k6_world(
+        tf(record("80", "white", ["threatfox:1"], pf=["emotet"])), otx(record("71", "white", pf=["qakbot"]))
+    )
+    world.add("Malware", "m2", "qakbot")
+    build(raw_driver, world)
+    assert set(debug(client, K6)) == {I1M2}
 
 
 # --------------------------------------------------------------------------- #

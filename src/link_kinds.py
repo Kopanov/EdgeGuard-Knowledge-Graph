@@ -14,8 +14,9 @@ by build step 2d.
   today's name resolution of step 2d and the several-actor filter, read once per pass (``read_k5_params``). A pair
   with a pulse id gives R ``alienvault_otx:<pid>`` (the pid's report events, or the carrying record's event when the
   pid has no report node); a pair without one gives F ``alienvault_otx`` at the strictest of the carrying record's
-  level (its ``l``, the map level of its report refs, amber when closed) and the two nodes' OTX record levels, with
-  the events both nodes' OTX records share (GAP-8, GAP-9). ``stated`` by the lazy join (0.5.6).
+  level (its ``l``, the map level of its report refs, amber when closed) and the two nodes' OTX record levels (each
+  record's ``l``, amber at least when it is closed), with the events both nodes' OTX records share (GAP-8, GAP-9).
+  ``stated`` by the lazy join (0.5.6).
 * ``facts``: the malware's ``link_facts`` with ``t`` = ``ATTRIBUTED_TO`` and ``to`` = ``ThreatActor``, the actor
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
   keyed by the fact's feed; the fact's level, event, label, confidence and cited ids.
@@ -69,7 +70,6 @@ from canonical_threat_actors import (
     OTX_REPORT_REF_PREFIX,
     REPORT_ACTORS_QUERY,
     CanonicalReference,
-    ReferenceUnavailable,
     canonical_actor_names,
     load_canonical_reference,
     several_actor_reports,
@@ -235,7 +235,9 @@ def _g2d_body() -> str:
         f"apoc.coll.max([{lo}] + [_k5p_s IN {row}.r WHERE {is_report_ref('_k5p_s', '_k5p_q')} "
         f"| {_map_ord('_k5p_s', lo, '_k5p_bo')}] "
         f"+ CASE WHEN {row}.x THEN [{_AMBER}] ELSE [] END "
-        f"+ [_k5p_c IN _k5p_mr + _k5p_ar | {level_ord('_k5p_c.l', '_k5p_nl')}])"
+        f"+ [_k5p_c IN _k5p_mr + _k5p_ar | CASE WHEN _k5p_c.x "
+        f"THEN apoc.coll.max([{level_ord('_k5p_c.l', '_k5p_nl')}, {_AMBER}]) "
+        f"ELSE {level_ord('_k5p_c.l', '_k5p_nk')} END])"
     )
     shared = (
         "[_k5p_v IN apoc.coll.toSet(reduce(_k5p_x = [], _k5p_c IN _k5p_mr | _k5p_x + _k5p_c.es)) "
@@ -330,10 +332,15 @@ K5_G2D = lc.Generator(
             "the pp and sa of its OTX records (the pair table, 0.5.5)",
             lookup="pair table: the malware of the indicator's rows",
         ),
-        lc.Reads("Malware", "its OTX records (the level and events of a pair without a pulse id)"),
+        lc.Reads(
+            "Malware",
+            "its OTX records (the level and events of a pair without a pulse id) and its pulse_ids (the several-actor "
+            "filter of a pair without a pulse id; a node list build step 1c writes)",
+        ),
         lc.Reads(
             "ThreatActor",
-            "its OTX records (the level and events of a pair without a pulse id)",
+            "its OTX records (the level and events of a pair without a pulse id) and its pulse_ids (the several-actor "
+            "filter of a pair without a pulse id; a node list build step 1c writes)",
             "(t)<-[:ATTRIBUTED_TO {edgeguard_managed: true}]-(n)",
             created=True,
             lookup="pair table: the malware of the rows that name the actor",
@@ -375,6 +382,9 @@ K5_FACTS = lc.Generator(
 # merge folded; the adversary as named or, when the alias merge folded that name away, its canonical actor;
 # placeholder names dropped) and the several-actor filter: a pair whose pulse names several actors is dropped, and a
 # pair without a pulse id only when every pulse both nodes name (``pulse_ids``) names several actors (today's rule).
+# ``pulse_ids`` is a node list, not a record: build step 1c writes it, from the open reports only, so a settle reads the
+# lists the last build left (g2d declares the read; whether the rule moves to the two nodes' OTX records is an owner
+# point of slice S2b, and the settle's handling of it is slice S2c's).
 # Per row: the malware's and the actor's element ids, the pid, the carrying record, and whether the pid has a report
 # node with its events. Read once per pass (a read with a ``record_ref`` lookup per pid row: it is not a batch
 # statement).
@@ -408,14 +418,12 @@ PAIR_TABLE_QUERY = (
 )
 
 
-def _actor_reference() -> Optional[CanonicalReference]:
-    """The canonical threat-actor reference, or None (a warning) when it is unavailable: a pulse's actors are then
-    told apart by name, as step 2d does today."""
-    try:
-        return load_canonical_reference()
-    except ReferenceUnavailable as exc:
-        logger.warning("[LINK-COMPILE] ATTRIBUTED_TO: canonical reference unavailable (%s)", type(exc).__name__)
-        return None
+def _actor_reference() -> CanonicalReference:
+    """The canonical threat-actor reference (``$canonical_actor_names`` and the several-actor set, 0.5.5). It raises
+    ``ReferenceUnavailable`` when the reference cannot be read: a per-run parameter that cannot be read is a plan-pass
+    failure of the kind (0.8), so the kind compiles nothing and removes nothing (without the reference the aliases of
+    one actor would count as several, and a name the alias merge folded away would find no actor)."""
+    return load_canonical_reference()
 
 
 def _one_row(client: Any, query: str, params: Dict[str, Any], what: str) -> Dict[str, Any]:
@@ -430,7 +438,8 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
     ``REPORT_ACTORS_QUERY``, and the ``sa`` marks of every Indicator OTX record entry at any level,
     ``INDICATOR_MARKED_RECORDS_QUERY``), and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a map from the
-    malware's element id to its rows. Raises when a read fails (a plan-pass failure, 0.8)."""
+    malware's element id to its rows. Raises when a read fails, the canonical reference's included (a plan-pass
+    failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
     marked = _one_row(client, INDICATOR_MARKED_RECORDS_QUERY, {}, "the several-actor marks")

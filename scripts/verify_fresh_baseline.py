@@ -2519,16 +2519,17 @@ class _HttpLinkClient:
 
 def _links_match_records_check(rep: Report, levels: Any) -> None:
     """Check 18e (2026-12-19, build spec S2-10): per compiled kind, ``link_compiler.check_kind`` with the levels map
-    the other link checks read. The link compiler loads the services' settings module (``config``: it needs
-    ``NEO4J_PASSWORD`` and ``MISP_API_KEY``, as ``.env`` gives them); it is loaded here only. A kind whose read raises
-    is judged as failed (its exception type is named, never its text)."""
+    the other link checks read. The link compiler is loaded here only; its check reads no setting of the services, so
+    the base run needs no ``MISP_API_KEY`` (the compiler imports ``config`` only to compile). A kind whose read raises
+    (one statement past ``LINKS_MATCH_BUDGET_SECONDS``, an unreadable canonical threat-actor reference) is judged as
+    failed (its exception type is named, never its text)."""
     try:
         import link_compiler
     except Exception as exc:  # noqa: BLE001 - named by its type; the check fails closed
         rep.add(
             "links_match_their_records",
             False,
-            {"note": f"the link compiler could not be loaded ({type(exc).__name__}): set the services' environment"},
+            {"note": f"the link compiler could not be loaded ({type(exc).__name__})"},
         )
         return
     client = _HttpLinkClient()

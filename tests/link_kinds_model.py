@@ -123,8 +123,26 @@ def _entry(rec: Mapping[str, Any]) -> str:
     return entry
 
 
+def folded(e: Edge) -> Dict[str, Any]:
+    """The ``SOURCED_FROM`` values the S1b sync computes from an item edge's record entries (build spec 0.2.2):
+    ``source_refs`` the sorted union of their ``r``, ``misp_event_ids`` their ``e``, ``tlp`` the strictest ``l``
+    (unknown as amber). Input health and the several-actor set read them, as on a real graph."""
+    recs = e.records or []
+    return {
+        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or []}),
+        "misp_event_ids": sorted({str(x["e"]) for x in recs if x.get("e") is not None}),
+        "tlp": link_tlp.strictest_total(x.get("l") for x in recs) if recs else None,
+    }
+
+
+def edge_refs(e: Edge) -> List[str]:
+    """The ``source_refs`` an item edge holds: the fold of its entries, else its pre-S1 list."""
+    return folded(e)["source_refs"] if e.records is not None else list(e.refs)
+
+
 def write_world(driver, world: World, label: str) -> None:
-    """Write *world* to the database, every node (``Source`` and ``ThreatReport`` too) with *label*."""
+    """Write *world* to the database, every node (``Source`` and ``ThreatReport`` too) with *label*. An edge with
+    record entries also gets the values the sync folds from them (``folded``), unless the fixture gives its own."""
     feeds = sorted({e.feed for n in world.nodes.values() for e in n.edges})
     with driver.session() as session:
         session.run(f"UNWIND $f AS f CREATE (:Source:{label} {{source_id: f}})", f=feeds).consume()
@@ -140,6 +158,8 @@ def write_world(driver, world: World, label: str) -> None:
                 props: Dict[str, Any] = {}
                 if e.records is not None:
                     props["record_tlps"] = sorted(_entry(x) for x in e.records)
+                    if e.tlp is None and not e.refs and not e.events:
+                        props.update({k: v for k, v in folded(e).items() if v is not None})
                 if e.facts is not None:
                     props["link_facts"] = sorted(link_records.fact_entry(x) for x in e.facts)
                 if e.tlp is not None:
@@ -294,7 +314,8 @@ def report_join(
 
 def several_refs(world: World, reference: Any) -> List[str]:
     """The refs of the OTX pulses that name several actors: the actors the reports and the actors' OTX edges name
-    (judged with *reference*), and the ``sa`` marks of every Indicator OTX record."""
+    (the edge's ``source_refs``: the fold of its entries, ``edge_refs``; judged with *reference*), and the ``sa``
+    marks of every Indicator OTX record."""
     names: Dict[str, set] = {}
     for rp in world.reports.values():
         if rp.ref.startswith(OTX_REPORT_REF_PREFIX):
@@ -304,7 +325,7 @@ def several_refs(world: World, reference: Any) -> List[str]:
     for actor in world.of("ThreatActor"):
         for e in actor.edges:
             if e.feed == OTX:
-                for ref in e.refs:
+                for ref in edge_refs(e):
                     if ref.startswith(OTX_REPORT_REF_PREFIX):
                         names.setdefault(pid(ref), set()).add(actor.name)
     rows = [{"pid": p, "names": sorted(v)} for p, v in names.items() if len(v) > 1]
@@ -371,7 +392,7 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
     """g2d (0.5.5, 0.5.6): a pid row is R at the R level (the pid among the carrying record's refs), the pid
     report's events or the record's, ``stated`` when above white and a report states the pair with the ref; a row
     without a pid is F at the strictest of the carrying record (``l``, its refs' map levels, amber when closed) and
-    the two nodes' OTX record levels, with the events both nodes' OTX records share."""
+    the two nodes' OTX record levels (``l``, amber when closed), with the events both nodes' OTX records share."""
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for m_uuid, rows in pairs.items():
         m_node = world.nodes[m_uuid]
@@ -397,7 +418,7 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
                 mr, ar = records_of(m_node, OTX), records_of(a_node, OTX)
                 ords = [lo] + [levels.map_ord(s, lo) for s in row["r"] if link_tlp.is_report_ref(s)]
                 ords += [AMBER] if row["x"] else []
-                ords += [ord_of(c["l"]) for c in mr + ar]
+                ords += [max(ord_of(c["l"]), AMBER) if c["x"] else ord_of(c["l"]) for c in mr + ar]
                 a_events = {v for c in ar for v in c["es"]}
                 events = sorted({v for c in mr for v in c["es"] if v in a_events})
                 _add(out, m_uuid, a_node.uuid, _a("g2d", "F", OTX, max(ords), events, False))

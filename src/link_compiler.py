@@ -52,7 +52,6 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from config import VALID_ZONES, link_removal_max_share, link_removal_min_links
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with
 
@@ -102,9 +101,26 @@ _GID = re.compile(r"[a-z0-9][a-z0-9_.-]{0,39}")
 _BODY_RETURN = re.compile(r"\bRETURN\s.*\be\s*,.*\ba\s*$", re.DOTALL)
 _PARAM = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _STARTS_RETURN = re.compile(r"\bRETURN\s+(DISTINCT\s+)?n\s*$")
-# The sectors a link may name (``global`` is the "no sector" marker, never linked), with their node uuids.
-_SECTOR_ZONES: Tuple[str, ...] = tuple(sorted(z for z in VALID_ZONES if z != "global"))
-_SECTOR_UUIDS: Dict[str, str] = {z: compute_node_uuid("Sector", {"name": z}) for z in _SECTOR_ZONES}
+
+
+def _config() -> Any:
+    """The services' settings module, imported when first used (2026-12-19, S2b): ``config`` requires the services'
+    secrets (``NEO4J_PASSWORD``, ``MISP_API_KEY``) at import, and check 18e (``check_kind``, read only, run by the
+    acceptance script on an operator's machine) needs none of them. Only a compile pass (the removal settings) and a
+    kind that ends at a ``Sector`` (the zones) read it."""
+    import config
+
+    return config
+
+
+def _sector_zones() -> Tuple[str, ...]:
+    """The sectors a link may name (``global`` is the "no sector" marker, never linked)."""
+    return tuple(sorted(z for z in _config().VALID_ZONES if z != "global"))
+
+
+def _sector_uuids() -> Dict[str, str]:
+    """The node uuid of each sector of ``_sector_zones``."""
+    return {z: compute_node_uuid("Sector", {"name": z}) for z in _sector_zones()}
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +341,7 @@ def _partner_held(spec: LinkKind, start: str, end: str) -> str:
 def _sector_merge(zone: str) -> str:
     """Cypher: ``MERGE`` the ``Sector`` named *zone* as ``e`` (0.6.2.2.4, as ``build_relationships`` steps 7a-7d do):
     stamped EdgeGuard's on create only, its uuid the deterministic one of ``node_identity``."""
-    uuid_case = f"CASE {zone} " + " ".join(f'WHEN "{z}" THEN "{u}"' for z, u in _SECTOR_UUIDS.items()) + " END"
+    uuid_case = f"CASE {zone} " + " ".join(f'WHEN "{z}" THEN "{u}"' for z, u in _sector_uuids().items()) + " END"
     return (
         f"MERGE (e:Sector {{name: {zone}}}) "
         f"ON CREATE SET e.uuid = {uuid_case}, e.edgeguard_managed = true, e.first_imported_at = datetime() "
@@ -344,7 +360,7 @@ def _pair_rows(spec: LinkKind, *, write: bool, gated: bool) -> str:
     gate = 'WITH n WHERE $lc_mode = "compile" ' if gated else ""
     head = f"{gate}CALL (n) {{ {gens} }} WITH n, e, a WHERE e IS NOT NULL AND a IS NOT NULL "
     if spec.sector:
-        group = f"AND e IN {_cy_list(_SECTOR_ZONES)} WITH n, e AS _lc_z, collect(a) AS _lc_as "
+        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, collect(a) AS _lc_as "
         end = _sector_merge("_lc_z") if write else "OPTIONAL MATCH (e:Sector {name: _lc_z}) "
         group += end + "WITH n, e, _lc_z AS _lc_end, _lc_as "
     else:
@@ -818,7 +834,7 @@ def compile_kind(
                 cites[feed] += count
         unhealthy = _unhealthy_feeds(client, spec, params.get("link_levels"), report_phase_failed)
         decision = decide_stale(
-            own, lost, yielded, cites, unhealthy, link_removal_max_share(), link_removal_min_links()
+            own, lost, yielded, cites, unhealthy, _config().link_removal_max_share(), _config().link_removal_min_links()
         )
         stats.update(own=own, lost=lost, plan_yielded=yielded)
     except Exception as e:  # noqa: BLE001 - named by its type; the kind does not compile
@@ -966,8 +982,8 @@ def _log_decision(
             spec.label,
             stats["lost"],
             stats["own"],
-            f"{link_removal_max_share():g}",
-            link_removal_min_links(),
+            f"{_config().link_removal_max_share():g}",
+            _config().link_removal_min_links(),
         )
     if decision.hold:
         logger.warning(

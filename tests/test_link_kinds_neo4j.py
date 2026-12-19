@@ -42,7 +42,7 @@ import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
-from canonical_threat_actors import load_canonical_reference  # noqa: E402
+from canonical_threat_actors import ReferenceUnavailable, load_canonical_reference  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
@@ -287,13 +287,17 @@ def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
 
 
 def test_gc_del_syncrow_k7_a_deleted_report_takes_its_join_link(client, raw_driver):
-    """GC-DEL-SYNCROW (the K7 half): the report join is the only input of an Indicator->CVE link; the report goes,
-    the compile deletes the link (under the share guard; the floor keeps one lost link from refusing)."""
-    build(raw_driver, _k7_world(W, "white", ["501"]))
+    """GC-DEL-SYNCROW (the K7 half): the report join is the only input of an Indicator->CVE link (the indicator's
+    OTX record carries W, as the sync writes it); report W goes while another OTX report stays (else the feed has
+    refs and no report node: the input-health refusal of GC-P-HEALTH), and the compile deletes the link (under the
+    share guard; the floor keeps one lost link from refusing)."""
+    world = _k7_world(W, "white", ["501"], "white")
+    world.report(A2, "white", ["507"])
+    build(raw_driver, world)
     compile_(client, K7)
     assert set(own(raw_driver, K7)) == {("i1", "c1")}
     with raw_driver.session() as session:
-        session.run(f"MATCH (r:ThreatReport:{LABEL}) DETACH DELETE r").consume()
+        session.run(f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}) DETACH DELETE r", w=W).consume()
     assert compile_(client, K7).stats["deleted"] == 1
     assert own(raw_driver, K7) == {}
 
@@ -344,6 +348,7 @@ def _conformance_world(rng: random.Random) -> World:
         links = [f"{prefix[lb]}{j}" for lb, n in labels.items() for j in rng.sample(range(n), rng.randint(1, 2))]
         world.report(ref, rng.choice(lvls), [str(rng.randint(500, 520)) for _ in range(rng.randint(0, 2))], links)
     world.reports[refs[0]].links = [x for x in world.reports[refs[0]].links if not x.startswith("a")] + ["a0", "a1"]
+    actor_refs = {f"a{i}": refs[j] for i, j in enumerate((0, 1, 2, 6, 6, 5))}
     for node in world.nodes.values():
         if rng.random() < 0.8:
             recs = []
@@ -360,6 +365,10 @@ def _conformance_world(rng: random.Random) -> World:
                     if rng.random() < 0.15:
                         extra["sa"] = [pids[2]]
                 rec_refs = rng.sample(refs, rng.randint(0, 2))
+                if node.label == "ThreatActor" and rec_refs:
+                    # The several-actor set reads the pulses an actor's OTX edge names (its folded source_refs): one
+                    # pulse per actor, a3 and a4 sharing the missing one, so some pulses name one actor.
+                    rec_refs = [actor_refs[node.uuid]]
                 recs.append(record(str(rng.randint(60, 80)), rng.choice(lvls[:6] + ["tlp:green"]), rec_refs, **extra))
             node.edges.append(otx(*recs))
         elif rng.random() < 0.5:
@@ -727,3 +736,103 @@ def test_a_bare_pair_is_dropped_only_when_every_shared_pulse_names_several_actor
     build(raw_driver, world)
     compile_(client, K5)
     assert set(own(raw_driver, K5)) == ({("m1", "a1")} if shared_one_actor else set())
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes of slice S2b (2026-12-19)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("closed", ["m1", "a1"], ids=["malware-record-closed", "actor-record-closed"])
+def test_s2_t20_g_a_closed_node_record_makes_the_bare_pair_amber(client, raw_driver, closed):
+    """0.5.5 (GAP-9), 0.5.3, 0.2.2: a pair without a pid takes the two nodes' OTX record levels, and a closed entry
+    (``x``) is at least amber, on a node record as on the carrying record."""
+    world = pair_world()
+    world.nodes["m1"].edges.append(otx(record("501", "white", x=closed == "m1")))
+    world.nodes["a1"].edges.append(otx(record("501", "white", x=closed == "a1")))
+    world.add("Indicator", "i1", edges=[otx(record("501", "white", pp=["kazuar::turla"]))])
+    build(raw_driver, world)
+    (a,) = debug(client, K5)[("m1", "a1")]["assertions"]
+    assert (a["g"], a["kind"], a["key"], a["level"]) == ("g2d", "F", OTX, "amber")
+    compile_(client, K5)
+    link = own(raw_driver, K5)[("m1", "a1")]
+    assert link["sources"] == [] and link["restricted_refs"] == ["amber|alienvault_otx"]
+    assert link["restricted_event_ids"] == ["501"] and link["tlp"] == "amber"
+
+
+def test_without_the_canonical_reference_k5_fails_its_plan_and_removes_nothing(client, raw_driver, monkeypatch):
+    """0.5.5, 0.8: ``$canonical_actor_names`` and the several-actor set need the canonical threat-actor reference; a
+    reference that cannot be read is a plan-pass failure of K5 (nothing compiled, nothing removed: without it the
+    aliases of one actor would count as several), and check 18e's read of K5 raises (it fails closed)."""
+    world = pair_world()
+    world.add("ThreatActor", "a2", "snake")  # a synonym of turla in the reference: one actor
+    world.report(W, "white", ["501"], ["m1", "a1", "a2"])
+    build(raw_driver, world)
+    compile_(client, K5)
+    before = own(raw_driver, K5)
+    assert set(before) == {("m1", "a1"), ("m1", "a2")}, "with the reference W names one actor"
+
+    def unavailable():
+        raise ReferenceUnavailable("the reference file is missing")
+
+    monkeypatch.setattr(link_kinds, "load_canonical_reference", unavailable)
+    result = lc.compile_kind(client, K5, params(client))
+    assert not result.ok and result.failed == ["plan"]
+    assert result.stats["deleted"] == 0 and result.stats["written"] == 0
+    assert own(raw_driver, K5) == before
+    with pytest.raises(ReferenceUnavailable):
+        lc.check_kind(client, K5, params(client))
+
+
+def _gc_p_2dtable(indicators: List[List[str]]) -> World:
+    world = pair_world()
+    world.add("Malware", "m2", "carbon")
+    world.report(W, "white", ["501"])
+    for i, pairs in enumerate(indicators):
+        world.add("Indicator", f"i{i}", edges=[otx(record("72", "white", [W], pp=pairs))])
+    return world
+
+
+def test_gc_p_2dtable_one_link_per_pair_whatever_the_indicators_order(client, raw_driver, monkeypatch):
+    """GC-P-2DTABLE (graft 5): two indicators list the same pairs in different orders and a third repeats one: one
+    link per (malware, actor), equal to the one-indicator case; the pair table is read once per pass."""
+    pairs = [f"kazuar::turla::{pid(W)}", "kazuar::turla", "carbon::turla"]
+    build(raw_driver, _gc_p_2dtable([pairs]))
+    compile_(client, K5)
+    one = {pair: fields(p) for pair, p in own(raw_driver, K5).items()}
+    assert set(one) == {("m1", "a1"), ("m2", "a1")}
+    _wipe(raw_driver)
+    build(raw_driver, _gc_p_2dtable([pairs, list(reversed(pairs)), pairs[1:2]]))
+    sent: List[str] = []
+    real = client.run_strict
+
+    def spy(query, p=None):
+        sent.append(query)
+        return real(query, p)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+    compile_(client, K5)
+    assert sent.count(link_kinds.PAIR_TABLE_QUERY) == 1, "the table is read once per pass"
+    assert {pair: fields(p) for pair, p in own(raw_driver, K5).items()} == one
+
+
+def test_the_name_resolution_of_the_pair_table_and_of_g9b(client, raw_driver):
+    """Step 2d's and step 9b's name rules in the generators (S2-3, S2-4.3): a family with an ATT&CK software id finds
+    its node without the id, a family the twin merge folded (``merged_from``) finds the node it was folded into, an
+    adversary name the alias merge folded away finds its canonical actor (the reference), and a placeholder name
+    (a Malware or ThreatActor node named ``unknown``) is never linked, in the pair table (K5) and in g9b (K6)."""
+    world = World()
+    world.add("Malware", "m1", "kazuar")
+    world.add("Malware", "m2", "agent tesla")
+    world.add("Malware", "m3", "carbon")
+    world.add("Malware", "m4", "unknown")
+    world.add("ThreatActor", "a1", "turla")
+    world.add("ThreatActor", "a2", "unknown")
+    pairs = ["Kazuar - S0265::turla", "agenttesla::turla", "carbon::snake", "unknown::turla", "carbon::unknown"]
+    pf = ["Kazuar - S0265", "agenttesla", "unknown"]
+    world.add("Indicator", "i1", edges=[otx(record("72", "white", pp=pairs, pf=pf))])
+    build(raw_driver, world)
+    with raw_driver.session() as session:
+        session.run(f'MATCH (m:Malware:{LABEL} {{uuid: "m2"}}) SET m.merged_from = ["agenttesla - s0331"]').consume()
+    assert set(debug(client, K5)) == {("m1", "a1"), ("m2", "a1"), ("m3", "a1")}
+    assert set(debug(client, link_kinds.K6)) == {("i1", "m1"), ("i1", "m2")}

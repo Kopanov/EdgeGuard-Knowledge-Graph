@@ -229,6 +229,75 @@ def test_beside_partner(client, raw_driver):
 
 
 # --------------------------------------------------------------------------- #
+# GC-R3, GC-F1 (O-C8 (a)) on the real kinds: the partner's link is left alone, the own link yields
+# --------------------------------------------------------------------------- #
+
+PARTNER_PROPS = {
+    "tlp": "amber",
+    "confidence_score": 0.95,
+    "match_type": "partner_label",
+    "sources": ["partner_x"],
+    "created_at": "2020-01-01T00:00:00Z",
+}
+
+
+def _stated_pair_world(kind):
+    """One pair of *kind* a white OTX report states (the report join), the pair's uuids."""
+    if kind == K7:
+        return k57t._k7_world(W, "white", ["501"], "white"), ("i1", "c1")
+    if kind == K6:
+        world = k6t.k6_world(k6t.otx(record("501", "white", [W])))
+        world.report(W, "white", ["501"], ["i1", "m1"])
+        return world, ("i1", "m1")
+    world = k57t.pair_world()
+    world.report(W, "white", ["501"], ["m1", "a1"])
+    return world, ("m1", "a1")
+
+
+def _partner_links(driver, kind) -> List[Dict[str, Any]]:
+    rel, start, end = kind
+    with driver.session() as session:
+        return [
+            dict(r["p"])
+            for r in session.run(
+                f"MATCH (:{start}:{LABEL})-[r:{rel}]->(:{end}:{LABEL}) "
+                "WHERE coalesce(r.edgeguard_managed, false) <> true RETURN properties(r) AS p"
+            )
+        ]
+
+
+def _add_partner_link(driver, kind, pair) -> None:
+    rel, start, end = kind
+    with driver.session() as session:
+        session.run(
+            f"MATCH (s:{start}:{LABEL} {{uuid: $s}}), (e:{end}:{LABEL} {{uuid: $e}}) CREATE (s)-[r:{rel}]->(e) SET r = $p",
+            s=pair[0],
+            e=pair[1],
+            p=PARTNER_PROPS,
+        ).consume()
+
+
+@pytest.mark.parametrize("kind", [K5, K6, K7], ids=["K5", "K6", "K7"])
+@pytest.mark.parametrize("order", ["partner-first", "own-first"], ids=["GC-R3", "GC-F1"])
+def test_a_partner_link_is_left_to_the_partner(client, raw_driver, kind, order):
+    """GC-R3: a partner's link (no ``edgeguard_managed``) on a pair EdgeGuard's records state: no own link is
+    written, the partner's link keeps every property. GC-F1 (O-C8 (a)): an own link compiled before the partner's
+    link came yields at the next compile (deleted, not counted as lost). 18e then finds no defect."""
+    world, pair = _stated_pair_world(kind)
+    build(raw_driver, world)
+    if order == "own-first":
+        compile_(client, kind)
+        assert set(own(raw_driver, kind)) == {pair}
+    _add_partner_link(raw_driver, kind, pair)
+    result = compile_(client, kind)
+    assert result.stats["lost"] == 0
+    assert own(raw_driver, kind) == {}
+    assert _partner_links(raw_driver, kind) == [PARTNER_PROPS]
+    row = check(client, kind)
+    assert row["pairs"] == 1 and defects(row) == {}
+
+
+# --------------------------------------------------------------------------- #
 # S2-T21: start nodes by identity (S2-16)
 # --------------------------------------------------------------------------- #
 
