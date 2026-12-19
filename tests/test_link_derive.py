@@ -328,6 +328,45 @@ def test_the_input_rules():
 
 
 @pytest.mark.parametrize(
+    "outside",
+    [
+        {"kind": "R", "feed": "threatfox", "key": "threatfox:42", "level": "white", "stated": True},
+        {"kind": "R", "feed": "alienvault_otx", "key": "alienvault_otx", "level": "white", "stated": True},
+        {"kind": "R", "feed": "misp", "key": "misp", "level": "white"},
+        {"kind": "F", "feed": "alienvault_otx", "key": "alienvault_otx:p9", "level": "white"},
+        {"kind": "F", "feed": "cisa_ics", "key": "cisa_ics:ICSA-26-001-01", "level": "amber"},
+    ],
+    ids=["R on another feed's ref", "R on a feed key", "R on misp", "F on an OTX ref", "F on a CISA ICS ref"],
+)
+def test_the_derive_refuses_an_input_outside_the_domain(outside):
+    # 2026-12-19 (S1b, the owner's default D4): an R assertion's key is a report-feed ref, and a report-feed ref is
+    # never F (0.5.3); outside that domain the monotone property fails, so the derive raises, alone or with valid
+    # assertions beside it, and names no key in its message.
+    valid = {"kind": "F", "feed": "misp", "key": "misp", "level": "white", "events": ["5"]}
+    for assertions in ([outside], [valid, outside]):
+        with pytest.raises(ValueError, match="outside the input domain") as raised:
+            link_tlp.derive(assertions, K_IM)
+        assert outside["key"] not in str(raised.value)
+
+
+def test_the_derive_takes_every_input_inside_the_domain():
+    # the other direction of D4: R on each report feed's ref, F on a feed key and on another feed's ref, C on a claim
+    # key and on a report ref (D4 names R and F only)
+    inside = [
+        {"kind": "R", "feed": "alienvault_otx", "key": "alienvault_otx:p1", "level": "white", "stated": True},
+        {"kind": "R", "feed": "cisa_ics", "key": "cisa_ics:ICSA-26-001-01", "level": "amber"},
+        {"kind": "F", "feed": "misp", "key": "misp", "level": "green"},
+        {"kind": "F", "feed": "threatfox", "key": "threatfox:42", "level": "white"},
+        {"kind": "C", "feed": "coreideas", "key": "coreideas:c1", "level": "white"},
+    ]
+    assert link_tlp.is_report_ref("alienvault_otx:p1") and link_tlp.is_report_ref("cisa_ics:x")
+    assert not link_tlp.is_report_ref("alienvault_otx") and not link_tlp.is_report_ref("threatfox:42")
+    for n in range(1, len(inside) + 1):
+        out = link_tlp.derive(inside[:n], K_IM)
+        assert out["unjoined"] in (True, False)
+
+
+@pytest.mark.parametrize(
     "level, read_as",
     [("tlp:white", "white"), ("TLP:RED", "red"), (" tlp:Clear ", "clear"), ("tlp:bogus", "amber"), ("bogus", "amber")],
 )
@@ -381,12 +420,14 @@ def test_a_confidence_is_a_float_whatever_the_input_order():
         assert got == confs[0] and type(got) is float
 
 
-def test_the_event_cap_takes_any_number_of_digits():
-    # the integer order without ``int()`` (which refuses more than 4,300 digits): length, then text
+def test_the_event_cap_reads_1_to_18_digits_as_a_number():
+    # 2026-12-19 (S1b, D5): an id is numeric only with 1 to 18 ASCII digits (as the Cypher of
+    # ``relationship_provenance.capped_event_ids``, whose ``toInteger`` raises above 64 bits); a longer one is text
     cap = link_tlp.cap_event_ids
     long_id = "9" * 5000
-    assert cap([long_id, "7", "0" * 4400 + "8"]) == [long_id, "8", "7"]
-    assert cap(["999999999999999999999", "7", "00", "0"]) == ["999999999999999999999", "7", "0"]
+    assert cap([long_id, "7", "0" * 4400 + "8"]) == ["7", "0" * 4400 + "8", long_id]
+    assert cap(["999999999999999999999", "7", "00", "0"]) == ["7", "0", "999999999999999999999"]
+    assert cap(["999999999999999999", "1000000000000000000"]) == ["999999999999999999", "1000000000000000000"]
     assert cap(["١٢"]) == ["١٢"], "a non-ASCII digit is not numeric"
 
 
@@ -513,6 +554,10 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
     g_rows = {c["g_row"] for c in cases if c["g_row"]}
     for row in ("GC-J1 (W amber, with the bare pair)", "GC-T6 2d-9212", "GC-T6 2d-9108-pairs-edge", "GC-RJ-RAISE"):
         assert row in g_rows
+    # 2026-12-19 (S1b, the owner's default D8): GC-OB-cited8's per-ref events are appendix G's row GC-OB-cited8
+    (cited8,) = [c for c in cases if c["id"] == "GC-OB-cited8"]
+    assert cited8["g_row"] == "GC-OB-cited8" and "GAP-10" in cited8["decisions"]
+    assert (cited8["expected"]["misp_event_ids"], cited8["expected"]["restricted_event_ids"]) == (["501"], ["506"])
 
 
 # --------------------------------------------------------------------------- S1-T3: the label rule

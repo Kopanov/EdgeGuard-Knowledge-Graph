@@ -37,6 +37,7 @@ except ImportError:
 import constraint_shapes  # noqa: E402  — 2026-11-28: the constraints EdgeGuard no longer declares (stdlib)
 import cwe_names as _cwe_names  # noqa: E402  — 2026-11-28: a partner write's CWE names (``merge_resilmesh_cve``)
 import feed_facts  # noqa: E402  — 2026-11-28: the list-source facts of the Indicator batch
+import link_records  # noqa: E402  — 2026-12-19 (S1b): the record entries of SOURCED_FROM (stdlib)
 import link_tlp  # noqa: E402  — 2026-11-29: the level model of feed links (stdlib at import)
 import relationship_provenance as _rel_prov  # noqa: E402  — 2026-11-29: the split and level fragments
 import report_links  # noqa: E402  — 2026-11-28: the report link rules and the link context reads
@@ -76,7 +77,6 @@ from node_identity import (  # noqa: E402
     edge_endpoint_uuids,
     is_placeholder_name,
 )
-from sector_evidence import link_evidence as sector_link_evidence  # noqa: E402  — 2026-10-18
 from sector_labels import SECTOR_LABELLED_NODE_LABELS, SECTOR_LABELS  # noqa: E402  — 2026-11-02
 
 try:
@@ -167,6 +167,12 @@ try:
     except ImportError:
         _record_cve_batch_fallback = None  # type: ignore[assignment]
 
+    # 2026-12-19 (S1b): SOURCED_FROM record or fact lists a write left above their bound (build spec 0.2.4).
+    try:
+        from metrics_server import record_link_inputs_oversize as _record_link_inputs_oversize
+    except ImportError:
+        _record_link_inputs_oversize = None  # type: ignore[assignment]
+
     _METRICS_AVAILABLE = True
 except ImportError:
     _METRICS_AVAILABLE = False
@@ -174,6 +180,7 @@ except ImportError:
     _NEO4J_BATCH_PERMANENT_FAILURES = None  # type: ignore[assignment]
     _MERGE_REJECT_PLACEHOLDER = None  # type: ignore[assignment]
     _record_cve_batch_fallback = None  # type: ignore[assignment]
+    _record_link_inputs_oversize = None  # type: ignore[assignment]
 
 
 def _record_batch_counters(
@@ -304,6 +311,20 @@ def _record_batch_counters(
         )
 
 
+def _result_rows(result: Any) -> List[Dict[str, Any]]:
+    """The rows of a driver result as dicts (2026-12-19, S1b): ``[]`` for a result that yields none or is not
+    iterable."""
+    rows: List[Dict[str, Any]] = []
+    try:
+        for record in result:
+            data = record.data() if hasattr(record, "data") else record
+            if isinstance(data, dict):
+                rows.append(dict(data))
+    except TypeError:
+        return []
+    return rows
+
+
 def _execute_batch_with_retry(
     driver,
     query: str,
@@ -314,6 +335,7 @@ def _execute_batch_with_retry(
     query_kwargs: dict,
     max_retries: int = 3,
     base_delay: float = 2.0,
+    rows_out: Optional[List[Dict[str, Any]]] = None,
 ):
     """PR-N15 (2026-04-21 pre-baseline audit Fix #2 + #3): run a batch
     MERGE with retry-on-transient semantics, inspect result counters,
@@ -343,6 +365,9 @@ def _execute_batch_with_retry(
     Returns: ``(ok: bool, rows_attempted: int)``. On success ``ok=True``
     and ``rows_attempted = batch_len``. On permanent failure ``ok=False``
     and the caller counts ``batch_len`` as errors.
+
+    ``rows_out`` (2026-12-19, S1b): a list that receives the rows the statement returns (as dicts) on the attempt
+    that succeeded (``_link_input_sizes_return``).
     """
     last_exc: Optional[BaseException] = None
     for attempt in range(max_retries + 1):
@@ -354,7 +379,10 @@ def _execute_batch_with_retry(
                 # result, not when run() returns: read it here, inside this try, so the retry
                 # classifier below sees it (an unread result is read by Session.close, which only
                 # logs the error).
+                rows = _result_rows(result) if rows_out is not None else []
                 summary = result.consume()
+            if rows_out is not None:
+                rows_out[:] = rows
             # B6 counter inspection (PR-N9) on the summary already read; never raises.
             _record_batch_counters(
                 label=label,
@@ -1003,6 +1031,25 @@ def _zone_override_global_expr(union: str) -> str:
     return f"CASE WHEN size({specifics}) > 0 THEN apoc.coll.sort({specifics}) ELSE apoc.coll.sort({union}) END"
 
 
+def _sourced_zone_rules(rel_var: str, zones_expr: str, stated_expr: str, stated_refs_expr: str) -> Dict[str, str]:
+    """The right-hand sides of ``_sourced_zone_items`` by property (``zones``, ``stated_zones``, ``stated_refs``)."""
+    if not _PROP_NAME_RE.match(rel_var):
+        raise ValueError(f"_sourced_zone_items: invalid rel_var {rel_var!r}")
+    zone_rule = _zone_override_global_expr(_dedup_concat_clause(f"{rel_var}.zones", zones_expr))
+
+    def _growing_set(prop: str, expr: str) -> str:
+        return (
+            f"CASE WHEN size(coalesce({expr}, [])) = 0 THEN {rel_var}.{prop} "
+            f"ELSE apoc.coll.sort({_dedup_concat_clause(f'{rel_var}.{prop}', expr)}) END"
+        )
+
+    return {
+        "zones": f"CASE WHEN {zones_expr} IS NULL THEN {rel_var}.zones ELSE {zone_rule} END",
+        "stated_zones": _growing_set("stated_zones", stated_expr),
+        "stated_refs": _growing_set("stated_refs", stated_refs_expr),
+    }
+
+
 def _sourced_zone_items(rel_var: str, zones_expr: str, stated_expr: str, stated_refs_expr: str) -> str:
     """``SET`` items of a ``SOURCED_FROM`` edge (2026-10-16): the zones this source's records gave the
     node (``zones``), the part of them the source stated itself (``stated_zones``,
@@ -1016,61 +1063,320 @@ def _sourced_zone_items(rel_var: str, zones_expr: str, stated_expr: str, stated_
     ``stated_refs`` a sector link cites only the records that gave its sector, not every record of the
     source (a CVE that an ICS advisory names for Energy and a medical advisory for Healthcare). All three
     are read back by ``relationship_provenance.zone_prov_with``.
+
+    2026-12-19 (S1b): the rule of an edge without record entries (``_sourced_value_items``); an edge with entries
+    takes the three from them (``_sourced_entry_values``), so they shrink when a record drops a zone.
     """
-    if not _PROP_NAME_RE.match(rel_var):
-        raise ValueError(f"_sourced_zone_items: invalid rel_var {rel_var!r}")
-    zone_rule = _zone_override_global_expr(_dedup_concat_clause(f"{rel_var}.zones", zones_expr))
-
-    def _growing_set(prop: str, expr: str) -> str:
-        return (
-            f"{rel_var}.{prop} = CASE WHEN size(coalesce({expr}, [])) = 0 THEN {rel_var}.{prop} "
-            f"ELSE apoc.coll.sort({_dedup_concat_clause(f'{rel_var}.{prop}', expr)}) END"
-        )
-
+    rules = _sourced_zone_rules(rel_var, zones_expr, stated_expr, stated_refs_expr)
     return (
-        f"{rel_var}.zones = CASE WHEN {zones_expr} IS NULL THEN {rel_var}.zones ELSE {zone_rule} END,\n"
-        f"            {_growing_set('stated_zones', stated_expr)},\n"
-        f"            {_growing_set('stated_refs', stated_refs_expr)}"
+        f"{rel_var}.zones = {rules['zones']},\n"
+        f"            {rel_var}.stated_zones = {rules['stated_zones']},\n"
+        f"            {rel_var}.stated_refs = {rules['stated_refs']}"
     )
 
 
-def _single_link_write(
-    src: str,
-    trg: str,
-    *,
-    label: str,
-    confidence: str,
-    mode: str,
-    kind: Optional[Tuple[str, str, str]] = None,
+# 2026-12-19 (S1b, build spec 0.2.2): the levels from the most restrictive down, in the total order of
+# ``link_tlp`` (rank, then position: clear above white), so the first level an edge's entries hold is their strictest.
+_LEVELS_STRICTEST_FIRST = sorted(
+    link_tlp.TLP_LEVELS, key=lambda lvl: (link_tlp.TLP_RANK[lvl], link_tlp.TLP_LEVELS.index(lvl)), reverse=True
+)
+# The SOURCED_FROM properties an item edge computes from its record entries (build spec 0.2.2), in write order.
+SOURCED_ENTRY_PROPS: Tuple[str, ...] = ("misp_event_ids", "source_refs", "zones", "stated_zones", "stated_refs", "tlp")
+
+
+def _from_entries(rel_var: str, body: str) -> str:
+    """Cypher: ``body`` with ``_rm`` bound to the entries of ``<rel_var>.record_tlps`` read as maps
+    (``apoc.convert.fromJsonMap``; 2026-12-19, S1b)."""
+    return f"[_rm IN [[_re IN coalesce({rel_var}.record_tlps, []) | apoc.convert.fromJsonMap(_re)]] | {body}][0]"
+
+
+def _entry_union(key: str) -> str:
+    """Cypher: the distinct values of the list key ``key`` over the entries ``_rm`` (2026-12-19, S1b)."""
+    return f"apoc.coll.toSet(reduce(_ru = [], _m IN _rm | _ru + coalesce(_m.{key}, [])))"
+
+
+def _sourced_entry_values(rel_var: str) -> Dict[str, str]:
+    """Cypher of each ``SOURCED_FROM`` value an item edge ``rel_var`` computes from its record entries (2026-12-19,
+    S1b, build spec 0.2.2), so the edge is a function of its records: ``misp_event_ids`` the entries' ``e`` by the cap
+    rule (``relationship_provenance.capped_event_ids``, 0.4.6); ``source_refs`` the sorted union of their ``r``;
+    ``zones`` the union of their ``z`` with the node's rule (``global`` dropped once a sector is present, sorted);
+    ``stated_zones`` and ``stated_refs`` the sorted unions of their ``sz`` and ``sr``; ``tlp`` the strictest ``l``
+    (an unknown level read as amber). A list with no value is null, never ``[]`` (``source_refs`` and
+    ``misp_event_ids`` excepted: ``[]``, as checks 8 and 12b read them). The other keys (``mf``, ``pf``, ``pp``, ``sa``,
+    ``fs``, ``ls``) feed no edge property."""
+    _validate_prop_name(rel_var)
+    events = _rel_prov.capped_event_ids('[_m IN _rm WHERE _m.e IS NOT NULL AND toString(_m.e) <> "" | toString(_m.e)]')
+
+    def _sorted_or_null(key: str) -> str:
+        union = _entry_union(key)
+        return f"CASE WHEN size({union}) = 0 THEN null ELSE apoc.coll.sort({union}) END"
+
+    zones = _entry_union("z")
+    levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
+    return {
+        "misp_event_ids": _from_entries(rel_var, events),
+        "source_refs": _from_entries(rel_var, f"apoc.coll.sort({_entry_union('r')})"),
+        "zones": _from_entries(
+            rel_var, f"CASE WHEN size({zones}) = 0 THEN null ELSE {_zone_override_global_expr(zones)} END"
+        ),
+        "stated_zones": _from_entries(rel_var, _sorted_or_null("sz")),
+        "stated_refs": _from_entries(rel_var, _sorted_or_null("sr")),
+        "tlp": _from_entries(rel_var, f"[_lv IN {levels} WHERE _lv IN [_m IN _rm | {_rel_prov.level_of('_m.l')}]][0]"),
+    }
+
+
+def _record_tlps_item(rel_var: str, recs_expr: str, prefixes_expr: str) -> str:
+    """The ``SET`` item of ``SOURCED_FROM.record_tlps`` (2026-12-19, S1b, build spec 0.2.2 "Write rule"): the stored
+    entries without those of the records the row writes (each entry that starts with one of ``prefixes_expr``,
+    ``link_records.record_prefix``), plus the row's entries (``recs_expr``), sorted; null, never ``[]``, when none is
+    left. In a ``SET`` clause of its own, before the edge values read it: rows of one edge in one batch each see the
+    entries the row before wrote (no projection between the read and the write)."""
+    _validate_prop_name(rel_var)
+    kept = (
+        f"[_x IN coalesce({rel_var}.record_tlps, []) "
+        f"WHERE NONE(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p)]"
+    )
+    return (
+        f"{rel_var}.record_tlps = [_rt IN [apoc.coll.sort({kept} + coalesce({recs_expr}, []))] | "
+        "CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]"
+    )
+
+
+def _sourced_value_items(
+    rel_var: str,
+    event_expr: str,
+    refs_expr: str,
+    zones_expr: str,
+    stated_expr: str,
+    stated_refs_expr: str,
+    tlp_expr: str,
 ) -> str:
-    """The write of a link by one of the single-item writers (2026-11-29; ``create_indicator_vulnerability_relationship``,
-    ``create_indicator_sector_relationship``, ``create_vulnerability_sector_relationship``): the batch writer's
-    clause (``relationship_provenance.split_with`` and its ``SET`` items) for one assertion of ``$source_id``
-    without a ref, at ``$tlp`` and of kind ``$kind``; the label and confidence under the open-view rule in ``mode``.
-    Its parameters: ``$source_id``, ``$tlp``, ``$kind``, ``$link_levels`` and those ``label`` / ``confidence``
-    name."""
-    candidates = "[{feed: $source_id, refs: [], events: [], kind: $kind, level: $tlp}]"
-    return (
-        _rel_prov.split_with(candidates, "r", f"{src}, {trg}")
-        + "\n        SET "
-        + _rel_prov.open_view_set("r", label, confidence, mode, times=("imported_at",))
-        + ",\n            "
-        + _rel_prov.split_prov_set("r")
-        + ",\n            "
-        + _rel_prov.attribute_tlp_set("r")
-        + ",\n            r.edgeguard_managed = true,\n"
-        "            r.updated_at = datetime(),\n"
-        f"            r.src_uuid = coalesce(r.src_uuid, {src}.uuid),\n"
-        f"            r.trg_uuid = coalesce(r.trg_uuid, {trg}.uuid)\n"
-        "        SET " + _rel_prov.link_tlp_set("r", kind, src, trg)
+    """The ``SET`` items of a ``SOURCED_FROM`` edge's values (2026-12-19, S1b, build spec 0.2.2): an edge with record
+    entries takes each value from them (``_sourced_entry_values``; the row's own values are in its entry); an edge
+    without (written before S1b, or only by writes that carry no record) keeps the rule it had: the row's MISP event
+    and refs added, the zone items of ``_sourced_zone_items``, and ``tlp`` the most restrictive item level (a null
+    ``tlp_expr`` leaves it). Comma-separated, no trailing comma."""
+    entries = _sourced_entry_values(rel_var)
+    r = rel_var
+    has_entries = f"{r}.record_tlps IS NOT NULL"
+    old = {
+        "misp_event_ids": _dedup_concat_optional_clause(
+            f"{r}.misp_event_ids", event_expr, require_nonempty_string=True
+        ),
+        "source_refs": _dedup_concat_clause(f"{r}.source_refs", f"coalesce({refs_expr}, [])"),
+        "tlp": f"CASE WHEN {tlp_expr} IS NULL THEN {r}.tlp ELSE {_tlp_most_restrictive_clause(f'{r}.tlp', tlp_expr)} END",
+    }
+    old.update(_sourced_zone_rules(r, zones_expr, stated_expr, stated_refs_expr))
+    return ",\n            ".join(
+        f"{r}.{prop} = CASE WHEN {has_entries} THEN {entries[prop]} ELSE {old[prop]} END"
+        for prop in SOURCED_ENTRY_PROPS
     )
 
 
-def _single_link_params(source_id: str, tlp: Optional[str], link_levels: Mapping[str, str]) -> Dict[str, Any]:
-    """The level parameters of a single-item link write: the row's level (``EDGEGUARD_DEFAULT_TLP`` when
-    none), its kind (``link_tlp.row_kind`` of a row without a ref) and the levels map (``$link_levels``), so the
-    link's ``tlp`` reads the report refs it already cites at their levels, as the batch writer does."""
-    return {"tlp": _row_link_tlp(tlp), "kind": link_tlp.row_kind(source_id, []), "link_levels": dict(link_levels)}
+def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:
+    """The end of a ``SOURCED_FROM`` write (2026-12-19, S1b, build spec 0.2.2 "Strip from every item edge of the
+    node"): in the same statement, each other item edge of the node that holds an entry of a record the row writes
+    (an entry starting with one of ``prefixes_expr``) loses it and recomputes its values from the entries left
+    (``_sourced_entry_values``); one left with no entry and no fact is deleted. So a record whose feed changed (a
+    ``source:`` tag edit) leaves nothing on the old feed's edge. Report-node and curated claim edges hold no entries,
+    so they are never touched. ``carry`` names further variables the statement keeps (``", item"``, ``", row"``)."""
+    _validate_prop_name(node_var)
+    _validate_prop_name(rel_var)
+    o = "_o"
+    values = _sourced_entry_values(o)
+    has_prefix = f"any(_x IN {o}.record_tlps WHERE any(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p))"
+    kept = f"[_x IN {o}.record_tlps WHERE NONE(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p)]"
+    recomputed = ",\n                ".join(
+        f"{o}.{prop} = CASE WHEN {o}.record_tlps IS NULL THEN {o}.{prop} ELSE {values[prop]} END"
+        for prop in SOURCED_ENTRY_PROPS
+    )
+    scope = f"{node_var}, {rel_var}{carry}"
+    return f"""
+        WITH {scope}
+        CALL ({scope}) {{
+            MATCH ({node_var})-[{o}:SOURCED_FROM]->(:Source)
+            WHERE {o} <> {rel_var} AND {o}.record_tlps IS NOT NULL AND {has_prefix}
+            SET {o}.record_tlps = [_rt IN [{kept}] | CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]
+            SET {recomputed},
+                {o}.updated_at = datetime()
+            WITH {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
+            DELETE {o}
+        }}"""
+
+
+# 2026-12-19 (S1b, build spec 0.2.1, S1-4.3): the curated sources, whose ``Source`` nodes the curated claim edges reach
+# (``Neo4jClient.merge_curated_claim_facts``), as a Cypher list. Such an edge holds facts only, and its ``tlp`` is the
+# strictest level of its facts (``_facts_level``).
+_CURATED_SOURCE_IDS_CYPHER = "[" + ", ".join(f'"{sid}"' for sid in source_registry.curated_source_ids()) + "]"
+
+
+def _link_facts_item(rel_var: str, facts_expr: str, prefixes_expr: str) -> str:
+    """The ``SET`` item of ``SOURCED_FROM.link_facts`` (2026-12-19, S1b, build spec 0.2.3 "Write rule"): the stored
+    facts without those of the attributes the row writes (each fact that starts with one of ``prefixes_expr``,
+    ``link_records.fact_prefix``), plus the row's facts (``facts_expr``), sorted; null, never ``[]``, when none is
+    left. A re-read of an attribute so replaces all its facts, and one with no fact left removes them."""
+    _validate_prop_name(rel_var)
+    kept = (
+        f"[_x IN coalesce({rel_var}.link_facts, []) "
+        f"WHERE NONE(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p)]"
+    )
+    return (
+        f"{rel_var}.link_facts = [_lf IN [apoc.coll.sort({kept} + coalesce({facts_expr}, []))] | "
+        "CASE WHEN size(_lf) = 0 THEN null ELSE _lf END][0]"
+    )
+
+
+def _facts_level(rel_var: str) -> str:
+    """Cypher: the strictest level ``l`` of the facts of ``<rel_var>.link_facts`` (2026-12-19, S1b, build spec
+    S1-4.3), by the rule an item edge's ``tlp`` takes from its record entries (``_sourced_entry_values``: an unknown
+    level read as amber); null for no fact. The ``tlp`` of a curated claim edge."""
+    _validate_prop_name(rel_var)
+    levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
+    fact_levels = (
+        f"[_fx IN coalesce({rel_var}.link_facts, []) | {_rel_prov.level_of('apoc.convert.fromJsonMap(_fx).l')}]"
+    )
+    return f"[_lv IN {levels} WHERE _lv IN {fact_levels}][0]"
+
+
+def _strip_other_fact_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:
+    """The fact strip of a node write (2026-12-19, S1b, build spec 0.2.3 "One attribute, several edges"): in the same
+    statement, every other ``SOURCED_FROM`` edge of the node (item edges and curated claim edges alike) that holds a
+    fact of an attribute the row writes (a fact starting with one of ``prefixes_expr``) loses it; a curated claim edge
+    recomputes its ``tlp`` from the facts left (``_facts_level``); an edge left with no fact and no record entry is
+    deleted. With the row's own ``SET`` (``_link_facts_item``) a re-read of an attribute so leaves its facts on one
+    edge only, the one to its current feed."""
+    _validate_prop_name(node_var)
+    _validate_prop_name(rel_var)
+    f = "_fo"
+    match = f"any(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p)"
+    scope = f"{node_var}, {rel_var}{carry}"
+    return f"""
+        WITH {scope}
+        CALL ({scope}) {{
+            MATCH ({node_var})-[{f}:SOURCED_FROM]->(_fsrc:Source)
+            WHERE {f} <> {rel_var} AND {f}.link_facts IS NOT NULL AND any(_x IN {f}.link_facts WHERE {match})
+            SET {f}.link_facts = [_lf IN [[_x IN {f}.link_facts WHERE NOT ({match})]] |
+                CASE WHEN size(_lf) = 0 THEN null ELSE _lf END][0]
+            SET {f}.tlp = CASE WHEN {f}.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
+                    THEN {_facts_level(f)} ELSE {f}.tlp END,
+                {f}.updated_at = datetime()
+            WITH {f} WHERE {f}.record_tlps IS NULL AND {f}.link_facts IS NULL
+            DELETE {f}
+        }}"""
+
+
+def _strip_other_edges(
+    node_var: str, rel_var: str, rec_prefixes_expr: str, fact_prefixes_expr: str, carry: str = ""
+) -> str:
+    """The end of a ``SOURCED_FROM`` node write (2026-12-19, S1b): the fact strip (``_strip_other_fact_edges``), then
+    the record strip (``_strip_other_item_edges``), each deleting an edge it leaves with neither list."""
+    return _strip_other_fact_edges(node_var, rel_var, fact_prefixes_expr, carry) + _strip_other_item_edges(
+        node_var, rel_var, rec_prefixes_expr, carry
+    )
+
+
+def _curated_claim_facts_query(label: str, key: str) -> str:
+    """The statement of ``Neo4jClient.merge_curated_claim_facts`` for subjects of ``label`` keyed by ``key``
+    (2026-12-19, S1b, build spec 0.2.3, S1-4.3): per row the strip of the attribute's facts (``row.prefix``) from
+    every ``SOURCED_FROM`` edge of the subject, then the add of each group's facts on the subject's edge to its
+    curated source, then the size of those edges' lists (0.2.4). One row back per subject found."""
+    _validate_label(label)
+    _validate_prop_name(key)
+    sizes = (
+        f"size(_l) > {link_records.LARGE_LIST_ENTRIES} OR reduce(_b = 0, _x IN _l | _b + size(_x)) > "
+        f"{link_records.MAX_LIST_BYTES} OR any(_x IN _l WHERE size(_x) > {link_records.MAX_ENTRY_BYTES})"
+    )
+    return f"""
+UNWIND $rows AS row
+MATCH (n:{label} {{{key}: row.key}})
+CALL (n, row) {{
+    MATCH (n)-[_fo:SOURCED_FROM]->(_fsrc:Source)
+    WHERE _fo.link_facts IS NOT NULL AND any(_x IN _fo.link_facts WHERE _x STARTS WITH row.prefix)
+    SET _fo.link_facts = [_lf IN [[_x IN _fo.link_facts WHERE NOT _x STARTS WITH row.prefix]] |
+        CASE WHEN size(_lf) = 0 THEN null ELSE _lf END][0]
+    SET _fo.tlp = CASE WHEN _fo.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
+            THEN {_facts_level("_fo")} ELSE _fo.tlp END,
+        _fo.updated_at = datetime()
+    WITH _fo, _fsrc
+    WHERE _fo.record_tlps IS NULL AND _fo.link_facts IS NULL AND NOT _fsrc.source_id IN [_g IN row.groups | _g.source]
+    DELETE _fo
+}}
+CALL (n, row) {{
+    UNWIND row.groups AS _g
+    MATCH (s:Source {{source_id: _g.source}})
+    MERGE (n)-[sf:SOURCED_FROM]->(s)
+    SET sf.link_facts = apoc.coll.sort([_x IN coalesce(sf.link_facts, []) WHERE NOT _x STARTS WITH row.prefix] + _g.facts)
+    SET sf.tlp = {_facts_level("sf")},
+        sf.edgeguard_managed = true,
+        sf.source = _g.source,
+        sf.source_refs = [],
+        sf.misp_event_ids = [],
+        sf.updated_at = datetime(),
+        sf.src_uuid = _g.src_uuid,
+        sf.trg_uuid = _g.trg_uuid
+}}
+CALL (n, row) {{
+    MATCH (n)-[_c:SOURCED_FROM]->(_cs:Source)
+    WHERE _cs.source_id IN [_g IN row.groups | _g.source] AND _c.link_facts IS NOT NULL
+    WITH _c, _c.link_facts AS _l
+    WHERE {sizes}
+    RETURN collect({{src_uuid: _c.src_uuid, trg_uuid: _c.trg_uuid, list: "link_facts", entries: size(_l),
+        bytes: reduce(_b = 0, _x IN _l | _b + size(_x)),
+        largest: reduce(_m = 0, _x IN _l | CASE WHEN size(_x) > _m THEN size(_x) ELSE _m END)}}) AS _sizes
+}}
+RETURN row.idx AS idx, _sizes AS sizes"""
+
+
+def _link_input_sizes_return(rel_var: str) -> str:
+    """The ``RETURN`` of a ``SOURCED_FROM`` write (2026-12-19, S1b, build spec 0.2.4): one row per list of the
+    written edge ``rel_var`` (``record_tlps``, ``link_facts``) above ``link_records.LARGE_LIST_ENTRIES`` entries,
+    ``MAX_LIST_BYTES`` of text or with an entry above ``MAX_ENTRY_BYTES`` (``Neo4jClient._note_link_input_sizes``
+    logs and counts it); none otherwise. Entries are ASCII (``link_records.encode``), so a size in characters is a
+    size in bytes."""
+    _validate_prop_name(rel_var)
+    r = rel_var
+    lists = ", ".join(f'["{name}", coalesce({r}.{name}, [])]' for name in link_records.LIST_NAMES)
+    return f"""
+        WITH DISTINCT {r}
+        UNWIND [{lists}] AS _li
+        WITH {r}, _li[0] AS _list, size(_li[1]) AS _entries,
+             reduce(_b = 0, _x IN _li[1] | _b + size(_x)) AS _bytes,
+             reduce(_m = 0, _x IN _li[1] | CASE WHEN size(_x) > _m THEN size(_x) ELSE _m END) AS _largest
+        WHERE _entries > {link_records.LARGE_LIST_ENTRIES} OR _bytes > {link_records.MAX_LIST_BYTES}
+            OR _largest > {link_records.MAX_ENTRY_BYTES}
+        RETURN {r}.src_uuid AS src_uuid, {r}.trg_uuid AS trg_uuid, _list AS list, _entries AS entries,
+            _bytes AS bytes, _largest AS largest"""
+
+
+# Node keys that are public ids (a CVE id, an ATT&CK id), which a log line may print; any other key (a name, a value)
+# is printed as the node's uuid (2026-12-19, S1b, build spec B3 rule 6).
+_PUBLIC_ID_KEYS = frozenset({"cve_id", "mitre_id"})
+
+
+def _log_node_key(label: str, key_props: Mapping[str, Any]) -> str:
+    """How a log line names a node (B3 rule 6): ``cve_id=<id>`` / ``mitre_id=<id>`` for a node keyed by a public id,
+    else its uuid, never a name or a value whose tlp may not be open."""
+    if key_props and set(key_props) <= _PUBLIC_ID_KEYS:
+        return ", ".join(f"{k}={v}" for k, v in key_props.items())
+    return compute_node_uuid(label, dict(key_props))
+
+
+def _cypher_order(value: Any) -> bytes:
+    """Sort key that orders text as Neo4j orders strings (2026-12-19, S1b): by UTF-16 code unit, which differs from
+    Python's code-point order only for text beyond the Basic Multilingual Plane. A Python cut of a list the Cypher
+    also cuts with ``apoc.coll.sort`` (S1-6) then keeps the same items."""
+    return str(value).encode("utf-16-be")
+
+
+def _record_params(data: Mapping[str, Any]) -> Dict[str, List[str]]:
+    """The record parameters of one write row (2026-12-19, S1b, build spec 0.2.2-0.2.3): ``recs``, the entries of the
+    item's records, and ``rec_prefixes``, their prefixes (``link_records.record_inputs``); ``facts``, the entries of
+    the facts of those records' tag rows, and ``fact_prefixes``, the prefixes of every record the row writes, with or
+    without a fact (``link_records.fact_inputs``). All ``[]`` for no record."""
+    records = list(data.get("records") or ())
+    recs, rec_prefixes = link_records.record_inputs(records)
+    facts, fact_prefixes = link_records.fact_inputs(data.get("facts") or (), [r.get("a") for r in records])
+    return {"recs": recs, "rec_prefixes": rec_prefixes, "facts": facts, "fact_prefixes": fact_prefixes}
 
 
 def _zone_param(zones: Any) -> Optional[List[str]]:
@@ -1594,7 +1900,7 @@ def resolve_vulnerability_cve_id(item: Dict[str, Any]) -> Optional[str]:
 # Source definitions, derived from ``src/source_registry.py``: one entry per registered source,
 # keyed by its canonical id. ``ensure_sources`` creates one ``Source`` node per entry. The
 # ``SOURCED_FROM`` writers (``_upsert_sourced_relationship``, ``merge_indicators_batch``,
-# ``link_to_source``) MATCH the ``Source`` node and never create
+# ``merge_cves_batch``) MATCH the ``Source`` node and never create
 # it, so each resolves the id it is given with ``source_registry.canonical_source_id`` first: an
 # alias (``otx``, ``cisa``, ``feodo``, ``sslbl``, ...) writes to the canonical node, and an id the
 # registry does not know matches no node (the batch writers refuse it).
@@ -1629,7 +1935,19 @@ _INDICATOR_RAW_DATA_EXCLUDED = (
     "file_facts",
     "ioc_ids",
     link_tlp.F_TLP_KEY,
+    # 2026-12-19 (S1b): the item's records, which the edge holds as its record entries
+    "records",
+    # 2026-12-19 (S1b): the facts of its tag rows, which the edge holds as its facts
+    "facts",
 )
+
+# 2026-12-19 (S1b, build spec 0.2.2): the record entries of an Indicator batch row (``item``): their ``SET`` item, and
+# the end of the statement (the strip from the node's other item edges, and the bound check of the written lists).
+_INDICATOR_RECORD_ENTRIES_ITEM = _record_tlps_item("r", "item.recs", "item.rec_prefixes")
+_INDICATOR_LINK_FACTS_ITEM = _link_facts_item("r", "item.facts", "item.fact_prefixes")
+_INDICATOR_RECORD_ENTRIES_END = _strip_other_edges(
+    "n", "r", "item.rec_prefixes", "item.fact_prefixes", ", item"
+) + _link_input_sizes_return("r")
 
 
 def _feed_fact_name(prop: str) -> str:
@@ -1888,20 +2206,19 @@ def _batch_row_param(name: str) -> str:
     return f"row.{name}"
 
 
-def _sourced_tlp_item(rel: str, value: str) -> str:
-    """The ``SET`` item of ``SOURCED_FROM.tlp`` (2026-11-29): the most restrictive item level this source gave the
-    node; it only tightens, and a null ``value`` (an item without a level) leaves it as it is. The build reads it as
-    the level of the source's assertion on the links it derives from the node (``link_tlp``, kind F)."""
-    return f"{rel}.tlp = CASE WHEN {value} IS NULL THEN {rel}.tlp ELSE {_tlp_most_restrictive_clause(f'{rel}.tlp', value)} END"
-
-
 def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: bool) -> str:
     """The ``MERGE`` of the ``SOURCED_FROM`` edge ``r`` from ``n`` to ``s`` and its ``SET`` items, reading
     each value through ``p`` (``_statement_param`` or ``_batch_row_param``): the statement of
     ``Neo4jClient._upsert_sourced_relationship`` after its two ``MATCH`` clauses, and of the batched CVE
     write (``merge_cves_batch``, 2026-11), so the two cannot differ. ``refresh_raw_data`` appends the
-    replacement of ``r.raw_data``; the caller may append further items after a comma. ``tlp`` is the item's F level
-    (``_sourced_tlp_param``; 2026-11-29, ``_sourced_tlp_item``)."""
+    replacement of ``r.raw_data``; the caller may append further items after a comma, then ends the statement with
+    ``_strip_other_item_edges`` and ``_link_input_sizes_return``. ``tlp`` is the item's F level
+    (``_sourced_tlp_param``; 2026-11-29).
+
+    2026-12-19 (S1b, build spec 0.2.2): the row's record entries (``recs``) replace the entries of the records it
+    writes (``rec_prefixes``) in ``r.record_tlps``, in a ``SET`` clause of its own (``_record_tlps_item``); then the
+    edge's events, refs, zones and ``tlp`` are computed from its entries (``_sourced_value_items``), so ``tlp`` may
+    loosen and the lists shrink when a record drops a value. An edge without entries keeps the rule it had."""
     first, last = p("source_reported_first_at"), p("source_reported_last_at")
     clauses = f"""MERGE (n)-[r:SOURCED_FROM]->(s)
         ON CREATE SET r.imported_at = datetime(),
@@ -1910,12 +2227,11 @@ def _sourced_from_upsert_clauses(p: Callable[[str], str], *, refresh_raw_data: b
             r.trg_uuid = {p("trg_uuid")},
             r.source_reported_first_at = CASE WHEN {first} IS NULL THEN NULL ELSE datetime({first}) END,
             r.source_reported_last_at = CASE WHEN {last} IS NULL THEN NULL ELSE datetime({last}) END
+        SET {_record_tlps_item("r", p("recs"), p("rec_prefixes"))}
+        SET {_link_facts_item("r", p("facts"), p("fact_prefixes"))}
         SET r.confidence = {p("confidence")},
             r.source = {p("source_id")},
-            r.misp_event_ids = {_dedup_concat_optional_clause("r.misp_event_ids", p("misp_event_id"), require_nonempty_string=True)},
-            r.source_refs = {_dedup_concat_clause("r.source_refs", f"coalesce({p('source_refs')}, [])")},
-            {_sourced_zone_items("r", p("zones"), p("stated_zones"), p("stated_refs"))},
-            {_sourced_tlp_item("r", p("tlp"))},
+            {_sourced_value_items("r", p("misp_event_id"), p("source_refs"), p("zones"), p("stated_zones"), p("stated_refs"), p("tlp"))},
             r.updated_at = datetime(),
             r.edgeguard_managed = true,
             r.src_uuid = coalesce(r.src_uuid, {p("src_uuid")}),
@@ -2326,13 +2642,16 @@ SET n.confidence_score = CASE
 
 
 def _cve_batch_sourced_from_query(refresh_raw_data: bool) -> str:
-    """The ``SOURCED_FROM`` write of ``_upsert_sourced_relationship`` for a batch of CVEs."""
+    """The ``SOURCED_FROM`` write of ``_upsert_sourced_relationship`` for a batch of CVEs (2026-12-19, S1b: with the
+    strip of the rows' records from the node's other item edges and the bound check of its lists)."""
     return f"""
 UNWIND $rows AS row
 MATCH (n:CVE)
 WHERE n.cve_id = row.cve_id
 MATCH (s:Source {{source_id: row.source_id}})
-{_sourced_from_upsert_clauses(_batch_row_param, refresh_raw_data=refresh_raw_data)}"""
+{_sourced_from_upsert_clauses(_batch_row_param, refresh_raw_data=refresh_raw_data)}""" + (
+        _strip_other_edges("n", "r", "row.rec_prefixes", "row.fact_prefixes", ", row") + _link_input_sizes_return("r")
+    )
 
 
 def _cve_batch_cvss_query(label: str, rel_type: str, rows: Sequence[Dict[str, Any]]) -> str:
@@ -2392,7 +2711,7 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
     raw_data = {
         k: v
         for k, v in data.items()
-        if k not in key_props and k not in CVE_SOURCE_FACT_KEYS and k != link_tlp.F_TLP_KEY
+        if k not in key_props and k not in CVE_SOURCE_FACT_KEYS and k not in (link_tlp.F_TLP_KEY, "records", "facts")
     }
     if "description" in raw_data:  # 2026-11-07: capped as in merge_node_with_source (``text_caps``)
         raw_data["description"] = CVE_DESCRIPTIONS.capped(raw_data["description"])
@@ -2466,6 +2785,8 @@ def _prepare_cve_write(data: Dict, source_id: str) -> Optional[Dict[str, Any]]:
         # 2026-11-29: the item's F level (``link_tlp.F_TLP_KEY``), else its own level
         "tlp": _sourced_tlp_param(data.get(link_tlp.F_TLP_KEY) or tlp),
     }
+    # 2026-12-19 (S1b, build spec 0.2.2): the record entries and their prefixes
+    edge_row.update(_record_params(data))
 
     # _replace_cve_cwe_names
     cwe_names_row = _cwe_names_row(data, cve_id)
@@ -4340,7 +4661,12 @@ class Neo4jClient:
             key_set = ", ".join([f"{k}: ${k}" for k in key_props.keys()])
 
             # Serialize raw data to JSON string for storage
-            raw_data = {k: v for k, v in data.items() if k not in key_props and k != link_tlp.F_TLP_KEY}
+            # 2026-12-19 (S1b): the item's records and facts go into the edge's lists, never into ``raw_data``.
+            raw_data = {
+                k: v
+                for k, v in data.items()
+                if k not in key_props and k not in (link_tlp.F_TLP_KEY, "records", "facts")
+            }
             # 2026-11-07: the record's copy holds the description as capped as the node's (``text_caps``).
             if ranking is not None and "description" in raw_data:
                 raw_data["description"] = ranking.capped(raw_data["description"])
@@ -4485,7 +4811,8 @@ class Neo4jClient:
             # `mitre_explicit` edges could never exist. Technique / software / report lists get their
             # own ceilings (≥ the writer's caps); `aliases` and the rest keep 50. 2026-11-30 (build spec L4-2): no
             # writer here sends ``pulse_ids`` or ``reported_techniques`` any more; ``build_relationships`` step 1c
-            # sets them from the report links.
+            # sets them from the report links. 2026-12-19 (S1b, build spec S1-6): each list here keeps the sorted first N
+            # of the union of its stored and incoming values, never the first N in arrival order.
             _ARRAY_ITEM_CAPS = {
                 "uses_techniques": 512,
                 "uses_malware": 256,
@@ -4554,7 +4881,7 @@ class Neo4jClient:
                 if len(out) > cap:
                     logger.warning(
                         "PR-N14: %s[%s] incoming size %d exceeds cap %d — truncating to "
-                        "first %d entries (stable order). A compromised feed may be "
+                        "first %d entries (sorted for a capped list). A compromised feed may be "
                         "shipping an unbounded alias list.",
                         label,
                         prop,
@@ -4562,6 +4889,9 @@ class Neo4jClient:
                         cap,
                         cap,
                     )
+                    # 2026-12-19 (S1b, S1-6): a capped list keeps its sorted first N (strings first)
+                    if prop in _ARRAY_ITEM_CAPS:
+                        out = sorted(dict.fromkeys(out), key=lambda v: (not isinstance(v, str), _cypher_order(v)))
                     out = out[:cap]
                 return out
 
@@ -4623,7 +4953,10 @@ class Neo4jClient:
                             # Sanitization left an empty list — skip
                             # emitting the SET clause entirely.
                             continue
-                        query += f", n.{prop_name} = {_dedup_concat_clause(f'n.{prop_name}', f'${prop_name}')}"
+                        union = _dedup_concat_clause(f"n.{prop_name}", f"${prop_name}")
+                        if prop_name in _ARRAY_ITEM_CAPS:  # 2026-12-19 (S1b, S1-6): sorted first N, any order
+                            union = f"apoc.coll.sort({union})[0..{_ARRAY_ITEM_CAPS[prop_name]}]"
+                        query += f", n.{prop_name} = {union}"
                     elif prop_name == "tlp":
                         query += f", n.tlp = {_tlp_most_restrictive_clause('n.tlp', '$tlp')}"
                     else:
@@ -4664,11 +4997,11 @@ class Neo4jClient:
                 params_extra["ranked_description_length"] = description.length
 
             if params_extra:
-                key_str = ", ".join(f"{k}={v}" for k, v in key_props.items())
+                # 2026-12-19 (S1b, build spec B3 rule 6): the node's uuid, never its key (a name or a value).
                 logger.debug(
                     "MERGE %s(%s): promoting %s to node properties",
                     label,
-                    key_str,
+                    _log_node_key(label, key_props),
                     list(params_extra.keys()),
                 )
 
@@ -4692,7 +5025,7 @@ class Neo4jClient:
                 if existing_record:
                     existing_conf = existing_record.get("existing_confidence")
                     existing_src = existing_record.get("existing_source")
-                    key_str = ", ".join(f"{k}={v}" for k, v in key_props.items())
+                    key_str = _log_node_key(label, key_props)  # S1b, B3 rule 6
                     if existing_conf is not None and confidence < existing_conf:
                         logger.info(
                             f"AUDIT: Keeping the higher confidence of {label}({key_str}): "
@@ -4778,6 +5111,8 @@ class Neo4jClient:
                 stated_refs=data.get("stated_refs"),
                 refresh_raw_data=refresh_raw_data,
                 tlp=data.get(link_tlp.F_TLP_KEY) or data.get("tlp"),
+                records=data.get("records"),
+                facts=data.get("facts"),
             )
 
         except (
@@ -4823,14 +5158,15 @@ class Neo4jClient:
             # so the @retry_with_backoff outer layer or the calling
             # batch context can surface the failure rather than treat
             # it as a silent skip.
-            key_repr = ", ".join(f"{k}={v}" for k, v in key_props.items())
+            # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
+            code = getattr(e, "code", "")
             logger.error(
-                "merge_node_with_source FAILED for %s(%s) source=%s: %s: %s",
+                "merge_node_with_source FAILED for %s(%s) source=%s: %s%s",
                 label,
-                key_repr,
+                _log_node_key(label, key_props),
                 source_id,
                 type(e).__name__,
-                e,
+                f" [{code}]" if code else "",
             )
             return False
 
@@ -4865,9 +5201,20 @@ class Neo4jClient:
         stated_refs: Optional[List[str]] = None,
         refresh_raw_data: bool = False,
         tlp: Optional[str] = None,
+        records: Optional[Sequence[Mapping[str, Any]]] = None,
+        facts: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> bool:
         """Create or update SOURCED_FROM relationship with raw data + per-source
         timestamps on the edge.
+
+        2026-12-19 (S1b, build spec 0.2.3): ``facts`` (the fact maps of the records' tag rows) replace the facts of
+        those records' attributes in ``r.link_facts``, and the same statement takes those attributes' facts off every
+        other ``SOURCED_FROM`` edge of the node (``_strip_other_fact_edges``).
+
+        2026-12-19 (S1b, build spec 0.2.2): ``records`` (the item's record maps, ``link_records.record_inputs``) replace
+        their entries in ``r.record_tlps``; the edge's events, refs, zones and ``tlp`` then follow its entries, and the
+        same statement takes those records' entries off every other item edge of the node
+        (``_strip_other_item_edges``). A list the write leaves above its bound is logged (``_note_link_input_sizes``).
 
         2026-11-29 (feed-link levels): ``r.tlp`` keeps the most restrictive level of the items this source gave the
         node (``tlp``, the item's F level, ``link_tlp.F_TLP_KEY``: the most restrictive ``tlp:`` tag of the attribute
@@ -4961,6 +5308,8 @@ class Neo4jClient:
         if report is not None:
             query += f""",
             {edge_report_items("r", "$report", "$source_id")}"""
+        query += _strip_other_edges("n", "r", "$rec_prefixes", "$fact_prefixes") + _link_input_sizes_return("r")
+        inputs = _record_params({"records": records or (), "facts": facts or ()})
 
         try:
             with self.driver.session() as session:
@@ -4979,10 +5328,14 @@ class Neo4jClient:
                     "stated_zones": _zone_param(stated_zones) or [],
                     "stated_refs": _zone_param(stated_refs) or [],
                     "tlp": _sourced_tlp_param(tlp),
+                    **inputs,
                 }
                 if report is not None:
                     params["report"] = dict(report)
-                session.run(query, **params, timeout=NEO4J_READ_TIMEOUT).consume()
+                result = session.run(query, **params, timeout=NEO4J_READ_TIMEOUT)
+                sizes = _result_rows(result)
+                result.consume()
+            self._note_link_input_sizes(sizes)
             return True
         except (
             neo4j_exceptions.ServiceUnavailable,
@@ -5018,16 +5371,149 @@ class Neo4jClient:
             # Since the result is read here, an execution error of this statement (a source timestamp
             # the server cannot convert, for one) reaches this line, and merge_node_with_source
             # returns this False without a line of its own.
-            key_repr = ", ".join(f"{k}={v}" for k, v in key_props.items())
+            # 2026-12-19 (S1b, B3 rule 6): the node's uuid or public id and the error's class and code, never a name or message.
+            code = getattr(e, "code", "")
             logger.warning(
-                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s: %s",
+                "SOURCED_FROM relationship error (terminal) for %s(%s) source=%s: %s%s",
                 label,
-                key_repr,
+                _log_node_key(label, key_props),
                 source_id,
                 type(e).__name__,
-                e,
+                f" [{code}]" if code else "",
             )
             return False
+
+    def _note_link_input_sizes(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Log and count the ``SOURCED_FROM`` lists a write left above a bound (2026-12-19, S1b, build spec 0.2.4;
+        the rows of ``_link_input_sizes_return``, one per edge and list). Above ``link_records.MAX_LIST_ENTRIES``
+        entries, ``MAX_LIST_BYTES`` of text or with an entry above ``MAX_ENTRY_BYTES``: ERROR ``[LINK-INPUTS-OVERSIZE]``
+        and the counter ``edgeguard_link_inputs_oversize_total{list}``; above ``LARGE_LIST_ENTRIES`` entries: WARNING
+        ``[LINK-INPUTS-LARGE]`` and ``link_inputs_large`` (``take_link_input_counts``). The list is stored whole and
+        the write succeeds. Counts and uuids only. Each edge and list is logged and counted once between two
+        ``take_link_input_counts`` (once per run), however many writes of the run touch it."""
+        counts: Dict[str, int] = self.__dict__.setdefault("_link_input_counts", {"link_inputs_large": 0})
+        seen: set = self.__dict__.setdefault("_link_input_seen", set())
+        for row in rows or ():
+            key = (row.get("src_uuid"), row.get("trg_uuid"), row.get("list"))
+            if key in seen:
+                continue
+            seen.add(key)
+            entries, size, largest = (int(row.get(k) or 0) for k in ("entries", "bytes", "largest"))
+            list_name = str(row.get("list") or "")
+            if entries > link_records.LARGE_LIST_ENTRIES:
+                counts["link_inputs_large"] = counts.get("link_inputs_large", 0) + 1
+            if (
+                entries > link_records.MAX_LIST_ENTRIES
+                or size > link_records.MAX_LIST_BYTES
+                or largest > link_records.MAX_ENTRY_BYTES
+            ):
+                logger.error(
+                    "[LINK-INPUTS-OVERSIZE] SOURCED_FROM of node %s to source %s: %s holds %d entries, %d bytes "
+                    "(largest entry %d bytes), above its bound; stored whole, check 18f fails",
+                    row.get("src_uuid"),
+                    row.get("trg_uuid"),
+                    list_name,
+                    entries,
+                    size,
+                    largest,
+                )
+                if _record_link_inputs_oversize is not None:
+                    try:
+                        _record_link_inputs_oversize(list_name)
+                    except Exception:
+                        logger.debug("link-inputs-oversize metric increment failed", exc_info=True)
+            elif entries > link_records.LARGE_LIST_ENTRIES:
+                logger.warning(
+                    "[LINK-INPUTS-LARGE] SOURCED_FROM of node %s to source %s: %s holds %d entries (above %d)",
+                    row.get("src_uuid"),
+                    row.get("trg_uuid"),
+                    list_name,
+                    entries,
+                    link_records.LARGE_LIST_ENTRIES,
+                )
+
+    def take_link_input_counts(self) -> Dict[str, int]:
+        """The counts of ``_note_link_input_sizes`` since the last take, reset to 0 (2026-12-19, S1b): the sync adds
+        ``link_inputs_large`` to its run's stats."""
+        counts = dict(self.__dict__.get("_link_input_counts") or {"link_inputs_large": 0})
+        self.__dict__["_link_input_counts"] = {"link_inputs_large": 0}
+        self.__dict__["_link_input_seen"] = set()
+        return counts
+
+    def merge_curated_claim_facts(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+        """Write the claims of curated package attributes as facts on curated claim edges (2026-12-19, S1b, build spec
+        0.2.3, S1-4.3): per row (one package attribute: its record key ``a``, its ``subject`` as ``[label, key,
+        value]`` and its claim ``facts``, ``run_misp_to_neo4j._curated_claim_facts``), in one statement per batch:
+
+        * the attribute's facts are stripped from every ``SOURCED_FROM`` edge of the subject (item and curated edges);
+          a curated edge recomputes its ``tlp`` from the facts left; an edge left with no fact and no record entry is
+          deleted, unless the row writes to it again;
+        * the new facts are added, per curated source, on the subject's edge to that source:
+          ``MATCH (s:Source {source_id: <canonical curated source id>}) MERGE (n)-[sf:SOURCED_FROM]->(s)`` (no
+          ``Source`` is created), setting ``edgeguard_managed``, ``source``, ``source_refs`` and ``misp_event_ids``
+          (``[]``: checks 8 and 12b), ``link_facts``, ``tlp`` (the strictest level of its facts, ``_facts_level``),
+          ``updated_at``, ``src_uuid`` and ``trg_uuid``. No ``record_tlps``, ``zones`` or ``raw_data``.
+
+        The subject is matched, never created: a row whose subject is not in the graph writes nothing (counted in
+        ``attributes_subject_missing`` and, by its facts, ``claims_subject_missing``). A list left above a bound of
+        0.2.4 is logged (``_note_link_input_sizes``). Returns the counts (and ``attributes_failed`` for the rows of a
+        batch that failed for good). Never logs a name, a fact or a claim."""
+        out = {
+            "attributes_written": 0,
+            "attributes_subject_missing": 0,
+            "claims_subject_missing": 0,
+            "attributes_failed": 0,
+        }
+        if not self.driver:
+            return out
+        by_subject: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for idx, row in enumerate(rows or ()):
+            subject, a = row.get("subject"), row.get("a")
+            if not isinstance(subject, (list, tuple)) or len(subject) != 3 or not link_records.is_record_key(a):
+                continue
+            label, key, value = (str(x) for x in subject)
+            _validate_label(label)
+            _validate_prop_name(key)
+            by_source: Dict[str, List[Mapping[str, Any]]] = {}
+            for fact in row.get("facts") or ():
+                source = source_registry.canonical_source_id(fact.get("f"))
+                if source and source_registry.is_curated_source(source):
+                    by_source.setdefault(source, []).append(dict(fact, f=source))
+            groups = []
+            claims = 0
+            for source in sorted(by_source):
+                facts, _prefixes = link_records.fact_inputs(by_source[source], [a])
+                if not facts:
+                    continue
+                claims += len(facts)
+                src_uuid, trg_uuid = edge_endpoint_uuids(label, {key: value}, "Source", {"source_id": source})
+                groups.append({"source": source, "facts": facts, "src_uuid": src_uuid, "trg_uuid": trg_uuid})
+            by_subject.setdefault((label, key), []).append(
+                {"idx": idx, "key": value, "prefix": link_records.fact_prefix(a), "groups": groups, "claims": claims}
+            )
+        for (label, key), batch in sorted(by_subject.items()):
+            sizes: List[Dict[str, Any]] = []
+            ok, _attempted = _execute_batch_with_retry(
+                self.driver,
+                _curated_claim_facts_query(label, key),
+                label=label,
+                source_id="curated",
+                batch_len=len(batch),
+                query_kwargs={"rows": batch},
+                rows_out=sizes,
+            )
+            if not ok:
+                out["attributes_failed"] += len(batch)
+                continue
+            written = {r.get("idx") for r in sizes}
+            for row in batch:
+                if row["idx"] in written:
+                    out["attributes_written"] += 1
+                else:
+                    out["attributes_subject_missing"] += 1
+                    out["claims_subject_missing"] += row["claims"]
+            self._note_link_input_sizes([s for r in sizes for s in (r.get("sizes") or ())])
+        return out
 
     def merge_indicator(self, data: Dict, source_id: str = "alienvault_otx") -> bool:
         """MERGE one Indicator through ``merge_indicators_batch`` (2026-11-28): the batch's statement and its one
@@ -5549,6 +6035,7 @@ class Neo4jClient:
         """
         existing: Dict[str, Dict[str, Any]] = {}
         diverted: set = set()
+        sizes: List[Dict[str, Any]] = []
         try:
             with self.driver.session() as session:
                 with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
@@ -5565,9 +6052,11 @@ class Neo4jClient:
                     written = [p for p in batch if p["cve_id"] not in diverted]
                     if written:
                         tx.run(_CVE_BATCH_NODE_QUERY, rows=[p["node"] for p in written]).consume()
-                        tx.run(
+                        edge_result = tx.run(
                             _cve_batch_sourced_from_query(refresh_raw_data), rows=[p["edge"] for p in written]
-                        ).consume()
+                        )
+                        sizes = _result_rows(edge_result)
+                        edge_result.consume()
                         cwe_names_rows = [p["cwe_names"] for p in written if p.get("cwe_names") is not None]
                         if cwe_names_rows:
                             tx.run(_CVE_BATCH_CWE_NAMES_QUERY, rows=cwe_names_rows).consume()
@@ -5583,6 +6072,8 @@ class Neo4jClient:
                             tx.run(_CVE_BATCH_KEV_ONLY_QUERY, rows=kev_rows).consume()
                         tx.run(_CVE_BATCH_SCORE_QUERY, cve_ids=[p["cve_id"] for p in written]).consume()
                     tx.commit()
+            # 2026-12-19 (S1b): the bounds of the written lists, once the batch is committed
+            self._note_link_input_sizes(sizes)
         except Exception as exc:
             _log_if_timed_out(
                 exc,
@@ -6102,9 +6593,11 @@ class Neo4jClient:
                         batch_item["indicator_role"] = item["indicator_role"]
                     if item.get("tlp"):
                         batch_item["tlp"] = str(item["tlp"])  # 2026-10: TLP level from the tlp:<level> MISP tag
-                    # 2026-11-29: the item's F level on its SOURCED_FROM edge (``_sourced_tlp_item``,
-                    # ``link_tlp.F_TLP_KEY``), else its own level
+                    # 2026-11-29: the item's F level on its SOURCED_FROM edge (``link_tlp.F_TLP_KEY``), else its own
+                    # level; the edge of an item with records takes its level from them (2026-12-19, S1b)
                     batch_item["edge_tlp"] = _sourced_tlp_param(item.get(link_tlp.F_TLP_KEY) or item.get("tlp"))
+                    # 2026-12-19 (S1b, build spec 0.2.2): the record entries and their prefixes
+                    batch_item.update(_record_params(item))
                     # 2026-11-28: ``url_status`` follows the URLhaus edge (``feed_facts.NODE_FOLLOWS_EDGE``), and
                     # ``abuse_categories`` is not written (no MISP key holds it).
                     if item.get("last_online"):
@@ -6224,16 +6717,17 @@ class Neo4jClient:
                     r.trg_uuid = $source_node_uuid,
                     r.source_reported_first_at = CASE WHEN item.first_seen_at_source IS NULL THEN NULL ELSE datetime(item.first_seen_at_source) END,
                     r.source_reported_last_at = CASE WHEN item.last_seen_at_source IS NULL THEN NULL ELSE datetime(item.last_seen_at_source) END
+                // 2026-12-19 (S1b, build spec 0.2.2): the item's records replace their entries
+                SET {_INDICATOR_RECORD_ENTRIES_ITEM}
+                SET {_INDICATOR_LINK_FACTS_ITEM}
                 SET r.confidence = item.confidence,
                     r.source = item.source_id,
                     // 2026-10 (relationship provenance): per source, the MISP events and the
                     // source's own record ids; build_relationships copies both onto built links.
-                    r.misp_event_ids = {_dedup_concat_optional_clause("r.misp_event_ids", "item.misp_event_id", require_nonempty_string=True)},
-                    r.source_refs = {_dedup_concat_clause("r.source_refs", "coalesce(item.source_refs, [])")},
-                    // 2026-10-16 (sector evidence): this source's zones, those it stated, and which record stated which
-                    {_sourced_zone_items("r", "item.zone", "item.stated_zones", "item.stated_refs")},
-                    // 2026-11-29: the most restrictive level of this source's items, read as the level of its assertion
-                    {_sourced_tlp_item("r", "item.edge_tlp")},
+                    // 2026-10-16 (sector evidence): this source's zones, those it stated, and which record stated which.
+                    // 2026-11-29: the level of this source's items, read as the level of its assertion.
+                    // 2026-12-19 (S1b): all six from the edge's record entries (an edge without any keeps the old rule).
+                    {_sourced_value_items("r", "item.misp_event_id", "item.source_refs", "item.zone", "item.stated_zones", "item.stated_refs", "item.edge_tlp")},
                     r.updated_at = datetime(),
                     r.edgeguard_managed = true,
                     r.src_uuid = coalesce(r.src_uuid, item.node_uuid),
@@ -6255,6 +6749,7 @@ class Neo4jClient:
                     // 2026-10-16: this source's report times, forward only (``indicator_aging``)
                     {edge_report_items("r", "item.report", "item.source_id")}{_edge_fact_items}
                 {_time_variant_clauses}
+                {_INDICATOR_RECORD_ENTRIES_END}
                 """
 
                 # PR-N15 (2026-04-21 pre-baseline audit Fix #2): run
@@ -6267,6 +6762,7 @@ class Neo4jClient:
                 # Prometheus counter so operators can alert on
                 # silent-data-loss in progress. PR-N9 B6 counter
                 # inspection is still run inside the helper.
+                sizes: List[Dict[str, Any]] = []
                 ok, rows_attempted = _execute_batch_with_retry(
                     self.driver,
                     query,
@@ -6277,8 +6773,10 @@ class Neo4jClient:
                         "batch": batch_data,
                         "source_node_uuid": source_node_uuid,
                     },
+                    rows_out=sizes,
                 )
                 if ok:
+                    self._note_link_input_sizes(sizes)
                     success_count += rows_attempted
                     logger.debug(f"Batch merged {rows_attempted} indicators")
                 else:
@@ -6657,285 +7155,6 @@ class Neo4jClient:
             )
         return ReportDeleteResult(tuple(deleted), ok)
 
-    def link_to_source(self, node_label: str, node_key: Dict, source_id: str) -> bool:
-        """Create SOURCED_FROM relationship to Source node."""
-        if not self.driver:
-            return False
-
-        _validate_label(node_label)
-        for k in node_key:
-            _validate_prop_name(k)
-        key_conditions = " AND ".join([f"n.{k} = ${k}" for k in node_key.keys()])
-        # The Source node is keyed by the canonical id; an alias writes to it (``SOURCES`` above).
-        source_id = source_registry.canonical_source_id(source_id) or source_id
-
-        query = f"""
-        MATCH (n:{node_label})
-        WHERE {key_conditions}
-        MATCH (s:Source {{source_id: $source_id}})
-        MERGE (n)-[r:SOURCED_FROM]->(s)
-        SET r.imported_at = datetime(), r.updated_at = datetime(), r.edgeguard_managed = true
-        """
-
-        try:
-            with self.driver.session() as session:
-                params = {**node_key, "source_id": source_id}
-                session.run(query, **params, timeout=NEO4J_READ_TIMEOUT).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Link to source failed: {e}")
-            return False
-
-    def _single_link_levels(self, link_levels: Optional[Mapping[str, str]]) -> Mapping[str, str]:
-        """The levels map a single-item link write reads (2026-11-29): the caller's, else the graph's
-        (``read_link_levels``, which raises on a failed read)."""
-        return link_levels if link_levels is not None else self.read_link_levels().as_param()
-
-    def create_indicator_vulnerability_relationship(
-        self,
-        indicator_value: str,
-        cve_id: str,
-        source_id: str = "misp",
-        indicator_type: Optional[str] = None,
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create INDICATES/EXPLOITS relationship: Indicator -> Vulnerability or CVE.
-
-        Matches the Indicator by value (any type) and links to both Vulnerability
-        and CVE nodes (NVD-rich items are stored under the CVE label), cross-source.
-
-        PR-M3a §5-MD-C1: when ``indicator_type`` is provided, the ``indicator_value``
-        is canonicalized via ``canonicalize_merge_key`` BEFORE the MATCH — matching
-        the canonicalization that ``merge_indicators_batch`` applies before MERGE.
-        Without this, a caller passing ``"DEADBEEF..."`` (mixed case) would MATCH
-        zero nodes because the stored node is at ``"deadbeef..."`` → edge silently
-        dropped. When ``indicator_type`` is None, the raw value is used (backward-
-        compat for callers that haven't been migrated; NOT safe for case-sensitive
-        types — caller takes responsibility).
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the link is written with
-        the batch writer's clause (``_single_link_write``): the level splits the provenance, and the confidence (0.5)
-        follows the open-view rule. ``link_levels`` is the levels map (``LinkLevels.as_param``); when None it is read
-        (``read_link_levels``), and a failed read writes nothing.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        ind = nonempty_graph_string(indicator_value)
-        if ind and indicator_type:
-            canon = canonicalize_merge_key("Indicator", {"indicator_type": indicator_type, "value": ind})
-            ind = canon.get("value", ind)
-        cve = normalize_cve_id_for_graph(cve_id)
-        if not ind or not cve:
-            logger.debug("Skipping indicator↔vulnerability link: missing normalized indicator value or CVE id")
-            return False
-
-        logger.debug(f"Creating indicator-vulnerability relationship: {ind} -> {cve}")
-
-        # Link to Vulnerability nodes (MISP-sourced)
-        query_vuln = f"""
-        MATCH (i:Indicator {{value: $value}})
-        MATCH (v:Vulnerability {{cve_id: $cve_id}})
-        MERGE (i)-[r:INDICATES]->(v)
-        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit")}
-        """
-        # Link to CVE nodes (NVD-sourced, ResilMesh schema)
-        query_cve = f"""
-        MATCH (i:Indicator {{value: $value}})
-        MATCH (v:CVE {{cve_id: $cve_id}})
-        MERGE (i)-[r:INDICATES]->(v)
-        {_single_link_write("i", "v", label="null", confidence="0.5", mode="explicit", kind=("INDICATES", "Indicator", "CVE"))}
-        """
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    query_vuln, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
-                ).consume()
-                session.run(
-                    query_cve, value=ind, cve_id=cve, source_id=source_id, **levels, timeout=NEO4J_READ_TIMEOUT
-                ).consume()
-                logger.debug(f"Indicator-vulnerability relationship created: {ind} -> {cve}")
-            return True
-        except Exception as e:
-            logger.warning(f"Indicator-vulnerability relationship error: {e}")
-            return False
-
-    def create_indicator_sector_relationship(
-        self,
-        indicator_value: str,
-        sector_name: str,
-        source_id: str = "misp",
-        indicator_type: Optional[str] = None,
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create TARGETS relationship: Indicator -> Sector.
-
-        PR-M3a §5-MD-C1: Indicator value canonicalization when
-        ``indicator_type`` is provided. See
-        ``create_indicator_vulnerability_relationship`` for the rationale.
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
-        clause (``_single_link_write``), the label and confidence by the stronger evidence under the open-view rule.
-        ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        iv = nonempty_graph_string(indicator_value)
-        if iv and indicator_type:
-            iv = canonicalize_merge_key("Indicator", {"indicator_type": indicator_type, "value": iv}).get("value", iv)
-        sec = nonempty_graph_string(sector_name)
-        if not iv or not sec:
-            logger.debug("Skipping indicator↔sector link: missing indicator value or sector name")
-            return False
-
-        # First ensure the Sector node exists with its deterministic uuid stamped.
-        # Pre-2026-04 the Sector creation here didn't stamp s.uuid — the
-        # subsequent rel query's ``coalesce(r.trg_uuid, s.uuid)`` then read
-        # NULL. Bugbot caught this on PR #33 round 5; same fix as 7a/7b in
-        # build_relationships.py.
-        sec_uuid = compute_node_uuid("Sector", {"name": sec})
-        ensure_sector_query = """
-        MERGE (s:Sector {name: $sector_name})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = $sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, $sector_uuid)
-        """
-
-        # Create the relationship
-        label, confidence = sector_link_evidence(source_id, sec, None, "TARGETS")
-        rel_query = f"""
-        MATCH (i:Indicator {{value: $indicator_value}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (i)-[r:TARGETS]->(s)
-        {_single_link_write("i", "s", label="$label", confidence="$confidence", mode="max")}
-        """
-
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    ensure_sector_query,
-                    sector_name=sec,
-                    sector_uuid=sec_uuid,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-                session.run(
-                    rel_query,
-                    indicator_value=iv,
-                    sector_name=sec,
-                    source_id=source_id,
-                    label=label,
-                    confidence=confidence,
-                    **levels,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Indicator-sector relationship error: {e}")
-            return False
-
-    def create_vulnerability_sector_relationship(
-        self,
-        cve_id: str,
-        sector_name: str,
-        source_id: str = "misp",
-        tlp: Optional[str] = None,
-        link_levels: Optional[Mapping[str, str]] = None,
-    ) -> bool:
-        """Create AFFECTS relationship: Vulnerability/CVE -> Sector.
-
-        PR #33 round 11 (bugbot LOW): edge type changed from TARGETS to
-        AFFECTS to match the canonical schema (TARGETS reserved for
-        Indicator → Sector; Vuln/CVE → Sector is AFFECTS — see
-        build_relationships.py 7b query and ARCHITECTURE.md).
-
-        Handles both label variants:
-        - Vulnerability: items from MISP/non-NVD sources
-        - CVE: items from NVD (stored via merge_cve for ResilMesh compatibility)
-
-        2026-11-29: ``tlp`` is the assertion's level (``EDGEGUARD_DEFAULT_TLP`` when None); the batch writer's
-        clause (``_single_link_write``). ``link_levels`` as in ``create_indicator_vulnerability_relationship``.
-        """
-        if not self.driver:
-            return False
-        # 2026-10 (relationship provenance): ``r.sources`` names the feed (canonical registry id).
-        source_id = source_registry.canonical_source_id(source_id) or "misp"
-
-        cve = normalize_cve_id_for_graph(cve_id)
-        sec = nonempty_graph_string(sector_name)
-        if not cve or not sec:
-            logger.debug("Skipping vulnerability↔sector link: missing normalized CVE id or sector name")
-            return False
-
-        # Same Sector uuid stamp as create_indicator_sector_relationship (round 5
-        # bugbot fix) — pre-compute the deterministic uuid and stamp on Sector
-        # creation so the rel query's ``coalesce(r.trg_uuid, s.uuid)`` reads a
-        # populated value rather than NULL.
-        sec_uuid = compute_node_uuid("Sector", {"name": sec})
-        ensure_sector_query = """
-        MERGE (s:Sector {name: $sector_name})
-        ON CREATE SET s.created_at = datetime(),
-                      s.uuid = $sector_uuid,
-                      s.edgeguard_managed = true
-        ON MATCH SET s.edgeguard_enriched = CASE WHEN s.edgeguard_managed = true THEN s.edgeguard_enriched ELSE true END
-        SET s.updated_at = datetime(),
-            s.uuid = coalesce(s.uuid, $sector_uuid)
-        """
-
-        label, confidence = sector_link_evidence(source_id, sec, None, "AFFECTS")
-        rel_props = _single_link_write("v", "s", label="$label", confidence="$confidence", mode="max")
-
-        # Vulnerability label (MISP/non-NVD) — AFFECTS per canonical schema.
-        vuln_query = f"""
-        MATCH (v:Vulnerability {{cve_id: $cve_id}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {rel_props}
-        """
-        # CVE label (NVD — ResilMesh schema) — AFFECTS per canonical schema.
-        cve_query = f"""
-        MATCH (v:CVE {{cve_id: $cve_id}})
-        MATCH (s:Sector {{name: $sector_name}})
-        MERGE (v)-[r:AFFECTS]->(s)
-        {rel_props}
-        """
-
-        try:
-            levels = _single_link_params(source_id, tlp, self._single_link_levels(link_levels))
-            with self.driver.session() as session:
-                session.run(
-                    ensure_sector_query,
-                    sector_name=sec,
-                    sector_uuid=sec_uuid,
-                    timeout=NEO4J_READ_TIMEOUT,
-                ).consume()
-                for query in (vuln_query, cve_query):
-                    session.run(
-                        query,
-                        cve_id=cve,
-                        sector_name=sec,
-                        source_id=source_id,
-                        label=label,
-                        confidence=confidence,
-                        **levels,
-                        timeout=NEO4J_READ_TIMEOUT,
-                    ).consume()
-            return True
-        except Exception as e:
-            logger.warning(f"Vulnerability-sector relationship error: {e}")
-            return False
-
     def create_misp_relationships_batch(
         self,
         relationships: List[Dict],
@@ -6945,11 +7164,10 @@ class Neo4jClient:
         """
         Create MISP-derived relationships in bulk via UNWIND.
 
-        Mirrors the semantics of ``create_indicator_sector_relationship`` and
-        ``create_vulnerability_sector_relationship`` (null/blank endpoints skipped). Indicator -> INDICATES -> CVE (2026-10-18, the sync's
+        Null or blank endpoints are skipped. Indicator -> INDICATES -> CVE (2026-10-18, the sync's
         same-report rows) MATCHes the ``CVE`` node by ``cve_id`` and writes the row's label,
-        confidence and provenance like every other row; ``create_indicator_vulnerability_relationship``
-        (no caller) writes neither.
+        confidence and provenance like every other row. 2026-12-19 (S1b): this is the one link writer of the sync;
+        the single-item link writers are gone.
 
         Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
         and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR

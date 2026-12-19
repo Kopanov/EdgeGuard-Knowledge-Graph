@@ -121,6 +121,12 @@ class _IndexedMisp(ReportMisp):
         return Response(200, rows)
 
 
+def _windowed(misp: "_IndexedMisp") -> List[int]:
+    """The windowed listings asked for, in order. Since 2026-12-19 (S1b, build spec S1-4.7) every incremental run
+    also lists every event without a window, after its windowed listing, to re-read the curated package events."""
+    return [x for x in misp.listed if x is not None]
+
+
 class _StubVariable:
     @staticmethod
     def get(key, default=None):
@@ -264,7 +270,8 @@ def test_daily_runs_after_forced_syncs_lose_no_record(world, dag_module, raw_dri
     misp.add("203", "203.0.113.3", _at(0, 2, 3))
     assert _run(dag_module, world, raw_driver, _at(0, 3))
     assert _in_graph(raw_driver, "203.0.113.2") and _in_graph(raw_driver, "203.0.113.3")
-    assert misp.listed[-1] == int((_at(-1, 23, 57) - timedelta(hours=1)).timestamp()), "the window of the last sync"
+    assert misp.listed[-1] is None, "every incremental run re-reads the curated package events, unwindowed (S1b)"
+    assert _windowed(misp)[-1] == int((_at(-1, 23, 57) - timedelta(hours=1)).timestamp()), "the window of the last sync"
 
     # A forced sync at 02:10 UTC the next day, while the daily collection still writes (02:20 UTC).
     assert _run(dag_module, world, raw_driver, _at(1, 2, 10), **_forced())
@@ -313,7 +320,8 @@ def test_a_state_file_stamped_in_the_future_syncs_the_fixed_window(world, dag_mo
         assert _run(dag_module, world, raw_driver, now)
     assert _in_graph(raw_driver, "203.0.113.31"), "the fixed window lists the event of yesterday"
     fixed_start = int((now - timedelta(days=4)).timestamp())
-    assert misp.listed[-1] is not None and fixed_start <= misp.listed[-1] <= fixed_start + 60, misp.listed
+    assert misp.listed[-1] is None, misp.listed  # the curated re-read's listing (S1b) follows the windowed one
+    assert fixed_start <= _windowed(misp)[-1] <= fixed_start + 60, misp.listed
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("treated as unreadable" in m and "is later than now" in m for m in messages), messages
     assert any("falling back to the fixed EDGEGUARD_SYNC_INTERVAL_DAYS window" in m for m in messages), messages

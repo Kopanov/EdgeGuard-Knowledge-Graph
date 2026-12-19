@@ -346,6 +346,38 @@ class TestEntryRules:
     def test_each_entry_defect(self, text, defect):
         assert defect in lr.entry_defects(text, lr.RECORD_TLPS)[0]
 
+    @pytest.mark.parametrize(
+        "entry, name, defect",
+        [
+            # 2026-12-19 (S1b, the owner's default D2): keys, value types, inner lists, empty optional lists
+            (dict(_record(UUID), note="x"), lr.RECORD_TLPS, "unknown_keys"),
+            (dict(TAG_FACT, x=True), lr.LINK_FACTS, "unknown_keys"),
+            (dict(_record(UUID), e=362), lr.RECORD_TLPS, "wrong_type"),
+            (dict(_record(UUID), r="misp:1"), lr.RECORD_TLPS, "wrong_type"),
+            (dict(_record(UUID), z=["energy", 3]), lr.RECORD_TLPS, "wrong_type"),
+            (dict(_record(UUID), mf=["m"]), lr.RECORD_TLPS, "wrong_type"),
+            (dict(_record(UUID), fs=None), lr.RECORD_TLPS, "wrong_type"),
+            (dict(TAG_FACT, c=True), lr.LINK_FACTS, "wrong_type"),
+            (dict(TAG_FACT, c="0.5"), lr.LINK_FACTS, "wrong_type"),
+            (dict(TAG_FACT, k=7), lr.LINK_FACTS, "wrong_type"),
+            (dict(_record(UUID), r=["b", "a"]), lr.RECORD_TLPS, "unsorted_inner_list"),
+            (dict(CURATED_FACT, ci=["T2", "T1"]), lr.LINK_FACTS, "unsorted_inner_list"),
+            (dict(_record(UUID), sa=["p1", "p1"]), lr.RECORD_TLPS, "duplicate_inner_list"),
+            (dict(TAG_FACT, r=["misp:1", "misp:1"]), lr.LINK_FACTS, "duplicate_inner_list"),
+            (dict(_record(UUID), z=[]), lr.RECORD_TLPS, "empty_optional_list"),
+            (dict(CURATED_FACT, ci=[]), lr.LINK_FACTS, "empty_optional_list"),
+        ],
+    )
+    def test_each_key_and_value_defect(self, entry, name, defect):
+        assert lr.entry_defects(lr.encode(entry), name)[0] == {defect}
+
+    def test_the_required_refs_may_be_empty_and_the_writers_pass(self):
+        assert lr.entry_defects(lr.encode(dict(_record(UUID), r=[])), lr.RECORD_TLPS)[0] == set()
+        record = {"a": UUID, "e": "1", "l": "AMBER", "r": ["b", "a", "a"], "z": [], "pf": ["y", "x"], "mf": ""}
+        assert lr.entry_defects(lr.record_entry(record), lr.RECORD_TLPS)[0] == set()
+        fact = dict(TAG_FACT, r=["b", "a", "a"], ci=["T2", "T1", "T1"], m="", c=True)
+        assert lr.entry_defects(lr.fact_entry(fact), lr.LINK_FACTS)[0] == set()
+
     def test_an_entry_the_encoder_cannot_rewrite_is_a_defect_not_a_crash(self, monkeypatch):
         # json.loads and json.dumps have separate nesting limits; if the encoder fails on an entry the parser read,
         # check 18f counts it as not canonical instead of stopping (whatever the limits of the running Python).

@@ -163,12 +163,35 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
         ],
         source_id="alienvault_otx",
     )
-    assert client.create_indicator_vulnerability_relationship(
-        PASTED, "CVE-2024-3400", source_id="alienvault_otx", indicator_type="url"
+    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the pasted spelling reaches the CVE and the
+    # sector through the batch writer.
+    written = client.create_misp_relationships_batch(
+        [
+            {
+                "rel_type": "INDICATES",
+                "from_type": "Indicator",
+                "from_key": {"indicator_type": "url", "value": PASTED},
+                "to_type": "CVE",
+                "to_key": {"cve_id": "CVE-2024-3400"},
+                "confidence": 0.6,
+                "misp_event_id": "55",
+                "source": "alienvault_otx",
+                "source_refs": [f"alienvault_otx:{PULSE}"],
+            },
+            {
+                "rel_type": "TARGETS",
+                "from_type": "Indicator",
+                "from_key": {"indicator_type": "url", "value": PASTED},
+                "to_type": "Sector",
+                "to_key": {"name": "finance"},
+                "confidence": 0.5,
+                "match_type": "zone_classification",
+                "misp_event_id": "55",
+            },
+        ],
+        source_id="alienvault_otx",
     )
-    assert client.create_indicator_sector_relationship(
-        PASTED, "finance", source_id="alienvault_otx", indicator_type="url"
-    )
+    assert written.failed == 0
     with raw_driver.session() as session:
         links = sorted(
             (r["t"], r["target"])

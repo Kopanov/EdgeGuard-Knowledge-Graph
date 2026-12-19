@@ -489,7 +489,10 @@ class TestBatchStatement:
             [{"indicator_type": "url", "value": "http://198.51.100.20/x", "tag": "urlhaus", "url_status": "online"}],
             "urlhaus",
         )
-        assert query.rstrip().endswith("SET n.url_status = r.url_status")
+        # 2026-12-19 (S1b): the statement then ends with the record entries' strip and bound check
+        end = nc._INDICATOR_RECORD_ENTRIES_END.strip()
+        assert query.rstrip().endswith(end)
+        assert query.rstrip()[: -len(end)].rstrip().endswith("SET n.url_status = r.url_status")
         assert "coalesce(item.url_status" not in query and "url_status" not in rows[0], "B43: one value, the edge's"
         for source in ("threatfox", "feodo_tracker", "alienvault_otx"):
             other, _rows, _r = batch([{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": source}], source)
@@ -534,8 +537,11 @@ class TestThreatFoxRecords:
         assert [r["external_id"] for r in refs] == ["41", "42"]
 
     def test_the_edge_keeps_every_ref_it_held(self, batch):
+        # 2026-12-19 (S1b): an edge without record entries keeps every ref it held; one with entries holds the refs
+        # of its records (tests/test_link_records_writers_neo4j.py)
         query, _rows, _r = batch([{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": "threatfox"}], "threatfox")
-        assert f"r.source_refs = {nc._dedup_concat_clause('r.source_refs', 'coalesce(item.source_refs, [])')}" in query
+        old_rule = nc._dedup_concat_clause("r.source_refs", "coalesce(item.source_refs, [])")
+        assert f"ELSE {old_rule} END" in query
 
 
 # ----------------------------------------------------------------------------------------- T7-8 CVE paths
@@ -596,9 +602,37 @@ _CVE_KEV = {
 class TestCvePathsUnchanged:
     @pytest.mark.parametrize("name", sorted(_PIN_CALLS))
     def test_the_shared_sourced_from_builder_is_byte_equal_to_6959f33(self, name):
-        # 2026-11-29: plus exactly one line, the item level of the edge (``SOURCED_FROM.tlp``, ``_sourced_tlp_item``),
-        # right after the zone items.
-        lines = _PIN_CALLS[name]().split("\n")
+        # 2026-11-29: plus exactly one line, the item level of the edge (``SOURCED_FROM.tlp``), right after the zone
+        # items. 2026-12-19 (S1b, build spec 0.2.2): plus the ``SET`` of the record entries before the values, each
+        # value of an edge with entries taken from them (the pinned rule stays that of an edge without), and the
+        # CVE batch's end (the strip from the node's other item edges and the bound check). Taken off here, the rest
+        # is the pinned text.
+        # 2026-12-19 (S1b, build spec 0.2.3): plus the ``SET`` of the facts after that of the record entries, and the
+        # fact strip at the CVE batch's end.
+        text = _PIN_CALLS[name]()
+        param = "row." if name.startswith(("cve_batch", "upsert_batch_row")) else "$"
+        record_set = f"        SET {nc._record_tlps_item('r', param + 'recs', param + 'rec_prefixes')}\n"
+        facts_set = f"        SET {nc._link_facts_item('r', param + 'facts', param + 'fact_prefixes')}\n"
+        assert text.count(record_set + facts_set) == 1
+        text = text.replace(record_set + facts_set, "")
+        if name.startswith("cve_batch"):
+            end = nc._strip_other_edges(
+                "n", "r", "row.rec_prefixes", "row.fact_prefixes", ", row"
+            ) + nc._link_input_sizes_return("r")
+            assert text.endswith(end)
+            text = text[: -len(end)]
+        entries = nc._sourced_entry_values("r")
+        lines = []
+        for line in text.split("\n"):
+            for prop in nc.SOURCED_ENTRY_PROPS:
+                head = f"r.{prop} = CASE WHEN r.record_tlps IS NOT NULL THEN {entries[prop]} ELSE "
+                if line.strip().startswith(head):
+                    body = line.strip()[len(head) :]
+                    comma = "," if body.endswith(",") else ""
+                    assert body.rstrip(",").endswith(" END")
+                    line = line[: len(line) - len(line.lstrip())] + f"r.{prop} = " + body.rstrip(",")[: -len(" END")]
+                    line += comma
+            lines.append(line)
         tlp_lines = [i for i, line in enumerate(lines) if line.strip().startswith("r.tlp = CASE WHEN ")]
         assert len(tlp_lines) == 1, tlp_lines
         assert lines[tlp_lines[0] - 1].strip().startswith("r.stated_refs = ")

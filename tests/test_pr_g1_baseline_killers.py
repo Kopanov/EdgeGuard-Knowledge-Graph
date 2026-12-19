@@ -28,6 +28,7 @@ Each remaining fix is source-pinned here against future regression.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -56,17 +57,14 @@ class TestNoneTypeSlicingInErrorHandlers:
         return (REPO_ROOT / "src" / "run_misp_to_neo4j.py").read_text()
 
     def test_item_value_fallback_uses_or_chain(self, source: str) -> None:
-        """The catchall branch in the single-item sync loop MUST use
-        ``(item.get("value") or item.get("name") or "N/A")[:50]`` —
-        not the broken ``item.get("value", item.get("name", "N/A"))[:50]``
-        pattern that crashes on present-but-None keys."""
-        good = '(item.get("value") or item.get("name") or "N/A")[:50]'
+        """The catchall branch in the single-item sync loop must not use the broken
+        ``item.get("value", item.get("name", "N/A"))[:50]`` pattern that crashes on present-but-None keys.
+        2026-12-19 (S1b, build spec B3 rule 6): it logs the attribute's record key with an ``or`` fallback, never
+        the value or name (a value or name of a restricted node must not reach a log)."""
         bad = 'item.get("value", item.get("name", "N/A"))[:50]'
-        assert good in source, (
-            "catchall single-item error handler must use or-chain fallback "
-            "so a present-but-None 'value' key doesn't crash the error path"
-        )
         assert bad not in source, "the broken get(k, default)[:50] pattern must not reappear — see PR-G1 for why"
+        assert '(item.get("value") or item.get("name") or "N/A")[:50]' not in source, "B3 rule 6: no value logged"
+        assert source.count('item.get("misp_attribute_id") or "N/A"') == 2
 
     def test_plain_cve_error_uses_or_chain(self, source: str) -> None:
         """Plain-CVE retry except-clause MUST use ``(vuln.get("cve_id")
@@ -75,16 +73,21 @@ class TestNoneTypeSlicingInErrorHandlers:
         assert 'vuln.get("cve_id", "?")[:20]' not in source
 
     def test_actor_error_uses_or_chain(self, source: str) -> None:
-        """Actor batch except-clause MUST use ``(actor.get("name") or
-        "unknown")[:30]``."""
-        assert '(actor.get("name") or "unknown")[:30]' in source
+        """Actor batch except-clause: no slice of a get that may be None. 2026-12-19 (S1b, B3 rule 6): it logs the
+        attribute's record key and the error's class, never the actor's name."""
         assert 'actor.get("name", "unknown")[:30]' not in source
+        assert '(actor.get("name") or "unknown")[:30]' not in source, "B3 rule 6: no name logged"
+        assert re.search(
+            r'"\[WARN\] Error syncing actor \(attribute=%s\): %s",\s*actor\.get\("misp_attribute_id"\)', source
+        )
 
     def test_tool_error_uses_or_chain(self, source: str) -> None:
-        """Tool batch except-clause MUST use ``(tool.get("name") or
-        "unknown")[:30]``."""
-        assert '(tool.get("name") or "unknown")[:30]' in source
+        """Tool batch except-clause: as the actor's (2026-12-19, S1b, B3 rule 6)."""
         assert 'tool.get("name", "unknown")[:30]' not in source
+        assert '(tool.get("name") or "unknown")[:30]' not in source, "B3 rule 6: no name logged"
+        assert re.search(
+            r'"\[WARN\] Error syncing tool \(attribute=%s\): %s",\s*tool\.get\("misp_attribute_id"\)', source
+        )
 
     def test_or_chain_actually_handles_none(self) -> None:
         """Behavioral check: the ``or`` pattern produces a valid string

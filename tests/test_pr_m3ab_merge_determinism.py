@@ -59,8 +59,6 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
 if str(SRC) not in sys.path:
@@ -211,41 +209,7 @@ class TestIndicatorCanonicalizationInBatchDispatch:
         )
 
 
-class TestSingleItemHelpersAcceptIndicatorType:
-    """The single-item rel helpers grew an optional
-    ``indicator_type`` kwarg in PR-M3a (the indicator-malware one was removed with the
-    in-process STIX loader, 2026-11-02). When the caller provides it,
-    the value is canonicalized via ``canonicalize_merge_key`` before
-    the Cypher runs."""
-
-    @pytest.fixture(scope="class")
-    def source(self) -> str:
-        return (SRC / "neo4j_client.py").read_text()
-
-    def test_indicator_vulnerability_helper_accepts_indicator_type(self, source: str) -> None:
-        """``create_indicator_vulnerability_relationship`` signature
-        MUST include ``indicator_type`` kwarg with ``None`` default."""
-        sig_pattern = "def create_indicator_vulnerability_relationship"
-        idx = source.find(sig_pattern)
-        assert idx > 0
-        end = source.find(") -> bool:", idx)
-        signature = source[idx:end]
-        assert "indicator_type" in signature
-        assert "Optional[str] = None" in signature or "indicator_type: Optional[str]" in signature
-
-    def test_indicator_sector_helper_accepts_indicator_type(self, source: str) -> None:
-        idx = source.find("def create_indicator_sector_relationship")
-        end = source.find(") -> bool:", idx)
-        signature = source[idx:end]
-        assert "indicator_type" in signature
-
-    def test_helpers_call_canonicalize_merge_key_when_type_given(self, source: str) -> None:
-        """Both helpers must invoke ``canonicalize_merge_key`` so
-        the caller's optional type argument actually changes behaviour."""
-        for helper in ("create_indicator_vulnerability_relationship", "create_indicator_sector_relationship"):
-            start = source.find(f"def {helper}")
-            body = source[start : source.find("\n    def ", start + 1)]
-            assert 'canonicalize_merge_key("Indicator",' in body, helper
+# 2026-12-19 (S1b): the single-item link writers are gone; the batch dispatch below is the one path.
 
 
 class TestSourcePinBatchDispatchCanonicalizes:

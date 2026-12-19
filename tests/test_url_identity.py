@@ -334,19 +334,6 @@ def test_merge_indicators_batch_writes_the_folded_url_and_its_uuid(client, monke
     ]
 
 
-@pytest.mark.parametrize(
-    "method, args, param",
-    [
-        ("create_indicator_vulnerability_relationship", ("CVE-2024-3400",), "value"),
-        ("create_indicator_sector_relationship", ("finance",), "indicator_value"),
-    ],
-)
-def test_the_single_link_writers_match_the_folded_url(client, method, args, param):
-    assert getattr(client, method)(UPPER, *args, source_id="alienvault_otx", indicator_type="url")
-    bound = [kw[param] for q, kw in client.calls if "MATCH (i:Indicator" in q]
-    assert bound and set(bound) == {LOWER}
-
-
 def test_the_batch_link_writer_matches_the_folded_url(client):
     client.create_misp_relationships_batch(
         [

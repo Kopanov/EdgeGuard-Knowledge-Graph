@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from report_records import tlp_level
@@ -44,10 +45,17 @@ __all__ = [
     "decode",
     "encode",
     "entry_defects",
+    "fact_entry",
     "fact_identity",
+    "fact_inputs",
     "fact_prefix",
     "is_record_key",
+    "is_uuid_key",
     "list_defects",
+    "record_date",
+    "record_dates",
+    "record_entry",
+    "record_inputs",
     "record_prefix",
     "records_on_several_edges",
 ]
@@ -75,6 +83,42 @@ MAX_ENTRY_BYTES = 16 * 1024
 # A record key: MISP's canonical uuid (lower-case 8-4-4-4-12 hex, ``report_records``' form) or, for an attribute
 # without one, ``"<event id>/<attribute numeric id>"`` (no uuid holds a ``/``). Both are matched with ``fullmatch``:
 # ``re.match`` with ``$`` also accepts a trailing newline, which would make ``"<uuid>\n"`` a second key of one record.
+# 2026-12-19 (S1b, the owner's default D2): the type of every key of an entry (build spec 0.2.2, 0.2.3): ``text`` a
+# string, ``list`` a list of strings (sorted, distinct; an optional one never empty), ``number`` a JSON number (not a
+# boolean). ``x`` is judged by its own rule (``bad_x``), ``a`` by the record-key rule (``bad_record_key``).
+_KEY_TYPES: Dict[str, Dict[str, str]] = {
+    RECORD_TLPS: {
+        "a": "key",
+        "e": "text",
+        "l": "text",
+        "r": "list",
+        "z": "list",
+        "sz": "list",
+        "sr": "list",
+        "mf": "text",
+        "pf": "list",
+        "pp": "list",
+        "sa": "list",
+        "fs": "text",
+        "ls": "text",
+        "x": "x",
+    },
+    LINK_FACTS: {
+        "a": "key",
+        "t": "text",
+        "to": "text",
+        "k": "text",
+        "q": "text",
+        "f": "text",
+        "r": "list",
+        "l": "text",
+        "e": "text",
+        "m": "text",
+        "c": "number",
+        "ci": "list",
+    },
+}
+
 _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 
@@ -82,8 +126,9 @@ _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 def encode(obj: Mapping[str, Any]) -> str:
     """The one text form of an entry (and of a prefix's object): sorted keys, compact separators, ASCII only. JSON
     escaping encodes every character (``|``, ``:``, quotes, backslashes, control and non-ASCII characters), so nothing
-    is rejected and nothing is dropped."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    is rejected and nothing is dropped. ``NaN`` and ``Infinity`` are not JSON (RFC 8259): an object holding one raises
+    ``ValueError`` (2026-12-19, S1b), so a writer fails instead of storing an entry no JSON parser reads."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def record_prefix(a: str) -> str:
@@ -100,6 +145,12 @@ def is_record_key(value: Any) -> bool:
     if not isinstance(value, str):
         return False
     return _UUID_KEY.fullmatch(value) is not None or _EVENT_ATTRIBUTE_KEY.fullmatch(value) is not None
+
+
+def is_uuid_key(value: Any) -> bool:
+    """Whether *value* is a record key of the uuid form: a canonical lower-case uuid, the whole text (a trailing
+    newline included, unlike ``report_records.is_canonical_uuid``)."""
+    return isinstance(value, str) and _UUID_KEY.fullmatch(value) is not None
 
 
 def _pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -156,7 +207,11 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     Defects (build spec S1-10): ``unparsable`` (not a JSON object), ``first_key_not_a``, ``bad_record_key`` (``a`` is
     neither a canonical lower-case uuid nor ``"<event>/<id>"``), ``missing_keys`` (a required key absent or null),
     ``not_canonical`` (the text is not ``encode`` of its object), ``bad_x`` (an ``x`` that is not ``true``),
-    ``oversized`` (above ``MAX_ENTRY_BYTES``). No other value is judged."""
+    ``oversized`` (above ``MAX_ENTRY_BYTES``). 2026-12-19 (S1b, the owner's default D2): ``unknown_keys`` (a key the
+    list's format does not name), ``wrong_type`` (a value of another type than its key's, ``_KEY_TYPES``; a required
+    key's null is ``missing_keys``), ``unsorted_inner_list`` and ``duplicate_inner_list`` (a list value not sorted or
+    with a repeat), ``empty_optional_list`` (an optional list stored as ``[]``: the writers leave it out). No value is
+    judged beyond its type."""
     if list_name not in _REQUIRED:
         raise ValueError(f"entry_defects: unknown list {list_name!r}")
     defects: Set[str] = set()
@@ -183,7 +238,38 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
         defects.add("not_canonical")
     if "x" in obj and obj["x"] is not True:
         defects.add("bad_x")
+    defects |= _value_defects(obj, list_name)
     return defects, obj
+
+
+def _value_defects(obj: Mapping[str, Any], list_name: str) -> Set[str]:
+    """The key and value defects of a parsed entry (2026-12-19, S1b, default D2; see ``entry_defects``)."""
+    types = _KEY_TYPES[list_name]
+    required = set(_REQUIRED[list_name])
+    out: Set[str] = set()
+    for key, value in obj.items():
+        kind = types.get(key)
+        if kind is None:
+            out.add("unknown_keys")
+            continue
+        if kind in ("key", "x") or (value is None and key in required):
+            continue
+        if kind == "text":
+            ok = isinstance(value, str)
+        elif kind == "number":
+            ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        else:
+            ok = isinstance(value, list) and all(isinstance(v, str) for v in value)
+            if ok:
+                if any(value[i] > value[i + 1] for i in range(len(value) - 1)):
+                    out.add("unsorted_inner_list")
+                if len(set(value)) != len(value):
+                    out.add("duplicate_inner_list")
+                if not value and key not in required:
+                    out.add("empty_optional_list")
+        if not ok:
+            out.add("wrong_type")
+    return out
 
 
 def _utf8_size(text: str) -> int:
@@ -269,3 +355,188 @@ def records_on_several_edges(record_keys_per_edge: Iterable[Sequence[str]]) -> i
         for key in set(keys):
             count[key] = count.get(key, 0) + 1
     return sum(n - 1 for n in count.values() if n > 1)
+
+
+# --------------------------------------------------------------------------- the writers' side (S1b, 2026-12-19)
+
+# The optional list keys of a record entry (sorted, distinct; absent when empty) and its optional text keys (absent
+# when empty). ``x`` is only ever set by a guard (S4), never by the sync.
+_RECORD_LIST_KEYS: Tuple[str, ...] = ("z", "sz", "sr", "pf", "pp", "sa")
+_RECORD_TEXT_KEYS: Tuple[str, ...] = ("mf", "fs", "ls")
+
+
+def _text_list(values: Any) -> List[str]:
+    """The sorted distinct non-empty strings of *values* (a string counts as a one-item list; None as none)."""
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    return sorted({str(v) for v in values if v is not None and str(v) != ""})
+
+
+def record_entry(record: Mapping[str, Any]) -> str:
+    """The ``record_tlps`` entry of one record map (build spec 0.2.2): ``a``, ``e``, ``l`` and ``r`` always (``r``
+    may be ``[]``); every optional list sorted and distinct, and left out when empty; every optional text left out when
+    empty; no other key. ``l`` is lower case. Raises ``ValueError`` when ``a`` is not a record key, ``e`` or ``l`` is
+    not a string, or a value is not JSON (``encode``)."""
+    a = record.get("a")
+    if not is_record_key(a):
+        raise ValueError("record_entry: the record key is not canonical")
+    e, level = record.get("e"), record.get("l")
+    if not isinstance(e, str) or not isinstance(level, str) or not level:
+        raise ValueError("record_entry: e and l must be strings")
+    obj: Dict[str, Any] = {"a": a, "e": e, "l": level.strip().lower(), "r": _text_list(record.get("r"))}
+    for key in _RECORD_LIST_KEYS:
+        values = _text_list(record.get(key))
+        if values:
+            obj[key] = values
+    for key in _RECORD_TEXT_KEYS:
+        value = record.get(key)
+        if isinstance(value, str) and value:
+            obj[key] = value
+    return encode(obj)
+
+
+def record_inputs(records: Iterable[Mapping[str, Any]]) -> Tuple[List[str], List[str]]:
+    """What a writer sends for the records of one item (build spec 0.2.2): ``$recs``, the sorted entries, one per
+    record key (the first record of a key is kept), and ``$rec_prefixes``, the sorted prefixes of those keys. Both are
+    ``[]`` for no record."""
+    by_key: Dict[str, str] = {}
+    for record in records or ():
+        a = record.get("a")
+        if isinstance(a, str) and a not in by_key:
+            by_key[a] = record_entry(record)
+    return sorted(by_key.values()), sorted(record_prefix(a) for a in by_key)
+
+
+_FACT_TEXT_KEYS: Tuple[str, ...] = ("t", "to", "k", "f", "e")
+_FACT_KINDS: Tuple[str, ...] = ("F", "R", "C")
+
+
+def fact_entry(fact: Mapping[str, Any]) -> str:
+    """The ``link_facts`` entry of one fact map (build spec 0.2.3, 2026-12-19, S1b): ``a``, ``t``, ``to``, ``k``,
+    ``q``, ``f``, ``r``, ``l`` and ``e`` always (``r`` sorted and distinct, may be ``[]``; ``l`` lower case); ``m``
+    when a non-empty text, ``c`` when a number, ``ci`` when a non-empty list (sorted, distinct); no other key. Raises
+    ``ValueError`` when ``a`` is not a record key, a required text is empty or not a string, ``q`` is not ``F``, ``R``
+    or ``C``, or a value is not JSON (``encode``: ``NaN`` and ``Infinity`` included)."""
+    a = fact.get("a")
+    if not is_record_key(a):
+        raise ValueError("fact_entry: the record key is not canonical")
+    obj: Dict[str, Any] = {"a": a}
+    for key in _FACT_TEXT_KEYS:
+        value = fact.get(key)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"fact_entry: {key} must be a non-empty string")
+        obj[key] = value
+    kind, level = fact.get("q"), fact.get("l")
+    if kind not in _FACT_KINDS:
+        raise ValueError("fact_entry: q must be F, R or C")
+    if not isinstance(level, str) or not level.strip():
+        raise ValueError("fact_entry: l must be a non-empty string")
+    obj["q"] = kind
+    obj["l"] = level.strip().lower()
+    obj["r"] = _text_list(fact.get("r"))
+    label = fact.get("m")
+    if isinstance(label, str) and label:
+        obj["m"] = label
+    confidence = fact.get("c")
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        obj["c"] = confidence
+    cited = _text_list(fact.get("ci"))
+    if cited:
+        obj["ci"] = cited
+    return encode(obj)
+
+
+def fact_inputs(facts: Iterable[Mapping[str, Any]], keys: Iterable[Any]) -> Tuple[List[str], List[str]]:
+    """What a writer sends for the facts of the attributes it writes (build spec 0.2.3): ``$facts``, the sorted
+    entries, one per ``fact_identity`` (the first fact of an identity is kept), and ``$fact_prefixes``, the sorted
+    prefixes of the record keys *keys* (every attribute the row re-reads, with or without a fact: a re-read replaces
+    all facts of its attribute, so one left with none loses them). A fact whose attribute is not among *keys* is
+    not sent. Both are ``[]`` for no key."""
+    wanted = sorted({k for k in keys or () if is_record_key(k)})
+    allowed = set(wanted)
+    seen: Set[Tuple[Any, ...]] = set()
+    out: Set[str] = set()
+    for fact in facts or ():
+        if fact.get("a") not in allowed:
+            continue
+        entry = fact_entry(fact)
+        identity = fact_identity(json.loads(entry))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        out.add(entry)
+    return sorted(out), [fact_prefix(a) for a in wanted]
+
+
+def _as_utc(value: Any) -> Optional[datetime]:
+    """The instant *value* names, in UTC: None for no value (None, an empty or blank string); ``ValueError`` for a
+    value that names none (a string ``datetime.fromisoformat`` does not read, any other type). A value without a zone
+    is UTC, as Neo4j reads a zone-less ``datetime()`` string; a date is its midnight in UTC."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, date):
+        moment = datetime(value.year, value.month, value.day)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        moment = datetime.fromisoformat(text)
+    else:
+        raise ValueError("record date: not a date")
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _iso_second(moment: datetime) -> str:
+    """``YYYY-MM-DDTHH:MM:SSZ`` of a UTC instant (fractions cut), so string order is time order."""
+    return f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T{moment.hour:02d}:{moment.minute:02d}:{moment.second:02d}Z"
+
+
+def record_date(value: Any) -> Optional[str]:
+    """One record date as an entry stores it (build spec 0.2.2, O-D35): *value* in UTC, ``YYYY-MM-DDTHH:MM:SSZ``,
+    fractions of a second cut. None for no value; ``ValueError`` for a value that does not parse (the caller leaves it
+    out and counts it, ``record_dates_unparsed``)."""
+    try:
+        moment = _as_utc(value)
+    except (TypeError, OverflowError) as exc:  # an instant out of range in UTC
+        raise ValueError("record date: out of range") from exc
+    return None if moment is None else _iso_second(moment)
+
+
+def record_dates(first_seen: Any, last_seen: Any, reported: Any, recorded: Any) -> Tuple[Dict[str, str], int]:
+    """The ``fs`` and ``ls`` of one record (build spec 0.2.2 "Record dates") from the item's four dates: the source's
+    first-seen and last-seen claims (``first_seen_at_source``, ``last_seen_at_source``), its report time
+    (``reported_at``) and the MISP record time (``recorded_at``), each read by ``record_date``, composed by the edge
+    rules of ``indicator_seen_dates.edge_first`` and ``edge_last`` applied to this one record: ``fs`` = first-seen,
+    else the report; ``ls`` = last-seen, else the report when it is earlier than the record time, else first-seen,
+    else the report. Returns the keys that have a date (``{}`` for none) and how many of the four dates did not parse
+    (each left out, as if absent)."""
+    unparsed = 0
+    dates: List[Optional[str]] = []
+    for value in (first_seen, last_seen, reported, recorded):
+        try:
+            dates.append(record_date(value))
+        except ValueError:
+            dates.append(None)
+            unparsed += 1
+    fsa, lsa, rep, rec = dates
+    first = fsa if fsa is not None else rep
+    if lsa is not None:
+        last: Optional[str] = lsa
+    elif rep is not None and rec is not None and rep < rec:
+        last = rep
+    elif fsa is not None:
+        last = fsa
+    else:
+        last = rep
+    out: Dict[str, str] = {}
+    if first is not None:
+        out["fs"] = first
+    if last is not None:
+        out["ls"] = last
+    return out, unparsed

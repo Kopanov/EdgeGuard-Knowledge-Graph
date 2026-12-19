@@ -981,14 +981,14 @@ PACKAGE_EVENT = "31"  # _claim's event
 
 
 def _runbook_layer_removal():
-    """The two statements of the RUNBOOK's "Removing the layer without a re-feed", as the document gives them, for
-    the package event of the fixture."""
+    """The three statements of the RUNBOOK's "Removing the layer without a re-feed", as the document gives them, for
+    the package event of the fixture (the third, since 2026-12-19 (S1b), deletes the curated claim edges)."""
     text = RUNBOOK.read_text(encoding="utf-8")
     start = text.index("**Removing the layer without a re-feed.**")
     block = re.search(r"```cypher\n(.*?)```", text[start:], re.S)
     assert block is not None
     statements = [s.strip() for s in block.group(1).replace("<event id>", PACKAGE_EVENT).split(";") if s.strip()]
-    assert len(statements) == 2, statements
+    assert len(statements) == 3, statements
     return statements
 
 

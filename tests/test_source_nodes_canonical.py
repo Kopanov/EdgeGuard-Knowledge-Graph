@@ -6,7 +6,7 @@ Until 2026-10-25 ``source_registry.to_neo4j_sources_dict`` had one entry per ali
 730-day baseline of 2026-10-22, 10 of them holding data, and none of the alias nodes holding a
 ``SOURCED_FROM`` edge. Now ``SOURCES`` holds the canonical ids only, and every writer that matches a
 ``Source`` node (``_upsert_sourced_relationship``, ``merge_indicators_batch``,
-``link_to_source``) resolves the id it is given with
+``merge_cves_batch``) resolves the id it is given with
 ``canonical_source_id`` first, so an alias still writes its edge, to the canonical node. These tests
 drive each writer with an alias and read the statement parameters it sends.
 """
@@ -293,18 +293,21 @@ class TestWritersResolveAliases:
         assert batch_query == query
         assert (row["source_id"], row["source_array"]) == (single_row["source_id"], single_row["source_array"])
 
-    def test_link_to_source(self):
+    def test_an_alias_reaches_the_canonical_source_on_the_batch_path(self):
+        """2026-12-19 (S1b): ``link_to_source`` is gone (no caller, no record); the batch writer resolves the alias."""
         client = _client()
-        assert client.link_to_source("Indicator", {"value": "203.0.113.12"}, "vt") is True
-        ((query, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
-        assert params["source_id"] == "virustotal"
+        record = {"indicator_type": "ipv4", "value": "203.0.113.12", "zone": ["global"], "tag": "vt"}
+        assert client.merge_indicators_batch([record], source_id="vt") == (1, 0)
+        ((_, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
+        assert [row["source_id"] for row in params["batch"]] == ["virustotal"]
 
     @pytest.mark.parametrize("canonical", sorted(CANONICAL_IDS))
     def test_a_canonical_id_is_passed_unchanged(self, canonical):
         client = _client()
-        assert client.link_to_source("Indicator", {"value": "203.0.113.13"}, canonical) is True
+        record = {"indicator_type": "ipv4", "value": "203.0.113.13", "zone": ["global"], "tag": canonical}
+        assert client.merge_indicators_batch([record], source_id=canonical) == (1, 0)
         ((_, params),) = [r for r in client.driver.runs if "MERGE (n)-[r:SOURCED_FROM]->(s)" in r[0]]
-        assert params["source_id"] == canonical
+        assert [row["source_id"] for row in params["batch"]] == [canonical]
 
 
 def _statement_strings(path: Path):

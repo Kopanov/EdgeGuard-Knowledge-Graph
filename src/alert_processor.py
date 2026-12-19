@@ -658,8 +658,8 @@ class AlertProcessor:
                 # ``CVE`` node and, where one exists, the ``Vulnerability`` node of that id
                 # (build_relationships steps 3a / 3b, the sync's EXPLOITS rows). 2026-10-18: and to
                 # a CVE named in the same OTX report as (Indicator)-[:INDICATES]->(CVE) (the sync's
-                # report-scoped rows, ``otx_pulse``). The one writer of INDICATES to a
-                # ``Vulnerability``, ``create_indicator_vulnerability_relationship``, has no caller.
+                # report-scoped rows, ``otx_pulse``). No writer links an indicator to a
+                # ``Vulnerability`` by INDICATES (2026-12-19, S1b: the single-item writer is gone).
                 # ``_graph_cves`` gives one entry per CVE id, with the links it has (``evidence``).
                 cve_result = session.run(
                     f"""

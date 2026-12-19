@@ -246,11 +246,11 @@ Target: complete before the next 730-day baseline.
 
 > 📋 **To be written.** Tier 3.
 
-**Scope:** The back-pointers — every Neo4j Indicator carries its originating MISP attribute UUID, every MISP-derived edge accumulates `r.misp_event_ids[]`, and STIX bundles carry `x_edgeguard_misp_*_ids`. This diagram shows the round-trip: from an edge in Neo4j, how do you retrieve the source MISP event + attribute?
+**Scope:** The back-pointers — every Neo4j Indicator carries its originating MISP attribute UUID, every MISP-derived edge carries `r.misp_event_ids[]` (on a `SOURCED_FROM` edge, the events of its record entries, `r.record_tlps`), and STIX bundles carry `x_edgeguard_misp_*_ids`. This diagram shows the round-trip: from an edge in Neo4j, how do you retrieve the source MISP event + attribute?
 
 **Files covered:**
 - `src/run_misp_to_neo4j.py` (attribute-id + event-id propagation)
-- `src/neo4j_client.py` (`misp_event_ids` accumulation on `SOURCED_FROM`)
+- `src/neo4j_client.py` (`misp_event_ids` on `SOURCED_FROM`, from its record entries)
 - `src/stix_exporter.py` (`x_edgeguard_misp_*_ids` in STIX SDOs)
 - `src/node_identity.py` (deterministic node `uuid` and edge `src_uuid` / `trg_uuid`)
 
@@ -306,10 +306,11 @@ This keeps the cost of lying in a diagram at exactly "CI fails," which is the on
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Section 6 scope: a `SOURCED_FROM` edge's `misp_event_ids` come from its record entries (`record_tlps`); they no longer only accumulate.
 - 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 h).
 - 2026-11-28 — Files covered: the sync's attribute read is `parse_attribute` (the MISP → STIX converter named before is removed).
 - 2026-11-08 — The data path counts 11 collectors on by default (CISA ICS among them) and MalwareBazaar flag-guarded.

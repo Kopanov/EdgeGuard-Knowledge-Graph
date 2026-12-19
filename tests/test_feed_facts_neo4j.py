@@ -128,7 +128,8 @@ def test_real_attributes_land_as_parsed(client, raw_driver):
         assert _facts(got["n"], item["tag"], ff.PLACE_NODE) == node, case
         assert "pulse_name" not in json.loads(got["r"]["raw_data"]), case
     tf = _edge(raw_driver, "threatfox", "192.255.149.226")["r"]
-    assert tf["source_refs"] == ["threatfox:2017266", "threatfox:2016390", "threatfox:2016853", "threatfox:2017265"]
+    # 2026-12-19 (S1b): every ref of the merged value, sorted (the union of the record's entry; the primary was first)
+    assert tf["source_refs"] == ["threatfox:2016390", "threatfox:2016853", "threatfox:2017265", "threatfox:2017266"]
 
 
 # ------------------------------------------------------------------------------------------------ write rules

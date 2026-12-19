@@ -58,6 +58,7 @@ __all__ = [
     "LINK_INPUTS_COUNT_QUERY",
     "LINK_INPUTS_PAGE_QUERY",
     "LINK_INPUTS_PAGE_SIZE",
+    "MAX_NUMERIC_EVENT_ID_DIGITS",
     "MAX_RESTRICTED_EVENT_IDS",
     "MISSING_REFS_QUERIES",
     "OTX_FEED",
@@ -448,20 +449,28 @@ def strictest_total(levels: Iterable[Any]) -> Optional[str]:
     return max(found, key=_order) if found else None
 
 
+# An event id counts as numeric with 1 to 18 ASCII digits (2026-12-19, S1b): every such id fits Neo4j's 64-bit integer,
+# so ``relationship_provenance.capped_event_ids`` (a length of 1 to 18 and a digits-only test, then ``toInteger``)
+# orders it the same way.
+# MISP event ids are small integers; a longer run of digits is ordered as text with the other ids.
+MAX_NUMERIC_EVENT_ID_DIGITS = 18
+
+
 def _is_digits(text: str) -> bool:
-    """Whether *text* is ASCII digits only (``"0"`` to ``"9"``, at least one)."""
-    return text.isascii() and text.isdigit()
+    """Whether *text* is a numeric event id: ASCII digits only (``"0"`` to ``"9"``), 1 to
+    ``MAX_NUMERIC_EVENT_ID_DIGITS`` of them."""
+    return 0 < len(text) <= MAX_NUMERIC_EVENT_ID_DIGITS and text.isascii() and text.isdigit()
 
 
 def cap_event_ids(ids: Iterable[Any], limit: int = MAX_RESTRICTED_EVENT_IDS) -> List[str]:
-    """The stored form of an event list (build spec 0.4.6): as strings; an id of digits only is numeric and normalised
-    to its integer form (``"0362"`` is ``"362"``; ``"1.5"`` and ``"-3"`` are not numeric); the numeric ids first, from
-    the highest down, then the others sorted; distinct; at most *limit*. The numeric order compares the normalised
-    digits by length, then as text (the integer order without ``int()``, which refuses more than 4,300 digits)."""
+    """The stored form of an event list (build spec 0.4.6): as strings; an id of 1 to 18 digits is numeric and
+    normalised to its integer form (``"0362"`` is ``"362"``; ``"1.5"``, ``"-3"`` and 19 digits are not numeric); the
+    numeric ids first, from the highest down, then the others sorted; distinct; at most *limit*. Python and the Cypher
+    of ``relationship_provenance.capped_event_ids`` give the same list."""
     text = {str(i) for i in ids if i is not None}
-    numeric = sorted({i.lstrip("0") or "0" for i in text if _is_digits(i)}, key=lambda i: (len(i), i), reverse=True)
+    numeric = sorted({int(i) for i in text if _is_digits(i)}, reverse=True)
     others = sorted(i for i in text if not _is_digits(i))
-    return (numeric + others)[:limit]
+    return ([str(i) for i in numeric] + others)[:limit]
 
 
 def _entry_text(level: str, key: str) -> str:
@@ -479,7 +488,8 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     """The public fields of the link of *kind* that *assertions* state (build spec 0.4.7): ``DERIVED_FIELDS`` plus
     ``unjoined`` (for the stats; never stored). The input is read as a set: order and repeats do not matter, and
     ``g``, ``rec`` and ``ref`` are not read. Raises ``ValueError`` on no assertion (a pair with no assertion has no
-    link) or an assertion kind other than R, F or C.
+    link) or an assertion kind other than R, F or C, and (2026-12-19, S1b, the owner's default D4) on an input outside
+    the domain of 0.5.3: an R assertion whose key is not a report ref (``is_report_ref``), or an F assertion on one.
 
     Keys (0.4.2): a ref key is at the strictest level of its assertions; a key without a ref is open when one of its
     assertions is open, at the least open such level, else at the strictest. Lists (0.4.3): the open refs, the
@@ -495,6 +505,11 @@ def derive(assertions: Iterable[AssertionLike], kind: Kind) -> Dict[str, Any]:
     bad = sorted({a.kind for a in items if a.kind not in ASSERTION_KINDS})
     if bad:
         raise ValueError(f"derive: unknown assertion kind(s) {bad}")
+    outside = sorted({a.kind for a in items if (a.kind == "R") != is_report_ref(a.key) and a.kind in ("R", "F")})
+    if outside:
+        # 2026-12-19 (S1b, the owner's default D4): outside the input domain of 0.5.3 the monotone property fails;
+        # the compile handles the error per 0.8. Counts only: a key can be a record ref.
+        raise ValueError(f"derive: assertion kind(s) {outside} outside the input domain (an R key is a report ref)")
     by_key: Dict[str, List[Assertion]] = {}
     for a in items:
         by_key.setdefault(a.key, []).append(a)

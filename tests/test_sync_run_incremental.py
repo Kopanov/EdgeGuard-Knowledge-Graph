@@ -23,7 +23,11 @@ def _sync(monkeypatch, events=None, available=(True, "ok")):
     monkeypatch.setattr(sync, "connect", lambda: True)
 
     def fake_fetch(since=None, sector=None):
-        seen["since"], seen["sector"] = since, sector
+        # 2026-12-19 (S1b, build spec S1-4.7): a windowed run lists again without a window, for the curated package
+        # events it did not list; the window is the first listing's.
+        seen.setdefault("calls", []).append((since, sector))
+        if "since" not in seen:
+            seen["since"], seen["sector"] = since, sector
         return events or []
 
     monkeypatch.setattr(sync, "fetch_edgeguard_events", fake_fetch)
@@ -55,12 +59,14 @@ def test_explicit_since_overrides_incremental(monkeypatch):
     since = datetime(2026, 1, 1, tzinfo=timezone.utc)
     assert sync.run(incremental=True, since=since) is True
     assert seen["since"] == since
+    assert seen["calls"] == [(since, None), (None, None)]
 
 
 def test_full_sync_has_no_window(monkeypatch):
     sync, seen = _sync(monkeypatch)
     assert sync.run(incremental=False) is True
     assert seen["since"] is None
+    assert seen["calls"] == [(None, None)], "a full listing holds every curated event: no second listing"
 
 
 def test_unavailable_services_short_circuit_before_fetch(monkeypatch):

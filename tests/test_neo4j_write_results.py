@@ -240,15 +240,18 @@ class TestSingleItemMerge:
 
     def test_a_terminal_error_on_the_source_link_returns_false(self, bolt, caplog):
         """``merge_node_with_source`` returns this False without a line of its own, so the client's
-        line for it names the node and the source (the sync's ``[MERGE-RETURNED-FALSE]`` names the
-        entity too)."""
+        line for it identifies the node and the source. 2026-12-19 (S1b, build spec B3 rule 6): by the
+        node's uuid and the error's class and code, never its name or the server's message (the sync's
+        ``[MERGE-RETURNED-FALSE]`` gives the attribute's record key)."""
         server, client = bolt(fail(SOURCED_FROM_UPSERT, TYPE_ERROR))
         with caplog.at_level(logging.WARNING, logger="neo4j_client"):
             assert (
                 client.merge_malware({"name": "TrickBot", "tag": "alienvault_otx"}, source_id="alienvault_otx") is False
             )
         (line,) = [r.getMessage() for r in caplog.records if "SOURCED_FROM relationship error" in r.getMessage()]
-        assert "(terminal) for Malware(name=trickbot) source=alienvault_otx: CypherTypeError" in line
+        node = nc.compute_node_uuid("Malware", {"name": "trickbot"})
+        assert f"(terminal) for Malware({node}) source=alienvault_otx: CypherTypeError" in line
+        assert "trickbot" not in line.lower()
 
     @pytest.mark.parametrize(
         "call",
@@ -517,10 +520,6 @@ class TestOtherWrites:
         server, client = bolt(fail("CREATE FULLTEXT INDEX entity_text", TYPE_ERROR))
         _created, errors = client.create_indexes()
         assert errors == 1
-
-    def test_a_failed_second_statement_of_a_relationship_helper_returns_false(self, bolt):
-        server, client = bolt(fail("MATCH (v:CVE {cve_id: $cve_id})", TYPE_ERROR))
-        assert client.create_indicator_vulnerability_relationship("203.0.113.9", "CVE-2026-1000") is False
 
     def test_a_failed_topology_merge_returns_false(self, bolt):
         server, client = bolt(fail("MERGE (h:Host {hostname: $hostname})", TYPE_ERROR))

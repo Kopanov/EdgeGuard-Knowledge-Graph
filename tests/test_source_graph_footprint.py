@@ -299,7 +299,11 @@ def test_urlhaus_status_and_last_online_reach_the_node(path) -> None:
     assert row["feed_facts"]["values_as_of"].endswith("+00:00"), "the write time of the first report"
     assert row["feed_facts"]["feed_tags"] == ["elf", "mirai"] and row["feed_facts"]["reporter"] == "abuse_ch"
     assert row["last_seen_at_source"] == "2026-09-01T23:10:00+00:00"
-    assert path.query().rstrip().endswith("SET n.url_status = r.url_status")
+    # 2026-12-19 (S1b): then the record entries' strip and bound check end the statement
+    import neo4j_client as nc
+
+    query, end = path.query().rstrip(), nc._INDICATOR_RECORD_ENTRIES_END.strip()
+    assert query.endswith(end) and query[: -len(end)].rstrip().endswith("SET n.url_status = r.url_status")
     _assert_block_stays_in_misp(row, "as_of", "values_as_of")
 
 

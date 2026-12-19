@@ -150,10 +150,16 @@ class TestParseAttribute:
         comment = _claims_comment([{"p": "uses_technique", "o": "T1566"}])
         syncer = _syncer()
         curated, _ = syncer.parse_attribute(_attr("threat-actor", "a-name-the-graph-lacks", comment), self.EVENT)
-        ordinary, _ = syncer.parse_attribute(_attr("threat-actor", "apt29", "profile"), self.EVENT)
-        assert curated["curated"] is True and ordinary["curated"] is False
+        # 2026-12-19 (S1b, S1-4.6): the ordinary attribute names a feed; one of the curated source without claims
+        # writes no node either (``curated_source_items_skipped``, tests/test_link_facts_sync.py).
+        feed_attr = dict(
+            _attr("threat-actor", "apt29", "profile"), Tag=[{"name": "source:MISP"}, {"name": "tlp:amber"}]
+        )
+        ordinary, _ = syncer.parse_attribute(feed_attr, self.EVENT)
+        stray, _ = syncer.parse_attribute(_attr("threat-actor", "apt28", "profile"), self.EVENT)
+        assert curated["curated"] is True and ordinary["curated"] is False and stray["curated"] is False
         syncer._sync_to_neo4j_chunk = MagicMock(return_value=(1, 0))
-        syncer.sync_to_neo4j([curated, ordinary])
+        syncer.sync_to_neo4j([curated, ordinary, stray])
         merged = [i for call in syncer._sync_to_neo4j_chunk.call_args_list for i in call.args[0]]
         assert merged == [ordinary]
         syncer._sync_to_neo4j_chunk.reset_mock()
@@ -651,8 +657,10 @@ class TestClaimsThatDoNotAttach:
         assert line.levelno == logging.WARNING
         message = line.getMessage()
         assert "1 of 4 curated claim(s) attached; 3 did not" in message
-        for name in ("Malware 'ghostware'", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
+        # 2026-12-19 (S1b): an end keyed by an id is named; an end keyed by its name is logged by its label only
+        for name in ("Malware (name not logged)", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
             assert name in message
+        assert "ghostware" not in message
 
     def test_sync_logs_at_info_when_every_claim_attached(self, caplog):
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())

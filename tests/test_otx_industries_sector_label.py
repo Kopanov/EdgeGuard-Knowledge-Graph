@@ -679,30 +679,3 @@ class TestSourcedFromRecordsTheStatement:
         (params,) = [p for q, p in calls if "MERGE (n)-[r:SOURCED_FROM]->(s)" in q]
         assert params["stated_zones"] == ["energy"] and params["stated_refs"] == [f"energy|{PULSE_REF}"]
         assert sorted(params["zones"]) == ["energy", "healthcare"]
-
-
-# --------------------------------------------------------------------------- the single-link writers
-class TestSingleLinkWritersFollowTheTable:
-    """``create_indicator_sector_relationship`` / ``create_vulnerability_sector_relationship`` (no caller in
-    the pipeline) write a link without evidence of their own: an inference at the table's confidence that
-    never lowers a stored link, as the batched writer's rule."""
-
-    @pytest.mark.parametrize(
-        "method, args",
-        [
-            ("create_indicator_sector_relationship", ("198.51.100.23", "energy", "alienvault_otx", "ipv4")),
-            ("create_vulnerability_sector_relationship", ("CVE-2026-11111", "energy", "nvd")),
-        ],
-    )
-    def test_no_reset_of_a_stated_link(self, method, args):
-        client, calls = _recording_client()
-        assert getattr(client, method)(*args)
-        rel_queries = [(q, p) for q, p in calls if "MERGE (i)-[r:TARGETS]->(s)" in q or "-[r:AFFECTS]->(s)" in q]
-        assert rel_queries
-        import relationship_provenance as rp
-
-        for query, params in rel_queries:
-            assert "r.confidence_score = 0.5" not in query
-            # 2026-11-29: the batch writer's open-view rule, mode ``max`` (the stronger evidence keeps the link).
-            assert rp.open_view_set("r", "$label", "$confidence", "max", times=("imported_at",)) in query
-            assert (params["label"], params["confidence"]) == ("zone_classification", 0.5)
