@@ -28,7 +28,7 @@ Collectors create/update MISP events whose **`Event.info`** looks like **`EdgeGu
 
 **Source labeling (Neo4j):** `source` reflects the **original** feed (e.g. `alienvault_otx`, `nvd`, `mitre_attck`). MISP is the staging hub, not labeled as `misp_*` for that provenance.
 
-**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event**; **cross-item** graph edges created during sync are scoped to **that event’s** item list (not a global list across all events). Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**; relationship flushes use **`EDGEGUARD_REL_BATCH_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)** and **`run_misp_to_neo4j._build_cross_item_relationships`** docstring.
+**Neo4j sync semantics:** `run_misp_to_neo4j` walks discovered events **one at a time**. Parsed items from an event are **deduped within that event** (each copy of a value keeps its own record, "Records: how the sync reads an attribute" below); **cross-item** graph edges created during sync are scoped to **that event’s** item list (not a global list across all events). Node merges use **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**; relationship flushes use **`EDGEGUARD_REL_BATCH_SIZE`**. See **[COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md)** and **`run_misp_to_neo4j._build_cross_item_relationships`** docstring.
 
 ---
 
@@ -125,6 +125,19 @@ FS-ISAC, Health-ISAC, etc.: no collector; ingest via MISP or future connectors. 
 **How the sync reads an ATT&CK value.** `run_misp_to_neo4j` (the node parse) reads a `text` value with `attack_values.parse_attack_value` (`src/attack_values.py`): the id (`T1234` or `T1234.123` for a technique, `TA1234` for a tactic, `S1234` for a tool), then ` - ` or `: `, then the name. A value that starts like an ATT&CK id (`T`, `TA` or `S`, three digits, then a fourth digit or `%`) but holds no valid one, such as a value a MISP rule rewrote, creates no node: the sync logs an `[ATTACK-VALUE]` warning naming the attribute and the value, counts it in the run summary and in `edgeguard_misp_attributes_dropped_total{reason="attack_id_invalid"}`, and goes on (the run does not fail). Any other `text` value is an `Indicator` of type `unknown`.
 
 **ATT&CK text and tags.** The comment of an ATT&CK attribute holds ATT&CK's whole description, with its markup, after the `MITRE_*` block or as the whole comment (up to 8,000 characters; ATT&CK's longest has 4,668); the sync caps the node's copy at 500 characters. Techniques, malware and tools carry every ATT&CK platform as a `platform:` tag, sent in ATT&CK's casing; MISP resolves a tag name without regard to case and keeps the casing of a tag it already holds, and a tag outlives the events that used it, so on a MISP that already holds a `platform:` tag in another casing (`platform:windows`) the attribute comes back with that tag, and the sync maps each platform value back to ATT&CK's spelling (`attack_platforms`); groups, malware and tools carry an `attack-domain:` tag per ATT&CK domain, their `alias:` tags and ATT&CK's own galaxy cluster tag (`"<name> - <ATT&CK id>"`: `misp-galaxy:mitre-intrusion-set` for groups; `mitre-software` for malware and tools when the MISP has that galaxy enabled, which MISPWriter reads once per writer from `GET /galaxies/index`, else `mitre-malware` / `mitre-tool`) beside the community one, so MISP attaches ATT&CK's card. The tags and their counts: [COLLECTORS.md § MITRE, MISP tags](COLLECTORS.md#misp-tags). MITRE's terms and notice for the ATT&CK text EdgeGuard copies are given in [DATA_SOURCES.md § 5](DATA_SOURCES.md#5-mitre-attck).
+
+---
+
+## Records: how the sync reads an attribute
+
+**The record is the MISP attribute.** The MISP → Neo4j sync keys each attribute by its uuid in lower case (a canonical uuid, the whole text). An attribute without one gets `"<event id>/<attribute id>"` (no uuid holds a `/`); the sync counts it (`records_without_uuid`) and logs the keys at WARNING (`[RECORD-KEY]`), never an empty key. The key is the node's `misp_attribute_ids` entry and the key `a` of the record's entry on the node's `SOURCED_FROM` edge to the attribute's feed (`record_tlps`, [KNOWLEDGE_GRAPH.md § SOURCED_FROM edge schema](KNOWLEDGE_GRAPH.md#sourced_from-edge-schema)).
+
+- **One entry per attribute.** A value that one event holds in several attributes (copies) is written once as a node, and every copy keeps its own entry: its key, its event, its level, its refs and zones and its first and last seen dates. A write of an attribute replaces that attribute's entry, so a record re-tagged or re-read leaves one entry, and a record whose `source:` tag now names another feed leaves the old feed's edge.
+- **Its level** is the most restrictive `tlp:` tag of the attribute and its event, never below the item's own level, and a tag of no known level counts as amber (`EDGEGUARD_DEFAULT_TLP` when there is none). It is not folded with the copies' levels: the edge's `tlp` is the most restrictive of its entries.
+- **Its tags.** Each tag row of the attribute (an indicator's malware, sector and CVE tags, an actor's technique tags, a malware's actor tag, a CVE's sector tag) is also a fact on the same edge (`link_facts`), at the record's level; a tool's sector tag is not stored (`tool_sector_tag_rows_dropped`).
+- **A curated claim** (a claim in the `CURATED_CLAIMS:` comment of a curated package attribute) is a fact on its subject's `SOURCED_FROM` edge to the claim's curated `Source`. Its level is the most restrictive `tlp:` tag of the package attribute and its event (the importer tags both with the package's level); with neither, `EDGEGUARD_DEFAULT_TLP`. Every sync run reads every curated package event again in full, after the feed events, so a claim lands in the run that finds its subject.
+
+Both lists are internal: no EdgeGuard exit returns them, and logs print counts, keys and uuids only ([RUNBOOK.md § Link inputs on `SOURCED_FROM`](RUNBOOK.md#link-inputs-on-sourced_from-link-inputs)).
 
 ---
 
@@ -325,10 +338,11 @@ Usually **MITRE-specific** types/tags vs MISP policy. Read the full MISP error b
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Records (S1b): new section "Records: how the sync reads an attribute": the record key (the attribute uuid in lower case, else `<event id>/<attribute id>`, counted `records_without_uuid`), one entry per copy at its own level, tag rows as facts, the curated claim level (the most restrictive `tlp:` tag of the attribute and its event; it was the first tag found) and the re-read of the package events in every run.
 - 2026-11-30 — Read by the sync: editing a report moves its event's timestamp, so the next incremental sync reads the edit; the acceptance script's 17o checks that no report row is newer than its event.
 - 2026-11-28 — Report phase: it runs after the curated package events too, which the sync now takes after every other event of the run.
 - 2026-11-28 — Report rows, review: an item of a report answer that is no report row is counted apart, no longer as a listed, invalid row; of a record listed twice, the row not bound counts `duplicate` (it counted `unchanged`).

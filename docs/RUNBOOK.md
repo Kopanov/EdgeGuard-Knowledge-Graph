@@ -1459,9 +1459,15 @@ SET r.sources = open_sources,
                            ELSE 'red' END
                  ELSE r.tlp END
 REMOVE r.claim_tlps;
+
+// 3. The curated claim edges: each claim's fact sits on its subject's SOURCED_FROM edge
+//    to the curated Source (no node lists a curated source in its own source list).
+MATCH ()-[sf:SOURCED_FROM]->(s:Source)
+WHERE s.source_id IN ['coreideas', 'misp_galaxy']
+DELETE sf;
 ```
 
-Step 2 never makes a link looser than before. A link whose only open assertion was a package claim, and that still carries another source's restricted record, takes the least level of those records, so the API does not list it as open. Every other link keeps its `r.tlp`: another source's record may still give it a level. A restricted list left empty is removed, not stored as `[]`. Then request a full sync ([Requesting a full MISP → Neo4j sync](#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)): it writes every link row again and computes each link's `tlp` from what remains. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
+Step 2 never makes a link looser than before. A link whose only open assertion was a package claim, and that still carries another source's restricted record, takes the least level of those records, so the API does not list it as open. Every other link keeps its `r.tlp`: another source's record may still give it a level. A restricted list left empty is removed, not stored as `[]`. Then request a full sync ([Requesting a full MISP → Neo4j sync](#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)): it writes every link row again and computes each link's `tlp` from what remains. Then run the enrichment jobs: `build_campaign_nodes` rebuilds the campaign links from the links that remain (provenance, confidence, evidence types and `tlp`; an indicator's link from its remaining paths to the actor) and each campaign's `tlp`, so a campaign built on a claim loses the package's events and level, and a campaign whose actor has no campaign evidence left is deleted (a link to a malware many actors share is evidence only while a record it cites reported one of the malware's indicators, so an ATT&CK `uses` or a curated claim of such a malware keeps no campaign). A link the package created and another source asserted afterwards (an OTX pulse naming the same technique, say) still carries the curated label and is deleted in step 1; the relationship build and a full sync (`NEO4J_FULL_SYNC=true`) recreate it from that source's data. To remove one package of several, delete its event, remove the layer as above and run a full sync, which writes the remaining packages' claims, and their curated claim edges, again. To leave the layer out of a shared dataset without removing it, filter on `r.sources`, not on `r.match_type` (`docs/KNOWLEDGE_GRAPH.md`, "Curated packages").
 
 A claim may name a technique id ATT&CK revoked (`T1086`): the validation accepts it, lists it under `revoked_technique_ids` with its successor and warns, the claim goes to MISP as written, and the sync links it to the successor (see "Rebuilding the ATT&CK revoked-id map" below).
 
@@ -1693,6 +1699,8 @@ curl -H "Authorization: $MISP_API_KEY" \
      "$MISP_URL/attributes/5f8d-abcd-..."
 ```
 
+The id is the attribute's uuid in lower case. An attribute without a canonical uuid (MISP sends one for every attribute) is listed as `<event id>/<attribute id>` and counted (`records_without_uuid`, "Link inputs on `SOURCED_FROM`" below): fetch it by the numeric attribute id after the `/`.
+
 ### Path 2 — MISP event ID (coarser, per-event context)
 
 `n.misp_event_ids[]` carries stringified MISP event IDs.
@@ -1725,6 +1733,11 @@ attribute; on other labels, the record that created the edge. The
 `description` of a CVE, Malware, ThreatActor, Tool, Technique or
 Tactic record is capped as the node's (1,000 or 500 characters,
 `src/text_caps.py`); MISP keeps the text the collector sent.
+A curated claim edge (a node's `SOURCED_FROM` edge to a curated `Source`,
+[KNOWLEDGE_GRAPH.md § Curated packages](KNOWLEDGE_GRAPH.md#curated-packages))
+has no node record: no `raw_data`, no `record_tlps` entry and no text, only
+its claims' facts (`link_facts`) and their level (`tlp`). The claims
+themselves are in the package attribute's `CURATED_CLAIMS:` comment in MISP.
 
 ```cypher
 MATCH (i:Indicator)-[r:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'})
@@ -1884,6 +1897,27 @@ A link built from records keeps its open and restricted records apart ([KNOWLEDG
 
 ---
 
+## Link inputs on `SOURCED_FROM` (`[LINK-INPUTS]`)
+
+Each node write of the MISP → Neo4j sync stores the inputs of the node's links on its `SOURCED_FROM` edge to the item's feed: one record entry per MISP attribute (`record_tlps`: the attribute's key, event, level, refs, zones and first and last seen dates) and one fact per tag row of the attribute (`link_facts`); each curated claim is a fact on its curated claim edge ("Importing a curated package" above). An edge with entries takes its events, refs, zones and `tlp` from them, so its `tlp` follows a re-tag in both directions and a ref a record drops leaves `source_refs`. Each write replaces the entries and facts of the attributes it carries on every `SOURCED_FROM` edge of the node: a record whose `source:` tag moved it to another feed leaves the old feed's edge, and an edge left with no entry and no fact is deleted. Both lists are internal: no exit returns them, and no log line or acceptance check prints an entry ([KNOWLEDGE_GRAPH.md § SOURCED_FROM edge schema](KNOWLEDGE_GRAPH.md#sourced_from-edge-schema)).
+
+- **Signals.** One line per run, INFO, or WARNING when a count is above 0: `[LINK-INPUTS] records without a canonical attribute uuid: <n>; record dates not parsed: <d>; SOURCED_FROM lists above 512 entries: <l>` (the stats keys `records_without_uuid`, `record_dates_unparsed` and `link_inputs_large`), followed by the `[LINK-FACTS]` line of the curated claims and the tool sector tags (`curated_claims_unregistered_source`, `curated_claims_subject_missing`, `tool_sector_tag_rows_dropped`; "Importing a curated package" above). Per write: WARNING `[RECORD-KEY] <n> record(s) without a canonical attribute uuid, keyed <event id>/<attribute id> (first: <keys>)`; WARNING `[LINK-INPUTS-LARGE] SOURCED_FROM of node <uuid>: <list> holds <n> entries (above 512)`; ERROR `[LINK-INPUTS-OVERSIZE] SOURCED_FROM of node <uuid>: <list> holds <n> entries, <b> bytes (largest entry <e> bytes), above its bound; stored whole, check 18f fails` above 4,096 entries, 1 MiB of text or an entry above 16 KiB, which also counts in `edgeguard_link_inputs_oversize_total{list}` ([PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md); no alert). The lines hold counts, record keys and node uuids only.
+- **`records_without_uuid` above 0.** MISP gives every attribute a uuid, so the attribute's uuid in MISP is not a canonical uuid (or was lost on the way). Its record is still written, keyed `<event id>/<attribute id>`; open the attribute by that id and check its uuid. If it later gets a canonical uuid, the entry under the old key stays on the edge until the next fresh baseline.
+- **`record_dates_unparsed` above 0.** A date the item carries (first seen, last seen, reported or recorded) does not parse as ISO 8601. The entry leaves that date out and keeps its other values; the edge's own date fields are written as before ([TIMESTAMPS.md](TIMESTAMPS.md)). Look for the collector that wrote the date (Invariant 2).
+- **A list above its bound.** The list is stored whole, never cut, and neither the write nor the run fails; check 18f fails the acceptance run on an oversized list ([BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)). One feed gave the node that many attributes: look at the node's edges by the logged uuid (counts only; a fact names its end node, which may be restricted, so do not paste entries into a ticket):
+  ```cypher
+  MATCH (n {uuid: $uuid})-[r:SOURCED_FROM]->(s:Source)
+  RETURN s.source_id AS source, size(coalesce(r.record_tlps, [])) AS records,
+         size(coalesce(r.link_facts, [])) AS facts, r.tlp AS tlp
+  ORDER BY records DESC;
+  ```
+- **Where to look.**
+  ```bash
+  docker logs edgeguard_airflow 2>&1 | grep -F -e '[LINK-INPUTS' -e '[RECORD-KEY]' -e '[LINK-FACTS]' | tail -20
+  ```
+
+---
+
 ## Report text in MISP's logs
 
 MISP logs every Event Report that `MISPWriter.push_reports` adds or edits with its full content: an add with the whole content, an edit with the old and the new content ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports)). Amber and red records are included: distribution 0 keeps a report to the writer's organisation, not out of MISP's logs, and MISP's site administrators can read those entries. EdgeGuard's own logs carry no report text.
@@ -1913,7 +1947,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Link facts (S1b): the curated claim edge; every run reads the package events again (`[CURATED-REREAD]`); `[CURATED-FACTS]` and `[LINK-FACTS]`; `[CURATED]` names a missing actor or malware by its label only.
+- 2026-12-19 — Link facts (S1b): the curated claim edge; every run reads the package events again (`[CURATED-REREAD]`); `[CURATED-FACTS]` and `[LINK-FACTS]`; `[CURATED]` names a missing actor or malware by its label only. Link inputs (S1b): new section "Link inputs on `SOURCED_FROM`" (`[LINK-INPUTS]`, `[RECORD-KEY]`, `[LINK-INPUTS-LARGE]`, `[LINK-INPUTS-OVERSIZE]` and `edgeguard_link_inputs_oversize_total`; `records_without_uuid`, `record_dates_unparsed`, `link_inputs_large`); a curated claim edge has no node record and no text; an attribute without a canonical uuid is listed as `<event id>/<attribute id>`; removing the curated layer deletes the curated claim edges too (step 3).
 - 2026-12-03 — Bind mounts: `edgeguard clear neo4j` removes the sync state file (so the next scheduled sync runs in full) and is a host-side delete like `checkpoint clear`.
 - 2026-11-30 — OTX node lists: new section "OTX node lists (build step 1c)" (`[OTX-NODE-LISTS]` per label, held nodes counted and written too, no list written while the OTX feed has no report node (a WARNING), a count that cannot be read fails the build, the summary's `node_lists=ok|failed`, check 19c, a list set to none stays on a cloud copy); step 2d also reads a pulse's actors from their OTX edges.
 - 2026-11-30 — OTX technique links: new section "OTX technique links (the report pairs)" (`[OTX-TECHNIQUE-LINKS]`, held nodes, the share guard `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` and how to allow one larger removal, the metric `edgeguard_otx_technique_link_removal_refused_total`, `[LINK-TLP] levels not readable`, the package labels of the strip). Failure mode 7d: INV-4 also fails on a technique pair an OTX report states without its link (a pair a partner's link joins excepted). The levels map also counts a missing ref an OTX technique link cites.

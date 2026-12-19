@@ -450,7 +450,8 @@ def strictest_total(levels: Iterable[Any]) -> Optional[str]:
 
 
 # An event id counts as numeric with 1 to 18 ASCII digits (2026-12-19, S1b): every such id fits Neo4j's 64-bit integer,
-# so ``relationship_provenance.capped_event_ids`` (``=~ "[0-9]{1,18}"``, then ``toInteger``) orders it the same way.
+# so ``relationship_provenance.capped_event_ids`` (a length of 1 to 18 and a digits-only test, then ``toInteger``)
+# orders it the same way.
 # MISP event ids are small integers; a longer run of digits is ordered as text with the other ids.
 MAX_NUMERIC_EVENT_ID_DIGITS = 18
 

@@ -481,7 +481,10 @@ stops supplying (`Neo4jClient._replace_nvd_owned_cve_data`), merged
 duplicate actors and malware, and report nodes whose record left MISP
 (`Neo4jClient.delete_report_nodes`) disappear locally but stay in the cloud.
 So do the links `build_relationships` removes: an OTX technique link no report
-states any more (steps 5b and 6b) and an attribution step 2d removes. The
+states any more (steps 5b and 6b) and an attribution step 2d removes; and the
+`SOURCED_FROM` edges the sync deletes when they are left with no record entry
+and no fact (a record whose `source:` tag moved it to another feed, a curated
+claim moved to another curated source). The
 node reconcile below does not find them, since their nodes stay; rebuild a
 cloud copy from each fresh baseline, or compare the edges of both sides the
 same way (type, `src_uuid`, `trg_uuid`).
@@ -823,7 +826,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph; Mechanism A and B no longer list the single-item link writers, which are gone.
+- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph; Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact.
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.

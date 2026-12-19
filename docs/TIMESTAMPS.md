@@ -291,6 +291,19 @@ first-seen claim is `first_imported_at` (inferred), and its latest report is exp
 `first_seen` / `last_seen`, so for a campaign whose indicators only OTX reported, the campaign's
 first seen precedes its indicators' `valid_from`.
 
+#### Record dates on the edge's entries (`fs`, `ls`)
+
+Each MISP attribute behind an item edge has its own entry in `r.record_tlps` ([KNOWLEDGE_GRAPH.md § SOURCED_FROM edge schema](KNOWLEDGE_GRAPH.md#sourced_from-edge-schema)), and the entry carries that record's first and last seen dates as `fs` and `ls`. They are composed from the item's four dates (the source's claims `first_seen_at_source` and `last_seen_at_source`, the report time `reported_at` and the MISP record time `recorded_at`) by the per-edge rules of the table above, applied to the one record (`link_records.record_dates`):
+
+| Key | Value |
+|-----|-------|
+| `fs` | the source's first-seen claim, else the report time |
+| `ls` | the source's last-seen claim, else the report time when it is earlier than the record time, else the first-seen claim, else the report time |
+
+The composed value is stored, not its parts, as text `YYYY-MM-DDTHH:MM:SSZ`: the instant in UTC to the second, fractions cut (a value without a zone is read as UTC, a date as its midnight in UTC), so string order is time order in Python and in Cypher. A key with no date is absent (Invariant 1). A date that does not parse is left out of the entry and counted (`record_dates_unparsed`, logged on the run's `[LINK-INPUTS]` line); the entry keeps its other values. Example: an item with first seen `2025-06-01T10:00:00.123+02:00`, report `2025-07-01T00:00:00Z` and record time `2025-07-02T00:00:00Z` gives `fs` `2025-06-01T08:00:00Z` and `ls` `2025-07-01T00:00:00Z`; an item whose report equals its record time and that has no claim gives both equal to the report.
+
+The edge's own date fields stay as written above (`source_reported_first_at`, `source_reported_last_at`, `last_reported_at`, `last_recorded_at`): the aging, the seen dates of the campaigns and the alert enrichment, and the STIX export read them, and no reader takes `fs` or `ls` yet.
+
 #### Report nodes (`ThreatReport`, `VulnerabilityAdvisory`)
 
 A report node is one source record, so the record's own dates (concepts 1 and 2 of that record) sit on the node:
@@ -514,10 +527,11 @@ its first import, and a campaign whose last seen is no feed's record time.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Layer 3: each record entry of an item edge (`record_tlps`) carries its record's first and last seen dates (`fs`, `ls`), composed by the per-edge rules, in UTC to the second (`YYYY-MM-DDTHH:MM:SSZ`); a date that does not parse is left out and counted (`record_dates_unparsed`); the edge's own date fields are unchanged.
 - 2026-11-28 — STIX dates: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — STIX section numbers: Indicator §4.7, Vulnerability §4.19, Report §4.16 (the SDOs are in section 4 of STIX 2.1); a report's `x_edgeguard_last_modified` takes the `+00:00` form of the other `x_edgeguard_*` times.
 - 2026-11-28 — Report SDO: the subsection describes the export's report SDO of a report node (times from the node, `modified` following `links_updated_at`, the `published` fallback). The MISP → STIX converter of `run_misp_to_neo4j.py` it described before is removed (no caller), and with it the converter's branches of the `valid_from` chain and the note on them.

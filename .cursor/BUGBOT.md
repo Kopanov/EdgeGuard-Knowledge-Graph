@@ -845,7 +845,10 @@ Flag an Indicator write that sets `confidence_score` other than through `aging_m
 
 ### `SOURCED_FROM` edge provenance
 `r.raw_data` on the `SOURCED_FROM` edge is written when the edge is created (`ON CREATE SET`), except on CVE: `merge_cve` passes `refresh_raw_data=True` (the default), so the edge holds the source's latest record (a MISP copy edited in place and re-read by the sync).
-`r.imported_at` is immutable after creation. `r.confidence`, `r.source`, `r.misp_event_ids`, `r.source_refs`, `r.zones` / `r.stated_zones` / `r.stated_refs` and `r.updated_at` are updated on every write; `r.source_reported_first_at` / `r.source_reported_last_at` move by MIN / MAX, and an Indicator's edge records the source's report forward only (`indicator_aging.edge_report_items`). `r.tlp` (2026-11-29) only tightens: the most restrictive of the stored level and the item's.
+`r.imported_at` is immutable after creation. `r.confidence`, `r.source`, `r.misp_event_ids`, `r.source_refs`, `r.zones` / `r.stated_zones` / `r.stated_refs` and `r.updated_at` are updated on every write; `r.source_reported_first_at` / `r.source_reported_last_at` move by MIN / MAX, and an Indicator's edge records the source's report forward only (`indicator_aging.edge_report_items`). On an item edge with record entries (`r.record_tlps`, 2026-12-19) `r.tlp`, `r.misp_event_ids`, `r.source_refs`, `r.zones`, `r.stated_zones` and `r.stated_refs` are computed from the entries in the same `SET` (so `tlp` may loosen and a list may shrink); an edge without entries keeps the old rule (`tlp` the most restrictive of the stored level and the item's, the lists accumulated).
+
+### Record inputs on `SOURCED_FROM`
+`r.record_tlps` and `r.link_facts` (2026-12-19) are built only by `link_records.encode` (sorted keys, compact, ASCII; `allow_nan=False`) and written with their prefix lists: each write strips the attribute's prefixes from every `SOURCED_FROM` edge of the node in the same statement, stores null rather than `[]`, and deletes an edge left with no entry and no fact. Flag a `json.dumps` that builds an entry or a prefix, a write that appends without stripping, a list cut or dropped for its size (log and count it instead), a log line, stat or check output that prints an entry, and any exit (REST, GraphQL, STIX, the Wazuh export, the Cypher catalog, a cloud recipe) that returns either list. The curated claim edge `MATCH`es its subject and its `Source` and never creates either.
 
 ### Feed links keep open and restricted records apart
 A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `CAMPAIGN_LINK_TYPES`) names its open assertions (white, clear, green: `report_records.PUBLIC_TLP`) in `sources`, `source_refs` and `misp_event_ids`, and every other assertion in `restricted_refs` (`"<level>|<key>"`) with its events in `restricted_event_ids`; a curated claim's level is in `claim_tlps`; `tlp` is the least level of all assertions (`src/link_tlp.py`, `relationship_provenance.split_with` / `split_prov_set` / `link_tlp_set`). A report record is at its report node's current level (the levels map, `link_tlp.load_link_levels`); a missing node counts as amber for a feed that has report nodes; an unknown level counts as amber. Flag:
@@ -1101,10 +1104,11 @@ When code changes affect user-visible behavior (CLI commands, env vars, DAG sett
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — `SOURCED_FROM`: an item edge with record entries takes its `tlp` and lists from them (`tlp` no longer only tightens); new rule "Record inputs on `SOURCED_FROM`" (one encoder, the strip in the same statement, null not `[]`, no size cut, no entry in logs or exits, the curated claim edge creates nothing).
 - 2026-11-30 — New rule "OTX node lists have one writer" (build step 1c recomputes `pulse_ids` and `reported_techniques` from the open reports, held nodes too; flag a second writer, a recompute of a restricted report or a tactic id, a step that keeps a held node's lists or writes lists while the OTX feed has no report node, a check that does not share step 1c's statement, and a reader that takes `pulse_ids` as every pulse).
 - 2026-11-30 — New rule "Derived links removed only with both guards" (the removal of OTX technique links: the share guard, a failed upsert, covered nodes only, pinned starts, no delete of a link with another assertion, no OTX part from node properties).
 - 2026-11-29 — Feed-link levels: a rule for the links built from records (open records in the open lists, the rest in `restricted_refs`; the split and level fragments; `per_row` over several rows of one link; one rank table; the settler; no text in checks and logs). `SOURCED_FROM.tlp` only tightens. The API rule: a link is restricted when only restricted records or claims assert it (a restricted curated claim set its level on the link).

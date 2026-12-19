@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -417,6 +418,40 @@ def test_a_claim_moved_to_another_curated_source_leaves_the_old_edge(client, raw
     edges = _edges(raw_driver, "ThreatActor", "name", ACTOR)
     assert CURATED not in edges, "the old curated edge, left empty, is deleted"
     assert [(f["f"], f["r"]) for f in edges[CURATED_2]["_facts"]] == [(CURATED_2, [f"{CURATED_2}:g1"])]
+
+
+def _runbook_curated_edge_removal():
+    """Step 3 of the RUNBOOK's "Removing the layer without a re-feed" (2026-12-19, S1b), as the document gives it."""
+    text = (TESTS.parent / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    start = text.index("**Removing the layer without a re-feed.**")
+    block = re.search(r"```cypher\n(.*?)```", text[start:], re.S)
+    assert block is not None
+    statements = [x.strip() for x in block.group(1).split(";") if x.strip()]
+    step = [x for x in statements if "SOURCED_FROM" in x]
+    assert len(step) == 1, statements
+    return step[0]
+
+
+def test_the_runbook_layer_removal_deletes_the_curated_claim_edges(client, raw_driver, sync):
+    """Removing the curated layer by hand also deletes the claim edges (their facts would otherwise stay, since a
+    deleted package event is never read again), names every registered curated source, and keeps the item edges."""
+    statement = _runbook_curated_edge_removal()
+    named = set(re.findall(r"'([a-z_]+)'", statement))
+    assert named == set(curated_source_ids()), "the step names exactly the registered curated sources"
+
+    _actor(sync, raw_driver)
+    claims = [
+        {"p": "uses_technique", "o": "T1001", "id": "c1"},
+        {"p": "uses_technique", "o": "T1002", "src": CURATED_2, "id": "g1"},
+    ]
+    _write(sync, raw_driver, [(_package_attr(27, claims), _package_event())])
+    assert {CURATED, CURATED_2, "misp"} <= set(_edges(raw_driver, "ThreatActor", "name", ACTOR))
+
+    with raw_driver.session() as session:
+        session.run(statement).consume()
+    edges = _edges(raw_driver, "ThreatActor", "name", ACTOR)
+    assert set(edges) == {"misp"}, "the curated claim edges are gone, the feed's item edge stays"
+    assert edges["misp"]["record_tlps"], "the item edge keeps its record entry"
 
 
 def test_a_claim_under_an_unregistered_source_or_a_missing_source_writes_nothing(client, raw_driver, sync):
