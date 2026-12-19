@@ -163,7 +163,9 @@ class TestServerIgnoringQueryPaging:
         sync, processed = _sync(monkeypatch, session)
         assert sync.run(incremental=True, since=now - timedelta(days=3)) is True
         stats = sync.get_stats()
-        assert session.gets == 1, f"index requested {session.gets} page(s)"
+        # 2026-12-19 (S1b, build spec S1-4.7): plus one request of the listing without a window, for the curated
+        # package events (none here)
+        assert session.gets == 2, f"index requested {session.gets} page(s)"
         assert len(processed) == 600 and len(set(processed)) == 600, (
             f"_process_single_event called {len(processed)} times for {len(set(processed))} events; "
             f"events_index_total={stats.get('events_index_total')}"
@@ -185,7 +187,8 @@ class TestServerIgnoringQueryPaging:
         session = _IgnoresQueryPaging(11, _recent_ts())
         sync, processed = _sync(monkeypatch, session)
         assert sync.run(incremental=True, since=now - timedelta(days=3)) is True
-        assert sorted(processed, key=int) == [str(i) for i in range(1, 12)] and session.gets == 1
+        # 2026-12-19 (S1b): the second request is the curated package events' listing without a window
+        assert sorted(processed, key=int) == [str(i) for i in range(1, 12)] and session.gets == 2
 
 
 class TestPagedIndex:

@@ -216,13 +216,15 @@ class TestMetaCommentsNeverBreakTheJson:
 class TestEveryEdgeRowCarriesAnEvidenceLabel:
     def test_the_five_parser_rows_now_carry_match_type(self):
         src = (_SRC / "run_misp_to_neo4j.py").read_text()
-        assert src.count("# 2026-10 audit: every edge carries an evidence label") == 5
+        # 2026-12-19 (S1b, build spec S1-4.2): the tool sector tag row is no longer built (no writer stored it), so
+        # four rows are left.
+        assert src.count("# 2026-10 audit: every edge carries an evidence label") == 4
         for rel, label in (
             ("EXPLOITS", "cve_tag"),
             ("INDICATES", "misp_attribute_tag"),
         ):
             assert re.search(rf'"rel_type": "{rel}".*?"match_type": "{label}"', src, re.S), (rel, label)
-        # 2026-10-18: the three rows of a ``sector:`` / ``target-sector:`` tag take the label table's
+        # 2026-10-18: the rows of a ``sector:`` / ``target-sector:`` tag (two since S1b) take the label table's
         # inference (``zone_classification`` at 0.5), not the attribute's confidence
         from run_misp_to_neo4j import _tag_sector_evidence
 
@@ -233,7 +235,7 @@ class TestEveryEdgeRowCarriesAnEvidenceLabel:
                 re.S,
             ), rel
             assert _tag_sector_evidence("misp", "energy", rel) == ("zone_classification", 0.5)
-        assert src.count("_tag_sector_evidence(source_id, target_sector,") == 3
+        assert src.count("_tag_sector_evidence(source_id, target_sector,") == 2
 
     def test_alert_created_indicators_carry_tlp_and_marker_on_both_queries(self):
         from neo4j_client import _alert_default_tlp

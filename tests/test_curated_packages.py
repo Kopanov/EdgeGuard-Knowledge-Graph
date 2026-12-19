@@ -651,8 +651,10 @@ class TestClaimsThatDoNotAttach:
         assert line.levelno == logging.WARNING
         message = line.getMessage()
         assert "1 of 4 curated claim(s) attached; 3 did not" in message
-        for name in ("Malware 'ghostware'", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
+        # 2026-12-19 (S1b): an end keyed by an id is named; an end keyed by its name is logged by its label only
+        for name in ("Malware (name not logged)", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
             assert name in message
+        assert "ghostware" not in message
 
     def test_sync_logs_at_info_when_every_claim_attached(self, caplog):
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())

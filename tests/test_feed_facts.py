@@ -607,13 +607,18 @@ class TestCvePathsUnchanged:
         # value of an edge with entries taken from them (the pinned rule stays that of an edge without), and the
         # CVE batch's end (the strip from the node's other item edges and the bound check). Taken off here, the rest
         # is the pinned text.
+        # 2026-12-19 (S1b, build spec 0.2.3): plus the ``SET`` of the facts after that of the record entries, and the
+        # fact strip at the CVE batch's end.
         text = _PIN_CALLS[name]()
         param = "row." if name.startswith(("cve_batch", "upsert_batch_row")) else "$"
         record_set = f"        SET {nc._record_tlps_item('r', param + 'recs', param + 'rec_prefixes')}\n"
-        assert text.count(record_set) == 1
-        text = text.replace(record_set, "")
+        facts_set = f"        SET {nc._link_facts_item('r', param + 'facts', param + 'fact_prefixes')}\n"
+        assert text.count(record_set + facts_set) == 1
+        text = text.replace(record_set + facts_set, "")
         if name.startswith("cve_batch"):
-            end = nc._strip_other_item_edges("n", "r", "row.rec_prefixes", ", row") + nc._link_input_sizes_return("r")
+            end = nc._strip_other_edges(
+                "n", "r", "row.rec_prefixes", "row.fact_prefixes", ", row"
+            ) + nc._link_input_sizes_return("r")
             assert text.endswith(end)
             text = text[: -len(end)]
         entries = nc._sourced_entry_values("r")

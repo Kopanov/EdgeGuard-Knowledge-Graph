@@ -454,11 +454,13 @@ class TestTodaysTexts:
         raw = json.loads(row["edge"]["raw_data"])
         # 2026-11-28: the derived source facts go on the node, not into the copy (B59); 2026-11-29: the item's F level
         # goes on the SOURCED_FROM edge's ``tlp`` (``link_tlp.F_TLP_KEY``), not into the copy; 2026-12-19 (S1b): the
-        # item's records go on the edge's record entries, not into the copy.
+        # item's records and the facts of its tag rows go on the edge's lists, not into the copy.
         expected = {
             k: v
             for k, v in item.items()
-            if k != "cve_id" and k not in nc.CVE_SOURCE_FACT_KEYS and k not in (nc.link_tlp.F_TLP_KEY, "records")
+            if k != "cve_id"
+            and k not in nc.CVE_SOURCE_FACT_KEYS
+            and k not in (nc.link_tlp.F_TLP_KEY, "records", "facts")
         }
         expected["description"] = _capped_cve("CVE-2026-69245")
         assert raw == json.loads(json.dumps(expected, default=str))

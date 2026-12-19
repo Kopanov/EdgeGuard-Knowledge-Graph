@@ -45,7 +45,9 @@ __all__ = [
     "decode",
     "encode",
     "entry_defects",
+    "fact_entry",
     "fact_identity",
+    "fact_inputs",
     "fact_prefix",
     "is_record_key",
     "is_uuid_key",
@@ -334,6 +336,67 @@ def record_inputs(records: Iterable[Mapping[str, Any]]) -> Tuple[List[str], List
         if isinstance(a, str) and a not in by_key:
             by_key[a] = record_entry(record)
     return sorted(by_key.values()), sorted(record_prefix(a) for a in by_key)
+
+
+_FACT_TEXT_KEYS: Tuple[str, ...] = ("t", "to", "k", "f", "e")
+_FACT_KINDS: Tuple[str, ...] = ("F", "R", "C")
+
+
+def fact_entry(fact: Mapping[str, Any]) -> str:
+    """The ``link_facts`` entry of one fact map (build spec 0.2.3, 2026-12-19, S1b): ``a``, ``t``, ``to``, ``k``,
+    ``q``, ``f``, ``r``, ``l`` and ``e`` always (``r`` sorted and distinct, may be ``[]``; ``l`` lower case); ``m``
+    when a non-empty text, ``c`` when a number, ``ci`` when a non-empty list (sorted, distinct); no other key. Raises
+    ``ValueError`` when ``a`` is not a record key, a required text is empty or not a string, ``q`` is not ``F``, ``R``
+    or ``C``, or a value is not JSON (``encode``: ``NaN`` and ``Infinity`` included)."""
+    a = fact.get("a")
+    if not is_record_key(a):
+        raise ValueError("fact_entry: the record key is not canonical")
+    obj: Dict[str, Any] = {"a": a}
+    for key in _FACT_TEXT_KEYS:
+        value = fact.get(key)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"fact_entry: {key} must be a non-empty string")
+        obj[key] = value
+    kind, level = fact.get("q"), fact.get("l")
+    if kind not in _FACT_KINDS:
+        raise ValueError("fact_entry: q must be F, R or C")
+    if not isinstance(level, str) or not level.strip():
+        raise ValueError("fact_entry: l must be a non-empty string")
+    obj["q"] = kind
+    obj["l"] = level.strip().lower()
+    obj["r"] = _text_list(fact.get("r"))
+    label = fact.get("m")
+    if isinstance(label, str) and label:
+        obj["m"] = label
+    confidence = fact.get("c")
+    if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        obj["c"] = confidence
+    cited = _text_list(fact.get("ci"))
+    if cited:
+        obj["ci"] = cited
+    return encode(obj)
+
+
+def fact_inputs(facts: Iterable[Mapping[str, Any]], keys: Iterable[Any]) -> Tuple[List[str], List[str]]:
+    """What a writer sends for the facts of the attributes it writes (build spec 0.2.3): ``$facts``, the sorted
+    entries, one per ``fact_identity`` (the first fact of an identity is kept), and ``$fact_prefixes``, the sorted
+    prefixes of the record keys *keys* (every attribute the row re-reads, with or without a fact: a re-read replaces
+    all facts of its attribute, so one left with none loses them). A fact whose attribute is not among *keys* is
+    not sent. Both are ``[]`` for no key."""
+    wanted = sorted({k for k in keys or () if is_record_key(k)})
+    allowed = set(wanted)
+    seen: Set[Tuple[Any, ...]] = set()
+    out: Set[str] = set()
+    for fact in facts or ():
+        if fact.get("a") not in allowed:
+            continue
+        entry = fact_entry(fact)
+        identity = fact_identity(json.loads(entry))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        out.add(entry)
+    return sorted(out), [fact_prefix(a) for a in wanted]
 
 
 def _as_utc(value: Any) -> Optional[datetime]:
