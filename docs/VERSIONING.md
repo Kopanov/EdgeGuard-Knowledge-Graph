@@ -20,8 +20,6 @@ We use **calendar versioning** for the distributable package:
   - do not rewrite `main`;
   - `main` keeps its own, later version.
 
-  `v2026.11.6` was released this way from `ef38825` (#306). `main` continued with #307 and the bump to `2026.11.7`.
-
 For ad-hoc identification of an arbitrary checkout, use **`edgeguard version`** (prints package version + **git short SHA** when `.git` is present).
 
 ## Where it appears
@@ -41,10 +39,11 @@ For ad-hoc identification of an arbitrary checkout, use **`edgeguard version`** 
 
 ---
 
-_Last updated: 2026-11-07_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Removed the example release with its pull-request numbers from the main text; the example stays in the 2026-11-07 entry.
 - 2026-11-07 — Releases are tagged `vYYYY.M.D` and published on GitHub; a past commit of `main` is released by a version-only commit on top of it (`v2026.11.6` from `ef38825`); `main` moved to `2026.11.7`.
 - 2026-10-17 — Removed the Docker image version label from "Where it appears" (no image carries one) and added the REST / GraphQL OpenAPI `version` and the `edgeguard_version` of enriched alerts; the main text describes current behavior only.
 - 2026-04-26 — Refreshed the example version.

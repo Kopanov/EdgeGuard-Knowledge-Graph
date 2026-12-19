@@ -178,6 +178,8 @@ The `CVE` node as EdgeGuard writes it (`merge_cve`); the ResilMesh view of the s
   tag: STRING,              // Source tag (provenance — NOT part of UNIQUE constraint)
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
   uses_techniques: LIST,    // Optional MITRE IDs from STIX malware→technique **uses** (MISP **MITRE_USES_TECHNIQUES:**)
+  pulse_ids: LIST,          // Open OTX pulses whose report names the node (build step 1c; sorted, at most 512, null when none)
+  reported_techniques: LIST, // Technique ids those reports state (build step 1c; sorted, at most 512, null when none)
   confidence_score: FLOAT,  // 0.0-1.0
   first_imported_at: DATETIME, // When EdgeGuard first stored the node (DB-local; the source's own claim is on SOURCED_FROM)
   last_updated: DATETIME,   // Last update
@@ -202,6 +204,11 @@ The `CVE` node as EdgeGuard writes it (`merge_cve`); the ResilMesh view of the s
   // No sophistication, primary_motivation or resource_level: no source gives them.
   source: LIST,             // Canonical source ids, accumulated (deduped); relationships carry r.sources
   uses_techniques: LIST,    // MITRE IDs from STIX actor **uses** technique; drives (Actor)-[:EMPLOYS_TECHNIQUE]->(Technique) edges in build_relationships.py. Property name retained as-is (STIX-side contract).
+  uses_malware: LIST,       // MITRE group → malware **uses** claims; drives USES_MALWARE (build step 2b)
+  uses_tools: LIST,         // MITRE group → tool **uses** claims; drives USES_TOOL (build step 2c)
+  pulse_ids: LIST,          // Open OTX pulses whose report names the node (build step 1c; sorted, at most 512, null when none)
+  reported_techniques: LIST, // Technique ids those reports state (build step 1c; sorted, at most 512, null when none)
+  merged_from: LIST,        // Duplicate actor names the enrichment job merge_alias_duplicate_actors folded in
   confidence_score: FLOAT,  // 0.0-1.0
   first_imported_at: DATETIME, // When EdgeGuard first stored the node (DB-local; the source's own claim is on SOURCED_FROM)
   deprecated: BOOLEAN,      // ATT&CK's status: set and cleared by an ATT&CK record; another source only sets it
@@ -1185,7 +1192,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Link records (S1b): `SOURCED_FROM.record_tlps` on the item edges; their events, refs, zones and `tlp` follow the entries. `SOURCED_FROM.link_facts` (internal, never exported, like `record_tlps`) and the curated claim edge's shape.
+- 2026-12-19 — Link records (S1b): `SOURCED_FROM.record_tlps` on the item edges; their events, refs, zones and `tlp` follow the entries. `SOURCED_FROM.link_facts` (internal, never exported, like `record_tlps`) and the curated claim edge's shape. Node schema: `Malware` and `ThreatActor` list `pulse_ids` and `reported_techniques` (build step 1c); `ThreatActor` also `uses_malware`, `uses_tools` and `merged_from`.
 - 2026-11-30 — Relationship schema: the `otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` links come from the report links of one OTX report (not `reported_techniques`) and, with steps 5 and 6, carry the restricted lists, `attribute_tlp` and `tlp`.
 - 2026-11-29 — Relationship schema: a link built from records keeps its open and restricted assertions apart; new link properties `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `attribute_tlp` and `tlp`, `SOURCED_FROM.tlp`, and the report node key `link_tlp_settled`; a curated claim's level goes to `claim_tlps` (every link a claim touched carried the package's level in `tlp`). "Restricted links" names the links that carry a level: a link the sync writes carries the least level of its assertions, the links the relationship build derives set none of their own yet.
 - 2026-11-29 — Restricted links: the actor summary, `/graph/explore`, `/search/indicator` and the alert enrichment read a link only when it is open, and a campaign only when its own TLP is open; a restricted claim or campaign is neither listed nor counted. A report's own link stays in `/search/indicator`. `/zone/{zone}`, `POST /query` and the GraphQL `campaigns` list leave out a restricted campaign. GraphQL follows none of these links.

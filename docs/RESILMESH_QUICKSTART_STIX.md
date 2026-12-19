@@ -322,9 +322,8 @@ ignored, so `?indicator=` lists every report).
 An advisory carries one `object_refs` entry and one
 `x_edgeguard_advises_on_cve` entry per CVE it advises on, and some
 advise on hundreds, so a `cve` bundle at `depth=2` holds each of them
-whole: with the live advisories of 2026-11 a single CVE's bundle reached
-about 700 KB at `depth=2` (6 KB at `depth=1`), and about a third of the
-advisory CVEs passed 100 KB. `limit` bounds how many advisories are
+whole: a single CVE's bundle can reach hundreds of KB at `depth=2`
+(a few KB at `depth=1`), and many advisory CVEs pass 100 KB. `limit` bounds how many advisories are
 included, not their size. A consumer that does not need the advisories
 asks `depth=1`, and one that needs a single advisory asks its own
 `/stix/export/report/` export.
@@ -797,10 +796,11 @@ for the full node/relationship mapping across both sides.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The size of a `cve` bundle with its advisories is stated without the dated measurement (with the live advisories of 2026-11 a single CVE's bundle reached about 700 KB at `depth=2`, 6 KB at `depth=1`, and about a third of the advisory CVEs passed 100 KB).
 - 2026-11-28 — Timestamps: an SRO can stand for the edges to the `CVE` and `Vulnerability` nodes of one CVE (no twin nodes).
 - 2026-11-28 — Report records, other writers' links: the indicator order and `x_edgeguard_cited_ids` read EdgeGuard's own links only.
 - 2026-11-28 — Report records, after review: `modified` is unchanged by `EDGEGUARD_MISP_PUBLIC_URL`; the size of a `cve` bundle with its advisories; how to resolve `object_refs` outside the bundle; `/search/indicator` (not `/reports`) lists an indicator's reports; a record reference is matched exactly; `depth` shortens the query for `report` and a `cve` bundle's advisories; a report's `x_edgeguard_last_modified` in the `+00:00` form; TLP 2.0 markings as an open point.

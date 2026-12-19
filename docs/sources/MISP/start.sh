@@ -3,10 +3,11 @@
 
 echo "🚀 Starting MISP..."
 
-cd /Users/user/Documents/python-projects/EdgeGuard/MISP
+# Run from the directory of this script, where its docker-compose.yml lies
+cd "$(dirname "$0")" || exit 1
 
 # Start MISP
-docker-compose up -d
+docker compose up -d
 
 echo "⏳ Waiting for MISP to initialize (60 seconds)..."
 sleep 60

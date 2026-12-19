@@ -384,8 +384,8 @@ EDGEGUARD_REL_TYPES = (
     "USES_TOOL",
     "RUNS",
     "PART_OF_CAMPAIGN",  # 2026-10: was PART_OF, ResilMesh's name for its asset hierarchy
-    # PART_OF (IP → Subnet, OrganizationUnit hierarchy) is ResilMesh's; EdgeGuard writes it only
-    # for the asset model on alert ingestion, so none exist on a baseline.
+    # PART_OF (IP → Subnet, OrganizationUnit hierarchy) is ResilMesh's; EdgeGuard's schema-compatible
+    # helpers can write it, but no pipeline or alert path calls them, so none exist on a baseline.
     "PART_OF",
     "REFERS_TO",
     "HAS_CVSS_v2",

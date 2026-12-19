@@ -8,7 +8,7 @@ When merging threat intelligence from multiple sources, quality management is cr
 
 **Canonical doc for the “deterministic workflow”:** how we **upsert** into Neo4j (**`MERGE`** + composite keys), preserve **provenance**, and why we prefer **exact** matching over **fuzzy** text/graph inference for production relationships (fewer **false-positive** links — see [Exact matching rules](#exact-matching-rules) below). High-level pipeline placement: **[ARCHITECTURE.md](ARCHITECTURE.md)**; schema detail: **[KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)**.
 
-**Code reference:** `src/neo4j_client.py` implements `MERGE` semantics, `Source` nodes, and **`SOURCED_FROM`** edges with per-source metadata — see `merge_node_with_source` (the canonical entry point; the per-label helpers such as `merge_indicator` funnel through it).
+**Code reference:** `src/neo4j_client.py` implements `MERGE` semantics, `Source` nodes, and **`SOURCED_FROM`** edges with per-source metadata — see `merge_node_with_source` (the single-item path of `merge_malware`, `merge_actor`, `merge_technique`, `merge_tactic`, `merge_tool` and `merge_cve`); Indicators are written by `merge_indicators_batch` (`merge_indicator` included) and the sync's CVEs by `merge_cves_batch`.
 
 **MISP→Neo4j ingest path:** **Per MISP event** — dedupe within the event, same-event cross-item edges, then batched UNWIND node merges plus optional Python-side chunking via **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**; **`0`** / **`all`** = single pass, OOM risk). Relationship writes are batched separately (**`EDGEGUARD_REL_BATCH_SIZE`**). Does not change merge semantics — only peak RAM / transaction size. See [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync) and [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md).
 
@@ -23,11 +23,15 @@ metadata (`confidence`, `source_reported_first_at` / `source_reported_last_at`,
 `raw_data`, `misp_event_ids`, `source_refs`, `zones`). The node's
 `n.source` field is an accumulated list (`apoc.coll.toSet`) for
 fast dashboard rollups, and `n.tags` accumulates each write's source tag
-(legacy). **The canonical write path is `Neo4jClient.merge_node_with_source`,
-which writes the node and then its SOURCED_FROM edge, in two statements.**
+(legacy). **The single-item write path of `merge_malware`, `merge_actor`,
+`merge_technique`, `merge_tactic`, `merge_tool` and `merge_cve` is
+`Neo4jClient.merge_node_with_source`, which writes the node and then its
+SOURCED_FROM edge, in two statements. Indicators are written by
+`merge_indicators_batch` (`merge_indicator` included) and the sync's CVEs by
+`merge_cves_batch`.**
 
 ```cypher
-// Schema (illustrative — actual write is via merge_node_with_source):
+// Schema (illustrative — an Indicator is actually written by merge_indicators_batch):
 //
 //   MERGE (n:Indicator {indicator_type: $type, value: $value})
 //     ON CREATE SET n.first_imported_at = datetime()
@@ -102,7 +106,7 @@ A non-Indicator node keeps the higher confidence (max-wins). For an Indicator th
 At the end of a run, `build_relationships.py` reports the count and the average confidence per relationship type:
 ```python
 # Output:
-# ATTRIBUTED_TO: 15 (avg confidence: 1.00)
+# ATTRIBUTED_TO: 15 (avg confidence: 0.60)
 # EMPLOYS_TECHNIQUE: 27 (avg confidence: 0.95)
 # IMPLEMENTS_TECHNIQUE: 15 (avg confidence: 0.95)
 ```
@@ -124,10 +128,11 @@ At the end of a run, `build_relationships.py` reports the count and the average 
 
 ---
 
-_Last updated: 2026-11-30_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Write paths: `merge_node_with_source` is the single-item path of the Malware, ThreatActor, Technique, Tactic, Tool and CVE helpers; Indicators are written by `merge_indicators_batch` and the sync's CVEs by `merge_cves_batch`. The statistics example prints an `ATTRIBUTED_TO` average a writer can give (no writer writes 1.0).
 - 2026-11-30 — The family of an OTX technique link: step 6b takes the pairs from the report links of one OTX report (it read `reported_techniques`), and a link no report states any more loses its OTX part.
 - 2026-11-08 — The family step (Q9): of several nodes whose name matches a label without separators, the one ATT&CK node is named when every other is OTX-only (the text said such a label names none).
 - 2026-11-02 — Relationship building with exact matching: the family step (Q9) resolves the feed family labels once per run in Python, with the separator-free fallback on node names, and its statement finds each node by name (the text showed a Cypher comparison of name and aliases that the statement no longer makes).

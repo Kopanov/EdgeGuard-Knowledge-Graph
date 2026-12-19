@@ -129,7 +129,8 @@ Every node MERGE in `Neo4jClient` computes the uuid in Python and threads
 it into the Cypher as `$node_uuid`:
 
 ```python
-# src/neo4j_client.py merge_node_with_source — applies to all 7 entity wrappers
+# src/neo4j_client.py merge_node_with_source (the six single-item helpers); the batch writers
+# merge_indicators_batch / merge_cves_batch compute the uuid per row the same way
 node_uuid = compute_node_uuid(label, key_props)
 session.run("""
     MERGE (n:<Label> {<key_props>})
@@ -170,7 +171,7 @@ information available at the time of the MERGE.
 
 Used by every MISP-derived edge MERGE in the codebase, including:
 
-- All 17 query templates in `Neo4jClient.create_misp_relationships_batch`
+- All 18 query templates in `Neo4jClient.create_misp_relationships_batch` (12 for feed rows, 6 for curated claims)
 - All 20 link steps in `src/build_relationships.py`
 - The REFERS_TO bridge in `src/enrichment_jobs.py`
 - The HAS_CVSS_v* edges in `Neo4jClient._merge_cvss_node`
@@ -562,7 +563,7 @@ mv backups/neo4j/neo4j.dump backups/neo4j/before-rebuild.dump
 
 # 2. Wipe + re-ingest from MISP (simulates a from-scratch rebuild)
 edgeguard clear neo4j --force   # dev/test only; batched delete of every node, recorded in the destructive-ops audit trail
-python -m run_misp_to_neo4j --full   # re-runs the production ingest
+python src/run_misp_to_neo4j.py --full   # re-runs the production ingest
 
 # 3. Sample uuids from before vs after — must match for any (label, natural_key)
 #    that exists in both, since uuids are pure functions of those.
@@ -661,12 +662,12 @@ snapshot. Steps:
    500K-node / 1M-edge graph.
 
 3. **Initialize the cloud schema** by running the standard EdgeGuard startup
-   sequence — this creates the 20 UNIQUE constraints + 25 `<label>_uuid` indexes
+   sequence — this creates the 20 UNIQUE constraints + 27 `<label>_uuid` indexes
    declared in `Neo4jClient.create_constraints` / `create_indexes`:
 
    ```bash
    # On the cloud-side worker
-   python -c "from src.neo4j_client import Neo4jClient; \
+   PYTHONPATH=src python -c "from neo4j_client import Neo4jClient; \
               c = Neo4jClient(); c.connect(); \
               c.create_constraints(); c.create_indexes(); c.close()"
    ```
@@ -767,7 +768,7 @@ emergencies:
 MATCH (n) SET n.uuid = null;
 MATCH ()-[r]->() SET r.src_uuid = null, r.trg_uuid = null;
 
-// Drop the 25 uuid indexes (range indexes; otherwise they sit empty).
+// Drop the 27 uuid indexes (range indexes; otherwise they sit empty).
 // List them:
 SHOW INDEXES YIELD name WHERE name ENDS WITH '_uuid' RETURN name;
 // then, for each name returned:
@@ -834,7 +835,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact.
+- 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact. Counts follow the code again (27 `<label>_uuid` indexes, 18 batch templates), the schema command runs with `src` on the path, and Recipe 3 runs the ingest as `python src/run_misp_to_neo4j.py`; the uuid example names the writers that stamp it (the six single-item helpers through `merge_node_with_source`, and the batch writers).
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.
 - 2026-11-28 — Natural keys: the uuid table lists `CVE`, not `Vulnerability`, ResilMesh's finding, which has no EdgeGuard key or uuid.

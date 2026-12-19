@@ -1037,8 +1037,9 @@ groups:
             {{ $labels.mountpoint }} on {{ $labels.instance }} is at
             {{ $value | humanizePercentage }} free. Neo4j will enter
             read-only mode soon (which the writability healthcheck will
-            detect — but writes already fail). Pause all collectors:
-            ``edgeguard dag pause``. Then prune or expand.
+            detect — but writes already fail). Pause the scheduled DAGs
+            (``airflow dags pause <dag_id>``, docs/RUNBOOK.md Baseline-day
+            protocol). Then prune or expand.
 
       - alert: EdgeGuardInodesFree10Pct
         expr: |

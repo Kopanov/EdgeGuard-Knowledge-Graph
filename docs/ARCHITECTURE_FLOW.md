@@ -227,9 +227,9 @@ Target: complete before the next 730-day baseline.
 **Scope:** Local Docker Compose vs planned cloud (Aura Neo4j + cloud MISP + K8s) vs hybrid. Which process owns which port, which volume, which metric.
 
 **Files covered:**
-- `docker-compose.yml` + `docker-compose.override.yml`
+- `docker-compose.yml` + `docker-compose.monitoring.yml`
 - `Dockerfile`
-- `prometheus.yml`, `grafana/*`
+- `prometheus/prometheus.yml`, `prometheus/alerts.yml`, `grafana/*`
 - `src/metrics_server.py` (port 8001)
 - `src/query_api.py` (port 8000)
 - `src/graphql_api.py` (port 4001)
@@ -310,7 +310,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — Section 6 scope: a `SOURCED_FROM` edge's `misp_event_ids` come from its record entries (`record_tlps`); they no longer only accumulate.
+- 2026-12-19 — Section 6 scope: a `SOURCED_FROM` edge's `misp_event_ids` come from its record entries (`record_tlps`); they no longer only accumulate. Section 5 files: the Compose and Prometheus files the repository has (`docker-compose.monitoring.yml`, `prometheus/prometheus.yml`, `prometheus/alerts.yml`).
 - 2026-11-28 — `edgeguard_neo4j_sync` runs daily at 03:00 UTC (was every 72 h).
 - 2026-11-28 — Files covered: the sync's attribute read is `parse_attribute` (the MISP → STIX converter named before is removed).
 - 2026-11-08 — The data path counts 11 collectors on by default (CISA ICS among them) and MalwareBazaar flag-guarded.

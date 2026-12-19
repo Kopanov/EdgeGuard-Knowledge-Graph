@@ -123,12 +123,12 @@ Component detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the diagrams 
 | | SSL Blacklist | Malicious certificate fingerprints | on |
 | | AbuseIPDB | IP blacklist with abuse score | on, key |
 | | MalwareBazaar | SHA-256 of recent samples with family | opt-in, key |
-| | VirusTotal | Lookups of hashes already in MISP | on, key |
+| | VirusTotal | Lookups of open-TLP hashes already in MISP | on, key |
 | Curated | Curated packages | Claims about actors and malware | on demand |
 
 - **Keys.** A source marked "key" is skipped while its key is missing (`OTX_API_KEY`, `THREATFOX_API_KEY` for ThreatFox, URLhaus and MalwareBazaar, `ABUSEIPDB_API_KEY`, `VIRUSTOTAL_API_KEY`). NVD works without `NVD_API_KEY` at a lower request rate. `edgeguard preflight` and the baseline ask each provider whether it accepts the configured key. How to obtain each key: [docs/API_KEYS_SETUP.md](docs/API_KEYS_SETUP.md).
 - **History per source.** A baseline reaches back 730 days wherever the source's API does. ThreatFox's API returns at most the last 7 days, URLhaus its recent export, the URLs added in the last 30 days (about 63,000 on 2026-10-24), MalwareBazaar's export the last 48 hours and AbuseIPDB its current blacklist; ATT&CK has no time window.
-- **VirusTotal.** The free tier allows lookups only (4 per minute, 500 per day). EdgeGuard looks up the hashes already in MISP within a daily budget of 400 lookups and 60 per run; it scans and uploads nothing.
+- **VirusTotal.** The free tier allows lookups only (4 per minute, 500 per day). EdgeGuard looks up the hashes MISP holds at an open TLP level (white, clear, green) within a daily budget of 400 lookups and 60 per run; a hash held only at amber, amber+strict or red, or without a `tlp:` tag, is never sent; it scans and uploads nothing.
 - **Feodo Tracker.** A baseline loads the complete C2 history; the daily runs read the list of the last 30 days, and the collector logs a warning when the feed's own header is older than 7 days ([docs/COLLECTORS.md § 7](docs/COLLECTORS.md#7-finance-feed-collector)).
 - **Placeholders.** The energy and healthcare sector modules are placeholders that no DAG task runs; member-only ISAC feeds are not collected. Sector labels come from keyword detection in every collector, from the industries an OTX pulse names and from the sectors CISA names in its ICS advisories.
 - **FIRST EPSS** is not collected into MISP: the last enrichment job writes the day's scores to the `CVE` nodes that exist.
@@ -139,8 +139,8 @@ Per-source detail: [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) and [docs/COLLEC
 
 ### Graph model
 
-- **Nodes:** `Indicator`, `CVE` (with the CVSS sub-nodes `CVSSv2`, `CVSSv30`, `CVSSv31`, `CVSSv40`), `Malware`, `ThreatActor`, `Tool`, `Technique`, `Tactic`, `Campaign`, `Sector` and `Source`. `Vulnerability` is ResilMesh's label, bridged to `CVE` by `REFERS_TO`.
-- **Relationships:** attribution and use (`ATTRIBUTED_TO`, `USES_MALWARE`, `USES_TOOL`), techniques (`EMPLOYS_TECHNIQUE` for actors, `IMPLEMENTS_TECHNIQUE` for malware and tools, `USES_TECHNIQUE` for an indicator's report, `IN_TACTIC`, `SUBTECHNIQUE_OF`), indicators (`INDICATES`, `EXPLOITS`), sectors (`TARGETS`, `AFFECTS`), campaigns (`RUNS`, `PART_OF_CAMPAIGN`), CVSS (`HAS_CVSS_*`) and provenance (`SOURCED_FROM`).
+- **Nodes:** `Indicator`, `CVE` (with the CVSS sub-nodes `CVSSv2`, `CVSSv30`, `CVSSv31`, `CVSSv40`), `Malware`, `ThreatActor`, `Tool`, `Technique`, `Tactic`, `Campaign`, `Sector`, `Source`, `ThreatReport` (one per OTX pulse) and `VulnerabilityAdvisory` (one per CISA ICS advisory). `Vulnerability` is ResilMesh's label, bridged to `CVE` by `REFERS_TO`.
+- **Relationships:** attribution and use (`ATTRIBUTED_TO`, `USES_MALWARE`, `USES_TOOL`), techniques (`EMPLOYS_TECHNIQUE` for actors, `IMPLEMENTS_TECHNIQUE` for malware and tools, `USES_TECHNIQUE` for an indicator's report, `IN_TACTIC`, `SUBTECHNIQUE_OF`), indicators (`INDICATES`, `EXPLOITS`), sectors (`TARGETS`, `AFFECTS`), campaigns (`RUNS`, `PART_OF_CAMPAIGN`), CVSS (`HAS_CVSS_*`), report links (`REPORTS_INDICATOR`, `REPORTS_CVE`, `REPORTS_MALWARE`, `REPORTS_ACTOR`, `REPORTS_TECHNIQUE`, `STATES_TARGETED_SECTOR` from a `ThreatReport`; `ADVISES_ON_CVE`, `STATES_DEPLOYMENT_SECTOR` from a `VulnerabilityAdvisory`) and provenance (`SOURCED_FROM`).
 - **Sectors:** every item carries one or more sectors in its `zone` list (for example `['finance', 'healthcare']`), nodes also carry the sector as a label (`:Healthcare`, `:Energy`, `:Finance`), and sector links say whether the source stated the sector or keyword detection assigned it.
 - **Enrichment jobs** run after every sync and after the baseline, in this order:
   1. Vulnerability–CVE bridge: `REFERS_TO` between a ResilMesh `Vulnerability` and its `CVE`.
@@ -378,7 +378,7 @@ Full lock semantics: [docs/RUNBOOK.md § Baseline-day protocol](docs/RUNBOOK.md#
 | Fresh | EdgeGuard data deleted, then reloaded | Applied |
 
 - A fresh baseline deletes the EdgeGuard-managed nodes in Neo4j (every node with `--wipe-all`), the EdgeGuard events in MISP and the collector checkpoints. Nodes a partner created stay, so a database shared with ResilMesh keeps its data.
-- The backup gate refuses a wipe of non-empty stores unless `EDGEGUARD_LAST_BACKUP_AT` records a backup within `EDGEGUARD_BACKUP_MAX_AGE_HOURS` (240 hours by default). Its bypasses are explicit and logged (`--skip-backup-check`, or `skip_backup_check: true` in the DAG run configuration); an empty Neo4j and MISP need no backup. Backup and restore: [docs/BACKUP.md](docs/BACKUP.md).
+- The backup gate refuses a wipe of non-empty stores unless `EDGEGUARD_LAST_BACKUP_AT` records a backup within `EDGEGUARD_BACKUP_MAX_AGE_HOURS` (240 hours by default). Its bypasses are explicit and logged (`--skip-backup-check`, or `skip_backup_check: true` in the DAG run configuration). No backup is needed when the probes of Neo4j, MISP and the checkpoints all succeeded, Neo4j holds no EdgeGuard node and MISP no EdgeGuard event; with `--wipe-all` (`wipe_scope: all`) Neo4j must hold no node at all, and an unreadable count keeps the gate. Backup and restore: [docs/BACKUP.md](docs/BACKUP.md).
 - `edgeguard baseline --days N` and `edgeguard fresh-baseline --days N` trigger the same DAG; they refuse while the Airflow scheduler is not healthy or a baseline run is queued or running, and `fresh-baseline` shows what it would delete, asks for a typed confirmation and runs the backup gate first.
 - Before a fresh baseline, deploy the current commit, keep MISP's default Import Regexp rules, take a snapshot, and start with ATT&CK for ICS and MalwareBazaar off (CISA ICS runs by default), enabling them one at a time afterwards: [docs/BASELINE_LAUNCH_CHECKLIST.md § 6](docs/BASELINE_LAUNCH_CHECKLIST.md#6-fresh-baseline-deploy-misp-import-rule-flags-re-feed).
 

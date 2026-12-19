@@ -11,6 +11,8 @@ Use **Python 3.12+** (see `pyproject.toml` `requires-python`; CI uses 3.12).
 
 CI runs **Ruff**, **Mypy** (`src/` and `scripts/`), **pytest** (with coverage floor 30%), the **Neo4j integration** tests (`tests/*_neo4j.py`, run against a throwaway Neo4j with APOC; locally they skip unless `EDGEGUARD_IT_NEO4J_URI`, with `EDGEGUARD_IT_NEO4J_USER` and `EDGEGUARD_IT_NEO4J_PASSWORD`, names such a database, and they refuse a database that holds nodes they did not write), **Docker builds** of both images with **Trivy** image scans, and **pip-audit** — see [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
+CI names each integration test file on the pytest line of the `Run the integration tests` step in `.github/workflows/ci.yml`: add a new `tests/*_neo4j.py` there in the same pull request (`tests/test_campaign_shared_malware.py::test_ci_runs_every_integration_test` fails otherwise).
+
 ## Writing tests
 
 - **Nothing in the checkout.** Autouse fixtures in `tests/conftest.py` give every test its own baseline lock path (`EDGEGUARD_BASELINE_LOCK_PATH`), baseline checkpoint directory, pipeline lock path, state directory (`EDGEGUARD_STATE_DIR`), destructive-operations audit trail (`EDGEGUARD_DESTRUCTIVE_OPS_AUDIT_PATH`) and pipeline metrics file under pytest's temporary directory; a test of one of these paths sets its own. A test that reloads `baseline_checkpoint` or calls `monkeypatch.undo()` puts the checkpoint paths back into the checkout and fails at teardown; use `monkeypatch.context()` for a local undo. A run started with `PYTHONDONTWRITEBYTECODE=1` leaves no `__pycache__` in the checkout: a test that starts Python with an environment of its own keeps that variable in it, and one that starts Python with `-I`, which ignores the variable, turns bytecode off itself (`-B`); otherwise the child writes `__pycache__` next to the modules it imports from `src/` or `scripts/`.
@@ -46,10 +48,11 @@ If you run Airflow on the host (not only via repo `docker-compose.yml`), **do no
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — CI names each integration test file in its integration step; the guide says to add a new `tests/*_neo4j.py` there.
 - 2026-11-28 — Writing tests: a test that starts Python with an environment of its own keeps `PYTHONDONTWRITEBYTECODE=1`, and one that starts it with `-I` turns bytecode off itself, so a run with that variable leaves no `__pycache__` in the checkout.
 - 2026-11-28 — Writing tests: a test run that crosses midnight UTC passes; the guide names the functions through which the code reads a UTC day, how a test pins them, and the one test per function that runs it without the pin.
 - 2026-11-02 — Historical records: the Sprint 1 pages `docs/demo.html` and `docs/architecture_presentation.html` are listed with them. Writing tests: the per-test temporary paths of `tests/conftest.py`, the module helpers of `tests/stub_cleanup.py` and the file-order rule. CI runs the Neo4j integration tests (`tests/*_neo4j.py`), which skip locally without a throwaway database (the checklist named one integration test).

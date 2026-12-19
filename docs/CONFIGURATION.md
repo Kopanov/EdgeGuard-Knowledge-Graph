@@ -277,7 +277,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` | `8` | Hours before Airflow stops the `run_neo4j_sync` task (per attempt), whole hours from 1 to 22: a larger value uses 22, an invalid one 8, both with a warning. A full sync has to fit the 6 h of the baseline's `full_neo4j_sync`; below the duration of a full sync a requested `NEO4J_FULL_SYNC` fails every attempt of every run. The 68 h `dagrun_timeout` of `edgeguard_neo4j_sync` is derived from the default: above 12 h a run in which every task fails on all attempts exceeds the 68 h, which then cuts the late tasks; from 12 h on, a run whose successful attempt started after the next 02:00 UTC makes the next daily run skip. The threshold of `EdgeGuardNeo4jSyncStale` follows the limit (57 h at 8 h, 3 h more for each hour above 8): each attempt records its limit in `edgeguard_neo4j_sync_task_limit_seconds` when it starts |
 | `EDGEGUARD_NEO4J_READ_TIMEOUT` | `3600` | Transaction timeout of pipeline statements (s) |
 | `EDGEGUARD_MISP_DELETE_TIMEOUT_SEC` | `900` | Read timeout of one MISP event delete |
-| `EDGEGUARD_QUERY_PAUSE_SECONDS` | `0` | Pause between Neo4j chunks (at most 60) |
+| `EDGEGUARD_QUERY_PAUSE_SECONDS` | `0` | Pause between Neo4j chunks (at most 60); `docker-compose.yml` does not forward it |
 | `EDGEGUARD_DEBUG_GC` | unset | `gc.collect()` after each node chunk (diagnostics) |
 | `EDGEGUARD_SUBPROCESS_TAIL_LINES` | `2000` | Output lines kept from a subprocess step |
 
@@ -421,6 +421,7 @@ Set on the `airflow` service of `docker-compose.yml`; a pip-installed Airflow se
 | `EDGEGUARD_ENABLE_SLACK_ALERTS` | unset | Slack message on a collector failure |
 | `SLACK_WEBHOOK_URL` | unset | Webhook of those messages |
 | `NATS_URL` | unset | Address the `edgeguard doctor` NATS check probes |
+| `EDGEGUARD_PYMISP_DEBUG` | unset | `1`/`true`/`yes`: the `pymisp` logger follows the root level (its DEBUG lines hold whole MISP answers and the request headers with the API key; keep such logs private) |
 
 - On Compose, `PROMETHEUS_MULTIPROC_DIR` is `/opt/airflow/metrics_multiproc`: every task process writes its metrics there, and the `metrics` service aggregates and serves them on `127.0.0.1:8001`, binding `0.0.0.0` inside its container. A `.env` value of `EDGEGUARD_METRICS_HOST` does not reach that service.
 - The `metrics` service asks the airflow service's API server at `http://airflow:8082`, fixed in `docker-compose.yml`; the `AIRFLOW_WEBSERVER_URL` of `.env` names the port published on the host and does not reach that service. `EDGEGUARD_METRICS_AIRFLOW_HEALTH` is forwarded; `false`, `0`, `no` or `off` turns the Airflow health gauges off.
@@ -429,6 +430,7 @@ Set on the `airflow` service of `docker-compose.yml`; a pip-installed Airflow se
 - `AIRFLOW__SLACK__WEBHOOK_URL` is read like `SLACK_WEBHOOK_URL`.
 - Alertmanager reads its Slack webhook from `prometheus/secrets/slack_api_url`. Slack receives the critical alerts and the collector alerts, PagerDuty the circuit-breaker alerts, and the default e-mail receiver every other alert; the e-mail and PagerDuty receivers are placeholders in `prometheus/alertmanager.yml` ([PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md#alertmanager-notifications)).
 - `NATS_URL` is read only by `edgeguard doctor`; the NATS client library takes its servers as an argument.
+- Unset, the `pymisp` logger is pinned to WARNING, so a DEBUG root level does not write PyMISP's DEBUG lines. `docker-compose.yml` does not forward `EDGEGUARD_PYMISP_DEBUG`; set it in the environment of the process being debugged.
 
 ---
 
@@ -498,7 +500,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
-- 2026-12-19 — `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` (0.05; 0 = close, never delete; 1 = no cap; `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` read while it is unset) and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` (50), in "Relationship build": the removal guard of the link compiler (S2a), compared in exact decimal arithmetic; an invalid floor logs a warning; `docker-compose.yml` forwards both.
+- 2026-12-19 — `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` (0.05; 0 = close, never delete; 1 = no cap; `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` read while it is unset) and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` (50), in "Relationship build": the removal guard of the link compiler (S2a), compared in exact decimal arithmetic; an invalid floor logs a warning; `docker-compose.yml` forwards both. `EDGEGUARD_PYMISP_DEBUG` (unset), in "Monitoring and alerting": lifts the WARNING pin of the `pymisp` logger (it had no row). `EDGEGUARD_QUERY_PAUSE_SECONDS`: `docker-compose.yml` does not forward it.
 - 2026-12-03 — `EDGEGUARD_CISA_ICS_BASE_URL` and `EDGEGUARD_DEFAULT_TLP`: the CVE items of each CISA ICS advisory take its TLP label (amber when it has none, whatever `EDGEGUARD_DEFAULT_TLP` says), so a provider other than CISA's `white` folder keeps its restricted advisories restricted.
 - 2026-11-30 — `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` (0.05; 0 = no removal, 1 = no cap), in the new section "Relationship build": the share guard of the removal of OTX technique links no report states any more; `docker-compose.yml` forwards it.
 - 2026-11-28 — `EDGEGUARD_MAX_ENTRIES` and an explicit baseline limit on CISA ICS: reached at the end of an advisory, every item of the advisories read kept, and the advisories changed at or before the cursor not counted (the limit cut the last advisory's items after the cursor had passed them, and the advisory at the cursor used up the limit of every later run).

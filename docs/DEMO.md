@@ -318,8 +318,9 @@ curl -s -H "X-API-Key: $EDGEGUARD_API_KEY" \
     "$EDGEGUARD_API_BASE/stix/export/cve/<CVE id>" | jq '[.objects[].type] | group_by(.) | map({(.[0]): length}) | add'
 ```
 
-`object_type` is `indicator`, `actor`, `technique` or `cve`; `depth` (1 or 2) and `limit` (1–500)
-are query parameters. A CVE bundle holds the `vulnerability` and the indicators the graph links to
+`object_type` is `indicator`, `actor`, `technique`, `cve` or `report` (a report record reference such as
+`alienvault_otx:<pulse id>` or `cisa_ics:<advisory id>`, exact and case-sensitive, a report uuid or
+`report--<uuid>`); `depth` (1 or 2) and `limit` (1–500) are query parameters. A CVE bundle holds the `vulnerability` and the indicators the graph links to
 the CVE as named in the same OTX report, if any (`related-to`, `x_edgeguard_match_type` `otx_pulse`;
 at `depth=1` too), at depth 2 also the sectors it affects and the threat actors and malware a curated
 package says exploit it. A CVE without such a link has no indicator, and at `depth=1` its bundle holds
@@ -346,10 +347,11 @@ lines were written, how many keys were skipped (URL and IPv6 keys contain `:`) a
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The STIX step lists `report` as an export object type, with its identifier forms.
 - 2026-11-29 — Open links only: a link's `tlp` is the least level of its assertions, so a link that an open record or claim also asserts counts (a restricted curated claim set its level on the link).
 - 2026-11-29 — Alert enrichment and actor summary: open links only (no `tlp`, or white, clear or green); a restricted link or campaign adds no item and no count.
 - 2026-11-02 — Alert enrichment sample: `last_updated` takes per source its own date first (last-seen claim, else a report earlier than the MISP record time, else the first-seen claim, else the latest report; it named the last-seen claim, else the latest report), and `known_malware[].family` is null, as no writer sets `Malware.family` (it showed a family value).

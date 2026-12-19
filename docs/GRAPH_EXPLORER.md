@@ -96,8 +96,8 @@ the malware families and sector triangles the row below.
 ```cypher
 MATCH (i:Indicator)-[:INDICATES]->(m:Malware)
 // Both ends EdgeGuard-created or enriched; zone filter on the indicator; the link open.
-// Every writer (build_relationships, the MISP → Neo4j sync, the alert path)
-// creates (Indicator)-[:INDICATES]->(Malware), the direction matched here.
+// Both writers (build_relationships steps 9 / 9b and the MISP → Neo4j sync) create
+// (Indicator)-[:INDICATES]->(Malware), the direction matched here; the alert path only reads it.
 ```
 
 ### Actors
@@ -256,10 +256,11 @@ All Cytoscape.js styles are defined inline in the `cy` initialization. Node colo
 
 ---
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Malware view: the `INDICATES` writers are build steps 9 / 9b and the sync; the alert path only reads the link.
 - 2026-11-29 — A link's `tlp` is the least level of its assertions: a link that an open record or claim also asserts is drawn and counted (a restricted curated claim set its level on the link); one that only restricted records or claims assert is not.
 - 2026-11-29 — The views read open links only (no `tlp`, or white, clear or green); a restricted curated claim is neither drawn nor counted.
 - 2026-11-28 — CVE view: the description of the `:CVE` node, or of a `:Vulnerability` EdgeGuard created or enriched; no twin nodes.
