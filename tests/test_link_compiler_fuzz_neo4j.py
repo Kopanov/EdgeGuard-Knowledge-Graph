@@ -1467,6 +1467,46 @@ def test_a_corrupt_entry_reads_its_refs_red(client, raw_driver, monkeypatch, rec
         assert checks[name]["ok"] is not False, copy.deepcopy(checks[name])
 
 
+@pytest.mark.parametrize("corrupt", [True, False], ids=["a corrupt entry on d1", "control"])
+def test_a_forced_ref_never_explains_another_record_s_level_away(client, raw_driver, monkeypatch, corrupt):
+    """Indicator d0's one OTX record is red and carries pulses P1 and P2, both white; P1's report links d0 and cve0
+    (K7). The record is stricter than every report ref it carries, so it raises P1's ref to red (0.5.3, O-C10) and the
+    link is red. Indicator d1's OTX edge carries P2 only; a corrupt entry is then added beside its valid record, which
+    forces P2 red graph-wide (D3). P2's forced red is not P2's report level, so it does not explain d0's red record
+    away: P1 stays red, stored equals fresh, a second build writes 0 and the compiler's own check finds no defect.
+    Before (2026-12-19, S2c), the raise read P2 at its forced red, so P1 fell to white and the link opened."""
+    p1, p2 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1, "report_ids": [p1, p2]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p2})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    inputs.pulses[p2] = Pulse(p2, "white", indicators=[DOMAINS[1]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    ref1, ref2 = f"alienvault_otx:{p1}", f"alienvault_otx:{p2}"
+    (before,) = hist.own_links(raw_driver)[K7].values()
+    assert before.get("tlp") == "red" and before.get("restricted_refs") == [f"red|{ref1}"], before
+    if corrupt:
+        _cypher(
+            raw_driver,
+            "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+            "SET sf.record_tlps = sf.record_tlps + ['{not json']",
+            v=DOMAINS[1],
+        )
+    levels = client.read_link_levels()
+    assert levels.forced == ((ref2,) if corrupt else ())
+    assert levels.unforced_param() == ({ref2: ""} if corrupt else {}), "P2's node is white"
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K7].values()
+    assert link.get("tlp") == "red" and not link.get("source_refs"), link
+    assert link.get("restricted_refs") == [f"red|{ref1}"], link
+    assert hist.differing(hist.own_links(raw_driver, [K7]), hist.fresh_links(client, [K7])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K7, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
 def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkeypatch):
     """Pulse P names turla alone, and the only several-actor evidence for it is indicator d1's ``sap`` mark; that
     entry is corrupted. The corrupt edge's pulses count as naming several actors, in the compiler's read and in check

@@ -967,12 +967,16 @@ class LinkLevels(NamedTuple):
     ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level.
     ``forced`` (2026-12-19, S2c, owner decision): the refs of the item edges that hold an entry the read could not
     parse (the tolerant read of ``missing_refs_query``); they read at ``MALFORMED_REF_LEVEL`` on every link of every
-    kind that cites them."""
+    kind that cites them.
+    ``found`` (2026-12-19, S2c): the refs the read found without a report node (``missing`` before the refs of
+    ``forced`` joined it; None when not known), so ``unforced_param`` can tell a forced ref without a node from one
+    whose node is white."""
 
     levels: Dict[str, str]
     missing: Dict[str, List[str]]
     feeds_without_nodes: Tuple[str, ...]
     forced: Tuple[str, ...] = ()
+    found: Optional[Tuple[str, ...]] = None
 
     def as_param(self) -> Dict[str, str]:
         """The ``$link_levels`` parameter: ``levels``, ``"amber"`` for every missing ref without a node (0.5.3) and
@@ -984,6 +988,16 @@ class LinkLevels(NamedTuple):
         for ref in self.forced:
             out[ref] = MALFORMED_REF_LEVEL
         return out
+
+    def unforced_param(self) -> Dict[str, str]:
+        """The ``$link_unforced`` parameter (2026-12-19, S2c): for every ref of ``forced``, the level ``as_param``
+        would give it if no entry were corrupt: its report node's level, amber for a ref the read found without a
+        node (``found``), else ``""`` (white, or, for a feed without report nodes, the carrying record's level). A
+        record's level is raised to a ref it carries only when no other report ref it carries explains it (0.5.3,
+        O-C10, ``link_kinds._raised``); that test reads the other refs through this map, so a ref forced red by a
+        corrupt entry on some other edge never explains a record's level away and so never opens a link."""
+        found = set(self.found or ())
+        return {ref: self.levels.get(ref) or (UNKNOWN_TLP_GATES_AS if ref in found else "") for ref in self.forced}
 
 
 EMPTY_LINK_LEVELS = LinkLevels({}, {}, ())
@@ -999,6 +1013,7 @@ def load_link_levels(run: Run) -> LinkLevels:
     with_nodes = [feed for feed in REPORT_FEEDS if counts.get(feed, 0) > 0]
     missing: Dict[str, List[str]] = {}
     forced_all: set = set()
+    found: set = set()
     for feed in with_nodes:
         refs: List[str] = []
         try:
@@ -1015,6 +1030,7 @@ def load_link_levels(run: Run) -> LinkLevels:
             forced_all.update(forced)
             note_malformed_entries("levels map", skipped, feed=feed, refs=len(forced))
         for record in records:
+            found.update(str(x) for x in (record.get("refs") or []) if x)
             refs.extend(str(x) for x in (record.get("refs") or []) if x)
         missing[feed] = sorted(set(refs))
     levels: Dict[str, str] = {}
@@ -1022,9 +1038,8 @@ def load_link_levels(run: Run) -> LinkLevels:
         ref = record.get("record_ref")
         if isinstance(ref, str) and ref:
             levels[ref] = level_of(record.get("tlp"))
-    return LinkLevels(
-        levels, missing, tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes), tuple(sorted(forced_all))
-    )
+    bare = tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes)
+    return LinkLevels(levels, missing, bare, tuple(sorted(forced_all)), tuple(sorted(found)))
 
 
 # --------------------------------------------------------------------------- #

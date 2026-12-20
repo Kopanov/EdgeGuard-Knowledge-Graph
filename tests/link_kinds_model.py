@@ -209,15 +209,24 @@ def ord_of(level: Any) -> int:
 
 @dataclass
 class Levels:
-    """The levels map of the pass as the compile reads it: ``link_levels`` (ref -> level) and the report feeds
-    without report nodes."""
+    """The levels map of the pass as the compile reads it: ``link_levels`` (ref -> level), the report feeds without
+    report nodes and (2026-12-19, S2c) ``unforced``, the level of each ref forced red without the forcing (``""``:
+    none; ``link_tlp.LinkLevels.unforced_param``)."""
 
     link_levels: Mapping[str, str]
     bare_feeds: Tuple[str, ...] = ()
+    unforced: Mapping[str, str] = field(default_factory=dict)
 
-    def map_ord(self, ref: str, record_ord: int) -> int:
-        if ref in self.link_levels:
-            return ord_of(self.link_levels[ref])
+    @classmethod
+    def of(cls, lv: link_tlp.LinkLevels) -> "Levels":
+        return cls(lv.as_param(), lv.feeds_without_nodes, lv.unforced_param())
+
+    def map_ord(self, ref: str, record_ord: int, unforced: bool = False) -> int:
+        level = self.link_levels.get(ref)
+        if unforced and ref in self.unforced:
+            level = self.unforced[ref] or None
+        if level is not None:
+            return ord_of(level)
         if ref.split(":")[0] in self.bare_feeds:
             return record_ord
         return 0
@@ -226,7 +235,9 @@ class Levels:
         lo = ord_of(rec.get("l"))
         if rec.get("x"):
             return max(m, lo, AMBER)
-        others = [self.map_ord(s, lo) for s in rec.get("r") or [] if s != key and link_tlp.is_report_ref(s)]
+        others = [
+            self.map_ord(s, lo, unforced=True) for s in rec.get("r") or [] if s != key and link_tlp.is_report_ref(s)
+        ]
         return lo if lo > max([m] + others) else m
 
 

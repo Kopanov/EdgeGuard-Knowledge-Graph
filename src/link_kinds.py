@@ -168,12 +168,24 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
     )
 
 
-def _map_ord(ref: str, record_ord: str, p: str) -> str:
+def _map_ord(ref: str, record_ord: str, p: str, unforced: bool = False) -> str:
     """Cypher: the map level (0.5.3) of the report ref *ref*, as a level position: its level in ``$link_levels``;
-    else the record's (*record_ord*) when its feed has no report node; else white."""
+    else the record's (*record_ord*) when its feed has no report node; else white. *unforced* (2026-12-19, S2c): a ref
+    forced red by a corrupt entry (D3) reads at its level without the forcing (``$link_unforced``,
+    ``link_tlp.LinkLevels.unforced_param``; ``""`` as no level)."""
+    if not unforced:
+        return (
+            f"CASE WHEN $link_levels[{ref}] IS NOT NULL THEN {level_ord(f'$link_levels[{ref}]', p + 'm')} "
+            f'WHEN split({ref}, ":")[0] IN $link_bare_feeds THEN {record_ord} ELSE 0 END'
+        )
+    u = f"{p}u"
+    level = (
+        f"CASE WHEN $link_unforced[{ref}] IS NULL THEN $link_levels[{ref}] "
+        f'WHEN $link_unforced[{ref}] = "" THEN null ELSE $link_unforced[{ref}] END'
+    )
     return (
-        f"CASE WHEN $link_levels[{ref}] IS NOT NULL THEN {level_ord(f'$link_levels[{ref}]', p + 'm')} "
-        f'WHEN split({ref}, ":")[0] IN $link_bare_feeds THEN {record_ord} ELSE 0 END'
+        f"[{u} IN [{level}] | CASE WHEN {u} IS NOT NULL THEN {level_ord(u, p + 'm')} "
+        f'WHEN split({ref}, ":")[0] IN $link_bare_feeds THEN {record_ord} ELSE 0 END][0]'
     )
 
 
@@ -181,11 +193,13 @@ def _raised(record: str, key: str, m_ord: str, p: str) -> str:
     """Cypher: the level position of the R ref *key* (map level *m_ord*) as the record (or fact) *record* that carries
     it raises it (0.5.3, O-C10): at least amber and at least the record's level when the record is closed; the
     record's level when it is stricter than the map level of every report ref the record carries (*key* at
-    *m_ord*); else *m_ord*."""
+    *m_ord*); else *m_ord*. 2026-12-19 (S2c): the other refs are read at their level without D3's forcing
+    (``_map_ord`` *unforced*): a ref forced red by a corrupt entry on another edge says nothing of this record's
+    level, so it never explains it away (the forced ref itself still reads red through its own map level)."""
     lo = f"{p}lo"
     others = (
         f"[{p}s IN {record}.r WHERE {p}s <> {key} AND {is_report_ref(p + 's', p + 'q')} "
-        f"| {_map_ord(p + 's', lo, p + 'o')}]"
+        f"| {_map_ord(p + 's', lo, p + 'o', unforced=True)}]"
     )
     return (
         f"[{lo} IN [{level_ord(record + '.l', p + 'l')}] | "

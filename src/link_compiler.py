@@ -812,7 +812,8 @@ def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
 def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
     """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map), ``link_bare_feeds``
     (the report feeds without report nodes, whose refs keep their record's level, 0.5.3; from a ``LinkLevels``, else
-    as passed, else none), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
+    as passed, else none), ``link_unforced`` (``LinkLevels.unforced_param``, else as passed, else none; 2026-12-19,
+    S2c), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
     ``t``: a generator names no feed link type, 0.5.1; 2026-12-19, S2b)."""
     out = dict(params)
     levels = out.get("link_levels")
@@ -821,7 +822,9 @@ def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(levels, link_tlp.LinkLevels):
         out["link_levels"] = levels.as_param()
         out["link_bare_feeds"] = list(levels.feeds_without_nodes)
+        out["link_unforced"] = levels.unforced_param()
     out.setdefault("link_bare_feeds", [])
+    out.setdefault("link_unforced", {})
     out.setdefault("entry_re", None)  # every entry parsed; ``_run_entries`` reads a failed batch again without them
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
     out["link_type"] = spec.rel_type

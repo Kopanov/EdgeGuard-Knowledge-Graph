@@ -100,7 +100,7 @@ def params(client) -> Dict[str, Any]:
 
 def levels(client) -> mdl.Levels:
     lv = client.read_link_levels()
-    return mdl.Levels(lv.as_param(), lv.feeds_without_nodes)
+    return mdl.Levels.of(lv)
 
 
 def compile_(client, kind: link_tlp.Kind, **kw: Any) -> lc.CompileResult:

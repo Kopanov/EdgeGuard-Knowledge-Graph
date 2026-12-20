@@ -285,9 +285,11 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
         defects.add("missing_keys")
     try:
         canonical = encode(obj) == text
-    except RecursionError:
+    except (RecursionError, ValueError):
         # The parser and the encoder have separate nesting limits (on Python 3.12 the encoder still writes the deepest
         # object the parser reads, but that is not promised): an entry the encoder cannot write is not its output.
+        # 2026-12-19 (S2c): nor is one holding a number the parser reads as infinity (``1e400``), which ``encode``
+        # refuses (``ValueError``): a defect of the entry, not an error that stops check 18f.
         canonical = False
     if not canonical:
         defects.add("not_canonical")

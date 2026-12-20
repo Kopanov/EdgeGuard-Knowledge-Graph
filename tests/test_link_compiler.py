@@ -633,6 +633,7 @@ def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, mo
     assert {"lc_close_lost" in p for p in others} == {True, False}, "plan and compile statements"
     for p in others:
         assert p["link_levels"] == want and p["stating_join"] is True
+        assert p["link_unforced"] == {}, "no ref is forced (2026-12-19, S2c)"
 
 
 def test_no_levels_map_is_a_plan_failure(kind):

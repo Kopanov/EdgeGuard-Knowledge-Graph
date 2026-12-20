@@ -456,6 +456,13 @@ class TestEntryRules:
         if unknown:
             assert link_tlp.level_of(level) == "amber"
 
+    def test_a_number_read_as_infinity_is_a_defect_not_an_error(self):
+        # 2026-12-19 (S2c): ``1e400`` parses (as infinity) but ``encode`` refuses it: not canonical, and 18f goes on
+        text = lr.encode(_record(UUID))[:-1] + ',"zz":1e400}'
+        defects, obj = lr.entry_defects(text, lr.RECORD_TLPS)
+        assert obj is not None and "not_canonical" in defects and "unparsable" not in defects
+        assert lr.list_defects([text], lr.RECORD_TLPS)["defects"].get("not_canonical") == 1
+
     def test_size_bounds(self):
         many = sorted(lr.encode(_record(f"1/{i}")) for i in range(lr.LARGE_LIST_ENTRIES + 1))
         out = lr.list_defects(many, lr.RECORD_TLPS)

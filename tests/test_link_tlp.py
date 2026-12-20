@@ -224,6 +224,20 @@ class TestLevelsMap:
         levels = link_tlp.LinkLevels({"alienvault_otx:g": "green"}, {"alienvault_otx": ["alienvault_otx:m"]}, ())
         assert levels.forced == ()
         assert levels.as_param() == {"alienvault_otx:g": "green", "alienvault_otx:m": "amber"}
+        assert levels.unforced_param() == {}
+
+    @pytest.mark.parametrize(
+        "node_level, found, unforced",
+        [(None, True, "amber"), ("white", False, ""), ("green", False, "green"), ("red", False, "red")],
+    )
+    def test_unforced_param_gives_a_forced_ref_its_level_without_the_forcing(self, node_level, found, unforced):
+        """2026-12-19 (S2c): a forced ref reads red (``as_param``); the O-C10 raise reads the record's other refs
+        without the forcing (``unforced_param``): its node's level, amber for a ref found without a node, else ""."""
+        ref = "alienvault_otx:f"
+        stored = {} if node_level in (None, "white") else {ref: node_level}
+        levels = link_tlp.LinkLevels(stored, {"alienvault_otx": [ref]}, (), (ref,), (ref,) if found else ())
+        assert levels.as_param()[ref] == "red"
+        assert levels.unforced_param() == {ref: unforced}
 
     def test_the_statements_project_refs_and_levels_only(self):
         for query in [link_tlp.LEVELS_QUERY, link_tlp.FEEDS_WITH_NODES_QUERY, link_tlp.CHANGED_QUERY]:

@@ -297,7 +297,7 @@ def python_expected(client, world: World, partners: List[Tuple[link_tlp.Kind, st
     """The Python model's links: each generator's model (``link_kinds_model``), then ``link_tlp.derive``; the pairs a
     partner link holds left out."""
     lv = client.read_link_levels()
-    levels = mdl.Levels(lv.as_param(), lv.feeds_without_nodes)
+    levels = mdl.Levels.of(lv)
     try:
         reference = load_canonical_reference()
     except ReferenceUnavailable:  # pragma: no cover - the repository ships the reference
