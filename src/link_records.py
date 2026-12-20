@@ -211,9 +211,10 @@ def _entry_form() -> str:
 # check 18f, ``not_entry_form``): the readers parse the entries of the entry form only, so whether an entry is skipped
 # never depends on which other entries a read meets. The form does not check a value's type against its key's: an entry
 # of the form whose value has another type (check 18f's ``wrong_type``, such as a list ``e``) is parsed, and a statement
-# that reads that value as text fails. A corrupt entry is skipped and counted, and the refs of the edges that hold one
-# read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that no such
-# edge carries reads as missing, amber).
+# that reads a list value as text, or sorts a number, ``true``, ``false`` or ``null`` with texts, fails (a number,
+# ``true`` or ``false`` read as text reads as its text). A corrupt entry is skipped and counted, and the refs of the
+# edges that hold one read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a
+# report node that no such edge carries reads as missing, amber).
 ENTRY_FORM = _entry_form()
 _ENTRY_FORM = re.compile(ENTRY_FORM)
 # 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost
