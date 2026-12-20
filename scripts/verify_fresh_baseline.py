@@ -2376,7 +2376,8 @@ def link_inputs_verdict(
     ``link_records.ENTRY_FORM`` (``not_entry_form``, 2026-12-19, S2c: the entry the link compiler skips as corrupt);
     two entries of one record on an edge, two facts with one identity; one record in the ``record_tlps`` of two item
     edges of a node; any entry on a report node's edge, ``record_tlps`` on a curated claim edge. Counted, not defects:
-    an unknown level (it reads as amber), a closed entry (``x``), a list above 512 entries (``link_inputs_large``).
+    an unknown level (it reads as amber), a closed entry (an ``x`` present and not ``false``,
+    ``link_records.is_closed_entry``; 2026-12-20), a list above 512 entries (``link_inputs_large``).
     Fails on a defect, a missing count or pages that do not hold the counted edges; informational ("not exercised")
     when no edge carries either list. Counts and node uuids only."""
     edges = _count(count, "edges")

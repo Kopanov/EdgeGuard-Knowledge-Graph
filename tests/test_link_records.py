@@ -444,6 +444,32 @@ class TestEntryRules:
         out = lr.list_defects(sorted([odd, closed]), lr.RECORD_TLPS)
         assert out["defects"] == {} and out["unknown_levels"] == 1 and out["closed_entries"] == 1
 
+    # 2026-12-20 (owner decision): an x that is present and not the boolean false reads as closed (a JSON null too);
+    # an absent x and "x":false do not. Check 18f still reports every x that is not true (bad_x).
+    @pytest.mark.parametrize(
+        "x, closed",
+        [(True, True), ("true", True), (1, True), (0, True), ("false", True), ([], True), (None, True), (False, False)],
+        ids=["true", "text true", "1", "0", "text false", "list", "null", "false"],
+    )
+    def test_an_x_present_and_not_false_reads_closed(self, x, closed):
+        text = lr.encode(_record(UUID, x=x))
+        assert lr.has_entry_form(text)
+        obj = lr.decode(text)
+        assert obj is not None and lr.is_closed_entry(obj) is closed
+        out = lr.list_defects([text], lr.RECORD_TLPS)
+        assert out["closed_entries"] == (1 if closed else 0)
+        assert ("bad_x" in out["defects"]) is (x is not True)
+
+    def test_an_absent_x_does_not_read_closed(self):
+        obj = lr.decode(lr.encode(_record(UUID)))
+        assert obj is not None and lr.is_closed_entry(obj) is False
+        assert lr.list_defects([lr.encode(_record(UUID))], lr.RECORD_TLPS)["closed_entries"] == 0
+
+    def test_the_cypher_rule_reads_the_key_and_any_value_but_false(self):
+        # the Cypher form of is_closed_entry: the key's presence (a null value included) and no false; the live
+        # tests run it (test_link_compiler_fuzz_neo4j, a record's x)
+        assert lr.cypher_entry_closed("m") == '("x" IN keys(m) AND NOT coalesce(m.x = false, false))'
+
     @pytest.mark.parametrize(
         "level, unknown",
         [("white", 0), ("tlp:white", 0), ("TLP:RED", 0), (" Green ", 0), ("tlp:bogus", 1), ("purple", 1), ("", 1)],

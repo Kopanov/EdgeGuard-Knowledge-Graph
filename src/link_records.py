@@ -59,8 +59,10 @@ __all__ = [
     "fact_inputs",
     "fact_prefix",
     "cypher_entries_of_form",
+    "cypher_entry_closed",
     "cypher_entry_of_form",
     "has_entry_form",
+    "is_closed_entry",
     "is_record_key",
     "is_uuid_key",
     "list_defects",
@@ -353,6 +355,23 @@ def fact_identity(fact: Mapping[str, Any]) -> Tuple[Any, ...]:
     return base
 
 
+# 2026-12-20 (owner decision): when a record entry reads as closed. A guard writes ``"x":true`` (build spec 0.2.2), but
+# any ``x`` that is present and not the boolean ``false`` reads as closed: ``"true"``, ``1``, ``"false"`` as text, a
+# list and ``null`` alike, as a level that is no known level reads as amber. An absent ``x`` and ``"x":false`` read as
+# not closed. Every reader applies this one rule (``is_closed_entry`` in Python, ``cypher_entry_closed`` in Cypher:
+# the link compiler's records and pair table, check 18f's count of closed entries); check 18f still reports every
+# ``x`` that is not ``true`` (``bad_x``).
+def is_closed_entry(obj: Mapping[str, Any]) -> bool:
+    """Whether the parsed record entry *obj* reads as closed: it holds ``x`` and its value is not ``false``."""
+    return "x" in obj and obj["x"] is not False
+
+
+def cypher_entry_closed(entry: str) -> str:
+    """Cypher boolean: whether the parsed record entry *entry* (a map, ``apoc.convert.fromJsonMap``) reads as closed,
+    as ``is_closed_entry`` says: it holds ``x`` (a JSON ``null`` included) and its value is not ``false``."""
+    return f'("x" IN keys({entry}) AND NOT coalesce({entry}.x = false, false))'
+
+
 def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[str, Any]]]:
     """The defects of one entry of *list_name* (``RECORD_TLPS`` or ``LINK_FACTS``), and its object when it parses.
 
@@ -450,7 +469,8 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
     defects of ``entry_defects``. ``record_keys``: the record keys of a ``record_tlps`` list. ``large``: above
     ``LARGE_LIST_ENTRIES`` entries (counted, not a defect). ``unknown_levels`` (an ``l`` of no known level as
     ``link_tlp.level_of`` reads it, case and a ``tlp:`` prefix ignored: it reads as amber) and ``closed_entries``
-    (``x`` true) are counted, not defects."""
+    (an entry that reads as closed, ``is_closed_entry``: an ``x`` present and not ``false``; 2026-12-20) are counted,
+    not defects."""
     out: Dict[str, Any] = {
         "defects": {},
         "entries": 0,
@@ -491,7 +511,7 @@ def list_defects(value: Any, list_name: str) -> Dict[str, Any]:
         level = obj.get("l")
         if level is not None and tlp_level(level) is None:
             out["unknown_levels"] += 1
-        if obj.get("x") is True:
+        if is_closed_entry(obj):
             out["closed_entries"] += 1
         key = obj.get("a") if list_name == RECORD_TLPS else fact_identity(obj)
         try:

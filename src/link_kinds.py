@@ -48,14 +48,14 @@ malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decis
 
 Levels (0.5.3): an R ref takes its map level (``$link_levels``; white for a report node at white; the record's level
 for a feed without report nodes, ``$link_bare_feeds``). A record or fact raises a ref it carries to its own level
-when that is stricter than the map level of every report ref it carries, and to at least amber when it is closed
-(``x``); for a report join the records on either end that carry the joined ref raise it (O-C10). Records are the
-``record_tlps`` entries of the node's item edges; an item edge without entries and without facts (a graph written
-before S1) is read as one record per ref at the edge's level, a null level as amber (0.2.4, GAP-17). A record entry a
-read skips (not of the entry form, ``link_records.has_entry_form``) reads as a closed record at
-``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its edge's refs and states nothing (2026-12-19, S2c): a pair
-without a pulse id whose malware or actor holds one on its OTX edge, and a report join whose end holds one on an edge
-that carries the joined ref, read red.
+when that is stricter than the map level of every report ref it carries, and to at least amber when it is closed (an
+``x`` present and not ``false``, ``link_records.is_closed_entry``; 2026-12-20); for a report join the records on either
+end that carry the joined ref raise it (O-C10). Records are the ``record_tlps`` entries of the node's item edges; an
+item edge without entries and without facts (a graph written before S1) is read as one record per ref at the edge's
+level, a null level as amber (0.2.4, GAP-17). A record entry a read skips (not of the entry form,
+``link_records.has_entry_form``) reads as a closed record at ``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its
+edge's refs and states nothing (2026-12-19, S2c): a pair without a pulse id whose malware or actor holds one on its OTX
+edge, and a report join whose end holds one on an edge that carries the joined ref, read red.
 
 Start nodes by identity (S2-16): every generator reads the start node the compiler binds by element id, its own item
 edges and its own report links; no generator, fact match or lookup finds an Indicator by its value.
@@ -86,7 +86,7 @@ from canonical_threat_actors import (
     several_actor_reports,
 )
 from family_resolution import CYPHER_MALWARE_NAMES_READ, resolve_feed_families
-from link_records import ENTRY_PARAMS, cypher_entries_of_form, cypher_entry_of_form
+from link_records import ENTRY_PARAMS, cypher_entries_of_form, cypher_entry_closed, cypher_entry_of_form
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
@@ -142,10 +142,11 @@ _WHITE_RANK = TLP_RANK["white"]
 
 def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
-    r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed,
-    its event as a list, its family label (``mf``, or null) and its pulse families (``pf``, a list); an item edge
-    with neither list (a graph written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's
-    level (null as amber) with the edge's events and no family. A curated edge (facts only) gives none. *p*
+    r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
+    (an ``x`` present and not ``false``, ``link_records.cypher_entry_closed``; 2026-12-20), its event as a list, its
+    family label (``mf``, or null) and its pulse families (``pf``, a list); an item edge with neither list (a graph
+    written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's level (null as amber) with the
+    edge's events and no family. A curated edge (facts only) gives none. *p*
     prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
     holds it are parsed (a filter before the parse: the caller still tests the parsed refs). S2c, follow-up b: only
     the entries of ``link_records.ENTRY_FORM`` are parsed (``cypher_entries_of_form``, matched once per edge), and an
@@ -158,7 +159,7 @@ def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[s
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
     entry = (
         f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, "
-        f"r: {native_as_list(f'{p}m.r')}, x: coalesce({p}m.x = true, false), "
+        f"r: {native_as_list(f'{p}m.r')}, x: {cypher_entry_closed(p + 'm')}, "
         f"es: CASE WHEN {p}m.e IS NULL THEN [] ELSE [toString({p}m.e)] END, "
         f"mf: {p}m.mf, pf: {native_as_list(f'{p}m.pf')}}}][0]"
     )
@@ -495,7 +496,7 @@ def pair_table_query() -> str:
         "RETURN elementId(m) AS malware, elementId(a) AS actor, elementId(i) AS indicator, pid, toString(rec.a) AS rec, "
         "toString(rec.e) AS e, "
         "rec.l AS l, [x IN " + native_as_list("rec.r") + " WHERE x IS NOT NULL | toString(x)] AS r, "
-        "coalesce(rec.x = true, false) AS x, rp IS NOT NULL AS has_report, "
+        f"{cypher_entry_closed('rec')} AS x, rp IS NOT NULL AS has_report, "
         "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
         + native_as_list("rp.misp_event_ids")
         + " WHERE v IS NOT NULL | toString(v)] END AS report_events"

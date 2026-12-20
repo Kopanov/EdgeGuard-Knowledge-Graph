@@ -3,7 +3,8 @@ the prototype's ``design/proto/model_test.py``).
 
 Each scenario draws a random world of the three compiled kinds (``link_tlp.COMPILED_KINDS``: K5 ``ATTRIBUTED_TO``
 Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX,
-ThreatFox and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, closed entries) and
+ThreatFox and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any
+value: one present and not ``false`` reads as closed, 2026-12-20) and
 tag facts, entries not of the entry form on some OTX edges (2026-12-20: ``CORRUPT``, planted and removed by the
 history too), OTX report nodes at every level with their report links, and a ref without a report node. It writes the
 world, builds it once, then runs a random history. Every step is a sync (records re-tagged or re-referenced, entries
@@ -79,6 +80,9 @@ CORRUPT = [
     '{"a":"9/zz2","e":"62","l":"white","pp":["fam-q1::actor-q1"],"r":[],"zz":{"q":1}}',
 ]
 assert not any(link_records.has_entry_form(x) for x in CORRUPT)
+# The values of a record's ``x`` (2026-12-20, owner decision): ``true`` as a guard writes it, the others as a hand edit
+# leaves them; every one but ``false`` reads as closed (``link_records.is_closed_entry``).
+X_VALUES = [True, True, "true", 1, "false", False, None]
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +114,7 @@ def client(raw_driver, monkeypatch):
 
 
 def _record(rng: random.Random, label: str) -> Dict[str, Any]:
-    extra: Dict[str, Any] = {"x": True} if rng.random() < 0.1 else {}
+    extra: Dict[str, Any] = {"x": rng.choice(X_VALUES)} if rng.random() < 0.1 else {}
     refs = rng.sample(REFS, rng.randint(0, 2))
     if label == "ThreatActor":
         refs = refs[:1]
@@ -233,7 +237,7 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
         if rng.random() < 0.7:
             rec.pop("x", None)
         else:
-            rec["x"] = True
+            rec["x"] = rng.choice(X_VALUES)
     elif op == "refs":
         rec["r"] = rng.sample(["threatfox:1"] if edge.feed == TF else REFS, rng.randint(0, 1 if edge.feed == TF else 2))
     else:

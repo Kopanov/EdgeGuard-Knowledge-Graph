@@ -1609,6 +1609,85 @@ def test_a_corrupt_entry_on_a_node_s_own_record_leaves_a_pair_with_a_pulse_id(cl
 
 
 # --------------------------------------------------------------------------- #
+# A record's x (2026-12-20, owner decision): an x that is present and not false reads as closed
+# --------------------------------------------------------------------------- #
+
+_NO_X = object()  # the entry as the sync writes it: no x
+X_CASES = [(_NO_X, False), (False, False), (True, True), ("true", True), (1, True), ("false", True), (None, True)]
+X_IDS = ["absent", "false", "true", "text true", "1", "text false", "null"]
+
+
+def _with_x(raw_driver, label: str, key: str, value: str, x: Any) -> str:
+    """The one OTX entry of the node, with *x* written into it (as ``encode`` writes it: still of the entry form)."""
+    import link_records
+
+    (entry,) = _entries(raw_driver, label, key, value, "alienvault_otx")
+    if x is _NO_X:
+        return entry
+    text = link_records.encode({**json.loads(entry), "x": x})
+    assert link_records.has_entry_form(text)
+    _set_entries(raw_driver, label, key, value, "alienvault_otx", [text])
+    return text
+
+
+def _x_read(client, raw_driver, monkeypatch, kind: link_tlp.Kind, ref: str, x: Any, closed: bool) -> None:
+    """After a build: the one link of *kind* is closed (amber: a closed record raises its ref to at least amber,
+    0.5.3) or open (*ref* in ``source_refs``); stored equals fresh and 18e finds no defect; 18f reports an ``x`` that
+    is not ``true`` (``bad_x``) and counts the closed entry."""
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[kind].values()
+    if closed:
+        assert link.get("tlp") == "amber" and not link.get("source_refs"), link
+        assert link.get("restricted_refs") == [f"amber|{ref}"], link
+    else:
+        assert not link.get("tlp") and link.get("source_refs") == [ref], link
+    assert hist.differing(hist.own_links(raw_driver, [kind]), hist.fresh_links(client, [kind])) == {}
+    check = lc.check_kind(client, kind, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check18f,) = rep.checks
+    assert check18f["detail"].get("bad_x", 0) == (0 if x is _NO_X or x is True else 1), copy.deepcopy(check18f)
+    assert check18f["detail"].get("closed_entries") == int(closed), copy.deepcopy(check18f)
+
+
+@pytest.mark.parametrize("x, closed", X_CASES, ids=X_IDS)
+def test_a_record_s_x_present_and_not_false_reads_closed_in_a_report_join(client, raw_driver, monkeypatch, x, closed):
+    """Indicator d0's white OTX record in white pulse P, which names cve0 (a K7 report join), gets an ``x``. Any
+    ``x`` that is present and not the boolean ``false`` reads as closed (owner decision 2026-12-20), so it raises
+    P's ref to amber: ``true`` as a guard writes it, and ``"true"``, ``1``, ``"false"`` as text and ``null`` alike.
+    An absent ``x`` and ``"x":false`` leave the link open. Before, only ``true`` read as closed, so the other values
+    opened the link."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _with_x(raw_driver, "Indicator", "value", DOMAINS[0], x)
+    _x_read(client, raw_driver, monkeypatch, K7, f"alienvault_otx:{p}", x, closed)
+
+
+@pytest.mark.parametrize("x, closed", X_CASES, ids=X_IDS)
+def test_a_record_s_x_present_and_not_false_reads_closed_in_the_pair_table(client, raw_driver, monkeypatch, x, closed):
+    """Indicator d0's white OTX record states the pair fuzzfam-a::turla in white pulse P1 (K5's pair table, a pair
+    with a pulse id) and gets an ``x``: the carrying record is closed by the same rule as in a report join, so the
+    attribution is amber, or open when ``x`` is absent or ``false``."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _with_x(raw_driver, "Indicator", "value", DOMAINS[0], x)
+    _x_read(client, raw_driver, monkeypatch, K5, f"alienvault_otx:{p1}", x, closed)
+
+
+# --------------------------------------------------------------------------- #
 # One rule of a corrupt entry (2026-12-19, S2c): not of ``link_records.ENTRY_FORM``, in every reader and every pass
 # --------------------------------------------------------------------------- #
 

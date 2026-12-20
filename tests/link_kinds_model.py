@@ -124,11 +124,12 @@ def fact(t: str, to: str, k: str, feed: str, level: str, e: str, r: Iterable[str
 
 
 def _entry(rec: Mapping[str, Any]) -> str:
-    """The ``record_tlps`` entry of *rec*; ``x`` (a closed entry, S4-4) added as the encoding writes it, since no
-    writer sets it yet."""
+    """The ``record_tlps`` entry of *rec*; its ``x`` (a closed entry, S4-4), any value, added as the encoding writes
+    it, since no writer sets it yet (2026-12-20: an ``x`` present and not ``false`` reads as closed,
+    ``link_records.is_closed_entry``)."""
     entry = link_records.record_entry(rec)
-    if rec.get("x") is True:
-        entry = link_records.encode({**json.loads(entry), "x": True})
+    if "x" in rec:
+        entry = link_records.encode({**json.loads(entry), "x": rec["x"]})
     return entry
 
 
@@ -263,7 +264,8 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
             continue
         if e.records is not None or e.corrupt:
             for x in e.records or []:
-                out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": x.get("x") is True})
+                closed = link_records.is_closed_entry(x)
+                out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": closed})
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
             if skips_entries(e):
                 out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
@@ -425,7 +427,7 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                             "e": str(rec["e"]),
                             "l": rec["l"],
                             "r": sorted(set(rec.get("r") or [])),
-                            "x": rec.get("x") is True,
+                            "x": link_records.is_closed_entry(rec),
                             "has_report": rp is not None,
                             "report_events": [str(v) for v in rp.events] if rp else [],
                         }
