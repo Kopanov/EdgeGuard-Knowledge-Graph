@@ -180,9 +180,18 @@ CASES = {
 }
 
 
-def _build_pair(client, raw_driver, case: str):
+def _record3(stated: bool = False) -> Dict[str, Any]:
+    """The folded node's own OTX record (white, the highest event); with *stated* it states its zone (``sz``, ``sr``)."""
+    extra: Dict[str, Any] = {"z": ["finance"]}
+    if stated:
+        extra.update(sz=["finance"], sr=[f"finance|{W}"])
+    return _record(3, "510", "white", [W], **extra)
+
+
+def _build_pair(client, raw_driver, case: str, stated: bool = False):
     """Both nodes with OTX edges (records and tag facts) and curated claim edges, written by S1b's writers. The
-    record 9 sits on both nodes' OTX edges (one stale entry of a value written to two nodes): the merge keeps one."""
+    record 9 sits on both nodes' OTX edges (one stale entry of a value written to two nodes): the merge keeps one.
+    *stated*: the folded node's record 3 states its zone (``_record3``)."""
     label, canonical, duplicate, attack = CASES[case]
     _write(
         client,
@@ -200,7 +209,7 @@ def _build_pair(client, raw_driver, case: str):
         "alienvault_otx",
     )
     # the folded node's OTX records: its own (white, the highest event) and the shared record 9
-    otx_duplicate = [_record(3, "510", "white", [W], z=["finance"]), _record(9, "509", "white", [W])]
+    otx_duplicate = [_record3(stated), _record(9, "509", "white", [W])]
     _write(
         client,
         raw_driver,
@@ -311,9 +320,10 @@ def test_a_merge_skips_an_entry_not_of_the_form_and_reads_its_edge_red(client, r
     # writers do. The folded node's OTX record 3 (white) and its claim fact are replaced by an entry not of the form:
     # one that does not parse (it failed the whole merge batch) or one with a repeated "l":"white" after its own red
     # (APOC keeps the last, so it loosened the merged edge to white). The merge goes ahead; each edge holding such an
-    # entry is red and keeps the refs, events and zones it held besides those of its other entries.
-    label, canonical, duplicate, _records = _build_pair(client, raw_driver, case)
-    record3 = link_records.encode(_record(3, "510", "red", [W], z=["finance"]))
+    # entry is red and keeps the refs, events and zones it held besides those of its other entries. Record 3 states its
+    # zone, so its edge's stated zones and stated refs, which feed a sector link's citations, are kept too.
+    label, canonical, duplicate, _records = _build_pair(client, raw_driver, case, stated=True)
+    record3 = link_records.encode(dict(_record3(stated=True), l="red"))
     bad = {"{not json": "{not json", "repeated level": record3[:-1] + ',"l":"white"}'}[how]
     assert not link_records.has_entry_form(bad)
     prefix = link_records.record_prefix(_uuid(3))
@@ -341,6 +351,8 @@ def test_a_merge_skips_an_entry_not_of_the_form_and_reads_its_edge_red(client, r
     assert otx["source_refs"] == sorted({W, A}) and set(before["source_refs"]) <= set(otx["source_refs"])
     assert {"510", "509", "506"} <= set(otx["misp_event_ids"])
     assert otx["zones"] == ["energy", "finance"]
+    assert (before.get("stated_zones"), before.get("stated_refs")) == (["finance"], [f"finance|{W}"]), before
+    assert (otx.get("stated_zones"), otx.get("stated_refs")) == (["finance"], [f"finance|{W}"]), otx
     claims = edges["coreideas"]
     assert bad in claims["link_facts"] and claims["tlp"] == "red"
     assert edges["mitre_attck"]["tlp"] == "white", "an edge without a corrupt entry folds as before"
