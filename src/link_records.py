@@ -140,9 +140,12 @@ _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 
 
-# 2026-12-19 (S2c): the longest entry of ``ENTRY_FORM``, in characters (code points, as Python's ``re`` and Java's
-# regex engine count them): a longer entry is left out of the form, so a match's work is bounded. ``encode`` writes no
-# entry near it (``MAX_ENTRY_BYTES`` is a fraction of it).
+# 2026-12-19 (S2c): the longest entry of ``ENTRY_FORM``, in characters (code points, as Python's ``re`` and Java's regex
+# engine count them): a longer entry is left out of the form, so a match's work is bounded. 2026-12-20 (S2c follow-up):
+# no writer bounds an entry (``MAX_ENTRY_BYTES`` is only counted, check 18f ``oversized``), so a record whose lists grow
+# past it (an OTX indicator that many pulses list: the sync unions their families, pairs, marks and refs) is written
+# past it and is corrupt to every reader. The sync's fold keeps the refs, event and zones of such a row on its edge
+# (``neo4j_client._sourced_entry_fold``), so the compiler reads its refs red.
 MAX_ENTRY_FORM_CHARS = 50_000
 # 2026-12-20 (S2c follow-up): the longest key (member name) of ``ENTRY_FORM``, in characters or escapes. APOC's parser
 # (Jackson) refuses a key longer than 50,000 UTF-16 units once decoded; a character outside the Basic Multilingual
@@ -184,15 +187,16 @@ def _entry_form() -> str:
 # is a regular expression for Cypher's ``=~`` (Java syntax, passed as the parameter ``$entry_re``, never written into a
 # statement) and for Python's ``re`` (3.11 and later read possessive quantifiers): every text it matches is a JSON
 # object ``apoc.convert.fromJsonMap`` parses (a nested object, ``NaN``, an integer of more than 18 digits and a number
-# or key past the parser's limits are left out: APOC parses the first two, so they are skipped although they parse,
-# and fails on the others; 2026-12-20, S2c follow-up: a key's limit counts UTF-16 units, ``MAX_ENTRY_NAME_CHARS``). A regular expression cannot see a repeated key, which JSON allows and APOC reads as its
-# last value: an entry with one is not of the entry form either (``has_entry_form``, ``cypher_entry_of_form``; the
-# readers compare its keys with its members). ``encode`` writes only entries of the entry form. An entry is corrupt
-# exactly when it is not of the entry form, in every reader and every pass (the levels map, the per-pass reads of K5
-# and K6, the generators, check 13b's marks and check 18f, ``not_entry_form``): the readers parse the entries of the
-# entry form only, so no result depends on which other entries a read meets. A corrupt entry is skipped and counted,
-# and the refs of the edges that hold one read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c:
-# a ref without a report node that no such edge carries reads as missing, amber).
+# or key past the parser's limits are left out: APOC parses the first two, so they are skipped although they parse, and
+# fails on the others; 2026-12-20, S2c follow-up: a key's limit counts UTF-16 units, ``MAX_ENTRY_NAME_CHARS``). A
+# regular expression cannot see a repeated key, which JSON allows and APOC reads as its last value: an entry with one is
+# not of the entry form either (``has_entry_form``, ``cypher_entry_of_form``; the readers compare its keys with its
+# members). ``encode`` writes only entries of the entry form up to its length (a longer one, ``MAX_ENTRY_FORM_CHARS``,
+# is not of it). An entry is corrupt exactly when it is not of the entry form, in every reader and every pass (the
+# levels map, the per-pass reads of K5 and K6, the generators, check 13b's marks and check 18f, ``not_entry_form``): the
+# readers parse the entries of the entry form only, so no result depends on which other entries a read meets. A corrupt
+# entry is skipped and counted, and the refs of the edges that hold one read red (``link_tlp.MALFORMED_REF_LEVEL``;
+# owner decision 2026-12-19, S2c: a ref without a report node that no such edge carries reads as missing, amber).
 ENTRY_FORM = _entry_form()
 _ENTRY_FORM = re.compile(ENTRY_FORM)
 # 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost

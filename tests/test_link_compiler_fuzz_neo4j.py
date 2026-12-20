@@ -63,7 +63,8 @@ without a report node makes every run settle the whole kind; a ``source:`` tag e
 indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
 deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
 attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
-without a pulse id red (it never opens).
+without a pulse id red (it never opens); a record whose own entry the sync writes past the entry form keeps its refs,
+event and zones on its edge, and its refs read red.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -1853,6 +1854,63 @@ def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monk
     )
     replaced = bad.startswith(entry[: entry.index(",") + 1])
     assert (bad in after["x"]) is not replaced and (after["tlp"] == "red"), after
+
+
+# 2026-12-20 (S2c follow-up): pulse families enough for the entry the sync writes for one OTX record to pass the entry
+# form's 50,000 characters (``link_records.MAX_ENTRY_FORM_CHARS``): no writer bounds an entry.
+MANY_FAMILIES = [f"zz-family-{i:05d}-xxxxxxxx" for i in range(2600)]
+
+
+@pytest.mark.parametrize("when", ["new edge", "new pulse"])
+def test_a_record_written_past_the_entry_form_keeps_its_refs_on_its_edge_and_reads_them_red(
+    client, raw_driver, monkeypatch, when
+):
+    """2026-12-20 (S2c follow-up): indicator d0's one OTX record is red, tagged ``zone:energy`` with the industry
+    Energy, in white pulses that each name a CVE (a K7 report join). Its pulse families make the entry the sync writes
+    past the entry form's 50,000 characters, so the fold skips the row's own entry. The edge still keeps the row's
+    refs, event and zones beside its stored ones: every pulse the record cites reaches ``source_refs``, the levels map
+    reads it red (owner decision D3) and the record's links to the CVEs are red, as the record is. *when*: the entry
+    is past the form at the edge's first write (``new edge``: pulse P1), or a later read of the record adds pulse P1
+    and the families (``new pulse``: P0 was on the edge, P1 is new to it). Before, the fold dropped the row's values:
+    ``new edge`` left ``source_refs`` and ``misp_event_ids`` empty and ``new pulse`` left P1 out, so P1 was not forced
+    and the link d0 -> cve1 was open."""
+    import link_records
+
+    p0, p1 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    meta: Dict[str, Any] = {"otx_industries": ["Energy"]}
+    if when == "new edge":
+        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p1, mf=MANY_FAMILIES), ["zone:energy"])
+    else:
+        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p0), ["zone:energy"])
+        _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p0})
+        inputs.pulses[p0] = Pulse(p0, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    _add(inputs, "otx_cve", CVES[1], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[1]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    if when == "new pulse":
+        rec.meta = dict(meta, pulse_id=p0, report_ids=[p0, p1], mf=MANY_FAMILIES)
+        assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[rec.uuid], pulses=[])[0]
+    assert all(r.ok for r in hist.build(client))
+    (edge,) = _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN sf.record_tlps AS x, sf.source_refs AS refs, sf.misp_event_ids AS events, sf.zones AS zones, "
+        "sf.stated_zones AS stated, sf.stated_refs AS stated_refs, sf.tlp AS tlp",
+        v=DOMAINS[0],
+    )
+    (entry,) = edge["x"]
+    assert len(entry) > link_records.MAX_ENTRY_FORM_CHARS and not link_records.has_entry_form(entry)
+    refs = [f"alienvault_otx:{p}" for p in ((p0, p1) if when == "new pulse" else (p1,))]
+    assert (edge["refs"], edge["events"], edge["tlp"]) == (refs, [rec.event], "red"), edge["refs"]
+    assert (edge["zones"], edge["stated"]) == (["energy"], ["energy"])
+    assert edge["stated_refs"] == [f"energy|alienvault_otx:{p0 if when == 'new pulse' else p1}"]
+    assert set(refs) <= set(client.read_link_levels().forced)
+    links = hist.own_links(raw_driver)[K7]
+    assert len(links) == (2 if when == "new pulse" else 1)
+    for link in links.values():
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
 
 
 @pytest.mark.parametrize("where", ["report join", "pair without a pulse id"])

@@ -1101,41 +1101,57 @@ def _from_entries(rel_var: str, body: str) -> str:
     )
 
 
-def _entry_union(key: str, rel_var: Optional[str] = None) -> str:
+def _entry_union(key: str, rel_var: Optional[str] = None, row_expr: Optional[str] = None) -> str:
     """Cypher: the distinct values of the list key ``key`` over the entries ``_rm`` (2026-12-19, S1b). With *rel_var*
     (2026-12-20, S2c follow-up), and when the edge holds an entry the fold skips (``_rbad``), the edge's stored value
     of the property ``key`` folds into (``_ENTRY_KEY_PROPS``) joins them: the skipped entry's own values are unknown,
-    so none is dropped."""
+    so none is dropped. With *row_expr* (a writer's row: the Cypher list of the values the row writes), those join
+    too when an entry is skipped: the skipped entry can be the row's own (one the sync writes past the form's bound),
+    whose values are then in no entry the fold reads, and on a new edge, or for a ref new to the edge, in no stored
+    list either."""
     union = f"reduce(_ru = [], _m IN _rm | _ru + coalesce(_m.{key}, []))"
     if rel_var is not None:
         prop = _ENTRY_KEY_PROPS[key]
-        union += f" + CASE WHEN _rbad THEN coalesce({rel_var}.{prop}, []) ELSE [] END"
+        kept = f"coalesce({rel_var}.{prop}, [])"
+        if row_expr is not None:
+            kept += f" + coalesce({row_expr}, [])"
+        union += f" + CASE WHEN _rbad THEN {kept} ELSE [] END"
     return f"apoc.coll.toSet({union})"
 
 
 # 2026-12-20 (S2c follow-up): the edge property each entry key folds into (``_entry_union``).
 _ENTRY_KEY_PROPS: Dict[str, str] = {"r": "source_refs", "z": "zones", "sz": "stated_zones", "sr": "stated_refs"}
+# 2026-12-20 (S2c follow-up): the entry keys of a writer's row values (``_sourced_entry_fold``): the event ``e`` (a
+# value) and the lists of ``_ENTRY_KEY_PROPS``.
+_ROW_ENTRY_KEYS: Tuple[str, ...] = ("e", *_ENTRY_KEY_PROPS)
 
 
-def _sourced_entry_bodies(rel_var: str) -> Dict[str, str]:
+def _sourced_entry_bodies(rel_var: str, row: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     """The six values of ``_sourced_entry_fold`` by property: each as Cypher over the parsed entries ``_rm`` and the
-    flag ``_rbad`` that ``_from_entries`` binds."""
+    flag ``_rbad`` that ``_from_entries`` binds, and the row's values *row* (``_sourced_entry_fold``)."""
     _validate_prop_name(rel_var)
-    stored_events = f"CASE WHEN _rbad THEN coalesce({rel_var}.misp_event_ids, []) ELSE [] END"
+    row = dict(row or {})
+    if set(row) - set(_ROW_ENTRY_KEYS):
+        raise ValueError(f"_sourced_entry_bodies: unknown row keys {sorted(set(row) - set(_ROW_ENTRY_KEYS))}")
+    row_event = ""
+    if row.get("e") is not None:
+        ev = row["e"]
+        row_event = f' + CASE WHEN {ev} IS NULL OR toString({ev}) = "" THEN [] ELSE [toString({ev})] END'
+    stored_events = f"CASE WHEN _rbad THEN coalesce({rel_var}.misp_event_ids, []){row_event} ELSE [] END"
     events = _rel_prov.capped_event_ids(
         f'[_m IN _rm WHERE _m.e IS NOT NULL AND toString(_m.e) <> "" | toString(_m.e)] + {stored_events}'
     )
 
     def _sorted_or_null(key: str) -> str:
-        union = _entry_union(key, rel_var)
+        union = _entry_union(key, rel_var, row.get(key))
         return f"CASE WHEN size({union}) = 0 THEN null ELSE apoc.coll.sort({union}) END"
 
-    zones = _entry_union("z", rel_var)
+    zones = _entry_union("z", rel_var, row.get("z"))
     levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
     strictest = f"[_lv IN {levels} WHERE _lv IN [_m IN _rm | {_rel_prov.level_of('_m.l')}]][0]"
     return {
         "misp_event_ids": events,
-        "source_refs": f"apoc.coll.sort({_entry_union('r', rel_var)})",
+        "source_refs": f"apoc.coll.sort({_entry_union('r', rel_var, row.get('r'))})",
         "zones": f"CASE WHEN size({zones}) = 0 THEN null ELSE {_zone_override_global_expr(zones)} END",
         "stated_zones": _sorted_or_null("sz"),
         "stated_refs": _sorted_or_null("sr"),
@@ -1143,7 +1159,7 @@ def _sourced_entry_bodies(rel_var: str) -> Dict[str, str]:
     }
 
 
-def _sourced_entry_fold(rel_var: str) -> str:
+def _sourced_entry_fold(rel_var: str, row: Optional[Mapping[str, str]] = None) -> str:
     """Cypher: the map of the six ``SOURCED_FROM`` values (``SOURCED_ENTRY_PROPS``) an item edge ``rel_var`` computes
     from its record entries (2026-12-19, S1b, build spec 0.2.2), so the edge is a function of its records:
     ``misp_event_ids`` the entries' ``e`` by the cap rule (``relationship_provenance.capped_event_ids``, 0.4.6);
@@ -1160,8 +1176,15 @@ def _sourced_entry_fold(rel_var: str) -> str:
     union of the stored one and its entries' fold; the stored ``source_refs`` are the refs the compiler reads red for
     it) and its ``tlp`` is ``link_tlp.MALFORMED_REF_LEVEL`` (red). The write goes ahead; the next write of the skipped
     entry's record replaces it only when it still starts with that record's prefix (``_record_tlps_item``), and the
-    edge then folds from its entries again."""
-    bodies = _sourced_entry_bodies(rel_var)
+    edge then folds from its entries again.
+
+    *row* (2026-12-20, S2c follow-up): a writer's values of the row it writes, as Cypher, by entry key (``e`` the MISP
+    event, ``r``, ``z``, ``sz`` and ``sr`` the lists; ``_ROW_ENTRY_KEYS``). An edge holding a skipped entry also keeps
+    them: the skipped entry can be the row's own (an entry the sync writes past the form's bound), and the row's refs
+    must then still reach ``source_refs``, which the compiler reads red for the edge (owner decision D3), on a new
+    edge as for a ref new to the edge. An edge without a skipped entry folds from its entries alone (the row's values
+    are in its entry). The strip and the merges carry no row."""
+    bodies = _sourced_entry_bodies(rel_var, row)
     return _from_entries(rel_var, "{" + ", ".join(f"{prop}: {bodies[prop]}" for prop in SOURCED_ENTRY_PROPS) + "}")
 
 
@@ -1197,7 +1220,9 @@ def _sourced_value_items(
     and refs added, the zone items of ``_sourced_zone_items``, and ``tlp`` the most restrictive item level (a null
     ``tlp_expr`` leaves it). One item, no trailing comma: 2026-12-20 (S2c follow-up), ``<rel_var> += CASE WHEN <the
     edge has entries> THEN <their fold> ELSE {<the rule without>} END``, so the entries are read and judged once per
-    edge (``_sourced_entry_fold``); each value reads only its own stored value, as the six items did."""
+    edge (``_sourced_entry_fold``); each value reads only its own stored value, as the six items did. The fold gets
+    the row's event, refs and zones (``_sourced_row_values``): an edge holding an entry it skips keeps them, so the
+    refs of a row whose own entry is not of the entry form still reach ``source_refs`` and read red."""
     r = rel_var
     has_entries = f"{r}.record_tlps IS NOT NULL"
     old = {
@@ -1209,7 +1234,16 @@ def _sourced_value_items(
     }
     old.update(_sourced_zone_rules(r, zones_expr, stated_expr, stated_refs_expr))
     kept_rule = ",\n            ".join(f"{prop}: {old[prop]}" for prop in SOURCED_ENTRY_PROPS)
-    return f"{r} += CASE WHEN {has_entries} THEN {_sourced_entry_fold(r)} ELSE {{\n            {kept_rule}}} END"
+    row = _sourced_row_values(event_expr, refs_expr, zones_expr, stated_expr, stated_refs_expr)
+    return f"{r} += CASE WHEN {has_entries} THEN {_sourced_entry_fold(r, row)} ELSE {{\n            {kept_rule}}} END"
+
+
+def _sourced_row_values(
+    event_expr: str, refs_expr: str, zones_expr: str, stated_expr: str, stated_refs_expr: str
+) -> Dict[str, str]:
+    """A writer's row values for ``_sourced_entry_fold`` (2026-12-20, S2c follow-up), by entry key: the expressions
+    ``_sourced_value_items`` reads (the event, the refs, the zones, the stated zones and the stated refs)."""
+    return {"e": event_expr, "r": refs_expr, "z": zones_expr, "sz": stated_expr, "sr": stated_refs_expr}
 
 
 def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:

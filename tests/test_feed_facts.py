@@ -625,8 +625,11 @@ class TestCvePathsUnchanged:
             text = text[: -len(end)]
         # 2026-12-20 (S2c follow-up): the six values are one item, ``r += CASE WHEN <entries> THEN <their fold> ELSE
         # {<prop>: <the rule without entries>, ...} END`` (the entries read once per edge); each ``<prop>: <rule>`` line
-        # is read back as the pinned ``r.<prop> = <rule>``.
-        head = f"r += CASE WHEN r.record_tlps IS NOT NULL THEN {nc._sourced_entry_fold('r')} ELSE {{"
+        # is read back as the pinned ``r.<prop> = <rule>``. The fold gets the row's event, refs and zones, which an edge
+        # holding a skipped entry keeps.
+        row = {"e": "misp_event_id", "r": "source_refs", "z": "zones", "sz": "stated_zones", "sr": "stated_refs"}
+        row = {key: param + name for key, name in row.items()}
+        head = f"r += CASE WHEN r.record_tlps IS NOT NULL THEN {nc._sourced_entry_fold('r', row)} ELSE {{"
         source = text.split("\n")
         (at,) = [i for i, line in enumerate(source) if line.strip() == head]
         props = list(nc.SOURCED_ENTRY_PROPS)

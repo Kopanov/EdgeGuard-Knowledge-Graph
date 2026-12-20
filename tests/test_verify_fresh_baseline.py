@@ -2100,11 +2100,16 @@ class TestContractIsWhatTheWritersWrite:
                 block = query[merge.end() :].split("MERGE (", 1)[0]
                 # 2026-12-20 (S2c follow-up): an item edge's six values are one map item, ``<var> += CASE WHEN <its
                 # entries> THEN <their fold> ELSE {<prop>: <rule>, ...} END`` (``neo4j_client._sourced_value_items``);
-                # a property is assigned when both branches name it
-                head = f"{var} += CASE WHEN {var}.record_tlps IS NOT NULL THEN {nc._sourced_entry_fold(var)} ELSE {{"
+                # a property is assigned when both branches name it. The fold reads the writer's own row values (its
+                # parameters or row fields), so its head is matched on one line up to the rule's opening brace.
+                head = re.search(
+                    rf"^\s*{re.escape(var)} \+= CASE WHEN {re.escape(var)}\.record_tlps IS NOT NULL THEN .* ELSE \{{$",
+                    block,
+                    re.M,
+                )
                 in_map: FrozenSet[str] = frozenset()
-                if head in block:
-                    rules = block.split(head, 1)[1].split("} END", 1)[0]
+                if head is not None:
+                    rules = block[head.end() :].split("} END", 1)[0]
                     in_map = frozenset(nc.SOURCED_ENTRY_PROPS) & set(re.findall(r"^\s*(\w+): ", rules, re.M))
                 per_type[rel_type].append(
                     frozenset(
