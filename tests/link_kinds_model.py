@@ -254,10 +254,17 @@ class Levels:
         return lo if lo > max([m] + others) else m
 
 
+def _families(e: Edge) -> List[str]:
+    """The distinct family labels (``mf``) of *e*'s records, as g9 reads a label (a text that is not blank)."""
+    return sorted({x["mf"] for x in e.records or [] if isinstance(x.get("mf"), str) and x["mf"].strip()})
+
+
 def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
     """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber).
     2026-12-19 (S2c): an edge with an entry the compiler skips (``skips_entries``) gives one more record, closed, at
-    ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family."""
+    ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family. 2026-12-20 (owner
+    decision): on an edge of a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) that record names, as
+    ``smf``, the distinct family labels of the edge's records (``g9`` asserts each one red, keyed by the feed)."""
     out: List[Dict[str, Any]] = []
     for e in node.edges:
         if feed is not None and e.feed != feed:
@@ -269,7 +276,7 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
             if skips_entries(e):
                 out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
-                out[-1].update(f=e.feed, mf=None, pf=[])
+                out[-1].update(f=e.feed, mf=None, pf=[], smf=[] if e.feed in link_tlp.REPORT_FEEDS else _families(e))
         elif e.facts is None:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
@@ -576,11 +583,14 @@ def _per_record(
 
 def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
     """g9 (S2-4.2): every record with ``mf`` asserts its refs, or its feed, to the nodes *targets* names for the
-    label (``malware_family`` 0.8)."""
+    label (``malware_family`` 0.8). 2026-12-20 (owner decision): a skipped entry's record (``records_of``) reads, for
+    each label of its ``smf``, as one more record with that label: red, closed, no ref, no event."""
     by_name = {n.name: n for n in world.of("Malware")}
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for ind in world.of("Indicator"):
-        for rec in records_of(ind):
+        recs = records_of(ind)
+        recs += [{**c, "r": [], "mf": m} for c in recs for m in c.get("smf") or []]
+        for rec in recs:
             mf = rec.get("mf")
             if not isinstance(mf, str) or not mf.strip():
                 continue

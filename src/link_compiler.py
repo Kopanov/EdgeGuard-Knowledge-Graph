@@ -793,9 +793,11 @@ def _run_entries(
     accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of
     ``link_records.ENTRY_FORM`` only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is
     not of that form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
-    batch. The corrupt entry asserts nothing, and the refs of its edge read red
+    batch. The corrupt entry states no pair of its own, and the refs of its edge read red
     (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
-    where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``).
+    where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``), and
+    on an edge of a feed that is not a report feed it asserts in K6's g9 one red F, keyed by the feed, per family
+    label the edge's other records name (owner decision 2026-12-20).
     *count*: the entries skipped on the batch's start nodes are counted too (``BATCH_MALFORMED_STATEMENT``, one more
     read; else 0). 2026-12-20 (S2c follow-up): one pass of batches counts, and its caller notes the sum once
     (``_note_batch_malformed``): a compile's plan pass (its compile batches read the same nodes), a debug read, a

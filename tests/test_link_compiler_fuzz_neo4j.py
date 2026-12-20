@@ -1688,6 +1688,50 @@ def test_a_record_s_x_present_and_not_false_reads_closed_in_the_pair_table(clien
 
 
 # --------------------------------------------------------------------------- #
+# A corrupt entry on a feed that is not a report feed (2026-12-20, owner decision): the families its edge's other
+# records name stay red
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+def test_a_corrupt_threatfox_entry_keeps_its_edge_s_family_red(client, raw_driver, monkeypatch, how, sibling):
+    """Indicator d1 has two ThreatFox records naming FUZZFAM-B (a *sibling* one and a red one; no ThreatFox id, so
+    g9 keys both by the feed), and the OTX malware fuzzfam-b is present: the K6 link is red (amber sibling) or open
+    (white sibling). The red entry is then replaced by one not of the entry form (*how*: ``{not json``, or the red
+    entry with ``"l":"white"`` appended, which APOC would read white). ThreatFox is no report feed, so D3 forces
+    none of its refs; the skipped entry asserts a red F ``threatfox`` for FUZZFAM-B, the family the edge's other record
+    names (owner decision 2026-12-20), so the link stays red. Before, it fell to amber. A white sibling still opens
+    the key (0.4.2.3, unchanged). Stored equals fresh, a second build writes nothing and 18e finds no defect."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": p})
+    _add(inputs, "tf_ind", DOMAINS[1], sibling, {"malware_family": FAMILIES[1].upper()})
+    _add(inputs, "tf_ind", DOMAINS[1], "red", {"malware_family": FAMILIES[1].upper()})
+    inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K6].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    entries = _entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox")
+    (red,) = [x for x in entries if '"l":"red"' in x]
+    bad = "{not json" if how == "not json" else _not_of_the_form(red, "repeated level")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox", [x for x in entries if x != red] + [bad])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K6].values()
+    if sibling == "amber":
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+        assert link.get("restricted_refs") == ["red|threatfox"], link
+    else:
+        assert not link.get("tlp") and link.get("sources") == ["threatfox"], link
+        assert not link.get("restricted_refs") and link.get("attribute_tlp") == "white", link
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K6, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
 # One rule of a corrupt entry (2026-12-19, S2c): not of ``link_records.ENTRY_FORM``, in every reader and every pass
 # --------------------------------------------------------------------------- #
 
