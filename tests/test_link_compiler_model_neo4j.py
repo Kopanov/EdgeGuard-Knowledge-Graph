@@ -7,14 +7,15 @@ and MISP record entries (refs, pulse pairs, pulse families, several-actor marks,
 present and not ``false`` reads as closed, 2026-12-20) and tag facts, entries not of the entry form on some OTX and
 ThreatFox edges (2026-12-20: ``CORRUPT``, planted and removed by the history too; on ThreatFox, no report feed, the
 skipped entry keeps its edge's families red; owner decision, extended: on an indicator's OTX edge it keeps red the
-family labels, pulse families and pairs without a pulse id its records without a ref state, so some indicators get
-two or three such records stating the same keys, half of them beside a planted entry), OTX report nodes at every level with their report links, and a ref without
-a report node. It writes the world, builds it once, then runs a random history. Every step is a sync (records re-tagged
-or re-referenced, entries added or dropped, facts changed, report levels and report links changed, reports deleted and
-written back; the changed item edges stamped ``updated_at``, as the sync's writers stamp them), its settle
-(``link_compiler.settle_kinds`` with the run start read before the writes, the changed and missing refs and the report
-refs the run touched) and, at random, a build (``compile_kind`` per kind), with partner links added before a build at
-random.
+family labels and pulse families its records without a ref name and the pairs without a pulse id its records state, so
+some indicators get two or three such records stating the same keys, half of them beside a planted entry), OTX report
+nodes at every level with their report links, and a ref without a report node. It writes the world, builds it once, then
+runs a random history. Every step is a sync (records re-tagged or re-referenced, entries added or dropped, facts
+changed, report levels and report links changed, reports deleted and written back; the changed item edges stamped
+``updated_at``, and a node that lost its edge to a feed stamped ``sourced_removed_at``, as the sync's writers stamp
+them), its settle (``link_compiler.settle_kinds`` with the run start read before the writes, the changed and missing
+refs and the report refs the run touched) and, at random, a build (``compile_kind`` per kind), with partner links added
+before a build at random.
 
 Faults (``link_compiler_history.Fault``) are injected at random: a failed batch, a refused deletion, a raising
 generator, a failed settle (the levels map unreadable), a failed per-run read and a failed settle lookup (2026-12-19,
@@ -284,11 +285,19 @@ def _edge_props(e: Edge) -> Dict[str, Any]:
 
 def _write_step(driver, world: World, step: Step) -> None:
     """The sync's writes of *step*: the changed nodes' item edges replaced and stamped, the changed reports written,
-    the deleted reports removed (their report links with them)."""
+    the deleted reports removed (their report links with them). A node that loses its edge to a feed is stamped
+    ``link_records.SOURCED_REMOVED_AT``, as the sync's writers stamp a node whose ``SOURCED_FROM`` edge they delete
+    (a deleted edge leaves no ``updated_at``; the settle reads the stamp)."""
     with driver.session() as session:
         for uuid in sorted(step.nodes):
             node = world.nodes[uuid]
-            session.run(f"MATCH (:{LABEL} {{uuid: $u}})-[r:SOURCED_FROM]->() DELETE r", u=uuid).consume()
+            session.run(
+                f"MATCH (n:{LABEL} {{uuid: $u}})-[r:SOURCED_FROM]->(s:Source) WITH n, r, s.source_id IN $feeds AS kept "
+                f"DELETE r WITH n, collect(kept) AS kept WHERE NOT all(k IN kept WHERE k) "
+                f"SET n.{link_records.SOURCED_REMOVED_AT} = datetime()",
+                u=uuid,
+                feeds=sorted({e.feed for e in node.edges}),
+            ).consume()
             for e in node.edges:
                 session.run(
                     f"MATCH (n:{node.label}:{LABEL} {{uuid: $u}}) MERGE (s:Source:{LABEL} {{source_id: $f}}) "
