@@ -507,6 +507,8 @@ _LIST_PIECES = [
     '{"' + "k" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
     '{"' + "\U0001f600" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
     '{"' + "\U0001f600" * (lr.MAX_ENTRY_NAME_CHARS + 1) + '":1}',
+    # 2026-12-20 (S2c follow-up): the separator before an empty object: only the count of the separators leaves it out
+    lr.encode({"a": "9/16", "e": "5", "l": "white", "r": []}) + "\x1e{}",
 ]
 
 
@@ -525,6 +527,7 @@ def test_one_match_per_list_gives_each_entry_s_verdict():
     rng = random.Random(20261219)
     lists = [[], *([p] for p in _LIST_PIECES)]
     lists += [[rng.choice(_LIST_PIECES) for _ in range(rng.randint(1, 6))] for _ in range(2000)]
+    lists += [[_LIST_PIECES[0], _LIST_PIECES[-1], _LIST_PIECES[1]], [_LIST_PIECES[-1], _LIST_PIECES[1]]]
     for entries in lists:
         assert _list_verdict(entries) == [x for x in entries if lr.has_entry_form(x)], entries
     assert lr.ENTRY_SEPARATOR not in "".join(p for p in _LIST_PIECES if lr.has_entry_form(p))
@@ -541,6 +544,7 @@ def test_one_match_per_list_gives_each_entry_s_verdict():
     [
         ('{"a":"9/1","l":"red","l":"white"}', False),
         ('{"a":"9/1","sa":["p"],"sa":[]}', False),
+        ('{"a":"9/1"}\x1e{}', False),
         ('{"a":"9/1","b":{"a":1}}', False),
         ('{"a":"9/1","c":0.' + "1" * 32 + "}", True),
         ('{"a":"9/1","c":0.' + "1" * 33 + "}", False),

@@ -34,6 +34,7 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 
 KEY = "3f1c9b9e-4a51-4c4e-9a7e-0d8a1f2b3c4d"
 OTHER_KEY = "5d2e8a7f-1b3c-4d5e-8f9a-0b1c2d3e4f5a"
+SPLIT_KEY = "6e3f9b80-2c4d-4e6f-9a0b-1c2d3e4f5a6b"
 
 
 @pytest.fixture(scope="module")
@@ -217,7 +218,8 @@ def test_cypher_keeps_the_entries_python_keeps(session):
     repeated key, a number or a key past APOC's parser limits, and a number that would read as infinity are left out
     (APOC raises on the second and third, so the read would fail), and none stops the read. 2026-12-20 (S2c
     follow-up): a key of 25,001 emoji (50,002 UTF-16 units, the parser's limit is 50,000) in an entry of about 25,000
-    characters is left out; one of 25,000 is kept."""
+    characters is left out; one of 25,000 is kept; so is an entry holding the separator before an empty object, beside
+    entries of the form."""
     import random
 
     pieces = [
@@ -240,9 +242,14 @@ def test_cypher_keeps_the_entries_python_keeps(session):
         '{"' + "k" * 60_000 + '":1}',
         '{"' + "\U0001f600" * 25_000 + '":1}',
         '{"' + "\U0001f600" * 25_001 + '":1}',
+        _record([], a=SPLIT_KEY) + "\x1e{}",
     ]
     rng = random.Random(20261219)
     lists = [[], *([p] for p in pieces)] + [[rng.choice(pieces) for _ in range(rng.randint(1, 5))] for _ in range(300)]
+    # 2026-12-20 (S2c follow-up): an entry holding the separator and an empty object after it passes the joined
+    # list's match and the count of its members (the empty object has none, and APOC reads the first object), so only
+    # the count of the separators leaves it out
+    lists += [[pieces[0], pieces[-1], pieces[1]], [pieces[-1], pieces[1]]]
     statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t')} AS k"
     rows = [r["k"] for r in session.run(statement, lists=lists, **link_records.ENTRY_PARAMS)]
     assert rows == [[x for x in entries if link_records.has_entry_form(x)] for entries in lists]
