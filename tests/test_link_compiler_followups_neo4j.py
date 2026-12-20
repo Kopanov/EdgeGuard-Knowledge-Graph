@@ -161,7 +161,7 @@ def test_k6_per_pass_reads_skip_a_malformed_entry(client, raw_driver):
 
 
 @pytest.mark.parametrize("kind", ["K7", "K6"])
-def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_checks(client, raw_driver, kind):
+def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_checks(client, raw_driver, kind, caplog):
     """Follow-up (b) in the batch statements: the generators parse the entries of the entry form only (the plan, the
     compile, the debug entry and 18e; 2026-12-19, S2c: in every pass, not only after a parse error).
     The node still compiles; the edge's refs read red through the levels map (2026-12-19, S2c, owner decision: the
@@ -182,9 +182,17 @@ def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_che
         bad=bad,
     )
     before = _counted(spec[0])
+    caplog.set_level(logging.WARNING, logger="link_tlp")
     result = compile_(client, spec)
     assert result.stats["written"] == 1
-    assert _counted(spec[0]) - before >= 1, "the compile counts the entry it skipped"
+    # 2026-12-20 (S2c follow-up): counted once per pass (the plan's batches; the compile's read the same nodes), in one
+    # line without the refs clause of the levels map
+    assert _counted(spec[0]) - before == 1, "the compile pass counts the entry it skipped once"
+    lines = [r.getMessage() for r in caplog.records if f"[LINK-ENTRIES-MALFORMED] {spec[0]}:" in r.getMessage()]
+    assert lines == [f"[LINK-ENTRIES-MALFORMED] {spec[0]}: 1 record or fact entries skipped (not of the entry form)"]
+    before = _counted(spec[0])
+    lc.check_kind(client, spec, params(client))
+    assert _counted(spec[0]) - before == 1, "a check counts it once"
     (link,) = _own_links(raw_driver, spec)
     entries = k57t.debug(client, spec)
     (pair,) = entries

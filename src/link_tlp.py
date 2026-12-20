@@ -921,20 +921,20 @@ STAMP_QUERIES: Dict[str, str] = {
 _logger = logging.getLogger(__name__)
 
 
-def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: int = 0) -> None:
-    """The line and the metric of a whole-graph read that skipped entries not of the entry form (2026-12-19, S2c, the
-    owner's accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries
-    skipped (not of the entry form); <refs> ref(s) of their edges read as red`` and
-    ``edgeguard_link_entries_malformed_total{read}``. Counts and names only; check 18f names the edges. The refs of
-    such an edge read red on every link of every kind that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner
-    decision)."""
+def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: Optional[int] = None) -> None:
+    """The line and the metric of a read that skipped entries not of the entry form (2026-12-19, S2c, the owner's
+    accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries skipped (not
+    of the entry form)[; <refs> ref(s) of their edges read as red]`` and ``edgeguard_link_entries_malformed_total{read}``.
+    Counts and names only; check 18f names the edges. The refs of such an edge read red on every link of every kind
+    that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner decision): only the levels map, which forces them,
+    gives *refs* (2026-12-20, S2c follow-up: a kind's read printed ``0 ref(s)``). A count is per read and pass, not of
+    distinct entries: an entry every read of a pass meets is counted by each."""
     _logger.warning(
-        "[LINK-ENTRIES-MALFORMED] %s%s: %d record or fact entries skipped (not of the entry form); %d ref(s) of "
-        "their edges read as red",
+        "[LINK-ENTRIES-MALFORMED] %s%s: %d record or fact entries skipped (not of the entry form)%s",
         read,
         f" {feed}" if feed else "",
         skipped,
-        refs,
+        "" if refs is None else f"; {refs} ref(s) of their edges read as red",
     )
     try:
         import metrics_server
