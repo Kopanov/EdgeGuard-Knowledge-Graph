@@ -167,11 +167,13 @@ _WHITE_RANK = TLP_RANK["white"]
 # report feed (ThreatFox, MalwareBazaar, Feodo Tracker) g9 counts every record of the form, those with a ref too (the
 # owner's accepted reading: such a record asserts under its ref, and a red key of the feed beside it changes no
 # level). A key a red assertion keeps red still opens when a record of the form asserts it open (0.4.2.3, unchanged).
-# The report joins and every R key read from records are report refs, covered by D3. Not covered: a key only the
-# skipped entry stated (a family or pair no record of the form on its edge names is unknown and gets nothing), as a
-# ref only the skipped entry names is not forced; a key of a ref that is not a report ref (a ThreatFox id), which D3
-# does not force and which reads at the strictest of the records of the form that carry it; and the keys of a skipped
-# fact entry (``link_facts``: no record; D3 forces its edge's report refs only).
+# The report joins and every R key read from records are report refs, covered by D3. Not covered: a key no record of
+# the form on the skipped entry's edge states gets nothing, as a ref only the skipped entry names is not forced; it
+# reads at the level of its other statements (a pair without a pulse id another indicator's OTX record states, the F
+# ``misp`` key of a tag fact on the same edge), amber where the lost record was red, and has no link only when nothing
+# else states it; a key of a ref that is not a report ref (a ThreatFox id), which D3 does not force and which reads at
+# the strictest of the records of the form that carry it; and the keys of a skipped fact entry (``link_facts``: no
+# record; D3 forces its edge's report refs only).
 _LOST_KEYS = ("mf", "pf")
 
 
@@ -688,7 +690,8 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     # D3 forces nothing for it, and an entry skipped on the carrying indicator's OTX edge may have stated it at a
     # stricter level. Each such pair a record of the entry form on that edge states gets one more row: the skipped
     # entry as a closed record at MALFORMED_REF_LEVEL with no ref and no event (one red F assertion, the pair's shared
-    # events, as every row of the pair). A pair only the skipped entry stated is unknown and gets none.
+    # events, as every row of the pair). A pair no record of the form on that edge states gets none: it reads at the
+    # level of the rows of other indicators that state it (an accepted residual), and has no link when there are none.
     for malware, actor, indicator in sorted(lost):
         pairs[malware].append(
             {
