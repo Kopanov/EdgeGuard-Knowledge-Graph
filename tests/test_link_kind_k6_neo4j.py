@@ -14,7 +14,8 @@ before slice S2c):
 * S2-T7 (K6): g9b asserting a family with another record's refs fails an assertion;
 * 2026-12-20 (owner decision): a record entry a read skips keeps red, in g9 and g9b, the families its edge's other
   records name without a report ref (any feed: ThreatFox, and OTX records without a pulse ref), in the compiler and in
-  the Python model alike.
+  the Python model alike; a family no record of the form on that edge names reads at the level of its other
+  statements (a tag fact on the same edge), an accepted residual.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
 """
@@ -856,5 +857,33 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
         else:
             assert link.get("restricted_refs") == [f"red|{OTX}"], link
     assert compile_(client, K6).stats["written"] == 0
+    check = lc.check_kind(client, K6, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+def test_a_family_a_tag_fact_still_states_reads_at_the_fact_s_level(client, raw_driver):
+    """A residual the owner decision accepts (2026-12-20), pinned: the red F of the rule above comes only for a family
+    that a record of the entry form on the skipped entry's edge names. Indicator i1's MISP edge holds a red record
+    naming Emotet (g9, F ``misp``) and an amber tag fact for emotet (the facts generator, F ``misp``): one key. The
+    red record is then replaced by an entry not of the entry form. No record of the form on the edge names Emotet, so
+    no red F comes; the link stays, since the fact still states the key, and reads at the fact's level: amber, where
+    it read red."""
+    lost = record("52", "red", mf="Emotet")
+    world = k6_world(_facts_edge(misp_tag("amber", "53"), records=[lost]))
+    build(raw_driver, world)
+    compile_(client, K6)
+    before = own(raw_driver, K6)[I1M1]
+    assert before.get("tlp") == "red" and before.get("restricted_refs") == ["red|misp"], before
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source {{source_id: 'misp'}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            old=mdl._entry(lost),
+            bad=lkn.BAD_ENTRY,
+        ).consume()
+    assert _levels_of(debug(client, K6)[I1M1]) == [("facts", "misp", "amber")]
+    compile_(client, K6)
+    after = own(raw_driver, K6)[I1M1]
+    assert after.get("tlp") == "amber" and after.get("restricted_refs") == ["amber|misp"], after
     check = lc.check_kind(client, K6, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check

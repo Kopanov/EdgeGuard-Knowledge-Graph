@@ -15,7 +15,8 @@ them before slice S2c):
 * S2-T7 (K5): the several-actor exclusion dropped fails an assertion;
 * 2026-12-19 (S2c): a record entry a read skips reads as a closed red record on a node's own records (a pair without
   a pulse id, a report join's end node), in the compiler and in the Python model alike; 2026-12-20 (owner decision):
-  on the carrying indicator's OTX edge it keeps each pair without a pulse id the edge's other records state red.
+  on the carrying indicator's OTX edge it keeps each pair without a pulse id the edge's other records state red; a
+  pair only another indicator's record still states reads at that record's level, an accepted residual.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``; every node it
 writes holds the test label, and it deletes them.
@@ -1075,5 +1076,49 @@ def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(cli
     else:
         assert link["sources"] == [] and link["restricted_refs"] == ["red|alienvault_otx"], link
     assert compile_(client, K5).stats["written"] == 0
+    check = lc.check_kind(client, K5, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("sibling", [False, True], ids=["no other record", "a record without the pair"])
+def test_a_pair_only_another_indicator_still_states_reads_at_its_level(client, raw_driver, sibling):
+    """A residual the owner decision accepts (2026-12-20), pinned: the red row of the rule above comes only for a pair
+    that a record of the entry form on the skipped entry's own edge states. Indicators i1 and i2 both state
+    kazuar::turla without a pulse id (one key, F ``alienvault_otx``): i1 in an amber record, i2 in a red one, alone
+    on its OTX edge or beside a white record that states no pair. i2's red record is then replaced by an entry not of
+    the entry form. No record of the form on i2's edge states the pair, so no red row comes; the link stays, since
+    i1's record still states the pair, and reads at that record's level: amber, where it read red. The model gives
+    the same rows."""
+    world = pair_world()
+    for node in ("m1", "a1"):
+        world.nodes[node].edges.append(otx(record("501", "white")))
+    kept = record("503", "amber", pp=["kazuar::turla"])
+    lost = record("504", "red", pp=["kazuar::turla"])
+    world.add("Indicator", "i1", edges=[otx(kept)])
+    i2_records = [lost] + ([record("505", "white")] if sibling else [])
+    world.add("Indicator", "i2", edges=[otx(*i2_records)])
+    world.report(W, "white", ["509"])
+    build(raw_driver, world)
+    compile_(client, K5)
+    before = own(raw_driver, K5)[("m1", "a1")]
+    assert before.get("tlp") == "red" and before.get("restricted_refs") == ["red|alienvault_otx"], before
+    entry = mdl._entry(lost)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i2'}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            f=OTX,
+            old=entry,
+            bad=BAD_ENTRY,
+        ).consume()
+    edge = world.nodes["i2"].edges[0]
+    edge.records, edge.corrupt = [r for r in i2_records if r is not lost], [BAD_ENTRY]
+    rows = debug(client, K5)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k5(world, levels(client), load_canonical_reference()))
+    got = sorted((a["g"], a["key"], a["level"]) for a in rows[("m1", "a1")]["assertions"])
+    assert got == [("g2d", OTX, "amber")], got
+    compile_(client, K5)
+    after = own(raw_driver, K5)[("m1", "a1")]
+    assert after.get("tlp") == "amber" and after.get("restricted_refs") == ["amber|alienvault_otx"], after
     check = lc.check_kind(client, K5, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
