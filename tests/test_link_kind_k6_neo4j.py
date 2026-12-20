@@ -11,7 +11,11 @@ before slice S2c):
 * S2-T4: conformance: the Python models of g9, g9b, the report join and the facts (``link_kinds_model``) equal the
   debug entry on a seeded fixture;
 * S2-T14 (K6): no report cap; S2-T18 (c); S2-T20 (a), (c), (d), (f); GC-DEL-SYNCROW (the K6 half);
-* S2-T7 (K6): g9b asserting a family with another record's refs fails an assertion.
+* S2-T7 (K6): g9b asserting a family with another record's refs fails an assertion;
+* 2026-12-20 (owner decision): a record entry a read skips keeps red, in g9 and g9b, the families its edge's other
+  records name without a report ref (any feed: ThreatFox, and OTX records without a pulse ref), in the compiler and in
+  the Python model alike; a family no record of the form on that edge names reads at the level of its other
+  statements (a tag fact on the same edge), an accepted residual.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
 """
@@ -659,3 +663,227 @@ def test_s2_t7_g9b_asserts_a_family_with_its_record_s_refs_only(client, raw_driv
             _assert_the_family_carries_its_record_s_ref_only(raw_driver)
     else:
         _assert_the_family_carries_its_record_s_ref_only(raw_driver)
+
+
+# --------------------------------------------------------------------------- #
+# A record entry a read skips (2026-12-19, S2c)
+# --------------------------------------------------------------------------- #
+
+
+def _add_bad_entry(driver, uuid: str, feed: str) -> None:
+    with driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: $u}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = sf.record_tlps + [$x]",
+            u=uuid,
+            f=feed,
+            x=lkn.BAD_ENTRY,
+        ).consume()
+
+
+def _levels_of(row: Dict[str, Any]) -> List[Tuple[str, str, str]]:
+    return sorted((a["g"], a["key"], a["level"]) for a in row["assertions"])
+
+
+def test_a_skipped_entry_reads_k6_s_report_join_red_and_keeps_a_feed_s_family_red(client, raw_driver):
+    """K6's two reads of records beside a skipped entry (an entry that cannot be parsed). The report join raised from
+    the end node: the malware's OTX edge holds one beside a white record of W, so W reads red (the skipped entry is a
+    closed red record that carries the edge's refs; D3 reads W red in the levels map too). g9: the indicator's
+    ThreatFox edge holds one beside an amber record naming Emotet. ThreatFox is no report feed, so D3 forces none of
+    its refs: the skipped entry asserts one red F ``threatfox`` for Emotet, the family its edge's other record names
+    (2026-12-20, owner decision), and the key ``threatfox`` reads red (0.4.2.3: no assertion of it is open). Before,
+    the skipped entry asserted nothing there and the key read amber. The model gives the same assertions."""
+    world = k6_world(otx(record("501", "white", [W])), tf(record("80", "amber", mf="Emotet")))
+    world.nodes["m1"].edges.append(otx(record("502", "white", [W])))
+    world.report(W, "white", ["501"], ["i1", "m1"])
+    build(raw_driver, world)
+    assert _levels_of(debug(client, K6)[I1M1]) == [("g9", TF, "amber"), ("report_join", W, "white")]
+    _add_bad_entry(raw_driver, "m1", OTX)
+    _add_bad_entry(raw_driver, "i1", TF)
+    world.nodes["m1"].edges[0].corrupt = [lkn.BAD_ENTRY]
+    world.nodes["i1"].edges[1].corrupt = [lkn.BAD_ENTRY]
+    rows = debug(client, K6)
+    assert _levels_of(rows[I1M1]) == [("g9", TF, "amber"), ("g9", TF, "red"), ("report_join", W, "red")]
+    targets = _targets(world)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k6(world, levels(client), targets))
+    assert rows[I1M1]["derived"]["restricted_refs"] == sorted([f"red|{TF}", f"red|{W}"]), rows[I1M1]["derived"]
+
+
+# The cases of the rule below: the level of the record kept beside the corrupted one, the family each names, the
+# K6 link's tlp to emotet before and after the corruption.
+SKIPPED_FAMILY_CASES = {
+    "a red record lost": ("amber", "Emotet", "red", "red"),
+    "an open record keeps the key open": ("white", "Emotet", None, None),
+    "records with refs": ("amber", "Emotet", "amber", "amber"),
+    "another family": ("amber", "Qakbot", "amber", "red"),
+    "a report feed": ("amber", "Emotet", "red", "red"),
+    "a repeated level": ("amber", "Emotet", "red", "red"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SKIPPED_FAMILY_CASES))
+def test_a_skipped_entry_on_a_feed_without_report_refs_keeps_its_edge_s_families_red(client, raw_driver, case):
+    """2026-12-20 (owner decision): an entry a read skips on an edge of a feed that is not a report feed (ThreatFox
+    here) asserts, through g9, one red F keyed by the feed for every family label a record of the entry form on that
+    edge names, so a family whose red record became corrupt keeps its key red. Indicator i1's edge holds a kept record
+    naming Emotet and a red record (the lost one), which is then replaced by an entry not of the entry form. *case*:
+    ``a red record lost`` (amber kept, red lost, both Emotet: the key ``threatfox`` stays red; before, it fell to
+    amber); ``an open record keeps the key open`` (white kept: it opens the key, 0.4.2.3, as before);
+    ``records with refs`` (the records carry ThreatFox ids, so each keys its own ref: the red F is keyed by the feed,
+    never by another record's ref, and the link stays amber, the least of its keys, as before the corruption);
+    ``another family`` (the lost record named Qakbot: its family is unknown once corrupt, so Qakbot's link goes, and
+    Emotet, which the kept record names, reads red); ``a report feed`` (on an OTX edge whose records carry a report
+    ref the skipped entry names no family: D3 forces the edge's refs red instead; for OTX records without one see
+    ``test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red``); ``a repeated level`` (the lost entry with ``"l":"white"``
+    appended, which APOC would read white: corrupt too, the same red F). Stored equals fresh, 18e finds no defect, and
+    the model gives the same assertions."""
+    first, lost_family, before, after = SKIPPED_FAMILY_CASES[case]
+    world = World()
+    world.add("Malware", "m1", "emotet")
+    world.add("Malware", "m2", "qakbot")
+    feed = OTX if case == "a report feed" else TF
+    with_refs = case in ("a report feed", "records with refs")
+    kept = record("80", first, ([W] if feed == OTX else ["threatfox:1"]) if with_refs else [], mf="Emotet")
+    lost = record("82", "red", ([W] if feed == OTX else ["threatfox:2"]) if with_refs else [], mf=lost_family)
+    world.add("Indicator", "i1", "198.51.100.7", edges=[Edge(feed, records=[kept, lost])])
+    if feed == OTX:
+        world.report(W, "white", ["501"], [])
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert own(raw_driver, K6)[I1M1].get("tlp") == before
+    entry = mdl._entry(lost)
+    bad = entry[:-1] + ',"l":"white"}' if case == "a repeated level" else lkn.BAD_ENTRY
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            f=feed,
+            old=entry,
+            bad=bad,
+        ).consume()
+    edge = world.nodes["i1"].edges[0]
+    edge.refs = sorted(set(kept["r"]) | set(lost["r"]))  # the edge keeps the refs the corrupted record carried
+    edge.records, edge.corrupt = [kept], [bad]
+    compile_(client, K6)
+    rows = debug(client, K6)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k6(world, levels(client), _targets(world)))
+    links = own(raw_driver, K6)
+    assert links[I1M1].get("tlp") == after, links
+    assert I1M2 not in links, "no record of the entry form names Qakbot: the lost record's family is unknown"
+    got = {(a["g"], a["key"], a["level"]) for a in rows[I1M1]["assertions"]}
+    if feed == OTX:
+        assert links[I1M1].get("restricted_refs") == [f"red|{W}"], links
+        assert not any(g == "g9" and key == OTX for g, key, _lvl in got), "on a report feed D3 forces its refs"
+    elif case == "records with refs":
+        assert got == {("g9", "threatfox:1", "amber"), ("g9", TF, "red")}, got
+        assert links[I1M1].get("restricted_refs") == ["amber|threatfox:1", f"red|{TF}"], links
+    else:
+        assert got == {("g9", TF, first), ("g9", TF, "red")}, got
+        if first == "white":
+            assert links[I1M1].get("sources") == [TF] and links[I1M1].get("attribute_tlp") == "white", links
+        else:
+            assert links[I1M1].get("restricted_refs") == [f"red|{TF}"], links
+    check = lc.check_kind(client, K6, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# The cases of a family an OTX record names beside an entry the reads skip on the same edge (2026-12-20, owner
+# decision; OTX is a report feed): the generator (g9 reads the record's mf, g9b its pf), the kept record's level,
+# the refs both records carry (none, the report ref W, or a null), and the K6 link's tlp before and after the
+# corruption.
+OTX_FAMILY_CASES: Dict[str, Tuple[str, str, Tuple[Optional[str], ...], Optional[str], Optional[str]]] = {
+    "g9, a red record lost": ("g9", "amber", (), "red", "red"),
+    "g9, an open record keeps the key open": ("g9", "white", (), None, None),
+    "g9, records with a null ref": ("g9", "amber", (None,), "red", "red"),
+    "g9b, a red record lost": ("g9b", "amber", (), "red", "red"),
+    "g9b, an open record keeps the key open": ("g9b", "white", (), None, None),
+    "g9b, records with a null ref": ("g9b", "amber", (None,), "red", "red"),
+    "g9b, records with a report ref": ("g9b", "amber", (W,), "red", "red"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(OTX_FAMILY_CASES))
+def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(client, raw_driver, case):
+    """2026-12-20 (owner decision): an OTX record that names a family without a pulse ref asserts F ``alienvault_otx``,
+    a key without a ref that D3 does not force. Indicator i1's OTX edge holds a kept record and a red one naming
+    Emotet (*case*: as ``mf``, read by g9, or as ``pf``, read by g9b); the red one is then replaced by an entry not of
+    the entry form. The skipped entry adds one red F ``alienvault_otx`` for the family the kept record names, so the
+    link stays red (``a red record lost``; before, it fell to amber); a white kept record still opens the key
+    (0.4.2.3). ``records with a report ref``: the records carry W, which D3 forces red, and no red F is added (a key of
+    a report ref is not doubled). ``records with a null ref``: refs that hold a null (a hand-made entry of the entry
+    form; no writer stores one) key the record by its feed, as no ref does, so the kept record asserts F
+    ``alienvault_otx`` and counts: the skipped entry adds the red F for its family. The model gives the same
+    assertions and 18e finds no defect."""
+    gen, first, refs_of, before, after = OTX_FAMILY_CASES[case]
+    with_ref = W in refs_of
+    world = World()
+    world.add("Malware", "m1", "emotet")
+    family: Dict[str, Any] = {"mf": "Emotet"} if gen == "g9" else {"pf": ["emotet"]}
+    refs = list(refs_of)
+    kept = record("80", first, refs, **family)
+    lost = record("82", "red", refs, **family)
+    world.add("Indicator", "i1", "198.51.100.7", edges=[otx(kept, lost)])
+    world.report(W, "white", ["501"], [])
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert own(raw_driver, K6)[I1M1].get("tlp") == before
+    entry = mdl._entry(lost)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            f=OTX,
+            old=entry,
+            bad=lkn.BAD_ENTRY,
+        ).consume()
+    edge = world.nodes["i1"].edges[0]
+    # The edge keeps the refs the corrupted record carried (a null is no ref of the edge).
+    edge.refs = sorted({r for r in kept["r"] + lost["r"] if r is not None})
+    edge.records, edge.corrupt = [kept], [lkn.BAD_ENTRY]
+    rows = debug(client, K6)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k6(world, levels(client), _targets(world)))
+    got = sorted((a["g"], a["key"], a["level"]) for a in rows[I1M1]["assertions"])
+    compile_(client, K6)
+    link = own(raw_driver, K6)[I1M1]
+    assert link.get("tlp") == after, link
+    if with_ref:
+        assert got == [(gen, W, "red")], got
+        assert link.get("restricted_refs") == [f"red|{W}"], link
+    else:
+        assert got == sorted([(gen, OTX, first), (gen, OTX, "red")]), got
+        if first == "white":
+            assert link.get("sources") == [OTX] and link.get("attribute_tlp") == "white", link
+            assert not link.get("restricted_refs"), link
+        else:
+            assert link.get("restricted_refs") == [f"red|{OTX}"], link
+    assert compile_(client, K6).stats["written"] == 0
+    check = lc.check_kind(client, K6, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+def test_a_family_a_tag_fact_still_states_reads_at_the_fact_s_level(client, raw_driver):
+    """A residual the owner decision accepts (2026-12-20), pinned: the red F of the rule above comes only for a family
+    that a record of the entry form on the skipped entry's edge names. Indicator i1's MISP edge holds a red record
+    naming Emotet (g9, F ``misp``) and an amber tag fact for emotet (the facts generator, F ``misp``): one key. The
+    red record is then replaced by an entry not of the entry form. No record of the form on the edge names Emotet, so
+    no red F comes; the link stays, since the fact still states the key, and reads at the fact's level: amber, where
+    it read red."""
+    lost = record("52", "red", mf="Emotet")
+    world = k6_world(_facts_edge(misp_tag("amber", "53"), records=[lost]))
+    build(raw_driver, world)
+    compile_(client, K6)
+    before = own(raw_driver, K6)[I1M1]
+    assert before.get("tlp") == "red" and before.get("restricted_refs") == ["red|misp"], before
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source {{source_id: 'misp'}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            old=mdl._entry(lost),
+            bad=lkn.BAD_ENTRY,
+        ).consume()
+    assert _levels_of(debug(client, K6)[I1M1]) == [("facts", "misp", "amber")]
+    compile_(client, K6)
+    after = own(raw_driver, K6)[I1M1]
+    assert after.get("tlp") == "amber" and after.get("restricted_refs") == ["amber|misp"], after
+    check = lc.check_kind(client, K6, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check

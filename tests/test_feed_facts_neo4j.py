@@ -607,49 +607,18 @@ def test_each_defect_is_counted(client, raw_driver, vfb, statement, params, verd
         assert [k for k, v in detail["defects"].items() if v] == defect.split(","), detail
 
 
-# ---------------------------------------------------------------------------------- a graph kept across 2026-11-28
-def _runbook_cleanup() -> str:
-    """The one-off statement of docs/RUNBOOK.md (Empty rule lists on a graph kept across 2026-11-28), without
-    cypher-shell's ``:auto`` and the closing semicolon."""
-    text = (TESTS.parent / "docs" / "RUNBOOK.md").read_text()
-    section = text.split("## Empty rule lists on a graph kept across 2026-11-28", 1)[1].split("\n## ", 1)[0]
-    block = section.split("```cypher", 1)[1].split("```", 1)[0]
-    statement = " ".join(line.strip() for line in block.strip().splitlines())
-    assert statement.startswith(":auto ") and statement.endswith(";"), statement
-    return statement[len(":auto ") : -1]
-
-
-def test_a_full_sync_keeps_stored_empty_lists_and_the_runbook_cleanup_removes_them(client, raw_driver, vfb):
+# ---------------------------------------------------------------------------------- stored empty lists
+def test_a_full_sync_keeps_stored_empty_lists(client, raw_driver, vfb):
     """Before 2026-11-28 the batch wrote ``[]`` for each rule list an Indicator lacked. A rewrite of the same rows
-    (a full sync) keeps them, so 17y(f) still fails; the RUNBOOK's one-off statement removes only the empty lists
-    and 17y passes."""
+    (a full sync) keeps them, so 17y(f) still fails, and its hint names the wipe and fresh baseline: a graph kept
+    from an earlier release is not supported (S2c, 2026-12-19)."""
     _written_graph(client)
     with raw_driver.session() as session:
         session.run(  # what a write of 6959f33 left on every Indicator without the lists
             "MATCH (n:Indicator) SET n.yara_rules = coalesce(n.yara_rules, []), "
             "n.sigma_rules = coalesce(n.sigma_rules, []), n.abuse_categories = coalesce(n.abuse_categories, [])"
         ).consume()
-        session.run(f"MATCH (n:Indicator {{value: '{SHA}'}}) SET n.yara_rules = ['Rule_A']").consume()
     _written_graph(client)  # the full sync: the same attributes through the same batch
     ok, detail = _checks(vfb, raw_driver)["17y"]
     assert ok is False and detail["defects"]["f_indicators_with_empty_rule_lists"] == len(CASES_WRITTEN), detail
-    assert "full sync keeps them" in detail["hint"]
-
-    def rule_lists(session) -> Dict[str, Any]:
-        return {
-            r["v"]: (r["y"], r["s"], r["a"])
-            for r in session.run(
-                "MATCH (n:Indicator) RETURN n.value AS v, n.yara_rules AS y, n.sigma_rules AS s, "
-                "n.abuse_categories AS a"
-            )
-        }
-
-    with raw_driver.session() as session:
-        before = rule_lists(session)
-        session.run(_runbook_cleanup()).consume()
-        after = rule_lists(session)
-    assert before[SHA][:2] == (["Rule_A"], ["Files With System Process Name In Unsuspected Locations"])
-    assert after == {k: tuple(None if x == [] else x for x in v) for k, v in before.items()}, "only [] goes"
-    assert after[SHA] == (*before[SHA][:2], None)
-    for name in ("17v", "17x", "17y"):
-        assert _checks(vfb, raw_driver)[name][0] is True, name
+    assert "full sync keeps them" in detail["hint"] and "fresh baseline" in detail["hint"]

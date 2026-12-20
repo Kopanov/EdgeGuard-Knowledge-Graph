@@ -62,7 +62,12 @@ not cite and a pulse leaving the several-actor set both give the fresh value at 
 without a report node makes every run settle the whole kind; a ``source:`` tag edit that empties and deletes an
 indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
 deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
-attribution; a corrupt entry reads its refs red.
+attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
+without a pulse id red (it never opens); a corrupt entry on an indicator's OTX edge keeps red the family without a
+pulse ref and the pair without a pulse id its edge's other records state (2026-12-20, owner decision), a white one
+still opening them; a record whose own entry is not of the entry form at its write keeps its
+refs, event and zones on its edge, and its refs read red; an entry the sync writes long (thousands of pulse families)
+is of the entry form and reads at its record's level.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -72,6 +77,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import logging
 import os
 import random
 import sys
@@ -1467,6 +1473,46 @@ def test_a_corrupt_entry_reads_its_refs_red(client, raw_driver, monkeypatch, rec
         assert checks[name]["ok"] is not False, copy.deepcopy(checks[name])
 
 
+@pytest.mark.parametrize("corrupt", [True, False], ids=["a corrupt entry on d1", "control"])
+def test_a_forced_ref_never_explains_another_record_s_level_away(client, raw_driver, monkeypatch, corrupt):
+    """Indicator d0's one OTX record is red and carries pulses P1 and P2, both white; P1's report links d0 and cve0
+    (K7). The record is stricter than every report ref it carries, so it raises P1's ref to red (0.5.3, O-C10) and the
+    link is red. Indicator d1's OTX edge carries P2 only; a corrupt entry is then added beside its valid record, which
+    forces P2 red graph-wide (D3). P2's forced red is not P2's report level, so it does not explain d0's red record
+    away: P1 stays red, stored equals fresh, a second build writes 0 and the compiler's own check finds no defect.
+    Before (2026-12-19, S2c), the raise read P2 at its forced red, so P1 fell to white and the link opened."""
+    p1, p2 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1, "report_ids": [p1, p2]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p2})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    inputs.pulses[p2] = Pulse(p2, "white", indicators=[DOMAINS[1]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    ref1, ref2 = f"alienvault_otx:{p1}", f"alienvault_otx:{p2}"
+    (before,) = hist.own_links(raw_driver)[K7].values()
+    assert before.get("tlp") == "red" and before.get("restricted_refs") == [f"red|{ref1}"], before
+    if corrupt:
+        _cypher(
+            raw_driver,
+            "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+            "SET sf.record_tlps = sf.record_tlps + ['{not json']",
+            v=DOMAINS[1],
+        )
+    levels = client.read_link_levels()
+    assert levels.forced == ((ref2,) if corrupt else ())
+    assert levels.unforced_param() == ({ref2: ""} if corrupt else {}), "P2's node is white"
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K7].values()
+    assert link.get("tlp") == "red" and not link.get("source_refs"), link
+    assert link.get("restricted_refs") == [f"red|{ref1}"], link
+    assert hist.differing(hist.own_links(raw_driver, [K7]), hist.fresh_links(client, [K7])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K7, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
 def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkeypatch):
     """Pulse P names turla alone, and the only several-actor evidence for it is indicator d1's ``sap`` mark; that
     entry is corrupted. The corrupt edge's pulses count as naming several actors, in the compiler's read and in check
@@ -1496,3 +1542,726 @@ def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkey
 
     monkeypatch.setattr(vfb, "_post", post)
     assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+
+
+def _corrupt_node_edge(raw_driver, label: str, name: str, entries: List[str]) -> None:
+    _cypher(
+        raw_driver,
+        f"MATCH (:{label} {{name: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: 'alienvault_otx'}}) "
+        "SET sf.record_tlps = $x",
+        v=name,
+        x=entries,
+    )
+
+
+@pytest.mark.parametrize("where", ["Malware", "ThreatActor"])
+@pytest.mark.parametrize("level", ["red", "amber", "white"])
+def test_a_corrupt_entry_on_a_node_s_own_record_closes_a_pair_without_a_pulse_id(
+    client, raw_driver, monkeypatch, where, level
+):
+    """2026-12-19 (S2c): a pair without a pulse id (indicator d0's ``fuzzfam-a::turla`` in white pulse P1) reads the
+    malware's and the actor's own OTX records; the one on *where*'s edge is hand-tagged *level*, so the link is at
+    *level* (open at white). That record is then corrupted. The skipped entry reads as a closed red record, so after a
+    build the link is red (the closed form: no source, ``red|alienvault_otx``), never open; stored equals fresh, check
+    18e passes and a second build writes nothing (a red or amber pair used to open here)."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], level if where == "Malware" else "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], level if where == "ThreatActor" else "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert before.get("tlp") == (None if level == "white" else level), before
+    _corrupt_node_edge(raw_driver, where, FAMILIES[0] if where == "Malware" else ACTORS[0], ["{not json"])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert link.get("tlp") == "red" and not link.get("sources") and not link.get("source_refs"), link
+    assert link.get("restricted_refs") == ["red|alienvault_otx"], link
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    monkeypatch.setattr(vfb, "_post", post)
+    rep = vfb.Report()
+    vfb._link_level_checks(rep)
+    checks = {c["check"]: c for c in rep.checks}
+    assert checks["links_match_their_records"]["ok"] is not False, copy.deepcopy(checks["links_match_their_records"])
+
+
+def test_a_corrupt_entry_on_a_node_s_own_record_leaves_a_pair_with_a_pulse_id(client, raw_driver, monkeypatch):
+    """The control: a pair with a pulse id reads the carrying record and its pulse's level only, not the nodes' own
+    records, so a corrupt entry on the malware's OTX edge (which cites another pulse) leaves it open."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "red", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _corrupt_node_edge(raw_driver, "Malware", FAMILIES[0], ["{not json"])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert not link.get("tlp") and link.get("source_refs") == [f"alienvault_otx:{p1}"], link
+
+
+# --------------------------------------------------------------------------- #
+# A record's x (2026-12-20, owner decision): an x that is present and not false reads as closed
+# --------------------------------------------------------------------------- #
+
+_NO_X = object()  # the entry as the sync writes it: no x
+X_CASES = [(_NO_X, False), (False, False), (True, True), ("true", True), (1, True), ("false", True), (None, True)]
+X_IDS = ["absent", "false", "true", "text true", "1", "text false", "null"]
+
+
+def _with_x(raw_driver, label: str, key: str, value: str, x: Any) -> str:
+    """The one OTX entry of the node, with *x* written into it (as ``encode`` writes it: still of the entry form)."""
+    import link_records
+
+    (entry,) = _entries(raw_driver, label, key, value, "alienvault_otx")
+    if x is _NO_X:
+        return entry
+    text = link_records.encode({**json.loads(entry), "x": x})
+    assert link_records.has_entry_form(text)
+    _set_entries(raw_driver, label, key, value, "alienvault_otx", [text])
+    return text
+
+
+def _x_read(client, raw_driver, monkeypatch, kind: link_tlp.Kind, ref: str, x: Any, closed: bool) -> None:
+    """After a build: the one link of *kind* is closed (amber: a closed record raises its ref to at least amber,
+    0.5.3) or open (*ref* in ``source_refs``); stored equals fresh and 18e finds no defect; 18f reports an ``x`` that
+    is not ``true`` (``bad_x``) and counts the closed entry."""
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[kind].values()
+    if closed:
+        assert link.get("tlp") == "amber" and not link.get("source_refs"), link
+        assert link.get("restricted_refs") == [f"amber|{ref}"], link
+    else:
+        assert not link.get("tlp") and link.get("source_refs") == [ref], link
+    assert hist.differing(hist.own_links(raw_driver, [kind]), hist.fresh_links(client, [kind])) == {}
+    check = lc.check_kind(client, kind, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check18f,) = rep.checks
+    assert check18f["detail"].get("bad_x", 0) == (0 if x is _NO_X or x is True else 1), copy.deepcopy(check18f)
+    assert check18f["detail"].get("closed_entries") == int(closed), copy.deepcopy(check18f)
+
+
+@pytest.mark.parametrize("x, closed", X_CASES, ids=X_IDS)
+def test_a_record_s_x_present_and_not_false_reads_closed_in_a_report_join(client, raw_driver, monkeypatch, x, closed):
+    """Indicator d0's white OTX record in white pulse P, which names cve0 (a K7 report join), gets an ``x``. Any
+    ``x`` that is present and not the boolean ``false`` reads as closed (owner decision 2026-12-20), so it raises
+    P's ref to amber: ``true`` as a guard writes it, and ``"true"``, ``1``, ``"false"`` as text and ``null`` alike.
+    An absent ``x`` and ``"x":false`` leave the link open. Before, only ``true`` read as closed, so the other values
+    opened the link."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _with_x(raw_driver, "Indicator", "value", DOMAINS[0], x)
+    _x_read(client, raw_driver, monkeypatch, K7, f"alienvault_otx:{p}", x, closed)
+
+
+@pytest.mark.parametrize("x, closed", X_CASES, ids=X_IDS)
+def test_a_record_s_x_present_and_not_false_reads_closed_in_the_pair_table(client, raw_driver, monkeypatch, x, closed):
+    """Indicator d0's white OTX record states the pair fuzzfam-a::turla in white pulse P1 (K5's pair table, a pair
+    with a pulse id) and gets an ``x``: the carrying record is closed by the same rule as in a report join, so the
+    attribution is amber, or open when ``x`` is absent or ``false``."""
+    p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p1}"]})
+    for p in (p1, p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    _with_x(raw_driver, "Indicator", "value", DOMAINS[0], x)
+    _x_read(client, raw_driver, monkeypatch, K5, f"alienvault_otx:{p1}", x, closed)
+
+
+# --------------------------------------------------------------------------- #
+# A corrupt entry on a feed that is not a report feed (2026-12-20, owner decision): the families its edge's other
+# records name stay red
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+def test_a_corrupt_threatfox_entry_keeps_its_edge_s_family_red(client, raw_driver, monkeypatch, how, sibling):
+    """Indicator d1 has two ThreatFox records naming FUZZFAM-B (a *sibling* one and a red one; no ThreatFox id, so
+    g9 keys both by the feed), and the OTX malware fuzzfam-b is present: the K6 link is red (amber sibling) or open
+    (white sibling). The red entry is then replaced by one not of the entry form (*how*: ``{not json``, or the red
+    entry with ``"l":"white"`` appended, which APOC would read white). ThreatFox is no report feed, so D3 forces
+    none of its refs; the skipped entry asserts a red F ``threatfox`` for FUZZFAM-B, the family the edge's other record
+    names (owner decision 2026-12-20), so the link stays red. Before, it fell to amber. A white sibling still opens
+    the key (0.4.2.3, unchanged). Stored equals fresh, a second build writes nothing and 18e finds no defect."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": p})
+    _add(inputs, "tf_ind", DOMAINS[1], sibling, {"malware_family": FAMILIES[1].upper()})
+    _add(inputs, "tf_ind", DOMAINS[1], "red", {"malware_family": FAMILIES[1].upper()})
+    inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K6].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    entries = _entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox")
+    (red,) = [x for x in entries if '"l":"red"' in x]
+    bad = "{not json" if how == "not json" else _not_of_the_form(red, "repeated level")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox", [x for x in entries if x != red] + [bad])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K6].values()
+    if sibling == "amber":
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+        assert link.get("restricted_refs") == ["red|threatfox"], link
+    else:
+        assert not link.get("tlp") and link.get("sources") == ["threatfox"], link
+        assert not link.get("restricted_refs") and link.get("attribute_tlp") == "white", link
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K6, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
+# A corrupt entry on an OTX edge (2026-12-20, owner decision): the keys without a ref its edge's other records state
+# (a family without a pulse ref, a pair without a pulse id) stay red
+# --------------------------------------------------------------------------- #
+
+
+def _corrupt_the_red_entry(raw_driver, value: str, how: str) -> None:
+    """Indicator *value*'s red OTX entry replaced by one not of the entry form (*how*: ``{not json``, or the entry with
+    ``"l":"white"`` appended, which APOC would read white)."""
+    entries = _entries(raw_driver, "Indicator", "value", value, "alienvault_otx")
+    (red,) = [x for x in entries if '"l":"red"' in x]
+    bad = "{not json" if how == "not json" else _not_of_the_form(red, "repeated level")
+    _set_entries(raw_driver, "Indicator", "value", value, "alienvault_otx", [x for x in entries if x != red] + [bad])
+
+
+def _open_or_red(link: Dict[str, Any], sibling: str) -> None:
+    """The link's one key ``alienvault_otx`` (no ref): red when the kept record is amber, open when it is white."""
+    if sibling == "amber":
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+        assert link.get("restricted_refs") == ["red|alienvault_otx"], link
+    else:
+        assert not link.get("tlp") and link.get("sources") == ["alienvault_otx"], link
+        assert not link.get("restricted_refs") and link.get("attribute_tlp") == "white", link
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+@pytest.mark.parametrize("gen", ["g9", "g9b"])
+def test_a_corrupt_otx_entry_keeps_a_family_without_a_pulse_ref_red(client, raw_driver, monkeypatch, gen, sibling, how):
+    """Indicator d1 has two OTX records without a pulse id (so no pulse ref) naming fuzzfam-b (*gen*: g9 reads the
+    family of ``OTX_META.malware_family``, g9b the pulse families of ``OTX_META.mf``), a *sibling* one and a red one:
+    each asserts F ``alienvault_otx``, a key without a ref, so the K6 link to fuzzfam-b is red (amber sibling) or open
+    (white sibling). The red entry is then replaced by one not of the entry form (*how*). OTX is a report feed, but D3
+    forces only the edge's refs, and these records carry none: the skipped entry adds one red F ``alienvault_otx`` for
+    the family the sibling names (owner decision 2026-12-20), so the link stays red; before, it fell to amber. A white
+    sibling still opens the key (0.4.2.3). Stored equals fresh, a second build writes nothing and 18e finds no defect."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": p})
+    family: Dict[str, Any] = {"malware_family": FAMILIES[1]} if gen == "g9" else {"mf": [FAMILIES[1]]}
+    _add(inputs, "otx_ind", DOMAINS[1], sibling, dict(family))
+    _add(inputs, "otx_ind", DOMAINS[1], "red", dict(family))
+    inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K6].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    assert before.get("confidence_score") == (0.8 if gen == "g9" else 0.6), before
+    _corrupt_the_red_entry(raw_driver, DOMAINS[1], how)
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K6].values()
+    _open_or_red(link, sibling)
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K6, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+def test_a_corrupt_otx_entry_keeps_a_pair_without_a_pulse_id_red(client, raw_driver, monkeypatch, sibling, how):
+    """Indicator d0 has two OTX records without a pulse id stating the pair fuzzfam-a::turla (no pulse id either), a
+    *sibling* one and a red one; the malware's and the actor's own OTX records are white and cite other pulses. Each
+    row of the pair table asserts F ``alienvault_otx``, a key without a ref, so the attribution is red (amber sibling)
+    or open (white sibling). The red entry is then replaced by one not of the entry form (*how*). The pair table gives
+    one more row for the pair the sibling states, red and closed (owner decision 2026-12-20), so the attribution stays
+    red; before, it fell to amber. A white sibling still opens it (0.4.2.3). Stored equals fresh, a second build
+    writes nothing and 18e finds no defect."""
+    _p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    pair = {"pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]}
+    _add(inputs, "otx_ind", DOMAINS[0], sibling, dict(pair))
+    _add(inputs, "otx_ind", DOMAINS[0], "red", dict(pair))
+    for p in (p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    _corrupt_the_red_entry(raw_driver, DOMAINS[0], how)
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    _open_or_red(link, sibling)
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K5, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
+# One rule of a corrupt entry (2026-12-19, S2c): not of ``link_records.ENTRY_FORM``, in every reader and every pass
+# --------------------------------------------------------------------------- #
+
+
+def _entries(raw_driver, label: str, key: str, value: str, feed: str) -> List[str]:
+    (row,) = _cypher(
+        raw_driver,
+        f"MATCH (n:{label} {{{key}: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) RETURN sf.record_tlps AS x",
+        v=value,
+        f=feed,
+    )
+    return list(row["x"] or [])
+
+
+def _set_entries(raw_driver, label: str, key: str, value: str, feed: str, entries: List[str]) -> None:
+    _cypher(
+        raw_driver,
+        f"MATCH (n:{label} {{{key}: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) SET sf.record_tlps = $x",
+        v=value,
+        f=feed,
+        x=entries,
+    )
+
+
+def _post_on(raw_driver):
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    return post
+
+
+def _malformed_counted(read: str) -> float:
+    import metrics_server
+
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+
+
+def _not_of_the_form(entry: str, how: str) -> str:
+    """*entry* (a well-formed record entry) made into one APOC parses but the entry form leaves out (*how*), or one
+    APOC fails on (a 22-digit number, a fraction of 1,100 digits, a key of 60,000 characters, a key of 25,001 emoji:
+    50,002 UTF-16 units in an entry of about 25,000 characters)."""
+    import link_records
+
+    rec = json.loads(entry)
+    out = {
+        "joined objects": link_records.encode({k: v for k, v in rec.items() if k != "sa"}) + entry,
+        "nested object": '{"zz":{"q":1},' + entry[1:],
+        "22-digit number": '{"zz":1234567890123456789012,' + entry[1:],
+        "repeated level": entry[:-1] + ',"l":"white"}',
+        "repeated mark": entry[:-1] + ',"sa":[]}',
+        "1,100-digit fraction": '{"zz":0.' + "1" * 1100 + "," + entry[1:],
+        "60,000-character key": '{"' + "k" * 60_000 + '":1,' + entry[1:],
+        "25,001-emoji key": '{"' + "\U0001f600" * 25_001 + '":1,' + entry[1:],
+    }[how]
+    assert not link_records.has_entry_form(out)
+    return out
+
+
+@pytest.mark.parametrize("how", ["joined objects", "repeated mark"])
+def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agrees(client, raw_driver, monkeypatch, how):
+    """Pulse P names turla alone; the only several-actor evidence is indicator d1's ``sa`` mark. d1's entry is replaced
+    by one that hides the mark from APOC (*how*): a well-formed object without the mark joined to the original (APOC
+    parses the first object), or the original with ``"sa":[]`` appended (APOC keeps a repeated key's last value). The
+    text is not of the entry form, so every reader takes it as corrupt: the edge's pulses name several actors in the
+    compiler's read and in check 13b's, the attribution fuzzfam-a -> turla stays away, 18f flags the entry and the
+    compiler's counters count it."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p, "sap": [p]})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[1]], malware=[FAMILIES[0]], adversary=ACTORS[0])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "P is marked several-actor"
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[1], "alienvault_otx")
+    assert '"sa"' in entry
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "alienvault_otx", [_not_of_the_form(entry, how)])
+    import link_kinds
+
+    k5_before, map_before = _malformed_counted(K5[0]), _malformed_counted("levels map")
+    values = link_kinds.read_k5_params(client)
+    assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
+    assert _malformed_counted(K5[0]) - k5_before == 2, "the marks read and the pair table each skipped it"
+    assert all(r.ok for r in hist.build(client))
+    assert _malformed_counted("levels map") > map_before
+    assert hist.own_links(raw_driver)[K5] == {}, "no attribution opens on the hidden mark"
+    assert hist.differing(hist.own_links(raw_driver, [K5]), hist.fresh_links(client, [K5])) == {}
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+    rep = vfb.run_checks(False, False)
+    checks = {c["check"]: c for c in rep.checks}
+    check = checks["attribution_from_single_actor_reports"]
+    assert check["ok"] is not False and check["detail"]["pulses_marked_on_indicators"] == 1, copy.deepcopy(check)
+    inputs_check = checks["link_inputs_well_formed"]
+    assert inputs_check["ok"] is False and inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "nested object",
+        "22-digit number",
+        "joined objects",
+        "repeated level",
+        "1,100-digit fraction",
+        "60,000-character key",
+        "25,001-emoji key",
+    ],
+)
+def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client, raw_driver, monkeypatch, how):
+    """Indicator d0's OTX record names family fuzzfam-a (``mf``; K6's g9), indicator d1's ThreatFox record names
+    fuzzfam-b. d0's entry is replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on
+    the second), and d1's by text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP
+    record of its value): the settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in
+    both passes, so d0's links as the settle stored them equal fresh, the build leaves them as they are (it settles
+    only d1's hand edit), and a second build writes nothing (before, the settle parsed a nested object the build's
+    batch skipped next to d1's entry)."""
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": PIDS[1]})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": PIDS[0], "mf": [FAMILIES[0]]})
+    _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[1].upper()})
+    inputs.pulses[PIDS[0]] = Pulse(PIDS[0], "white")
+    inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert len(hist.own_links(raw_driver)[K6]) == 2, "d0 -> fuzzfam-a and d1 -> fuzzfam-b"
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [_not_of_the_form(entry, how)])
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox", ["{not json"])
+    touch = _add(inputs, "misp_ind", DOMAINS[0], "white", {})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0]
+    d0 = _node_uuid(raw_driver, "Indicator", "value", DOMAINS[0])
+
+    def of_d0(links: hist.Links) -> hist.Links:
+        return {K6: {pair: p for pair, p in links[K6].items() if pair[0] == d0}}
+
+    settled = of_d0(hist.own_links(raw_driver, [K6]))
+    fresh = of_d0(hist.fresh_links(client, [K6]))
+    assert hist.differing(settled, fresh) == {}, "the settle (d0 alone) and fresh (every node) read the entry alike"
+    assert all(r.ok for r in hist.build(client))
+    assert of_d0(hist.own_links(raw_driver, [K6])) == settled, "a build, d0 beside d1's unparseable entry, agrees"
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+
+
+@pytest.mark.parametrize("feed", ["alienvault_otx", "threatfox"], ids=["OTX", "ThreatFox"])
+def test_a_key_past_apoc_s_limit_in_utf16_units_is_skipped_by_every_read(client, raw_driver, monkeypatch, feed):
+    """2026-12-20 (S2c follow-up): indicator d1's *feed* edge holds its valid record and, beside it, the same record
+    with a first key of 25,001 emoji: 50,002 UTF-16 units, past APOC's 50,000 for a key, in an entry of about 25,000
+    characters. The key is past the form's own bound on a key, so every read skips the entry: the levels map (its OTX
+    refs read red), K5's and K6's per-pass reads, the build, the settle of a later run and the acceptance checks all
+    complete, stored equals fresh, and check 18f names the entry as ``not_entry_form``. Before, the entry was of the
+    form, so APOC's parse of it failed every read that met it."""
+    import link_kinds
+
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
+    _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[0].upper()})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": PIDS[2]})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
+    inputs.pulses[PIDS[2]] = Pulse(PIDS[2], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[1], feed)
+    bad = _not_of_the_form(entry, "25,001-emoji key")
+    assert len(bad) < 50_000 < len(bad.encode("utf-16-le")) // 2
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], feed, [entry, bad])
+    levels = client.read_link_levels()
+    assert levels.forced == ((f"alienvault_otx:{PIDS[2]}",) if feed == "alienvault_otx" else ())
+    assert link_kinds.read_k5_params(client)["k5_pairs"] is not None
+    assert link_kinds.read_k6_params(client)["family_targets"]
+    assert all(r.ok for r in hist.build(client))
+    touch = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0], "the settle"
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.run_checks(False, False)
+    checks = {c["check"]: c for c in rep.checks}
+    inputs_check = checks["link_inputs_well_formed"]
+    assert inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
+    links_check = checks["links_match_their_records"]
+    assert links_check["ok"] is not False and not links_check["detail"].get("read_errors"), copy.deepcopy(links_check)
+
+
+@pytest.mark.parametrize("how", ["{not json", "repeated level", "nested object", "25,001-emoji key"])
+def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monkeypatch, caplog, how):
+    """2026-12-20 (S2c follow-up): indicator d0's OTX edge holds one red record (pulse P1), whose entry is then replaced
+    by one not of the entry form (*how*: APOC fails on the first and the last; it reads the others, the repeated ``l``
+    as white). One ``sync_to_neo4j`` then writes a second record of d0 (pulse P2) and new indicators d1 and d2. The
+    sync's fold of the edge reads the entries of the entry form only, as the compiler does: the batch is written
+    (before, an entry APOC could not parse failed the whole batch, d1 and d2 included, and no later write could
+    replace it), the edge keeps its stored refs beside the new record's (P1 and P2: the compiler reads them red for the
+    skipped entry) and its ``tlp`` is red (before, the repeated ``l`` folded it to white). The run's settle succeeds and
+    stored equals fresh. The next write of P1's record replaces the entry when it starts with the record's prefix."""
+    p1, p2 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    first = _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]])
+    inputs.pulses[p2] = Pulse(p2, "white", indicators=[DOMAINS[0]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    bad = "{not json" if how == "{not json" else _not_of_the_form(entry, how)
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [bad])
+    attrs = [_add(inputs, "otx_ind", d, "white", {"pulse_id": p2}) for d in DOMAINS[:3]]
+    sync = _sync(client)
+    items = [sync.parse_attribute(a.misp(), _event(a))[0] for a in attrs]
+    with caplog.at_level(logging.ERROR):
+        sync.sync_to_neo4j(rm._dedupe_parsed_items(items))
+    _label_all(raw_driver)
+    assert not [r for r in caplog.records if "BATCH-PERMANENT-FAILURE" in r.getMessage()]
+    rows = _cypher(
+        raw_driver,
+        "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN n.value AS v, sf.record_tlps AS x, sf.source_refs AS refs, sf.tlp AS tlp",
+    )
+    by = {r["v"]: r for r in rows}
+    assert set(by) == set(DOMAINS[:3]), "d1 and d2 are written beside d0"
+    d0 = by[DOMAINS[0]]
+    assert bad in d0["x"] and len(d0["x"]) == 2, "the new record is added; the skipped entry stays"
+    assert d0["refs"] == [f"alienvault_otx:{p1}", f"alienvault_otx:{p2}"] and d0["tlp"] == "red", d0
+    assert {by[d]["tlp"] for d in DOMAINS[1:3]} == {"white"}
+    ok, _results = _settle(sync, client, monkeypatch, None)
+    assert ok, "the settle"
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[first.uuid], pulses=[])[0]
+    (after,) = _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN sf.record_tlps AS x, sf.tlp AS tlp",
+        v=DOMAINS[0],
+    )
+    replaced = bad.startswith(entry[: entry.index(",") + 1])
+    assert (bad in after["x"]) is not replaced and (after["tlp"] == "red"), after
+
+
+# 2026-12-20 (S2c follow-up, owner decision): pulse families enough for the entry the sync writes for one OTX record to
+# be about 84,000 characters, past the 50,000 that once left an entry out of the entry form: no writer bounds an entry,
+# and length alone never makes one corrupt.
+MANY_FAMILIES = [f"family-ascii-{i:05d}" for i in range(4000)]
+
+
+@pytest.mark.parametrize("families", [1, 4000], ids=["short entry", "84,000-character entry"])
+def test_a_long_entry_the_sync_writes_is_of_the_entry_form_and_reads_at_its_level(
+    client, raw_driver, monkeypatch, caplog, families
+):
+    """2026-12-20 (S2c follow-up, owner decision): indicator d0's white OTX record in white pulse P1 names *families*
+    pulse families (``OTX_META`` ``mf``), d1's white record is in P1 too, and P1 names CVE cve0. With 4,000 families
+    the entry the sync writes for d0 is about 84,000 characters. It is of the entry form (length alone never makes an
+    entry corrupt): check 18f names it ``oversized``, not ``not_entry_form``; no ``[LINK-ENTRIES-MALFORMED]`` line is
+    logged; nothing is forced; and both K7 links of P1 (d0 -> cve0, d1 -> cve0) are open, as with a short entry.
+    Before, an entry past 50,000 characters was not of the form: P1 was forced red and both links were red."""
+    import link_kinds
+    import link_records
+
+    p1 = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "mf": MANY_FAMILIES[:families]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p1})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=DOMAINS[:2], cves=[CVES[0]])
+    with caplog.at_level(logging.INFO):
+        assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+        assert all(r.ok for r in hist.build(client))
+        levels = client.read_link_levels()
+        link_kinds.read_k5_params(client)
+        link_kinds.read_k6_params(client)
+    assert caplog.records and not [r for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    assert link_records.has_entry_form(entry) and (len(entry) > 80_000) is (families == 4000), len(entry)
+    assert levels.forced == ()
+    ref = f"alienvault_otx:{p1}"
+    links = hist.own_links(raw_driver)[K7]
+    starts = {_node_uuid(raw_driver, "Indicator", "value", d) for d in DOMAINS[:2]}
+    assert {s for s, _ in links} == starts and len(links) == 2
+    for link in links.values():
+        assert not link.get("tlp") and not link.get("restricted_refs") and link.get("source_refs") == [ref], link
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    detail = check["detail"]
+    assert (detail["not_entry_form"], detail["oversized"]) == (0, 1 if families == 4000 else 0), copy.deepcopy(check)
+
+
+def _corrupt_own_entry(monkeypatch, key: str) -> None:
+    """The sync writes the entry of record *key* with ``"l":"white"`` appended: a repeated key, which no writer makes
+    (``link_records.encode`` writes each key once), so the row's own entry is not of the entry form at its write."""
+    import link_records
+
+    real = link_records.record_entry
+
+    def entry(record: Dict[str, Any]) -> str:
+        text = real(record)
+        return text[:-1] + ',"l":"white"}' if record.get("a") == key else text
+
+    monkeypatch.setattr(link_records, "record_entry", entry)
+
+
+@pytest.mark.parametrize("when", ["new edge", "new pulse"])
+def test_a_record_whose_own_entry_is_corrupt_keeps_its_refs_on_its_edge_and_reads_them_red(
+    client, raw_driver, monkeypatch, when
+):
+    """2026-12-20 (S2c follow-up): indicator d0's one OTX record is red, tagged ``zone:energy`` with the industry
+    Energy, in white pulses that each name a CVE (a K7 report join). The entry the sync writes for it is not of the
+    entry form (a repeated ``l``, injected before the write: no writer makes one), so the fold skips the row's own
+    entry. The edge still keeps the row's refs, event and zones beside its stored ones: every pulse the record cites
+    reaches ``source_refs``, the levels map reads it red (owner decision D3) and the record's links to the CVEs are
+    red, as the record is. *when*: the entry is corrupt at the edge's first write (``new edge``: pulse P1), or a later
+    read of the record adds pulse P1 (``new pulse``: P0 was on the edge, P1 is new to it). Before, the fold dropped the
+    row's values: ``new edge`` left ``source_refs`` and ``misp_event_ids`` empty and ``new pulse`` left P1 out, so P1
+    was not forced and the link d0 -> cve1 was open."""
+    import link_records
+
+    p0, p1 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    meta: Dict[str, Any] = {"otx_industries": ["Energy"]}
+    if when == "new edge":
+        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p1), ["zone:energy"])
+        _corrupt_own_entry(monkeypatch, rec.uuid)
+    else:
+        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p0), ["zone:energy"])
+        _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p0})
+        inputs.pulses[p0] = Pulse(p0, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    _add(inputs, "otx_cve", CVES[1], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[1]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    if when == "new pulse":
+        rec.meta = dict(meta, pulse_id=p0, report_ids=[p0, p1])
+        _corrupt_own_entry(monkeypatch, rec.uuid)
+        assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[rec.uuid], pulses=[])[0]
+    assert all(r.ok for r in hist.build(client))
+    (edge,) = _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN sf.record_tlps AS x, sf.source_refs AS refs, sf.misp_event_ids AS events, sf.zones AS zones, "
+        "sf.stated_zones AS stated, sf.stated_refs AS stated_refs, sf.tlp AS tlp",
+        v=DOMAINS[0],
+    )
+    (entry,) = edge["x"]
+    assert entry.startswith(link_records.record_prefix(rec.uuid)) and not link_records.has_entry_form(entry)
+    refs = [f"alienvault_otx:{p}" for p in ((p0, p1) if when == "new pulse" else (p1,))]
+    assert (edge["refs"], edge["events"], edge["tlp"]) == (refs, [rec.event], "red"), edge["refs"]
+    assert (edge["zones"], edge["stated"]) == (["energy"], ["energy"])
+    assert edge["stated_refs"] == [f"energy|alienvault_otx:{p0 if when == 'new pulse' else p1}"]
+    assert set(refs) <= set(client.read_link_levels().forced)
+    links = hist.own_links(raw_driver)[K7]
+    assert len(links) == (2 if when == "new pulse" else 1)
+    for link in links.values():
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+
+
+@pytest.mark.parametrize("where", ["report join", "pair without a pulse id"])
+def test_a_repeated_level_reads_as_a_corrupt_entry(client, raw_driver, monkeypatch, where):
+    """A red OTX record with ``"l":"white"`` appended: APOC keeps a repeated key's last value, so a reader that took
+    it as valid read the record white and opened its link. It is not of the entry form, so it is corrupt: in a report
+    join (indicator d0's red record raises CVE link d0 -> cve0 of white pulse P) its edge's refs read red (forced), and
+    for a pair without a pulse id (the malware's own red OTX record) it reads as a red record. The link stays red,
+    stored equals fresh, and check 18f names the entry as ``not_entry_form``."""
+    p1, p2, p3 = PIDS[0], PIDS[1], PIDS[2]
+    inputs = Inputs()
+    if where == "report join":
+        _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1})
+        _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+        inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+        kind, (label, key, value) = K7, ("Indicator", "value", DOMAINS[0])
+    else:
+        _add(inputs, "otx_mal", FAMILIES[0], "red", {"pid": p2})
+        _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+        _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+        for p in (p1, p2, p3):
+            inputs.pulses[p] = Pulse(p, "white")
+        kind, (label, key, value) = K5, ("Malware", "name", FAMILIES[0])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[kind].values()
+    assert before.get("tlp") == "red", before
+    (entry,) = _entries(raw_driver, label, key, value, "alienvault_otx")
+    _set_entries(raw_driver, label, key, value, "alienvault_otx", [_not_of_the_form(entry, "repeated level")])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[kind].values()
+    assert link.get("tlp") == "red" and not link.get("sources") and not link.get("source_refs"), link
+    assert hist.differing(hist.own_links(raw_driver, [kind]), hist.fresh_links(client, [kind])) == {}
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    assert check["ok"] is False and check["detail"]["not_entry_form"] == 1, copy.deepcopy(check)
+
+
+def test_the_malformed_counters_and_18f_count_the_entries_the_compiler_skips(client, raw_driver, monkeypatch, caplog):
+    """Four entries not of the entry form on indicators' OTX edges (one APOC fails on, three it parses): the levels
+    map counts four, K5's two whole-graph reads (the marks and the pair table) four each, and check 18f's
+    ``not_entry_form`` four; a well-formed entry is counted by none. Before they are planted, a build and the reads
+    skip nothing, so no ``[LINK-ENTRIES-MALFORMED]`` line is logged (a count of 0 logs nothing: the levels map, the
+    per-pass reads and every batch)."""
+    import link_kinds
+
+    inputs = Inputs()
+    for i, d in enumerate(DOMAINS):
+        _add(inputs, "otx_ind", d, "white", {"pulse_id": PIDS[i], "sap": [PIDS[i]]})
+        inputs.pulses[PIDS[i]] = Pulse(PIDS[i], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    with caplog.at_level(logging.INFO):
+        assert all(r.ok for r in hist.build(client))
+        link_kinds.read_k5_params(client)
+    assert caplog.records and not [r for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    shapes = ["nested object", "22-digit number", "joined objects"]
+    for d, how in zip(DOMAINS[:3], shapes, strict=True):
+        (entry,) = _entries(raw_driver, "Indicator", "value", d, "alienvault_otx")
+        _set_entries(raw_driver, "Indicator", "value", d, "alienvault_otx", [entry, _not_of_the_form(entry, how)])
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx", sorted([entry, "{not json"]))
+    map_before, k5_before = _malformed_counted("levels map"), _malformed_counted(K5[0])
+    levels = client.read_link_levels()
+    assert _malformed_counted("levels map") - map_before == 4
+    assert sorted(levels.forced) == sorted(f"alienvault_otx:{p}" for p in PIDS)
+    link_kinds.read_k5_params(client)
+    assert _malformed_counted(K5[0]) - k5_before == 8
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    assert check["ok"] is False and check["detail"]["not_entry_form"] == 4, copy.deepcopy(check)

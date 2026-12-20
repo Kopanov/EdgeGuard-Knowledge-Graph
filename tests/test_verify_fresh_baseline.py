@@ -1063,6 +1063,9 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
         return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
         return []
+    # 2026-12-19 (S2c): every whole-graph read counts the entries it skipped (none here).
+    if s.endswith("AS malformed"):
+        return [{"malformed": 0}]
     return None
 
 
@@ -2088,14 +2091,31 @@ class TestContractIsWhatTheWritersWrite:
     @staticmethod
     def _assignments(queries: List[str]) -> Dict[str, List[FrozenSet[str]]]:
         """Per relationship type, the contract properties each MERGE of that type assigns."""
+        import neo4j_client as nc
+
         per_type: Dict[str, List[FrozenSet[str]]] = defaultdict(list)
         for query in queries:
             for merge in _REL_MERGE.finditer(query):
                 var, rel_type = merge.groups()
                 block = query[merge.end() :].split("MERGE (", 1)[0]
+                # 2026-12-20 (S2c follow-up): an item edge's six values are one map item, ``<var> += CASE WHEN <its
+                # entries> THEN <their fold> ELSE {<prop>: <rule>, ...} END`` (``neo4j_client._sourced_value_items``);
+                # a property is assigned when both branches name it. The fold reads the writer's own row values (its
+                # parameters or row fields), so its head is matched on one line up to the rule's opening brace.
+                head = re.search(
+                    rf"^\s*{re.escape(var)} \+= CASE WHEN {re.escape(var)}\.record_tlps IS NOT NULL THEN .* ELSE \{{$",
+                    block,
+                    re.M,
+                )
+                in_map: FrozenSet[str] = frozenset()
+                if head is not None:
+                    rules = block[head.end() :].split("} END", 1)[0]
+                    in_map = frozenset(nc.SOURCED_ENTRY_PROPS) & set(re.findall(r"^\s*(\w+): ", rules, re.M))
                 per_type[rel_type].append(
                     frozenset(
-                        p for p in _scan_props(rel_type) if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
+                        p
+                        for p in _scan_props(rel_type)
+                        if p in in_map or re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
                     )
                 )
         return per_type
@@ -2377,8 +2397,8 @@ class TestAttributionFromSingleActorReports:
 
     def test_the_marks_are_read_from_the_records_not_the_node_list(self, vfb, monkeypatch):
         """2026-12-19 (S2c review, build spec S2-3.1): check 13b reads the ``sa`` of the Indicator OTX record entries,
-        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. An entry it
-        cannot parse is skipped: the read is made again over the entries of the entry form."""
+        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. The read parses
+        the entries of the entry form only (2026-12-19, S2c: one read, the compiler's filter)."""
         import canonical_threat_actors
         import link_records
 
@@ -2387,15 +2407,13 @@ class TestAttributionFromSingleActorReports:
         def post(st, params=None, timeout=180):
             seen.append(st)
             if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
-                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`: Caused by: bad entry")
-            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_TOLERANT_QUERY:
-                assert params == {"entry_re": link_records.ENTRY_FORM}
+                assert params == link_records.ENTRY_PARAMS
                 return [{"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}]
             return _healthy_rows(st, params or {})
 
         monkeypatch.setattr(vfb, "_post", post)
         assert vfb._marked_records() == {"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}
-        assert not any("several_actor_pulses" in st for st in seen)
+        assert seen == [canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY]
 
     def test_the_pulses_are_step_2ds_union_of_the_actor_nodes_and_the_indicator_marks(self, vfb, monkeypatch):
         """2026-10: the set is the one step 2d uses (``canonical_threat_actors.several_actor_reports``).
@@ -5163,8 +5181,8 @@ class TestListSourceFacts:
         assert [x["check"] for x in rep.failed] == ["feed_fact_precision"]
 
     def test_empty_rule_lists_name_the_remedy(self, vfb, monkeypatch):
-        """17y(f) on a graph kept across 2026-11-28: a full sync removes no stored ``[]``, so the hint names a
-        rebuild and the one-off cleanup of the RUNBOOK."""
+        """17y(f): a full sync removes no stored ``[]``, and a graph kept from an earlier release is not supported, so
+        the hint names the wipe and fresh baseline of checklist step 0 (S2c, 2026-12-19)."""
 
         def empty_lists(statement, rows):
             if "AS indicators_with_empty_rule_lists" in statement:
@@ -5174,8 +5192,9 @@ class TestListSourceFacts:
         assert "hint" not in _check(_run(vfb, monkeypatch), "feed_fact_precision")["detail"]
         c = _check(_run(vfb, monkeypatch, empty_lists), "feed_fact_precision")
         assert c["ok"] is False and "full sync keeps them" in c["detail"]["hint"]
+        assert vfb.rgc.KEPT_GRAPH_REMEDY in c["detail"]["hint"]
         runbook = (_SRC.parent / "docs" / "RUNBOOK.md").read_text()
-        assert "## Empty rule lists on a graph kept across 2026-11-28" in runbook
+        assert "Empty rule lists" not in runbook.split("## History")[0]
 
     def test_the_precision_statement_names_the_allowed_facts_per_source(self, vfb, monkeypatch):
         import feed_facts

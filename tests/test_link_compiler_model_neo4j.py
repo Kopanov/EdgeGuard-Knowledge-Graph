@@ -2,14 +2,20 @@
 the prototype's ``design/proto/model_test.py``).
 
 Each scenario draws a random world of the three compiled kinds (``link_tlp.COMPILED_KINDS``: K5 ``ATTRIBUTED_TO``
-Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX,
-ThreatFox and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, closed entries) and
-tag facts, OTX report nodes at every level with their report links, and a ref without a report node. It writes the
-world, builds it once, then runs a random history. Every step is a sync (records re-tagged or re-referenced, entries
-added or dropped, facts changed, report levels and report links changed, reports deleted and written back; the
-changed item edges stamped ``updated_at``, as the sync's writers stamp them), its settle (``link_compiler.
-settle_kinds`` with the run start read before the writes, the changed and missing refs and the report refs the run
-touched) and, at random, a build (``compile_kind`` per kind), with partner links added before a build at random.
+Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX, ThreatFox
+and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any value: one
+present and not ``false`` reads as closed, 2026-12-20) and tag facts, entries not of the entry form on some OTX and
+ThreatFox edges (2026-12-20: ``CORRUPT``, planted and removed by the history too; on ThreatFox, no report feed, the
+skipped entry keeps its edge's families red; owner decision, extended: on an indicator's OTX edge it keeps red the
+family labels and pulse families its records without a ref name and the pairs without a pulse id its records state, so
+some indicators get two or three such records stating the same keys, half of them beside a planted entry), OTX report
+nodes at every level with their report links, and a ref without a report node. It writes the world, builds it once, then
+runs a random history. Every step is a sync (records re-tagged or re-referenced, entries added or dropped, facts
+changed, report levels and report links changed, reports deleted and written back; the changed item edges stamped
+``updated_at``, and a node that lost its edge to a feed stamped ``sourced_removed_at``, as the sync's writers stamp
+them), its settle (``link_compiler.settle_kinds`` with the run start read before the writes, the changed and missing
+refs and the report refs the run touched) and, at random, a build (``compile_kind`` per kind), with partner links added
+before a build at random.
 
 Faults (``link_compiler_history.Fault``) are injected at random: a failed batch, a refused deletion, a raising
 generator, a failed settle (the levels map unreadable), a failed per-run read and a failed settle lookup (2026-12-19,
@@ -68,6 +74,22 @@ REPORT_LEVELS = ["white", "white", "green", "amber", "red", None]
 FAMILIES = ["fam-q0", "fam-q1", "fam-q2"]
 ACTORS = ["actor-q0", "actor-q1", "actor-q2"]
 TF = "threatfox"
+# Entries not of the entry form an OTX or a ThreatFox edge may hold beside its records (2026-12-20, S2c follow-up): one
+# APOC fails on, one with a repeated level (APOC would read white) and a family, and one with a nested object and a
+# bare pulse pair. Every read skips them: on the node's own records a closed red record with the edge's refs, and those
+# refs red graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model reads from the
+# graph); one red F per key without a ref its edge's other records state (owner decision 2026-12-20): on a ThreatFox
+# edge per family (g9), on an OTX edge per family label, pulse family and pair without a pulse id of a record without
+# a ref (g9, g9b, the pair table).
+CORRUPT = [
+    "{not json",
+    '{"a":"9/zz1","e":"61","l":"red","mf":"fam-q0","r":[],"l":"white"}',
+    '{"a":"9/zz2","e":"62","l":"white","pp":["fam-q1::actor-q1"],"r":[],"zz":{"q":1}}',
+]
+assert not any(link_records.has_entry_form(x) for x in CORRUPT)
+# The values of a record's ``x`` (2026-12-20, owner decision): ``true`` as a guard writes it, the others as a hand edit
+# leaves them; every one but ``false`` reads as closed (``link_records.is_closed_entry``).
+X_VALUES = [True, True, "true", 1, "false", False, None]
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +121,7 @@ def client(raw_driver, monkeypatch):
 
 
 def _record(rng: random.Random, label: str) -> Dict[str, Any]:
-    extra: Dict[str, Any] = {"x": True} if rng.random() < 0.1 else {}
+    extra: Dict[str, Any] = {"x": rng.choice(X_VALUES)} if rng.random() < 0.1 else {}
     refs = rng.sample(REFS, rng.randint(0, 2))
     if label == "ThreatActor":
         refs = refs[:1]
@@ -112,9 +134,24 @@ def _record(rng: random.Random, label: str) -> Dict[str, Any]:
             extra["pp"] = pairs
         if rng.random() < 0.4:
             extra["pf"] = rng.sample(FAMILIES, rng.randint(1, 2))
+        if rng.random() < 0.2:
+            extra["mf"] = rng.choice(FAMILIES)
         if rng.random() < 0.1:
             extra["sa"] = [pid(rng.choice(REFS))]
     return record(str(rng.randint(60, 80)), rng.choice(LEVELS), refs, **extra)
+
+
+def _keyless_records(rng: random.Random) -> List[Dict[str, Any]]:
+    """Two or three OTX records of an indicator without a ref that state the same keys without a ref (2026-12-20,
+    owner decision): a pair without a pulse id (``pp``), a pulse family (``pf``) and a family label (``mf``), each
+    record at its own level; with an entry the reads skip beside them, those keys stay red."""
+    pair = f"{rng.choice(FAMILIES)}::{rng.choice(ACTORS)}"
+    family = rng.choice(FAMILIES)
+    out = []
+    for _ in range(rng.randint(2, 3)):
+        extra: Dict[str, Any] = {"x": rng.choice(X_VALUES)} if rng.random() < 0.1 else {}
+        out.append(record(str(rng.randint(60, 80)), rng.choice(LEVELS), [], pp=[pair], pf=[family], mf=family, **extra))
+    return out
 
 
 def _tf_record(rng: random.Random) -> Dict[str, Any]:
@@ -139,9 +176,15 @@ def _facts(rng: random.Random, kind: link_tlp.Kind) -> List[Dict[str, Any]]:
 def _node_edges(rng: random.Random, label: str) -> List[Edge]:
     edges: List[Edge] = []
     if rng.random() < 0.85:
-        edges.append(Edge(OTX, records=[_record(rng, label) for _ in range(rng.randint(1, 2))]))
+        keyless = label == "Indicator" and rng.random() < 0.3
+        records = _keyless_records(rng) if keyless else [_record(rng, label) for _ in range(rng.randint(1, 2))]
+        edges.append(Edge(OTX, records=records))
+        if rng.random() < (0.5 if keyless else 0.12):
+            edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label == "Indicator" and rng.random() < 0.4:
         edges.append(Edge(TF, records=[_tf_record(rng)]))
+        if rng.random() < 0.2:
+            edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label in ("Malware", "Indicator") and rng.random() < 0.4:
         edges.append(Edge("misp", facts=_facts(rng, K5 if label == "Malware" else K6)))
     return edges
@@ -182,7 +225,8 @@ class Step:
 
 
 def _mutate(rng: random.Random, world: World, step: Step) -> None:
-    op = rng.choice(["retag", "retag", "refs", "inputs", "facts", "edges", "report_level", "report_links", "report"])
+    ops = ["retag", "retag", "refs", "inputs", "facts", "edges", "report_level", "report_links", "report", "corrupt"]
+    op = rng.choice(ops)
     if op.startswith("report"):
         ref = rng.choice(REFS[:4])
         if op == "report":
@@ -209,13 +253,17 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
     if op == "facts" or edge.records is None:
         edge.facts = _facts(rng, K5 if node.label == "Malware" else K6) if rng.random() < 0.8 else []
         return
+    if op == "corrupt":
+        # an entry not of the entry form written beside the records, or the next write of its record replacing it
+        edge.corrupt = [] if edge.corrupt or edge.feed not in (OTX, TF) else [rng.choice(CORRUPT)]
+        return
     rec = rng.choice(edge.records)
     if op == "retag":
         rec["l"] = rng.choice(LEVELS)
         if rng.random() < 0.7:
             rec.pop("x", None)
         else:
-            rec["x"] = True
+            rec["x"] = rng.choice(X_VALUES)
     elif op == "refs":
         rec["r"] = rng.sample(["threatfox:1"] if edge.feed == TF else REFS, rng.randint(0, 1 if edge.feed == TF else 2))
     else:
@@ -225,10 +273,10 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
 
 
 def _edge_props(e: Edge) -> Dict[str, Any]:
-    """The properties ``link_kinds_model.write_world`` gives an item edge."""
+    """The properties ``link_kinds_model.write_world`` gives an item edge (its entries not of the form included)."""
     props: Dict[str, Any] = {}
-    if e.records is not None:
-        props["record_tlps"] = sorted(mdl._entry(x) for x in e.records)
+    if e.records is not None or e.corrupt:
+        props["record_tlps"] = sorted(mdl._entry(x) for x in e.records or []) + list(e.corrupt)
         props.update({k: v for k, v in mdl.folded(e).items() if v is not None})
     if e.facts is not None:
         props["link_facts"] = sorted(link_records.fact_entry(x) for x in e.facts)
@@ -237,11 +285,19 @@ def _edge_props(e: Edge) -> Dict[str, Any]:
 
 def _write_step(driver, world: World, step: Step) -> None:
     """The sync's writes of *step*: the changed nodes' item edges replaced and stamped, the changed reports written,
-    the deleted reports removed (their report links with them)."""
+    the deleted reports removed (their report links with them). A node that loses its edge to a feed is stamped
+    ``link_records.SOURCED_REMOVED_AT``, as the sync's writers stamp a node whose ``SOURCED_FROM`` edge they delete
+    (a deleted edge leaves no ``updated_at``; the settle reads the stamp)."""
     with driver.session() as session:
         for uuid in sorted(step.nodes):
             node = world.nodes[uuid]
-            session.run(f"MATCH (:{LABEL} {{uuid: $u}})-[r:SOURCED_FROM]->() DELETE r", u=uuid).consume()
+            session.run(
+                f"MATCH (n:{LABEL} {{uuid: $u}})-[r:SOURCED_FROM]->(s:Source) WITH n, r, s.source_id IN $feeds AS kept "
+                f"DELETE r WITH n, collect(kept) AS kept WHERE NOT all(k IN kept WHERE k) "
+                f"SET n.{link_records.SOURCED_REMOVED_AT} = datetime()",
+                u=uuid,
+                feeds=sorted({e.feed for e in node.edges}),
+            ).consume()
             for e in node.edges:
                 session.run(
                     f"MATCH (n:{node.label}:{LABEL} {{uuid: $u}}) MERGE (s:Source:{LABEL} {{source_id: $f}}) "
@@ -297,7 +353,7 @@ def python_expected(client, world: World, partners: List[Tuple[link_tlp.Kind, st
     """The Python model's links: each generator's model (``link_kinds_model``), then ``link_tlp.derive``; the pairs a
     partner link holds left out."""
     lv = client.read_link_levels()
-    levels = mdl.Levels(lv.as_param(), lv.feeds_without_nodes)
+    levels = mdl.Levels.of(lv)
     try:
         reference = load_canonical_reference()
     except ReferenceUnavailable:  # pragma: no cover - the repository ships the reference

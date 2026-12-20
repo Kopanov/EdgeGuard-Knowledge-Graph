@@ -322,7 +322,7 @@ class TestStatements:
             nc._cve_batch_sourced_from_query(False),
         ):
             assert text.index("SET r.record_tlps = ") < text.index("SET r.confidence = ")
-            assert "r.tlp = CASE WHEN r.record_tlps IS NOT NULL THEN " in text
+            assert "r += CASE WHEN r.record_tlps IS NOT NULL THEN " in text  # the six values (2026-12-20)
         assert not hasattr(nc, "_sourced_tlp_item")
         assert nc._INDICATOR_RECORD_ENTRIES_ITEM.startswith("r.record_tlps = ")
 

@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from link_records import ENTRY_FORM, SOURCED_REMOVED_AT, is_entry_parse_error
+from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_entries_of_form
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -772,37 +772,50 @@ def _run(client: Any, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     return list(client.run_strict(query, params))
 
 
-# 2026-12-19 (S2c, follow-up b): the entries of the batch's start nodes that are not of the entry form, counted when a
-# batch statement is read again without them (``_run_entries``).
+# 2026-12-19 (S2c, follow-up b): the entries of the batch's start nodes that are not of the entry form, which every
+# batch statement skips (``_run_entries``). 2026-12-20 (S2c follow-up): run for one pass of batches only (a compile's
+# plan pass, a debug read, a check), not after every batch statement.
 BATCH_MALFORMED_STATEMENT = (
     "UNWIND $lc_ids AS _me_id MATCH (n) WHERE elementId(n) = _me_id "
     "MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) "
-    "RETURN sum(size([_me_x IN "
+    "WITH "
     + native_as_list("_me_sf.record_tlps")
     + " + "
     + native_as_list("_me_sf.link_facts")
-    + " WHERE NOT toString(_me_x) =~ $entry_re])) AS malformed"
+    + f" AS _me_l RETURN sum(size(_me_l) - size({cypher_entries_of_form('_me_l', '_me_x')})) AS malformed"
 )
 
 
-def _run_entries(client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _run_entries(
+    client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any], *, count: bool = False
+) -> Tuple[List[Dict[str, Any]], int]:
     """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
-    accepted follow-up b). When it fails on a ``record_tlps`` or ``link_facts`` entry it cannot parse
-    (``link_records.is_entry_parse_error``), it is read again over the entries of ``link_records.ENTRY_FORM`` only
-    (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and the refs of its edge read red
-    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way.
-    The entries skipped on the batch's start nodes are counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the
-    metric (``link_tlp.note_malformed_entries``). Any other error, or a failure of the second read, is raised."""
-    try:
-        return _run(client, statement, params)
-    except Exception as e:  # noqa: BLE001 - only a parse error is read again
-        if params.get("entry_re") is not None or not is_entry_parse_error(e):
-            raise
-    tolerant = {**params, "entry_re": ENTRY_FORM}
-    rows = _run(client, statement, tolerant)
-    counted = _run(client, BATCH_MALFORMED_STATEMENT, {"lc_ids": tolerant.get("lc_ids") or [], "entry_re": ENTRY_FORM})
-    link_tlp.note_malformed_entries(spec.rel_type, int((counted[0] if counted else {}).get("malformed") or 0))
-    return rows
+    accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of
+    ``link_records.ENTRY_FORM`` only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is
+    not of that form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
+    batch. The corrupt entry states no pair of its own, and the refs of its edge read red
+    (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
+    where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``), and
+    it adds one red assertion for every key without a ref that a record of the entry form on its edge states (owner
+    decision 2026-12-20: K6's family keys of g9 and g9b, K5's pairs without a pulse id; ``link_kinds._LOST_KEYS``).
+    *count*: the entries skipped on the batch's start nodes are counted too (``BATCH_MALFORMED_STATEMENT``, one more
+    read; else 0). 2026-12-20 (S2c follow-up): one pass of batches counts, and its caller notes the sum once
+    (``_note_batch_malformed``): a compile's plan pass (its compile batches read the same nodes), a debug read, a
+    check. An error is raised."""
+    entry_params = {**params, **ENTRY_PARAMS}
+    rows = _run(client, statement, entry_params)
+    if not count:
+        return rows, 0
+    counted = _run(client, BATCH_MALFORMED_STATEMENT, {"lc_ids": entry_params.get("lc_ids") or [], **ENTRY_PARAMS})
+    return rows, int((counted[0] if counted else {}).get("malformed") or 0)
+
+
+def _note_batch_malformed(spec: "LinkKind", skipped: int) -> None:
+    """The entries one pass of the kind's batches skipped on its start nodes (2026-12-20, S2c follow-up): when there
+    are any, one WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``), so
+    an entry counts once per pass of the kind, whatever the batch size and the retries."""
+    if skipped:
+        link_tlp.note_malformed_entries(spec.rel_type, skipped)
 
 
 def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
@@ -812,7 +825,8 @@ def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
 def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
     """The per-run values as Cypher parameters: ``link_levels`` (a ``LinkLevels`` as its map), ``link_bare_feeds``
     (the report feeds without report nodes, whose refs keep their record's level, 0.5.3; from a ``LinkLevels``, else
-    as passed, else none), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
+    as passed, else none), ``link_unforced`` (``LinkLevels.unforced_param``, else as passed, else none; 2026-12-19,
+    S2c), ``stating_join`` and ``link_type`` (the kind's type, for a generator that matches a fact's
     ``t``: a generator names no feed link type, 0.5.1; 2026-12-19, S2b)."""
     out = dict(params)
     levels = out.get("link_levels")
@@ -821,8 +835,10 @@ def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(levels, link_tlp.LinkLevels):
         out["link_levels"] = levels.as_param()
         out["link_bare_feeds"] = list(levels.feeds_without_nodes)
+        out["link_unforced"] = levels.unforced_param()
     out.setdefault("link_bare_feeds", [])
-    out.setdefault("entry_re", None)  # every entry parsed; ``_run_entries`` reads a failed batch again without them
+    out.setdefault("link_unforced", {})
+    out.update(ENTRY_PARAMS)  # an entry not of the entry form is corrupt in every read (2026-12-19, S2c)
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
     out["link_type"] = spec.rel_type
     return out
@@ -911,17 +927,28 @@ def compile_kind(
         own = _int(own_rows[0], "own")
         lost = yielded = 0
         plan = plan_statement(spec)
+        malformed = [0]  # the entries the plan batches skipped (2026-12-20: the plan pass counts, the compile not)
         for batch in batches:
             # A plan batch that fails twice raises: the plan pass failed (0.8). Its lost links are unknown, so the
             # share guard cannot judge the other batches' (a partial count could let a deletion through).
             row = _attempt(
-                client, spec, name, plan, {**base, "lc_ids": batch}, _plan_row(spec), stats, result, raise_failure=True
+                client,
+                spec,
+                name,
+                plan,
+                {**base, "lc_ids": batch},
+                _plan_row(spec),
+                stats,
+                result,
+                raise_failure=True,
+                malformed=malformed,
             )
             assert row is not None
             lost += row["lost"]
             yielded += row["yielded"]
             for feed, count in zip(spec.report_feeds, row["cites"], strict=True):
                 cites[feed] += count
+        _note_batch_malformed(spec, malformed[0])
         unhealthy = _unhealthy_feeds(client, spec, params.get("link_levels"), report_phase_failed)
         decision = decide_stale(
             own, lost, yielded, cites, unhealthy, _config().link_removal_max_share(), _config().link_removal_min_links()
@@ -995,17 +1022,25 @@ def _attempt(
     result: CompileResult,
     *,
     raise_failure: bool = False,
+    malformed: Optional[List[int]] = None,
 ) -> Optional[Dict[str, Any]]:
     """One batch statement (a plan read or a compile), retried once (0.8): its checked row, or None when it failed
     twice (``[LINK-COMPILE-RETRY]``, then ERROR ``[LINK-COMPILE-FAILED] stage=batch``; the pass fails).
-    *raise_failure* (the plan): the second failure is raised instead, for the caller's ``stage=plan``."""
+    *raise_failure* (the plan): the second failure is raised instead, for the caller's ``stage=plan``. *malformed*
+    (the plan; 2026-12-20, S2c follow-up): the entries the batch skipped on its start nodes are added to its one
+    element, once, by the attempt that gives the row."""
     n = len(params.get("lc_ids") or [])
     for attempt in (1, 2):
         try:
-            rows = _run_entries(client, spec, statement, _batch_params(client, spec, params))
+            rows, skipped = _run_entries(
+                client, spec, statement, _batch_params(client, spec, params), count=malformed is not None
+            )
             if not rows:
                 raise RuntimeError("no row")
-            return dict(check(rows[0]))
+            checked = dict(check(rows[0]))
+            if malformed is not None:
+                malformed[0] += skipped
+            return checked
         except Exception as e:  # noqa: BLE001 - named by its type
             if attempt == 1:
                 stats["batches_retried"] += 1
@@ -1675,9 +1710,13 @@ def debug_kind(
         ids = [str(r["id"]) for r in _run(client, outer_statement(spec), base) if r.get("id")]
     out: List[Dict[str, Any]] = []
     statement = debug_statement(spec)
+    malformed = 0
     for batch in _chunks(sorted({str(x) for x in ids if x}), spec.batch):
         batch_params = _batch_params(client, spec, {**base, "lc_ids": batch})
-        out.extend(dict(r) for r in _run_entries(client, spec, statement, batch_params))
+        rows, skipped = _run_entries(client, spec, statement, batch_params, count=True)
+        malformed += skipped
+        out.extend(dict(r) for r in rows)
+    _note_batch_malformed(spec, malformed)
     return out
 
 
@@ -1775,8 +1814,11 @@ def check_kind(client: Any, kind: Union[link_tlp.Kind, LinkKind], params: Mappin
     }
     statement = check_statement(spec)
     fields: Dict[str, int] = {}
+    malformed = 0
     for batch in _chunks(sorted(set(ids)), spec.batch):
-        rows = _run_entries(client, spec, statement, _batch_params(client, spec, {**base, "lc_ids": batch}))
+        batch_params = _batch_params(client, spec, {**base, "lc_ids": batch})
+        rows, skipped = _run_entries(client, spec, statement, batch_params, count=True)
+        malformed += skipped
         row = rows[0] if rows else {}
         for key in ("nodes", "pairs", "own_links", *LINK_CHECK_DEFECTS):
             value = row.get(key)
@@ -1790,6 +1832,7 @@ def check_kind(client: Any, kind: Union[link_tlp.Kind, LinkKind], params: Mappin
         for names in row.get("differs_fields") or []:
             for name in names or []:
                 fields[str(name)] = fields.get(str(name), 0) + 1
+    _note_batch_malformed(spec, malformed)
     out["differs_fields"] = dict(sorted(fields.items()))
     out["seconds"] = round(time.monotonic() - t0, 1)
     return out

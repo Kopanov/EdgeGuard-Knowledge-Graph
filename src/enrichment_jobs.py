@@ -34,6 +34,7 @@ import campaign_evidence  # noqa: E402
 import config  # noqa: E402
 import indicator_seen_dates  # noqa: E402
 import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
+import link_records  # noqa: E402  — 2026-12-20 (S2c follow-up): the entry form the merged edges fold from
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
@@ -70,11 +71,10 @@ from neo4j_client import (  # noqa: E402
     _CURATED_SOURCE_IDS_CYPHER,
     APOC_ITERATE_YIELD,
     NEO4J_READ_TIMEOUT,
-    SOURCED_ENTRY_PROPS,
     _dedup_concat_clause,
     _facts_level,
     _log_if_timed_out,
-    _sourced_entry_values,
+    _sourced_entry_fold,
     _tlp_most_restrictive_clause,
     _tlp_rank_case,
     apoc_iterate_failures,
@@ -1891,23 +1891,20 @@ def _edge_list_normalised(prop: str) -> str:
 
 
 def _edge_values_from_inputs() -> str:
-    """The ``SET`` items that recompute a merged edge ``r`` from its link inputs (2026-12-19, S1b, build spec S1-5):
+    """The ``SET`` item that recomputes a merged edge ``r`` from its link inputs (2026-12-19, S1b, build spec S1-5):
     an item edge with record entries takes ``tlp``, ``source_refs``, ``misp_event_ids``,
     ``zones``, ``stated_zones`` and ``stated_refs`` from them, as its writer does (0.2.2,
-    ``neo4j_client._sourced_entry_values``); a curated claim edge (facts only, to a curated ``Source``) takes ``tlp``
-    from its facts (S1-4.3, ``neo4j_client._facts_level``). Every other edge keeps its values."""
-    values = _sourced_entry_values("r")
+    ``neo4j_client._sourced_entry_fold``, the entries read once per edge); a curated claim edge (facts only, to a
+    curated ``Source``) takes ``tlp`` from its facts (S1-4.3, ``neo4j_client._facts_level``). Every other edge keeps
+    its values."""
     curated = (
         f'type(r) = "SOURCED_FROM" AND r.record_tlps IS NULL AND r.link_facts IS NOT NULL '
         f"AND endNode(r).source_id IN {_CURATED_SOURCE_IDS_CYPHER}"
     )
-    items = []
-    for prop in SOURCED_ENTRY_PROPS:
-        curated_branch = f" WHEN {curated} THEN {_facts_level('r')}" if prop == "tlp" else ""
-        items.append(
-            f"r.{prop} = CASE WHEN r.record_tlps IS NOT NULL THEN {values[prop]}{curated_branch} ELSE r.{prop} END"
-        )
-    return ",\n    ".join(items)
+    return (
+        f"r += CASE WHEN r.record_tlps IS NOT NULL THEN {_sourced_entry_fold('r')} "
+        f"WHEN {curated} THEN {{tlp: {_facts_level('r')}}} ELSE {{}} END"
+    )
 
 
 def _alias_merge_normalise_cypher(label: str, list_props: Tuple[str, ...]) -> str:
@@ -2237,7 +2234,7 @@ def _run_alias_merge_batches(
                     rs = tx.run(restamp_cypher, canonicals=canonical_names).single()
                     restamped += int((rs["restamped"] if rs else 0) or 0)
                 # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
-                tx.run(statements.normalise, canonicals=canonical_names).consume()
+                tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
                 tx.commit()
             # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
             results["merged"] += merged

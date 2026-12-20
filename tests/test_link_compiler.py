@@ -24,6 +24,7 @@ for _p in (TESTS.parent / "src", TESTS):
 import link_compiler_synthetic as syn  # noqa: E402
 
 import link_compiler as lc  # noqa: E402
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 
 LABEL = "INDICATES:LcStart->LcEnd"
@@ -401,6 +402,7 @@ class FakeClient:
         self.phase_reads = 0
         self.phase: Dict[str, bool] = {"alienvault_otx": False, "cisa_ics": False}
         self.has_refs = False
+        self.malformed = 0  # the entries each batch count answers (2026-12-20)
 
     def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         params = params or {}
@@ -411,6 +413,11 @@ class FakeClient:
         if query == lc.own_count_statement(spec):
             self.calls.append(("own", None))
             return [{"own": self.own}]
+        if query == lc.BATCH_MALFORMED_STATEMENT:
+            # 2026-12-19 (S2c): the batches count the entries they skipped (2026-12-20: one pass of them, the plan's).
+            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
+            self.calls.append(("count", tuple(params["lc_ids"])))
+            return [{"malformed": self.malformed}]
         batch = tuple(params["lc_ids"])
         if query == lc.plan_statement(spec):
             self.calls.append(("plan", batch))
@@ -483,6 +490,45 @@ def test_a_clean_pass_sends_one_statement_text_per_batch(kind, caplog):
         line.getMessage(),
     )
     assert client.phase_reads == 1, "the build reads the stored report phase result"
+
+
+@pytest.mark.parametrize("retried", [False, True])
+def test_the_plan_pass_counts_the_skipped_entries_once_and_the_compile_not(kind, caplog, retried):
+    """2026-12-20 (S2c follow-up): the entries a pass's batches skip on their start nodes are counted by one pass of
+    batches, the plan's (the compile batches read the same nodes), and noted once per pass: one WARNING with their
+    sum and without the refs clause of the levels map (a kind's read forces no ref), and the metric once. A plan batch
+    whose row is refused after its count (a malformed count of the plan) is retried and counts once."""
+    import metrics_server
+
+    def counted() -> float:
+        sample = metrics_server.REGISTRY.get_sample_value
+        return sample("edgeguard_link_entries_malformed_total", {"read": syn.KIND[0]}) or 0.0
+
+    client = FakeClient([f"id{i}" for i in range(7)])
+    client.malformed = 2
+    real = client.run_strict
+    failed: List[tuple] = []
+
+    def run_strict(query, params=None):
+        rows = real(query, params)
+        if retried and query == lc.plan_statement(kind) and not failed:
+            failed.append(tuple(params["lc_ids"]))
+            return [dict(rows[0], lost="x")]
+        return rows
+
+    client.run_strict = run_strict  # type: ignore[method-assign]
+    before = counted()
+    with caplog.at_level(logging.INFO):
+        result = _compile(client)
+    assert result.ok and result.stats["batches_retried"] == (1 if retried else 0)
+    batches = [("id0", "id1", "id2"), ("id3", "id4", "id5"), ("id6",)]
+    counts = [c[1] for c in client.calls if c[0] == "count"]
+    assert counts == ([batches[0]] if retried else []) + batches, "one count per plan batch attempt, none per compile"
+    lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    assert lines == [
+        f"[LINK-ENTRIES-MALFORMED] {syn.KIND[0]}: 6 record or fact entries skipped (not of the entry form)"
+    ], lines
+    assert counted() - before == 6
 
 
 def test_a_settle_compiles_its_visit_set_and_takes_the_runs_phase_result(kind, caplog):
@@ -619,7 +665,7 @@ def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, mo
     real = client.run_strict
 
     def run_strict(query, params=None):
-        if params and "lc_ids" in params:
+        if params and "lc_ids" in params and query != lc.BATCH_MALFORMED_STATEMENT:
             seen.append(dict(params))
         return real(query, params)
 
@@ -633,6 +679,7 @@ def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, mo
     assert {"lc_close_lost" in p for p in others} == {True, False}, "plan and compile statements"
     for p in others:
         assert p["link_levels"] == want and p["stating_join"] is True
+        assert p["link_unforced"] == {}, "no ref is forced (2026-12-19, S2c)"
 
 
 def test_no_levels_map_is_a_plan_failure(kind):

@@ -519,10 +519,11 @@ def _sourced_from(calls):
 
 class TestSourcedFromRecordsTheZones:
     # 2026-12-19 (S1b): the rule of an edge without record entries (the ELSE branch); an edge with entries takes the
-    # three from them (tests/test_link_records_writers_neo4j.py)
-    ZONES_SET = "ELSE CASE WHEN {z} IS NULL THEN r.zones ELSE CASE WHEN size("
-    STATED_SET = "ELSE CASE WHEN size(coalesce({s}, [])) = 0 THEN r.stated_zones"
-    REFS_SET = "ELSE CASE WHEN size(coalesce({s}, [])) = 0 THEN r.stated_refs"
+    # three from them (tests/test_link_records_writers_neo4j.py). 2026-12-20 (S2c follow-up): the ELSE branch is a
+    # map, one ``<prop>: <rule>`` per value.
+    ZONES_SET = "zones: CASE WHEN {z} IS NULL THEN r.zones ELSE CASE WHEN size("
+    STATED_SET = "stated_zones: CASE WHEN size(coalesce({s}, [])) = 0 THEN r.stated_zones"
+    REFS_SET = "stated_refs: CASE WHEN size(coalesce({s}, [])) = 0 THEN r.stated_refs"
 
     def test_merge_cve_sends_the_zones_and_the_stated_zones(self, writer, syncer):
         item, _ = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)

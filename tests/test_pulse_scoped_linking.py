@@ -277,7 +277,7 @@ class TestPulseScopedSteps:
         assert "UNWIND fams" not in query and "UNWIND advs" not in query, "no family × adversary cross product"
         assert "MATCH (m:Malware {name: fname}) " in query
         assert "OPTIONAL MATCH (named:ThreatActor {name: aname}) " in query
-        assert "WITH i, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL " in query
+        assert "WITH i, skipped, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL " in query
         assert "'" not in query and "aliases" not in query
 
     def test_banners_and_order(self):

@@ -39,6 +39,8 @@ class _Client:
             return [{"family": r.get("family"), "records": r.get("indicators")} for r in self.families]
         if query == fr.CYPHER_MALWARE_NAMES_READ:
             return [dict(r) for r in self.malware]
+        if query.endswith("AS malformed"):
+            return [{"malformed": 0}]
         return []
 
 

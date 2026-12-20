@@ -58,7 +58,9 @@ def pid(ref: str) -> str:
 @dataclass
 class Edge:
     """One item edge to *feed*'s ``Source``: record entries (maps for ``link_records.record_entry``), fact entries
-    (maps for ``link_records.fact_entry``), or neither (a pre-S1 edge: ``tlp``, ``refs``, ``events``)."""
+    (maps for ``link_records.fact_entry``), or neither (a pre-S1 edge: ``tlp``, ``refs``, ``events``). ``corrupt``
+    (2026-12-19, S2c): ``record_tlps`` texts written as given, beside the records' entries (an entry that is not of
+    ``link_records.ENTRY_FORM`` is one the compiler skips: ``records_of``, ``several_refs``)."""
 
     feed: str
     records: Optional[List[Dict[str, Any]]] = None
@@ -66,6 +68,13 @@ class Edge:
     tlp: Optional[str] = None
     refs: List[str] = field(default_factory=list)
     events: List[str] = field(default_factory=list)
+    corrupt: List[str] = field(default_factory=list)
+
+
+def skips_entries(e: Edge) -> bool:
+    """Whether the compiler skips an entry of *e*'s ``record_tlps``: one of ``corrupt`` is not of
+    ``link_records.ENTRY_FORM`` (2026-12-19, S2c)."""
+    return any(not link_records.has_entry_form(x) for x in e.corrupt)
 
 
 @dataclass
@@ -115,29 +124,40 @@ def fact(t: str, to: str, k: str, feed: str, level: str, e: str, r: Iterable[str
 
 
 def _entry(rec: Mapping[str, Any]) -> str:
-    """The ``record_tlps`` entry of *rec*; ``x`` (a closed entry, S4-4) added as the encoding writes it, since no
-    writer sets it yet."""
+    """The ``record_tlps`` entry of *rec*; its ``x`` (a closed entry, S4-4), any value, added as the encoding writes
+    it, since no writer sets it yet (2026-12-20: an ``x`` present and not ``false`` reads as closed,
+    ``link_records.is_closed_entry``). Refs that hold a null are written as given (2026-12-20): no writer stores a
+    null ref (``link_records.record_entry`` drops it), but a hand-made entry of the entry form may, and the compiler
+    keys such a ref by the record's feed."""
     entry = link_records.record_entry(rec)
-    if rec.get("x") is True:
-        entry = link_records.encode({**json.loads(entry), "x": True})
+    extra: Dict[str, Any] = {}
+    if "x" in rec:
+        extra["x"] = rec["x"]
+    if any(r is None for r in rec.get("r") or []):
+        extra["r"] = list(rec["r"])
+    if extra:
+        entry = link_records.encode({**json.loads(entry), **extra})
     return entry
 
 
 def folded(e: Edge) -> Dict[str, Any]:
     """The ``SOURCED_FROM`` values the S1b sync computes from an item edge's record entries (build spec 0.2.2):
     ``source_refs`` the sorted union of their ``r``, ``misp_event_ids`` their ``e``, ``tlp`` the strictest ``l``
-    (unknown as amber). Input health and the several-actor set read them, as on a real graph."""
+    (unknown as amber; a null ref left out). Input health and the several-actor set read them, as on a real graph."""
     recs = e.records or []
     return {
-        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or []}),
+        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or [] if r is not None}),
         "misp_event_ids": sorted({str(x["e"]) for x in recs if x.get("e") is not None}),
         "tlp": link_tlp.strictest_total(x.get("l") for x in recs) if recs else None,
     }
 
 
 def edge_refs(e: Edge) -> List[str]:
-    """The ``source_refs`` an item edge holds: the fold of its entries, else its pre-S1 list."""
-    return folded(e)["source_refs"] if e.records is not None else list(e.refs)
+    """The ``source_refs`` an item edge holds (as ``write_world`` writes them): its own list when given (a pre-S1
+    edge, or the refs a skipped entry carried), else the fold of its entries."""
+    if e.refs or e.records is None:
+        return list(e.refs)
+    return folded(e)["source_refs"]
 
 
 def write_world(driver, world: World, label: str) -> None:
@@ -156,8 +176,8 @@ def write_world(driver, world: World, label: str) -> None:
             ).consume()
             for e in n.edges:
                 props: Dict[str, Any] = {}
-                if e.records is not None:
-                    props["record_tlps"] = sorted(_entry(x) for x in e.records)
+                if e.records is not None or e.corrupt:
+                    props["record_tlps"] = sorted(_entry(x) for x in e.records or []) + list(e.corrupt)
                     if e.tlp is None and not e.refs and not e.events:
                         props.update({k: v for k, v in folded(e).items() if v is not None})
                 if e.facts is not None:
@@ -209,15 +229,24 @@ def ord_of(level: Any) -> int:
 
 @dataclass
 class Levels:
-    """The levels map of the pass as the compile reads it: ``link_levels`` (ref -> level) and the report feeds
-    without report nodes."""
+    """The levels map of the pass as the compile reads it: ``link_levels`` (ref -> level), the report feeds without
+    report nodes and (2026-12-19, S2c) ``unforced``, the level of each ref forced red without the forcing (``""``:
+    none; ``link_tlp.LinkLevels.unforced_param``)."""
 
     link_levels: Mapping[str, str]
     bare_feeds: Tuple[str, ...] = ()
+    unforced: Mapping[str, str] = field(default_factory=dict)
 
-    def map_ord(self, ref: str, record_ord: int) -> int:
-        if ref in self.link_levels:
-            return ord_of(self.link_levels[ref])
+    @classmethod
+    def of(cls, lv: link_tlp.LinkLevels) -> "Levels":
+        return cls(lv.as_param(), lv.feeds_without_nodes, lv.unforced_param())
+
+    def map_ord(self, ref: str, record_ord: int, unforced: bool = False) -> int:
+        level = self.link_levels.get(ref)
+        if unforced and ref in self.unforced:
+            level = self.unforced[ref] or None
+        if level is not None:
+            return ord_of(level)
         if ref.split(":")[0] in self.bare_feeds:
             return record_ord
         return 0
@@ -226,20 +255,52 @@ class Levels:
         lo = ord_of(rec.get("l"))
         if rec.get("x"):
             return max(m, lo, AMBER)
-        others = [self.map_ord(s, lo) for s in rec.get("r") or [] if s != key and link_tlp.is_report_ref(s)]
+        others = [
+            self.map_ord(s, lo, unforced=True) for s in rec.get("r") or [] if s != key and link_tlp.is_report_ref(s)
+        ]
         return lo if lo > max([m] + others) else m
 
 
+def _keyed(e: Edge) -> List[Dict[str, Any]]:
+    """The records of *e* that assert a key without a ref of its feed beside a skipped entry (2026-12-20, owner
+    decision): on a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) every one, on a report feed those whose
+    refs are empty or hold a null (``_per_record`` keys a null ref by the feed)."""
+    recs = e.records or []
+    if e.feed not in link_tlp.REPORT_FEEDS:
+        return list(recs)
+    return [x for x in recs if not x.get("r") or any(r is None for r in x["r"])]
+
+
+def _families(e: Edge) -> List[str]:
+    """The distinct family labels (``mf``) of *e*'s records that assert the feed's key (``_keyed``), as g9 reads a
+    label (a text that is not blank)."""
+    return sorted({x["mf"] for x in _keyed(e) if isinstance(x.get("mf"), str) and x["mf"].strip()})
+
+
+def _pulse_families(e: Edge) -> List[str]:
+    """The distinct pulse families (``pf``) of *e*'s records that assert the feed's key (``_keyed``)."""
+    return sorted({f for x in _keyed(e) for f in x.get("pf") or []})
+
+
 def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
-    """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber)."""
+    """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber).
+    2026-12-19 (S2c): an edge with an entry the compiler skips (``skips_entries``) gives one more record, closed, at
+    ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family. 2026-12-20 (owner
+    decision): that record names, as ``smf`` and ``spf``, the distinct family labels and pulse families of the edge's
+    records that assert a key without a ref of the feed (``_keyed``; ``g9`` and ``g9b`` assert each one red, keyed by
+    the feed)."""
     out: List[Dict[str, Any]] = []
     for e in node.edges:
         if feed is not None and e.feed != feed:
             continue
-        if e.records is not None:
-            for x in e.records:
-                out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": x.get("x") is True})
+        if e.records is not None or e.corrupt:
+            for x in e.records or []:
+                closed = link_records.is_closed_entry(x)
+                out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": closed})
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
+            if skips_entries(e):
+                out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
+                out[-1].update(f=e.feed, mf=None, pf=[], smf=_families(e), spf=_pulse_families(e))
         elif e.facts is None:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
@@ -315,7 +376,8 @@ def report_join(
 def several_refs(world: World, reference: Any) -> List[str]:
     """The refs of the OTX pulses that name several actors: the actors the reports and the actors' OTX edges name
     (the edge's ``source_refs``: the fold of its entries, ``edge_refs``; judged with *reference*), and the ``sa``
-    marks of every Indicator OTX record."""
+    marks of every Indicator OTX record; the pulses of an Indicator OTX edge with an entry the compiler skips count as
+    marked (D3, 2026-12-19, S2c)."""
     names: Dict[str, set] = {}
     for rp in world.reports.values():
         if rp.ref.startswith(OTX_REPORT_REF_PREFIX):
@@ -337,6 +399,14 @@ def several_refs(world: World, reference: Any) -> List[str]:
         for x in e.records
         for m in x.get("sa") or []
     ]
+    marks += [
+        pid(r)
+        for i in world.of("Indicator")
+        for e in i.edges
+        if e.feed == OTX and skips_entries(e)
+        for r in edge_refs(e)
+        if str(r).startswith(OTX_REPORT_REF_PREFIX)
+    ]
     return [OTX_REPORT_REF_PREFIX + p for p in several_actor_reports(rows, marks, reference)]
 
 
@@ -350,13 +420,16 @@ def otx_pids(node: Node) -> List[str]:
 def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
     """The pair table (0.5.5) keyed by the malware's uuid: one row per ``pp`` entry of every Indicator OTX record,
     after the name resolution (no software ids or folded names in these fixtures: a family is found by its name) and
-    the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``)."""
+    the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``). 2026-12-20 (owner
+    decision): each bare pair a record states on an Indicator OTX edge with an entry the compiler skips
+    (``skips_entries``) gets one more row, once per malware, actor and indicator: red, closed, no ref, no event."""
     sev = {pid(r) for r in several}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     canonical = canonical_actor_names(reference)
     malware = {n.name: n for n in world.of("Malware")}
     actors = {n.name: n for n in world.of("ThreatActor")}
     out: Dict[str, List[Dict[str, Any]]] = {}
+    lost: set = set()
     for ind in world.of("Indicator"):
         for e in ind.edges:
             if e.feed != OTX or not e.records:
@@ -388,11 +461,26 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                             "e": str(rec["e"]),
                             "l": rec["l"],
                             "r": sorted(set(rec.get("r") or [])),
-                            "x": rec.get("x") is True,
+                            "x": link_records.is_closed_entry(rec),
                             "has_report": rp is not None,
                             "report_events": [str(v) for v in rp.events] if rp else [],
                         }
                     )
+                    if p is None and skips_entries(e):
+                        lost.add((m.uuid, a.uuid, ind.uuid))
+    for m_uuid, a_uuid, _ind in sorted(lost):
+        out[m_uuid].append(
+            {
+                "a": a_uuid,
+                "pid": None,
+                "e": None,
+                "l": link_tlp.MALFORMED_REF_LEVEL,
+                "r": [],
+                "x": True,
+                "has_report": False,
+                "report_events": [],
+            }
+        )
     return out
 
 
@@ -537,11 +625,14 @@ def _per_record(
 
 def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
     """g9 (S2-4.2): every record with ``mf`` asserts its refs, or its feed, to the nodes *targets* names for the
-    label (``malware_family`` 0.8)."""
+    label (``malware_family`` 0.8). 2026-12-20 (owner decision): a skipped entry's record (``records_of``) reads, for
+    each label of its ``smf``, as one more record with that label: red, closed, no ref, no event."""
     by_name = {n.name: n for n in world.of("Malware")}
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for ind in world.of("Indicator"):
-        for rec in records_of(ind):
+        recs = records_of(ind)
+        recs += [{**c, "r": [], "mf": m} for c in recs for m in c.get("smf") or []]
+        for rec in recs:
             mf = rec.get("mf")
             if not isinstance(mf, str) or not mf.strip():
                 continue
@@ -553,12 +644,16 @@ def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
     """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node
-    (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
+    (found by its lower-case trimmed name; no software ids or folded names in these fixtures). 2026-12-20 (owner
+    decision): a skipped entry's record (``records_of``) with an ``spf`` reads as one more record with those pulse
+    families: red, closed, no ref, no event."""
     by_name = {n.name: n for n in world.of("Malware")}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for ind in world.of("Indicator"):
-        for rec in records_of(ind, OTX):
+        recs = records_of(ind, OTX)
+        recs += [{**c, "r": [], "pf": c["spf"]} for c in recs if c.get("spf")]
+        for rec in recs:
             names = sorted({f.strip().lower() for f in rec["pf"]} - placeholders - {""})
             ends = [by_name[x] for x in names if x in by_name]
             for pair, xs in _per_record(world, levels, "g9b", ind, rec, ends, "otx_pulse", 0.6).items():

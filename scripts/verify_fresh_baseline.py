@@ -108,8 +108,8 @@ each CVE of its record, or (with ``--require-cisa-ics``) a CVE of an advisory is
 CVE item cites has no node or does not link that CVE (17r: one direction only; a revised advisory is a warning, the
 links the CVE items do not cite are the CVE-side lag, counted), when an advisory's deployment sectors hold a value
 outside CISA's names that names a tracked sector (17s; another value is a warning) and when a CVE EdgeGuard created or
-enriched holds anything but CPE strings in ``affected_products`` (17t: on a graph kept from before, the one-off cleanup of
-``docs/RUNBOOK.md``); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
+enriched holds anything but CPE strings in ``affected_products`` (17t: a graph kept from an earlier release is not
+supported, so the hint names the wipe and fresh baseline); 17n warns about the malware, actors and techniques no node stands for. With ``--misp`` it reads MISP's report records (``src/misp_report_reader.py``, the
 standard library, read-only) and fails when a record MISP holds up to the ``--sync-state`` cutoff has no node or another
 digest, timestamp or a stricter TLP, when an EdgeGuard node's record is not in MISP or does not bind (17o), and when a
 sample of the records (per report label, advisories included: every capped and restricted one, 50 others) planned
@@ -278,7 +278,6 @@ from campaign_evidence import (  # noqa: E402
 from canonical_threat_actors import (  # noqa: E402
     ATTRIBUTION_CHECK_QUERY,
     INDICATOR_MARKED_RECORDS_QUERY,
-    INDICATOR_MARKED_RECORDS_TOLERANT_QUERY,
     OTX_REPORT_REF_PREFIX,
     REPORT_ACTORS_QUERY,
     REPORT_ATTRIBUTION_FEEDS,
@@ -641,14 +640,9 @@ def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, A
 
 def _marked_records() -> Dict[str, Any]:
     """Check 13b's several-actor marks (2026-12-19, S2c review): ``INDICATOR_MARKED_RECORDS_QUERY``, the read the link
-    compiler's K5 makes; when it fails on an entry it cannot parse, the same read over the entries of
-    ``link_records.ENTRY_FORM`` only (the compiler skips such an entry the same way, follow-up b)."""
-    try:
-        return _one(INDICATOR_MARKED_RECORDS_QUERY)
-    except Exception as exc:  # noqa: BLE001 - only a parse error is read again
-        if not link_records.is_entry_parse_error(exc):
-            raise
-    return _one(INDICATOR_MARKED_RECORDS_TOLERANT_QUERY, {"entry_re": link_records.ENTRY_FORM})
+    compiler's K5 makes, over the entries of ``link_records.ENTRY_FORM`` only (an entry of another form is corrupt in
+    every reader, and its edge's pulses count as marked)."""
+    return _one(INDICATOR_MARKED_RECORDS_QUERY, dict(link_records.ENTRY_PARAMS))
 
 
 def _shared_malware_rule(setting: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -1449,8 +1443,7 @@ _PRE_313_HINT = (
 )
 # 17y(f): a stored ``[]`` stays through a full sync (the batch no longer writes ``[]``, and removes none).
 _EMPTY_RULE_LISTS_HINT = (
-    "an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; rebuild Neo4j, or run the "
-    "one-off cleanup in docs/RUNBOOK.md (Empty rule lists on a graph kept across 2026-11-28)"
+    f"an Indicator written before 2026-11-28 holds [] lists, and a full sync keeps them; {rgc.KEPT_GRAPH_REMEDY}"
 )
 # The Cypher type ``apoc.meta.cypher.type`` gives each kind (17x).
 _KIND_CYPHER_TYPE = {
@@ -2363,6 +2356,8 @@ LINK_INPUT_DEFECTS: Tuple[str, ...] = (
     "record_on_two_item_edges",
     "entries_on_report_edge",
     "records_on_curated_edge",
+    # 2026-12-19 (S2c): an entry not of link_records.ENTRY_FORM, which every reader of the link compiler skips
+    "not_entry_form",
 )
 
 
@@ -2377,11 +2372,14 @@ def link_inputs_verdict(
     16 KiB); an entry that is not a JSON object, whose first key is not ``a``, whose ``a`` is neither a canonical
     lower-case uuid nor ``"<event>/<id>"``, that lacks a required key, that does not re-encode to the same text,
     whose ``x`` is not ``true``, that holds a key its format does not name, a value of the wrong type, an inner list
-    not sorted or with a repeat, or an optional list stored as ``[]`` (2026-12-19, S1b); two entries of one record on an edge, two facts with one identity; one record in the
-    ``record_tlps`` of two item edges of a node; any entry on a report node's edge, ``record_tlps`` on a curated claim
-    edge. Counted, not defects: an unknown level (it reads as amber), a closed entry (``x``), a list above 512 entries
-    (``link_inputs_large``). Fails on a defect, a missing count or pages that do not hold the counted edges;
-    informational ("not exercised") when no edge carries either list. Counts and node uuids only."""
+    not sorted or with a repeat, or an optional list stored as ``[]`` (2026-12-19, S1b), that is not of
+    ``link_records.ENTRY_FORM`` (``not_entry_form``, 2026-12-19, S2c: the entry the link compiler skips as corrupt);
+    two entries of one record on an edge, two facts with one identity; one record in the ``record_tlps`` of two item
+    edges of a node; any entry on a report node's edge, ``record_tlps`` on a curated claim edge. Counted, not defects:
+    an unknown level (it reads as amber), a closed entry (an ``x`` present and not ``false``,
+    ``link_records.is_closed_entry``; 2026-12-20), a list above 512 entries (``link_inputs_large``).
+    Fails on a defect, a missing count or pages that do not hold the counted edges; informational ("not exercised")
+    when no edge carries either list. Counts and node uuids only."""
     edges = _count(count, "edges")
     per_defect: Dict[str, int] = {name: 0 for name in LINK_INPUT_DEFECTS}
     examples: List[Any] = []

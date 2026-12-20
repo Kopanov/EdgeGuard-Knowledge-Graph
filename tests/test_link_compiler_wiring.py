@@ -333,7 +333,10 @@ class TestS2T13SettleInputReads:
     X = "alienvault_otx:5f0c0ffee0000000000000bb"
     LEVELS = link_tlp.LinkLevels({P: "amber"}, {"alienvault_otx": [X], "cisa_ics": []}, ())
 
-    def _sync(self, monkeypatch, fails, levels=None, real_compile=False):
+    def _sync(self, monkeypatch, fails, levels=None, real_compile=False, changed=None, counts=None):
+        """*changed*: the changed refs the double answers ([P] when None); *counts*: what the recorded compile returns
+        (the links written, deleted or closed per link type). With *real_compile* the touched reads find a node per
+        label only through the reads given P (the refs read and the report read): the run wrote nothing."""
         from test_link_tlp import _SettlerDouble
 
         class Double(_SettlerDouble):
@@ -343,13 +346,22 @@ class TestS2T13SettleInputReads:
                     fails[name] -= 1
                     raise RuntimeError(name)
 
-        double = Double(self.LEVELS if levels is None else levels, changed=[self.P])
+        double = Double(self.LEVELS if levels is None else levels, changed=[self.P] if changed is None else changed)
         sent: List[Any] = []
         if real_compile:
             strict = _Client(double.calls).run_strict
+            p = self.P
 
             def run_strict(query, params=None):
                 sent.append(params or {})
+                if "_lc_sf.updated_at >= $run_start" in query:
+                    return []
+                if "WHERE _lc_x IN $refs" in query:
+                    if p not in params["refs"]:
+                        return []
+                    return [{"labels": [label], "id": f"{label}-p"} for label in params["labels"]]
+                if "UNWIND $report_refs AS _lc_ref" in query:
+                    return [{"id": "report-p"}] if p in params["report_refs"] else []
                 return strict(query, params)
 
             double.run_strict = run_strict
@@ -360,7 +372,7 @@ class TestS2T13SettleInputReads:
             def record(levels, refs, changed):
                 compiled.append((levels, refs, changed))
                 sync._compiled_settle_ok = True  # every compiled kind succeeded
-                return {}
+                return dict(counts or {})
 
             monkeypatch.setattr(sync, "_settle_compiled_kinds", record)
         return sync, double, compiled, sent
@@ -378,6 +390,8 @@ class TestS2T13SettleInputReads:
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
 
     def test_an_unreadable_levels_map_closes_the_visit_set_of_the_changed_refs(self, monkeypatch, caplog):
+        # 2026-12-20 (S2c follow-up): the run wrote nothing, so only the reads given the changed ref P find a node:
+        # each kind's visit set, and so its close, comes from P alone (without P nothing is touched, nothing closed).
         sync, double, _compiled, sent = self._sync(monkeypatch, {"levels": -1}, real_compile=True)
         sync._settle_link_tlp()
         assert any(p.get("refs") == [self.P] for p in sent), "the touched read is given the changed ref"
@@ -418,13 +432,60 @@ class TestS2T13SettleInputReads:
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
 
     def test_a_failed_feed_refs_read_keeps_the_levels_map(self, monkeypatch, caplog):
+        # 2026-12-20 (S2c follow-up): W was loosened to white (not in the map): the changed refs that were read are
+        # kept, so W is visited too; every report above white standing in for them would drop it.
+        w = "alienvault_otx:5f0c0ffee0000000000000dd"
         levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
-        sync, double, compiled, _sent = self._sync(monkeypatch, {"has_refs": -1}, levels=levels)
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"has_refs": -1}, levels=levels, changed=[self.P, w])
         sync._settle_link_tlp()
-        assert compiled == [(levels, sorted([self.P, self.X]), [self.P])], "what a good settle passes"
+        assert w not in levels.levels
+        assert compiled == [(levels, sorted([self.P, w, self.X]), sorted([self.P, w]))], "what a good settle passes"
         assert double.calls == ["levels", "changed", "has_refs"] and self._l1_and_stamp(double) == []
         assert sync.stats["link_tlp_errors"] == 1
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
+
+    @pytest.mark.parametrize("levels_fail", [False, True], ids=["map", "no map"])
+    def test_a_changed_read_that_answers_none_is_no_failed_read(self, monkeypatch, caplog, levels_fail):
+        """2026-12-20 (S2c follow-up): only a double's changed read answers None (the real client answers a list or
+        raises): it answers no list, so with the levels map the settle does nothing, and it is not counted."""
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"levels": -1} if levels_fail else {})
+
+        def answer_none():
+            double.calls.append("changed")
+            return None
+
+        double.read_link_tlp_changed = answer_none
+        sync._settle_link_tlp()
+        assert double.calls == ["levels", "changed"] and self._l1_and_stamp(double) == []
+        if levels_fail:
+            assert compiled == [(None, [], [])] and sync.stats["link_tlp_errors"] == 1
+            assert caplog.text.count("[LINK-TLP-FAILED]") == 1, "the levels read only"
+        else:
+            assert compiled == [] and sync.stats["link_tlp_errors"] == 0
+            assert "[LINK-TLP-FAILED]" not in caplog.text and "could not be read" not in caplog.text
+
+    @pytest.mark.parametrize("fails", [{"levels": -1}, {"changed": 2}, {"has_refs": -1}], ids=lambda f: next(iter(f)))
+    def test_a_failed_read_keeps_the_compiled_links_and_the_seconds(self, monkeypatch, fails):
+        """2026-12-20 (S2c follow-up): after a failed read of step 1 the compiled kinds' links (written, deleted or
+        closed) are counted in ``link_tlp_links_settled`` and the settle's seconds are kept, as after a failed visit;
+        the feed and campaign types stay at 0 (not visited)."""
+        import run_misp_to_neo4j
+
+        ticks = iter(range(100_000))
+        monkeypatch.setattr(run_misp_to_neo4j.time, "monotonic", lambda: next(ticks) * 0.5)
+        levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
+        counts = {"ATTRIBUTED_TO": 5, "INDICATES": 7}
+        sync, double, compiled, _sent = self._sync(monkeypatch, dict(fails), levels=levels, counts=counts)
+        assert "link_tlp_settle_seconds" not in sync.stats
+        sync._settle_link_tlp()
+        assert len(compiled) == 1 and sync.stats["link_tlp_errors"] == 1 and self._l1_and_stamp(double) == []
+        settled = sync.stats["link_tlp_links_settled"]
+        assert {t: settled[t] for t in counts} == counts
+        assert {t: n for t, n in settled.items() if t not in counts} == {
+            t: 0 for t in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES if t not in counts
+        }
+        seconds = sync.stats["link_tlp_settle_seconds"]
+        assert isinstance(seconds, float) and seconds > 0.0
 
 
 class TestTheRunStartIsAnOffsetValue:

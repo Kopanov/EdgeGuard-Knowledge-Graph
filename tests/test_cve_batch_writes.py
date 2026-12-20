@@ -36,6 +36,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 from fake_bolt import FakeBolt, count, fail  # noqa: E402
 
+import link_records  # noqa: E402
 import neo4j_client as nc  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from collectors.nvd_collector import NVDCollector  # noqa: E402
@@ -256,7 +257,9 @@ class TestRowsAreMergeCveParameters:
             expected_node["set_props"] = node  # what is left: the properties the record sets
             assert row["node"] == expected_node, item["cve_id"]
             assert set(node) <= set(nc._CVE_NODE_PROPS)
-            assert row["edge"] == single["edge"], item["cve_id"]
+            # (2026-12-20, S2c follow-up: the entry form's parameters are the statement's, not the row's)
+            single_edge = {k: v for k, v in single["edge"].items() if k not in link_records.ENTRY_PARAMS}
+            assert row["edge"] == single_edge, item["cve_id"]
             assert {label: {**r["cvss"], **{k: v for k, v in r.items() if k != "cvss"}} for label, r in row["cvss"].items()} == single["cvss"]  # fmt: skip
             assert row["nvd"] == single.get("nvd"), item["cve_id"]
             # 2026-11-28: KEV's own facts and the CWE names, each the parameters of the single write's statement.

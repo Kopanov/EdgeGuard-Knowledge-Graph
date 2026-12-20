@@ -18,6 +18,7 @@ import re
 import sys
 from pathlib import Path
 
+import neo4j
 import pytest
 
 TESTS = Path(__file__).resolve().parent
@@ -512,6 +513,36 @@ def test_the_claim_level_is_the_strictest_tag(client, raw_driver, sync):
     assert [f["l"] for f in claim["_facts"]] == ["amber"] and claim["tlp"] == "amber"
 
 
+@pytest.mark.parametrize("how", ["{not json", "repeated level"])
+def test_a_fact_not_of_the_entry_form_reads_the_claim_edge_red_and_the_write_goes_ahead(
+    client, raw_driver, sync, caplog, how
+):
+    """2026-12-20 (S2c follow-up): a curated claim edge's ``tlp`` reads the facts of the entry form only, as the link
+    compiler does. The edge's amber fact is replaced by hand by one APOC cannot parse (``{not json``) or one APOC
+    reads otherwise (the fact with ``"l":"white"`` appended: APOC keeps the last value); a second package attribute
+    then writes a white claim to the same edge. The write goes ahead (before, the unparseable fact failed it) and the
+    edge reads red (before, the repeated level folded it to white), as an item edge with a skipped entry does."""
+    _actor(sync, raw_driver)
+    claims = [{"p": "uses_technique", "o": "T1001", "id": "c1"}]
+    _write(sync, raw_driver, [(_package_attr(22, claims, tags=("tlp:amber",)), _package_event(tags=("tlp:amber",)))])
+    (fact,) = _edges(raw_driver, "ThreatActor", "name", ACTOR)[CURATED]["link_facts"]
+    bad = "{not json" if how == "{not json" else fact[:-1] + ',"l":"white"}'
+    assert not link_records.has_entry_form(bad)
+    edge = "MATCH (:ThreatActor {name: $n})-[sf:SOURCED_FROM]->(:Source {source_id: $s}) "
+    with raw_driver.session() as session:
+        session.run(edge + "SET sf.link_facts = [$x]", n=ACTOR, s=CURATED, x=bad).consume()
+    with caplog.at_level(logging.ERROR):
+        _write(
+            sync,
+            raw_driver,
+            [(_package_attr(23, [{"p": "uses_technique", "o": "T1002", "id": "c2"}]), _package_event("179"))],
+        )
+    assert not [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    with raw_driver.session() as session:
+        row = session.run(edge + "RETURN sf.link_facts AS x, sf.tlp AS tlp", n=ACTOR, s=CURATED).single()
+    assert bad in row["x"] and len(row["x"]) == 2 and row["tlp"] == "red", dict(row)
+
+
 def test_a_claim_moved_to_another_curated_source_leaves_the_old_edge(client, raw_driver, sync):
     _actor(sync, raw_driver)
     _write(
@@ -668,26 +699,54 @@ def test_the_sync_logs_no_marker_and_no_fact_or_entry_text(client, raw_driver, s
     assert leaks == [], "\n".join(map(str, leaks))
 
 
-def test_a_failed_write_logs_no_marker_and_no_name(client, raw_driver, sync, caplog):
-    # S1-T15, the failure paths (B3 rule 6): an amber node whose edge write fails (a stored entry that does not parse,
-    # so apoc.convert.fromJsonMap raises in the edge statement) and a record the writer refuses (a fact that is not
-    # JSON, D3). The failure lines name the node by its uuid and the attribute by its record key, never by the name,
-    # and print the error's class and code, never the server's message (which can quote the entry).
+def test_a_failed_write_logs_no_marker_and_no_name(client, raw_driver, sync, caplog, monkeypatch):
+    # S1-T15, the failure paths (B3 rule 6): an amber node whose edge write fails and a record the writer refuses (a
+    # fact that is not JSON, D3). The failure lines name the node by its uuid and the attribute by its record key,
+    # never by the name, and print the error's class and code, never the server's message (which can quote a stored
+    # value). 2026-12-20 (S2c follow-up): a stored entry that does not parse no longer fails the edge write (the fold
+    # skips it), so the edge statement's failure is the server's error, quoting the names, raised in its place.
     _title, desc, name = MARKERS
     family = f"family {name}"
     event = _event(303, ["tlp:amber"])
     malware = _attr(37, "malware-type", family, tags=[_tag_of("misp"), "tlp:amber"], comment=desc)
     sync._process_event_attributes("303", event, [malware])
     _label_all(raw_driver)
-    with raw_driver.session() as session:
-        session.run(
-            "MATCH (:Malware {name: $n})-[r:SOURCED_FROM]->() SET r.record_tlps = r.record_tlps + [$bad]",
-            n=family.lower(),
-            bad=f'["{name} {desc}"]',
-        ).consume()
+    quoted = f'Failed to invoke function `apoc.convert.fromJsonMap`: ["{name} {desc}"]'
+
+    class _Session:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._session = self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def run(self, query, *args, **kwargs):
+            if "MERGE (n)-[r:SOURCED_FROM]->(s)" in query:
+                code = "Neo.ClientError.Procedure.ProcedureCallFailed"
+                raise neo4j.exceptions.Neo4jError._hydrate_neo4j(code=code, message=quoted)
+            return self._session.run(query, *args, **kwargs)
+
+        def __getattr__(self, attr):
+            return getattr(self._session, attr)
+
+    real_driver = client.driver
+
+    class _Driver:
+        def session(self, *args, **kwargs):
+            return _Session(real_driver.session(*args, **kwargs))
+
+        def __getattr__(self, attr):
+            return getattr(real_driver, attr)
+
+    monkeypatch.setattr(client, "driver", _Driver())
     caplog.clear()
     caplog.set_level(logging.DEBUG)
     sync._process_event_attributes("303", event, [malware])
+    monkeypatch.setattr(client, "driver", real_driver)
     node = compute_node_uuid("Malware", {"name": family.lower()})
     lines = [r.getMessage() for r in caplog.records if r.name.startswith(("neo4j_client", "run_misp_to_neo4j"))]
     assert any("SOURCED_FROM relationship error (terminal)" in m and node in m for m in lines), lines

@@ -1465,8 +1465,12 @@ NOT_A_SECTOR = "Multiple"
 # A value outside the names that holds one of these words would have given a sector link (the zones EdgeGuard tracks):
 # 17s fails on it; any other value outside the names is a warning.
 MAPPED_SECTOR_WORDS: Tuple[str, ...] = ("energy", "health", "financ")
-# The one-off cleanup of a kept graph's CVE.affected_products (17t points at it).
-AFFECTED_PRODUCTS_CLEANUP_DOC = "docs/RUNBOOK.md, section 'Kept graph: CVE.affected_products holds CPE strings only'"
+# What a check names when a graph kept from an earlier release fails it (17t, and 17y(f) in
+# ``scripts/verify_fresh_baseline.py``): such a graph is not supported, and no clean-up repairs it (S2c, 2026-12-19).
+KEPT_GRAPH_REMEDY = (
+    "a graph kept from an earlier release is not supported: wipe Neo4j and run a fresh baseline "
+    "(docs/BASELINE_LAUNCH_CHECKLIST.md, step 0)"
+)
 
 # 17k, VulnerabilityAdvisory: the zones a public advisory's deployment sectors map to (``deployment_zones``, never
 # ``global``) and its EdgeGuard STATES_DEPLOYMENT_SECTOR links, both ways. A zone whose Sector node does not exist is
@@ -1815,7 +1819,7 @@ CVE_AFFECTED_PRODUCTS_QUERY = (
 def cve_affected_products_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool], Dict[str, Any]]:
     """17t: fails when the ``affected_products`` of a CVE EdgeGuard created or enriched holds an entry that is not a
     CPE string, or a count is missing; informational when no such CVE holds the property. The detail of a failure
-    names the one-off cleanup of a kept graph (``AFFECTED_PRODUCTS_CLEANUP_DOC``)."""
+    names the wipe and fresh baseline (``KEPT_GRAPH_REMEDY``)."""
     detail = dict(row)
     defects = _count(row, "cves_with_non_cpe")
     judged = _count(row, "judged_cves")
@@ -1824,8 +1828,7 @@ def cve_affected_products_verdict(row: Mapping[str, Any]) -> Tuple[Optional[bool
     if defects:
         detail["hint"] = (
             "CVE.affected_products holds NVD's CPE strings only (a CISA ICS record no longer writes product names "
-            f"there): on a graph kept from before, run the one-off cleanup of {AFFECTED_PRODUCTS_CLEANUP_DOC}, or "
-            "rebuild Neo4j"
+            f"there); {KEPT_GRAPH_REMEDY}"
         )
     if judged == 0:
         detail["note"] = "not exercised: no CVE EdgeGuard created or enriched holds affected_products"

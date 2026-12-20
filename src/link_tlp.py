@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from link_records import ENTRY_FORM, is_entry_parse_error
+from link_records import ENTRY_PARAMS, cypher_entries_of_form
 from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS, tlp_level
 from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
@@ -754,38 +754,37 @@ def _link_cited_refs(kind: Kind) -> str:
     )
 
 
-def _entries(expr: str, var: str, tolerant: bool) -> str:
-    """Cypher: the entry list *expr*, or (*tolerant*: 2026-12-19, S2c) its entries of ``link_records.ENTRY_FORM``
-    only (``$entry_re``), so a read never parses an entry it cannot."""
-    if not tolerant:
-        return expr
-    return f"[{var} IN {expr} WHERE toString({var}) =~ $entry_re]"
+def _entries(expr: str, var: str) -> str:
+    """Cypher: the entries of the entry list *expr* that are of ``link_records.ENTRY_FORM``
+    (``link_records.cypher_entries_of_form``; 2026-12-19, S2c), so a read never parses an entry it cannot and skips the
+    same entries as every other read."""
+    return cypher_entries_of_form(expr, var)
 
 
-def _record_refs_part(feed: str, tolerant: bool = False) -> str:
+def _record_refs_part(feed: str) -> str:
     """Cypher (a ``UNION`` part of ``missing_refs_query``; 2026-12-19, S2a, build spec S2-7): the refs ``r`` of the
     record entries (``record_tlps``) on the item edges to *feed*'s ``Source``, as ``ref``."""
     return (
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.record_tlps IS NOT NULL "
-        f"UNWIND {_entries('sf.record_tlps', '_mr_x', tolerant)} AS _mr_t "
+        f"UNWIND {_entries('sf.record_tlps', '_mr_x')} AS _mr_t "
         "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
     )
 
 
-def _fact_refs_part(feed: str, tolerant: bool = False) -> str:
+def _fact_refs_part(feed: str) -> str:
     """Cypher (a ``UNION`` part of ``missing_refs_query``; 2026-12-19, S2a, build spec S2-7): the refs ``r`` of the R
     facts (``link_facts`` entries with ``q`` = ``"R"``) on the item edges to *feed*'s ``Source``, as ``ref``."""
     return (
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.link_facts IS NOT NULL "
-        f"UNWIND {_entries('sf.link_facts', '_mr_x', tolerant)} AS _mr_f "
+        f"UNWIND {_entries('sf.link_facts', '_mr_x')} AS _mr_f "
         "WITH apoc.convert.fromJsonMap(_mr_f) AS _mr_m "
         'WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref RETURN ref'
     )
 
 
-def missing_refs_query(feed: str, tolerant: bool = False) -> str:
+def missing_refs_query(feed: str) -> str:
     """The distinct refs of *feed* that have no report node: what the levels map counts as amber. One statement per
     feed. The refs come from the inputs on the ``SOURCED_FROM`` edges of the graph's items to *feed*'s ``Source``
     (report nodes left out): the edge's ``source_refs``, the refs ``r`` of its record entries (``record_tlps``) and
@@ -794,13 +793,12 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
     (``OTX_TECHNIQUE_KINDS``): those links take their refs from the reports that state each pair, and the MISP writer
     keeps a later pulse's ref off the edges of the items it already holds. A record deleted in MISP whose ref only such
     a link cites then still counts as amber, and the settler never opens it (build spec 0.1, O-21). That part is the
-    one read of a feed link; it stays until slice S3 compiles those kinds (S3-11). An entry that is not JSON fails the
-    read (fail closed: the caller decides what a failed read means; check 18f names the edge).
+    one read of a feed link; it stays until slice S3 compiles those kinds (S3-11).
 
-    *tolerant* (2026-12-19, S2c, the owner's accepted follow-up b): the read ``load_link_levels`` makes after the plain
-    one failed on an entry (``link_records.is_entry_parse_error``). It parses the entries of ``link_records.ENTRY_FORM``
-    only (``$entry_re``) and returns two more columns: ``malformed``, the entries of the other form on the feed's item
-    edges (skipped), and ``forced``, the refs of the feed the edges that hold one carry (their ``source_refs``, the
+    2026-12-19 (S2c, follow-up b): it parses the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``: an entry
+    is corrupt exactly when it is not of that form, whether or not APOC could parse it) and returns two more columns:
+    ``malformed``, the entries of another form on the feed's item edges (skipped; check 18f names the edges), and
+    ``forced``, the refs of the feed the edges that hold one carry (their ``source_refs``, the
     sync's fold of the entries' ``r``): those refs read at ``MALFORMED_REF_LEVEL`` (red; 2026-12-19, S2c, owner
     decision) whether or not a report node has them and whatever its level, because the skipped entry's own refs and
     levels are unknown (``LinkLevels.forced``)."""
@@ -811,8 +809,8 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
         "UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref",
-        _record_refs_part(feed, tolerant),
-        _fact_refs_part(feed, tolerant),
+        _record_refs_part(feed),
+        _fact_refs_part(feed),
     ]
     if feed == OTX_FEED:
         parts.extend(_link_cited_refs(kind) for _label, kind in sorted(OTX_TECHNIQUE_KINDS.items()))
@@ -821,8 +819,6 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
         f'WITH DISTINCT ref WHERE ref STARTS WITH "{feed}:" '
         f"AND NOT EXISTS {{ MATCH (:{label} {{record_ref: ref}}) }} "
     )
-    if not tolerant:
-        return missing + "RETURN collect(ref) AS refs"
     as_list = 'CASE WHEN {x} IS NULL THEN [] WHEN valueType({x}) STARTS WITH "LIST" THEN {x} ELSE [{x}] END'.format
     return (
         missing + "WITH collect(ref) AS refs "
@@ -830,8 +826,8 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
         "AND (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
-        f"WITH sf, size([_mr_x IN {as_list(x='sf.record_tlps')} + {as_list(x='sf.link_facts')} "
-        "WHERE NOT toString(_mr_x) =~ $entry_re]) AS _mr_bad WHERE _mr_bad > 0 "
+        f"WITH sf, {as_list(x='sf.record_tlps')} + {as_list(x='sf.link_facts')} AS _mr_l "
+        f"WITH sf, size(_mr_l) - size({cypher_entries_of_form('_mr_l', '_mr_y')}) AS _mr_bad WHERE _mr_bad > 0 "
         f"UNWIND {as_list(x='sf.source_refs')} + [null] AS _mr_ref "
         "WITH sf, _mr_bad, toString(_mr_ref) AS _mr_ref "
         "WITH sf, _mr_bad, collect(_mr_ref) AS _mr_refs "
@@ -842,8 +838,6 @@ def missing_refs_query(feed: str, tolerant: bool = False) -> str:
 
 
 MISSING_REFS_QUERIES: Dict[str, str] = {feed: missing_refs_query(feed) for feed in REPORT_FEEDS}
-# The read after the plain one failed on an entry (2026-12-19, S2c): ``missing_refs_query(feed, tolerant=True)``.
-MISSING_REFS_TOLERANT_QUERIES: Dict[str, str] = {feed: missing_refs_query(feed, tolerant=True) for feed in REPORT_FEEDS}
 
 # The report nodes whose level the settler has not yet carried to their links: the stamp ``link_tlp_settled``
 # differs from ``tlp``; a node without a stamp counts only when its level is not white.
@@ -927,20 +921,20 @@ STAMP_QUERIES: Dict[str, str] = {
 _logger = logging.getLogger(__name__)
 
 
-def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: int = 0) -> None:
-    """The line and the metric of a whole-graph read that skipped entries it could not parse (2026-12-19, S2c, the
-    owner's accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries
-    skipped (not of the entry form); <refs> ref(s) of their edges read as red`` and
-    ``edgeguard_link_entries_malformed_total{read}``. Counts and names only; check 18f names the edges. The refs of
-    such an edge read red on every link of every kind that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner
-    decision)."""
+def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: Optional[int] = None) -> None:
+    """The line and the metric of a read that skipped entries not of the entry form (2026-12-19, S2c, the owner's
+    accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries skipped (not
+    of the entry form)[; <refs> ref(s) of their edges read as red]`` and ``edgeguard_link_entries_malformed_total{read}``.
+    Counts and names only; check 18f names the edges. The refs of such an edge read red on every link of every kind
+    that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner decision): only the levels map, which forces them,
+    gives *refs* (2026-12-20, S2c follow-up: a kind's read printed ``0 ref(s)``). A count is per read and pass, not of
+    distinct entries: an entry every read of a pass meets is counted by each."""
     _logger.warning(
-        "[LINK-ENTRIES-MALFORMED] %s%s: %d record or fact entries skipped (not of the entry form); %d ref(s) of "
-        "their edges read as red",
+        "[LINK-ENTRIES-MALFORMED] %s%s: %d record or fact entries skipped (not of the entry form)%s",
         read,
         f" {feed}" if feed else "",
         skipped,
-        refs,
+        "" if refs is None else f"; {refs} ref(s) of their edges read as red",
     )
     try:
         import metrics_server
@@ -951,8 +945,9 @@ def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: int
 
 
 # 2026-12-19 (S2c, owner decision): the level of a ref an item edge carries when one of the edge's ``record_tlps`` or
-# ``link_facts`` entries cannot be parsed: the strictest level, whatever its report node says. The skipped entry may
-# have raised the ref above its report (0.5.3), up to red, so no lower level is safe.
+# ``link_facts`` entries is not of the entry form (``link_records.has_entry_form``, whether or not it parses): the
+# strictest level, whatever its report node says. The skipped entry may have raised the ref above its report (0.5.3), up
+# to red, so no lower level is safe.
 MALFORMED_REF_LEVEL = max(TLP_RANK, key=lambda level: TLP_RANK[level])
 
 
@@ -965,14 +960,18 @@ class LinkLevels(NamedTuple):
     technique links of steps 5b and 6b cite (``missing_refs_query``); the refs of ``forced`` too (the settle visits
     the links that cite a ref of this list).
     ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level.
-    ``forced`` (2026-12-19, S2c, owner decision): the refs of the item edges that hold an entry the read could not
-    parse (the tolerant read of ``missing_refs_query``); they read at ``MALFORMED_REF_LEVEL`` on every link of every
-    kind that cites them."""
+    ``forced`` (2026-12-19, S2c, owner decision): the refs of the item edges that hold an entry not of the entry form
+    (``link_records.has_entry_form``; ``missing_refs_query``); they read at ``MALFORMED_REF_LEVEL`` on every link of
+    every kind that cites them.
+    ``found`` (2026-12-19, S2c): the refs the read found without a report node (``missing`` before the refs of
+    ``forced`` joined it; None when not known), so ``unforced_param`` can tell a forced ref without a node from one
+    whose node is white."""
 
     levels: Dict[str, str]
     missing: Dict[str, List[str]]
     feeds_without_nodes: Tuple[str, ...]
     forced: Tuple[str, ...] = ()
+    found: Optional[Tuple[str, ...]] = None
 
     def as_param(self) -> Dict[str, str]:
         """The ``$link_levels`` parameter: ``levels``, ``"amber"`` for every missing ref without a node (0.5.3) and
@@ -984,6 +983,16 @@ class LinkLevels(NamedTuple):
         for ref in self.forced:
             out[ref] = MALFORMED_REF_LEVEL
         return out
+
+    def unforced_param(self) -> Dict[str, str]:
+        """The ``$link_unforced`` parameter (2026-12-19, S2c): for every ref of ``forced``, the level ``as_param``
+        would give it if no entry were corrupt: its report node's level, amber for a ref the read found without a
+        node (``found``), else ``""`` (white, or, for a feed without report nodes, the carrying record's level). A
+        record's level is raised to a ref it carries only when no other report ref it carries explains it (0.5.3,
+        O-C10, ``link_kinds._raised``); that test reads the other refs through this map, so a ref forced red by a
+        corrupt entry on some other edge never explains a record's level away and so never opens a link."""
+        found = set(self.found or ())
+        return {ref: self.levels.get(ref) or (UNKNOWN_TLP_GATES_AS if ref in found else "") for ref in self.forced}
 
 
 EMPTY_LINK_LEVELS = LinkLevels({}, {}, ())
@@ -999,22 +1008,19 @@ def load_link_levels(run: Run) -> LinkLevels:
     with_nodes = [feed for feed in REPORT_FEEDS if counts.get(feed, 0) > 0]
     missing: Dict[str, List[str]] = {}
     forced_all: set = set()
+    found: set = set()
     for feed in with_nodes:
         refs: List[str] = []
-        try:
-            records = list(run(MISSING_REFS_QUERIES[feed], {}))
-        except Exception as e:
-            # 2026-12-19 (S2c, follow-up b): an entry the read could not parse; read again without it. Any other
-            # error, or a second failure, is raised (fail closed, as before).
-            if not is_entry_parse_error(e):
-                raise
-            records = list(run(MISSING_REFS_TOLERANT_QUERIES[feed], {"entry_re": ENTRY_FORM}))
-            skipped = sum(int(r.get("malformed") or 0) for r in records)
-            forced = sorted({str(x) for r in records for x in (r.get("forced") or []) if x})
-            refs.extend(forced)
-            forced_all.update(forced)
+        # 2026-12-19 (S2c, follow-up b): the entries of the entry form only; a failed read is raised (fail closed).
+        records = list(run(MISSING_REFS_QUERIES[feed], dict(ENTRY_PARAMS)))
+        skipped = sum(int(r.get("malformed") or 0) for r in records)
+        forced = sorted({str(x) for r in records for x in (r.get("forced") or []) if x})
+        refs.extend(forced)
+        forced_all.update(forced)
+        if skipped:
             note_malformed_entries("levels map", skipped, feed=feed, refs=len(forced))
         for record in records:
+            found.update(str(x) for x in (record.get("refs") or []) if x)
             refs.extend(str(x) for x in (record.get("refs") or []) if x)
         missing[feed] = sorted(set(refs))
     levels: Dict[str, str] = {}
@@ -1022,9 +1028,8 @@ def load_link_levels(run: Run) -> LinkLevels:
         ref = record.get("record_ref")
         if isinstance(ref, str) and ref:
             levels[ref] = level_of(record.get("tlp"))
-    return LinkLevels(
-        levels, missing, tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes), tuple(sorted(forced_all))
-    )
+    bare = tuple(feed for feed in REPORT_FEEDS if feed not in with_nodes)
+    return LinkLevels(levels, missing, bare, tuple(sorted(forced_all)), tuple(sorted(found)))
 
 
 # --------------------------------------------------------------------------- #
