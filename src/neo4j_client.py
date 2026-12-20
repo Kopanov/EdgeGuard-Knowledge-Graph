@@ -1065,7 +1065,7 @@ def _sourced_zone_items(rel_var: str, zones_expr: str, stated_expr: str, stated_
     are read back by ``relationship_provenance.zone_prov_with``.
 
     2026-12-19 (S1b): the rule of an edge without record entries (``_sourced_value_items``); an edge with entries
-    takes the three from them (``_sourced_entry_values``), so they shrink when a record drops a zone.
+    takes the three from them (``_sourced_entry_fold``), so they shrink when a record drops a zone.
     """
     rules = _sourced_zone_rules(rel_var, zones_expr, stated_expr, stated_refs_expr)
     return (
@@ -1118,8 +1118,8 @@ _ENTRY_KEY_PROPS: Dict[str, str] = {"r": "source_refs", "z": "zones", "sz": "sta
 
 
 def _sourced_entry_bodies(rel_var: str) -> Dict[str, str]:
-    """The bodies of ``_sourced_entry_values``: each value as Cypher over the parsed entries ``_rm`` and the flag
-    ``_rbad`` that ``_from_entries`` binds."""
+    """The six values of ``_sourced_entry_fold`` by property: each as Cypher over the parsed entries ``_rm`` and the
+    flag ``_rbad`` that ``_from_entries`` binds."""
     _validate_prop_name(rel_var)
     stored_events = f"CASE WHEN _rbad THEN coalesce({rel_var}.misp_event_ids, []) ELSE [] END"
     events = _rel_prov.capped_event_ids(
@@ -1143,29 +1143,24 @@ def _sourced_entry_bodies(rel_var: str) -> Dict[str, str]:
     }
 
 
-def _sourced_entry_values(rel_var: str) -> Dict[str, str]:
-    """Cypher of each ``SOURCED_FROM`` value an item edge ``rel_var`` computes from its record entries (2026-12-19,
-    S1b, build spec 0.2.2), so the edge is a function of its records: ``misp_event_ids`` the entries' ``e`` by the cap
-    rule (``relationship_provenance.capped_event_ids``, 0.4.6); ``source_refs`` the sorted union of their ``r``;
-    ``zones`` the union of their ``z`` with the node's rule (``global`` dropped once a sector is present, sorted);
-    ``stated_zones`` and ``stated_refs`` the sorted unions of their ``sz`` and ``sr``; ``tlp`` the strictest ``l``
-    (an unknown level read as amber). A list with no value is null, never ``[]`` (``source_refs`` and
-    ``misp_event_ids`` excepted: ``[]``, as checks 8 and 12b read them). The other keys (``mf``, ``pf``, ``pp``, ``sa``,
-    ``fs``, ``ls``) feed no edge property.
-
-    2026-12-20 (S2c follow-up): an entry not of the entry form is skipped (``_from_entries``), as the link compiler
-    skips it. Its own values are unknown, so an edge that holds one keeps every value its stored lists hold (each list
-    is the union of the stored one and its entries' fold; the stored ``source_refs`` are the refs the compiler reads
-    red for it) and its ``tlp`` is ``link_tlp.MALFORMED_REF_LEVEL`` (red). The write goes ahead, so the next write of
-    the skipped entry's record replaces it (its prefix) and the edge folds from its entries again. Each value reads
-    the entries on its own; a writer sets all six from one read (``_sourced_entry_fold``)."""
-    return {prop: _from_entries(rel_var, body) for prop, body in _sourced_entry_bodies(rel_var).items()}
-
-
 def _sourced_entry_fold(rel_var: str) -> str:
-    """Cypher: the map of the six values of ``_sourced_entry_values`` (``SOURCED_ENTRY_PROPS``), the entries read and
-    judged once (2026-12-20, S2c follow-up: the form test of every entry is the costly part, so a write runs it once per
-    edge, not once per value). For ``SET <rel_var> += ...``: a null value removes the property, as ``= null`` does."""
+    """Cypher: the map of the six ``SOURCED_FROM`` values (``SOURCED_ENTRY_PROPS``) an item edge ``rel_var`` computes
+    from its record entries (2026-12-19, S1b, build spec 0.2.2), so the edge is a function of its records:
+    ``misp_event_ids`` the entries' ``e`` by the cap rule (``relationship_provenance.capped_event_ids``, 0.4.6);
+    ``source_refs`` the sorted union of their ``r``; ``zones`` the union of their ``z`` with the node's rule
+    (``global`` dropped once a sector is present, sorted); ``stated_zones`` and ``stated_refs`` the sorted unions of
+    their ``sz`` and ``sr``; ``tlp`` the strictest ``l`` (an unknown level read as amber). A list with no value is
+    null, never ``[]`` (``source_refs`` and ``misp_event_ids`` excepted: ``[]``, as checks 8 and 12b read them). The
+    other keys (``mf``, ``pf``, ``pp``, ``sa``, ``fs``, ``ls``) feed no edge property. For ``SET <rel_var> += ...``: a
+    null value removes the property, as ``= null`` does.
+
+    2026-12-20 (S2c follow-up): the entries are read and judged once per edge (the form test of every entry is the
+    costly part), and an entry not of the entry form is skipped (``_from_entries``), as the link compiler skips it.
+    Its own values are unknown, so an edge that holds one keeps every value its stored lists hold (each list is the
+    union of the stored one and its entries' fold; the stored ``source_refs`` are the refs the compiler reads red for
+    it) and its ``tlp`` is ``link_tlp.MALFORMED_REF_LEVEL`` (red). The write goes ahead; the next write of the skipped
+    entry's record replaces it only when it still starts with that record's prefix (``_record_tlps_item``), and the
+    edge then folds from its entries again."""
     bodies = _sourced_entry_bodies(rel_var)
     return _from_entries(rel_var, "{" + ", ".join(f"{prop}: {bodies[prop]}" for prop in SOURCED_ENTRY_PROPS) + "}")
 
@@ -1197,7 +1192,7 @@ def _sourced_value_items(
     tlp_expr: str,
 ) -> str:
     """The ``SET`` item of a ``SOURCED_FROM`` edge's values (2026-12-19, S1b, build spec 0.2.2): an edge with record
-    entries takes each value from them (``_sourced_entry_values``; the row's own values are in its entry); an edge
+    entries takes each value from them (``_sourced_entry_fold``; the row's own values are in its entry); an edge
     without (written before S1b, or only by writes that carry no record) keeps the rule it had: the row's MISP event
     and refs added, the zone items of ``_sourced_zone_items``, and ``tlp`` the most restrictive item level (a null
     ``tlp_expr`` leaves it). One item, no trailing comma: 2026-12-20 (S2c follow-up), ``<rel_var> += CASE WHEN <the
@@ -1221,7 +1216,7 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
     """The end of a ``SOURCED_FROM`` write (2026-12-19, S1b, build spec 0.2.2 "Strip from every item edge of the
     node"): in the same statement, each other item edge of the node that holds an entry of a record the row writes
     (an entry starting with one of ``prefixes_expr``) loses it and recomputes its values from the entries left
-    (``_sourced_entry_values``); one left with no entry and no fact is deleted. So a record whose feed changed (a
+    (``_sourced_entry_fold``); one left with no entry and no fact is deleted. So a record whose feed changed (a
     ``source:`` tag edit) leaves nothing on the old feed's edge. Report-node and curated claim edges hold no entries,
     so they are never touched. ``carry`` names further variables the statement keeps (``", item"``, ``", row"``)."""
     _validate_prop_name(node_var)
@@ -1269,11 +1264,11 @@ def _link_facts_item(rel_var: str, facts_expr: str, prefixes_expr: str) -> str:
 
 def _facts_level(rel_var: str) -> str:
     """Cypher: the strictest level ``l`` of the facts of ``<rel_var>.link_facts`` (2026-12-19, S1b, build spec
-    S1-4.3), by the rule an item edge's ``tlp`` takes from its record entries (``_sourced_entry_values``: an unknown
+    S1-4.3), by the rule an item edge's ``tlp`` takes from its record entries (``_sourced_entry_fold``: an unknown
     level read as amber); null for no fact. The ``tlp`` of a curated claim edge. 2026-12-20 (S2c follow-up): only the
     facts of ``link_records.ENTRY_FORM`` are parsed (the statement takes ``link_records.ENTRY_PARAMS``); an edge that
     holds a fact of another form reads ``link_tlp.MALFORMED_REF_LEVEL`` (red), as an item edge does
-    (``_sourced_entry_values``), and the write goes ahead."""
+    (``_sourced_entry_fold``), and the write goes ahead."""
     _validate_prop_name(rel_var)
     levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
     facts = f"coalesce({rel_var}.link_facts, [])"
