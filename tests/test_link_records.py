@@ -502,8 +502,11 @@ _LIST_PIECES = [
     '{"a":"9/13","c":0.' + "1" * 33 + "}",
     '{"a":"9/14","c":1e291}',
     '{"a":"9/15","c":1.5e290}',
-    '{"' + "k" * (lr.MAX_ENTRY_FORM_CHARS - 6) + '":1}',
-    '{"' + "k" * (lr.MAX_ENTRY_FORM_CHARS - 5) + '":1}',
+    '{"k":"' + "v" * (lr.MAX_ENTRY_FORM_CHARS - 8) + '"}',
+    '{"k":"' + "v" * (lr.MAX_ENTRY_FORM_CHARS - 7) + '"}',
+    '{"' + "k" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
+    '{"' + "\U0001f600" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
+    '{"' + "\U0001f600" * (lr.MAX_ENTRY_NAME_CHARS + 1) + '":1}',
 ]
 
 
@@ -550,14 +553,22 @@ def test_one_match_per_list_gives_each_entry_s_verdict():
         ('{"a":"9/1","c":1e-999}', True),
         ('{"a":"9/1","c":1e-1000}', False),
         ('{"a":"9/1","c":1e05}', True),
-        ('{"' + "k" * 49_990 + '":1}', True),
+        ('{"' + "k" * 25_000 + '":1}', True),
+        ('{"' + "k" * 25_001 + '":1}', False),
+        ('{"' + "\U0001f600" * 25_000 + '":1}', True),
+        ('{"' + "\U0001f600" * 25_001 + '":1}', False),
+        ('{"' + "\\u0041" * 8_000 + '":1}', True),
         ('{"' + "k" * 60_000 + '":1}', False),
+        ('{"k":"' + "v" * 49_992 + '"}', True),
+        ('{"k":"' + "v" * 49_993 + '"}', False),
     ],
 )
 def test_the_entry_form_leaves_out_what_apoc_reads_otherwise_or_not_at_all(text, form):
     """2026-12-19 (S2c): a repeated key (APOC reads its last value, ``decode`` refuses it), a number past the parser's
-    1,000 characters or past a finite value, and an entry longer than ``MAX_ENTRY_FORM_CHARS`` (the parser's limit on a
-    key) are not of the entry form, so every reader skips them as corrupt; 18f's ``not_entry_form`` agrees."""
+    1,000 characters or past a finite value, and an entry longer than ``MAX_ENTRY_FORM_CHARS`` are not of the entry
+    form, so every reader skips them as corrupt; 18f's ``not_entry_form`` agrees. 2026-12-20 (S2c follow-up): nor is a
+    key of more than ``MAX_ENTRY_NAME_CHARS`` characters or escapes: the parser's limit on a key is 50,000 UTF-16
+    units, and 25,001 emoji are 50,002 of them in an entry of about 25,000 characters."""
     assert lr.has_entry_form(text) is form
     assert ("not_entry_form" in lr.entry_defects(text, lr.LINK_FACTS)[0]) is not form
     if form:

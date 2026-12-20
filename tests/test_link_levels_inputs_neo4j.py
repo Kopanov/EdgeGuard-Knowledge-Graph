@@ -215,7 +215,9 @@ def test_cypher_keeps_the_entries_python_keeps(session):
     ``link_records.has_entry_form`` keeps, whatever else the list holds (the one match per list in the common case, the
     match per entry otherwise), and a null list stays null; ``cypher_entry_of_form`` judges one entry alike. A
     repeated key, a number or a key past APOC's parser limits, and a number that would read as infinity are left out
-    (APOC raises on the second and third, so the read would fail), and none stops the read."""
+    (APOC raises on the second and third, so the read would fail), and none stops the read. 2026-12-20 (S2c
+    follow-up): a key of 25,001 emoji (50,002 UTF-16 units, the parser's limit is 50,000) in an entry of about 25,000
+    characters is left out; one of 25,000 is kept."""
     import random
 
     pieces = [
@@ -236,6 +238,8 @@ def test_cypher_keeps_the_entries_python_keeps(session):
         '{"a":"9/14","c":1e400}',
         '{"a":"9/15","c":1.5e290}',
         '{"' + "k" * 60_000 + '":1}',
+        '{"' + "\U0001f600" * 25_000 + '":1}',
+        '{"' + "\U0001f600" * 25_001 + '":1}',
     ]
     rng = random.Random(20261219)
     lists = [[], *([p] for p in pieces)] + [[rng.choice(pieces) for _ in range(rng.randint(1, 5))] for _ in range(300)]
@@ -245,6 +249,6 @@ def test_cypher_keeps_the_entries_python_keeps(session):
     one = f"UNWIND $pieces AS x RETURN {link_records.cypher_entry_of_form('x', '_o')} AS ok"
     verdicts = [r["ok"] for r in session.run(one, pieces=pieces, **link_records.ENTRY_PARAMS)]
     assert verdicts == [link_records.has_entry_form(x) for x in pieces]
-    assert sum(verdicts) == 5, "two records, the spaced object, the text holding colons and quotes, 1.5e290"
+    assert sum(verdicts) == 6, "two records, the spaced object, the text holding colons and quotes, 1.5e290, a key"
     nulls = session.run(f"RETURN {link_records.cypher_entries_of_form('null', '_t')} AS k", **link_records.ENTRY_PARAMS)
     assert nulls.single()["k"] is None

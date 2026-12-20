@@ -1648,7 +1648,8 @@ def _malformed_counted(read: str) -> float:
 
 def _not_of_the_form(entry: str, how: str) -> str:
     """*entry* (a well-formed record entry) made into one APOC parses but the entry form leaves out (*how*), or one
-    APOC fails on (a 22-digit number, a fraction of 1,100 digits, a key of 60,000 characters)."""
+    APOC fails on (a 22-digit number, a fraction of 1,100 digits, a key of 60,000 characters, a key of 25,001 emoji:
+    50,002 UTF-16 units in an entry of about 25,000 characters)."""
     import link_records
 
     rec = json.loads(entry)
@@ -1660,6 +1661,7 @@ def _not_of_the_form(entry: str, how: str) -> str:
         "repeated mark": entry[:-1] + ',"sa":[]}',
         "1,100-digit fraction": '{"zz":0.' + "1" * 1100 + "," + entry[1:],
         "60,000-character key": '{"' + "k" * 60_000 + '":1,' + entry[1:],
+        "25,001-emoji key": '{"' + "\U0001f600" * 25_001 + '":1,' + entry[1:],
     }[how]
     assert not link_records.has_entry_form(out)
     return out
@@ -1716,6 +1718,7 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
         "repeated level",
         "1,100-digit fraction",
         "60,000-character key",
+        "25,001-emoji key",
     ],
 )
 def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client, raw_driver, monkeypatch, how):
@@ -1753,6 +1756,52 @@ def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client
     assert of_d0(hist.own_links(raw_driver, [K6])) == settled, "a build, d0 beside d1's unparseable entry, agrees"
     assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
     assert hist.written(hist.build(client)) == 0
+
+
+@pytest.mark.parametrize("feed", ["alienvault_otx", "threatfox"], ids=["OTX", "ThreatFox"])
+def test_a_key_past_apoc_s_limit_in_utf16_units_is_skipped_by_every_read(client, raw_driver, monkeypatch, feed):
+    """2026-12-20 (S2c follow-up): indicator d1's *feed* edge holds its valid record and, beside it, the same record
+    with a first key of 25,001 emoji: 50,002 UTF-16 units, past APOC's 50,000 for a key, in an entry of about 25,000
+    characters (within the form's 50,000-character bound). The key is past the form's own bound on a key, so every
+    read skips the entry: the levels map (its OTX refs read red), K5's and K6's per-pass reads, the build, the settle
+    of a later run and the acceptance checks all complete, stored equals fresh, and check 18f names the entry as
+    ``not_entry_form``. Before, the entry was of the form, so APOC's parse of it failed every read that met it."""
+    import link_kinds
+    import link_records
+
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
+    _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[0].upper()})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": PIDS[2]})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+    inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
+    inputs.pulses[PIDS[2]] = Pulse(PIDS[2], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[1], feed)
+    bad = _not_of_the_form(entry, "25,001-emoji key")
+    assert len(bad) < link_records.MAX_ENTRY_FORM_CHARS < len(bad.encode("utf-16-le")) // 2
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], feed, [entry, bad])
+    levels = client.read_link_levels()
+    assert levels.forced == ((f"alienvault_otx:{PIDS[2]}",) if feed == "alienvault_otx" else ())
+    assert link_kinds.read_k5_params(client)["k5_pairs"] is not None
+    assert link_kinds.read_k6_params(client)["family_targets"]
+    assert all(r.ok for r in hist.build(client))
+    touch = _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "mf": [FAMILIES[0]]})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0], "the settle"
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.run_checks(False, False)
+    checks = {c["check"]: c for c in rep.checks}
+    inputs_check = checks["link_inputs_well_formed"]
+    assert inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
+    links_check = checks["links_match_their_records"]
+    assert links_check["ok"] is not False and not links_check["detail"].get("read_errors"), copy.deepcopy(links_check)
 
 
 @pytest.mark.parametrize("where", ["report join", "pair without a pulse id"])
