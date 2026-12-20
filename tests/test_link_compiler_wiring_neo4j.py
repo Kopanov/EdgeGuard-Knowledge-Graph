@@ -463,6 +463,107 @@ def test_s2_t13_a_deleted_report_s_ends_are_visited(client, raw_driver):
     assert own(raw_driver, K7) == {}
 
 
+def _sync_settle(client, start: Any) -> Any:
+    """A sync whose report phase ran healthy, ready for its settle (``MISPToNeo4jSync._settle_link_tlp``)."""
+    import run_misp_to_neo4j
+
+    sync = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
+    sync.neo4j = client
+    sync.stats = dict(run_misp_to_neo4j._report_phase_stats())
+    sync._run_start = start
+    sync._report_phase_failed = {feed: False for feed in link_tlp.REPORT_FEEDS}
+    return sync
+
+
+@pytest.mark.parametrize(
+    "unreadable, level",
+    [("levels", "amber"), ("changed", "amber"), ("changed", "red")],
+    ids=["levels-white-amber", "changed-white-amber", "changed-white-red"],
+)
+def test_s2_t13_an_unreadable_settle_read_leaves_no_own_link_of_a_re_levelled_report_open(
+    client, raw_driver, monkeypatch, unreadable, level
+):
+    """Build spec 0.8, 'Levels map unreadable (settle)' (2026-12-19, S2c review): report P (W) is white and one own
+    link of each compiled kind cites it; the next run's report phase restricts P (*level*) and touches no node citing
+    P; the settle cannot read the levels map, or (read twice) the report nodes whose level changed. Without the map
+    every own link citing P takes the closed form; without the changed refs every report above white stands in for
+    them, so every own link citing P is compiled against the map (its fresh value). Neither leaves P's ref in
+    ``source_refs``; the run fails and P is not stamped; the next clean settle writes the fresh links and stamps P."""
+    import neo4j_client
+
+    world = k57t.pair_world()
+    world.add("Indicator", "i1", "198.51.100.7")
+    world.add("CVE", "c1", "CVE-2024-0001")
+    for uuid in ("m1", "a1", "i1"):
+        world.nodes[uuid].edges.append(Edge(OTX, records=[record("501", "white", [W])]))
+    world.report(W, "white", ["501"], ["m1", "a1", "i1", "c1"])
+    build(raw_driver, world)
+    pairs = {K5: ("m1", "a1"), K6: ("i1", "m1"), K7: ("i1", "c1")}
+    for kind in pairs:
+        compile_(client, kind)
+    before = {kind: own(raw_driver, kind) for kind in pairs}
+    for kind, pair in pairs.items():
+        assert set(before[kind]) == {pair} and before[kind][pair]["source_refs"] == [W], (kind, before[kind])
+    # P as the report phase keeps it, its level carried to its links (stamped white).
+    _run(
+        raw_driver,
+        f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}) SET r.edgeguard_managed = true, r.link_tlp_settled = 'white'",
+        w=W,
+    )
+    assert client.read_link_tlp_changed() == []
+
+    # The next run: its report phase restricts P (the statement it runs for a record whose TLP tightened).
+    start = lc.read_run_start(client)
+    rows = [{"record_ref": W, "tlp": level, "report_tag_tlp": level}]
+    (restricted,) = _run(raw_driver, neo4j_client.REPORT_RESTRICT_QUERIES["ThreatReport"], rows=rows)
+    assert restricted["refs"] == [W]
+    assert client.read_link_tlp_changed() == [W]
+    specs = [lc.get_kind(kind) for kind in pairs]
+    assert lc.read_touched(client, specs, start).size == 0, "no node citing P was touched"
+
+    def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("down")
+
+    failed = _sync_settle(client, start)
+    with monkeypatch.context() as m:
+        m.setattr(client, "read_link_levels" if unreadable == "levels" else "read_link_tlp_changed", down)
+        failed._settle_link_tlp()
+    assert client.read_link_tlp_changed() == [W], "P is not stamped"
+    params = {"link_levels": client.read_link_levels()}
+    if unreadable == "levels":
+        # The levels read and the three kinds (a kind without the map closes its visit set and fails): the run fails.
+        assert failed.stats["link_tlp_errors"] == 1 + len(pairs)
+    else:
+        # The changed read (read twice, counted once); the kinds compile against the map and succeed.
+        assert failed.stats["link_tlp_errors"] == 1
+    for kind, pair in pairs.items():
+        stored = own(raw_driver, kind)
+        assert set(stored) == {pair}, (kind, stored)
+        assert W not in stored[pair]["source_refs"] and f"|{W}" in " ".join(stored[pair]["restricted_refs"]), kind
+        if unreadable == "levels":
+            closed = link_tlp.closed_form(before[kind][pair])
+            assert {f: stored[pair].get(f) for f in link_tlp.CLOSED_FORM_FIELDS} == {
+                f: closed.get(f) for f in link_tlp.CLOSED_FORM_FIELDS
+            }, kind
+        for row in lc.debug_kind(client, kind, params):  # never more open than fresh
+            fresh = row["derived"]
+            assert W not in (fresh.get("source_refs") or []), (kind, fresh)
+            assert link_tlp.rank(stored[pair]["tlp"]) >= link_tlp.rank(fresh.get("tlp")), (kind, fresh)
+    if unreadable == "changed":
+        for kind in pairs:  # compiled against the map: the fresh value is stored
+            again = compile_(client, kind)
+            assert again.stats["written"] == again.stats["deleted"] == again.stats["closed"] == 0, (kind, again.stats)
+
+    # A later run: the clean settle writes the fresh links and stamps P.
+    clean = _sync_settle(client, lc.read_run_start(client))
+    clean._settle_link_tlp()
+    assert clean.stats["link_tlp_errors"] == 0
+    assert client.read_link_tlp_changed() == [], "P is stamped"
+    for kind in pairs:
+        again = compile_(client, kind)
+        assert again.stats["written"] == again.stats["deleted"] == again.stats["closed"] == 0, (kind, again.stats)
+
+
 def test_s2_t13_the_run_start_is_neo4j_s_clock_not_python_s(client, raw_driver):
     """The sync's item writes stamp ``updated_at`` with Neo4j's ``datetime()``; the run start is read from the same
     clock, so a Python clock minutes ahead of Neo4j's does not hide them (as a run start from that clock would)."""

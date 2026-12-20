@@ -320,6 +320,113 @@ class TestS2T13SettleFailures:
         assert calls2[-1] == "stamp"
 
 
+class TestS2T13SettleInputReads:
+    """2026-12-19 (S2c review, build spec 0.8 'Levels map unreadable (settle)'): the settle reads the levels map, the
+    changed report refs and the feeds without report nodes apart, so a failed read loses only its own value. Without
+    the map the compiled kinds still visit the changed refs (as refs and as report refs, the way a good settle passes
+    them) and close the own links that cite them; a failed changed read is read once more, then the kinds compile with
+    the map, every report above white standing in for the changed refs; a failed feed-refs read keeps the map. Each
+    failed read counts once (``stage=levels``), the run fails, the feed and campaign links are not visited and nothing
+    is stamped."""
+
+    P = "alienvault_otx:5f0c0ffee0000000000000aa"
+    X = "alienvault_otx:5f0c0ffee0000000000000bb"
+    LEVELS = link_tlp.LinkLevels({P: "amber"}, {"alienvault_otx": [X], "cisa_ics": []}, ())
+
+    def _sync(self, monkeypatch, fails, levels=None, real_compile=False):
+        from test_link_tlp import _SettlerDouble
+
+        class Double(_SettlerDouble):
+            def _maybe(self, name):
+                self.calls.append(name)
+                if fails.get(name, 0) != 0:
+                    fails[name] -= 1
+                    raise RuntimeError(name)
+
+        double = Double(self.LEVELS if levels is None else levels, changed=[self.P])
+        sent: List[Any] = []
+        if real_compile:
+            strict = _Client(double.calls).run_strict
+
+            def run_strict(query, params=None):
+                sent.append(params or {})
+                return strict(query, params)
+
+            double.run_strict = run_strict
+        sync = _settled_sync(double, monkeypatch)
+        compiled: List[Any] = []
+        if not real_compile:
+
+            def record(levels, refs, changed):
+                compiled.append((levels, refs, changed))
+                sync._compiled_settle_ok = True  # every compiled kind succeeded
+                return {}
+
+            monkeypatch.setattr(sync, "_settle_compiled_kinds", record)
+        return sync, double, compiled, sent
+
+    @staticmethod
+    def _l1_and_stamp(double) -> List[str]:
+        return [c for c in double.calls if c in ("settle", "stamp")]
+
+    def test_an_unreadable_levels_map_passes_the_changed_refs(self, monkeypatch, caplog):
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"levels": -1})
+        sync._settle_link_tlp()
+        assert compiled == [(None, [self.P], [self.P])], "the changed refs, as refs and as report refs"
+        assert double.calls == ["levels", "changed"] and self._l1_and_stamp(double) == []
+        assert sync.stats["link_tlp_errors"] == 1
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
+
+    def test_an_unreadable_levels_map_closes_the_visit_set_of_the_changed_refs(self, monkeypatch, caplog):
+        sync, double, _compiled, sent = self._sync(monkeypatch, {"levels": -1}, real_compile=True)
+        sync._settle_link_tlp()
+        assert any(p.get("refs") == [self.P] for p in sent), "the touched read is given the changed ref"
+        assert any(p.get("report_refs") == [self.P] for p in sent), "and its report's ends"
+        assert double.calls.count("close") == len(COMPILED), "every kind closes its visit set (no levels map)"
+        for spec in COMPILED:
+            assert f"[LINK-COMPILE-FAILED] {spec.label} stage=plan ValueError" in caplog.text
+            assert f"[LINK-TLP-FAILED] stage=compile plan rel_type={spec.label}" in caplog.text
+        assert sync.stats["link_tlp_errors"] == 1 + len(COMPILED) and self._l1_and_stamp(double) == []
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
+
+    def test_a_changed_read_that_fails_twice_visits_every_report_above_white(self, monkeypatch, caplog):
+        # Q is above white and did not change: without the changed refs, every report above white stands in for them,
+        # so the one that tightened (P) is visited and compiled against the map.
+        q = "alienvault_otx:5f0c0ffee0000000000000cc"
+        levels = self.LEVELS._replace(levels={self.P: "amber", q: "green"})
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"changed": 2}, levels=levels)
+        sync._settle_link_tlp()
+        assert compiled == [(levels, sorted([self.P, q, self.X]), sorted([self.P, q]))]
+        assert double.calls == ["levels", "changed", "changed"] and self._l1_and_stamp(double) == []
+        assert sync.stats["link_tlp_errors"] == 1
+        assert caplog.text.count("[LINK-TLP] the unsettled report nodes could not be read: RuntimeError") == 1
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
+
+    def test_a_changed_read_that_fails_once_is_read_once_more(self, monkeypatch, caplog):
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"changed": 1})
+        sync._settle_link_tlp()
+        assert compiled == [(self.LEVELS, sorted([self.P, self.X]), [self.P])]
+        assert self._l1_and_stamp(double) == ["settle", "stamp"] and double.stamped == [self.P]
+        assert sync.stats["link_tlp_errors"] == 0 and "[LINK-TLP-FAILED]" not in caplog.text
+        assert caplog.text.count("[LINK-TLP] the unsettled report nodes could not be read: RuntimeError") == 1
+
+    def test_both_reads_failing_count_twice_and_still_compile(self, monkeypatch, caplog):
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"levels": -1, "changed": -1})
+        sync._settle_link_tlp()
+        assert compiled == [(None, [], [])]
+        assert sync.stats["link_tlp_errors"] == 2 and self._l1_and_stamp(double) == []
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
+
+    def test_a_failed_feed_refs_read_keeps_the_levels_map(self, monkeypatch, caplog):
+        levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
+        sync, double, compiled, _sent = self._sync(monkeypatch, {"has_refs": -1}, levels=levels)
+        sync._settle_link_tlp()
+        assert compiled == [(levels, sorted([self.P, self.X]), [self.P])], "what a good settle passes"
+        assert double.calls == ["levels", "changed", "has_refs"] and self._l1_and_stamp(double) == []
+        assert sync.stats["link_tlp_errors"] == 1
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
+
+
 class TestTheRunStartIsAnOffsetValue:
     """The run start goes back to Neo4j as a fixed UTC offset (2026-12-19, S2c): the driver hands ``datetime()`` back
     with a named zone (``UTC``), and Cypher orders a named-zone value after an offset value of the same instant, so a

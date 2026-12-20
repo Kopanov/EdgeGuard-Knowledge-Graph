@@ -1130,14 +1130,18 @@ class TestSettlerRun:
     @pytest.mark.parametrize(
         "raise_on, stage, calls",
         [
-            ("levels", "levels", ["levels"]),
-            ("changed", "levels", ["levels", "changed"]),
-            ("settle", "visit", ["levels", "changed", "settle"]),
-            ("stamp", "stamp", ["levels", "changed", "settle", "stamp"]),
+            # 2026-12-19 (S2c review): the three reads of step 1 are read apart (a failed one loses only its own
+            # value), and the changed refs are read once more before they count as failed.
+            ("levels", "levels", ["levels", "changed"]),
+            ("changed", "levels", ["levels", "changed", "changed", "has_refs"]),
+            ("has_refs", "levels", ["levels", "changed", "has_refs"]),
+            ("settle", "visit", ["levels", "changed", "has_refs", "settle"]),
+            ("stamp", "stamp", ["levels", "changed", "has_refs", "settle", "stamp"]),
         ],
     )
     def test_each_failed_stage_counts_one_error_and_names_its_type_only(self, caplog, raise_on, stage, calls):
-        double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"], raise_on=raise_on)
+        levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
+        double = _SettlerDouble(levels, changed=["alienvault_otx:a"], raise_on=raise_on)
         sync = _settler_sync(double)
         sync._settle_link_tlp()
         assert double.calls == calls and sync.stats["link_tlp_errors"] == 1

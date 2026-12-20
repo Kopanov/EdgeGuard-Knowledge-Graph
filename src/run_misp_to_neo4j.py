@@ -26,7 +26,7 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from functools import wraps
-from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -6126,17 +6126,77 @@ class MISPToNeo4jSync:
         else:
             logger.error("[LINK-TLP-FAILED] stage=%s %s", stage, error_type)
 
+    def _read_changed_report_refs(self, neo4j: Any) -> Optional[Any]:
+        """The refs of the report nodes whose level was not yet carried to their links (``read_link_tlp_changed``;
+        2026-12-19, S2c review). A failed read is read once more (WARNING ``[LINK-TLP] the unsettled report nodes could
+        not be read: <type>; reading them once more``); a second failure counts ``[LINK-TLP-FAILED] stage=levels <type>``
+        and gives None. Returns what the client answered (a test double may answer no list)."""
+        for attempt in (1, 2):
+            try:
+                return neo4j.read_link_tlp_changed()
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                if attempt == 2:
+                    self._link_tlp_failed("levels", type(exc).__name__)
+                    return None
+                logger.warning(
+                    "[LINK-TLP] the unsettled report nodes could not be read: %s; reading them once more",
+                    type(exc).__name__,
+                )
+        return None
+
+    def _read_settle_inputs(
+        self, neo4j: Any, reader: Callable[[], Any]
+    ) -> Optional[Tuple[Optional["link_tlp.LinkLevels"], Optional[List[str]], List[str], bool]]:
+        """Step 1 of the settle (``_settle_link_tlp``; 2026-12-19, S2c review): the levels map, the changed report refs
+        and the report feeds without report nodes that have refs, each read apart, so a failed read loses only its own
+        value. Returns ``(levels, changed, without_nodes, reads_ok)``: *levels* None when the map could not be read,
+        *changed* None when the changed refs could not be read twice, *reads_ok* False when any read failed (each failed
+        read counted once, ``stage=levels``). None for a client that answers no levels map, or a map but no list of
+        changed refs (a test double): the settle then does nothing."""
+        reads_ok = True
+        levels: Optional[link_tlp.LinkLevels] = None
+        try:
+            read = reader()
+        except Exception as exc:  # noqa: BLE001 — named by its type only
+            self._link_tlp_failed("levels", type(exc).__name__)
+            reads_ok = False
+        else:
+            if not isinstance(read, link_tlp.LinkLevels):
+                return None
+            levels = read
+        answer = self._read_changed_report_refs(neo4j)
+        changed: Optional[List[str]] = None
+        if answer is None:
+            reads_ok = False
+        elif isinstance(answer, list):
+            changed = [str(ref) for ref in answer]
+        elif levels is not None:
+            return None
+        else:
+            changed = []
+        without_nodes: List[str] = []
+        if levels is not None:
+            try:
+                without_nodes = [
+                    feed for feed in levels.feeds_without_nodes if neo4j.report_feed_has_refs(feed) is True
+                ]
+            except Exception as exc:  # noqa: BLE001 — named by its type only
+                self._link_tlp_failed("levels", type(exc).__name__)
+                reads_ok = False
+        return levels, changed, without_nodes, reads_ok
+
     def _settle_link_tlp(self) -> None:
         """The settle (2026-11-29, build spec L1-6; 2026-12-19, S2c, build spec 0.7 and S2-8): carry each report
         record's current level to the feed and campaign links that cite it, and compile the kinds of the link compiler
         (``link_tlp.COMPILED_KINDS``) over the nodes the run touched. Runs once per sync, after the report phase and
         before the sector labels, in a full and in an incremental run alike.
 
-        1. Read again, after the report phase: the levels map (``Neo4jClient.read_link_levels``: a report node the
-           reconcile deleted this run is now missing, so its ref counts as amber), the report nodes whose level was not
-           yet carried to their links (``read_link_tlp_changed``: the stamp ``link_tlp_settled`` differs from ``tlp``),
-           and, for each report feed without report nodes, whether it has refs: such a feed is logged
-           ``[LINK-TLP-NO-REPORT-NODES]`` (ERROR) and its refs keep their write level.
+        1. Read again, after the report phase, each apart from the others (``_read_settle_inputs``): the levels map
+           (``Neo4jClient.read_link_levels``: a report node the reconcile deleted this run is now missing, so its ref
+           counts as amber), the report nodes whose level was not yet carried to their links
+           (``read_link_tlp_changed``: the stamp ``link_tlp_settled`` differs from ``tlp``; it needs no map, and a
+           failed read is read once more) and, for each report feed without report nodes, whether it has refs: such a
+           feed is logged ``[LINK-TLP-NO-REPORT-NODES]`` (ERROR) and its refs keep their write level.
         2. Visit (``Neo4jClient.settle_link_tlp``) every feed and campaign link of the kinds the compiler does not
            write with a restricted R entry or a ref of a changed node or a missing ref in ``source_refs``: each R ref
            takes its level from the map and moves between the lists; ``sources``, the events and ``tlp`` follow. F and
@@ -6147,11 +6207,20 @@ class MISPToNeo4jSync:
            was settled and every compiled kind succeeded.
 
         A failed step counts ``link_tlp_errors`` (the run is then not ok, ``last_sync`` stays and the next run settles
-        again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. When the levels
-        map cannot be read, the compiled kinds close the own links of their visit sets (0.8). The counts go to
-        ``stats`` (``link_tlp_*``) and one INFO line ``[LINK-TLP] settled ...``, which ends with the seconds of the
-        touched read (``link_compile_touched_seconds``) and of the whole settle (``link_tlp_settle_seconds``;
-        2026-12-19, S2c). A Neo4j client without the settler (a test double) is skipped."""
+        again; nothing is stamped) and is logged ``[LINK-TLP-FAILED]`` with its stage and error type. A failed read of
+        step 1 (``stage=levels``, one count per read; 2026-12-19, S2c review) skips steps 2 and 4: the feed and
+        campaign links keep their levels until the next settle. Step 3 still runs with what was read (build spec 0.8):
+        without the levels map each compiled kind closes the own links of its visit set, which holds the own links
+        citing a changed report ref: each takes the closed form (no ref of the report in ``source_refs``, ``tlp``
+        amber at least; a report tightened to red leaves the link at amber until the next settle, build spec 0.6.3);
+        with the map but without the changed refs every report ref above white stands in for them, so the kinds
+        compile, against the map, every own link citing a report at green or above (a report whose level tightened
+        is among them; a loosened one only leaves its links more closed than fresh). When both reads fail, nothing
+        names the re-levelled reports: an own link citing one that nothing else touched keeps its level until the
+        next settle (the report node is not stamped, so the next settle reads it again). The counts go to ``stats`` (``link_tlp_*``) and one INFO line
+        ``[LINK-TLP] settled ...``, which ends with the seconds of the touched read (``link_compile_touched_seconds``)
+        and of the whole settle (``link_tlp_settle_seconds``; 2026-12-19, S2c). A Neo4j client without the settler (a
+        test double) is skipped."""
         neo4j = getattr(self, "neo4j", None)
         reader = getattr(neo4j, "read_link_levels", None)
         settle = getattr(neo4j, "settle_link_tlp", None)
@@ -6159,23 +6228,30 @@ class MISPToNeo4jSync:
             return
         stats = self.__dict__.setdefault("stats", {})
         t0 = time.monotonic()
-        try:
-            levels = reader()
-            if not isinstance(levels, link_tlp.LinkLevels):
-                return
-            changed = neo4j.read_link_tlp_changed()
-            if not isinstance(changed, list):
-                return
-            without_nodes = [feed for feed in levels.feeds_without_nodes if neo4j.report_feed_has_refs(feed) is True]
-        except Exception as exc:  # noqa: BLE001 — named by its type only
-            self._link_tlp_failed("levels", type(exc).__name__)
-            self._settle_compiled_kinds(None, [], [])
+        inputs = self._read_settle_inputs(neo4j, reader)
+        if inputs is None:
             return
+        levels, changed, without_nodes, reads_ok = inputs
         for feed in without_nodes:
             logger.error("[LINK-TLP-NO-REPORT-NODES] %s: its refs keep their write level", feed)
+        missing_refs = set() if levels is None else {ref for refs in levels.missing.values() for ref in refs}
+        if not reads_ok or levels is None or changed is None:
+            # 2026-12-19 (S2c review): a failed read (counted) leaves the feed and campaign links at their levels and
+            # writes no stamp; the compiled kinds still run over what was read (0.8): the changed refs are visited the
+            # way a good settle visits them and, without the map, closed. Without the changed refs but with the map,
+            # every report ref above white stands in for them: a report whose level tightened is among them (a
+            # loosened one only leaves its links more closed than fresh until the next settle).
+            if changed is not None:
+                known = sorted(set(changed))
+            elif levels is not None:
+                known = sorted(set(levels.levels) | set(levels.forced))
+            else:
+                known = []
+            self._settle_compiled_kinds(levels, sorted(set(known) | missing_refs), known)
+            return
         missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
         stats["link_tlp_missing_refs"] = missing
-        visit = sorted(set(changed) | {ref for refs in levels.missing.values() for ref in refs})
+        visit = sorted(set(changed) | missing_refs)
         settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
         l1_ok = True
         try:
