@@ -14,7 +14,8 @@ them before slice S2c):
 * S2-T18 (a), (b); S2-T20 (b), (e), (f);
 * S2-T7 (K5): the several-actor exclusion dropped fails an assertion;
 * 2026-12-19 (S2c): a record entry a read skips reads as a closed red record on a node's own records (a pair without
-  a pulse id, a report join's end node), in the compiler and in the Python model alike.
+  a pulse id, a report join's end node), in the compiler and in the Python model alike; 2026-12-20 (owner decision):
+  on the carrying indicator's OTX edge it keeps each pair without a pulse id the edge's other records state red.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``; every node it
 writes holds the test label, and it deletes them.
@@ -1009,3 +1010,70 @@ def test_a_skipped_entry_on_the_end_node_s_record_reads_its_report_join_red(clie
     rows = debug(client, K7)
     assert _levels_by(rows, ("i1", "c1")) == {("report_join", W): "red"}
     assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k7(world, levels(client)))
+
+
+# --------------------------------------------------------------------------- #
+# A pair without a pulse id beside a skipped entry on its indicator's OTX edge (2026-12-20, owner decision)
+# --------------------------------------------------------------------------- #
+
+# The cases: the level of the record kept beside the lost red one, the pair each states (no pulse id), and the tlp of
+# the attribution kazuar -> turla before and after the corruption.
+BARE_PAIR_CASES = {
+    "a red record lost": ("amber", "kazuar::turla", "kazuar::turla", "red", "red"),
+    "an open record keeps the pair open": ("white", "kazuar::turla", "kazuar::turla", None, None),
+    "another pair": ("amber", "kazuar::turla", "carbon::turla", "amber", "red"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BARE_PAIR_CASES))
+def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(client, raw_driver, case):
+    """2026-12-20 (owner decision): a pair without a pulse id is a key without a ref (F ``alienvault_otx``), so D3
+    forces nothing for it. Indicator i1's OTX edge holds a kept record and a red one stating a pair; the red one is then
+    replaced by an entry not of the entry form. The pair table gives one more row for each pair without a pulse id
+    that a record of the entry form on that edge states: red, closed, no ref (one red F). *case*: ``a red record
+    lost`` (amber kept: the attribution stays red; before, it fell to amber); ``an open record keeps the pair open``
+    (white kept: it still opens the key, 0.4.2.3); ``another pair`` (the lost record stated carbon::turla, no record of
+    the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). A pair with
+    a pulse id is a report ref (D3; the edge's pulses also count as naming several actors, so it gives no row). The
+    model gives the same assertions, 18e finds no defect and a second compile writes nothing."""
+    first, kept_pair, lost_pair, before, after = BARE_PAIR_CASES[case]
+    world = pair_world()
+    world.add("Malware", "m2", "carbon")
+    for node in ("m1", "m2", "a1"):
+        world.nodes[node].edges.append(otx(record("501", "white")))
+    kept = record("503", first, pp=[kept_pair])
+    lost = record("504", "red", pp=[lost_pair])
+    world.add("Indicator", "i1", edges=[otx(kept, lost)])
+    world.report(W, "white", ["509"])
+    build(raw_driver, world)
+    compile_(client, K5)
+    links = own(raw_driver, K5)
+    assert links[("m1", "a1")].get("tlp") == before, links
+    assert (("m2", "a1") in links) == (case == "another pair"), links
+    entry = mdl._entry(lost)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+            "SET sf.record_tlps = [x IN sf.record_tlps WHERE x <> $old] + [$bad]",
+            f=OTX,
+            old=entry,
+            bad=BAD_ENTRY,
+        ).consume()
+    edge = world.nodes["i1"].edges[0]
+    edge.records, edge.corrupt = [kept], [BAD_ENTRY]
+    rows = debug(client, K5)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k5(world, levels(client), load_canonical_reference()))
+    got = sorted((a["g"], a["key"], a["level"]) for a in rows[("m1", "a1")]["assertions"])
+    assert got == sorted([("g2d", OTX, first), ("g2d", OTX, "red")]), got
+    compile_(client, K5)
+    links = own(raw_driver, K5)
+    assert ("m2", "a1") not in links, "no record of the entry form states carbon::turla: the lost pair is unknown"
+    link = links[("m1", "a1")]
+    assert link.get("tlp") == after, link
+    if first == "white":
+        assert link["sources"] == [OTX] and link.get("restricted_refs") is None, link
+    else:
+        assert link["sources"] == [] and link["restricted_refs"] == ["red|alienvault_otx"], link
+    assert compile_(client, K5).stats["written"] == 0
+    check = lc.check_kind(client, K5, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check

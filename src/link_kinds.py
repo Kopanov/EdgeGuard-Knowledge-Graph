@@ -17,8 +17,9 @@ report and tag rows and build steps 2d, 9 and 9b are gone.
   pid has no report node); a pair without one gives F ``alienvault_otx`` at the strictest of the carrying record's
   level (its ``l``, the map level of its report refs, amber when closed) and the two nodes' OTX record levels (each
   record's ``l``, amber at least when it is closed; red when the edge holds an entry the read skipped, 2026-12-19,
-  S2c), with the events both nodes' OTX records share (GAP-8, GAP-9).
-  ``stated`` by the lazy join (0.5.6).
+  S2c), with the events both nodes' OTX records share (GAP-8, GAP-9). An entry skipped on the carrying indicator's
+  OTX edge adds one red row for each pair without a pulse id the edge's records of the entry form state (2026-12-20,
+  owner decision). ``stated`` by the lazy join (0.5.6).
 * ``facts``: the malware's ``link_facts`` with ``t`` = ``ATTRIBUTED_TO`` and ``to`` = ``ThreatActor``, the actor
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
   keyed by the fact's feed; the fact's level, event, label, confidence and cited ids. A ref of a pulse that names
@@ -35,13 +36,16 @@ malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decis
 * ``g9``: per record entry of any feed with a family label ``mf``: the malware the label resolves to (step 9's name
   resolution, ``$family_targets``, read once per pass by ``read_k6_params``), one R assertion per report ref the
   record carries (``stated`` by the lazy join), one F assertion keyed by the record's feed when it carries none
-  (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10). An entry a read skips on an edge
-  of a feed that is not a report feed asserts one red F keyed by that feed for each family label the edge's records
-  of the entry form name (2026-12-20, owner decision; ``_records`` *families*).
+  (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10). An entry a read skips asserts
+  one red F keyed by its edge's feed for each family label of the edge's records of the entry form that carry no ref
+  (on a feed that is not a report feed, of every record of the form; 2026-12-20, owner decision; ``_records``
+  *lost*).
 * ``g9b``: per OTX record entry with pulse families ``pf`` (the record's own list, never the node's): the malware named
   by any name variant of a family (``cypher_family_name_variants``, placeholders skipped), one R assertion per report
   ref of that record, F ``alienvault_otx`` when it has none (GAP-7) (``otx_pulse``, 0.6). A broad R ref takes the
-  report node's events (``$k6_report_events``), else the record's event (GAP-10).
+  report node's events (``$k6_report_events``), else the record's event (GAP-10). An entry a read skips on the OTX
+  edge asserts one red F ``alienvault_otx`` for each malware a pulse family of the edge's records of the entry form
+  that carry no ref names (2026-12-20, owner decision).
 * ``facts``: the indicator's ``link_facts`` with ``t`` = ``INDICATES`` and ``to`` = ``Malware``, the malware matched by
   name or alias as the sync's tag row matched it.
 
@@ -58,8 +62,9 @@ level, a null level as amber (0.2.4, GAP-17). A record entry a read skips (not o
 ``link_records.has_entry_form``) reads as a closed record at ``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its
 edge's refs and states no pair, no pulse family and no report ref (2026-12-19, S2c): a pair without a pulse id whose
 malware or actor holds one on its OTX edge, and a report join whose end holds one on an edge that carries the joined
-ref, read red. On an edge of a feed that is not a report feed it names, for g9, the family labels of the edge's records
-of the entry form, each asserted red keyed by the feed (2026-12-20, owner decision).
+ref, read red. It also adds one red assertion for every key without a ref that a record of the entry form on its edge
+states (2026-12-20, owner decision; ``_LOST_KEYS``): g9's and g9b's family keys of the feed and K5's pairs without a
+pulse id; a key of a report ref reads red through D3.
 
 Start nodes by identity (S2-16): every generator reads the start node the compiler binds by element id, its own item
 edges and its own report links; no generator, fact match or lookup finds an Indicator by its value.
@@ -143,20 +148,35 @@ _WHITE_RANK = TLP_RANK["white"]
 # ``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its edge's refs (``_records``) and states no pair, no pulse family
 # and no report ref of its own. It raises to red the levels read from the records that carry a ref it carries (a
 # report join's carriers, on either end) and from a node's own OTX records (a pair without a pulse id: the malware's
-# and the actor's). A key of a report ref reads red through D3 as well: the levels map forces the edge's refs red. A
-# feed that is not a report feed (``link_tlp.REPORT_FEEDS``; ThreatFox, MalwareBazaar, Feodo Tracker) has no ref in
-# the levels map, so D3 forces none of its refs, and g9's F key of that feed (a key without a ref, 0.4.2.3: open when
-# one of its assertions is open, else at the strictest) would fall to the other records' level when the lost record
-# was the strictest. On such an edge the skipped entry asserts in g9 one red F keyed by the feed (never by a ref: its
-# own refs are unknown) for every family label (``mf``) a record of the entry form on the same edge names (2026-12-20,
-# owner decision, fail closed; ``_records`` *families*). That key stays red unless a record of the feed that is open
-# opens it (0.4.2.3, unchanged); a family only the skipped entry named is unknown and gets nothing. g9b reads OTX
-# records only, K5's one F level read from records (a pair without a pulse id) reads OTX records only, and every other
-# key of K5 and K7 read from records is a report ref, so none of them has a key of a feed that is not a report feed.
+# and the actor's). A key of a report ref reads red through D3 as well: the levels map forces the edge's refs red.
+#
+# 2026-12-20 (owner decision, fail closed): a key without a ref (0.4.2.3: open when one of its assertions is open, else
+# at the strictest) has no ref for D3 to force, so it would fall to the other records' level when the lost record was
+# the strictest. Wherever a link's level is read from a node's own records, the skipped entry therefore adds one red
+# assertion, with no event, for every key without a ref that a record of the entry form on the same edge states:
+#
+# * g9 (any feed): one red F keyed by the edge's feed per family label (``mf``) of such a record (``_records``
+#   *lost* ``"mf"``, the skipped record's ``smf``);
+# * g9b (OTX): one red F ``alienvault_otx`` per malware a pulse family (``pf``) of such a record names (*lost*
+#   ``"pf"``, ``spf``);
+# * K5's pair table (``read_k5_params``): one red row per pair without a pulse id (malware, actor) a record of the
+#   entry form on an Indicator's OTX edge holding the skipped entry states (F ``alienvault_otx``).
+#
+# On a report feed g9 and g9b count a record that carries no ref (a key of a report ref stays covered by D3 and is not
+# doubled); a pair without a pulse id is the feed's key whatever refs its record carries. On a feed that is not a
+# report feed (ThreatFox, MalwareBazaar, Feodo Tracker) g9 counts every record of the form, those with a ref too (the
+# owner's accepted reading: such a record asserts under its ref, and a red key of the feed beside it changes no
+# level). A key a red assertion keeps red still opens when a record of the form asserts it open (0.4.2.3, unchanged).
+# The report joins and every R key read from records are report refs, covered by D3. Not covered: a key only the
+# skipped entry stated (a family or pair no record of the form on its edge names is unknown and gets nothing), as a
+# ref only the skipped entry names is not forced; a key of a ref that is not a report ref (a ThreatFox id), which D3
+# does not force and which reads at the strictest of the records of the form that carry it; and the keys of a skipped
+# fact entry (``link_facts``: no record; D3 forces its edge's report refs only).
+_LOST_KEYS = ("mf", "pf")
 
 
 def _records(
-    node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None, families: bool = False
+    node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None, lost: Optional[str] = None
 ) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
     r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
@@ -170,9 +190,12 @@ def _records(
     edge with an entry of another form gives one more record (2026-12-19, S2c): closed, at
     ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs, no event, no family and no pulse families. It raises every
     level the node's records raise (a pair without a pulse id, a report join's carriers); *contains* does not filter
-    it. *families* (g9's read; 2026-12-20, owner decision): the skipped record also holds ``smf``, the distinct family
-    labels (``mf``, as text) of the edge's records of the entry form when the edge's feed is not a report feed
-    (``link_tlp.REPORT_FEEDS``), else ``[]``; g9 asserts each one red, keyed by the feed."""
+    it. *lost* (2026-12-20, owner decision; ``_LOST_KEYS``): ``"mf"`` (g9's read) or ``"pf"`` (g9b's): the skipped
+    record also holds ``smf`` or ``spf``, the distinct family labels (``mf``, as text) or pulse families (``pf``) of
+    the edge's records of the entry form that assert a key without a ref of the edge's feed: on a report feed
+    (``link_tlp.REPORT_FEEDS``) the records that carry no ref (a key of a report ref reads red through D3), on
+    another feed every record (the owner's accepted reading: a record with a ref of such a feed asserts under its ref,
+    and a red key of the feed beside it changes no level). The generator asserts them red, keyed by the feed."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
     kept = f"{p}k"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
@@ -192,20 +215,28 @@ def _records(
     )
     parsed = f"[{p}t IN {entries} | {entry}]"
     named = ""
-    if families:
-        w, c = f"{p}w", f"{p}c"
+    if lost is not None:
+        w, c, v, acc = f"{p}w", f"{p}c", f"{p}rv", f"{p}la"
         report_feeds = "[" + ", ".join(f'"{f}"' for f in link_tlp.REPORT_FEEDS) + "]"
-        named = (
-            f", smf: CASE WHEN {p}e.f IN {report_feeds} THEN [] ELSE apoc.coll.toSet([{c} IN {w} "
-            f'WHERE {c}.mf IS NOT NULL AND trim(toString({c}.mf)) <> "" | toString({c}.mf)]) END'
-        )
+        # The records counted: on a feed that is not a report feed every one; on a report feed those that assert the
+        # feed's key, an r that is empty or holds a null (_per_record_body keys a null ref by the feed).
+        keyed = f"(NOT {p}e.f IN {report_feeds} OR size({c}.r) = 0 OR any({v} IN {c}.r WHERE {v} IS NULL))"
+        if lost == "mf":
+            values = (
+                f'[{c} IN {w} WHERE {c}.mf IS NOT NULL AND trim(toString({c}.mf)) <> "" AND {keyed} | toString({c}.mf)]'
+            )
+        elif lost == "pf":
+            values = f"reduce({acc} = [], {c} IN {w} | {acc} + CASE WHEN {keyed} THEN {c}.pf ELSE [] END)"
+        else:
+            raise ValueError(f"_records: lost is one of {_LOST_KEYS}, not {lost!r}")
+        named = f", s{lost}: apoc.coll.toSet({values})"
     skipped = (
         f"CASE WHEN size({kept}) < size({p}e.sf.record_tlps) "
         f'THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, es: [], '
         f"mf: null, pf: []{named}}}] ELSE [] END"
     )
     form = cypher_entries_of_form(p + "e.sf.record_tlps", p + "q")
-    if families:
+    if lost is not None:
         records = f"[{kept} IN [{form}] | [{p}w IN [{parsed}] | {p}w + {skipped}][0]][0]"
     else:
         records = f"[{kept} IN [{form}] | {parsed} + {skipped}][0]"
@@ -424,7 +455,8 @@ K5_G2D = lc.Generator(
     reads=(
         lc.Reads(
             "Indicator",
-            "the pp and sa of its OTX records (the pair table, 0.5.5)",
+            "the pp and sa of its OTX records (the pair table, 0.5.5), and whether its OTX edge holds an entry a read "
+            "skips (a red row per pair without a pulse id beside it)",
             lookup="pair table: the malware of the indicator's rows",
         ),
         lc.Reads(
@@ -502,22 +534,26 @@ def _otx_refs(node: str, p: str) -> str:
 
 
 def pair_table_query() -> str:
-    """``PAIR_TABLE_QUERY``: the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``; 2026-12-19, S2c)."""
+    """``PAIR_TABLE_QUERY``: the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``; 2026-12-19, S2c), and per
+    row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form (2026-12-20, owner
+    decision; ``read_k5_params`` adds a red row for each pair without a pulse id such an edge's records state)."""
     return (
         "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
-        f"UNWIND {cypher_entries_of_form('sf.record_tlps', '_pe')} AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
+        f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_pe')} AS kept "
+        "UNWIND kept AS t "
+        "WITH i, size(kept) < size(sf.record_tlps) AS skipped, apoc.convert.fromJsonMap(t) AS rec "
         "UNWIND " + native_as_list("rec.pp") + " AS pair "
-        'WITH i, rec, split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3] '
-        "WITH i, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
+        'WITH i, skipped, rec, split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3] '
+        "WITH i, skipped, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
         'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
-        "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, rec, fname, aname, pid "
+        "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, skipped, rec, fname, aname, pid "
         'WHERE fname <> "" AND aname <> "" AND NOT fname IN $placeholders AND NOT aname IN $placeholders '
         "AND (pid IS NULL OR NOT pid IN $several) "
         "MATCH (m:Malware {name: fname}) "
         "OPTIONAL MATCH (named:ThreatActor {name: aname}) "
         "OPTIONAL MATCH (canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
-        "WITH i, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL "
-        "WITH i, rec, m, a, pid, CASE WHEN pid IS NULL THEN [p IN "
+        "WITH i, skipped, rec, m, pid, coalesce(named, canonical) AS a WHERE a IS NOT NULL "
+        "WITH i, skipped, rec, m, a, pid, CASE WHEN pid IS NULL THEN [p IN "
         + _otx_refs("m", "_ptm")
         + " WHERE p IN "
         + _otx_refs("a", "_pta")
@@ -530,7 +566,7 @@ def pair_table_query() -> str:
         f"{cypher_entry_closed('rec')} AS x, rp IS NOT NULL AS has_report, "
         "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
         + native_as_list("rp.misp_event_ids")
-        + " WHERE v IS NOT NULL | toString(v)] END AS report_events"
+        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped"
     )
 
 
@@ -587,7 +623,9 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     ``INDICATOR_MARKED_RECORDS_QUERY``; the pulses of an Indicator OTX edge that holds an entry not of the entry form
     (``link_records.has_entry_form``, whether or not it parses) count as marked, 2026-12-19, S2c, owner decision),
     and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a
-    map from the malware's element id to its rows. Raises when a read fails, the canonical reference's included (a plan-pass
+    map from the malware's element id to its rows. 2026-12-20 (owner decision): a pair without a pulse id that a record
+    of the entry form on an indicator's OTX edge holding a skipped entry states gets one more row, red and closed (once
+    per malware, actor and indicator). Raises when a read fails, the canonical reference's included (a plan-pass
     failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
@@ -624,14 +662,16 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
         otx_entries,
     )
     pairs: Dict[str, List[Dict[str, Any]]] = {}
+    lost: set = set()
     for row in rows:
         malware, actor = row.get("malware"), row.get("actor")
         if not malware or not actor:
             continue
+        indicator = str(row.get("indicator") or "")
         pairs.setdefault(str(malware), []).append(
             {
                 "a": str(actor),
-                "i": str(row.get("indicator") or ""),
+                "i": indicator,
                 "pid": row.get("pid"),
                 "rec": row.get("rec"),
                 "e": row.get("e"),
@@ -640,6 +680,28 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
                 "x": row.get("x") is True,
                 "has_report": row.get("has_report") is True,
                 "report_events": list(row.get("report_events") or []),
+            }
+        )
+        if row.get("pid") is None and row.get("skipped") is True:
+            lost.add((str(malware), str(actor), indicator))
+    # 2026-12-20 (owner decision, fail closed): a pair without a pulse id is a key without a ref (F alienvault_otx), so
+    # D3 forces nothing for it, and an entry skipped on the carrying indicator's OTX edge may have stated it at a
+    # stricter level. Each such pair a record of the entry form on that edge states gets one more row: the skipped
+    # entry as a closed record at MALFORMED_REF_LEVEL with no ref and no event (one red F assertion, the pair's shared
+    # events, as every row of the pair). A pair only the skipped entry stated is unknown and gets none.
+    for malware, actor, indicator in sorted(lost):
+        pairs[malware].append(
+            {
+                "a": actor,
+                "i": indicator,
+                "pid": None,
+                "rec": None,
+                "e": None,
+                "l": link_tlp.MALFORMED_REF_LEVEL,
+                "r": [],
+                "x": True,
+                "has_report": False,
+                "report_events": [],
             }
         )
     logger.info(
@@ -862,10 +924,11 @@ def _g9_body() -> str:
     its feed, to the Malware nodes the label names (``$family_targets``, keyed by the label as stored: the
     resolution of ``family_resolution.resolve_feed_families``, read once per pass). ``malware_family`` 0.8.
 
-    2026-12-20 (owner decision): an entry a read skips on an edge of a feed that is not a report feed reads, for each
-    family label of the edge's records of the entry form (``smf``, ``_records`` *families*), as one more record: red,
-    closed, no ref (one F assertion keyed by the feed), no event. So a family that feed names keeps its key red when
-    the lost record was red; a record of the feed that is open still opens the key (0.4.2.3)."""
+    2026-12-20 (owner decision): an entry a read skips reads, for each family label of the edge's records of the entry
+    form that assert a key without a ref (``smf``, ``_records`` *lost*: on a report feed those without a ref, on
+    another feed every one), as one more record: red, closed, no ref (one F assertion keyed by the feed), no event. So
+    a family whose red record was lost keeps the feed's key red; a record that asserts the key open still opens it
+    (0.4.2.3)."""
     p = "_k6g_"
     c, fm = f"{p}c", f"{p}fm"
     named = f'{c}.mf IS NOT NULL AND trim(toString({c}.mf)) <> ""'
@@ -874,7 +937,7 @@ def _g9_body() -> str:
         f"{{a: {c}.a, f: {c}.f, l: {c}.l, r: [], x: {c}.x, es: {c}.es, mf: {fm}, pf: []}}]"
     )
     records = (
-        f"reduce({p}acc = [], {c} IN {_records('n', p + 'n', families=True)} | "
+        f"reduce({p}acc = [], {c} IN {_records('n', p + 'n', lost='mf')} | "
         f"{p}acc + CASE WHEN {named} THEN [{c}] ELSE [] END + {lost})"
     )
     ends = f"UNWIND coalesce($family_targets[toString({p}rec.mf)], []) AS {p}name MATCH (e:Malware {{name: {p}name}}) "
@@ -886,9 +949,22 @@ def _g9b_body() -> str:
     family's Malware node, found by its name as step 9b finds it (lower-case and trimmed; as given and without an
     ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
     asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
-    ``otx_pulse`` 0.6."""
+    ``otx_pulse`` 0.6.
+
+    2026-12-20 (owner decision): an entry a read skips on the indicator's OTX edge reads, with the pulse families of
+    the edge's records of the entry form that carry no ref (``spf``, ``_records`` *lost*), as one more record: red,
+    closed, no ref (one F ``alienvault_otx`` per malware they name), no event. A record with a report ref asserts
+    under its ref, which D3 reads red."""
     p = "_k6b_"
-    records = f"[{p}c IN {_records('n', p + 'n', OTX)} WHERE size({p}c.pf) > 0]"
+    c = f"{p}c"
+    lost = (
+        f"CASE WHEN size(coalesce({c}.spf, [])) > 0 "
+        f"THEN [{{a: {c}.a, f: {c}.f, l: {c}.l, r: [], x: {c}.x, es: {c}.es, mf: null, pf: {c}.spf}}] ELSE [] END"
+    )
+    records = (
+        f"reduce({p}ra = [], {c} IN {_records('n', p + 'n', OTX, lost='pf')} | "
+        f"{p}ra + CASE WHEN size({c}.pf) > 0 THEN [{c}] ELSE [] END + {lost})"
+    )
     fam = f"{p}fam"
     names = (
         f"apoc.coll.toSet(reduce({p}acc = [], {fam} IN {p}rec.pf | {p}acc + "
@@ -945,8 +1021,8 @@ K6_G9 = lc.Generator(
     reads=(
         lc.Reads(
             "Indicator",
-            "item-edge records with a family label (mf), and the entries a read skips beside them on a feed that is "
-            "not a report feed",
+            "item-edge records with a family label (mf), and the entries a read skips beside them (a red F per "
+            "family of the feed's key)",
         ),
         lc.Reads(
             "Malware",
@@ -969,7 +1045,11 @@ K6_G9B = lc.Generator(
         'AND any(_k6bt IN _k6bs.record_tlps WHERE _k6bt CONTAINS "pf") RETURN DISTINCT n'
     ),
     reads=(
-        lc.Reads("Indicator", "OTX item-edge records with pulse families (pf)"),
+        lc.Reads(
+            "Indicator",
+            "OTX item-edge records with pulse families (pf), and the entries a read skips beside them (a red F "
+            "alienvault_otx per family of a record without a ref)",
+        ),
         lc.Reads(
             "Malware",
             "name (the family's node)",

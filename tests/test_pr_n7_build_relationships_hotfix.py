@@ -117,7 +117,8 @@ class TestFix1QuoteEscapeBugEliminated:
         """Step 9: Indicator → Malware (malware_family match). Since 2026-12-19 (S2c) the step is the link
         compiler's g9 (K6): it keeps a record whose family label trims to something, with a double-quoted empty
         string and no single quote (the PR-N7 concern). 2026-12-20: the test is a CASE in the fold of the records,
-        which also adds the red F assertions of a skipped entry on a feed that is not a report feed."""
+        which also adds a skipped entry's red F assertions for the family labels its edge's other records name
+        without a report ref."""
         import link_compiler as lc
         import link_kinds as lk
 

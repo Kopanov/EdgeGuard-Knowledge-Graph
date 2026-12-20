@@ -63,7 +63,9 @@ without a report node makes every run settle the whole kind; a ``source:`` tag e
 indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
 deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
 attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
-without a pulse id red (it never opens); a record whose own entry is not of the entry form at its write keeps its
+without a pulse id red (it never opens); a corrupt entry on an indicator's OTX edge keeps red the family without a
+pulse ref and the pair without a pulse id its edge's other records state (2026-12-20, owner decision), a white one
+still opening them; a record whose own entry is not of the entry form at its write keeps its
 refs, event and zones on its edge, and its refs read red; an entry the sync writes long (thousands of pulse families)
 is of the entry form and reads at its record's level.
 
@@ -1729,6 +1731,96 @@ def test_a_corrupt_threatfox_entry_keeps_its_edge_s_family_red(client, raw_drive
     assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
     assert hist.written(hist.build(client)) == 0
     check = lc.check_kind(client, K6, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
+# A corrupt entry on an OTX edge (2026-12-20, owner decision): the keys without a ref its edge's other records state
+# (a family without a pulse ref, a pair without a pulse id) stay red
+# --------------------------------------------------------------------------- #
+
+
+def _corrupt_the_red_entry(raw_driver, value: str, how: str) -> None:
+    """Indicator *value*'s red OTX entry replaced by one not of the entry form (*how*: ``{not json``, or the entry with
+    ``"l":"white"`` appended, which APOC would read white)."""
+    entries = _entries(raw_driver, "Indicator", "value", value, "alienvault_otx")
+    (red,) = [x for x in entries if '"l":"red"' in x]
+    bad = "{not json" if how == "not json" else _not_of_the_form(red, "repeated level")
+    _set_entries(raw_driver, "Indicator", "value", value, "alienvault_otx", [x for x in entries if x != red] + [bad])
+
+
+def _open_or_red(link: Dict[str, Any], sibling: str) -> None:
+    """The link's one key ``alienvault_otx`` (no ref): red when the kept record is amber, open when it is white."""
+    if sibling == "amber":
+        assert link.get("tlp") == "red" and not link.get("sources"), link
+        assert link.get("restricted_refs") == ["red|alienvault_otx"], link
+    else:
+        assert not link.get("tlp") and link.get("sources") == ["alienvault_otx"], link
+        assert not link.get("restricted_refs") and link.get("attribute_tlp") == "white", link
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+@pytest.mark.parametrize("gen", ["g9", "g9b"])
+def test_a_corrupt_otx_entry_keeps_a_family_without_a_pulse_ref_red(client, raw_driver, monkeypatch, gen, sibling, how):
+    """Indicator d1 has two OTX records without a pulse id (so no pulse ref) naming fuzzfam-b (*gen*: g9 reads the
+    family of ``OTX_META.malware_family``, g9b the pulse families of ``OTX_META.mf``), a *sibling* one and a red one:
+    each asserts F ``alienvault_otx``, a key without a ref, so the K6 link to fuzzfam-b is red (amber sibling) or open
+    (white sibling). The red entry is then replaced by one not of the entry form (*how*). OTX is a report feed, but D3
+    forces only the edge's refs, and these records carry none: the skipped entry adds one red F ``alienvault_otx`` for
+    the family the sibling names (owner decision 2026-12-20), so the link stays red; before, it fell to amber. A white
+    sibling still opens the key (0.4.2.3). Stored equals fresh, a second build writes nothing and 18e finds no defect."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": p})
+    family: Dict[str, Any] = {"malware_family": FAMILIES[1]} if gen == "g9" else {"mf": [FAMILIES[1]]}
+    _add(inputs, "otx_ind", DOMAINS[1], sibling, dict(family))
+    _add(inputs, "otx_ind", DOMAINS[1], "red", dict(family))
+    inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[K6].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    assert before.get("confidence_score") == (0.8 if gen == "g9" else 0.6), before
+    _corrupt_the_red_entry(raw_driver, DOMAINS[1], how)
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[K6].values()
+    _open_or_red(link, sibling)
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K6, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("how", ["not json", "repeated level"])
+@pytest.mark.parametrize("sibling", ["amber", "white"])
+def test_a_corrupt_otx_entry_keeps_a_pair_without_a_pulse_id_red(client, raw_driver, monkeypatch, sibling, how):
+    """Indicator d0 has two OTX records without a pulse id stating the pair fuzzfam-a::turla (no pulse id either), a
+    *sibling* one and a red one; the malware's and the actor's own OTX records are white and cite other pulses. Each
+    row of the pair table asserts F ``alienvault_otx``, a key without a ref, so the attribution is red (amber sibling)
+    or open (white sibling). The red entry is then replaced by one not of the entry form (*how*). The pair table gives
+    one more row for the pair the sibling states, red and closed (owner decision 2026-12-20), so the attribution stays
+    red; before, it fell to amber. A white sibling still opens it (0.4.2.3). Stored equals fresh, a second build
+    writes nothing and 18e finds no defect."""
+    _p1, p2, p3, _p4 = PIDS
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p2})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+    pair = {"pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]}
+    _add(inputs, "otx_ind", DOMAINS[0], sibling, dict(pair))
+    _add(inputs, "otx_ind", DOMAINS[0], "red", dict(pair))
+    for p in (p2, p3):
+        inputs.pulses[p] = Pulse(p, "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    assert before.get("tlp") == ("red" if sibling == "amber" else None), before
+    _corrupt_the_red_entry(raw_driver, DOMAINS[0], how)
+    assert all(r.ok for r in hist.build(client))
+    (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+    _open_or_red(link, sibling)
+    assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K5, {"link_levels": client.read_link_levels()})
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 
 

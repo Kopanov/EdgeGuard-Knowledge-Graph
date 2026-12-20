@@ -254,17 +254,34 @@ class Levels:
         return lo if lo > max([m] + others) else m
 
 
+def _keyed(e: Edge) -> List[Dict[str, Any]]:
+    """The records of *e* that assert a key without a ref of its feed beside a skipped entry (2026-12-20, owner
+    decision): on a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) every one, on a report feed those whose
+    refs are empty or hold a null (``_per_record`` keys a null ref by the feed)."""
+    recs = e.records or []
+    if e.feed not in link_tlp.REPORT_FEEDS:
+        return list(recs)
+    return [x for x in recs if not x.get("r") or any(r is None for r in x["r"])]
+
+
 def _families(e: Edge) -> List[str]:
-    """The distinct family labels (``mf``) of *e*'s records, as g9 reads a label (a text that is not blank)."""
-    return sorted({x["mf"] for x in e.records or [] if isinstance(x.get("mf"), str) and x["mf"].strip()})
+    """The distinct family labels (``mf``) of *e*'s records that assert the feed's key (``_keyed``), as g9 reads a
+    label (a text that is not blank)."""
+    return sorted({x["mf"] for x in _keyed(e) if isinstance(x.get("mf"), str) and x["mf"].strip()})
+
+
+def _pulse_families(e: Edge) -> List[str]:
+    """The distinct pulse families (``pf``) of *e*'s records that assert the feed's key (``_keyed``)."""
+    return sorted({f for x in _keyed(e) for f in x.get("pf") or []})
 
 
 def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
     """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber).
     2026-12-19 (S2c): an edge with an entry the compiler skips (``skips_entries``) gives one more record, closed, at
     ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family. 2026-12-20 (owner
-    decision): on an edge of a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) that record names, as
-    ``smf``, the distinct family labels of the edge's records (``g9`` asserts each one red, keyed by the feed)."""
+    decision): that record names, as ``smf`` and ``spf``, the distinct family labels and pulse families of the edge's
+    records that assert a key without a ref of the feed (``_keyed``; ``g9`` and ``g9b`` assert each one red, keyed by
+    the feed)."""
     out: List[Dict[str, Any]] = []
     for e in node.edges:
         if feed is not None and e.feed != feed:
@@ -276,7 +293,7 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])))
             if skips_entries(e):
                 out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
-                out[-1].update(f=e.feed, mf=None, pf=[], smf=[] if e.feed in link_tlp.REPORT_FEEDS else _families(e))
+                out[-1].update(f=e.feed, mf=None, pf=[], smf=_families(e), spf=_pulse_families(e))
         elif e.facts is None:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
@@ -396,13 +413,16 @@ def otx_pids(node: Node) -> List[str]:
 def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
     """The pair table (0.5.5) keyed by the malware's uuid: one row per ``pp`` entry of every Indicator OTX record,
     after the name resolution (no software ids or folded names in these fixtures: a family is found by its name) and
-    the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``)."""
+    the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``). 2026-12-20 (owner
+    decision): each bare pair a record states on an Indicator OTX edge with an entry the compiler skips
+    (``skips_entries``) gets one more row, once per malware, actor and indicator: red, closed, no ref, no event."""
     sev = {pid(r) for r in several}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     canonical = canonical_actor_names(reference)
     malware = {n.name: n for n in world.of("Malware")}
     actors = {n.name: n for n in world.of("ThreatActor")}
     out: Dict[str, List[Dict[str, Any]]] = {}
+    lost: set = set()
     for ind in world.of("Indicator"):
         for e in ind.edges:
             if e.feed != OTX or not e.records:
@@ -439,6 +459,21 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                             "report_events": [str(v) for v in rp.events] if rp else [],
                         }
                     )
+                    if p is None and skips_entries(e):
+                        lost.add((m.uuid, a.uuid, ind.uuid))
+    for m_uuid, a_uuid, _ind in sorted(lost):
+        out[m_uuid].append(
+            {
+                "a": a_uuid,
+                "pid": None,
+                "e": None,
+                "l": link_tlp.MALFORMED_REF_LEVEL,
+                "r": [],
+                "x": True,
+                "has_report": False,
+                "report_events": [],
+            }
+        )
     return out
 
 
@@ -602,12 +637,16 @@ def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
     """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node
-    (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
+    (found by its lower-case trimmed name; no software ids or folded names in these fixtures). 2026-12-20 (owner
+    decision): a skipped entry's record (``records_of``) with an ``spf`` reads as one more record with those pulse
+    families: red, closed, no ref, no event."""
     by_name = {n.name: n for n in world.of("Malware")}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for ind in world.of("Indicator"):
-        for rec in records_of(ind, OTX):
+        recs = records_of(ind, OTX)
+        recs += [{**c, "r": [], "pf": c["spf"]} for c in recs if c.get("spf")]
+        for rec in recs:
             names = sorted({f.strip().lower() for f in rec["pf"]} - placeholders - {""})
             ends = [by_name[x] for x in names if x in by_name]
             for pair, xs in _per_record(world, levels, "g9b", ind, rec, ends, "otx_pulse", 0.6).items():

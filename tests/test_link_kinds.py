@@ -257,6 +257,49 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
     assert len(client.sent) == 6 and lk.PAIR_TABLE_QUERY in client.sent
 
 
+class _SkippedClient(_Client):
+    """The pair table's rows from an indicator OTX edge that holds an entry the read skips (``skipped``), and from one
+    that holds none."""
+
+    def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
+        if query != lk.PAIR_TABLE_QUERY:
+            return super().run_strict(query, params)
+        self.sent.append(query)
+        base = {"rec": "9/1", "e": "72", "l": "amber", "r": [], "x": False, "has_report": False, "report_events": []}
+        return [
+            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True},
+            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True, "rec": "9/2"},
+            {**base, "malware": "m", "actor": "a", "indicator": "i2", "pid": None, "skipped": False},
+            {**base, "malware": "m", "actor": "b", "indicator": "i1", "pid": "p9", "skipped": True, "r": ["x:p9"]},
+            {**base, "malware": "n", "actor": "a", "indicator": "i3", "pid": None},
+        ]
+
+
+def test_a_pair_without_a_pulse_id_beside_a_skipped_entry_gets_one_red_row(monkeypatch):
+    """2026-12-20 (owner decision): a pair without a pulse id that a record of the entry form states on an indicator's
+    OTX edge holding a skipped entry gets one more row, red and closed, with no ref and no event: once per malware,
+    actor and indicator (two records of one edge stating it give one), never for a pair with a pulse id (a report ref,
+    D3) or a pair from an edge without a skipped entry (``skipped`` false or absent)."""
+    monkeypatch.setattr(lk, "_actor_reference", lambda: None)
+    out = lk.read_k5_params(_SkippedClient())["k5_pairs"]
+    lost = [r for rows in out.values() for r in rows if r["rec"] is None]
+    assert [(r["a"], r["i"]) for r in out["m"] if r["rec"] is None] == [("a", "i1")]
+    (row,) = lost
+    assert row == {
+        "a": "a",
+        "i": "i1",
+        "pid": None,
+        "rec": None,
+        "e": None,
+        "l": link_tlp.MALFORMED_REF_LEVEL,
+        "r": [],
+        "x": True,
+        "has_report": False,
+        "report_events": [],
+    }
+    assert len(out["m"]) == 5 and len(out["n"]) == 1
+
+
 @pytest.mark.parametrize("which", ["REPORTS_ACTOR", "rec.sa", "merged_from", "rec.pp"])
 def test_a_failed_per_run_read_raises(monkeypatch, which):
     """0.5.5, 0.8: a failed read is a plan failure, the folded-families read included (step 2d took an empty map)."""

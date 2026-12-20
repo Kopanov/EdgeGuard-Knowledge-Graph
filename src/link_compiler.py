@@ -796,8 +796,8 @@ def _run_entries(
     batch. The corrupt entry states no pair of its own, and the refs of its edge read red
     (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
     where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``), and
-    on an edge of a feed that is not a report feed it asserts in K6's g9 one red F, keyed by the feed, per family
-    label the edge's other records name (owner decision 2026-12-20).
+    it adds one red assertion for every key without a ref that a record of the entry form on its edge states (owner
+    decision 2026-12-20: K6's family keys of g9 and g9b, K5's pairs without a pulse id; ``link_kinds._LOST_KEYS``).
     *count*: the entries skipped on the batch's start nodes are counted too (``BATCH_MALFORMED_STATEMENT``, one more
     read; else 0). 2026-12-20 (S2c follow-up): one pass of batches counts, and its caller notes the sum once
     (``_note_batch_malformed``): a compile's plan pass (its compile batches read the same nodes), a debug read, a

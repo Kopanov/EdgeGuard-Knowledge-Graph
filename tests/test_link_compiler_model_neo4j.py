@@ -6,7 +6,9 @@ Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indi
 and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any value: one
 present and not ``false`` reads as closed, 2026-12-20) and tag facts, entries not of the entry form on some OTX and
 ThreatFox edges (2026-12-20: ``CORRUPT``, planted and removed by the history too; on ThreatFox, no report feed, the
-skipped entry keeps its edge's families red), OTX report nodes at every level with their report links, and a ref without
+skipped entry keeps its edge's families red; owner decision, extended: on an indicator's OTX edge it keeps red the
+family labels, pulse families and pairs without a pulse id its records without a ref state, so some indicators get
+two or three such records stating the same keys, half of them beside a planted entry), OTX report nodes at every level with their report links, and a ref without
 a report node. It writes the world, builds it once, then runs a random history. Every step is a sync (records re-tagged
 or re-referenced, entries added or dropped, facts changed, report levels and report links changed, reports deleted and
 written back; the changed item edges stamped ``updated_at``, as the sync's writers stamp them), its settle
@@ -75,7 +77,9 @@ TF = "threatfox"
 # APOC fails on, one with a repeated level (APOC would read white) and a family, and one with a nested object and a
 # bare pulse pair. Every read skips them: on the node's own records a closed red record with the edge's refs, and those
 # refs red graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model reads from the
-# graph); on a ThreatFox edge also one red F ``threatfox`` per family its other records name (g9; owner decision).
+# graph); one red F per key without a ref its edge's other records state (owner decision 2026-12-20): on a ThreatFox
+# edge per family (g9), on an OTX edge per family label, pulse family and pair without a pulse id of a record without
+# a ref (g9, g9b, the pair table).
 CORRUPT = [
     "{not json",
     '{"a":"9/zz1","e":"61","l":"red","mf":"fam-q0","r":[],"l":"white"}',
@@ -129,9 +133,24 @@ def _record(rng: random.Random, label: str) -> Dict[str, Any]:
             extra["pp"] = pairs
         if rng.random() < 0.4:
             extra["pf"] = rng.sample(FAMILIES, rng.randint(1, 2))
+        if rng.random() < 0.2:
+            extra["mf"] = rng.choice(FAMILIES)
         if rng.random() < 0.1:
             extra["sa"] = [pid(rng.choice(REFS))]
     return record(str(rng.randint(60, 80)), rng.choice(LEVELS), refs, **extra)
+
+
+def _keyless_records(rng: random.Random) -> List[Dict[str, Any]]:
+    """Two or three OTX records of an indicator without a ref that state the same keys without a ref (2026-12-20,
+    owner decision): a pair without a pulse id (``pp``), a pulse family (``pf``) and a family label (``mf``), each
+    record at its own level; with an entry the reads skip beside them, those keys stay red."""
+    pair = f"{rng.choice(FAMILIES)}::{rng.choice(ACTORS)}"
+    family = rng.choice(FAMILIES)
+    out = []
+    for _ in range(rng.randint(2, 3)):
+        extra: Dict[str, Any] = {"x": rng.choice(X_VALUES)} if rng.random() < 0.1 else {}
+        out.append(record(str(rng.randint(60, 80)), rng.choice(LEVELS), [], pp=[pair], pf=[family], mf=family, **extra))
+    return out
 
 
 def _tf_record(rng: random.Random) -> Dict[str, Any]:
@@ -156,8 +175,10 @@ def _facts(rng: random.Random, kind: link_tlp.Kind) -> List[Dict[str, Any]]:
 def _node_edges(rng: random.Random, label: str) -> List[Edge]:
     edges: List[Edge] = []
     if rng.random() < 0.85:
-        edges.append(Edge(OTX, records=[_record(rng, label) for _ in range(rng.randint(1, 2))]))
-        if rng.random() < 0.12:
+        keyless = label == "Indicator" and rng.random() < 0.3
+        records = _keyless_records(rng) if keyless else [_record(rng, label) for _ in range(rng.randint(1, 2))]
+        edges.append(Edge(OTX, records=records))
+        if rng.random() < (0.5 if keyless else 0.12):
             edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label == "Indicator" and rng.random() < 0.4:
         edges.append(Edge(TF, records=[_tf_record(rng)]))
