@@ -149,6 +149,11 @@ class RunStartUnreadable(Exception):
         self.error_type = error_type
 
 
+#: ``MISPToNeo4jSync._read_changed_report_refs``' answer when the changed report refs could not be read twice (the
+#: failure counted); a client's own answer, None included, is never this object (2026-12-20, S2c follow-up).
+_CHANGED_REFS_UNREAD = object()
+
+
 class _MispFallbackHardError(Exception):
     """Sentinel: a non-recoverable failure inside the MISP fetch fallback paths.
 
@@ -6126,23 +6131,24 @@ class MISPToNeo4jSync:
         else:
             logger.error("[LINK-TLP-FAILED] stage=%s %s", stage, error_type)
 
-    def _read_changed_report_refs(self, neo4j: Any) -> Optional[Any]:
+    def _read_changed_report_refs(self, neo4j: Any) -> Any:
         """The refs of the report nodes whose level was not yet carried to their links (``read_link_tlp_changed``;
         2026-12-19, S2c review). A failed read is read once more (WARNING ``[LINK-TLP] the unsettled report nodes could
         not be read: <type>; reading them once more``); a second failure counts ``[LINK-TLP-FAILED] stage=levels <type>``
-        and gives None. Returns what the client answered (a test double may answer no list)."""
+        and gives ``_CHANGED_REFS_UNREAD``. Otherwise returns what the client answered: a test double may answer no
+        list, None included (2026-12-20, S2c follow-up: a None answer is not a failed read)."""
         for attempt in (1, 2):
             try:
                 return neo4j.read_link_tlp_changed()
             except Exception as exc:  # noqa: BLE001 — named by its type only
                 if attempt == 2:
                     self._link_tlp_failed("levels", type(exc).__name__)
-                    return None
+                    break
                 logger.warning(
                     "[LINK-TLP] the unsettled report nodes could not be read: %s; reading them once more",
                     type(exc).__name__,
                 )
-        return None
+        return _CHANGED_REFS_UNREAD
 
     def _read_settle_inputs(
         self, neo4j: Any, reader: Callable[[], Any]
@@ -6152,7 +6158,8 @@ class MISPToNeo4jSync:
         value. Returns ``(levels, changed, without_nodes, reads_ok)``: *levels* None when the map could not be read,
         *changed* None when the changed refs could not be read twice, *reads_ok* False when any read failed (each failed
         read counted once, ``stage=levels``). None for a client that answers no levels map, or a map but no list of
-        changed refs (a test double): the settle then does nothing."""
+        changed refs, None included (a test double; the real client answers a list or raises): the settle then does
+        nothing."""
         reads_ok = True
         levels: Optional[link_tlp.LinkLevels] = None
         try:
@@ -6166,7 +6173,7 @@ class MISPToNeo4jSync:
             levels = read
         answer = self._read_changed_report_refs(neo4j)
         changed: Optional[List[str]] = None
-        if answer is None:
+        if answer is _CHANGED_REFS_UNREAD:
             reads_ok = False
         elif isinstance(answer, list):
             changed = [str(ref) for ref in answer]
@@ -6215,12 +6222,19 @@ class MISPToNeo4jSync:
         amber at least; a report tightened to red leaves the link at amber until the next settle, build spec 0.6.3);
         with the map but without the changed refs every report ref above white stands in for them, so the kinds
         compile, against the map, every own link citing a report at green or above (a report whose level tightened
-        is among them; a loosened one only leaves its links more closed than fresh). When both reads fail, nothing
-        names the re-levelled reports: an own link citing one that nothing else touched keeps its level until the
-        next settle (the report node is not stamped, so the next settle reads it again). The counts go to ``stats`` (``link_tlp_*``) and one INFO line
-        ``[LINK-TLP] settled ...``, which ends with the seconds of the touched read (``link_compile_touched_seconds``)
-        and of the whole settle (``link_tlp_settle_seconds``; 2026-12-19, S2c). A Neo4j client without the settler (a
-        test double) is skipped."""
+        is among them; a loosened one only leaves its links more closed than fresh; an OTX report above white makes
+        ``ATTRIBUTED_TO`` settle the whole kind, ``link_kinds.k5_otx_inputs_touched``). Two faults in one settle
+        (2026-12-20, S2c follow-up): when a compiled kind also fails in that settle, the own links it closes (its
+        whole visit set when its plan fails) can be those of unchanged reports, as the visit set then holds every own
+        link of the kind citing a report at green or above; the next clean settle visits only the changed refs and
+        the touched nodes, so it does not open them again; the next settle that visits them, or the next build, does.
+        They are never more open than fresh. When both reads fail, nothing names the re-levelled reports: an own link citing one that nothing else touched
+        keeps its level until the next settle (the report node is not stamped, so the next settle reads it again).
+
+        The counts go to ``stats`` (``link_tlp_*``; after a failed read of step 1 too, the compiled kinds' links and
+        the settle's seconds) and one INFO line ``[LINK-TLP] settled ...``, which ends with the seconds of the
+        touched read (``link_compile_touched_seconds``) and of the whole settle (``link_tlp_settle_seconds``;
+        2026-12-19, S2c). A Neo4j client without the settler (a test double) is skipped."""
         neo4j = getattr(self, "neo4j", None)
         reader = getattr(neo4j, "read_link_levels", None)
         settle = getattr(neo4j, "settle_link_tlp", None)
@@ -6235,24 +6249,27 @@ class MISPToNeo4jSync:
         for feed in without_nodes:
             logger.error("[LINK-TLP-NO-REPORT-NODES] %s: its refs keep their write level", feed)
         missing_refs = set() if levels is None else {ref for refs in levels.missing.values() for ref in refs}
+        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
         if not reads_ok or levels is None or changed is None:
             # 2026-12-19 (S2c review): a failed read (counted) leaves the feed and campaign links at their levels and
             # writes no stamp; the compiled kinds still run over what was read (0.8): the changed refs are visited the
             # way a good settle visits them and, without the map, closed. Without the changed refs but with the map,
             # every report ref above white stands in for them: a report whose level tightened is among them (a
-            # loosened one only leaves its links more closed than fresh until the next settle).
+            # loosened one only leaves its links more closed than fresh until the next settle). The forced refs need
+            # no union here: ``load_link_levels`` puts them among the missing refs, which join *refs* below.
             if changed is not None:
                 known = sorted(set(changed))
             elif levels is not None:
-                known = sorted(set(levels.levels) | set(levels.forced))
+                known = sorted(levels.levels)
             else:
                 known = []
-            self._settle_compiled_kinds(levels, sorted(set(known) | missing_refs), known)
+            # 2026-12-20 (S2c follow-up): the compiled links and the seconds are kept, as after a failed visit.
+            compiled = self._settle_compiled_kinds(levels, sorted(set(known) | missing_refs), known)
+            self._keep_settled(settled, compiled, t0)
             return
         missing = {feed: len(levels.missing.get(feed) or []) for feed in link_tlp.REPORT_FEEDS}
         stats["link_tlp_missing_refs"] = missing
         visit = sorted(set(changed) | missing_refs)
-        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
         l1_ok = True
         try:
             result = settle(levels, visit)
@@ -6270,10 +6287,7 @@ class MISPToNeo4jSync:
         elif l1_ok:
             return
         compiled = self._settle_compiled_kinds(levels, visit, sorted(set(changed)))
-        for rel_type, n in compiled.items():
-            settled[rel_type] = settled.get(rel_type, 0) + n
-        stats["link_tlp_links_settled"] = settled
-        stats["link_tlp_settle_seconds"] = round(time.monotonic() - t0, 3)
+        self._keep_settled(settled, compiled, t0)
         if result is None:
             # The settler raised: its ERROR line stands alone (no summary of a settle that did not run).
             return
@@ -6300,17 +6314,28 @@ class MISPToNeo4jSync:
         except Exception as exc:  # noqa: BLE001 — named by its type only
             self._link_tlp_failed("stamp", type(exc).__name__)
 
+    def _keep_settled(self, settled: Dict[str, int], compiled: Dict[str, int], t0: float) -> None:
+        """Add the compiled kinds' links (``_settle_compiled_kinds``) to the settled links per type and keep them
+        (``link_tlp_links_settled``) with the settle's seconds since *t0* (``link_tlp_settle_seconds``)."""
+        for rel_type, n in compiled.items():
+            settled[rel_type] = settled.get(rel_type, 0) + n
+        stats = self.__dict__.setdefault("stats", {})
+        stats["link_tlp_links_settled"] = settled
+        stats["link_tlp_settle_seconds"] = round(time.monotonic() - t0, 3)
+
     def _settle_compiled_kinds(
         self, levels: Optional["link_tlp.LinkLevels"], refs: List[str], changed: List[str]
     ) -> Dict[str, int]:
         """Compile the link compiler's kinds over the nodes the run touched (2026-12-19, S2c, build spec 0.7, S2-8):
         ``link_compiler.settle_kinds`` with the levels map (None when it could not be read: each kind closes the own
-        links of its visit set), the run start (``_run_start``), *refs* (the changed and missing report refs) and, as
-        the report refs whose own links are visited, the refs whose level changed (*changed*), the missing refs and
-        the refs whose links the run wrote or deleted (``_report_refs_relinked``); input health from this run's report
-        phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` / ``stage=compile``
-        with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links written, deleted or
-        closed per link type. A Neo4j client without strict reads (a test double) compiles nothing."""
+        links of its visit set), the run start (``_run_start``), *refs* (the changed and missing report refs; when the
+        changed refs could not be read, every report ref above white and the missing refs) and, as the report refs
+        whose own links are visited, *changed* (the refs whose level changed, or what stands in for them), the missing
+        refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); input health from this
+        run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
+        ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
+        written, deleted or closed per link type. A Neo4j client without strict reads (a test double) compiles
+        nothing."""
         self._compiled_settle_ok = True
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
