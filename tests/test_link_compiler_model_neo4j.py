@@ -4,7 +4,8 @@ the prototype's ``design/proto/model_test.py``).
 Each scenario draws a random world of the three compiled kinds (``link_tlp.COMPILED_KINDS``: K5 ``ATTRIBUTED_TO``
 Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX,
 ThreatFox and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, closed entries) and
-tag facts, OTX report nodes at every level with their report links, and a ref without a report node. It writes the
+tag facts, entries not of the entry form on some OTX edges (2026-12-20: ``CORRUPT``, planted and removed by the
+history too), OTX report nodes at every level with their report links, and a ref without a report node. It writes the
 world, builds it once, then runs a random history. Every step is a sync (records re-tagged or re-referenced, entries
 added or dropped, facts changed, report levels and report links changed, reports deleted and written back; the
 changed item edges stamped ``updated_at``, as the sync's writers stamp them), its settle (``link_compiler.
@@ -68,6 +69,16 @@ REPORT_LEVELS = ["white", "white", "green", "amber", "red", None]
 FAMILIES = ["fam-q0", "fam-q1", "fam-q2"]
 ACTORS = ["actor-q0", "actor-q1", "actor-q2"]
 TF = "threatfox"
+# Entries not of the entry form an OTX edge may hold beside its records (2026-12-20, S2c follow-up): one APOC fails on,
+# one with a repeated level (APOC would read white) and a family, and one with a nested object and a bare pulse pair.
+# Every read skips them: on the node's own records a closed red record with the edge's refs, and those refs red
+# graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model reads from the graph).
+CORRUPT = [
+    "{not json",
+    '{"a":"9/zz1","e":"61","l":"red","mf":"fam-q0","r":[],"l":"white"}',
+    '{"a":"9/zz2","e":"62","l":"white","pp":["fam-q1::actor-q1"],"r":[],"zz":{"q":1}}',
+]
+assert not any(link_records.has_entry_form(x) for x in CORRUPT)
 
 
 @pytest.fixture(scope="module")
@@ -140,6 +151,8 @@ def _node_edges(rng: random.Random, label: str) -> List[Edge]:
     edges: List[Edge] = []
     if rng.random() < 0.85:
         edges.append(Edge(OTX, records=[_record(rng, label) for _ in range(rng.randint(1, 2))]))
+        if rng.random() < 0.12:
+            edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label == "Indicator" and rng.random() < 0.4:
         edges.append(Edge(TF, records=[_tf_record(rng)]))
     if label in ("Malware", "Indicator") and rng.random() < 0.4:
@@ -182,7 +195,8 @@ class Step:
 
 
 def _mutate(rng: random.Random, world: World, step: Step) -> None:
-    op = rng.choice(["retag", "retag", "refs", "inputs", "facts", "edges", "report_level", "report_links", "report"])
+    ops = ["retag", "retag", "refs", "inputs", "facts", "edges", "report_level", "report_links", "report", "corrupt"]
+    op = rng.choice(ops)
     if op.startswith("report"):
         ref = rng.choice(REFS[:4])
         if op == "report":
@@ -209,6 +223,10 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
     if op == "facts" or edge.records is None:
         edge.facts = _facts(rng, K5 if node.label == "Malware" else K6) if rng.random() < 0.8 else []
         return
+    if op == "corrupt":
+        # an entry not of the entry form written beside the records, or the next write of its record replacing it
+        edge.corrupt = [] if edge.corrupt or edge.feed != OTX else [rng.choice(CORRUPT)]
+        return
     rec = rng.choice(edge.records)
     if op == "retag":
         rec["l"] = rng.choice(LEVELS)
@@ -225,10 +243,10 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
 
 
 def _edge_props(e: Edge) -> Dict[str, Any]:
-    """The properties ``link_kinds_model.write_world`` gives an item edge."""
+    """The properties ``link_kinds_model.write_world`` gives an item edge (its entries not of the form included)."""
     props: Dict[str, Any] = {}
-    if e.records is not None:
-        props["record_tlps"] = sorted(mdl._entry(x) for x in e.records)
+    if e.records is not None or e.corrupt:
+        props["record_tlps"] = sorted(mdl._entry(x) for x in e.records or []) + list(e.corrupt)
         props.update({k: v for k, v in mdl.folded(e).items() if v is not None})
     if e.facts is not None:
         props["link_facts"] = sorted(link_records.fact_entry(x) for x in e.facts)

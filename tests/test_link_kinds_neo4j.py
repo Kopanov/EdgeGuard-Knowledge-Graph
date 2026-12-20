@@ -965,6 +965,35 @@ def test_a_skipped_entry_on_a_node_s_own_otx_record_raises_a_bare_pair_to_red(cl
     assert compile_(client, K5).stats["written"] == 0
 
 
+@pytest.mark.parametrize("p2", ["white report node", "no node, found"])
+def test_a_ref_forced_red_elsewhere_does_not_explain_a_record_s_level_away(client, raw_driver, p2):
+    """D (2026-12-19, S2c), the model against the compiler: indicator i1's OTX record is red and carries W and A2;
+    report W (white) links i1 and CVE c1, so K7's report join of W reads W's level raised by that record, unless
+    another report ref the record carries explains red (0.5.3). A2 is forced red graph-wide by an entry the reads skip
+    on another node's OTX edge (i2's), but a forced ref is read at its report's level there (*p2*: a white report
+    node, or no node and found by the records, so amber): neither explains red, so the join reads red. The model
+    (``link_kinds_model.Levels.raised``, ``unforced``) gives the same assertions; read at its forced red, A2 would
+    explain the red record away and the join would read white, in the model or in the compiler."""
+    world = World()
+    world.add("Indicator", "i1", "198.51.100.7", edges=[otx(record("501", "red", [W, A2]))])
+    world.add("Indicator", "i2", "198.51.100.8", edges=[otx(record("502", "white", [A2]))])
+    world.add("CVE", "c1", "CVE-2026-0001")
+    world.report(W, "white", ["501"], ["i1", "c1"])
+    if p2 == "white report node":
+        world.report(A2, "white", ["502"])
+    world.nodes["i2"].edges[0].corrupt = [BAD_ENTRY]
+    build(raw_driver, world)
+    lv = client.read_link_levels()
+    assert lv.forced == (A2,) and lv.as_param()[A2] == "red"
+    assert lv.unforced_param() == {A2: "" if p2 == "white report node" else "amber"}
+    rows = debug(client, K7)
+    assert _levels_by(rows, ("i1", "c1")) == {("report_join", W): "red"}
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k7(world, levels(client)))
+    compile_(client, K7)
+    link = own(raw_driver, K7)[("i1", "c1")]
+    assert (link["tlp"], link["restricted_refs"]) == ("red", [f"red|{W}"]), "restricted: no open assertion"
+
+
 def test_a_skipped_entry_on_the_end_node_s_record_reads_its_report_join_red(client, raw_driver):
     """K7's report join, raised from the end node: the CVE's OTX edge holds an entry the read skips beside a white
     record of W; the skipped entry reads as a closed red record that carries the edge's refs (W), and W reads red in
