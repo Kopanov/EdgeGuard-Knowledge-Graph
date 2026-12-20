@@ -348,9 +348,10 @@ class TestWriters:
         query, params = calls[0]
         # 2026-12-19 (S1b): an edge without record entries keeps the accumulating rule; one with entries takes both
         # lists from them (checked on Neo4j in tests/test_link_records_writers_neo4j.py)
-        assert "r.misp_event_ids = CASE WHEN r.record_tlps IS NOT NULL THEN " in query
-        assert "ELSE apoc.coll.toSet(coalesce(r.misp_event_ids, [])" in query
-        assert "ELSE apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce($source_refs, [])) END" in query
+        # (2026-12-20, S2c follow-up: the six values in one item, the entries read once per edge)
+        assert "r += CASE WHEN r.record_tlps IS NOT NULL THEN " in query
+        assert "misp_event_ids: apoc.coll.toSet(coalesce(r.misp_event_ids, [])" in query
+        assert "source_refs: apoc.coll.toSet(coalesce(r.source_refs, []) + coalesce($source_refs, []))," in query
         assert params["misp_event_id"] == "12" and params["source_refs"] == ["threatfox:77"]
         assert params["recs"] == [] and params["rec_prefixes"] == []
 

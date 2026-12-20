@@ -543,7 +543,7 @@ class TestThreatFoxRecords:
         # of its records (tests/test_link_records_writers_neo4j.py)
         query, _rows, _r = batch([{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": "threatfox"}], "threatfox")
         old_rule = nc._dedup_concat_clause("r.source_refs", "coalesce(item.source_refs, [])")
-        assert f"ELSE {old_rule} END" in query
+        assert f"source_refs: {old_rule}," in query
 
 
 # ----------------------------------------------------------------------------------------- T7-8 CVE paths
@@ -623,18 +623,25 @@ class TestCvePathsUnchanged:
             ) + nc._link_input_sizes_return("r")
             assert text.endswith(end)
             text = text[: -len(end)]
-        entries = nc._sourced_entry_values("r")
-        lines = []
-        for line in text.split("\n"):
-            for prop in nc.SOURCED_ENTRY_PROPS:
-                head = f"r.{prop} = CASE WHEN r.record_tlps IS NOT NULL THEN {entries[prop]} ELSE "
-                if line.strip().startswith(head):
-                    body = line.strip()[len(head) :]
-                    comma = "," if body.endswith(",") else ""
-                    assert body.rstrip(",").endswith(" END")
-                    line = line[: len(line) - len(line.lstrip())] + f"r.{prop} = " + body.rstrip(",")[: -len(" END")]
-                    line += comma
-            lines.append(line)
+        # 2026-12-20 (S2c follow-up): the six values are one item, ``r += CASE WHEN <entries> THEN <their fold> ELSE
+        # {<prop>: <the rule without entries>, ...} END`` (the entries read once per edge); each ``<prop>: <rule>`` line
+        # is read back as the pinned ``r.<prop> = <rule>``.
+        head = f"r += CASE WHEN r.record_tlps IS NOT NULL THEN {nc._sourced_entry_fold('r')} ELSE {{"
+        source = text.split("\n")
+        (at,) = [i for i, line in enumerate(source) if line.strip() == head]
+        props = list(nc.SOURCED_ENTRY_PROPS)
+        lines = source[:at]
+        for prop, line in zip(props, source[at + 1 : at + 1 + len(props)], strict=True):
+            indent = line[: len(line) - len(line.lstrip())]
+            body = line.strip()
+            assert body.startswith(f"{prop}: ")
+            body = body[len(prop) + 2 :]
+            if prop == props[-1]:
+                assert body.endswith("} END,") or body.endswith("} END")
+                comma = "," if body.endswith(",") else ""
+                body = body.rstrip(",")[: -len("} END")] + comma
+            lines.append(f"{indent}r.{prop} = {body}")
+        lines += source[at + 1 + len(props) :]
         tlp_lines = [i for i, line in enumerate(lines) if line.strip().startswith("r.tlp = CASE WHEN ")]
         assert len(tlp_lines) == 1, tlp_lines
         assert lines[tlp_lines[0] - 1].strip().startswith("r.stated_refs = ")

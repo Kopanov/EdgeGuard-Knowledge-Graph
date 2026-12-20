@@ -546,7 +546,12 @@ class TestWriters:
         item = _parse(_attr("203.0.113.42", "f-2", last_seen="2026-08-01T00:00:00+00:00"))
         assert client.merge_indicators_batch([item], source_id="feodo_tracker") == (1, 0)
         ((query, params),) = [r for r in runs if "UNWIND $batch as item" in r[0]]
-        assert set(params) == {"batch", "source_node_uuid", "timeout"}, "the statement's parameters and its limit"
+        # 2026-12-20 (S2c follow-up): plus the entry form's constants (``link_records.ENTRY_PARAMS``), no time
+        import link_records
+
+        assert set(params) == {"batch", "source_node_uuid", "timeout", *link_records.ENTRY_PARAMS}, (
+            "the statement's parameters and its limit"
+        )
         assert ia.aging_set_clause("n") in query
 
     @pytest.mark.parametrize("source_id", ["stix_import", "virustotal"])

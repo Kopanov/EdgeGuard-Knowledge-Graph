@@ -1086,13 +1086,61 @@ SOURCED_ENTRY_PROPS: Tuple[str, ...] = ("misp_event_ids", "source_refs", "zones"
 
 def _from_entries(rel_var: str, body: str) -> str:
     """Cypher: ``body`` with ``_rm`` bound to the entries of ``<rel_var>.record_tlps`` read as maps
-    (``apoc.convert.fromJsonMap``; 2026-12-19, S1b)."""
-    return f"[_rm IN [[_re IN coalesce({rel_var}.record_tlps, []) | apoc.convert.fromJsonMap(_re)]] | {body}][0]"
+    (``apoc.convert.fromJsonMap``; 2026-12-19, S1b) and ``_rbad`` to whether the edge holds an entry the fold skips.
+
+    2026-12-20 (S2c follow-up): only the entries of ``link_records.ENTRY_FORM`` are parsed
+    (``link_records.cypher_entries_of_form``; the statement takes ``link_records.ENTRY_PARAMS``): an entry is corrupt
+    exactly when it is not of that form, as in every reader of the link compiler, so an entry APOC cannot parse no
+    longer fails every write to its edge, and one APOC reads otherwise (a repeated ``l``) no longer folds into the
+    edge's values."""
+    entries = f"coalesce({rel_var}.record_tlps, [])"
+    kept = link_records.cypher_entries_of_form(entries, "_qe")
+    return (
+        f"[_rk IN [{kept}] | [_rbad IN [size(_rk) < size({entries})] | "
+        f"[_rm IN [[_re IN _rk | apoc.convert.fromJsonMap(_re)]] | {body}][0]][0]][0]"
+    )
 
 
-def _entry_union(key: str) -> str:
-    """Cypher: the distinct values of the list key ``key`` over the entries ``_rm`` (2026-12-19, S1b)."""
-    return f"apoc.coll.toSet(reduce(_ru = [], _m IN _rm | _ru + coalesce(_m.{key}, [])))"
+def _entry_union(key: str, rel_var: Optional[str] = None) -> str:
+    """Cypher: the distinct values of the list key ``key`` over the entries ``_rm`` (2026-12-19, S1b). With *rel_var*
+    (2026-12-20, S2c follow-up), and when the edge holds an entry the fold skips (``_rbad``), the edge's stored value
+    of the property ``key`` folds into (``_ENTRY_KEY_PROPS``) joins them: the skipped entry's own values are unknown,
+    so none is dropped."""
+    union = f"reduce(_ru = [], _m IN _rm | _ru + coalesce(_m.{key}, []))"
+    if rel_var is not None:
+        prop = _ENTRY_KEY_PROPS[key]
+        union += f" + CASE WHEN _rbad THEN coalesce({rel_var}.{prop}, []) ELSE [] END"
+    return f"apoc.coll.toSet({union})"
+
+
+# 2026-12-20 (S2c follow-up): the edge property each entry key folds into (``_entry_union``).
+_ENTRY_KEY_PROPS: Dict[str, str] = {"r": "source_refs", "z": "zones", "sz": "stated_zones", "sr": "stated_refs"}
+
+
+def _sourced_entry_bodies(rel_var: str) -> Dict[str, str]:
+    """The bodies of ``_sourced_entry_values``: each value as Cypher over the parsed entries ``_rm`` and the flag
+    ``_rbad`` that ``_from_entries`` binds."""
+    _validate_prop_name(rel_var)
+    stored_events = f"CASE WHEN _rbad THEN coalesce({rel_var}.misp_event_ids, []) ELSE [] END"
+    events = _rel_prov.capped_event_ids(
+        f'[_m IN _rm WHERE _m.e IS NOT NULL AND toString(_m.e) <> "" | toString(_m.e)] + {stored_events}'
+    )
+
+    def _sorted_or_null(key: str) -> str:
+        union = _entry_union(key, rel_var)
+        return f"CASE WHEN size({union}) = 0 THEN null ELSE apoc.coll.sort({union}) END"
+
+    zones = _entry_union("z", rel_var)
+    levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
+    strictest = f"[_lv IN {levels} WHERE _lv IN [_m IN _rm | {_rel_prov.level_of('_m.l')}]][0]"
+    return {
+        "misp_event_ids": events,
+        "source_refs": f"apoc.coll.sort({_entry_union('r', rel_var)})",
+        "zones": f"CASE WHEN size({zones}) = 0 THEN null ELSE {_zone_override_global_expr(zones)} END",
+        "stated_zones": _sorted_or_null("sz"),
+        "stated_refs": _sorted_or_null("sr"),
+        "tlp": f'CASE WHEN _rbad THEN "{link_tlp.MALFORMED_REF_LEVEL}" ELSE {strictest} END',
+    }
 
 
 def _sourced_entry_values(rel_var: str) -> Dict[str, str]:
@@ -1103,26 +1151,23 @@ def _sourced_entry_values(rel_var: str) -> Dict[str, str]:
     ``stated_zones`` and ``stated_refs`` the sorted unions of their ``sz`` and ``sr``; ``tlp`` the strictest ``l``
     (an unknown level read as amber). A list with no value is null, never ``[]`` (``source_refs`` and
     ``misp_event_ids`` excepted: ``[]``, as checks 8 and 12b read them). The other keys (``mf``, ``pf``, ``pp``, ``sa``,
-    ``fs``, ``ls``) feed no edge property."""
-    _validate_prop_name(rel_var)
-    events = _rel_prov.capped_event_ids('[_m IN _rm WHERE _m.e IS NOT NULL AND toString(_m.e) <> "" | toString(_m.e)]')
+    ``fs``, ``ls``) feed no edge property.
 
-    def _sorted_or_null(key: str) -> str:
-        union = _entry_union(key)
-        return f"CASE WHEN size({union}) = 0 THEN null ELSE apoc.coll.sort({union}) END"
+    2026-12-20 (S2c follow-up): an entry not of the entry form is skipped (``_from_entries``), as the link compiler
+    skips it. Its own values are unknown, so an edge that holds one keeps every value its stored lists hold (each list
+    is the union of the stored one and its entries' fold; the stored ``source_refs`` are the refs the compiler reads
+    red for it) and its ``tlp`` is ``link_tlp.MALFORMED_REF_LEVEL`` (red). The write goes ahead, so the next write of
+    the skipped entry's record replaces it (its prefix) and the edge folds from its entries again. Each value reads
+    the entries on its own; a writer sets all six from one read (``_sourced_entry_fold``)."""
+    return {prop: _from_entries(rel_var, body) for prop, body in _sourced_entry_bodies(rel_var).items()}
 
-    zones = _entry_union("z")
-    levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
-    return {
-        "misp_event_ids": _from_entries(rel_var, events),
-        "source_refs": _from_entries(rel_var, f"apoc.coll.sort({_entry_union('r')})"),
-        "zones": _from_entries(
-            rel_var, f"CASE WHEN size({zones}) = 0 THEN null ELSE {_zone_override_global_expr(zones)} END"
-        ),
-        "stated_zones": _from_entries(rel_var, _sorted_or_null("sz")),
-        "stated_refs": _from_entries(rel_var, _sorted_or_null("sr")),
-        "tlp": _from_entries(rel_var, f"[_lv IN {levels} WHERE _lv IN [_m IN _rm | {_rel_prov.level_of('_m.l')}]][0]"),
-    }
+
+def _sourced_entry_fold(rel_var: str) -> str:
+    """Cypher: the map of the six values of ``_sourced_entry_values`` (``SOURCED_ENTRY_PROPS``), the entries read and
+    judged once (2026-12-20, S2c follow-up: the form test of every entry is the costly part, so a write runs it once per
+    edge, not once per value). For ``SET <rel_var> += ...``: a null value removes the property, as ``= null`` does."""
+    bodies = _sourced_entry_bodies(rel_var)
+    return _from_entries(rel_var, "{" + ", ".join(f"{prop}: {bodies[prop]}" for prop in SOURCED_ENTRY_PROPS) + "}")
 
 
 def _record_tlps_item(rel_var: str, recs_expr: str, prefixes_expr: str) -> str:
@@ -1151,12 +1196,13 @@ def _sourced_value_items(
     stated_refs_expr: str,
     tlp_expr: str,
 ) -> str:
-    """The ``SET`` items of a ``SOURCED_FROM`` edge's values (2026-12-19, S1b, build spec 0.2.2): an edge with record
+    """The ``SET`` item of a ``SOURCED_FROM`` edge's values (2026-12-19, S1b, build spec 0.2.2): an edge with record
     entries takes each value from them (``_sourced_entry_values``; the row's own values are in its entry); an edge
     without (written before S1b, or only by writes that carry no record) keeps the rule it had: the row's MISP event
     and refs added, the zone items of ``_sourced_zone_items``, and ``tlp`` the most restrictive item level (a null
-    ``tlp_expr`` leaves it). Comma-separated, no trailing comma."""
-    entries = _sourced_entry_values(rel_var)
+    ``tlp_expr`` leaves it). One item, no trailing comma: 2026-12-20 (S2c follow-up), ``<rel_var> += CASE WHEN <the
+    edge has entries> THEN <their fold> ELSE {<the rule without>} END``, so the entries are read and judged once per
+    edge (``_sourced_entry_fold``); each value reads only its own stored value, as the six items did."""
     r = rel_var
     has_entries = f"{r}.record_tlps IS NOT NULL"
     old = {
@@ -1167,10 +1213,8 @@ def _sourced_value_items(
         "tlp": f"CASE WHEN {tlp_expr} IS NULL THEN {r}.tlp ELSE {_tlp_most_restrictive_clause(f'{r}.tlp', tlp_expr)} END",
     }
     old.update(_sourced_zone_rules(r, zones_expr, stated_expr, stated_refs_expr))
-    return ",\n            ".join(
-        f"{r}.{prop} = CASE WHEN {has_entries} THEN {entries[prop]} ELSE {old[prop]} END"
-        for prop in SOURCED_ENTRY_PROPS
-    )
+    kept_rule = ",\n            ".join(f"{prop}: {old[prop]}" for prop in SOURCED_ENTRY_PROPS)
+    return f"{r} += CASE WHEN {has_entries} THEN {_sourced_entry_fold(r)} ELSE {{\n            {kept_rule}}} END"
 
 
 def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:
@@ -1183,13 +1227,9 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
     _validate_prop_name(node_var)
     _validate_prop_name(rel_var)
     o = "_o"
-    values = _sourced_entry_values(o)
     has_prefix = f"any(_x IN {o}.record_tlps WHERE any(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p))"
     kept = f"[_x IN {o}.record_tlps WHERE NONE(_p IN coalesce({prefixes_expr}, []) WHERE _x STARTS WITH _p)]"
-    recomputed = ",\n                ".join(
-        f"{o}.{prop} = CASE WHEN {o}.record_tlps IS NULL THEN {o}.{prop} ELSE {values[prop]} END"
-        for prop in SOURCED_ENTRY_PROPS
-    )
+    recomputed = f"{o} += CASE WHEN {o}.record_tlps IS NULL THEN {{}} ELSE {_sourced_entry_fold(o)} END"
     scope = f"{node_var}, {rel_var}{carry}"
     return f"""
         WITH {scope}
@@ -1230,13 +1270,19 @@ def _link_facts_item(rel_var: str, facts_expr: str, prefixes_expr: str) -> str:
 def _facts_level(rel_var: str) -> str:
     """Cypher: the strictest level ``l`` of the facts of ``<rel_var>.link_facts`` (2026-12-19, S1b, build spec
     S1-4.3), by the rule an item edge's ``tlp`` takes from its record entries (``_sourced_entry_values``: an unknown
-    level read as amber); null for no fact. The ``tlp`` of a curated claim edge."""
+    level read as amber); null for no fact. The ``tlp`` of a curated claim edge. 2026-12-20 (S2c follow-up): only the
+    facts of ``link_records.ENTRY_FORM`` are parsed (the statement takes ``link_records.ENTRY_PARAMS``); an edge that
+    holds a fact of another form reads ``link_tlp.MALFORMED_REF_LEVEL`` (red), as an item edge does
+    (``_sourced_entry_values``), and the write goes ahead."""
     _validate_prop_name(rel_var)
     levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
-    fact_levels = (
-        f"[_fx IN coalesce({rel_var}.link_facts, []) | {_rel_prov.level_of('apoc.convert.fromJsonMap(_fx).l')}]"
+    facts = f"coalesce({rel_var}.link_facts, [])"
+    kept = link_records.cypher_entries_of_form(facts, "_qf")
+    fact_levels = f"[_fx IN _fk | {_rel_prov.level_of('apoc.convert.fromJsonMap(_fx).l')}]"
+    return (
+        f'[_fk IN [{kept}] | CASE WHEN size(_fk) < size({facts}) THEN "{link_tlp.MALFORMED_REF_LEVEL}" '
+        f"ELSE [_lv IN {levels} WHERE _lv IN {fact_levels}][0] END][0]"
     )
-    return f"[_lv IN {levels} WHERE _lv IN {fact_levels}][0]"
 
 
 def _strip_other_fact_edges(node_var: str, rel_var: str, prefixes_expr: str, carry: str = "") -> str:
@@ -5381,6 +5427,8 @@ class Neo4jClient:
                     "stated_refs": _zone_param(stated_refs) or [],
                     "tlp": _sourced_tlp_param(tlp),
                     **inputs,
+                    # 2026-12-20 (S2c follow-up): the fold reads the entries of the entry form only
+                    **link_records.ENTRY_PARAMS,
                 }
                 if report is not None:
                     params["report"] = dict(report)
@@ -5551,7 +5599,7 @@ class Neo4jClient:
                 label=label,
                 source_id="curated",
                 batch_len=len(batch),
-                query_kwargs={"rows": batch},
+                query_kwargs={"rows": batch, **link_records.ENTRY_PARAMS},
                 rows_out=sizes,
             )
             if not ok:
@@ -6105,7 +6153,9 @@ class Neo4jClient:
                     if written:
                         tx.run(_CVE_BATCH_NODE_QUERY, rows=[p["node"] for p in written]).consume()
                         edge_result = tx.run(
-                            _cve_batch_sourced_from_query(refresh_raw_data), rows=[p["edge"] for p in written]
+                            _cve_batch_sourced_from_query(refresh_raw_data),
+                            rows=[p["edge"] for p in written],
+                            **link_records.ENTRY_PARAMS,
                         )
                         sizes = _result_rows(edge_result)
                         edge_result.consume()
@@ -6824,6 +6874,7 @@ class Neo4jClient:
                     query_kwargs={
                         "batch": batch_data,
                         "source_node_uuid": source_node_uuid,
+                        **link_records.ENTRY_PARAMS,
                     },
                     rows_out=sizes,
                 )

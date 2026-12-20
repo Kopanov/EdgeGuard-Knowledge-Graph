@@ -2091,14 +2091,26 @@ class TestContractIsWhatTheWritersWrite:
     @staticmethod
     def _assignments(queries: List[str]) -> Dict[str, List[FrozenSet[str]]]:
         """Per relationship type, the contract properties each MERGE of that type assigns."""
+        import neo4j_client as nc
+
         per_type: Dict[str, List[FrozenSet[str]]] = defaultdict(list)
         for query in queries:
             for merge in _REL_MERGE.finditer(query):
                 var, rel_type = merge.groups()
                 block = query[merge.end() :].split("MERGE (", 1)[0]
+                # 2026-12-20 (S2c follow-up): an item edge's six values are one map item, ``<var> += CASE WHEN <its
+                # entries> THEN <their fold> ELSE {<prop>: <rule>, ...} END`` (``neo4j_client._sourced_value_items``);
+                # a property is assigned when both branches name it
+                head = f"{var} += CASE WHEN {var}.record_tlps IS NOT NULL THEN {nc._sourced_entry_fold(var)} ELSE {{"
+                in_map: FrozenSet[str] = frozenset()
+                if head in block:
+                    rules = block.split(head, 1)[1].split("} END", 1)[0]
+                    in_map = frozenset(nc.SOURCED_ENTRY_PROPS) & set(re.findall(r"^\s*(\w+): ", rules, re.M))
                 per_type[rel_type].append(
                     frozenset(
-                        p for p in _scan_props(rel_type) if re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
+                        p
+                        for p in _scan_props(rel_type)
+                        if p in in_map or re.search(rf"\b{re.escape(var)}\.{p}\s*=(?!=)", block)
                     )
                 )
         return per_type

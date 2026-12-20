@@ -1804,6 +1804,57 @@ def test_a_key_past_apoc_s_limit_in_utf16_units_is_skipped_by_every_read(client,
     assert links_check["ok"] is not False and not links_check["detail"].get("read_errors"), copy.deepcopy(links_check)
 
 
+@pytest.mark.parametrize("how", ["{not json", "repeated level", "nested object", "25,001-emoji key"])
+def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monkeypatch, caplog, how):
+    """2026-12-20 (S2c follow-up): indicator d0's OTX edge holds one red record (pulse P1), whose entry is then replaced
+    by one not of the entry form (*how*: APOC fails on the first and the last; it reads the others, the repeated ``l``
+    as white). One ``sync_to_neo4j`` then writes a second record of d0 (pulse P2) and new indicators d1 and d2. The
+    sync's fold of the edge reads the entries of the entry form only, as the compiler does: the batch is written
+    (before, an entry APOC could not parse failed the whole batch, d1 and d2 included, and no later write could
+    replace it), the edge keeps its stored refs beside the new record's (P1 and P2: the compiler reads them red for the
+    skipped entry) and its ``tlp`` is red (before, the repeated ``l`` folded it to white). The run's settle succeeds and
+    stored equals fresh. The next write of P1's record replaces the entry when it starts with the record's prefix."""
+    p1, p2 = PIDS[0], PIDS[1]
+    inputs = Inputs()
+    first = _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]])
+    inputs.pulses[p2] = Pulse(p2, "white", indicators=[DOMAINS[0]])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    bad = "{not json" if how == "{not json" else _not_of_the_form(entry, how)
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [bad])
+    attrs = [_add(inputs, "otx_ind", d, "white", {"pulse_id": p2}) for d in DOMAINS[:3]]
+    sync = _sync(client)
+    items = [sync.parse_attribute(a.misp(), _event(a))[0] for a in attrs]
+    with caplog.at_level(logging.ERROR):
+        sync.sync_to_neo4j(rm._dedupe_parsed_items(items))
+    _label_all(raw_driver)
+    assert not [r for r in caplog.records if "BATCH-PERMANENT-FAILURE" in r.getMessage()]
+    rows = _cypher(
+        raw_driver,
+        "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN n.value AS v, sf.record_tlps AS x, sf.source_refs AS refs, sf.tlp AS tlp",
+    )
+    by = {r["v"]: r for r in rows}
+    assert set(by) == set(DOMAINS[:3]), "d1 and d2 are written beside d0"
+    d0 = by[DOMAINS[0]]
+    assert bad in d0["x"] and len(d0["x"]) == 2, "the new record is added; the skipped entry stays"
+    assert d0["refs"] == [f"alienvault_otx:{p1}", f"alienvault_otx:{p2}"] and d0["tlp"] == "red", d0
+    assert {by[d]["tlp"] for d in DOMAINS[1:3]} == {"white"}
+    ok, _results = _settle(sync, client, monkeypatch, None)
+    assert ok, "the settle"
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[first.uuid], pulses=[])[0]
+    (after,) = _cypher(
+        raw_driver,
+        "MATCH (:Indicator {value: $v})-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'}) "
+        "RETURN sf.record_tlps AS x, sf.tlp AS tlp",
+        v=DOMAINS[0],
+    )
+    replaced = bad.startswith(entry[: entry.index(",") + 1])
+    assert (bad in after["x"]) is not replaced and (after["tlp"] == "red"), after
+
+
 @pytest.mark.parametrize("where", ["report join", "pair without a pulse id"])
 def test_a_repeated_level_reads_as_a_corrupt_entry(client, raw_driver, monkeypatch, where):
     """A red OTX record with ``"l":"white"`` appended: APOC keeps a repeated key's last value, so a reader that took

@@ -304,6 +304,48 @@ def test_the_normalise_recomputes_an_edge_its_entries_disagree_with(client, raw_
     assert edges["coreideas"]["tlp"] == "amber"
 
 
+@pytest.mark.parametrize("case", sorted(CASES))
+@pytest.mark.parametrize("how", ["{not json", "repeated level"])
+def test_a_merge_skips_an_entry_not_of_the_form_and_reads_its_edge_red(client, raw_driver, monkeypatch, case, how):
+    # 2026-12-20 (S2c follow-up): the normalise folds an edge's values from its entries of the entry form only, as the
+    # writers do. The folded node's OTX record 3 (white) and its claim fact are replaced by an entry not of the form:
+    # one that does not parse (it failed the whole merge batch) or one with a repeated "l":"white" after its own red
+    # (APOC keeps the last, so it loosened the merged edge to white). The merge goes ahead; each edge holding such an
+    # entry is red and keeps the refs, events and zones it held besides those of its other entries.
+    label, canonical, duplicate, _records = _build_pair(client, raw_driver, case)
+    record3 = json.dumps(_record(3, "510", "red", [W], z=["finance"]), separators=(",", ":"), sort_keys=True)
+    bad = {"{not json": "{not json", "repeated level": record3[:-1] + ',"l":"white"}'}[how]
+    assert not link_records.has_entry_form(bad)
+    prefix = link_records.record_prefix(_uuid(3))
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (n:{label} {{name: $name}})-[r:SOURCED_FROM]->(:Source {{source_id: 'alienvault_otx'}}) "
+            "SET r.record_tlps = [e IN r.record_tlps WHERE NOT e STARTS WITH $prefix] + [$bad]",
+            name=duplicate,
+            prefix=prefix,
+            bad=bad,
+        ).consume()
+        session.run(
+            f"MATCH (n:{label} {{name: $name}})-[r:SOURCED_FROM]->(:Source {{source_id: 'coreideas'}}) "
+            "SET r.link_facts = [$bad]",
+            name=duplicate,
+            bad=bad,
+        ).consume()
+    before = _edges(raw_driver, label, duplicate)["alienvault_otx"]
+    _merge(client, case)
+    edges = _edges(raw_driver, label, canonical)
+    otx = edges["alienvault_otx"]
+    assert bad in otx["record_tlps"] and len(otx["record_tlps"]) == 3, "records 2 and 9, and the corrupt entry"
+    assert otx["tlp"] == "red"
+    # the refs, events and zones of the folded edge stay (the corrupt entry's are unknown), with those of the others
+    assert otx["source_refs"] == sorted({W, A}) and set(before["source_refs"]) <= set(otx["source_refs"])
+    assert {"510", "509", "506"} <= set(otx["misp_event_ids"])
+    assert otx["zones"] == ["energy", "finance"]
+    claims = edges["coreideas"]
+    assert bad in claims["link_facts"] and claims["tlp"] == "red"
+    assert edges["mitre_attck"]["tlp"] == "white", "an edge without a corrupt entry folds as before"
+
+
 def test_check_18f_passes_on_the_writers_graph_and_fails_on_a_broken_entry(client, raw_driver, monkeypatch):
     # S1-10 exercised by real entries: every edge S1b's writers leave passes, a hand-broken entry fails, no entry text
     # in the output
