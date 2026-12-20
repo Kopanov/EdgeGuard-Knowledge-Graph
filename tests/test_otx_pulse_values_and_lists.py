@@ -582,7 +582,11 @@ def test_the_link_rows_of_a_pulse_twin_take_its_level_on_the_real_parse_path(cap
     assert cross and {(r["kind"], r["tlp"]) for r in cross} == {("R", level)}
     attribute = dict(_indicators_in(misp)[0])
     attribute["Tag"] = list(attribute["Tag"]) + [{"name": relation_tag}]
-    _item, rows = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
+    item, rows = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
+    if relation_tag.startswith("misp-galaxy:malware"):
+        # 2026-12-19 (S2c): an indicator's malware tag is a fact only (the link compiler's K6 writes the link)
+        assert rows == []
+        rows = [{"kind": f["q"], "tlp": f["l"], "source_refs": f["r"]} for f in item["facts"] if f["to"] == "Malware"]
     assert rows and {(r["kind"], r["tlp"], tuple(r["source_refs"])) for r in rows} == {
         ("R", level, (f"{SOURCE}:{SHAPE_PULSE}",))
     }

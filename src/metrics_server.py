@@ -755,6 +755,26 @@ def record_link_inputs_oversize(list_name: str) -> None:
     LINK_INPUTS_OVERSIZE.labels(list=list_name if list_name in _LINK_INPUT_LISTS else "other").inc()
 
 
+# 2026-12-19 (S2c, the owner's accepted follow-up b): record or fact entries a whole-graph read of the link compiler
+# skipped because they are not of the entry form (``link_records.ENTRY_FORM``; [LINK-ENTRIES-MALFORMED]): the levels
+# map (the refs of their edges then read red, owner decision 2026-12-19) and the per-pass reads of the kinds. Check 18f
+# names the edges. ``read``: one of ``_LINK_ENTRY_READS``.
+LINK_ENTRIES_MALFORMED = Counter(
+    "edgeguard_link_entries_malformed_total",
+    "Record or fact entries (SOURCED_FROM record_tlps, link_facts) a read of the link compiler skipped because they "
+    "do not parse ([LINK-ENTRIES-MALFORMED]), by read.",
+    ["read"],
+)
+
+_LINK_ENTRY_READS = frozenset({"levels map", "ATTRIBUTED_TO", "INDICATES"})
+
+
+def record_link_entries_malformed(read: str, count: int) -> None:
+    """Add *count* skipped entries of one read (``read`` one of ``levels map``, ``ATTRIBUTED_TO``, ``INDICATES``; any
+    other value counts as ``other``) — see LINK_ENTRIES_MALFORMED (2026-12-19, S2c)."""
+    LINK_ENTRIES_MALFORMED.labels(read=read if read in _LINK_ENTRY_READS else "other").inc(max(0, int(count)))
+
+
 def record_cve_batch_fallback(reason: str) -> None:
     """Count one CVE batch written one CVE at a time after its batched write failed (``reason`` one of
     ``retries_exhausted`` / ``non_retryable`` / ``batch_writer_error``; any other value counts as ``other``)."""

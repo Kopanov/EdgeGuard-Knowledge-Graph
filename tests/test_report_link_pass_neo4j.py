@@ -615,8 +615,10 @@ def test_t5_15_merges_collapse_report_links_into_one_edge_each_and_stamp_the_rep
         )
         stamps = (_stamp(raw, both["record_ref"]), _stamp(raw, canonical_only["record_ref"]))
 
+        # 2026-12-19 (S2c): without a canonical reference the compile after the merge fails closed for
+        # ATTRIBUTED_TO:Malware->ThreatActor (it needs the reference); that is the job's one error
         merged = enrichment_jobs.merge_alias_duplicate_actors(client)
-        assert merged["merged"] == 1 and merged["errors"] == 0
+        assert (merged["merged"], merged["errors"], merged["link_compile_failed"]) == (1, 1, 1)
         actors = [e for e in _links(raw, both["record_ref"]) if e["type"] == RA]
         assert [e["target"] for e in actors] == ["apt29"], "one edge to the canonical"
         props = actors[0]["props"]
@@ -631,7 +633,7 @@ def test_t5_15_merges_collapse_report_links_into_one_edge_each_and_stamp_the_rep
         assert _stamp(raw, canonical_only["record_ref"]) == stamps[1], "a report linking only the canonical is not"
 
         twins = enrichment_jobs.merge_malware_attack_twins(client)
-        assert twins["merged"] == 1 and twins["errors"] == 0
+        assert (twins["merged"], twins["errors"], twins["link_compile_failed"]) == (1, 1, 1)
         malware = [e for e in _links(raw, both["record_ref"]) if e["type"] == RM]
         assert [e["target"] for e in malware] == ["cobalt strike"]
         assert malware[0]["props"]["cited_names"] == ["Cobalt Strike - S0154"]
@@ -807,10 +809,12 @@ def test_d1_merges_cite_the_names_the_plan_cites_after_them(database, monkeypatc
         assert _cited(raw, partner_amber["record_ref"], RA) == {"apt38": ["Partner"], "bluenoroff": None}
 
         with caplog.at_level(logging.INFO):
+            # 2026-12-19 (S2c): without a canonical reference the compile after each merge fails closed for
+            # ATTRIBUTED_TO:Malware->ThreatActor (it needs the reference); that is each job's one error
             actors = enrichment_jobs.merge_alias_duplicate_actors(client)
-            assert (actors["merged"], actors["errors"]) == (2, 0)
+            assert (actors["merged"], actors["errors"], actors["link_compile_failed"]) == (2, 1, 1)
             twins = enrichment_jobs.merge_malware_attack_twins(client)
-            assert (twins["merged"], twins["errors"]) == (1, 0)
+            assert (twins["merged"], twins["errors"], twins["link_compile_failed"]) == (1, 1, 1)
         # EdgeGuard's log lines only: the driver's own loggers (``neo4j``, ``neo4j.*``; not ``neo4j_client``) quote the
         # text of this test's fixture statements in a notification (the partner links above: a cartesian product) once
         # an earlier test file of the same run has left the root logger at INFO.

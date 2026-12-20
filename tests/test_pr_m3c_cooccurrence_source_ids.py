@@ -114,8 +114,14 @@ class TestBuildRelationshipsAccumulatesProvenance:
         """Q9 (the overwrite site this file was written for) can no longer erase anything:
         the feeds, record ids and MISP events only accumulate (``_prov_set``), and the evidence
         label ``malware_family`` lives in ``r.match_type``. The feeds are the indicator's
-        family-label sources (``_family_feeds``)."""
-        block = source[source.find("_q9_inner") : source.find("_q9_skip")]
-        assert '_prov_with("i", _family_feeds("i"))' in block and "_prov_set()" in block
-        assert 'r.match_type = "malware_family"' in block
-        assert "source_id" not in block and "source_ids" not in block
+        family-label sources (``_family_feeds``). Since 2026-12-19 (S2c) Q9 is the link compiler's g9 (K6): the
+        link's feeds, refs and events are derived from its records each pass (a record that is gone takes its
+        provenance with it), and ``malware_family`` is the label of its assertions."""
+        import link_compiler as lc
+        import link_kinds as lk
+
+        assert "_q9_inner" not in source
+        body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
+        assert 'label: "malware_family"' in body and "feed: _k6g_rec.f" in body
+        statement = lc.compile_statement(lc.get_kind(lk.K6))
+        assert " source_id:" not in statement and "source_ids" not in statement, "the dropped keys are not written"

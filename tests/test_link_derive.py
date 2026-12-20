@@ -538,9 +538,12 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
         "GC-RJ-RAISE",
     ):  # fmt: skip
         assert required in named, required
-    assert {"GC-R3", "GC-F1", "GC-EV6004", "GC-EV-TAG"} <= {
-        k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]
-    }
+    assert {"GC-R3", "GC-F1", "GC-EV-TAG"} <= {k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]}
+    # 2026-12-19 (S2c, the owner's accepted follow-up i): GC-EV6004 (re-based) and GC-ID-TWIN are derive cases now.
+    assert "GC-EV6004" not in {k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]}
+    assert {"GC-EV6004", "GC-ID-TWIN"} <= named
+    # 2026-12-19 (S2c, owner decision): a tag fact citing a several-actor pulse states no K5 link.
+    assert "GC-K5-SEVERAL-TAG" in named
     for case in cases:
         assert case["golden_section"] in ("3.1", "3.2", "3.3", "3.4", "G")
         assert tuple(case["kind"])[0] in link_tlp.FEED_LINK_TYPES
@@ -552,7 +555,14 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
             assert set(link_tlp.DERIVED_FIELDS) | {"unjoined"} <= set(case["expected"]), case["id"]
     # the frozen values of appendix G are named where they apply
     g_rows = {c["g_row"] for c in cases if c["g_row"]}
-    for row in ("GC-J1 (W amber, with the bare pair)", "GC-T6 2d-9212", "GC-T6 2d-9108-pairs-edge", "GC-RJ-RAISE"):
+    for row in (
+        "GC-J1 (W amber, with the bare pair)",
+        "GC-T6 2d-9212",
+        "GC-T6 2d-9108-pairs-edge",
+        "GC-RJ-RAISE",
+        "GC-ID-TWIN",
+        "GC-EV6004 (re-based in S2, label malware_family 0.8)",
+    ):
         assert row in g_rows
     # 2026-12-19 (S1b, the owner's default D8): GC-OB-cited8's per-ref events are appendix G's row GC-OB-cited8
     (cited8,) = [c for c in cases if c["id"] == "GC-OB-cited8"]

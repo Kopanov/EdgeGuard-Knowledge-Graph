@@ -159,7 +159,7 @@ graph TB
     %%   USES_TECHNIQUE       = report       (the indicator's OTX report lists the TTP)
     %%
     %% Indicator -[:INDICATES]-> CVE: named in the same OTX pulse (otx_pulse,
-    %% 0.6, written by the sync); Indicator -[:EXPLOITS]-> CVE only from the
+    %% 0.6, written by the link compiler); Indicator -[:EXPLOITS]-> CVE only from the
     %% indicator's own CVE tag (cve_tag), which no collector writes.
     %%
     %% HAS_CVSS_v* expands to four concrete edge types written by
@@ -300,10 +300,10 @@ flowchart TD
     CHECK -->|No: Normal event| NORMAL[Process all in memory]
 
     PAGED --> PAGE_LOOP["For each page:<br/>parse + dedup + sync<br/>then gc.collect + query_pause<br/>(EDGEGUARD_QUERY_PAUSE_SECONDS, default 0)"]
-    PAGE_LOOP --> BUILD_REL_P["Build report-scoped rels after all pages<br/>(same OTX pulse only)<br/>per-pulse caps: indicators 2000,<br/>malware 50, CVEs 50, actors 10"]
+    PAGE_LOOP --> BUILD_REL_P["Build zone rels after all pages<br/>(no report-scoped rels: the link<br/>compiler writes them at the settle)"]
 
     NORMAL --> DEDUP_N[Deduplicate items]
-    DEDUP_N --> BUILD_REL_N["Build report-scoped rels<br/>same per-pulse caps"]
+    DEDUP_N --> BUILD_REL_N["Build zone rels<br/>(no per-pulse caps)"]
 
     BUILD_REL_P & BUILD_REL_N --> CHUNK["Node sync: 500 items/chunk<br/>UNWIND node merge: 1000/batch<br/>Rel UNWIND: 500/batch (EDGEGUARD_REL_BATCH_SIZE), 600 s timeout<br/>Post-sync: apoc.periodic.iterate 5000/batch"]
     CHUNK --> NEO4J[(Neo4j)]
@@ -365,6 +365,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — Link compiler (S2c): the large-event and normal-event paths build zone relationships only (the report-scoped rows and their per-pulse caps are gone; the link compiler writes `ATTRIBUTED_TO` and `INDICATES` at the settle); `INDICATES` Indicator → CVE is written by the link compiler.
 - 2026-12-19 — Knowledge graph schema: the report layer (`ThreatReport`, `VulnerabilityAdvisory` and their links) and a legend line on `SOURCED_FROM`.
 - 2026-11-28 — The sync DAG runs daily at 03:00 UTC (was every 72 hours) and skips its chain when the last sync started at or after the latest 02:00 UTC (was less than 24 hours ago).
 - 2026-11-08 — CISA ICS advisories run by default: the diagrams count 11 sources and 1 flag-guarded (MalwareBazaar).

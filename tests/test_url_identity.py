@@ -337,13 +337,14 @@ def test_merge_indicators_batch_writes_the_folded_url_and_its_uuid(client, monke
 def test_the_batch_link_writer_matches_the_folded_url(client):
     client.create_misp_relationships_batch(
         [
+            # (2026-12-19, S2c: a sector row; INDICATES to Malware is the link compiler's, from the records)
             {
-                "rel_type": "INDICATES",
+                "rel_type": "TARGETS",
                 "from_type": "Indicator",
                 "from_key": {"indicator_type": "url", "value": UPPER},
-                "to_type": "Malware",
-                "to_key": {"name": "KPOT Stealer"},
-                "confidence": 0.6,
+                "to_type": "Sector",
+                "to_key": {"name": "finance"},
+                "confidence": 0.5,
                 "misp_event_id": "55",
             }
         ],

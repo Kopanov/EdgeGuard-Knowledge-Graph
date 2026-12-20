@@ -340,10 +340,17 @@ def several_refs(world: World, reference: Any) -> List[str]:
     return [OTX_REPORT_REF_PREFIX + p for p in several_actor_reports(rows, marks, reference)]
 
 
+def otx_pids(node: Node) -> List[str]:
+    """The OTX pulse ids *node*'s OTX item edges cite (their ``source_refs``, ``edge_refs``)."""
+    return [
+        pid(r) for e in node.edges if e.feed == OTX for r in edge_refs(e) if str(r).startswith(OTX_REPORT_REF_PREFIX)
+    ]
+
+
 def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
     """The pair table (0.5.5) keyed by the malware's uuid: one row per ``pp`` entry of every Indicator OTX record,
     after the name resolution (no software ids or folded names in these fixtures: a family is found by its name) and
-    the several-actor filter."""
+    the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``)."""
     sev = {pid(r) for r in several}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     canonical = canonical_actor_names(reference)
@@ -369,7 +376,8 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                     a = actors.get(aname) or actors.get(canonical.get(aname, aname))
                     if m is None or a is None:
                         continue
-                    shared = [x for x in m.pulse_ids if x in a.pulse_ids]
+                    # 2026-12-19 (S2c, follow-up e): the pulses both nodes' OTX records cite, not their pulse_ids.
+                    shared = [x for x in otx_pids(m) if x in otx_pids(a)]
                     if p is None and shared and all(x in sev for x in shared):
                         continue
                     rp = world.reports.get(OTX_REPORT_REF_PREFIX + p) if p else None
@@ -425,9 +433,13 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
     return out
 
 
-def facts(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+def facts(
+    world: World, kind: link_tlp.Kind, levels: Levels, exclude: Iterable[str] = ()
+) -> Dict[Pair, List[Dict[str, Any]]]:
     """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
-    alias; one assertion per ref, else one keyed by the fact's feed."""
+    alias; one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts nothing (K5's
+    several-actor set; 2026-12-19, S2c, owner decision)."""
+    skip = set(exclude)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for n in world.of(kind[1]):
         for e in n.edges:
@@ -438,6 +450,8 @@ def facts(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[
                     if not (end.name == f["k"] or f["k"] in end.aliases):
                         continue
                     for ref in sorted(set(f.get("r") or [])) or [None]:
+                        if ref is not None and ref in skip:
+                            continue
                         is_r = ref is not None and f["q"] != "C" and link_tlp.is_report_ref(ref)
                         lo = ord_of(f["l"])
                         if is_r:
@@ -467,7 +481,7 @@ def k5(world: World, levels: Levels, reference: Any) -> Dict[Pair, List[Dict[str
     for part in (
         report_join(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
         g2d(world, levels, pair_table(world, reference, several)),
-        facts(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels),
+        facts(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
     ):
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)

@@ -147,7 +147,10 @@ def test_the_single_item_merge_lands_on_the_stored_node(client, raw_driver):
 
 
 def test_every_link_writer_matches_the_stored_node(client, raw_driver):
-    client.create_misp_relationships_batch(
+    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the pasted spelling reaches the sector through
+    # the batch writer. 2026-12-19 (S2c, S2-6): the link compiler writes INDICATES (K6, K7) from the stored node's
+    # records; the batch writer drops a row of it, whatever its spelling.
+    written = client.create_misp_relationships_batch(
         [
             {
                 "rel_type": "INDICATES",
@@ -159,14 +162,7 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
                 "misp_event_id": "55",
                 "source": "alienvault_otx",
                 "source_refs": [f"alienvault_otx:{PULSE}"],
-            }
-        ],
-        source_id="alienvault_otx",
-    )
-    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the pasted spelling reaches the CVE and the
-    # sector through the batch writer.
-    written = client.create_misp_relationships_batch(
-        [
+            },
             {
                 "rel_type": "INDICATES",
                 "from_type": "Indicator",
@@ -192,6 +188,7 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
         source_id="alienvault_otx",
     )
     assert written.failed == 0
+    assert written.unknown_type == 2, "both INDICATES rows dropped"
     with raw_driver.session() as session:
         links = sorted(
             (r["t"], r["target"])
@@ -201,7 +198,7 @@ def test_every_link_writer_matches_the_stored_node(client, raw_driver):
                 v=STORED,
             )
         )
-    assert links == [("INDICATES", "CVE-2024-3400"), ("INDICATES", "kpot stealer"), ("TARGETS", "finance")]
+    assert links == [("TARGETS", "finance")]
 
 
 def test_the_alert_path_merges_onto_the_stored_node(client, raw_driver):

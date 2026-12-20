@@ -453,24 +453,21 @@ def test_t5_8_the_variants_are_step_9b_s(family, folded, variants):
 
 
 def test_t5_8_the_mirror_uses_step_9b_s_pattern_names_and_placeholders():
-    """The plan mirrors step 9b's Cypher (``build_relationships``): the same suffix pattern, the same lower-trim of
-    the family and the same placeholder list. The step's statement is pinned here; its Neo4j half (the same names
-    through the step's own Cypher on a live Neo4j) comes with the writer."""
-    source = (SRC / "build_relationships.py").read_text("utf-8")
-    start = source.index('logger.info("[LINK] 9b/20')
-    block = source[start : source.index("_q9b_skip = (", start)]
-    assert '", toLower(trim(fam)) AS family "' in block
-    assert '+ _family_name_variants("family")' in block
-    assert "f'WHERE fname <> \"\" AND NOT fname IN {_PLACEHOLDER_NAMES_CYPHER_LIST} '" in block
-    assert '"MATCH (m:Malware {name: fname}) "' in block
-    assert "aliases" not in block.split("MATCH (m:Malware {name: fname})")[1]
-    import build_relationships as br
+    """The plan mirrors step 9b's Cypher: the same suffix pattern, the same lower-trim of the family and the same
+    placeholder list. Since 2026-12-19 (S2c) step 9b is the link compiler's g9b (K6, ``link_kinds``), pinned here."""
+    import link_compiler as lc
+    import link_kinds as lk
+    from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX, cypher_family_name_variants
 
-    assert (
-        br._PLACEHOLDER_NAMES_CYPHER_LIST
-        == "[" + ", ".join(f'"{n}"' for n in sorted(_REJECTED_PLACEHOLDER_NAMES)) + "]"
-    )
-    assert rl._SOFTWARE_ID_SUFFIX_RE.pattern == br._SOFTWARE_ID_SUFFIX
+    body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9b"]
+    assert cypher_family_name_variants("toLower(trim(toString(_k6b_fam)))") in body
+    assert 'WHERE _k6b_name <> "" AND NOT _k6b_name IN $placeholders ' in body
+    assert "MATCH (e:Malware {name: _k6b_name}) " in body
+    assert "aliases" not in body.split("MATCH (e:Malware {name: _k6b_name})")[1]
+    values = lk.read_k6_params(MagicMock(run_strict=MagicMock(return_value=[])))
+    assert values["placeholders"] == sorted(_REJECTED_PLACEHOLDER_NAMES)
+    assert values["software_id_suffix"] == CYPHER_SOFTWARE_ID_SUFFIX
+    assert rl._SOFTWARE_ID_SUFFIX_RE.pattern == CYPHER_SOFTWARE_ID_SUFFIX
 
 
 def test_t5_8_a_folded_family_links_the_node_it_was_folded_into():

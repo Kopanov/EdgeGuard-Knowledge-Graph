@@ -11,7 +11,8 @@
 * The sector-label count is logged once, by ``apply_sector_labels``, under what it counts.
 
 The AFFECTS rows are three CISA ICS links of the 730-day graph (event 69, ``advisory_sector``); the
-INDICATES rows two OTX same-pulse links of it (event 55) and one to a family the graph lacks. The
+EMPLOYS_TECHNIQUE rows (2026-12-19, S2c: in place of the OTX same-pulse INDICATES rows, which the link compiler
+writes now) two actor-technique links and one to a technique the graph lacks; their values are illustrative. The
 EXPLOITS row is an indicator's own CVE tag (``cve_tag``) in the shape ``_build_cross_item_relationships``
 builds it; its values are illustrative (the count does not depend on them).
 """
@@ -41,12 +42,12 @@ _AFFECTS = [
     ("CVE-2026-8479", "energy", "cisa_ics:ICSA-26-155-04"),
     ("CVE-2026-53148", "energy", "cisa_ics:ICSA-26-295-16"),
 ]
-# (indicator, family, pulse ref) of two INDICATES links of the 730-day graph (OTX event 55), and one row
-# whose family is not in the graph.
-_INDICATES = [
-    ("252670701fa2aecc8361a82e4b3fa8da", "trickbot", "alienvault_otx:67502c40a650db434a39ed47"),
-    ("8d5b3a0512744efc132afa6fc75c64d8", "trickbot", "alienvault_otx:6a6120390f602b6ee56739c3"),
-    ("8d5b3a0512744efc132afa6fc75c64d8", "no such family", "alienvault_otx:6a6120390f602b6ee56739c3"),
+# (actor, technique, pulse ref) of two EMPLOYS_TECHNIQUE rows (OTX event 55), and one row whose technique is not in
+# the graph.
+_EMPLOYS = [
+    ("wizard spider", "T1059", "alienvault_otx:67502c40a650db434a39ed47"),
+    ("wizard spider", "T1566", "alienvault_otx:6a6120390f602b6ee56739c3"),
+    ("wizard spider", "T9999", "alienvault_otx:6a6120390f602b6ee56739c3"),
 ]
 
 
@@ -66,22 +67,22 @@ def _definitions() -> List[Dict]:
         }
         for cve, sector, ref in _AFFECTS
     ]
-    indicates = [
+    employs = [
         {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": value, "indicator_type": "hash"},
-            "to_type": "Malware",
-            "to_key": {"name": family},
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "ThreatActor",
+            "from_key": {"name": value},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": family},
             "confidence": 0.6,
             "match_type": "otx_pulse",
             "source": "alienvault_otx",
             "source_refs": [ref],
             "misp_event_id": "55",
         }
-        for value, family, ref in _INDICATES
+        for value, family, ref in _EMPLOYS
     ]
-    return affects + indicates
+    return affects + employs
 
 
 # An indicator's CVE tag, as ``_build_cross_item_relationships`` builds it: replayed against
@@ -107,17 +108,17 @@ def _group(query: str) -> str:
         return "AFFECTS_vulnerability" if "MATCH (v:Vulnerability" in query else "AFFECTS_cve"
     if "MATCH (i:Indicator" in query and "[r:EXPLOITS]" in query:
         return "EXPLOITS_vulnerability" if "MATCH (v:Vulnerability" in query else "EXPLOITS_cve"
-    if "[r:INDICATES]->(m)" in query:
-        return "INDICATES_malware"
+    if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (a:ThreatActor)" in query:
+        return "EMPLOYS_actor"
     return "other"
 
 
 # What Neo4j reports each statement created on the 730-day graph: no Vulnerability node, three CVE
-# links, two of the three INDICATES rows (the third family is missing); the EXPLOITS row links its CVE.
+# links, two of the three EMPLOYS_TECHNIQUE rows (the third technique is missing); the EXPLOITS row links its CVE.
 _CREATED = {
     "AFFECTS_vulnerability": 0,
     "AFFECTS_cve": 3,
-    "INDICATES_malware": 2,
+    "EMPLOYS_actor": 2,
     "EXPLOITS_vulnerability": 0,
     "EXPLOITS_cve": 1,
 }
@@ -160,8 +161,8 @@ def _no_pause(monkeypatch):
 def test_replayed_rows_count_once_and_created_comes_from_the_counters():
     session = _Session()
     result = _client(session).create_misp_relationships_batch(_definitions(), source_id="misp")
-    assert session.groups == ["INDICATES_malware", "AFFECTS_vulnerability", "AFFECTS_cve"]
-    # 3 AFFECTS rows once (they counted 6) and 3 INDICATES rows; 5 relationships created.
+    assert session.groups == ["EMPLOYS_actor", "AFFECTS_vulnerability", "AFFECTS_cve"]
+    # 3 AFFECTS rows once (they counted 6) and 3 EMPLOYS_TECHNIQUE rows; 5 relationships created.
     assert (int(result), result.failed, result.created) == (6, 0, 5)
 
 
@@ -169,7 +170,7 @@ def test_a_replay_that_fails_counts_its_rows_once_as_failed(caplog):
     session = _Session(fail={"AFFECTS_vulnerability", "AFFECTS_cve"})
     with caplog.at_level(logging.WARNING, logger="neo4j_client"):
         result = _client(session).create_misp_relationships_batch(_definitions(), source_id="misp")
-    # Both replays failed: the 3 AFFECTS rows are 3 failed rows (they counted 6), 3 INDICATES rows written.
+    # Both replays failed: the 3 AFFECTS rows are 3 failed rows (they counted 6), 3 EMPLOYS_TECHNIQUE rows written.
     assert (int(result), result.failed, result.created) == (3, 3, 2)
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Relationship batch: ")]
     assert "3 of 6 rows not written" in line
@@ -186,13 +187,13 @@ def test_an_indicator_exploits_row_counts_once():
     session = _Session()
     result = _client(session).create_misp_relationships_batch(_with_exploits(), source_id="misp")
     assert session.groups == [
-        "INDICATES_malware",
+        "EMPLOYS_actor",
         "AFFECTS_vulnerability",
         "AFFECTS_cve",
         "EXPLOITS_vulnerability",
         "EXPLOITS_cve",
     ]
-    # 3 AFFECTS rows, 3 INDICATES rows and the EXPLOITS row once each; 6 relationships created.
+    # 3 AFFECTS rows, 3 EMPLOYS_TECHNIQUE rows and the EXPLOITS row once each; 6 relationships created.
     assert (int(result), result.failed, result.created) == (7, 0, 6)
 
 
@@ -237,7 +238,7 @@ def test_chunks_add_up(monkeypatch):
     monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
     sync = _sync(_Session())
     written = sync._create_relationships(_definitions(), "misp")
-    # chunk 1: the 3 AFFECTS rows (3 created); chunk 2: the 3 INDICATES rows (2 created)
+    # chunk 1: the 3 AFFECTS rows (3 created); chunk 2: the 3 EMPLOYS_TECHNIQUE rows (2 created)
     assert (int(written), written.created) == (6, 5)
 
 
@@ -265,7 +266,6 @@ def _syncer() -> MISPToNeo4jSync:
     syncer.stats = {"events_processed": 0, "events_failed": 0, "errors": 0}
     syncer.sync_to_neo4j = lambda items: (len(items), 0, [])
     syncer.parse_attribute = lambda attr, event: ({"type": "vulnerability", "cve_id": attr["value"]}, [])
-    syncer._same_report_context = lambda *a, **k: []
     return syncer
 
 
@@ -277,7 +277,7 @@ def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, cap
     """NVD part 8 of the 730-day run: 179 definitions, logged as 358 cross rels and returned as such."""
     monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: _defs(179)
+    syncer._build_cross_item_relationships = lambda items, event_tags=None: _defs(179)
     # a writer that reports more rows than definitions (as the replay did: 358 for 179)
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(5)]
@@ -294,7 +294,7 @@ def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, cap
 
 def test_the_small_event_path_returns_definitions():
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, reports=None, event_tags=None: _defs(7)
+    syncer._build_cross_item_relationships = lambda items, event_tags=None: _defs(7)
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(3)]
     assert syncer._process_event_attributes("7", {"Event": {"id": "7"}}, attributes) == (3, 7, 0)
@@ -342,9 +342,7 @@ def test_the_run_reports_definitions_rows_and_created_and_the_sector_labels_once
         sync, "parse_attribute", lambda attr, event: ({"type": "vulnerability", "cve_id": attr["value"]}, [])
     )
     monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
-    monkeypatch.setattr(
-        sync, "_build_cross_item_relationships", lambda items, reports=None, event_tags=None: _defs(defs[len(items)])
-    )
+    monkeypatch.setattr(sync, "_build_cross_item_relationships", lambda items, event_tags=None: _defs(defs[len(items)]))
     try:
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             assert sync.run(incremental=False) is True

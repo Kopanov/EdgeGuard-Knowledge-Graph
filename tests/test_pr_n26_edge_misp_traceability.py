@@ -190,12 +190,14 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
         assert "apoc.coll.toSet" in body
 
     def test_q9_indicates_family_propagates_indicator_events(self):
-        body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q9_inner")
-        assert "r.misp_event_ids" in body, "Q9 must SET r.misp_event_ids (PR-N26)"
-        assert "[(i)-[_sf:SOURCED_FROM]->(_src:Source)" in body and "coalesce(_x.misp_event_ids, [])" in body, (
-            "events come from the subject's per-source SOURCED_FROM edges (2026-10 relationship provenance)"
-        )
-        assert "apoc.coll.toSet" in body
+        """Since 2026-12-19 (S2c) Q9 is the link compiler's g9 (K6): each assertion carries the events of its record
+        (or of the report node of its ref), and the compiled write sets ``misp_event_ids`` from them."""
+        import link_compiler as lc
+        import link_kinds as lk
+
+        body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
+        assert "events: CASE WHEN " in body and "ELSE _k6g_rec.es END" in body, "the record's events"
+        assert "misp_event_ids" in lc.compile_statement(lc.get_kind(lk.K6))
 
 
 # ===========================================================================

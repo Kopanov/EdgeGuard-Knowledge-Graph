@@ -235,6 +235,8 @@ def _summary(caplog) -> str:
 
 class TestTheStep:
     def test_it_runs_after_1b_and_before_2b_and_2d(self, monkeypatch, caplog):
+        # 2026-12-19 (S2c): step 2d is the link compiler's (``_compile_kinds_step``, after 2b and 2c); this client
+        # has no strict reads, so the build leaves it out and reads no pair table.
         client = _Client({"Malware": {"nodes": 4, "stale": 2}, "ThreatActor": {"nodes": 3, "stale": 1}})
         with caplog.at_level(logging.INFO):
             ok, sent = _run_build(monkeypatch, client)
@@ -244,9 +246,9 @@ class TestTheStep:
         counts = [events.index(("run", br._node_list_count_query(label))) for label in LABELS]
         writes = [events.index(("step", br._NODE_LIST_STEP[label])) for label in LABELS]
         at_2b = events.index(("step", "ThreatActor → Malware (USES_MALWARE)"))
-        at_2d_read = events.index(("run", cta.REPORT_ACTORS_QUERY))
-        at_2d = events.index(("step", "Malware → ThreatActor (same pulse)"))
-        assert at_1b < counts[0] < writes[0] < counts[1] < writes[1] < at_2b < at_2d_read < at_2d
+        assert ("run", cta.REPORT_ACTORS_QUERY) not in events
+        assert ("step", "Malware → ThreatActor (same pulse)") not in events
+        assert at_1b < counts[0] < writes[0] < counts[1] < writes[1] < at_2b
         for label in LABELS:
             (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP[label]]
             assert step["outer"] == br._node_list_outer(label) and step["inner"] == br._node_list_inner()
@@ -369,22 +371,26 @@ class TestReportActorsQuery:
             "count(pid) AS pulses RETURN reports, pulses"
         )
 
-    def test_the_build_logs_counts_only(self, monkeypatch, caplog):
-        class _Several(_Client):
-            def run(self, query, *args, **kwargs):
+    def test_the_build_logs_counts_only(self, caplog):
+        """2026-12-19 (S2c): the link compiler's K5 reads the several-actor pulses once per pass
+        (``link_kinds.read_k5_params``) and logs counts only, never a pulse id or an actor name."""
+        import link_kinds as lk
+
+        class _Several:
+            def run_strict(self, query, params=None):
                 if query == cta.REPORT_ACTORS_QUERY:
                     return [
                         {"reports": [{"pid": "pid-amber-0d1e", "names": ["turla", "gamaredon group"]}], "pulses": 3}
                     ]
-                return super().run(query, *args, **kwargs)
+                if query == lk.INDICATOR_MARKED_RECORDS_QUERY:
+                    return [{"pulses": [], "indicators": 0}]
+                return []
 
         with caplog.at_level(logging.DEBUG):
-            ok, sent = _run_build(monkeypatch, _Several())
-        assert ok is True
-        assert "[ATTRIBUTION] 1 pulse(s) name several actors" in caplog.text
+            values = lk.read_k5_params(_Several())
+        assert "ATTRIBUTED_TO: 1 pulse(s) name several actors" in caplog.text
         assert "pid-amber-0d1e" not in caplog.text and "gamaredon" not in caplog.text
-        (step,) = [s for s in sent if s["label"] == "Malware → ThreatActor (same pulse)"]
-        assert step["params"]["several_actor_reports"] == ["pid-amber-0d1e"]
+        assert values["k5_several_refs"] == ["alienvault_otx:pid-amber-0d1e"]
 
 
 # --------------------------------------------------------------------------- L4-T3: check 19c
@@ -681,14 +687,15 @@ class TestTheDocs:
             ("`n.pulse_ids[]` on `Malware` / `ThreatActor` nodes: the ids of the open OTX pulses (white, clear or "
              "green) whose report names the node through its EdgeGuard report link",
              "never a tactic id or an invalid one",
-             "`build_relationships` step 1c writes them from the report links, before step 2d reads `pulse_ids`; the "
-             "sync no longer writes them",
+             # 2026-12-19 (S2c, follow-up e): no link writer reads the node lists; the link compiler reads the records
+             "`build_relationships` step 1c writes them from the report links; the sync no longer writes them, and no "
+             "link writer reads them (the link compiler reads the OTX records)",
              "A pulse that is not open adds nothing: a node never names a restricted pulse or the techniques it states",
              "Check 19c (`otx_node_report_lists`)",
              "step 2d takes as naming several actors both the pulses whose report links name several actors and the "
              "pulses marked there",
              "A pulse's actors are those its OTX report links with an EdgeGuard `REPORTS_ACTOR`, at any level",
-             "A pair without a pulse id is skipped when every pulse both nodes' `pulse_ids[]` share names several "
+             "A pair without a pulse id is dropped only when every pulse both nodes' OTX records cite names several "
              "actors",
              "the open pulses whose reports name it are in `n.pulse_ids[]` (build step 1c, from the report links)",
              # review findings 3 and 4: a held node's lists follow the report links too
@@ -765,6 +772,9 @@ class TestTheDocs:
         "a known limit to be closed by a per-pulse MISP record",
         "Actor/Malware → Technique from OTX pulse ids",
         "The pulses are step 2d's: those recorded on two or more actor nodes",
+        # 2026-12-19 (S2c, follow-up e): the bare-pair rule and step 2d read the OTX records, not the node lists
+        "before step 2d reads `pulse_ids`",
+        "both nodes' `pulse_ids[]` share",
         # the rules the review of 2026-11-30 replaced (findings 2 to 5)
         "Node properties keep the ids as the source gave them (`attack_ids`, `reported_techniques`, `uses_techniques`)",
         "keeps its stored lists",

@@ -9,7 +9,8 @@ statement with a scripted ``FAILURE``, every other one with ``SUCCESS`` and writ
 
 Only what the tests need is implemented: HELLO, LOGON, RESET, GOODBYE, RUN, PULL and DISCARD;
 BEGIN, COMMIT, ROLLBACK and TELEMETRY are answered with ``SUCCESS``. No statement returns records
-except the client's ``RETURN 1 as test`` health check. It uses the driver's own PackStream codec
+except the client's ``RETURN 1 as test`` health check and (2026-12-19, S2c) the link compiler's run start
+(``RETURN datetime() AS now``), answered with a fixed UTC date-time, ``RUN_START``. It uses the driver's own PackStream codec
 (a private module of the pinned ``neo4j~=5.27``), so a driver upgrade that moves it fails here first.
 """
 
@@ -21,9 +22,11 @@ import struct
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-from neo4j._codec.packstream.v1 import PackableBuffer, Packer, UnpackableBuffer, Unpacker
+from neo4j._codec.packstream.v1 import PackableBuffer, Packer, Structure, UnpackableBuffer, Unpacker
 
 SUCCESS, RECORD, FAILURE = b"\x70", b"\x71", b"\x7f"
+# The run start the server reports (seconds since the epoch, UTC): 2026-12-19T00:00:00Z.
+RUN_START = 1797638400
 
 
 def _pack(tag: bytes, fields: list) -> bytes:
@@ -166,6 +169,8 @@ class FakeBolt:
                     out = b""
                     if last_query and "RETURN 1 as test" in last_query and tag == b"\x3f":
                         out += _pack(RECORD, [[1]])
+                    if last_query == "RETURN datetime() AS now" and tag == b"\x3f":
+                        out += _pack(RECORD, [[Structure(b"I", RUN_START, 0, 0)]])
                     stats = {"nodes-created": 1, "properties-set": 5, "relationships-created": 1}
                     out += _pack(
                         SUCCESS, [{"has_more": False, "type": "w", "t_last": 1, "db": "neo4j", "stats": stats}]

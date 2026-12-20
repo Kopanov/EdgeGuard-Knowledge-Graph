@@ -151,7 +151,65 @@ def test_gc_t6_2d_9108_a_record_without_its_report_node_reads_amber(session):
     assert link_tlp.level_of(param.get("alienvault_otx:p-9108", "white")) not in link_tlp.PUBLIC_TLP
 
 
-def test_a_malformed_entry_fails_the_read(session):
-    _item(session, "alienvault_otx", records=["{not json"])
-    with pytest.raises(neo4j.exceptions.Neo4jError):
-        _levels(session)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "{not json",  # apoc.convert.fromJsonMap fails on it
+        '{"r": ["alienvault_otx:x"], "n": 123456789012345678901}',  # an integer APOC cannot hold
+        '{"r": {"nested": 1}}',  # parses, but not of the entry form: skipped too
+    ],
+)
+def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, caplog, bad):
+    """2026-12-19 (S2c, the owner's accepted follow-up b): an entry the read cannot parse no longer fails the levels
+    map. It is skipped and counted (a WARNING with counts only, and the metric), and the refs of the edge that holds it
+    (``source_refs``) read red (owner decision, 2026-12-19: ``LinkLevels.forced``, ``MALFORMED_REF_LEVEL``), even a ref
+    whose report node exists, because the skipped entry's own refs and levels are unknown. A ref without a report node
+    that the edge does not carry stays amber (0.5.3). The edge's other entries are read as before."""
+    import metrics_server
+
+    def counted() -> float:
+        value = metrics_server.REGISTRY.get_sample_value(
+            "edgeguard_link_entries_malformed_total", {"read": "levels map"}
+        )
+        return value or 0.0
+
+    _item(
+        session,
+        "alienvault_otx",
+        source_refs=["alienvault_otx:present"],
+        records=[bad, _record(["alienvault_otx:gone"], a=OTHER_KEY)],
+    )
+    _item(session, "alienvault_otx", records=[_record(["alienvault_otx:present"])], uuid="i-2")
+    before = counted()
+    caplog.set_level("WARNING", logger="link_tlp")
+    if bad.startswith('{"r": {'):
+        # Of the entry form's view only: APOC parses it, so the plain read does not fail and nothing is skipped.
+        levels = _levels(session)
+        assert levels.missing == {"alienvault_otx": ["alienvault_otx:gone"], "cisa_ics": []}
+        assert counted() == before
+        return
+    levels = _levels(session)
+    assert levels.missing == {"alienvault_otx": ["alienvault_otx:gone", "alienvault_otx:present"], "cisa_ics": []}
+    assert levels.forced == ("alienvault_otx:present",)
+    assert levels.as_param()["alienvault_otx:present"] == "red"
+    assert levels.as_param()["alienvault_otx:gone"] == "amber", "a missing ref the edge does not carry: amber"
+    assert counted() == before + 1
+    lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    assert lines == [
+        "[LINK-ENTRIES-MALFORMED] levels map alienvault_otx: 1 record or fact entries skipped (not of the entry "
+        "form); 1 ref(s) of their edges read as red"
+    ]
+    assert "not json" not in lines[0] and "123456789012345678901" not in lines[0], "no entry text in the log"
+
+
+def test_a_failure_that_is_not_an_entry_fails_the_read(session):
+    """The tolerant read is for an entry the plain read cannot parse only: any other failure still fails the read."""
+
+    def run(query: str, params: Dict[str, Any]):
+        if "AS refs" in query and "record_tlps" in query:
+            raise neo4j.exceptions.TransientError("lost the leader")
+        return [dict(r) for r in session.run(query, params)]
+
+    _item(session, "alienvault_otx", records=[_record(["alienvault_otx:gone"])])
+    with pytest.raises(neo4j.exceptions.TransientError):
+        link_tlp.load_link_levels(run)

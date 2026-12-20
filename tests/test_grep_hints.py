@@ -149,8 +149,9 @@ def test_every_grep_hint_of_a_marker_reads_it_as_a_fixed_string():
     without_f = [(path, " ".join(cmd)) for path, cmd in hints if not any(re.fullmatch(r"-\w*F\w*", a) for a in cmd)]
     assert without_f == [], "a bracketed marker is a bracket expression to grep without -F"
     markers = {m.group(0) for _path, cmd in hints for arg in cmd for m in _MARKER.finditer(arg)}
+    # 2026-12-19 (S2c): the run summary no longer counts reports naming several actors (the sync writes no attribution
+    # row; the link compiler's K5 judges them), so no hint names ``[ATTRIBUTION]`` any more.
     assert {
-        "[ATTRIBUTION]",
         "[CURATED]",
         "[ITEM-UNROUTABLE]",
         "[ATTACK-VALUE]",

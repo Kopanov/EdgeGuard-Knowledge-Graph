@@ -18,7 +18,7 @@ Nothing here logs or returns the text of an entry: the rules return defect names
 counts and node uuids only.
 
 Standard library only (``report_records`` imports the standard library only): the acceptance script imports it
-directly, next to ``link_tlp`` (which does not import it).
+directly, next to ``link_tlp`` (which imports ``ENTRY_FORM`` and ``is_entry_parse_error`` from it, 2026-12-19, S2c).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from report_records import tlp_level
 __all__ = [
     "FACT_OPTIONAL_KEYS",
     "FACT_REQUIRED_KEYS",
+    "ENTRY_FORM",
     "LARGE_LIST_ENTRIES",
     "LINK_FACTS",
     "LIST_NAMES",
@@ -42,6 +43,7 @@ __all__ = [
     "RECORD_OPTIONAL_KEYS",
     "RECORD_REQUIRED_KEYS",
     "RECORD_TLPS",
+    "SOURCED_REMOVED_AT",
     "decode",
     "encode",
     "entry_defects",
@@ -49,6 +51,8 @@ __all__ = [
     "fact_identity",
     "fact_inputs",
     "fact_prefix",
+    "has_entry_form",
+    "is_entry_parse_error",
     "is_record_key",
     "is_uuid_key",
     "list_defects",
@@ -63,6 +67,11 @@ __all__ = [
 RECORD_TLPS = "record_tlps"
 LINK_FACTS = "link_facts"
 LIST_NAMES: Tuple[str, ...] = (RECORD_TLPS, LINK_FACTS)
+# 2026-12-19 (S2c; build spec 0.7.2 "nodes whose edge the run deleted", S4-6): the node property a write sets to
+# ``datetime()`` when it deletes one of the node's ``SOURCED_FROM`` edges (an edge its strip left with no entry and no
+# fact: a record moved to another feed, a curated claim withdrawn). A deleted edge leaves no ``updated_at`` to read, so
+# the settle's touched read (``link_compiler.read_touched``) reads this.
+SOURCED_REMOVED_AT = "sourced_removed_at"
 
 # Build spec 0.2.2: the keys of a ``record_tlps`` entry.
 RECORD_REQUIRED_KEYS: Tuple[str, ...] = ("a", "e", "l", "r")
@@ -121,6 +130,52 @@ _KEY_TYPES: Dict[str, Dict[str, str]] = {
 
 _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
+
+
+def _entry_form() -> str:
+    """The pattern of ``ENTRY_FORM``: one JSON object whose values are text, numbers (an integer part of at most 18
+    digits), ``true``, ``false``, ``null`` or lists of those, JSON whitespace between the tokens. Every quantifier is
+    possessive, so a long entry is matched without backtracking and without recursion (Java's regex engine, which
+    Cypher's ``=~`` uses, recurses on a greedy group)."""
+    ws = r"[ \t\n\r]*+"
+    text = r'"[^"\\\x00-\x1f]*+(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*+)*+"'
+    number = r"-?+(?:0|[1-9][0-9]{0,17}+)(?:\.[0-9]++)?+(?:[eE][+-]?+[0-9]++)?+"
+    scalar = f"(?:{text}|{number}|true|false|null)"
+    array = rf"\[{ws}(?:{scalar}(?:{ws},{ws}{scalar})*+)?+{ws}\]"
+    value = f"(?:{scalar}|{array})"
+    member = f"{text}{ws}:{ws}{value}"
+    return rf"{ws}\{{{ws}(?:{member}(?:{ws},{ws}{member})*+)?+{ws}\}}{ws}"
+
+
+# 2026-12-19 (S2c, the owner's accepted follow-up b): the form an entry must have for a whole-graph read of the link
+# compiler to parse it (the levels map, the per-pass reads of K5 and K6). It is a regular expression for Cypher's
+# ``=~`` (Java syntax, passed as the parameter ``$entry_re``, never written into a statement) and for Python's ``re``
+# (3.11 and later read possessive quantifiers): every text it matches is a JSON object ``apoc.convert.fromJsonMap``
+# parses (a nested object, ``NaN`` and an integer of more than 18 digits are left out: APOC parses the first two, so
+# they are skipped although they parse, and fails on the third). ``encode`` writes only such text. A read that meets an
+# entry ``apoc.convert.fromJsonMap`` cannot parse (``is_entry_parse_error``) reads again with the entries of this form
+# only: the others are skipped and counted, and the refs of the edges that hold them read red
+# (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that no such edge
+# carries reads as missing, amber).
+ENTRY_FORM = _entry_form()
+_ENTRY_FORM = re.compile(ENTRY_FORM)
+
+
+def has_entry_form(text: Any) -> bool:
+    """Whether *text* is a string of ``ENTRY_FORM`` (the whole text)."""
+    return isinstance(text, str) and _ENTRY_FORM.fullmatch(text) is not None
+
+
+def is_entry_parse_error(exc: BaseException) -> bool:
+    """Whether *exc* is Neo4j's answer to an entry the statement could not parse or read: ``apoc.convert.fromJsonMap``
+    failed (a procedure call that failed) or a value of the entry had a type the statement could not use (a type
+    error). Read from the error's code and text only; neither is logged."""
+    code = str(getattr(exc, "code", "") or "")
+    return (
+        "fromJsonMap" in str(exc)
+        or code.endswith(".ProcedureCallFailed")
+        or code.startswith("Neo.ClientError.Statement.TypeError")
+    )
 
 
 def encode(obj: Mapping[str, Any]) -> str:

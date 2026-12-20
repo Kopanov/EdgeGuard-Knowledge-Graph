@@ -44,8 +44,10 @@ TYPE_ERROR = "Neo.ClientError.Statement.TypeError"  # terminal
 INDICATOR_BATCH = "MERGE (n:Indicator"
 MALWARE_MERGE = "MERGE (n:Malware"
 SOURCED_FROM_UPSERT = "MERGE (n)-[r:SOURCED_FROM]->(s)"
-ATTRIBUTED_TO_GROUP = "MERGE (m)-[r:ATTRIBUTED_TO]->(a)"
-INDICATES_GROUP = "MERGE (i)-[r:INDICATES]->(m)"
+# 2026-12-19 (S2c): the batch writer has no ATTRIBUTED_TO or INDICATES group any more (the link compiler writes those
+# links); two of its other groups, in the order it runs them, take their place.
+FIRST_GROUP = "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)"
+LAST_GROUP = "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"
 
 
 @pytest.fixture(autouse=True)
@@ -83,15 +85,14 @@ def _indicators(n: int = 3):
 
 
 def _relationships():
-    """Two ATTRIBUTED_TO rows, then one INDICATES row: two groups, run in that order."""
+    """Two actor EMPLOYS_TECHNIQUE rows, then one malware IMPLEMENTS_TECHNIQUE row: two groups, run in that order."""
     return [
-        {"rel_type": "ATTRIBUTED_TO", "from_type": "Malware", "from_key": {"name": "trickbot"},
-         "to_type": "ThreatActor", "to_key": {"name": "wizard spider"}, "match_type": "otx_pulse"},
-        {"rel_type": "ATTRIBUTED_TO", "from_type": "Malware", "from_key": {"name": "emotet"},
-         "to_type": "ThreatActor", "to_key": {"name": "ta542"}, "match_type": "otx_pulse"},
-        {"rel_type": "INDICATES", "from_type": "Indicator",
-         "from_key": {"value": "203.0.113.4", "indicator_type": "ipv4"},
-         "to_type": "Malware", "to_key": {"name": "trickbot"}, "match_type": "otx_pulse"},
+        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "wizard spider"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "otx_pulse"},
+        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "ta542"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1566"}, "match_type": "otx_pulse"},
+        {"rel_type": "IMPLEMENTS_TECHNIQUE", "from_type": "Malware", "from_key": {"name": "trickbot"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "otx_pulse"},
     ]  # fmt: skip
 
 
@@ -461,31 +462,31 @@ class TestRelationshipGroups:
     """``create_misp_relationships_batch``: the groups share one session; each group's error is its own."""
 
     def test_a_deadlock_on_a_middle_group_retries_that_group(self, bolt):
-        server, client = bolt(fail(ATTRIBUTED_TO_GROUP, DEADLOCK))
+        server, client = bolt(fail(FIRST_GROUP, DEADLOCK))
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
         assert (int(result), result.failed) == (3, 0)
-        assert count(server.runs, ATTRIBUTED_TO_GROUP) == 2, "ATTRIBUTED_TO is sent again, not INDICATES"
-        assert count(server.committed, ATTRIBUTED_TO_GROUP) == 1
-        assert count(server.runs, INDICATES_GROUP) == 1
+        assert count(server.runs, FIRST_GROUP) == 2, "the first group is sent again, not the second"
+        assert count(server.committed, FIRST_GROUP) == 1
+        assert count(server.runs, LAST_GROUP) == 1
 
     def test_a_deadlock_on_the_last_group_is_retried(self, bolt):
-        server, client = bolt(fail(INDICATES_GROUP, DEADLOCK))
+        server, client = bolt(fail(LAST_GROUP, DEADLOCK))
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
         assert (int(result), result.failed) == (3, 0)
-        assert count(server.runs, INDICATES_GROUP) == 2
-        assert count(server.committed, INDICATES_GROUP) == 1
+        assert count(server.runs, LAST_GROUP) == 2
+        assert count(server.committed, LAST_GROUP) == 1
 
     def test_a_terminal_error_is_charged_to_its_own_group(self, bolt, caplog):
-        server, client = bolt(fail(ATTRIBUTED_TO_GROUP, TYPE_ERROR))
+        server, client = bolt(fail(FIRST_GROUP, TYPE_ERROR))
         with caplog.at_level(logging.ERROR, logger="neo4j_client"):
             result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (1, 2), "the two ATTRIBUTED_TO rows failed, INDICATES was written"
-        assert count(server.committed, INDICATES_GROUP) == 1
+        assert (int(result), result.failed) == (1, 2), "the two rows of the first group failed, the second was written"
+        assert count(server.committed, LAST_GROUP) == 1
         (line,) = [r.getMessage() for r in caplog.records if "[BATCH-PERMANENT-FAILURE]" in r.getMessage()]
-        assert "ATTRIBUTED_TO (2 rows)" in line
+        assert "EMPLOYS_TECHNIQUE_actor (2 rows)" in line
 
     def test_a_terminal_error_on_the_last_group_is_counted(self, bolt):
-        server, client = bolt(fail(INDICATES_GROUP, TYPE_ERROR))
+        server, client = bolt(fail(LAST_GROUP, TYPE_ERROR))
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
         assert (int(result), result.failed) == (2, 1)
 
@@ -497,7 +498,7 @@ class TestRelationshipGroups:
         assert (int(result), result.failed, result.created) == (3, 0, 2)
 
     def test_a_failed_group_creates_nothing(self, bolt):
-        _server, client = bolt(fail(ATTRIBUTED_TO_GROUP, TYPE_ERROR))
+        _server, client = bolt(fail(FIRST_GROUP, TYPE_ERROR))
         result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
         assert (int(result), result.failed, result.created) == (1, 2, 1)
 

@@ -292,14 +292,15 @@ class TestSyncEdgesNeverDowngrade:
         client, session = _client()
         client.create_misp_relationships_batch(
             [
+                # (2026-12-19, S2c: a sector row; INDICATES to Malware is the link compiler's)
                 {
-                    "rel_type": "INDICATES",
+                    "rel_type": "TARGETS",
                     "from_type": "Indicator",
                     "from_key": {"value": "203.0.113.5", "indicator_type": "ipv4"},
-                    "to_type": "Malware",
-                    "to_key": {"name": "emotet"},
+                    "to_type": "Sector",
+                    "to_key": {"name": "energy"},
                     "confidence": 0.6,
-                    "match_type": "otx_pulse",
+                    "match_type": "otx_industries",
                     "misp_event_id": "7",
                 }
             ],

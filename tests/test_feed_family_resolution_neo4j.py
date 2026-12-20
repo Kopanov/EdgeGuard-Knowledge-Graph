@@ -1,6 +1,10 @@
 """Feed family labels on a real Neo4j with APOC (2026-11-02): ``build_relationships`` step 9 and the acceptance
 checks ``family_indicates_complete`` and ``attack_tool_named_malware``.
 
+2026-12-19 (S2c): the link compiler's K6 (generator ``g9``) writes these links in place of step 9, from the family
+label of an indicator's record (``mf`` in ``SOURCED_FROM.record_tlps``, as the sync writes it beside
+``Indicator.malware_family``); the fixture holds both, and "the step" below is K6's compile.
+
 Step 9 links an indicator to the Malware nodes its feed's family label names. The labels are resolved once per
 run (``family_resolution.resolve_feed_families``) into ``$family_targets``, keyed by the label as stored, and
 the step finds each node by its name. This module stores Malware nodes, Tool nodes and indicators as the 730-day
@@ -38,13 +42,14 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from build_rel_queries import assigned_query  # noqa: E402
 from neo4j import READ_ACCESS  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
-import build_relationships  # noqa: E402
 import family_resolution as fr  # noqa: E402
 import graph_shape_checks as gsc  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
+import link_records  # noqa: E402
 import neo4j_client  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
@@ -110,6 +115,11 @@ def _indicators() -> List[Dict[str, Any]]:
                 "misp_event_ids": ["64"],
             }
         )
+    for n, row in enumerate(rows, 1):
+        event = str(row["misp_event_ids"][0])
+        row["record"] = link_records.record_entry(
+            {"a": f"{event}/{n}", "e": event, "l": "white", "r": row["source_refs"], "mf": row["malware_family"]}
+        )
     return rows
 
 
@@ -128,7 +138,8 @@ CREATE (i:Indicator:{LABEL} {{value: r.value, indicator_type: r.indicator_type, 
         malware_family: r.malware_family, source: r.source}})
 WITH i, r
 MATCH (s:Source:{LABEL} {{source_id: r.source[0]}})
-CREATE (i)-[:SOURCED_FROM {{source: r.source[0], source_refs: r.source_refs, misp_event_ids: r.misp_event_ids}}]->(s)
+CREATE (i)-[:SOURCED_FROM {{source: r.source[0], source_refs: r.source_refs, misp_event_ids: r.misp_event_ids,
+        record_tlps: [r.record]}}]->(s)
 """
 # A node of a placeholder name from before the placeholder list held it, the OTX links of three indicators to the
 # Malware nodes named after the ATT&CK Tool AsyncRAT, and an actor that uses one of them (a link, not an indicator).
@@ -189,21 +200,11 @@ def _rows(driver, statement: str, params: Optional[Dict[str, Any]] = None) -> Li
 
 
 def _step_9(client) -> Dict[str, Any]:
-    stats: Dict[str, Any] = {}
-    params = build_relationships._family_target_params(client)
-    assert params is not None
-    ok = build_relationships._safe_run_batched(
-        client,
-        "Indicator → Malware (family match)",
-        assigned_query("_q9_outer"),
-        assigned_query("_q9_inner"),
-        stats,
-        "indicates_family",
-        skip_query=assigned_query("_q9_skip"),
-        params=params,
-    )
-    assert ok
-    return {"stats": stats, "params": params, "skip": client.run(assigned_query("_q9_skip"), params)[0]["c"]}
+    """K6 compiled (as the build's step 2d runs it); its per-run values with it."""
+    values = link_kinds.read_k6_params(client)
+    result = lc.compile_kind(client, link_kinds.K6, {"link_levels": client.read_link_levels()})
+    assert result.ok, result
+    return {"stats": result.stats, "params": values}
 
 
 def _family_links(driver) -> Dict[tuple, Dict[str, Any]]:
@@ -236,9 +237,10 @@ def test_step_9_links_each_label_to_the_nodes_it_names(client, graph):
     assert links[("0f4bdea083137db9fb14b677d019c8dc6c87f40ab76e46512afbe05bd6a4f76b", "xloader")]["sources"] == [
         "malwarebazaar"
     ]
-    # the outer rows leave the placeholder label out; IClickFix and CobaltStrike-Beacon have no entry
-    assert run["stats"]["indicates_family"] == 8
-    assert run["skip"] == 2
+    # the placeholder label, IClickFix and CobaltStrike-Beacon name no target: no pair
+    assert run["stats"]["pairs"] == 7 and run["stats"]["written"] == 7
+    targets = run["params"]["family_targets"]
+    assert not {"IClickFix", "CobaltStrike-Beacon", "Unknown Loader"} & set(targets)
     # no link of any kind to the OTX spelling, the ambiguous pair or the placeholder node
     others = _rows(
         graph,
@@ -248,7 +250,7 @@ def test_step_9_links_each_label_to_the_nodes_it_names(client, graph):
     )
     assert others == [{"c": 0}]
     # a second run changes nothing
-    _step_9(client)
+    assert _step_9(client)["stats"]["written"] == 0
     assert _family_links(graph) == links
 
 

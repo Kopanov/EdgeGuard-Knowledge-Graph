@@ -1199,8 +1199,9 @@ def _strip_other_item_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             SET {o}.record_tlps = [_rt IN [{kept}] | CASE WHEN size(_rt) = 0 THEN null ELSE _rt END][0]
             SET {recomputed},
                 {o}.updated_at = datetime()
-            WITH {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
+            WITH {node_var}, {o} WHERE {o}.record_tlps IS NULL AND {o}.link_facts IS NULL
             DELETE {o}
+            SET {node_var}.{link_records.SOURCED_REMOVED_AT} = datetime()
         }}"""
 
 
@@ -1260,8 +1261,9 @@ def _strip_other_fact_edges(node_var: str, rel_var: str, prefixes_expr: str, car
             SET {f}.tlp = CASE WHEN {f}.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
                     THEN {_facts_level(f)} ELSE {f}.tlp END,
                 {f}.updated_at = datetime()
-            WITH {f} WHERE {f}.record_tlps IS NULL AND {f}.link_facts IS NULL
+            WITH {node_var}, {f} WHERE {f}.record_tlps IS NULL AND {f}.link_facts IS NULL
             DELETE {f}
+            SET {node_var}.{link_records.SOURCED_REMOVED_AT} = datetime()
         }}"""
 
 
@@ -1297,9 +1299,10 @@ CALL (n, row) {{
     SET _fo.tlp = CASE WHEN _fo.record_tlps IS NULL AND _fsrc.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
             THEN {_facts_level("_fo")} ELSE _fo.tlp END,
         _fo.updated_at = datetime()
-    WITH _fo, _fsrc
+    WITH n, _fo, _fsrc
     WHERE _fo.record_tlps IS NULL AND _fo.link_facts IS NULL AND NOT _fsrc.source_id IN [_g IN row.groups | _g.source]
     DELETE _fo
+    SET n.{link_records.SOURCED_REMOVED_AT} = datetime()
 }}
 CALL (n, row) {{
     UNWIND row.groups AS _g
@@ -3021,6 +3024,16 @@ class _TimeoutDriver:
 # reads and deletes them (``merge_reports_batch``, ``report_node_states``, ``delete_report_nodes``).
 # --------------------------------------------------------------------------- #
 
+# 2026-12-19 (S2c): the session settings of the link compiler's statements (``Neo4jClient.run_strict``): the
+# notifications whose driver log line would print the statement text are turned off, the unrecognised property keys
+# among them (the session's list replaces the driver's, so the deprecation notices are named again).
+COMPILER_SESSION_CONFIG: Dict[str, Any] = {
+    "notifications_disabled_categories": [
+        NotificationDisabledCategory.DEPRECATION,
+        NotificationDisabledCategory.UNRECOGNIZED,
+    ]
+}
+
 # A node write sends at most this many rows, and at most this many bytes of parameters, per statement.
 REPORT_BATCH_ROWS = 100
 REPORT_BATCH_BYTES = 5 * 1024 * 1024
@@ -3699,7 +3712,10 @@ class Neo4jClient:
         error (``run`` would answer a terminal error with no rows, which reads as "no level")."""
         if not self.driver:
             raise RuntimeError("no connection to Neo4j")
-        with self.driver.session() as session:
+        # 2026-12-19 (S2c review): the session settings of the compiler (``COMPILER_SESSION_CONFIG``): the settle and
+        # the build read the map in every pass, and a key or label the graph does not hold yet would log the whole
+        # statement.
+        with self.driver.session(**COMPILER_SESSION_CONFIG) as session:
 
             def _run(query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
                 return [dict(record) for record in session.run(query, params, timeout=NEO4J_READ_TIMEOUT)]
@@ -3726,19 +3742,29 @@ class Neo4jClient:
         health of the link compiler (0.6.1). Raises on any error."""
         return link_tlp.read_report_phase_failed(self._strict_rows)
 
-    def _strict_rows(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    def _strict_rows(
+        self, query: str, params: Optional[Dict[str, Any]] = None, *, session_config: Optional[Dict[str, Any]] = None
+    ) -> List[Dict[str, Any]]:
         """The records of one read, raising on any error (2026-11-29: the settler's reads; ``run`` answers an error
-        with no rows)."""
+        with no rows). 2026-12-19 (S2c review): in the compiler's session settings (``COMPILER_SESSION_CONFIG``) unless
+        *session_config* names others: the settle's and the build's input-health reads (``read_report_phase_failed``,
+        ``report_feed_has_refs``, ``read_link_tlp_changed``) read a key the graph holds only after a failed report phase
+        (``report_phase_failed_at``), and the driver would log each such notification with the statement."""
         if not self.driver:
             raise RuntimeError("no connection to Neo4j")
-        with self.driver.session() as session:
+        with self.driver.session(**(COMPILER_SESSION_CONFIG if session_config is None else session_config)) as session:
             return [dict(record) for record in session.run(query, params or {}, timeout=NEO4J_READ_TIMEOUT)]
 
     def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """The records of one statement, read or write, in its own transaction, raising on any error (2026-12-19, S2a:
         the link compiler's plan, batch and close statements, ``link_compiler``). No retry here: the caller decides
-        (``run`` answers an error with no rows, which a compile would read as "nothing to do")."""
-        return self._strict_rows(query, params)
+        (``run`` answers an error with no rows, which a compile would read as "nothing to do").
+
+        2026-12-19 (S2c): its sessions also turn off the server's ``UNRECOGNIZED`` notifications
+        (``COMPILER_SESSION_CONFIG``): the compiler's statements read property keys a graph may not hold yet
+        (``record_tlps``, ``link_facts``, ``x``), and the driver logs each such notification at WARNING with the whole
+        statement text, which holds the generators (and the deprecation notices stay off, as for the driver)."""
+        return self._strict_rows(query, params, session_config=COMPILER_SESSION_CONFIG)
 
     def read_link_tlp_changed(self) -> List[str]:
         """The refs of the report nodes whose level the settler has not carried to their links yet
@@ -7190,10 +7216,10 @@ class Neo4jClient:
         """
         Create MISP-derived relationships in bulk via UNWIND.
 
-        Null or blank endpoints are skipped. Indicator -> INDICATES -> CVE (2026-10-18, the sync's
-        same-report rows) MATCHes the ``CVE`` node by ``cve_id`` and writes the row's label,
-        confidence and provenance like every other row. 2026-12-19 (S1b): this is the one link writer of the sync;
-        the single-item link writers are gone.
+        Null or blank endpoints are skipped. 2026-12-19 (S1b): this is the one link writer of the sync; the
+        single-item link writers are gone. 2026-12-19 (S2c, build spec S2-6): it writes no link of a kind the link
+        compiler writes (``link_tlp.COMPILED_KINDS``: ``ATTRIBUTED_TO`` Malware->ThreatActor, ``INDICATES``
+        Indicator->Malware and Indicator->CVE); such a row is dropped and counted as a type no group writes.
 
         Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
         and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR
@@ -7235,10 +7261,6 @@ class Neo4jClient:
         actor_employs_rows: List[Dict[str, Any]] = []
         campaign_employs_rows: List[Dict[str, Any]] = []
         implements_rows: List[Dict[str, Any]] = []
-        attr_rows: List[Dict[str, Any]] = []
-        ind_mal_rows: List[Dict[str, Any]] = []
-        # 2026-10-18: Indicator -> CVE named in the same OTX report (``match_type`` ``otx_pulse``)
-        ind_cve_rows: List[Dict[str, Any]] = []
         tgt_ind_rows: List[Dict[str, Any]] = []
         tgt_vuln_rows: List[Dict[str, Any]] = []
         expl_rows: List[Dict[str, Any]] = []
@@ -7424,67 +7446,11 @@ class Neo4jClient:
                         _dropped_rels += 1
                 else:
                     _dropped_rels += 1
-            elif rt == "ATTRIBUTED_TO":
-                mn = nonempty_graph_string(fk.get("name"))
-                an = nonempty_graph_string(tk.get("name"))
-                if mn and an:
-                    attr_rows.append(
-                        {
-                            "malware": mn,
-                            "actor": an,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            # 2026-10: report-scoped edges say what asserted them.
-                            "match_type": rel.get("match_type"),
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
-            elif rt == "INDICATES" and rel.get("to_type") == "Malware":
-                iv = nonempty_graph_string(fk.get("value"))
-                mn = nonempty_graph_string(tk.get("name"))
-                if iv and mn:
-                    ind_mal_rows.append(
-                        {
-                            "value": iv,
-                            "malware": mn,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            # 2026-10: report-scoped edges say what asserted them.
-                            "match_type": rel.get("match_type"),
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
-            elif rt == "INDICATES" and rel.get("to_type") == "CVE":
-                # 2026-10-18: the indicator and the CVE are named in the same report (the sync's
-                # report-scoped build). The CVE node is MATCHed by its key, never created here.
-                iv = nonempty_graph_string(fk.get("value"))
-                cid = normalize_cve_id_for_graph(tk.get("cve_id"))
-                if iv and cid:
-                    ind_cve_rows.append(
-                        {
-                            "value": iv,
-                            "cve_id": cid,
-                            "source": row_source,
-                            "source_refs": row_refs,
-                            "confidence": conf,
-                            "misp_event_id": mev,
-                            "tlp": row_tlp,
-                            "kind": row_kind,
-                            "match_type": rel.get("match_type"),
-                        }
-                    )
-                else:
-                    _dropped_rels += 1
+            elif (rt, from_type, to_type) in link_tlp.COMPILED_KINDS:
+                # 2026-12-19 (S2c, build spec S2-6): the link compiler writes these kinds (``link_kinds``); the sync
+                # sends no row of them, so a row that arrives is counted and dropped as a type no group writes.
+                unknown_key = f"{rt}/{to_type}"
+                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
             elif rt == "TARGETS":
                 # Canonical: Indicator → Sector. PR #33 round 12 split the
                 # Vulnerability→Sector path off into a separate ``AFFECTS``
@@ -7740,29 +7706,6 @@ class Neo4jClient:
         MATCH (tool:Tool {{mitre_id: row.entity}})
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
         {_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)")}
-        """
-        q_attr = f"""
-        UNWIND $rows AS row
-        MATCH (m:Malware)
-        WHERE (m.name = row.malware OR row.malware IN coalesce(m.aliases, []))
-        MATCH (a:ThreatActor)
-        WHERE (a.name = row.actor OR row.actor IN coalesce(a.aliases, []))
-        {_set_clause("m", "a", "MERGE (m)-[r:ATTRIBUTED_TO]->(a)", kind=("ATTRIBUTED_TO", "Malware", "ThreatActor"))}
-        """
-        q_ind_mal = f"""
-        UNWIND $rows AS row
-        MATCH (i:Indicator {{value: row.value}})
-        MATCH (m:Malware)
-        WHERE (m.name = row.malware OR row.malware IN coalesce(m.aliases, []))
-        {_set_clause("i", "m", "MERGE (i)-[r:INDICATES]->(m)", kind=("INDICATES", "Indicator", "Malware"))}
-        """
-        # 2026-10-18: Indicator -> CVE named in the same report. Both ends are MATCHed (the CVE by
-        # ``cve_id``, its key); only the link is MERGEd, so the link never creates a CVE node.
-        q_ind_cve = f"""
-        UNWIND $rows AS row
-        MATCH (i:Indicator {{value: row.value}})
-        MATCH (c:CVE {{cve_id: row.cve_id}})
-        {_set_clause("i", "c", "MERGE (i)-[r:INDICATES]->(c)", kind=("INDICATES", "Indicator", "CVE"))}
         """
         q_tgt_ind = f"""
         UNWIND $rows AS row
@@ -8024,15 +7967,6 @@ class Neo4jClient:
                 query_pause()
             _run_rows(session, "IMPLEMENTS_TECHNIQUE_tool", q_tool_implements, tool_impl_rows)
             if tool_impl_rows:
-                query_pause()
-            _run_rows(session, "ATTRIBUTED_TO", q_attr, attr_rows)
-            if attr_rows:
-                query_pause()
-            _run_rows(session, "INDICATES_malware", q_ind_mal, ind_mal_rows)
-            if ind_mal_rows:
-                query_pause()
-            _run_rows(session, "INDICATES_cve", q_ind_cve, ind_cve_rows)
-            if ind_cve_rows:
                 query_pause()
             _run_rows(session, "TARGETS_indicator", q_tgt_ind, tgt_ind_rows)
             if tgt_vuln_rows:

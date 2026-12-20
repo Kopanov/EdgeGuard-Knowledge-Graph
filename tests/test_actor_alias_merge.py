@@ -95,6 +95,9 @@ def _fake_client(candidate_rows, *, apply_exc=None, restamped=0, candidate_exc=N
         if _is_citation_query(query):
             result.__iter__ = lambda s: iter([])
             return result
+        if "AS _mc_id" in query:  # 2026-12-19 (S2c): the close of the compiled kinds' own links (none here)
+            result.__iter__ = lambda s: iter([])
+            return result
         if _is_apply_query(query):
             if apply_exc is not None:
                 raise apply_exc
@@ -315,6 +318,8 @@ class TestMergeBehaviour:
             if _is_candidate_query(q)
             else "cite"
             if _is_citation_query(q)
+            else "close"
+            if "AS _mc_id" in q
             else "apply"
             if _is_apply_query(q)
             else "normalise"
@@ -326,15 +331,18 @@ class TestMergeBehaviour:
         # list (APOC stores equal merged values as one string — 11 actors held ``zone`` as a
         # string on the 730-day graph). 2026-11-28: the read of the report links the batch moves
         # comes first, with the merge statement's own groups and guards' parameters.
-        assert kinds == ["cand", "cite", "apply", "restamp", "restamp", "normalise"]
+        # 2026-12-19 (S2c, build spec S2-14): the close of the compiled kinds' own links runs right before the merge,
+        # with the merge statement's own groups and guards' parameters.
+        assert kinds == ["cand", "cite", "close", "apply", "restamp", "restamp", "normalise"]
         cite_q, cite_kw = calls[1]
-        assert cite_kw["groups"] == calls[2][1]["groups"] and cite_kw["mitre_source"] == "mitre_attck"
-        assert calls[2][1]["report_citations"] == {}, "no report link moves: nothing to cite"
-        norm_q, norm_kw = calls[5]
+        assert cite_kw["groups"] == calls[3][1]["groups"] and cite_kw["mitre_source"] == "mitre_attck"
+        assert calls[2][1]["groups"] == calls[3][1]["groups"] and calls[2][1]["mitre_source"] == "mitre_attck"
+        assert calls[3][1]["report_citations"] == {}, "no report link moves: nothing to cite"
+        norm_q, norm_kw = calls[6]
         assert norm_kw["canonicals"] == ["apt29", "mustang panda"]
         assert "ELSE [c.zone] END" in norm_q and "ELSE [r.sources] END" in norm_q
-        out_q, out_kw = calls[3]
-        in_q, in_kw = calls[4]
+        out_q, out_kw = calls[4]
+        in_q, in_kw = calls[5]
         assert "-[r]->()" in out_q and "SET r.src_uuid = c.uuid" in out_q
         assert "<-[r]-()" in in_q and "SET r.trg_uuid = c.uuid" in in_q
         assert out_kw["canonicals"] == ["apt29", "mustang panda"]

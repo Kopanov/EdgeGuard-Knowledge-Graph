@@ -108,41 +108,27 @@ class TestIndicatorCanonicalizationInBatchDispatch:
         return client
 
     def test_indicates_malware_row_has_canonicalized_value(self):
-        """INDICATES Indicator→Malware: mixed-case SHA256 must be
-        lowercased in the row ``value`` field before reaching the
-        MATCH query."""
+        """2026-12-19 (S2c): INDICATES Indicator→Malware is the link compiler's (K6, from the indicator's records,
+        matched by the node, not a row); the batch writer's other Indicator row, EXPLOITS to a CVE, carries the
+        canonical value (mixed-case SHA256 lowercased before the MATCH)."""
         client = self._make_client()
 
         relationships = [
             {
-                "rel_type": "INDICATES",
+                "rel_type": "EXPLOITS",
                 "from_type": "Indicator",
                 "from_key": {"indicator_type": "sha256", "value": "DEADBEEF" * 8},
-                "to_type": "Malware",
-                "to_key": {"name": "Mimikatz"},
+                "to_type": "CVE",
+                "to_key": {"cve_id": "CVE-2024-0001"},
                 "confidence": 0.7,
                 "misp_event_id": "42",
+                "match_type": "cve_tag",
             }
         ]
         client.create_misp_relationships_batch(relationships, source_id="nvd")
-
-        # Find the rows captured for the INDICATES Indicator→Malware query.
-        ind_mal_rows = []
-        for query, rows in self._captured_rows:
-            if "INDICATES" in query and "Malware" in query and "i:Indicator" in query:
-                ind_mal_rows.extend(rows)
-
-        assert ind_mal_rows, (
-            f"expected rows captured for INDICATES Ind→Mal; got queries: {[q[:80] for q, _ in self._captured_rows]}"
-        )
-        row = ind_mal_rows[0]
-        # Value must be lowercased (SHA256 is a case-insensitive indicator type)
-        assert row["value"] == ("deadbeef" * 8), (
-            f"PR-M3a §5-MD-C1: Indicator value in INDICATES row must be "
-            f"canonicalized (lowercased for SHA256); got {row['value']!r}"
-        )
-        # Malware name must be lowercased too (name labels are case-insensitive per schema)
-        assert row["malware"] == "mimikatz", f"Malware name must be canonicalized (lowercase); got {row['malware']!r}"
+        rows = [r for query, batch in self._captured_rows if "EXPLOITS" in query for r in batch]
+        assert rows, f"expected EXPLOITS rows; got queries: {[q[:80] for q, _ in self._captured_rows]}"
+        assert {r["value"] for r in rows} == {"deadbeef" * 8}
 
     def test_targets_sector_row_has_canonicalized_value(self):
         """TARGETS Indicator→Sector: mixed-case IPv4 stays canonical

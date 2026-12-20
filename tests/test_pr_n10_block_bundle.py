@@ -171,15 +171,15 @@ class TestFix1PlaceholderNameReject:
         assert "_safe_run_batched(" not in block and "m.attributed_to" not in block
 
     def test_q9_outer_filters_placeholder_malware_family(self):
-        src = (SRC / "build_relationships.py").read_text()
-        q9_start = _link(src, "9")
-        q10_start = _link(src, "10")
-        block = src[q9_start:q10_start]
-        # The outer must include the NOT IN filter
-        q9_outer_idx = block.find("_q9_outer")
-        q9_outer_end = block.find("_q9_inner", q9_outer_idx)
-        outer = block[q9_outer_idx:q9_outer_end]
-        assert "NOT toLower(trim(i.malware_family)) IN" in outer, "Q9 outer must filter placeholder malware_family"
+        """Since 2026-12-19 (S2c) step 9 is the link compiler's g9 (K6): it links a record's family label only to the
+        nodes ``$family_targets`` names for it (no other Malware look-up), so a placeholder label, which the
+        resolver never maps (next test), links nothing."""
+        import link_compiler as lc
+        import link_kinds as lk
+
+        body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
+        assert body.count("MATCH (e:Malware") == 1
+        assert "MATCH (e:Malware {name: _k6g_name})" in body and "$family_targets[" in body
 
     def test_q9_never_targets_a_placeholder_malware_name(self):
         """Since 2026-11-02 Q9 links only the nodes ``$family_targets`` names, and the resolver that builds the
@@ -202,16 +202,10 @@ class TestFix1PlaceholderNameReject:
         assert resolution.unresolved == ["Unknown_Malware"]
 
     def test_q9_skip_mirrors_outer_filter(self):
+        """Step 9's skip statement went with the step (2026-12-19, S2c): the link compiler counts, per pass, the start
+        nodes it visited and the pairs it stated (``[LINK-COMPILE]``)."""
         src = (SRC / "build_relationships.py").read_text()
-        q9_start = _link(src, "9")
-        q10_start = _link(src, "10")
-        block = src[q9_start:q10_start]
-        q9_skip_idx = block.find("_q9_skip")
-        next_assignment_idx = block.find("_safe_run_batched", q9_skip_idx)
-        skip = block[q9_skip_idx:next_assignment_idx]
-        # The skip counts the outer statement's rows (placeholder labels left out) without a map entry
-        assert "NOT toLower(trim(i.malware_family)) IN" in skip
-        assert "size(coalesce($family_targets[i.malware_family], [])) = 0" in skip
+        assert "_q9_skip" not in src and "_q9_outer" not in src
 
 
 # ===========================================================================

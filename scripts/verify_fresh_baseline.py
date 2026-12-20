@@ -277,7 +277,8 @@ from campaign_evidence import (  # noqa: E402
 )
 from canonical_threat_actors import (  # noqa: E402
     ATTRIBUTION_CHECK_QUERY,
-    INDICATOR_MARKED_REPORTS_QUERY,
+    INDICATOR_MARKED_RECORDS_QUERY,
+    INDICATOR_MARKED_RECORDS_TOLERANT_QUERY,
     OTX_REPORT_REF_PREFIX,
     REPORT_ACTORS_QUERY,
     REPORT_ATTRIBUTION_FEEDS,
@@ -638,6 +639,18 @@ def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, A
     return rows[0] if rows else {}
 
 
+def _marked_records() -> Dict[str, Any]:
+    """Check 13b's several-actor marks (2026-12-19, S2c review): ``INDICATOR_MARKED_RECORDS_QUERY``, the read the link
+    compiler's K5 makes; when it fails on an entry it cannot parse, the same read over the entries of
+    ``link_records.ENTRY_FORM`` only (the compiler skips such an entry the same way, follow-up b)."""
+    try:
+        return _one(INDICATOR_MARKED_RECORDS_QUERY)
+    except Exception as exc:  # noqa: BLE001 - only a parse error is read again
+        if not link_records.is_entry_parse_error(exc):
+            raise
+    return _one(INDICATOR_MARKED_RECORDS_TOLERANT_QUERY, {"entry_re": link_records.ENTRY_FORM})
+
+
 def _shared_malware_rule(setting: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Checks 13c, 13d and 13f (2026-11-06): the parameters and the report detail of the shared-malware
     rule. Each campaign is judged with the list of shared malware its build recorded on it
@@ -732,6 +745,20 @@ _N_ZONES = _as_list("n.zone")
 # 2026-10-18: the feeds whose TARGETS statement is ``otx_industries`` (the table: ``alienvault_otx``).
 _OTX_INDUSTRIES_FEEDS = sorted(f for f, label in STATEMENT_LABELS["TARGETS"].items() if label == OTX_INDUSTRIES)
 _TARGETS_START = "(n:Indicator OR n:ThreatActor OR n:Malware)"
+
+
+# Check 10a6 (``indicator_cve_links_are_same_report``): the Indicator -> CVE links, their label and the OTX report each
+# cites. 2026-12-19 (S2c, build spec S2-11): a report that is not open is cited as the key of a ``restricted_refs``
+# entry, so the report a link cites is read from both lists (``link_tlp.cited_refs``). A module constant, so a live
+# test runs the same statement.
+INDICATOR_CVE_LINKS_QUERY = (
+    "MATCH (i:Indicator)-[r:INDICATES]->(c:CVE) "
+    "WITH r, c, i, " + link_tlp.cited_refs("r") + " AS refs "
+    "RETURN count(r) AS indicator_cve_links, count(DISTINCT c) AS cves, count(DISTINCT i) AS indicators, "
+    "sum(CASE WHEN r.match_type = 'otx_pulse' THEN 0 ELSE 1 END) AS not_otx_pulse, "
+    "sum(CASE WHEN any(x IN refs WHERE toString(x) STARTS WITH 'alienvault_otx:') THEN 0 ELSE 1 END) "
+    "AS without_otx_report"
+)
 
 
 def _sector_evidence_checks(
@@ -1985,7 +2012,9 @@ def link_level_verdicts(
     17z2 ``source_refs_name_open_records_only``: no ``source_refs`` entry names a record that is not open (a missing
     ref counts as amber), a claim that is not open, or a key that is also in ``restricted_refs``.
     18a ``restricted_lists_well_formed``: every entry parses and is at amber, amber+strict or red; an R entry of a feed
-    with report nodes is at its node's level; one entry per key; no key in both lists; no empty list stored;
+    with report nodes is not more open than its node's level (2026-12-19, S2c, owner decision: an equal or stricter
+    entry passes, as the compiler raises a report join to the level of the record that carries it; 18e judges the
+    exact levels of the compiled kinds); one entry per key; no key in both lists; no empty list stored;
     ``restricted_event_ids`` only with ``restricted_refs`` and at most 200; ``claim_tlps`` entries parse, at a known
     level, one per key.
     18b ``curated_claim_levels`` (feed links; a campaign link carries its evidence's curated sources, not claims):
@@ -3174,20 +3203,15 @@ def run_checks(
         },
     )
 
-    # 10a6. Indicators and CVEs named in the same OTX report (2026-10-18): the sync links them as
+    # 10a6. Indicators and CVEs named in the same OTX report (2026-10-18): the link compiler links them as
     #       ``(Indicator)-[:INDICATES]->(CVE)`` with ``match_type`` ``otx_pulse`` and the report as
-    #       ``alienvault_otx:<pulse id>`` in ``source_refs``. Informational: how many links, CVEs and
-    #       indicators, and how many INDICATES links from an indicator reach a node that is neither a
-    #       Malware nor a CVE (no writer creates one). Mandatory: no such CVE link is unlabelled, labelled
-    #       otherwise or without an OTX report (the link says "named in the same report", nothing else);
-    #       not judged while there is none.
-    r = _one(
-        "MATCH (i:Indicator)-[r:INDICATES]->(c:CVE) "
-        "WITH r, c, i, " + _as_list("r.source_refs") + " AS refs "
-        "RETURN count(r) AS indicator_cve_links, count(DISTINCT c) AS cves, count(DISTINCT i) AS indicators, "
-        "sum(CASE WHEN r.match_type = 'otx_pulse' THEN 0 ELSE 1 END) AS not_otx_pulse, "
-        "sum(CASE WHEN any(x IN refs WHERE x STARTS WITH 'alienvault_otx:') THEN 0 ELSE 1 END) AS without_otx_report"
-    )
+    #       ``alienvault_otx:<pulse id>`` in ``source_refs``, or (2026-12-19, S2c, build spec S2-11) as the
+    #       key of a ``restricted_refs`` entry when the report is not open (``INDICATOR_CVE_LINKS_QUERY``).
+    #       Informational: how many links, CVEs and indicators, and how many INDICATES links from an indicator
+    #       reach a node that is neither a Malware nor a CVE (no writer creates one). Mandatory: no such CVE
+    #       link is unlabelled, labelled otherwise or without an OTX report (the link says "named in the same
+    #       report", nothing else); not judged while there is none.
+    r = _one(INDICATOR_CVE_LINKS_QUERY)
     r.update(
         _one(
             "MATCH (:Indicator)-[r:INDICATES]->(x) WHERE NOT x:Malware AND NOT x:CVE "
@@ -3456,11 +3480,15 @@ def run_checks(
     # 13b. Attribution from a source report (2026-10): an OTX pulse that names several actors (the
     #      aliases of one actor count as one, canonical reference) attributes no malware, so no
     #      same-pulse attribution rests only on such pulses, unless another feed asserts it too, and
-    #      none names one in its provenance (build_relationships step 2d removes and trims them).
-    #      The pulses naming several actors are step 2d's: those whose actor nodes are several actors
-    #      (2026-11-30, build spec L4-3: the actors a report links at any level, and the pulses on the
+    #      none names one in its provenance (the link compiler, at step 2d and the settle, leaves such pulses out of K5).
+    #      2026-12-19 (S2c, build spec S2-11): every EdgeGuard ATTRIBUTED_TO link is judged, with the
+    #      pulses of both lists (``ATTRIBUTION_CHECK_QUERY``), and a missing count fails the check.
+    #      The pulses naming several actors are the compiler's (K5, 0.5.5): those whose actor nodes are several
+    #      actors (2026-11-30, build spec L4-3: the actors a report links at any level, and the pulses on the
     #      actors' OTX ``SOURCED_FROM`` edges; ``REPORT_ACTORS_QUERY``) and those the OTX collector marked on
-    #      indicators (``several_actor_reports``).
+    #      indicators (``several_actor_reports``), read from the ``sa`` of the Indicator OTX record entries
+    #      (``INDICATOR_MARKED_RECORDS_QUERY``, 2026-12-19, S2c review, build spec S2-3.1): the node list
+    #      ``several_actor_pulses`` only grows, so a mark a later record withdrew would fail a correct link.
     #      Informational without the reference (the aliases of one actor cannot be told apart), without
     #      a same-pulse attribution, and when neither an actor records a pulse nor an indicator a mark:
     #      a pass there would be vacuous.
@@ -3470,7 +3498,7 @@ def run_checks(
         actor_reference = None
         reference_error = str(exc)
     report_actors = _one(REPORT_ACTORS_QUERY)
-    marked = _one(INDICATOR_MARKED_REPORTS_QUERY)
+    marked = _marked_records()
     several = several_actor_reports(report_actors.get("reports") or [], marked.get("pulses") or [], actor_reference)
     r = _one(
         ATTRIBUTION_CHECK_QUERY,
@@ -3492,7 +3520,8 @@ def run_checks(
         attribution_ok = None
     else:
         r["reference"] = actor_reference.version
-        attribution_ok = not r.get("resting_on_several_actor_reports") and not r.get("naming_several_actor_reports")
+        # 2026-12-19 (S2c, GC-C1): a count the query did not return fails the check (``== 0``, not falsy).
+        attribution_ok = r.get("resting_on_several_actor_reports") == 0 and r.get("naming_several_actor_reports") == 0
     rep.add("attribution_from_single_actor_reports", attribution_ok, r)
 
     # 13c-13f (2026-11-06): the shared malware (``campaign_evidence``): an indicator of a malware that

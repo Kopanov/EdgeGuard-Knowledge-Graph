@@ -1059,7 +1059,8 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in {link_compiler.own_count_statement(k) for k in specs}:
         return [{"own": 0}]
     if s == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
-        return [{"pulses": [], "indicators": 0}]
+        # Shared with check 13b (2026-12-19, S2c review: it reads the records' marks too).
+        return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
         return []
     return None
@@ -1822,8 +1823,6 @@ _SYNC_ROWS = [
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, False),
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, True),
         ("IMPLEMENTS_TECHNIQUE", _TOOL, _TECH, False),
-        ("ATTRIBUTED_TO", _MALWARE, ("ThreatActor", {"name": "ta542"}), False),
-        ("INDICATES", _IND, _MALWARE, False),
         ("TARGETS", _IND, ("Sector", {"name": "energy"}), False),
         ("AFFECTS", _CVE, ("Sector", {"name": "energy"}), False),
         ("EXPLOITS", _IND, _CVE, False),
@@ -2104,14 +2103,13 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 19 of the 20 steps send a statement: step 2 runs none (no writer produces Malware.attributed_to)
-        assert len(by_writer["build_relationships"]) == 19
+        # 16 statements: step 2 runs none (no writer produces Malware.attributed_to); 2026-12-19 (S2c) steps 2d, 9 and
+        # 9b are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 16
         assert merged["build_relationships"] >= {"IN_TACTIC", "SUBTECHNIQUE_OF", "USES_TECHNIQUE", "TARGETS"}
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
-            "ATTRIBUTED_TO",
-            "INDICATES",
             "TARGETS",
             "AFFECTS",
             "EXPLOITS",
@@ -2134,11 +2132,31 @@ class TestContractIsWhatTheWritersWrite:
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
         guaranteed = {t: frozenset.intersection(*sets) for t, sets in per_type.items()}
-        contract = {t: frozenset(props) for t, props in vfb.REL_PROVENANCE_CONTRACT.items()}
+        # 2026-12-19 (S2c): the types only the link compiler writes are checked apart
+        # (``test_the_compiled_kinds_write_the_contract``)
+        import link_tlp
+
+        compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS}
+        contract = {t: frozenset(p) for t, p in vfb.REL_PROVENANCE_CONTRACT.items() if t not in compiled}
         assert set(contract) <= set(guaranteed), f"no writer found for {set(contract) - set(guaranteed)}"
         assert {t: guaranteed[t] for t in contract} == contract
         # The fixture the check tests run on is the same table.
-        assert {t: guaranteed[t] for t in _WRITTEN_BY_TYPE} == _WRITTEN_BY_TYPE
+        assert {t: guaranteed[t] for t in _WRITTEN_BY_TYPE if t not in compiled} == {
+            t: v for t, v in _WRITTEN_BY_TYPE.items() if t not in compiled
+        }
+
+    def test_the_compiled_kinds_write_the_contract(self, vfb):
+        """2026-12-19 (S2c): the link compiler writes ATTRIBUTED_TO Malware -> ThreatActor and INDICATES Indicator ->
+        Malware / CVE (K5-K7) as one map of derived fields (``SET _lc_r += _lc_w``), which carries every property the
+        contract names for the type."""
+        import link_compiler
+        import link_tlp
+
+        for kind in link_tlp.COMPILED_KINDS:
+            rel_type = kind[0]
+            assert set(vfb.REL_PROVENANCE_CONTRACT[rel_type]) <= set(link_tlp.DERIVED_FIELDS), kind
+            statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+            assert f"[_lc_r:{rel_type}" in statement and "SET _lc_r += _lc_w" in statement
 
     def test_every_relationship_row_of_the_sync_states_its_evidence(self):
         # ``match_type`` is assigned by the batch writer as ``coalesce(row.match_type, r.match_type)``:
@@ -2152,7 +2170,8 @@ class TestContractIsWhatTheWritersWrite:
             if isinstance(node, ast.Dict)
             and any(isinstance(k, ast.Constant) and k.value == "rel_type" for k in node.keys)
         ]
-        assert len(rows) >= 12
+        # 2026-12-19 (S2c): 9 since the report rows (INDICATES, ATTRIBUTED_TO) left the builder
+        assert len(rows) >= 9
         assert all("match_type" in keys for keys in rows)
 
 
@@ -2356,6 +2375,28 @@ class TestAttributionFromSingleActorReports:
         assert seen["params"]["feeds"] == ["alienvault_otx", "otx_pulse"]
         assert _check(rep, "campaign_malware_has_evidence")["ok"] is True
 
+    def test_the_marks_are_read_from_the_records_not_the_node_list(self, vfb, monkeypatch):
+        """2026-12-19 (S2c review, build spec S2-3.1): check 13b reads the ``sa`` of the Indicator OTX record entries,
+        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. An entry it
+        cannot parse is skipped: the read is made again over the entries of the entry form."""
+        import canonical_threat_actors
+        import link_records
+
+        seen: List[str] = []
+
+        def post(st, params=None, timeout=180):
+            seen.append(st)
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
+                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`: Caused by: bad entry")
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_TOLERANT_QUERY:
+                assert params == {"entry_re": link_records.ENTRY_FORM}
+                return [{"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}]
+            return _healthy_rows(st, params or {})
+
+        monkeypatch.setattr(vfb, "_post", post)
+        assert vfb._marked_records() == {"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}
+        assert not any("several_actor_pulses" in st for st in seen)
+
     def test_the_pulses_are_step_2ds_union_of_the_actor_nodes_and_the_indicator_marks(self, vfb, monkeypatch):
         """2026-10: the set is the one step 2d uses (``canonical_threat_actors.several_actor_reports``).
         A pulse marked only on indicators counts; a mark is the collector's judgement, taken as it is,
@@ -2366,7 +2407,7 @@ class TestAttributionFromSingleActorReports:
         marks = ["6a189defc88ad66cd0a9d87d", " 6a4fdf500b5e6dffde939998 "]
 
         def marked(st, rows):
-            if st == canonical_threat_actors.INDICATOR_MARKED_REPORTS_QUERY:
+            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
                 seen["read"] = True
                 return [{"pulses": marks, "indicators": 3}]
             return rows
@@ -2422,11 +2463,13 @@ class TestAttributionFromSingleActorReports:
 
     def test_no_pulse_recorded_on_any_actor_and_no_mark_is_informational(self, vfb, monkeypatch):
         # Nothing to judge: a pass would be vacuous.
+        import canonical_threat_actors
+
         def unrecorded(marks):
             def override(st, rows):
                 if "WITH pid, collect(DISTINCT name) AS names" in st:  # REPORT_ACTORS_QUERY
                     return [{"reports": [], "pulses": 0}]
-                if "UNWIND i.several_actor_pulses AS pid" in st:
+                if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
                     return [{"pulses": marks, "indicators": len(marks)}]
                 return rows
 
@@ -2451,6 +2494,19 @@ class TestAttributionFromSingleActorReports:
         c = _check(rep, "attribution_from_single_actor_reports")
         assert c["ok"] is None and c["mandatory"] is True and rep.failed == []
         assert c["detail"]["links"] == 0
+
+    @pytest.mark.parametrize("column", ["resting_on_several_actor_reports", "naming_several_actor_reports"])
+    def test_a_missing_count_fails(self, vfb, monkeypatch, column):
+        """2026-12-19 (S2c, GC-C1): the verdict is ``== 0`` on both counts, so a count the statement did not return
+        (null) fails the check instead of reading as zero."""
+
+        def override(st, rows):
+            if "AS resting_on_several_actor_reports" in st:
+                return [dict(rows[0], **{column: None})]
+            return rows
+
+        rep = _run(vfb, monkeypatch, override=override)
+        assert _check(rep, "attribution_from_single_actor_reports")["ok"] is False
 
     def test_no_malware_member_is_informational(self, vfb, monkeypatch):
         rep = _run(
@@ -2478,7 +2534,11 @@ class TestAttributionFromSingleActorReports:
         # The statement is shared with the Neo4j integration module, which runs it on a real graph.
         assert seen["attribution"] == canonical_threat_actors.ATTRIBUTION_CHECK_QUERY
         assert canonical_threat_actors.attribution_reports_cypher("r") in seen["attribution"]
-        assert "WHERE r.match_type = 'otx_pulse' AND r.edgeguard_managed = true" in seen["attribution"]
+        # 2026-12-19 (S2c, build spec S2-11, GAP-16): every EdgeGuard attribution is judged (no match_type gate),
+        # with the pulses of both lists and the feeds of restricted entries.
+        assert "WHERE r.edgeguard_managed = true WITH r" in seen["attribution"]
+        assert "match_type" not in seen["attribution"]
+        assert "r.restricted_refs" in seen["attribution"]
         assert "THEN r.sources ELSE [r.sources] END WHERE s IN $feeds)" in seen["attribution"]
         # 2026-10-16: the membership check reads the builder's evidence definition: either link, each
         # in the direction its claim is made, between the member and the campaign's actor.
@@ -3825,8 +3885,11 @@ class TestIndicatorCveReportLinks:
         _run(vfb, monkeypatch, override=capture)
         links, others = seen
         assert links.startswith("MATCH (i:Indicator)-[r:INDICATES]->(c:CVE)")
-        assert "r.match_type = 'otx_pulse'" in links and "x STARTS WITH 'alienvault_otx:'" in links
-        assert "apoc.meta.cypher.type(r.source_refs)" in links, "a scalar source_refs is read as a list"
+        assert "r.match_type = 'otx_pulse'" in links and "toString(x) STARTS WITH 'alienvault_otx:'" in links
+        assert "valueType(r.source_refs)" in links, "a scalar source_refs is read as a list"
+        # 2026-12-19 (S2c, build spec S2-11, GC-R4): a report that is not open is the key of a restricted entry.
+        assert links == " ".join(vfb.INDICATOR_CVE_LINKS_QUERY.split())
+        assert "valueType(r.restricted_refs)" in links
         assert "WHERE NOT x:Malware AND NOT x:CVE" in others
 
     def test_informational_other_targets_never_fail(self, vfb, monkeypatch):

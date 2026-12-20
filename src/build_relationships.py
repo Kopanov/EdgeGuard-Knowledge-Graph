@@ -9,7 +9,7 @@ to prevent false positives (e.g., "APT" matching "AP").
 
 import os
 import sys
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, NamedTuple, Optional, Set, Tuple
 
 # Add src to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,7 +30,9 @@ from query_pause import query_pause
 # Embed the rejected set as a Cypher literal list so Q2/Q9 also filter
 # at query time. Sorted for stable generated Cypher across Python runs
 # (frozenset iteration order is implementation-defined). Since 2026-11-02 step 2
-# (Q2) runs no query, so Q9 is the step that reads the list.
+# (Q2) runs no query, and since 2026-12-19 (S2c) Q9 is compiled by the link compiler (``link_kinds``, which reads
+# ``node_identity._REJECTED_PLACEHOLDER_NAMES`` as a parameter): no statement here reads the list; it stays for the
+# tests that pin its escaping.
 #
 # PR-N10 follow-up (cursor-bugbot 2026-04-21, Low): escape ``"`` and
 # ``\`` in each entry before embedding into the double-quoted Cypher
@@ -56,8 +58,8 @@ _PLACEHOLDER_NAMES_CYPHER_LIST = (
 
 
 # Canonical cap on the per-edge ``r.misp_event_ids[]`` fan-out, applied symmetrically to every
-# forward-write site (through ``relationship_provenance.MAX_EVENT_IDS_PER_EDGE`` and the step 2d
-# intersection), so the same logical edge carries the same event list whichever step writes it.
+# forward-write site (through ``relationship_provenance.MAX_EVENT_IDS_PER_EDGE``), so the same logical edge
+# carries the same event list whichever step writes it.
 # Referenced via f-string substitution rather than hardcoded, so a change needs one line.
 CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 
@@ -83,34 +85,16 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
 from attack_revoked import technique_successors as _technique_successors  # noqa: E402
-from attack_software_names import CYPHER_FOLDED_FAMILIES_READ as _FOLDED_FAMILIES_READ  # noqa: E402
-from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX as _SOFTWARE_ID_SUFFIX  # noqa: E402
-from attack_software_names import cypher_family_name_variants as _family_name_variants  # noqa: E402
-from attack_software_names import folded_family_names as _folded_family_names  # noqa: E402
 from canonical_threat_actors import (  # noqa: E402
-    INDICATOR_MARKED_REPORTS_QUERY,
     OTX_REPORT_REF_PREFIX,
-    REPORT_ACTORS_QUERY,
-    REPORT_ATTRIBUTION_FEEDS,
-    CanonicalReference,
-    ReferenceUnavailable,
-    attribution_reports_cypher,
-    canonical_actor_names,
-    load_canonical_reference,
 )
-from canonical_threat_actors import several_actor_reports as _several_actor_reports  # noqa: E402
-from family_resolution import CYPHER_FEED_FAMILIES_READ as _FEED_FAMILIES_READ  # noqa: E402
-from family_resolution import CYPHER_MALWARE_NAMES_READ as _MALWARE_NAMES_READ  # noqa: E402
-from family_resolution import resolve_feed_families as _resolve_feed_families  # noqa: E402
 from relationship_provenance import MITRE_FEEDS as _MITRE_FEEDS  # noqa: E402
 from relationship_provenance import OTX_FEEDS as _OTX_FEEDS  # noqa: E402
 from relationship_provenance import PROV_VARS as _PROV_VARS  # noqa: E402
 from relationship_provenance import SPLIT_VARS as _SPLIT_VARS  # noqa: E402
 from relationship_provenance import as_list as _as_list  # noqa: E402
 from relationship_provenance import attribute_tlp_set as _attribute_tlp_set  # noqa: E402
-from relationship_provenance import capped_event_ids as _capped_event_ids  # noqa: E402
 from relationship_provenance import entry_key as _entry_key  # noqa: E402
-from relationship_provenance import family_feeds as _family_feeds  # noqa: E402
 from relationship_provenance import link_tlp_set as _link_tlp_set  # noqa: E402
 from relationship_provenance import node_feeds as _node_feeds  # noqa: E402
 from relationship_provenance import open_view_set as _open_view_set  # noqa: E402
@@ -128,17 +112,9 @@ from sector_evidence import label_set as _sector_label_set  # noqa: E402
 from sector_evidence import label_with as _sector_label_with  # noqa: E402
 from source_registry import CURATED_OTHER_LABEL, curated_label_for  # noqa: E402
 
-# ATT&CK software ids in family names (2026-10): OTX pulses name families as the MISP ATT&CK galaxy
-# does, "Cobalt Strike - S0154". The collectors and the sync now name the Malware node by the base
-# name, but indicators written before carry the suffixed names in ``pulse_malware_families`` /
-# ``pulse_malware_actor_pairs``, and a graph built before holds a twin node of that name until the
-# enrichment job ``merge_malware_attack_twins`` folds it. Steps 9b and 2d therefore look a family up
-# by its name as given and by its name without the id, each through the names that job folded into a
-# node (``_family_name_variants``, ``attack_software_names.cypher_family_name_variants``): once
-# "agenttesla" is folded into the ATT&CK node "agent tesla", no node of that name exists, and a later
-# pulse that names the family is a MISP cross-event duplicate whose indicators would find no node.
-# The pattern and the map travel as the ``$software_id_suffix`` / ``$folded_families`` parameters, so
-# the statements, wrapped in single quotes for ``apoc.periodic.iterate``, need no escaped backslashes.
+# MITRE's feed id (the ``Source`` node of the ATT&CK records). The family-name lookups of the former steps 9b and 2d
+# (an ATT&CK software id in a family name, the names the twin merge folded) moved to the link compiler with those
+# steps (2026-12-19, S2c; ``link_kinds``).
 _MITRE_SOURCE_ID = "mitre_attck"
 
 
@@ -218,71 +194,6 @@ def _revoked_ids_step(client) -> str:
             failed = True
     logger.info("[ATTACK-REVOKED-IDS] set %d, removed %d (map %s)", set_total, removed_total, revoked.version)
     return "failed" if failed else "ok"
-
-
-def _software_id_params(client) -> Dict[str, Any]:
-    """``$software_id_suffix`` and ``$folded_families`` of steps 9b and 2d (2026-10).
-
-    The map is read once per run from the ``merged_from`` lists of the ``Malware`` nodes
-    (``attack_software_names.folded_family_names``). A failed read is an empty map: the steps then
-    look families up by name only, as before the twin merge, and the run goes on."""
-    try:
-        rows = client.run(_FOLDED_FAMILIES_READ, parameters={"mitre_source": _MITRE_SOURCE_ID})
-        folded = _folded_family_names(row for row in rows or [] if isinstance(row, dict))
-    except Exception as e:
-        logger.warning("[LINK] folded Malware names unavailable (%s): steps 9b / 2d look families up by name", e)
-        folded = {}
-    if folded:
-        logger.info("[LINK] %d folded Malware name(s) resolve to the node they were merged into", len(folded))
-    return {"software_id_suffix": _SOFTWARE_ID_SUFFIX, "folded_families": folded}
-
-
-def _family_target_params(client) -> Optional[Dict[str, Any]]:
-    """``$family_targets`` of step 9 (2026-11-02): the Malware node names each feed family label names.
-
-    Read once, when the step starts: the distinct ``Indicator.malware_family`` labels and the names and
-    aliases of the Malware nodes, resolved by ``family_resolution.resolve_feed_families``. A label whose
-    name without separators several nodes carry is linked to the one ATT&CK node among them when every
-    other is OTX-only (logged at INFO); any other such label is logged as a warning and linked to none.
-    ``None`` when a read raises: the step is not run and counts as failed (an empty map would link
-    nothing)."""
-    try:
-        rows = client.run(_FEED_FAMILIES_READ) or []
-        labels = {row.get("family"): row.get("indicators") for row in rows if isinstance(row, dict)}
-        nodes = [row for row in client.run(_MALWARE_NAMES_READ) or [] if isinstance(row, dict)]
-        resolution = _resolve_feed_families(list(labels), nodes)
-    except Exception as e:
-        logger.error("[LINK] step 9: feed family labels or Malware names unreadable (%s): step 9 not run", e)
-        return None
-    logger.info(
-        "[LINK] step 9: %d feed family label(s) name a Malware node (%d by the name without separators: %s); "
-        "%d name none; %d placeholder label(s)",
-        len(resolution.targets),
-        len(resolution.separator_free_matches),
-        ", ".join(f"{label} -> {node}" for label, node in sorted(resolution.separator_free_matches.items())),
-        len(resolution.unresolved),
-        len(resolution.placeholders),
-    )
-    for label, passed_over in sorted(resolution.attack_preferred.items()):
-        logger.info(
-            "[LINK] step 9: family %r (%s indicators): without separators it is the name of %d Malware nodes; "
-            "linked to the ATT&CK node %s, not to the OTX-only %s",
-            label,
-            labels.get(label),
-            len(passed_over) + 1,
-            resolution.separator_free_matches.get(label),
-            ", ".join(passed_over),
-        )
-    for label, names in sorted(resolution.ambiguous.items()):
-        logger.warning(
-            "[LINK] step 9: family %r (%s indicators): without separators it is the name of %d Malware nodes "
-            "(%s); linked to none",
-            label,
-            labels.get(label),
-            len(names),
-            ", ".join(names),
-        )
-    return {"family_targets": resolution.targets}
 
 
 def _cited_set(var: str) -> str:
@@ -1037,7 +948,7 @@ def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
 # (``link_tlp.OTX_NODE_LISTS_JUDGED``, build spec 0.1 and O-7: its refs keep their write level), the step writes no list:
 # every node keeps the lists it has, and a WARNING counts them with up to 5 uuids (fix review, 2026-11-30). Only a node
 # whose lists change is written, with ``last_updated`` (the cloud delta reads it). It runs before step 2d, whose
-# ``_shared`` reads ``pulse_ids``. Counts and node uuids only in the log.
+# ATTRIBUTED_TO pair table reads ``pulse_ids`` (``link_kinds``). Counts and node uuids only in the log.
 _NODE_LIST_LABELS: Tuple[str, ...] = link_tlp.OTX_NODE_LIST_LABELS
 _NODE_LIST_STEP: Dict[str, str] = {
     label: f"{label} node lists (pulse_ids, reported_techniques from the report links)" for label in _NODE_LIST_LABELS
@@ -1244,11 +1155,10 @@ def _record_created(stats: dict, stat_key: str, created: Any, partial: bool) -> 
         stats.partial.add(stat_key)
 
 
-# Step 2d's removals and trims change existing links; their outer rows are not counted in ``outer_rows``.
-# 2026-11-30 (build spec L2-5): so are the removals and strips of steps 5b and 6b, and their held and refused counts.
+# The removals and strips of steps 5b and 6b change existing links (2026-11-30, build spec L2-5), as do their held and
+# refused counts; their outer rows are not counted in ``outer_rows``.
 _NOT_LINK_STEPS = frozenset(
-    {"attributed_to_several_actor_pulses_removed", "attributed_to_several_actor_pulses_trimmed"}
-    | {
+    {
         f"{prefix}_{key}"
         for prefix in ("employs_technique", "malware_implements_technique")
         for key in ("otx_removed", "otx_stripped", "removal_held_nodes", "removal_refused")
@@ -1260,8 +1170,8 @@ def _summary_counts(stats: dict) -> Tuple[int, int, str]:
     """``(relationships_created, outer_rows, per_query)`` of the ``[BUILD_RELATIONSHIPS SUMMARY]`` line.
 
     ``relationships_created`` adds up the relationships the steps' statements created; ``outer_rows``
-    the outer rows of the link steps (the removals and trims of step 2d are not links and are left
-    out, as before). ``per_query`` names each step as ``key=<outer rows>/<created>``, ``-`` for a
+    the outer rows of the link steps (the removals and strips of steps 5b and 6b are not links and are left
+    out). ``per_query`` names each step as ``key=<outer rows>/<created>``, ``-`` for a
     created count APOC did not report, and ``[PARTIAL]`` after a step whose created count includes
     rolled-back batches."""
     created: Dict[str, int] = getattr(stats, "created", {})
@@ -1645,117 +1555,34 @@ def _safe_run_batched(
         return False
 
 
-# 2026-10: an OTX pulse that names several actors does not say which of its malware families is whose,
-# so no malware is attributed to an actor from it (the sync applies the same rule,
-# ``run_misp_to_neo4j._build_cross_item_relationships``). Which pulses those are, and the pulses a link
-# rests on: ``canonical_threat_actors`` (the aliases of one actor count as one actor).
+def _compile_kinds_step(client, link_levels: link_tlp.LinkLevels, stats: dict) -> int:
+    """Step 2d (2026-12-19, S2c, build spec S2-9): ``link_compiler.compile_kind`` for each kind of
+    ``link_tlp.COMPILED_KINDS`` (Malware → ThreatActor ATTRIBUTED_TO, Indicator → Malware INDICATES, Indicator → CVE
+    INDICATES, in that order) over every start node, with the levels map; input health comes from the graph (the
+    last report phase's result). The outer rows and created links go to *stats* under the kind's key
+    (``link_compiler.record_step_stats``). Returns the kinds that failed (a refused removal, a failed batch, plan or
+    close); a kind that fails does not stop the next. A client without strict reads (``run_strict``: a test double of
+    ``Neo4jClient``) compiles nothing, as the sync's settle skips it."""
+    import link_compiler
 
-
-def _load_actor_reference() -> Optional[CanonicalReference]:
-    """The canonical threat-actor reference, or ``None`` (one warning) when it is unavailable."""
-    try:
-        reference = load_canonical_reference()
-    except ReferenceUnavailable as exc:
-        logger.warning(
-            "[ATTRIBUTION] canonical reference unavailable (%s): a pulse's actors are told apart by name, "
-            "and no attribution is removed",
-            exc,
-        )
-        return None
-    return reference
-
-
-def _reports_naming_several_actors(client, reference: Optional[CanonicalReference]) -> List[str]:
-    """The OTX pulse ids that name several actors (sorted): those whose actor nodes are several actors
-    after resolution (2026-11-30, build spec L4-3: the actors a report links with ``REPORTS_ACTOR`` at every level,
-    and the pulses on the actors' OTX ``SOURCED_FROM`` edges; ``REPORT_ACTORS_QUERY``), and (2026-10) those the OTX collector
-    marked on indicators (``canonical_threat_actors.several_actor_reports``). Only counts are logged. Raises when either
-    read fails
-    (``Neo4jClient.run`` answers ``[]`` on a terminal error, and each query always answers one row):
-    step 2d then neither links nor removes anything."""
-    rows = client.run(REPORT_ACTORS_QUERY)
-    if not rows:
-        raise RuntimeError("the actors' pulses could not be read")
-    marked = client.run(INDICATOR_MARKED_REPORTS_QUERY)
-    if not marked:
-        raise RuntimeError("the pulses marked on indicators could not be read")
-    marked_pulses = marked[0].get("pulses") or []
-    several = _several_actor_reports(rows[0].get("reports") or [], marked_pulses, reference)
-    logger.info(
-        "  [ATTRIBUTION] %d pulse(s) name several actors (%d marked on %d indicator(s) by the OTX collector)",
-        len(several),
-        len(marked_pulses),
-        marked[0].get("indicators") or 0,
-    )
-    return several
-
-
-def _attribution_params(several_actor_reports: List[str], reference: Optional[CanonicalReference]) -> dict:
-    """The parameters of the step 2d statements: the pulses naming several actors (as pulse ids and as
-    ``source_refs`` entries), the OTX ``source_refs`` prefix, the feeds whose same-pulse attributions
-    step 2d may remove, and the reference's synonyms (name key -> canonical key)."""
-    return {
-        "several_actor_reports": list(several_actor_reports),
-        "several_actor_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several_actor_reports],
-        "otx_ref_prefix": OTX_REPORT_REF_PREFIX,
-        "report_feeds": list(REPORT_ATTRIBUTION_FEEDS),
-        "canonical_actor_names": canonical_actor_names(reference),
-    }
-
-
-# Step 2d, second part (2026-10): the same-pulse attributions resting only on pulses that name several
-# actors are removed (a graph built before the rule holds them), unless another feed asserts the link
-# too; such pulses are then dropped from the provenance of the links that remain. A link's pulses are
-# its OTX ``source_refs`` (``canonical_threat_actors.attribution_reports_cypher``); 2026-11-02: the
-# dropped ``report_ids`` property is no longer read or written.
-_q2d_remove_outer = (
-    "MATCH (:Malware)-[r:ATTRIBUTED_TO]->(:ThreatActor) "
-    'WHERE r.match_type = "otx_pulse" AND r.edgeguard_managed = true '
-    "WITH r, " + attribution_reports_cypher("r") + " AS reports "
-    "WHERE size(reports) > 0 AND all(p IN reports WHERE p IN $several_actor_reports) "
-    "AND all(s IN " + _as_list("r.sources") + " WHERE s IN $report_feeds) "
-    "RETURN r"
-)
-_q2d_remove_inner = "WITH $r AS r DELETE r"
-_q2d_trim_outer = (
-    "MATCH (:Malware)-[r:ATTRIBUTED_TO]->(:ThreatActor) "
-    'WHERE r.match_type = "otx_pulse" AND r.edgeguard_managed = true '
-    "AND any(x IN " + _as_list("r.source_refs") + " WHERE x IN $several_actor_refs) "
-    "RETURN r"
-)
-# A list stored as a plain string (the actor alias merge's APOC ``combine`` before its normalising
-# statement) is trimmed as a one-entry list and written back as a list.
-_q2d_trim_inner = (
-    "WITH $r AS r "
-    "SET r.source_refs = CASE WHEN r.source_refs IS NULL THEN null "
-    "ELSE [x IN " + _as_list("r.source_refs") + " WHERE NOT x IN $several_actor_refs] END"
-)
-
-
-def _remove_several_actor_attributions(client, stats: dict, params: dict) -> bool:
-    """Remove, then trim (step 2d). The trim runs only after a complete removal: trimmed first, or
-    after a partly failed removal, a link resting only on such pulses would keep no pulse to be judged
-    by and could never be removed. Returns False when a statement failed; the next run repeats both
-    (each is idempotent)."""
-    if not _safe_run_batched(
-        client,
-        "Malware → ThreatActor (same pulse): removed, resting on pulses naming several actors",
-        _q2d_remove_outer,
-        _q2d_remove_inner,
-        stats,
-        "attributed_to_several_actor_pulses_removed",
-        params=params,
-    ):
-        return False
-    return _safe_run_batched(
-        client,
-        "Malware → ThreatActor (same pulse): pulses naming several actors dropped from provenance",
-        _q2d_trim_outer,
-        _q2d_trim_inner,
-        stats,
-        "attributed_to_several_actor_pulses_trimmed",
-        params=params,
-    )
+    if not callable(getattr(client, "run_strict", None)):
+        logger.info("[LINK] 2d/20 the link compiler's kinds: the client has no strict reads; not compiled")
+        return 0
+    failed = 0
+    for kind in link_tlp.COMPILED_KINDS:
+        label = link_tlp.kind_label(kind)
+        logger.info("[LINK] 2d/20 %s (link compiler)...", label)
+        try:
+            spec = link_compiler.get_kind(kind)
+            result = link_compiler.compile_kind(client, spec, {"link_levels": link_levels}, pass_name="build")
+        except Exception as e:  # noqa: BLE001 - named by its type; the next kind still runs
+            logger.error("  [FAIL] %s: %s", label, type(e).__name__)
+            failed += 1
+            continue
+        link_compiler.record_step_stats(stats, spec, result)
+        if not result.ok:
+            failed += 1
+    return failed
 
 
 def build_relationships():
@@ -1779,9 +1606,6 @@ def build_relationships():
     # 2026-10: ``$revoked`` for the steps that MATCH a Technique by id (5, 6, 8, 10).
     # A missing or invalid map is an empty map: ids are matched as given, the run goes on.
     revoked_params = {**link_params, "revoked": _technique_successors()}
-    # 2026-10: ``$software_id_suffix`` / ``$folded_families`` for the steps that look a Malware node up
-    # by a pulse's family name (2d, 9b).
-    software_id_params = {**link_params, **_software_id_params(client)}
     # 2026-11-28: MITRE's nodes name the ids ATT&CK revoked in favour of theirs (``revoked_ids``), from the same map.
     try:
         revoked_ids_status = _revoked_ids_step(client)
@@ -1862,8 +1686,8 @@ def build_relationships():
         # and no collector fills it there. On the 730-day baseline of 2026-11-01 the database had no
         # such property key; the step matched 0 rows and Neo4j logged 3 UnknownPropertyKeyWarnings on
         # every run. The slot keeps its number so the other steps and the /20 count stay as they are;
-        # the attributions EdgeGuard writes come from the sync (same OTX pulse, attribute tags) and
-        # step 2d. Branch 3 of the former statement (an actor's name among the malware's aliases) was
+        # the attributions EdgeGuard writes come from the link compiler (step 2d and the sync's settle: the
+        # report links, the OTX records' pairs, the attribute tags). Branch 3 of the former statement (an actor's name among the malware's aliases) was
         # removed in 2026-06 (Red-Team BLOCK #19) as an attribution-forgery vector once aliases
         # round-trip from MISP; a statement for this step must not bring it back.
         logger.info(
@@ -1950,118 +1774,16 @@ def build_relationships():
             failures += 1
         query_pause()
 
-        # 2d. Malware → ThreatActor (ATTRIBUTED_TO) — pairs named by the SAME OTX pulse, carried on the
-        # pulse's indicators as "family::adversary" strings (see 9b for why the indicator carries them).
-        # 2026-10: a pulse that names several actors attributes nothing (``canonical_threat_actors``).
-        # The OTX collector writes pairs only for a pulse whose adversaries are one actor, as
-        # "family::adversary::pulse"; the pulse is the link's provenance. A pair written before carries
-        # no pulse: it is linked only when a pulse naming both ends names one actor, or when no such
-        # pulse is recorded on the nodes, and such pulses are left out of its provenance. The adversary
-        # also finds its canonical actor (a name the actor alias merge folded away). Links an earlier
-        # run made from pulses naming several actors are removed, and such pulses are dropped from the
-        # provenance of links that a pulse naming one actor supports
-        # (``_remove_several_actor_attributions``). The pulses naming several actors are those whose
-        # actor nodes are several actors and (2026-10) those the OTX collector marked on indicators
-        # (``Indicator.several_actor_pulses``, judged with the canonical reference): MISP does not push
-        # an actor it already holds again, so the nodes miss a pulse edited to name several actors after
-        # its pairs were written. Nor an IOC: the mark of such a pulse reaches the graph through its new
-        # IOCs only; MISPWriter adds no mark to a stored copy (MISP keeps what the sources said), so a
-        # pulse whose IOCs MISP all holds stays unmarked (a known limit).
-        # Bugbot on PR #145: two flat lists unioned across pulses on a shared IOC would cross-link a
-        # family from pulse A with an actor from pulse B — the exact cross-report attribution this work
-        # replaces; the pair encoding keeps the same-pulse guarantee. Report-scoped evidence:
-        # ``otx_pulse`` 0.6, ON CREATE only — an ``exact`` (Q2) or ``mitre_explicit`` attribution is never
-        # downgraded. Actor and malware names are canonical lower-case merge keys (indexed lookups).
-        logger.info("[LINK] 2d/20 Malware → ThreatActor (named in the same OTX pulse)...")
-        actor_reference = _load_actor_reference()
-        try:
-            several_actor_reports = _reports_naming_several_actors(client, actor_reference)
-        except Exception as e:
-            several_actor_reports = None
-            logger.error(
-                "  [FAIL] Malware → ThreatActor (same pulse): pulses naming several actors not readable "
-                "(%s: %s); step skipped",
-                type(e).__name__,
-                e,
-            )
-        attribution_params = {**link_params, **_attribution_params(several_actor_reports or [], actor_reference)}
-        _q2d_outer = (
-            "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_actor_pairs, [])) > 0 "
-            "UNWIND i.pulse_malware_actor_pairs AS pair RETURN DISTINCT pair"
-        )
-        # 2026-10: the family by its name as given and without an ATT&CK software id, each through
-        # the names the twin merge folded (see ``_family_name_variants``): pairs written before name
-        # "Cobalt Strike - S0154".
-        _q2d_inner = (
-            # 2026-10: a pair is "family::adversary::pulse" (the OTX collector writes pairs only for a
-            # pulse whose adversaries are one actor) or, written before, "family::adversary".
-            'WITH $pair AS pair WITH split(pair, "::") AS parts WHERE size(parts) IN [2, 3] '
-            "WITH toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
-            '     CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
-            "UNWIND " + _family_name_variants("family") + " AS fname WITH fname, aname, pid "
-            f'WHERE fname <> "" AND aname <> "" AND NOT fname IN {_PLACEHOLDER_NAMES_CYPHER_LIST} '
-            f"AND NOT aname IN {_PLACEHOLDER_NAMES_CYPHER_LIST} "
-            "AND (pid IS NULL OR NOT pid IN $several_actor_reports) "
-            # The adversary as named or, when the alias merge has folded that name away, its
-            # canonical actor: one node, so a pair is judged by the pulses of the node it links.
-            "MATCH (m:Malware {name: fname}) "
-            "OPTIONAL MATCH (_named:ThreatActor {name: aname}) "
-            "OPTIONAL MATCH (_canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
-            "WITH m, pid, coalesce(_named, _canonical) AS a WHERE a IS NOT NULL "
-            # A pair without a pulse: the pulses naming both ends; not only pulses naming several actors.
-            # 2026-11-30 (build spec L4-4): the nodes' ``pulse_ids``, which step 1c sets from the open reports that
-            # name each node.
-            "WITH m, a, pid, [p IN "
-            + _as_list("m.pulse_ids")
-            + " WHERE p IN "
-            + _as_list("a.pulse_ids")
-            + "] AS _shared "
-            "WHERE pid IS NOT NULL OR size(_shared) = 0 OR any(p IN _shared WHERE NOT p IN $several_actor_reports) "
-            # Provenance: the pair's pulse; for a pair without one, the OTX pulses (and MISP events) that
-            # listed BOTH ends — the intersection of the two nodes' OTX ``SOURCED_FROM`` records, empty
-            # when a later pulse's malware / actor attributes were de-duplicated away (the link still
-            # names the feed).
-            'WITH m, a, pid, [(m)-[_msf:SOURCED_FROM]->(:Source {source_id: "alienvault_otx"}) | _msf] AS _msfs, '
-            '     [(a)-[_asf:SOURCED_FROM]->(:Source {source_id: "alienvault_otx"}) | _asf] AS _asfs '
-            "WITH m, a, pid, "
-            "     reduce(_acc = [], _x IN _msfs | _acc + coalesce(_x.source_refs, [])) AS _mrefs, "
-            "     reduce(_acc = [], _x IN _asfs | _acc + coalesce(_x.source_refs, [])) AS _arefs, "
-            "     reduce(_acc = [], _x IN _msfs | _acc + coalesce(_x.misp_event_ids, [])) AS _mevents, "
-            "     reduce(_acc = [], _x IN _asfs | _acc + coalesce(_x.misp_event_ids, [])) AS _aevents "
-            "WITH m, a, " + _OTX_FEEDS + " AS _feeds, "
-            "     CASE WHEN pid IS NOT NULL THEN [$otx_ref_prefix + pid] "
-            "     ELSE [_x IN _mrefs WHERE _x IN _arefs AND NOT _x IN $several_actor_refs] END AS _prov_refs, "
-            # 2026-12-19 (S1b, build spec S1-6): the fixed cap rule of every other event list, not arrival order.
-            "     "
-            + _capped_event_ids("[_x IN _mevents WHERE _x IN _aevents]", CRITICAL_MAX_EVENT_IDS_PER_EDGE)
-            + " AS _prov_events "
-            "MERGE (m)-[r:ATTRIBUTED_TO]->(a) "
-            'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_pulse", r.created_at = datetime() '
-            "SET r.updated_at = datetime(), r.edgeguard_managed = true, "
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, m.uuid), r.trg_uuid = coalesce(r.trg_uuid, a.uuid)"
-        )
-        # Step 2d counts once in ``failures``, whichever of its parts failed (the pulses not readable,
-        # the link, the removal of the attributions a pulse naming several actors gave).
-        step_2d_ok = several_actor_reports is not None
-        if several_actor_reports is not None:
-            step_2d_ok = _safe_run_batched(
-                client,
-                "Malware → ThreatActor (same pulse)",
-                _q2d_outer,
-                _q2d_inner,
-                stats,
-                "attributed_to_pulse",
-                params={**attribution_params, **software_id_params},
-            )
-            # Never without the reference: it must not remove a link because the aliases of one actor
-            # count as several. Never after a failed link statement either: a pair in a failed batch
-            # could have given the link a pulse naming one actor (the next run repeats both).
-            if step_2d_ok and several_actor_reports and actor_reference is not None:
-                step_2d_ok = _remove_several_actor_attributions(client, stats, attribution_params)
-            query_pause()
-        if not step_2d_ok:
-            failures += 1
+        # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9): Malware → ThreatActor
+        # (ATTRIBUTED_TO), Indicator → Malware (INDICATES) and Indicator → CVE (INDICATES), in that order, after
+        # step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
+        # links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the levels
+        # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
+        # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
+        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label) and
+        # step 9b (the pulse's families). Each kind that fails counts once in ``failures``.
+        failures += _compile_kinds_step(client, link_levels, stats)
+        query_pause()
 
         # 3a. Indicator → Vulnerability (EXPLOITS) — exact CVE match (indexed)
         logger.info("[LINK] 3a/20 Indicator → Vulnerability (exact CVE match)...")
@@ -2162,11 +1884,9 @@ def build_relationships():
         # EdgeGuard MISP events are per-source, per-day buckets, so sharing an
         # event id never meant the source asserted a link: it produced 158,823
         # INDICATES edges at confidence 0.5 (96% of all INDICATES) with some
-        # indicators "indicating" 700+ malware. Report-scoped INDICATES edges
-        # (same OTX pulse, ``match_type = "otx_pulse"``) are now written by the
-        # MISP→Neo4j sync (``run_misp_to_neo4j._build_cross_item_relationships``);
-        # source-asserted family matches stay in Q9 below. Do not re-add an
-        # event-level pairing here.
+        # indicators "indicating" 700+ malware. INDICATES edges are written by the
+        # link compiler (2026-12-19, S2c: step 2d and the sync's settle, from the report links,
+        # the records and the facts). Do not re-add an event-level pairing here.
 
         # 5. ThreatActor → Technique (EMPLOYS_TECHNIQUE) — explicit ATT&CK
         # uses_techniques list. Attribution semantics: "who uses this TTP".
@@ -2361,145 +2081,10 @@ def build_relationships():
             failures += 1
         query_pause()
 
-        # 9. Indicator → Malware (INDICATES) — the family a feed labelled the indicator with
-        # (``i.malware_family``: ThreatFox, MalwareBazaar, Feodo Tracker). 2026-11-02: the Malware nodes a
-        # label names are decided once per run in Python (``family_resolution.resolve_feed_families``: the
-        # name or an alias, stripped and lower-cased; only when that finds none, the name without
-        # whitespace, hyphens, underscores and dots, and only when exactly one node has it, or, 2026-11-08,
-        # when one of the nodes that have it carries an ATT&CK id and every other is OTX-only) and passed as
-        # ``$family_targets``, keyed by the label as stored, so the statement compares nothing itself and
-        # finds each node by its indexed name. Before, every indicator compared its label with every
-        # Malware node (about 5 minutes on the 730-day graph), and "SalatStealer" never reached the node
-        # "salat stealer". The outer statement leaves out blank and placeholder labels; the skip statement
-        # counts the indicators whose label names no node.
-        logger.info("[LINK] 9/20 Indicator → Malware (malware_family match)...")
-        # PR-N8 R1 Bugbot LOW: outer now uses ``size(trim(...)) > 0``
-        # so whitespace-only values (e.g. ``"   "``) are rejected.
-        # PR-N10 defense-in-depth: drop Indicators whose malware_family
-        # canonicalizes to a placeholder (e.g. "unknown", "Unknown
-        # malware", "N/A"). See node_identity._REJECTED_PLACEHOLDER_NAMES
-        # for the full list. The merge-time reject in neo4j_client.
-        # merge_malware blocks the primary vector at ingest; this
-        # defense catches legacy indicators already in the graph AND
-        # placeholder values on Indicator.malware_family that come from
-        # collector default fallbacks (vt_collector.py:425,
-        # global_feed_collector.py:322, misp_collector.py:403). The resolver
-        # never maps a placeholder label, nor to a node whose name is one.
-        _q9_outer = (
-            "MATCH (i:Indicator) "
-            "WHERE i.malware_family IS NOT NULL "
-            "AND size(trim(i.malware_family)) > 0 "
-            f"AND NOT toLower(trim(i.malware_family)) IN {_PLACEHOLDER_NAMES_CYPHER_LIST} "
-            "RETURN i"
-        )
-        # Q9 MERGEs an INDICATES edge another step may have written (the sync's same-pulse
-        # ``otx_pulse`` link): its provenance accumulates (``_prov_set``), and the confidence keeps
-        # the maximum, so the 0.8 family match raises a weaker link and never lowers a stronger one.
-        _q9_inner = (
-            "WITH $i AS i "
-            + _prov_with("i", _family_feeds("i"))
-            + "UNWIND coalesce($family_targets[i.malware_family], []) AS mname "
-            "MATCH (m:Malware {name: mname}) "
-            "MERGE (i)-[r:INDICATES]->(m) "
-            "ON CREATE SET r.created_at = datetime() "
-            "SET r.confidence_score = CASE "
-            "       WHEN r.confidence_score IS NULL OR 0.8 > r.confidence_score THEN 0.8 "
-            "       ELSE r.confidence_score "
-            "    END, "
-            '    r.match_type = "malware_family", '
-            "    r.updated_at = datetime(), "
-            "    r.edgeguard_managed = true, "
-            # PR-N26 (cloud-Neo4j audit 2026-04-23): same fix shape as Q4 but
-            # for the malware-family-match path. The malware_family field on
-            # Indicator originates from MISP attribute parsing, so the
-            # resulting INDICATES edge IS MISP-derived. We propagate the
-            # indicator's full event list (superset of true provenance) — see
-            # Q3a comment for the rationale on why superset is acceptable.
-            # PR-N30 Cross-Checker H-2 + M-1 (2026-04-24): filter nulls/
-            # empty strings (matches Path A's require_nonempty_string guard
-            # in neo4j_client.create_misp_relationships_batch) AND cap
-            # fan-out via CRITICAL_MAX_EVENT_IDS_PER_EDGE for symmetric
-            # semantics across the forward-write sites.
-             + _prov_set() + ", r.src_uuid = coalesce(r.src_uuid, i.uuid), "
-            "    r.trg_uuid = coalesce(r.trg_uuid, m.uuid)"
-        )
-        # The outer statement's indicators whose label has no entry in ``$family_targets``: a label that
-        # names no node, or whose name without separators several nodes carry with no ATT&CK node to prefer.
-        _q9_skip = (
-            "MATCH (i:Indicator) WHERE i.malware_family IS NOT NULL "
-            "AND size(trim(i.malware_family)) > 0 "
-            f"AND NOT toLower(trim(i.malware_family)) IN {_PLACEHOLDER_NAMES_CYPHER_LIST} "
-            "AND size(coalesce($family_targets[i.malware_family], [])) = 0 "
-            "RETURN count(i) AS c"
-        )
-        family_params = _family_target_params(client)
-        if family_params is None:
-            failures += 1
-        elif not _safe_run_batched(
-            client,
-            "Indicator → Malware (family match)",
-            _q9_outer,
-            _q9_inner,
-            stats,
-            "indicates_family",
-            skip_query=_q9_skip,
-            params={**link_params, **family_params},
-        ):
-            failures += 1
-        query_pause()
-
-        # 9b. Indicator → Malware (INDICATES) — families named by the OTX pulse(s) that listed the IOC.
-        # 2026-10 (regular-update linking, audit follow-up): the sync pairs an IOC with the malware
-        # named in the same pulse only when both are in the same run. After the baseline a known
-        # family is a cross-event duplicate in MISP (never re-pushed), so a later pulse's IOCs had no
-        # family in their event and got no edge. The names now travel on the indicator
-        # (OTX_META.mf → i.pulse_malware_families) and this step links them to the existing Malware
-        # node. Report-scoped evidence: ``otx_pulse`` 0.6, ON CREATE only, so the IOC-level
-        # ``malware_family`` claim (Q9, 0.8) is never downgraded. Canonical lower-case name only —
-        # never ``m.aliases`` (untrusted, PR-N14). 2026-10: by the name as given and without an
-        # ATT&CK software id, each through the names the twin merge folded (``_family_name_variants``;
-        # ``merged_from`` is written only by the merge jobs), so an indicator written before, which
-        # names "Cobalt Strike - S0154", links the ATT&CK node "cobalt strike", and one that names
-        # "AgentTesla" after "agenttesla" was folded links "agent tesla".
-        logger.info("[LINK] 9b/20 Indicator → Malware (named in the same OTX pulse)...")
-        _q9b_outer = "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 RETURN i"
-        _q9b_inner = (
-            "WITH $i AS i "
-            + _prov_with("i", _OTX_FEEDS)
-            + "UNWIND i.pulse_malware_families AS fam WITH i, "
-            + _PROV_VARS
-            + ", toLower(trim(fam)) AS family "
-            + "UNWIND "
-            + _family_name_variants("family")
-            + " AS fname WITH i, "
-            + _PROV_VARS
-            + ", fname "
-            f'WHERE fname <> "" AND NOT fname IN {_PLACEHOLDER_NAMES_CYPHER_LIST} '
-            "MATCH (m:Malware {name: fname}) "
-            "MERGE (i)-[r:INDICATES]->(m) "
-            'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_pulse", r.created_at = datetime() '
-            "SET r.updated_at = datetime(), r.edgeguard_managed = true, "
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, i.uuid), r.trg_uuid = coalesce(r.trg_uuid, m.uuid)"
-        )
-        _q9b_skip = (
-            "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 "
-            "UNWIND i.pulse_malware_families AS fam WITH toLower(trim(fam)) AS family "
-            "WHERE NOT EXISTS { MATCH (m:Malware) WHERE m.name IN " + _family_name_variants("family") + " } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Indicator → Malware (same pulse)",
-            _q9b_outer,
-            _q9b_inner,
-            stats,
-            "indicates_pulse",
-            skip_query=_q9b_skip,
-            params=software_id_params,
-        ):
-            failures += 1
-        query_pause()
+        # 9 / 9b. Indicator → Malware (INDICATES): 2026-12-19 (S2c), compiled in step 2d (``link_kinds``, the family
+        # label ``mf`` and the pulse's families ``pf`` of the indicators' records). The slots keep their numbers so
+        # the other steps and the /20 count stay as they are.
+        logger.info("[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)")
 
         # 10. Tool → Technique (IMPLEMENTS_TECHNIQUE) — MITRE uses_techniques.
         # Same capability semantics as Malware above; both are "code/tool can

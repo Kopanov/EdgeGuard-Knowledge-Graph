@@ -41,6 +41,8 @@ from neo4j_client import NEO4J_READ_TIMEOUT, _TimeoutSession  # noqa: E402
 WRITE_KINDS = ("apply", "restamp_out", "restamp_in", "normalise")
 # The read of the report links a batch moves (2026-11-28), first in the batch's transaction.
 CITATION_READ = "report_citations"
+# 2026-12-19 (S2c, build spec S2-14): the close of the compiled kinds' own links at the group's nodes, before the merge.
+COMPILED_CLOSE = "compiled_close"
 TRANSIENT = "Neo.TransientError.Transaction.LockClientStopped"
 TIMED_OUT = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
 
@@ -57,6 +59,8 @@ def _batch_kind(query: str) -> Optional[str]:
     """The kind of a statement of a batch's transaction: a write, or the citation read."""
     if "elementId(rep) AS report" in query:
         return CITATION_READ
+    if "AS _mc_id" in query:
+        return COMPILED_CLOSE
     return _write_kind(query)
 
 
@@ -118,6 +122,8 @@ class _Graph:
     def answer(self, kind: str, params: dict) -> _Result:
         if kind == CITATION_READ:
             return _Result(rows=[])  # no report links the duplicates (the report links: the Neo4j tests)
+        if kind == COMPILED_CLOSE:
+            return _Result(rows=[])  # no own link of a compiled kind, nothing to compile (S2-T19: the Neo4j tests)
         if kind == "apply":
             return _Result({"merged": sum(len(g["duplicates"]) for g in params["groups"])})
         if kind in ("restamp_out", "restamp_in"):
@@ -284,7 +290,9 @@ def test_a_batch_is_one_transaction_with_a_transaction_timeout(job):
     assert len(graph.transactions) == 1
     tx = graph.transactions[0]
     assert tx.timeout == float(NEO4J_READ_TIMEOUT), "the timeout is the transaction's"
-    assert [kind for kind, _ in tx.statements] == [CITATION_READ, *WRITE_KINDS], "the citation read comes first"
+    assert [kind for kind, _ in tx.statements] == [CITATION_READ, COMPILED_CLOSE, *WRITE_KINDS], (
+        "the citation read comes first, the close of the compiled kinds' own links right before the merge"
+    )
     (citations,) = [params for kind, params in tx.statements if kind == "apply"]
     assert citations["report_citations"] == {}, "no report link moves: nothing to cite"
     assert all("timeout" not in params for _, params in tx.statements), "on tx.run it is only a query parameter"
@@ -305,7 +313,7 @@ def test_a_failed_batch_does_not_undo_or_add_to_the_counts_of_a_committed_one(jo
 
 
 @pytest.mark.parametrize("job", sorted(JOBS))
-@pytest.mark.parametrize("failing", (CITATION_READ,) + WRITE_KINDS + ("commit",))
+@pytest.mark.parametrize("failing", (CITATION_READ, COMPILED_CLOSE) + WRITE_KINDS + ("commit",))
 def test_a_batch_that_reaches_its_transaction_timeout_is_logged_as_a_timeout(job, failing, caplog):
     """The batch's statements share one transaction timeout. ``_TimeoutSession`` logs
     ``[NEO4J-TIMEOUT]`` only for ``session.run``; the statements of an explicit transaction reach the

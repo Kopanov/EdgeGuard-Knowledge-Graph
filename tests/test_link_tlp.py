@@ -112,8 +112,10 @@ class TestOneRankTable:
                     found.add(node.module.split(".")[0])
             return found - set(sys.stdlib_module_names) - {"__future__"}
 
-        assert top_imports("link_tlp") == {"report_records", "source_registry"}
+        # 2026-12-19 (S2c): link_records (the entry form of follow-up b) joins them; it imports report_records only.
+        assert top_imports("link_tlp") == {"report_records", "source_registry", "link_records"}
         assert top_imports("report_records") == set() and top_imports("source_registry") == set()
+        assert top_imports("link_records") == {"report_records"}
 
     def test_curated_sources_are_re_exported_by_campaign_evidence(self):
         assert campaign_evidence.CURATED_SOURCES is link_tlp.CURATED_SOURCES
@@ -190,6 +192,38 @@ class TestLevelsMap:
             "alienvault_otx:gone": "amber",
         }
         assert link_tlp.MISSING_REFS_QUERIES["cisa_ics"] not in calls, "a feed without report nodes is not read"
+
+    @pytest.mark.parametrize("node_level", [None, "white", "green", "amber", "amber+strict", "red"])
+    def test_a_ref_an_unparsable_entry_forces_reads_red_whatever_its_node(self, node_level):
+        """2026-12-19 (S2c, owner decision): the refs of an item edge that holds an entry the read cannot parse
+        (``forced``) read red, the strictest level, over any stored map level (none, white, green, amber, ...); a
+        missing ref no such edge carries keeps amber (0.5.3)."""
+        forced = "alienvault_otx:f"
+
+        def run(query, params):
+            if query == link_tlp.FEEDS_WITH_NODES_QUERY:
+                return [{"feed": "alienvault_otx", "nodes": 2}, {"feed": "cisa_ics", "nodes": 0}]
+            if query == link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]:
+                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`")
+            if query == link_tlp.MISSING_REFS_TOLERANT_QUERIES["alienvault_otx"]:
+                assert params == {"entry_re": link_tlp.ENTRY_FORM}
+                return [{"refs": ["alienvault_otx:gone"], "malformed": 1, "forced": [forced]}]
+            if query == link_tlp.LEVELS_QUERY:
+                return [] if node_level in (None, "white") else [{"record_ref": forced, "tlp": node_level}]
+            raise AssertionError(query)
+
+        levels = link_tlp.load_link_levels(run)
+        assert levels.forced == (forced,)
+        assert levels.missing == {"alienvault_otx": [forced, "alienvault_otx:gone"]}
+        assert levels.as_param()[forced] == link_tlp.MALFORMED_REF_LEVEL == "red"
+        assert levels.as_param()["alienvault_otx:gone"] == "amber"
+        params = link_tlp.check_link_levels_params(levels, ["SOURCED_FROM"])
+        assert forced in params["restricted_keys"] and params["rank"] == dict(link_tlp.TLP_RANK)
+
+    def test_without_a_forced_ref_as_param_is_unchanged(self):
+        levels = link_tlp.LinkLevels({"alienvault_otx:g": "green"}, {"alienvault_otx": ["alienvault_otx:m"]}, ())
+        assert levels.forced == ()
+        assert levels.as_param() == {"alienvault_otx:g": "green", "alienvault_otx:m": "amber"}
 
     def test_the_statements_project_refs_and_levels_only(self):
         for query in [link_tlp.LEVELS_QUERY, link_tlp.FEEDS_WITH_NODES_QUERY, link_tlp.CHANGED_QUERY]:
@@ -407,27 +441,6 @@ _SYNC_ROWS = [
         "to_key": {"mitre_id": "T1"},
     },
     {
-        "rel_type": "ATTRIBUTED_TO",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "ThreatActor",
-        "to_key": {"name": "a"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Malware",
-        "to_key": {"name": "m"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
         "rel_type": "TARGETS",
         "from_type": "Indicator",
         "from_key": {"value": "x", "indicator_type": "domain"},
@@ -443,6 +456,31 @@ _SYNC_ROWS = [
     },
     {
         "rel_type": "EXPLOITS",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
+]
+# The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
+# for them.
+_COMPILED_ROWS = [
+    {
+        "rel_type": "ATTRIBUTED_TO",
+        "from_type": "Malware",
+        "from_key": {"name": "m"},
+        "to_type": "ThreatActor",
+        "to_key": {"name": "a"},
+    },
+    {
+        "rel_type": "INDICATES",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "Malware",
+        "to_key": {"name": "m"},
+    },
+    {
+        "rel_type": "INDICATES",
         "from_type": "Indicator",
         "from_key": {"value": "x", "indicator_type": "domain"},
         "to_type": "CVE",
@@ -502,7 +540,7 @@ class TestEveryTemplateWritesTheLevels:
         )
         written, captured = _capture(_SYNC_ROWS + curated, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        assert len(captured) == 18, "12 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
+        assert len(captured) == 15, "9 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -511,6 +549,13 @@ class TestEveryTemplateWritesTheLevels:
             assert all(row["kind"] in ("R", "F", "C") and row["tlp"] in KNOWN for row in rows)
             if "_curated" in query or "RETURN count(r) AS matched" in query:
                 assert {row["kind"] for row in rows} == {"C"} and {row["tlp"] for row in rows} == {"amber"}
+
+    def test_the_compiled_kinds_have_no_template(self):
+        """2026-12-19 (S2c, build spec S2-6): a row of a kind the link compiler writes reaches no statement; it is
+        counted as a type no group writes."""
+        written, captured = _capture(_COMPILED_ROWS, link_levels={})
+        assert captured == []
+        assert written.unknown_type == 3 and written.failed == 0
 
     def test_a_curated_group_row_is_c_whatever_it_states(self):
         rows = _curated_claim_rows(
@@ -529,7 +574,7 @@ class TestEveryTemplateWritesTheLevels:
             assert {row["kind"] for row in sent} == {"C"}
 
     def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
-        rows = [dict(_SYNC_ROWS[5], source="threatfox", source_refs=["threatfox:1"])]
+        rows = [dict(_SYNC_ROWS[4], source="threatfox", source_refs=["threatfox:1"])]
         _, captured = _capture(rows)
         assert captured[0][1][0]["tlp"] == "white" and captured[0][1][0]["kind"] == "F"
         _, captured = _capture([dict(rows[0], tlp="tlp:ex")])
@@ -625,9 +670,14 @@ class TestRowLevels:
                 "tlp": "amber",
             },
         ]
+        # 2026-12-19 (S2c): the report rows are gone (the link compiler writes INDICATES); a zone row carries its
+        # item's level and the event's tags.
+        items[0]["zone"] = ["energy"]
+        items[0]["tlp"] = "green"
         rels = sync._build_cross_item_relationships(items, event_tags=["tlp:white"])
-        (row,) = [r for r in rels if r["rel_type"] == "INDICATES"]
-        assert (row["kind"], row["tlp"]) == ("R", "amber"), "the most restrictive of the two items"
+        assert not [r for r in rels if r["rel_type"] in ("INDICATES", "ATTRIBUTED_TO")]
+        (row,) = [r for r in rels if r["rel_type"] == "TARGETS"]
+        assert (row["kind"], row["tlp"]) == ("F", "green"), "the item's level"
         assert "_item_levels" not in row
 
     def test_the_report_rows_read_this_run_give_their_level(self):
@@ -815,9 +865,11 @@ class TestAFailedLevelsReadFailsTheRun:
             raise RuntimeError("down")
 
         sync, ok = self._run(monkeypatch, fail)
-        # The read at the start of the run and the settler's read after the report phase both fail.
-        assert ok is False and sync.stats["link_tlp_errors"] == 2
+        # The read at the start of the run and the settler's read after the report phase both fail; 2026-12-19
+        # (S2c): the compiled kinds' touched read then fails too (the same client gave no run start), closing nothing.
+        assert ok is False and sync.stats["link_tlp_errors"] == 3
         assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=touched ValueError") == 1
         assert "feed-link level step(s) failed" in (sync._last_sync_failure_reason or "")
 
     def test_a_good_read_reaches_the_run(self, monkeypatch):
@@ -864,13 +916,31 @@ class TestSettlerStatements:
             assert rp.settle_write_statement(rel_type).endswith("SET r.tlp = _st_tlp")
 
     def test_the_report_join_follows_the_end_labels_of_each_kind(self):
-        write = rp.settle_write_statement("INDICATES")
-        assert "WHEN s:Indicator AND t:Malware THEN" in write and "WHEN s:Indicator AND t:CVE THEN" in write
-        assert "REPORTS_MALWARE" in write and "REPORTS_CVE" in write
-        read = rp.settle_visit_query("INDICATES")
-        assert "WHEN s:Indicator AND t:Malware THEN" in read and "sum(0) AS unjoined" not in read
+        write = rp.settle_write_statement("EMPLOYS_TECHNIQUE")
+        assert "WHEN s:ThreatActor AND t:Technique THEN" in write
+        assert "REPORTS_ACTOR" in write and "REPORTS_TECHNIQUE" in write
+        read = rp.settle_visit_query("EMPLOYS_TECHNIQUE")
+        assert "WHEN s:ThreatActor AND t:Technique THEN" in read and "sum(0) AS unjoined" not in read
         assert "sum(0) AS unjoined" in rp.settle_visit_query("TARGETS")
         assert "REPORTS_" not in rp.settle_write_statement("TARGETS")
+
+    def test_the_settler_leaves_the_compiled_kinds_to_the_link_compiler(self):
+        """2026-12-19 (S2c, build spec S2-8): L1's settler visits no link of ``link_tlp.COMPILED_KINDS``, pinned by
+        the start and end labels; it keeps the other kinds of the same types (a campaign's ATTRIBUTED_TO)."""
+        assert link_tlp.COMPILED_KINDS == (
+            ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
+            ("INDICATES", "Indicator", "Malware"),
+            ("INDICATES", "Indicator", "CVE"),
+        )
+        for rel_type in ("INDICATES", "ATTRIBUTED_TO"):
+            read = rp.settle_visit_query(rel_type)
+            assert "AND NOT (" in read and rp.settle_skips_compiled(rel_type) in read
+            write = rp.settle_write_statement(rel_type)
+            assert "REPORTS_" not in write, "no compiled kind's report join is left in the write"
+        assert "NOT ((s:Malware AND t:ThreatActor))" in rp.settle_visit_query("ATTRIBUTED_TO")
+        assert "(s:Indicator AND t:Malware)" in rp.settle_skips_compiled("INDICATES")
+        assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
+        assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
     def test_a_type_must_be_a_plain_identifier(self, bad):
@@ -1035,10 +1105,13 @@ class TestSettlerRun:
         )
         assert stats["link_tlp_missing_refs"] == {"alienvault_otx": 1, "cisa_ics": 0}
         assert (
-            "[LINK-TLP] settled 5 link(s); 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
+            "[LINK-TLP] settled 5 link(s) over 0 kinds; 0 nodes visited; 2 ref(s) restricted; 1 opened; 1 missing ref(s) by feed "
             "(alienvault_otx 1, cisa_ics 0); 1 link(s) without a stating report (fail closed); "
-            "0 report-feed row(s) without a ref (attribute level)"
+            "0 report-feed row(s) without a ref (attribute level); touched read 0.00 s; settle "
         ) in caplog.text
+        # 2026-12-19 (S2c): the line ends with the seconds of the touched read and of the whole settle.
+        assert re.search(r"\[LINK-TLP\] settled .*; touched read \d+\.\d\d s; settle \d+\.\d\d s$", caplog.text, re.M)
+        assert isinstance(stats["link_tlp_settle_seconds"], float) and stats["link_tlp_settle_seconds"] >= 0.0
 
     def test_a_failed_type_writes_no_stamp_and_fails_the_run_until_the_next_settle(self, caplog):
         # L1-T12
@@ -1057,14 +1130,18 @@ class TestSettlerRun:
     @pytest.mark.parametrize(
         "raise_on, stage, calls",
         [
-            ("levels", "levels", ["levels"]),
-            ("changed", "levels", ["levels", "changed"]),
-            ("settle", "visit", ["levels", "changed", "settle"]),
-            ("stamp", "stamp", ["levels", "changed", "settle", "stamp"]),
+            # 2026-12-19 (S2c review): the three reads of step 1 are read apart (a failed one loses only its own
+            # value), and the changed refs are read once more before they count as failed.
+            ("levels", "levels", ["levels", "changed"]),
+            ("changed", "levels", ["levels", "changed", "changed", "has_refs"]),
+            ("has_refs", "levels", ["levels", "changed", "has_refs"]),
+            ("settle", "visit", ["levels", "changed", "has_refs", "settle"]),
+            ("stamp", "stamp", ["levels", "changed", "has_refs", "settle", "stamp"]),
         ],
     )
     def test_each_failed_stage_counts_one_error_and_names_its_type_only(self, caplog, raise_on, stage, calls):
-        double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"], raise_on=raise_on)
+        levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
+        double = _SettlerDouble(levels, changed=["alienvault_otx:a"], raise_on=raise_on)
         sync = _settler_sync(double)
         sync._settle_link_tlp()
         assert double.calls == calls and sync.stats["link_tlp_errors"] == 1

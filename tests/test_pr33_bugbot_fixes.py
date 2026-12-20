@@ -383,10 +383,15 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     assert '_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
         "tool_implements template (tool:Tool → t:Technique)"
     )
-    assert '_set_clause("m", "a", "MERGE (m)-[r:ATTRIBUTED_TO]->(a)"' in block, (
-        "attr template (m:Malware → a:ThreatActor)"
-    )
-    assert '_set_clause("i", "m", "MERGE (i)-[r:INDICATES]->(m)"' in block, "ind_mal template (i:Indicator → m:Malware)"
+    # 2026-12-19 (S2c): the attr and ind_mal templates went; the link compiler writes ATTRIBUTED_TO and INDICATES and
+    # stamps the uuids from its bound start and end nodes the same way.
+    assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" not in block and "MERGE (i)-[r:INDICATES]->(m)" not in block
+    import link_compiler
+    import link_tlp
+
+    for kind in link_tlp.COMPILED_KINDS:
+        statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+        assert "src_uuid: coalesce(_lc_r.src_uuid, n.uuid), trg_uuid: coalesce(_lc_r.trg_uuid, e.uuid)" in statement
     assert '_set_clause("i", "s", "MERGE (i)-[r:TARGETS]->(s)"' in block, "tgt_ind template (i:Indicator → s:Sector)"
     assert '_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)"' in block, (
         "aff_vuln / aff_cve template (v:Vulnerability/CVE → s:Sector)"
@@ -1277,20 +1282,21 @@ def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    # All 7 skip_query labels — round 20 contract.
+    # All 6 skip_query labels — round 20 contract (2026-12-19, S2c: step 9 is the link compiler's, which counts its
+    # own pass).
     for var in (
         "_q3a_skip",
         "_q3b_skip",
         "_q5_skip",
         "_q6_skip",
         "_q8_skip",
-        "_q9_skip",
         "_q10_skip",
     ):
         assert var in src, f"build_relationships() should define {var} for orphan-count surfacing"
-    # And skip_query= keyword usage must appear at least 7 times.
-    assert src.count("skip_query=") >= 7, (
-        "skip_query= kwarg must be passed to _safe_run_batched for queries 3a/3b/5/6/8/9/10"
+    assert "_q9_skip" not in src
+    # And skip_query= keyword usage must appear at least 6 times.
+    assert src.count("skip_query=") >= 6, (
+        "skip_query= kwarg must be passed to _safe_run_batched for queries 3a/3b/5/6/8/10"
     )
     # Round-13's broken expected_query symbol must be gone.
     assert "expected_query=" not in src, (

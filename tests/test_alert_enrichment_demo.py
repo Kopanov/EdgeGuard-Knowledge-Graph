@@ -698,6 +698,28 @@ def _code_text(path: Path) -> str:
     return re.sub(r"\s+", " ", text)
 
 
+def _compiled(rel_type: str, start: str, end: str) -> str:
+    """The pattern of a link compiler kind's write (2026-12-19, S2c): its marker in ``_compiled_writers``, then its
+    compile statement's MERGE."""
+    return (
+        re.escape(f"[KIND {rel_type} {start} {end}] ")
+        + r"[^\n]*?"
+        + re.escape(f"MERGE (n)-[_lc_r:{rel_type} {{edgeguard_managed: true}}]->(e)")
+    )
+
+
+def _compiled_writers() -> str:
+    """The compile statement of each link compiler kind, one line each, after a marker naming the kind."""
+    import link_compiler
+    import link_tlp
+
+    return "".join(
+        f"\n[KIND {' '.join(kind)}] "
+        + re.sub(r"\s+", " ", link_compiler.compile_statement(link_compiler.get_kind(kind)))
+        for kind in link_tlp.COMPILED_KINDS
+    )
+
+
 class TestReadsHaveWriters:
     """Each relationship / label pair ``_enrich_indicator`` reads is MERGEd by
     ``build_relationships`` or ``neo4j_client`` (2026-10). The CVE read followed ``INDICATES`` to a
@@ -706,13 +728,14 @@ class TestReadsHaveWriters:
 
     _READS_AND_WRITERS = [
         # 2026-11-29: each read with its link variable, read only when open (``open_tlp``).
+        # 2026-12-19 (S2c): the link compiler's K6 and K5 (``_compiled_writers``).
         (
             'OPTIONAL MATCH (i)-[_im:INDICATES]->(m:Malware) WHERE {open_tlp("_im")}',
-            r"MATCH \(m:Malware[^)]*\)[^;]{0,200}?MERGE \(i\)-\[r:INDICATES\]->\(m\)",
+            _compiled("INDICATES", "Indicator", "Malware"),
         ),
         (
             'OPTIONAL MATCH (m)-[_ma:ATTRIBUTED_TO]->(a:ThreatActor) WHERE {open_tlp("_ma")}',
-            r"MATCH \(m:Malware\)[^;]{0,200}?MATCH \(a:ThreatActor\)[^;]{0,200}?MERGE \(m\)-\[r:ATTRIBUTED_TO\]->\(a\)",
+            _compiled("ATTRIBUTED_TO", "Malware", "ThreatActor"),
         ),
         (
             'OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}',
@@ -727,11 +750,10 @@ class TestReadsHaveWriters:
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
             re.escape("MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)"),
         ),
-        # 2026-10-18: the sync's same-report rows (``create_misp_relationships_batch``, an f-string template).
+        # 2026-10-18: the same-report links; since 2026-12-19 (S2c) the link compiler's K7.
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',
-            r"MATCH \(i:Indicator \{\{?value: row\.value\}?\}\) MATCH \(c:CVE \{\{?cve_id: row\.cve_id\}?\}\)"
-            r"[^;]{0,40}?MERGE \(i\)-\[r:INDICATES\]->\(c\)",
+            _compiled("INDICATES", "Indicator", "CVE"),
         ),
         (
             "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)",
@@ -743,7 +765,11 @@ class TestReadsHaveWriters:
     def test_read_pattern_has_a_writer(self, read, writer):
         reader = re.sub(r"\s+", " ", inspect.getsource(AlertProcessor._enrich_indicator))
         assert read in reader, f"_enrich_indicator no longer reads {read!r}: update this table"
-        writers = _code_text(_ROOT / "src" / "build_relationships.py") + _code_text(_ROOT / "src" / "neo4j_client.py")
+        writers = (
+            _code_text(_ROOT / "src" / "build_relationships.py")
+            + _code_text(_ROOT / "src" / "neo4j_client.py")
+            + _compiled_writers()
+        )
         assert re.search(writer, writers), f"nothing writes what {read!r} reads"
 
     def test_no_read_without_a_writer(self):

@@ -108,6 +108,16 @@ def _write(sync, raw_driver, pairs):
     _label_all(raw_driver)
 
 
+def _removed_at(raw_driver, label, key, value):
+    """The node's ``sourced_removed_at`` (2026-12-19, S2c): set when a write deleted one of its ``SOURCED_FROM``
+    edges, so the settle's touched read finds the node (0.7.2)."""
+    with raw_driver.session() as session:
+        rows = session.run(
+            f"MATCH (n:{label} {{{key}: $v}}) RETURN n.{link_records.SOURCED_REMOVED_AT} AS t", v=value
+        ).data()
+    return rows[0]["t"]
+
+
 def _edges(raw_driver, label, key, value):
     """The node's SOURCED_FROM edges by source: their properties, the facts read as maps under ``_facts``."""
     with raw_driver.session() as session:
@@ -181,9 +191,11 @@ def test_a_fact_follows_its_attribute_to_another_feed_and_the_old_edge_goes(clie
     tags = ['misp-galaxy:malware="Family One"', "exploits:CVE-2026-0101"]
     _write(sync, raw_driver, [(_attr(4, "domain", v, tags=[_tag_of("misp"), *tags]), _event(70))])
     assert set(_edges(raw_driver, "Indicator", "value", v)) == {"misp"}
+    assert _removed_at(raw_driver, "Indicator", "value", v) is None
     _write(sync, raw_driver, [(_attr(4, "domain", v, tags=[_tag_of("threatfox"), *tags]), _event(70))])
     edges = _edges(raw_driver, "Indicator", "value", v)
     assert set(edges) == {"threatfox"}, "the old edge held only this attribute's entry and facts"
+    assert _removed_at(raw_driver, "Indicator", "value", v) is not None, "the deletion stamps the node (S2c)"
     assert [(x[1], x[2]) for x in _keys(edges["threatfox"])] == [
         ("EXPLOITS", "CVE-2026-0101"),
         ("INDICATES", "Family One"),
@@ -506,10 +518,12 @@ def test_a_claim_moved_to_another_curated_source_leaves_the_old_edge(client, raw
         sync, raw_driver, [(_package_attr(25, [{"p": "uses_technique", "o": "T1001", "id": "c1"}]), _package_event())]
     )
     assert CURATED in _edges(raw_driver, "ThreatActor", "name", ACTOR)
+    assert _removed_at(raw_driver, "ThreatActor", "name", ACTOR) is None
     moved = [{"p": "uses_technique", "o": "T1001", "src": CURATED_2, "id": "g1"}]
     _write(sync, raw_driver, [(_package_attr(25, moved), _package_event())])
     edges = _edges(raw_driver, "ThreatActor", "name", ACTOR)
     assert CURATED not in edges, "the old curated edge, left empty, is deleted"
+    assert _removed_at(raw_driver, "ThreatActor", "name", ACTOR) is not None, "the deletion stamps the node (S2c)"
     assert [(f["f"], f["r"]) for f in edges[CURATED_2]["_facts"]] == [(CURATED_2, [f"{CURATED_2}:g1"])]
 
 

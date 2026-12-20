@@ -19,6 +19,8 @@ import os
 import sys
 from unittest.mock import MagicMock
 
+import pytest
+
 _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
@@ -186,11 +188,9 @@ class TestBatchMergeKeys:
 class TestCrossItemRelKeys:
     """Verify _build_cross_item_relationships builds correct from_key/to_key.
 
-    2026-10 (fresh-baseline PR): pairing is scoped to the OTX pulse
-    (``item["pulse_id"]``) and only INDICATES / ATTRIBUTED_TO are derived
-    from co-membership; EMPLOYS_TECHNIQUE and EXPLOITS are no longer
-    emitted here. The key-shape invariant (no ``tag`` in from/to keys)
-    is unchanged for the edges that remain."""
+    Since 2026-12-19 (S2c) no pair is derived from co-membership in a pulse (the link compiler writes INDICATES and
+    ATTRIBUTED_TO from the report links); the builder keeps the zone rows. The key-shape invariant (no ``tag`` in
+    from/to keys) is unchanged for the rows that remain."""
 
     def _build_rels(self, items):
         syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
@@ -208,52 +208,29 @@ class TestCrossItemRelKeys:
         assert not [r for r in rels if r["rel_type"] == "EMPLOYS_TECHNIQUE"]
         assert rels == []
 
-    def test_malware_actor_attributed_to_no_tag(self):
-        items = [
-            {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
-            {"type": "actor", "name": "TA542", "tag": "misp", "pulse_id": "p1"},
-        ]
-        rels = self._build_rels(items)
-        attr = [r for r in rels if r["rel_type"] == "ATTRIBUTED_TO"]
-        assert len(attr) == 1
-        assert "tag" not in attr[0]["from_key"]
-        assert "tag" not in attr[0]["to_key"]
-        assert attr[0]["from_key"] == {"name": "Emotet"}
-        assert attr[0]["to_key"] == {"name": "TA542"}
-
-    def test_indicator_malware_indicates_no_tag(self):
-        items = [
-            {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
-            {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
-        ]
-        rels = self._build_rels(items)
-        ind = [r for r in rels if r["rel_type"] == "INDICATES"]
-        assert len(ind) == 1
-        # Indicator from_key should NOT have tag (tag removed from all MERGE keys)
-        assert "tag" not in ind[0]["from_key"], f"INDICATES from_key should not have tag: {ind[0]['from_key']}"
-        assert "tag" not in ind[0]["to_key"], f"INDICATES to_key should not have tag: {ind[0]['to_key']}"
-        assert ind[0]["from_key"] == {"value": "1.2.3.4", "indicator_type": "ipv4"}
-
-    def test_indicator_vulnerability_exploits_not_emitted(self):
-        """Indicator × CVE in the same pulse no longer yields EXPLOITS —
-        only the indicator's own ``cve_id`` tag asserts that
-        (build_relationships Q3 / parse_attribute embedded rels). Since 2026-10-18 the pair gives
-        Indicator -> INDICATES -> CVE ("named in the same report", ``otx_pulse``), keyed without tag."""
-        items = [
-            {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
-            {
-                "type": "vulnerability",
-                "cve_id": "CVE-2021-44228",
-                "value": "CVE-2021-44228",
-                "tag": "nvd",
-                "pulse_id": "p1",
-            },
-        ]
-        rels = self._build_rels(items)
-        assert not [r for r in rels if r["rel_type"] == "EXPLOITS"]
-        assert [(r["rel_type"], r["to_type"], r["match_type"]) for r in rels] == [("INDICATES", "CVE", "otx_pulse")]
-        assert rels[0]["from_key"] == {"value": "1.2.3.4", "indicator_type": "ipv4"}
-        assert rels[0]["to_key"] == {"cve_id": "CVE-2021-44228"}
+    @pytest.mark.parametrize(
+        "items",
+        [
+            [
+                {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
+                {"type": "actor", "name": "TA542", "tag": "misp", "pulse_id": "p1"},
+            ],
+            [
+                {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
+                {"type": "malware", "name": "Emotet", "tag": "misp", "pulse_id": "p1"},
+            ],
+            [
+                {"type": "indicator", "indicator_type": "ipv4", "value": "1.2.3.4", "tag": "misp", "pulse_id": "p1"},
+                {"type": "vulnerability", "cve_id": "CVE-2021-44228", "tag": "nvd", "pulse_id": "p1"},
+            ],
+        ],
+        ids=["malware-actor", "indicator-malware", "indicator-cve"],
+    )
+    def test_the_pulse_pairs_give_no_row(self, items):
+        """2026-12-19 (S2c, build spec S2-6): the pairs of one OTX pulse (ATTRIBUTED_TO, INDICATES to Malware and to
+        CVE) are the link compiler's K5-K7, from the report links; the builder writes no row for them (and never an
+        EXPLOITS row for an Indicator x CVE pair)."""
+        assert self._build_rels(items) == []
 
     def test_vulnerability_sector_affects_no_tag(self):
         """PR #33 round 12: Vulnerability → Sector emits ``rel_type="AFFECTS"``
@@ -380,41 +357,18 @@ class TestSourceIdRouting:
 
 
 class TestTypeSamplingCaps:
-    """Verify _build_cross_item_relationships caps large per-report groups
-    (``_MAX_REPORT_INDICATORS`` = 2000 per pulse, 2026-10)."""
+    """2026-12-19 (S2c): the per-report caps (``_MAX_REPORT_*``) went with the report rows; a large pulse gives no row
+    at all (the link compiler's K6 reads its pairs from the report links)."""
 
-    def _build_rels(self, items):
+    def test_a_large_pulse_gives_no_row(self):
         syncer = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        return syncer._build_cross_item_relationships(items)
-
-    def test_large_indicator_list_sampled(self):
-        """3000 indicators in one pulse should be capped to 2000."""
         items = [
-            {
-                "type": "indicator",
-                "indicator_type": "ipv4",
-                "value": f"10.0.{i // 256}.{i % 256}",
-                "tag": "misp",
-                "pulse_id": "big-pulse",
-            }
+            {"type": "indicator", "indicator_type": "ipv4", "value": f"10.0.{i // 256}.{i % 256}", "pulse_id": "big"}
             for i in range(3000)
         ]
-        items.append({"type": "malware", "name": "TestMalware", "tag": "misp", "pulse_id": "big-pulse"})
-        rels = self._build_rels(items)
-        # With 2000 indicators x 1 malware = 2000 INDICATES rels (not 3000)
-        indicates = [r for r in rels if r["rel_type"] == "INDICATES"]
-        assert len(indicates) == 2000, f"Expected 2000 capped INDICATES, got {len(indicates)}"
-
-    def test_small_event_not_sampled(self):
-        """50 indicators + 5 malware in one pulse should NOT be capped."""
-        items = [
-            {"type": "indicator", "indicator_type": "ipv4", "value": f"10.0.0.{i}", "tag": "misp", "pulse_id": "p1"}
-            for i in range(50)
-        ]
-        items.extend([{"type": "malware", "name": f"Malware{i}", "tag": "misp", "pulse_id": "p1"} for i in range(5)])
-        rels = self._build_rels(items)
-        indicates = [r for r in rels if r["rel_type"] == "INDICATES"]
-        assert len(indicates) == 250, f"Expected 50*5=250 INDICATES, got {len(indicates)}"
+        items.append({"type": "malware", "name": "TestMalware", "tag": "misp", "pulse_id": "big"})
+        assert syncer._build_cross_item_relationships(items) == []
+        assert not hasattr(MISPToNeo4jSync, "_MAX_REPORT_INDICATORS")
 
 
 # ===========================================================================

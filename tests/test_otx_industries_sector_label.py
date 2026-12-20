@@ -548,13 +548,11 @@ class TestSyncStatesTheIndustries:
 
     @pytest.mark.parametrize("path", ["_process_event_attributes", "_process_large_event_paged"])
     def test_an_unchanged_attribute_of_the_same_pulse_writes_no_sector_link(self, monkeypatch, path):
-        """Incremental run: the family's attribute changed, the indicator's did not. The indicator joins the
-        report-scoped build (``_same_report_context``) but writes no link to a Sector: its links were written
-        with its node, whose OTX ``SOURCED_FROM`` edge records the statement (on a graph kept across the
-        change, the edge of an unchanged attribute does not yet)."""
+        """Incremental run: the family's attribute changed, the indicator's did not. Since 2026-12-19 (S2c) the
+        unchanged indicator is not even handed to the event (the report-scoped context went with the sync's report
+        rows; the link compiler's K6 links the family to it from the graph): no row names it."""
         items = otx_items(_pulse())
         (malware,) = [_attribute(i) for i in items if _kind(i) == "malware"]
-        (indicator,) = [_attribute(i) for i in items if _kind(i) == "indicator"]
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
         rows: List[Dict[str, Any]] = []
         written: List[Dict[str, Any]] = []
@@ -562,10 +560,9 @@ class TestSyncStatesTheIndustries:
         monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: 0)
         monkeypatch.setattr(syncer, "_write_cross_item_relationships", lambda rels: rows.extend(rels) or len(rels))
         monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", 1)
-        getattr(syncer, path)("34", _EVENT, [malware], [indicator])
+        getattr(syncer, path)("34", _EVENT, [malware])
         assert [i.get("type") for i in written] == ["malware"]
-        assert [r for r in rows if r["to_type"] == "Sector"] == []
-        assert any(r["from_type"] == "Indicator" and r["to_type"] == "Malware" for r in rows)
+        assert [r for r in rows if r["from_type"] == "Indicator"] == []
 
     def test_a_paged_event_gives_the_rows_a_small_event_gives(self, monkeypatch):
         attributes = [_attribute(i) for i in otx_items(_pulse())]
@@ -577,7 +574,7 @@ class TestSyncStatesTheIndustries:
             monkeypatch.setattr(syncer, "sync_to_neo4j", lambda items: (len(items), 0, 0))
             monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: 0)
             monkeypatch.setattr(syncer, "_write_cross_item_relationships", lambda rels: rows.extend(rels) or len(rels))
-            getattr(syncer, path)("34", _EVENT, copy.deepcopy(attributes), [])
+            getattr(syncer, path)("34", _EVENT, copy.deepcopy(attributes))
             written[path] = sorted(
                 ((r["rel_type"], r["to_key"]["name"]), (r["match_type"], r["confidence"], tuple(r["source_refs"])))
                 for r in rows

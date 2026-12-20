@@ -21,6 +21,7 @@ writes holds the test label (a ``Sector`` the compile creates is deleted by its 
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import random
@@ -230,7 +231,7 @@ def _explain(driver, spec: lc.LinkKind) -> List[Tuple[str, str]]:
     value has no fixture: ``EXPLAIN`` plans without running)."""
     statement = lc.compile_statement(spec)
     params: Dict[str, Any] = dict.fromkeys(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", statement))
-    params.update(lc_ids=["x"], lc_mode="compile", lc_close_lost=False, lc_close_yielded=False, lc_close_prefixes=[])
+    params.update(lc_ids=["x"], lc_close_lost=False, lc_close_yielded=False, lc_close_prefixes=[])
     params.update(link_levels={}, stating_join=spec.kind in link_tlp.STATING_JOIN)
     with driver.session() as session:
         return _operators(session.run(f"EXPLAIN {statement}", params).consume().plan)
@@ -286,7 +287,8 @@ def test_the_batch_statement_binds_start_nodes_by_id_and_never_seeks_a_record_re
     small = lc.LinkKind(spec.rel_type, spec.start, spec.end, spec.generators, batch_size=2)
     result = lc.compile_kind(client, small, {"link_levels": client.read_link_levels()})
     assert result.ok and result.stats["batches"] == 3
-    batches = [(q, p) for q, p in sent if p.get("lc_mode") == "compile"]
+    # a compile batch carries the close flags (2026-12-19, S2c: no mode parameter)
+    batches = [(q, p) for q, p in sent if "lc_close_lost" in p]
     assert len(batches) == 3 and len({q for q, _p in batches}) == 1, "one statement text for every batch"
     statement, params = batches[0]
     with raw_driver.session() as session:
@@ -375,23 +377,69 @@ def test_the_debug_entry_gives_the_assertions_and_the_derive_without_writing(cli
         assert_equals_derive(row["derived"], assertions, pair)
 
 
+def _derive_text_mutant(edit):
+    """A mutant of the compiler's derive text: *edit* applied to ``derive_with``'s fragment."""
+
+    def apply(monkeypatch) -> None:
+        real = rp.derive_with
+        assert edit(real("_m")) != real("_m"), "the mutant changes the text"
+        monkeypatch.setattr(lc, "derive_with", lambda var: edit(real(var)))
+
+    return apply
+
+
+def _without_key_open_rule(text: str) -> str:
+    """The key level without its open rule: a key without a ref takes its strictest record, so one non-open record
+    closes it."""
+    i = text.index("WHEN any(_dw_o IN _dw_k.os WHERE")
+    return text[:i] + text[text.index("ELSE", i) :]
+
+
+def _set(**names: Any):
+    def apply(monkeypatch) -> None:
+        for name, value in names.items():
+            monkeypatch.setattr(rp, name, value)
+
+    return apply
+
+
+def _cap_reversed(monkeypatch) -> None:
+    real = rp.capped_event_ids
+    monkeypatch.setattr(
+        rp,
+        "capped_event_ids",
+        lambda ids, max_events=rp.MAX_EVENT_IDS_PER_EDGE: real(ids, max_events).replace(
+            "[_en IN reverse(", "[_en IN (", 1
+        ),
+    )
+
+
 @pytest.mark.parametrize(
     "mutant",
     [
-        pytest.param({"_dw_least": rp._dw_strictest, "_dw_strictest": rp._dw_least}, id="least-and-most-swapped"),
+        pytest.param(_set(_dw_least=rp._dw_strictest, _dw_strictest=rp._dw_least), id="least-and-most-swapped"),
         pytest.param(
-            {
-                "_dw_source_refs": lambda keys: (
+            _set(
+                _dw_source_refs=lambda keys: (
                     f'apoc.coll.sort([_dw_y IN {keys} WHERE _dw_y.key CONTAINS ":" | _dw_y.key])'
                 )
-            },
+            ),
             id="non-open-ref-kept-in-source_refs",
         ),
+        pytest.param(_derive_text_mutant(_without_key_open_rule), id="key-without-ref-closed-by-one-non-open-record"),
+        pytest.param(
+            _derive_text_mutant(
+                lambda text: re.sub(
+                    r"CASE WHEN size\(_dw_c\) > 0 THEN _dw_c ELSE (\S+) END AS _dw_p", r"\1 AS _dw_p", text
+                )
+            ),
+            id="label-pool-not-limited-to-open-assertions",
+        ),
+        pytest.param(_cap_reversed, id="event-cap-order-reversed"),
     ],
 )
 def test_s2_t7_a_derive_mutant_fails_the_compile_check(client, raw_driver, random_graph, monkeypatch, mutant):
-    for name, value in mutant.items():
-        monkeypatch.setattr(rp, name, value)
+    mutant(monkeypatch)
     assert compile_(client).ok
     with pytest.raises(AssertionError):
         _assert_compiled(raw_driver, random_graph)
@@ -583,6 +631,33 @@ def test_s2_t11_a_node_that_loses_its_only_input_loses_its_link(client, raw_driv
     assert set(own(raw_driver)) == {("s2", "e2")}
 
 
+def test_s2_t7_a_generator_reading_r_sources_fails_the_only_input_check(client, raw_driver):
+    """A generator that reads the kind's own links (``r.sources``) keeps a link alive on its own output: the node
+    that loses its only input keeps its link. ``validate`` refuses such a body (it names the link type), so the
+    mutant is put in the registry directly."""
+    body = (
+        f"MATCH (n)-[_t9_r:INDICATES]->(e:{syn.END}) UNWIND coalesce(_t9_r.sources, []) AS _t9_f "
+        'RETURN e, {g: "t9", kind: "F", feed: _t9_f, key: _t9_f, level: "white", events: [], label: null, '
+        'conf: null, cited: [], stated: null, rec: ""} AS a'
+    )
+    reader = lc.Generator(
+        gid="t9",
+        body=body,
+        starts=f"MATCH (n:{syn.START})-[:INDICATES]->() RETURN n",
+        reads=(lc.Reads(syn.START, "the own links' sources"),),
+    )
+    spec = lc.get_kind(syn.KIND)
+    with pytest.raises(ValueError):
+        lc.validate(dataclasses.replace(spec, generators=spec.generators + (reader,)))
+    # Restored by hand: the client fixture unregisters the kind before monkeypatch's teardown would run.
+    lc._REGISTRY[syn.KIND] = dataclasses.replace(spec, generators=spec.generators + (reader,))
+    try:
+        with pytest.raises(AssertionError):
+            test_s2_t11_a_node_that_loses_its_only_input_loses_its_link(client, raw_driver)
+    finally:
+        lc._REGISTRY[syn.KIND] = spec
+
+
 def test_s2_t11_an_own_link_on_a_pair_a_partner_holds_yields(client, raw_driver):
     put(raw_driver, {"s1": {"lc_in": [a("e1", "threatfox:1")]}}, ["e1"])
     compile_(client)
@@ -689,6 +764,17 @@ def test_s2_t9_gc_p_refused_closes_the_lost_links_fails_and_counts(client, raw_d
             "(above max(0.05 × own, 0)): closed, not deleted",
         )
     ]
+
+
+def test_s2_t7_the_share_guard_off_fails_the_refusal_check(client, raw_driver, monkeypatch, caplog):
+    real = lc.decide_stale
+    monkeypatch.setattr(
+        lc,
+        "decide_stale",
+        lambda own, lost, y, cites, unhealthy, share, floor: real(own, lost, y, cites, unhealthy, 1.0, floor),
+    )
+    with pytest.raises(AssertionError):
+        test_s2_t9_gc_p_refused_closes_the_lost_links_fails_and_counts(client, raw_driver, monkeypatch, caplog)
 
 
 def test_s2_t9_the_floor_lets_a_small_kind_delete(client, raw_driver):
@@ -904,6 +990,44 @@ def test_a_settle_compiles_its_visit_set_only_and_counts_every_own_link(client, 
     assert {s for s, _e in own(raw_driver)} == set(uuids[1:]), "a node outside the visit set is not compiled"
 
 
+def _settle_after_an_item_write(client, driver) -> None:
+    """A run that writes only a start node's item edge (no report changed): the settle visits that node and gives it
+    the build's value."""
+    put(driver, {"s1": {"lc_in": [a("e1", "threatfox:1")]}, "s2": {"lc_in": [a("e2", "threatfox:1")]}}, ["e1", "e2"])
+    compile_(client)
+    run_start = lc.read_run_start(client)
+    set_inputs(driver, "s1", [a("e1", "threatfox:1", "amber")])
+    with driver.session() as session:
+        session.run(
+            f"MATCH (n:{syn.START} {{uuid: $u}}) MERGE (s:Source:{LABEL} {{source_id: $f}}) "
+            "CREATE (n)-[:SOURCED_FROM {updated_at: datetime()}]->(s)",
+            u="s1",
+            f="threatfox",
+        ).consume()
+    result = lc.settle_kinds(
+        client, client.read_link_levels(), run_start=run_start, report_phase_failed={}, kinds=[syn.KIND]
+    )
+    assert result.ok and result.visited == 1
+    assert own(driver)[("s1", "e1")]["tlp"] == "amber", "the settle compiles a node whose item edge the run wrote"
+
+
+def test_a_settle_visits_a_node_whose_item_edge_the_run_wrote(client, raw_driver):
+    _settle_after_an_item_write(client, raw_driver)
+
+
+def test_s2_t7_a_settle_visiting_report_changes_only_fails_the_item_write_check(client, raw_driver, monkeypatch):
+    real = lc.touched_statements
+
+    def reports_only(labels, created):
+        out = dict(real(labels, created))
+        out["written"] = "MATCH (n) WHERE false RETURN [] AS labels, elementId(n) AS id"
+        return out
+
+    monkeypatch.setattr(lc, "touched_statements", reports_only)
+    with pytest.raises(AssertionError):
+        _settle_after_an_item_write(client, raw_driver)
+
+
 # --------------------------------------------------------------------------- #
 # The closed form (0.6.3)
 # --------------------------------------------------------------------------- #
@@ -969,7 +1093,16 @@ def test_a_compile_batch_that_fails_twice_closes_its_nodes_links(client, raw_dri
     real = client.run_strict
 
     def spy(query, params=None):
-        mode = (params or {}).get("lc_mode", "plan" if "lc_ids" in (params or {}) else "other")
+        # 2026-12-19 (S2c): the statements carry no mode parameter; a compile batch has the close flags, the close
+        # statement is its own text.
+        values = params or {}
+        spec = lc.get_kind(syn.KIND)
+        if "lc_close_lost" in values:
+            mode = "compile"
+        elif query == lc.close_statement(spec):
+            mode = "close"
+        else:
+            mode = "plan" if "lc_ids" in values else "other"
         sent.append(mode)
         if mode == "compile" and ids[2][0] in params["lc_ids"]:
             raise RuntimeError("injected compile failure")

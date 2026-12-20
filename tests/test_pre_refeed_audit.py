@@ -298,9 +298,15 @@ class TestBuildRelationshipsWiring:
             stats[key] = 0
             return True
 
+        # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's, compiled at step 2d's slot
+        def fake_compile(client, link_levels, stats):
+            calls.append(("2d", "link_compiler", False))
+            return 0
+
         with (
             patch.object(br, "Neo4jClient") as nc,
             patch.object(br, "_safe_run_batched", fake_batched),
+            patch.object(br, "_compile_kinds_step", fake_compile),
             patch.object(br, "query_pause", lambda: None),
         ):
             nc.return_value.connect.return_value = True
@@ -314,24 +320,23 @@ class TestBuildRelationshipsWiring:
     def test_twenty_distinct_steps_in_order_with_skip_queries_where_designed(self):
         # 2026-11-02: step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no
         # query, so 19 of the 20 numbered steps call the batch runner.
+        # 2026-12-19 (S2c): 16 batched steps and the link compiler's step (K5, K6, K7 at step 2d's slot).
         ok, calls = self._run()
         assert ok is not False
         keys = [k for _, k, _ in calls]
-        assert len(calls) == 19 and len(set(keys)) == 19, keys
+        assert len(calls) == 17 and len(set(keys)) == 17, keys
         assert "attributed_to" not in keys
         assert keys[:5] == [
             "in_tactic",
             "subtechnique_of",
             "uses_malware",
             "uses_tool",
-            "attributed_to_pulse",
+            "link_compiler",
         ], keys[:5]
-        assert keys.index("indicates_family") + 1 == keys.index("indicates_pulse"), "9b runs right after 9"
+        assert not {"indicates_family", "indicates_pulse", "attributed_to_pulse"} & set(keys)
         skip = {k: s for _, k, s in calls}
         assert skip["uses_malware"] and skip["uses_tool"], "R6 steps skip when no claim is pending"
         assert not skip["in_tactic"] and not skip["subtechnique_of"], "cheap full passes have no skip query"
-        assert {"uses_malware", "uses_tool", "subtechnique_of", "indicates_pulse", "attributed_to_pulse"} <= set(keys)
-        assert skip["indicates_pulse"] and not skip["attributed_to_pulse"]
         # 2026-10-16: the sector steps count the node sectors no feed gave
         for key in (
             "indicator_targets_sector",

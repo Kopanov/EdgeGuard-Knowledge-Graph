@@ -114,6 +114,21 @@ def test_standard_library_only():
     # ``source_registry`` (the registry), which import the standard library only when they are loaded. 2026-11-29:
     # the curated sources are defined in ``link_tlp``, which imports those two only.
     assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records", "link_tlp"}
-    assert _module_imports("link_tlp") <= {"__future__", "typing", "report_records", "source_registry"}
+    # 2026-12-19 (S2c): ``link_tlp`` reads the entry form from ``link_records`` (standard library and
+    # ``report_records`` only) and logs malformed entries; the metric is imported inside the function that records
+    # it, in a ``try`` (a metric never fails a read), so loading the module still needs no driver or configuration.
+    assert _module_imports("link_tlp", top_level_only=True) <= {
+        "__future__",
+        "logging",
+        "typing",
+        "report_records",
+        "source_registry",
+        "link_records",
+    }
+    assert _module_imports("link_tlp") - _module_imports("link_tlp", top_level_only=True) <= {"metrics_server"}
+    assert _module_imports("link_records", top_level_only=True) <= set(sys.stdlib_module_names) | {
+        "__future__",
+        "report_records",
+    }
     assert _module_imports("report_records", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}
     assert _module_imports("source_registry", top_level_only=True) <= set(sys.stdlib_module_names) | {"__future__"}

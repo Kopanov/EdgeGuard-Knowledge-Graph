@@ -26,13 +26,14 @@ import os
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import campaign_evidence  # noqa: E402
 import config  # noqa: E402
 import indicator_seen_dates  # noqa: E402
+import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
@@ -1636,7 +1637,11 @@ def _strongest_on_parallel_edges(direction: str) -> str:
     when they have none) and their earliest times, so neither ``combine`` nor ``discard`` brings a restricted edge's
     cited id or time onto the open merged link. Any other type (a report link, a campaign link) keeps the most
     restrictive ``tlp`` of the group (2026-10), so a collapsed edge is never marked less restrictively than one of the
-    edges it replaces."""
+    edges it replaces.
+
+    2026-12-19 (S2c, build spec S2-14): an own link of a compiled kind (``link_compiler.own_compiled_link``) is in no
+    group: the merge's close (``link_compiler.merge_close_part``) has deleted or closed it, and the compile after the
+    merge writes it from its inputs. The other kinds keep this merge until slice S3."""
     pattern = "(n)-[r]->(x)" if direction == "out" else "(n)<-[r]-(x)"
     feed = f"rel_type IN {_FEED_LINK_TYPES}"
     least_tlp = _least_tlp_of_group("[_g IN group | _g.tlp]", "_lt", null_as_white=True)
@@ -1658,6 +1663,7 @@ def _strongest_on_parallel_edges(direction: str) -> str:
         "    UNWIND [c] + dups AS n\n"
         f"    MATCH {pattern}\n"
         "    WHERE NOT x IN [c] + dups\n"
+        f"      AND NOT {link_compiler.own_compiled_link('r', 'n', 'x', direction)}\n"
         "    WITH x, type(r) AS rel_type, collect(r) AS group\n"
         "    WHERE size(group) > 1\n"
         "    UNWIND group AS e\n"
@@ -1940,7 +1946,9 @@ RETURN count(r) AS restamped
 class _AliasMergeStatements(NamedTuple):
     """The statements of one label's merge: the four a batch runs in this order, and, run before them, the read of
     the report links whose ``cited_names`` the merge statement sets (``report_citations``, of the link type
-    ``report_link_type``; without them the batch reads and cites nothing)."""
+    ``report_link_type``; without them the batch reads and cites nothing) and (2026-12-19, S2c, build spec S2-14) the
+    close of the own links of the compiled kinds at the group's nodes (``compiled_close``, of ``label``; without it
+    nothing is closed or compiled)."""
 
     apply: str
     restamp_out: str
@@ -1948,6 +1956,21 @@ class _AliasMergeStatements(NamedTuple):
     normalise: str
     report_citations: Optional[str] = None
     report_link_type: Optional[str] = None
+    compiled_close: Optional[str] = None
+    label: Optional[str] = None
+
+
+def _alias_merge_compiled_close_cypher(label: str, canonical_guard: str, duplicate_guard: str = "") -> str:
+    """Run in a merge batch's transaction before its merge statement (2026-12-19, S2c, build spec S2-14): per group
+    (the merge statement's own groups, ``_alias_merge_groups_cypher``), the close of the own links of the compiled
+    kinds at its nodes (``link_compiler.merge_close_part``); one row per group with its columns."""
+    columns = ["_mc_id"] + [f"_mc_{x}{i}" for i in range(len(link_compiler.merged_kinds(label))) for x in "sdcy"]
+    return (
+        _alias_merge_groups_cypher(label, canonical_guard, duplicate_guard)
+        + link_compiler.merge_close_part(label)
+        + "RETURN "
+        + ", ".join(columns)
+    )
 
 
 def _alias_merge_statements(
@@ -1961,6 +1984,8 @@ def _alias_merge_statements(
         normalise=_alias_merge_normalise_cypher(label, list_props),
         report_citations=_alias_merge_report_citations_cypher(label, canonical_guard, duplicate_guard),
         report_link_type=report_links.MERGED_CITED_TYPES[label],
+        compiled_close=_alias_merge_compiled_close_cypher(label, canonical_guard, duplicate_guard),
+        label=label,
     )
 
 
@@ -1984,7 +2009,8 @@ def _actor_alias_merge_enabled() -> bool:
 
 def _load_actor_reference() -> Optional[CanonicalReference]:
     """The canonical threat-actor reference, or ``None`` (one warning) when it is unavailable.
-    Never raises: a missing or bad file must not fail enrichment."""
+    Never raises: the merge runs without it (on ATT&CK aliases alone). The link compile after a merge that
+    merged anything then fails for the attribution kind (it needs the reference) and counts in ``errors``."""
     try:
         reference = load_canonical_reference()
     except ReferenceUnavailable as exc:
@@ -2084,6 +2110,72 @@ def _report_link_citations(
     return citations, counts
 
 
+def _add_compiled_close(into: Dict[str, Any], batch: Mapping[str, Any]) -> None:
+    """Add one committed batch's close (``link_compiler.merge_close_rows``) to the job's."""
+    into.setdefault("canonicals", set()).update(batch["canonicals"])
+    for key in ("starts",):
+        for kind, ids in batch[key].items():
+            into.setdefault(key, {}).setdefault(kind, set()).update(ids)
+    for key in ("deleted", "closed", "canonical_deleted"):
+        for kind, n in (batch.get(key) or {}).items():
+            into.setdefault(key, {})[kind] = into.get(key, {}).get(kind, 0) + n
+
+
+def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], results: Dict, log_tag: str) -> None:
+    """After a merge job's last batch (2026-12-19, S2c, build spec S2-14, 0.8): the compiled kinds that start or end at
+    *label* over the merged nodes and the start nodes of their former own links (``link_compiler.compile_after_merge``;
+    each kind logs its ``[LINK-COMPILE]`` line). A kind that fails leaves the links its close closed; the merged
+    nodes compile at the next build. Counted in ``results["link_compile_failed"]`` (set once a batch committed) and in
+    ``errors``, with one ERROR line (counts and kinds only). Nothing runs when no batch committed; a client without the
+    compiler's reads counts as a failure."""
+    canonicals = sorted(compiled.get("canonicals") or ())
+    if not canonicals:
+        return
+    results.setdefault("link_compile_failed", 0)
+    starts = compiled.get("starts") or {}
+    logger.info(
+        "[%s] own links of the compiled kinds before the merge: %s deleted (of them the canonical's: %s), %s closed; "
+        "compiling %d merged node(s)",
+        log_tag,
+        dict(sorted((compiled.get("deleted") or {}).items())),
+        dict(sorted((compiled.get("canonical_deleted") or {}).items())),
+        dict(sorted((compiled.get("closed") or {}).items())),
+        len(canonicals),
+    )
+    canonical_deleted = sum((compiled.get("canonical_deleted") or {}).values())
+    if canonical_deleted:
+        # 2026-12-19 (S2c review): a canonical's own link that a partner link would join after the merge, or a second
+        # own link of its pair, is deleted whatever the removal share says (the merge would combine it); an owner
+        # question. Counts only.
+        logger.warning(
+            "[%s] %d own link(s) of the canonical node(s) deleted before the merge (a partner link or a second own "
+            "link would join them); deleted whatever EDGEGUARD_LINK_REMOVAL_MAX_SHARE says",
+            log_tag,
+            canonical_deleted,
+        )
+    results["link_canonical_deleted"] = results.get("link_canonical_deleted", 0) + canonical_deleted
+    if not callable(getattr(neo4j_client, "run_strict", None)) or not callable(
+        getattr(neo4j_client, "read_link_levels", None)
+    ):
+        logger.error(
+            "[%s] the client cannot run the link compiler; the merged nodes compile at the next build", log_tag
+        )
+        results["link_compile_failed"] += 1
+        results["errors"] += 1
+        return
+    failed = [r.kind for r in link_compiler.compile_after_merge(neo4j_client, label, canonicals, starts) if not r.ok]
+    if failed:
+        logger.error(
+            "[%s] the compile after the merge failed for %d kind(s) (%s); their links stay closed and the merged "
+            "nodes compile at the next build",
+            log_tag,
+            len(failed),
+            ", ".join(failed),
+        )
+        results["link_compile_failed"] += len(failed)
+        results["errors"] += len(failed)
+
+
 def _run_alias_merge_batches(
     session,
     pairs: List[Tuple[str, str]],
@@ -2094,6 +2186,7 @@ def _run_alias_merge_batches(
     results: Dict,
     log_tag: str,
     canonical_noun: str,
+    compiled: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Merge ``(canonical, duplicate)`` pairs in batches of ``batch_size`` with one label's
     ``statements`` (2026-10: shared by the actor alias merge and the Malware twin merge).
@@ -2108,6 +2201,12 @@ def _run_alias_merge_batches(
     on a later run), logged, counted in ``results["errors"]``, and the next one proceeds; a batch that
     reaches its transaction timeout also logs ``[NEO4J-TIMEOUT]``. Returns False, with
     ``results["apoc_missing"] = 1``, when APOC is not installed (nothing more can merge in this run).
+
+    2026-12-19 (S2c, build spec S2-14): before the merge statement, in the same transaction, the own links of the
+    compiled kinds at the group's nodes are closed or deleted (``statements.compiled_close``,
+    ``link_compiler.merge_close_part``); once the batch is committed, its merged nodes and the start nodes of those
+    links are added to *compiled* (``link_compiler.merge_close_rows``), which the job compiles after its last batch
+    (``_compile_after_merge``).
     """
     batches = [pairs[i : i + batch_size] for i in range(0, len(pairs), batch_size)]
     for batch_no, batch in enumerate(batches, start=1):
@@ -2128,6 +2227,9 @@ def _run_alias_merge_batches(
             # would only be a query parameter.
             with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
                 citations, cited = _report_link_citations(tx, statements, groups, apply_params)
+                closed_rows: List[Dict[str, Any]] = []
+                if statements.compiled_close:
+                    closed_rows = [dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)]
                 rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
                 merged = int((rec["merged"] if rec else 0) or 0)
                 restamped = 0
@@ -2140,6 +2242,8 @@ def _run_alias_merge_batches(
             # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
             results["merged"] += merged
             results["restamped_edges"] += restamped
+            if compiled is not None and statements.label:
+                _add_compiled_close(compiled, link_compiler.merge_close_rows(statements.label, closed_rows))
             logger.info(
                 "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
                 "given the names stated for the folded nodes, %d restricted report(s) given none",
@@ -2373,6 +2477,7 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                 return results
 
             pairs = _cap_merge_pairs(pairs, _ACTOR_ALIAS_MERGE_MAX_PAIRS_PER_RUN, "ACTOR-ALIAS-MERGE")
+            compiled: Dict[str, Any] = {}
             if not _run_alias_merge_batches(
                 session,
                 pairs,
@@ -2386,8 +2491,10 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                 results=results,
                 log_tag="ACTOR-ALIAS-MERGE",
                 canonical_noun="canonical actor(s)",
+                compiled=compiled,
             ):
                 return results
+        _compile_after_merge(neo4j_client, "ThreatActor", compiled, results, "ACTOR-ALIAS-MERGE")
     except Exception as e:
         # PR-N21: whole-session failures (driver dead, candidate query
         # broken) must fail loudly — only per-batch and APOC-missing
@@ -2622,6 +2729,7 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                 return results
 
             pairs = _cap_merge_pairs(pairs, _MALWARE_TWIN_MERGE_MAX_PAIRS_PER_RUN, "MALWARE-TWIN-MERGE")
+            compiled: Dict[str, Any] = {}
             if not _run_alias_merge_batches(
                 session,
                 pairs,
@@ -2636,8 +2744,10 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                 results=results,
                 log_tag="MALWARE-TWIN-MERGE",
                 canonical_noun="target Malware node(s)",
+                compiled=compiled,
             ):
                 return results
+        _compile_after_merge(neo4j_client, "Malware", compiled, results, "MALWARE-TWIN-MERGE")
     except Exception as e:
         # The candidate read lists aliases through APOC functions: without APOC it fails here, before
         # any merge, and the job reports it as the merge does (a WARNING, ``apoc_missing``).

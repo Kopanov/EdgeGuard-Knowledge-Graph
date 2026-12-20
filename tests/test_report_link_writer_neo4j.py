@@ -866,10 +866,12 @@ def test_a_partner_edge_of_every_report_link_type_is_never_deleted_or_changed(cl
 def test_t5_8_step_9b_s_own_cypher_gives_the_variants_of_family_variants(raw_driver):
     """T5-8, the Neo4j half (review fix 2026-11-28; deviation 26): the names a record holds (one line, single spaces,
     ``report_records`` collapses whitespace) through step 9b's own expression on Neo4j: ``toLower(trim(fam))``, then
-    ``build_relationships._family_name_variants`` (``attack_software_names.cypher_family_name_variants``) with step
-    9b's ``$software_id_suffix`` and a ``$folded_families`` map, then its WHERE (not blank, no placeholder name) give
-    the names ``report_links.family_variants`` gives, for every case of T5-8."""
-    import build_relationships as br
+    ``attack_software_names.cypher_family_name_variants`` with step 9b's ``$software_id_suffix`` and a
+    ``$folded_families`` map, then its WHERE (not blank, no placeholder name) give the names
+    ``report_links.family_variants`` gives, for every case of T5-8. 2026-12-19 (S2c): step 9b is K6's ``g9b``, which
+    takes the expression and the placeholders (``$placeholders``) from ``link_kinds``."""
+    import link_kinds as lk
+    from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX, cypher_family_name_variants
 
     folded = {"agenttesla - s0331": "agent tesla", "agenttesla": "agent tesla"}
     names = [
@@ -890,11 +892,18 @@ def test_t5_8_step_9b_s_own_cypher_gives_the_variants_of_family_variants(raw_dri
     ]
     statement = (
         "UNWIND $names AS fam WITH fam, toLower(trim(fam)) AS family "
-        "UNWIND " + br._family_name_variants("family") + " AS fname WITH fam, fname "
-        f'WHERE fname <> "" AND NOT fname IN {br._PLACEHOLDER_NAMES_CYPHER_LIST} '
+        "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH fam, fname "
+        'WHERE fname <> "" AND NOT fname IN $placeholders '
         "RETURN fam, collect(fname) AS variants"
     )
-    rows = _run(raw_driver, statement, names=names, software_id_suffix=br._SOFTWARE_ID_SUFFIX, folded_families=folded)
+    rows = _run(
+        raw_driver,
+        statement,
+        names=names,
+        software_id_suffix=CYPHER_SOFTWARE_ID_SUFFIX,
+        folded_families=folded,
+        placeholders=sorted(lk._REJECTED_PLACEHOLDER_NAMES),
+    )
     cypher = {row["fam"]: sorted(row["variants"]) for row in rows}
     for name in names:
         assert cypher.get(name, []) == sorted(rl.family_variants(name.strip().lower(), folded)), name

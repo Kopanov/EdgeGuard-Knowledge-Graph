@@ -1253,11 +1253,17 @@ class TestDocumentation:
         assert "USES" not in rows
         assert "— Indicator → Malware</span>" not in demo
         build = (ROOT / "src" / "build_relationships.py").read_text()
-        assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" in build and "MERGE (i)-[r:INDICATES]->(m)" in build
         assert "MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)" in build
         assert "MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)" in build
-        client = " ".join((ROOT / "src" / "neo4j_client.py").read_text().split())
-        assert 'MATCH (c:CVE {{cve_id: row.cve_id}}) {_set_clause("i", "c", "MERGE (i)-[r:INDICATES]->(c)"' in client
+        # 2026-12-19 (S2c): ATTRIBUTED_TO Malware -> ThreatActor and INDICATES Indicator -> Malware / CVE are the link
+        # compiler's kinds, in these directions.
+        import link_tlp
+
+        assert link_tlp.COMPILED_KINDS == (
+            ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
+            ("INDICATES", "Indicator", "Malware"),
+            ("INDICATES", "Indicator", "CVE"),
+        )
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):
         """The route's OpenAPI description and ``/stix/types`` describe the same neighbourhoods."""

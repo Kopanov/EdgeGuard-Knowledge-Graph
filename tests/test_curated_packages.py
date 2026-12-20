@@ -602,11 +602,12 @@ class TestClaimsThatDoNotAttach:
     def test_feed_rows_still_count_as_sent(self):
         """Control: the feed templates are unchanged — their rows count as written."""
         rel = {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-            "to_type": "Malware",
-            "to_key": {"name": "emotet"},
+            # (2026-12-19, S2c: an actor technique row; INDICATES to Malware is the link compiler's)
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "apt29"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1059"},
             "confidence": 0.6,
             "match_type": "otx_pulse",
         }
@@ -734,11 +735,12 @@ class TestCuratedLinkTlp:
     def test_feed_templates_write_the_least_level_too(self):
         """2026-11-29: every template writes ``r.tlp`` from the link's assertions; the row carries its level."""
         rel = {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-            "to_type": "Malware",
-            "to_key": {"name": "emotet"},
+            # (2026-12-19, S2c: an actor technique row; INDICATES to Malware is the link compiler's)
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "apt29"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1059"},
             "confidence": 0.6,
             "match_type": "otx_pulse",
             "tlp": "red",

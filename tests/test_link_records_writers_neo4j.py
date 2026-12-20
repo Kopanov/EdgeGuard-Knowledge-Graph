@@ -95,6 +95,16 @@ def _edges(raw_driver, label, key, value):
     return out
 
 
+def _removed_at(raw_driver, label, key, value):
+    """The node's ``sourced_removed_at`` (2026-12-19, S2c): set when a write deleted one of its ``SOURCED_FROM``
+    edges, so the settle's touched read finds the node (0.7.2)."""
+    with raw_driver.session() as session:
+        rows = session.run(
+            f"MATCH (n:{label} {{{key}: $v}}) RETURN n.{link_records.SOURCED_REMOVED_AT} AS t", v=value
+        ).data()
+    return rows[0]["t"]
+
+
 def _event(event_id, source="misp", tags=()):
     return {"id": str(event_id), "info": f"EdgeGuard-{source}-2026-12-19", "Tag": [{"name": t} for t in tags]}
 
@@ -252,10 +262,12 @@ def test_a_record_moved_to_another_feed_leaves_the_old_edge(client, raw_driver, 
     assert [m["a"] for m in edges["alienvault_otx"]["_entries"]] == [_uuid(10)]
     assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(11)]
     assert (edges["misp"]["tlp"], edges["misp"]["misp_event_ids"]) == ("white", ["91"])
+    assert _removed_at(raw_driver, "Indicator", "value", v) is None, "no edge was deleted"
     # The white record moves too: the MISP edge has no entry and no fact left, and goes.
     _write_items(client, raw_driver, [_parse(sync, _attr(11, v, ["tlp:white", _otx_source_tag()]), _event(91))])
     edges = _edges(raw_driver, "Indicator", "value", v)
     assert set(edges) == {"alienvault_otx"}
+    assert _removed_at(raw_driver, "Indicator", "value", v) is not None, "the deletion stamps the node (S2c)"
     assert [m["a"] for m in edges["alienvault_otx"]["_entries"]] == [_uuid(10), _uuid(11)]
     assert edges["alienvault_otx"]["misp_event_ids"] == ["91", "90"]
 
@@ -276,10 +288,12 @@ def test_a_record_moved_to_another_feed_leaves_the_old_edge_on_the_single_write(
     assert [m["a"] for m in edges["threatfox"]["_entries"]] == [_uuid(13)]
     assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(14)]
     assert (edges["misp"]["tlp"], edges["misp"]["misp_event_ids"]) == ("white", ["94"]), "recomputed"
+    assert _removed_at(raw_driver, "Malware", "name", "movefamily") is None
     assert client.merge_malware(dict(tf, misp_event_id="94", records=[_record(14, 94, "white")]), source_id="threatfox")
     _label_all(raw_driver)
     edges = _edges(raw_driver, "Malware", "name", "movefamily")
     assert set(edges) == {"threatfox"}, "the old edge, left with no entry and no fact, is deleted"
+    assert _removed_at(raw_driver, "Malware", "name", "movefamily") is not None, "the deletion stamps the node"
     assert [m["a"] for m in edges["threatfox"]["_entries"]] == [_uuid(13), _uuid(14)]
 
 
@@ -295,10 +309,12 @@ def test_a_record_moved_to_another_feed_leaves_the_old_edge_on_the_cve_batch(cli
     assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(15)]
     assert [m["a"] for m in edges["nvd"]["_entries"]] == [_uuid(16)]
     assert (edges["nvd"]["tlp"], edges["nvd"]["misp_event_ids"]) == ("white", ["96"]), "recomputed"
+    assert _removed_at(raw_driver, "CVE", "cve_id", "CVE-2024-0095") is None
     assert client.merge_cves_batch([(dict(misp, misp_event_id="96", records=records[1:]), "misp")]) == [True]
     _label_all(raw_driver)
     edges = _edges(raw_driver, "CVE", "cve_id", "CVE-2024-0095")
     assert set(edges) == {"misp"}, "the old edge, left with no entry and no fact, is deleted"
+    assert _removed_at(raw_driver, "CVE", "cve_id", "CVE-2024-0095") is not None, "the deletion stamps the node"
     assert [m["a"] for m in edges["misp"]["_entries"]] == [_uuid(15), _uuid(16)]
 
 

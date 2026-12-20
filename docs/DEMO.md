@@ -31,10 +31,11 @@ same OTX report are linked as `(Indicator)-[:INDICATES]->(CVE)` (`match_type` `o
 EdgeGuard's collectors write no such tag. On a graph they built, `cves` therefore lists the CVEs the
 graph links to the indicator as named in the same OTX report: an alert built with `--from-graph`
 shows CVEs when the graph links the selected indicator to such a CVE (`INDICATES`, `otx_pulse`), and
-`cves: []` with `cves_found: 0` otherwise. An indicator of a pulse that lists CVEs can have no such
-link: the sync builds it per MISP event and per pulse, for at most 2,000 indicators and 50 CVEs of
-the pulse, and an indicator or CVE MISP already held from an earlier pulse is not linked to a later
-one ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-types)).
+`cves: []` with `cves_found: 0` otherwise. The link compiler writes the link from the OTX report's
+links, for every indicator and CVE the report names and the graph holds, at the end of the sync that
+wrote their records and in build step 2d; an indicator of a pulse that lists CVEs has no such link
+while the pulse's report node is missing or the link has not been compiled yet
+([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-types)).
 A same-report CVE says that one report names the indicator and the CVE, not that the indicator
 exploits it, and its recommendation says so (`Apply patch for <CVE id> (named in the same OTX report
 as the indicator)`). To show such an alert, pick an indicator that has the link with this read-only
@@ -351,6 +352,7 @@ _Last updated: 2026-12-19_
 
 ## History
 
+- 2026-12-19 — The same-report CVE of an alert: the link compiler writes the link from the OTX report's links (the per-pulse caps of the sync are gone; link compiler S2c).
 - 2026-12-19 — The STIX step lists `report` as an export object type, with its identifier forms.
 - 2026-11-29 — Open links only: a link's `tlp` is the least level of its assertions, so a link that an open record or claim also asserts counts (a restricted curated claim set its level on the link).
 - 2026-11-29 — Alert enrichment and actor summary: open links only (no `tlp`, or white, clear or green); a restricted link or campaign adds no item and no count.

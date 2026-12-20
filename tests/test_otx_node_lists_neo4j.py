@@ -28,7 +28,6 @@ import json
 import logging
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import MagicMock
 
@@ -58,6 +57,7 @@ from test_otx_technique_links_neo4j import (  # noqa: E402  (the fixtures and he
 
 import build_relationships as br  # noqa: E402
 import canonical_threat_actors as cta  # noqa: E402
+import link_records  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
@@ -65,11 +65,9 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 __all__ = ["client", "raw_driver"]  # the imported fixtures
 
 NODE_LIST_STEPS = tuple(br._NODE_LIST_STEP.values())
-STEP_2D = (
-    "Malware → ThreatActor (same pulse)",
-    "Malware → ThreatActor (same pulse): removed, resting on pulses naming several actors",
-    "Malware → ThreatActor (same pulse): pulses naming several actors dropped from provenance",
-)
+# 2026-12-19 (S2c, build spec S2-9): step 2d is the link compiler's K5, K6 and K7 (``_compile_kinds_step``), in place of
+# the same-pulse statements; ``_build`` runs it when *steps* holds this name.
+STEP_2D = ("link compiler: K5-K7",)
 
 
 _VFB: Dict[str, Any] = {}
@@ -134,6 +132,23 @@ def _otx_edge(raw_driver, label: str, name: str, refs: Sequence[str]) -> None:
     )
 
 
+def _pair_indicator(raw_driver, value: str, pairs: Sequence[str], ref: str) -> None:
+    """An indicator whose OTX record (pulse *ref*) carries the malware-actor *pairs* (``pp``), as the sync writes it
+    since S1b; step 2d (K5) reads the pairs there (2026-12-19, S2c)."""
+    entry = link_records.record_entry({"a": "31/1", "e": "31", "l": "white", "r": [ref], "pp": list(pairs)})
+    _run(
+        raw_driver,
+        f"MATCH (s:Source:{LABEL} {{source_id: 'alienvault_otx'}}) "
+        f"CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: $v, uuid: 'u-' + $v, edgeguard_managed: true, "
+        "tlp: 'white'}) "
+        "CREATE (i)-[:SOURCED_FROM {record_tlps: [$entry], source_refs: [$ref], misp_event_ids: ['31'], tlp: 'white', "
+        "edgeguard_managed: true}]->(s)",
+        v=value,
+        entry=entry,
+        ref=ref,
+    )
+
+
 def _names(raw_driver, ref: str, label: str, name: str) -> None:
     """The report *ref* names the node (its EdgeGuard ``REPORTS_MALWARE`` / ``REPORTS_ACTOR``)."""
     rel = "REPORTS_ACTOR" if label == "ThreatActor" else "REPORTS_MALWARE"
@@ -175,8 +190,9 @@ def _lists(raw_driver, label: str, name: str) -> Tuple[Any, Any, Any]:
 
 def _build(monkeypatch, steps: Sequence[str] = NODE_LIST_STEPS, ok: bool = True) -> List[str]:
     """Run ``build_relationships()`` against this database with only *steps* sent; returns the steps that ran. Step
-    1c's counts and step 2d's read of the pulses naming several actors run as they are (reads)."""
+    1c's counts run as they are (reads); step 2d, the link compiler's kinds, runs when *steps* holds ``STEP_2D``."""
     real = br._safe_run_batched
+    real_compile = br._compile_kinds_step
     ran: List[str] = []
 
     def batched(client, label, outer, inner, stats, key, *args, **kwargs):
@@ -186,10 +202,17 @@ def _build(monkeypatch, steps: Sequence[str] = NODE_LIST_STEPS, ok: bool = True)
         ran.append(label)
         return real(client, label, outer, inner, stats, key, *args, **kwargs)
 
+    def compile_kinds(client, link_levels, stats):
+        if STEP_2D[0] not in steps:
+            return 0
+        ran.append(STEP_2D[0])
+        return real_compile(client, link_levels, stats)
+
     from test_otx_technique_links_neo4j import _client
 
     with monkeypatch.context() as m:
         m.setattr(br, "_safe_run_batched", batched)
+        m.setattr(br, "_compile_kinds_step", compile_kinds)
         m.setattr(br, "Neo4jClient", _client)
         m.setattr(br, "query_pause", lambda: None)
         assert br.build_relationships() is ok
@@ -472,11 +495,7 @@ def test_1c_runs_before_2d_and_an_amber_pulse_naming_two_actors_only_removes(cli
     _names(raw_driver, A, "ThreatActor", "gamaredon group")
     _otx_edge(raw_driver, "Malware", "kazuar", [W])
     _otx_edge(raw_driver, "ThreatActor", "turla", [W])
-    _run(
-        raw_driver,
-        f"CREATE (:Indicator:{LABEL} {{indicator_type: 'domain', value: 'l4.it.example', uuid: 'u-i-l4', "
-        "edgeguard_managed: true, tlp: 'white', pulse_malware_actor_pairs: ['kazuar::turla']})",
-    )
+    _pair_indicator(raw_driver, "l4.it.example", ["kazuar::turla"], W)
     # An attribution an earlier run of step 2d wrote from A. Step 2d's removal reads a link's pulses in
     # ``source_refs`` (``canonical_threat_actors.attribution_reports_cypher``), so the link names A there.
     _run(
@@ -504,7 +523,7 @@ def test_1c_runs_before_2d_and_an_amber_pulse_naming_two_actors_only_removes(cli
         "RETURN m.name AS m, a.name AS a, r.source_refs AS refs, r.sources AS sources",
     )
     assert links == [{"m": "kazuar", "a": "turla", "refs": [W], "sources": ["alienvault_otx"]}]
-    assert "[ATTRIBUTION] 1 pulse(s) name several actors" in text
+    assert "[LINK-COMPILE] ATTRIBUTED_TO: 1 pulse(s) name several actors" in text
     assert _pid(A) not in text, "the amber pulse's id is never logged"
 
 
@@ -515,22 +534,14 @@ def _require(condition: bool, reason: str) -> None:
         pytest.fail(reason)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "Known limit of step 2d, not of the node lists: its removal reads a link's pulses in source_refs only "
-        "(attribution_reports_cypher), and the sync writes an amber pulse into restricted_refs. The planned "
-        "ATTRIBUTED_TO link compiler covers it; this test then passes and the mark goes."
-    ),
-)
 def test_2d_removes_a_sync_attribution_resting_only_on_an_amber_pulse_naming_two_actors(
     client, raw_driver, monkeypatch, caplog
 ):
-    """The link in the shape the sync writes (``create_misp_relationships_batch``: the amber pulse A goes to
+    """The link in the shape the sync wrote before S2c (``create_misp_relationships_batch``: the amber pulse A went to
     ``restricted_refs``). A named one actor when the sync wrote the link and names two now. ``REPORT_ACTORS_QUERY``
-    returns A, so step 2d should remove the attribution resting on A alone. It does not yet (strict xfail, so a fix
-    shows). The preconditions use ``_require``, so only the last assertion can be the expected failure."""
+    returns A, so step 2d removes the attribution resting on A alone. 2026-12-19 (S2c): step 2d is K5's compile,
+    which removes an own link without an input, so the strict xfail of step 2d's removal (it read ``source_refs``
+    only) is gone; the sync writes no such link any more, so the fixture writes it in the old shape."""
     _reports(client, raw_driver, [W, A])
     _done(raw_driver, [W, A])
     _node(raw_driver, "Malware", "pterolnk")
@@ -550,8 +561,19 @@ def test_2d_removes_a_sync_attribution_resting_only_on_an_amber_pulse_naming_two
         "misp_event_id": "506",
         "tlp": "amber",
     }
-    written = client.create_misp_relationships_batch([row], link_levels=client.read_link_levels().as_param())
-    _require(written.failed == 0, f"the sync's writer failed: {written}")
+    _run(
+        raw_driver,
+        f"MATCH (m:Malware:{LABEL} {{name: 'pterolnk'}}), (a:ThreatActor:{LABEL} {{name: 'gamaredon group'}}) "
+        "CREATE (m)-[:ATTRIBUTED_TO {match_type: $mt, confidence_score: $c, edgeguard_managed: true, "
+        "sources: [$src], source_refs: [], restricted_refs: [$restricted], misp_event_ids: [$e], tlp: $tlp, "
+        "src_uuid: m.uuid, trg_uuid: a.uuid}]->(a)",
+        mt=row["match_type"],
+        c=row["confidence"],
+        src=row["source"],
+        restricted=f"amber|{A}",
+        e=row["misp_event_id"],
+        tlp=row["tlp"],
+    )
     pattern = f"MATCH (m:Malware:{LABEL})-[r:ATTRIBUTED_TO]->(a:ThreatActor:{LABEL}) "
     shape = _run(
         raw_driver,
@@ -570,7 +592,10 @@ def test_2d_removes_a_sync_attribution_resting_only_on_an_amber_pulse_naming_two
             _build(monkeypatch, NODE_LIST_STEPS + STEP_2D)
         except AssertionError as e:
             pytest.fail(f"the build failed: {e}")
-    _require("[ATTRIBUTION] 1 pulse(s) name several actors" in caplog.text, "step 2d read A as naming several actors")
+    _require(
+        "[LINK-COMPILE] ATTRIBUTED_TO: 1 pulse(s) name several actors" in caplog.text,
+        "step 2d read A as naming several actors",
+    )
     left = _run(raw_driver, pattern + "RETURN m.name AS m, a.name AS a")
     assert left == [], "the attribution resting on the amber pulse alone is removed"
 
@@ -648,7 +673,6 @@ def test_an_alias_merge_of_open_lists_stays_open_and_the_next_build_equals_the_r
     """L4-T9: the actor alias merge combines two nodes' open-only lists (``combine``): the union stays open-only; the
     next build writes the recompute (sorted) from the report links the merge moved."""
     import enrichment_jobs
-    import neo4j_client
 
     reference = {
         "schema_version": 1,
@@ -677,8 +701,9 @@ def test_an_alias_merge_of_open_lists_stays_open_and_the_next_build_equals_the_r
     _build(monkeypatch)
     assert _lists(raw_driver, "ThreatActor", "clop")[:2] == ([_pid(W)], ["T1566"])
     assert _lists(raw_driver, "ThreatActor", "cl0p")[:2] == ([_pid(W3)], ["T1059"]), "the amber A2 adds nothing"
-    res = enrichment_jobs.merge_alias_duplicate_actors(SimpleNamespace(driver=neo4j_client._TimeoutDriver(raw_driver)))
-    assert res["merged"] == 1 and res["errors"] == 0
+    # 2026-12-19 (S2c): the merge job compiles the link compiler's kinds after the merge, which needs a Neo4jClient
+    res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert res["merged"] == 1 and res["errors"] == 0 and res["link_compile_failed"] == 0
     pulses, techniques, _u = _lists(raw_driver, "ThreatActor", "clop")
     assert sorted(pulses) == sorted([_pid(W), _pid(W3)]) and sorted(techniques) == ["T1059", "T1566"]
     assert _pid(A2) not in pulses and "T1003" not in techniques, "the union of open-only lists stays open-only"
@@ -753,11 +778,7 @@ def _amber_graph(client, raw_driver) -> None:
     _states(raw_driver, W, "T1566")
     _states(raw_driver, A, "T1059")
     _states(raw_driver, W3, "T1218")
-    _run(
-        raw_driver,
-        f"CREATE (:Indicator:{LABEL} {{indicator_type: 'domain', value: 'l4t10.it.example', uuid: 'u-i-l4t10', "
-        "edgeguard_managed: true, tlp: 'white', pulse_malware_actor_pairs: ['e2e-m::e2e-a1']})",
-    )
+    _pair_indicator(raw_driver, "l4t10.it.example", ["e2e-m::e2e-a1"], W)
 
 
 def _amber_in_node_lists(raw_driver) -> int:
@@ -798,8 +819,7 @@ def _caller_2d_shared(client, raw_driver, monkeypatch, caplog) -> None:
         f"MATCH (m:Malware:{LABEL})-[r:ATTRIBUTED_TO]->(a:ThreatActor:{LABEL}) "
         "RETURN m.name AS m, a.name AS a, r.source_refs AS refs, r.restricted_refs AS restricted",
     )
-    # ``refs`` is the check here. Step 2d writes no ``restricted_refs`` (``_prov_set``), so ``restricted`` holds by
-    # construction today; it keeps A out of that list too once a link compiler writes both.
+    # ``refs`` and ``restricted`` both: K5 (step 2d since S2c) writes both lists, and A is in neither.
     assert links == [{"m": "e2e-m", "a": "e2e-a1", "refs": [W], "restricted": None}]
 
 
@@ -812,7 +832,7 @@ def _caller_report_actors_query(client, raw_driver, monkeypatch, caplog) -> None
     with caplog.at_level(logging.DEBUG):
         _build(monkeypatch, NODE_LIST_STEPS + STEP_2D)
     ours = "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith("neo4j"))
-    assert "[ATTRIBUTION] 1 pulse(s) name several actors" in ours
+    assert "[LINK-COMPILE] ATTRIBUTED_TO: 1 pulse(s) name several actors" in ours
     assert _pid(A) not in ours, "the build's own lines (DEBUG included) log the count only"
 
 
@@ -980,12 +1000,7 @@ def test_a_pulse_without_its_report_that_names_two_actors_attributes_nothing(cli
         _node(raw_driver, "ThreatActor", name)
     for label, name in (("Malware", "rv-fam"), ("ThreatActor", "rv-x"), ("ThreatActor", "rv-y")):
         _otx_edge(raw_driver, label, name, [p])
-    _run(
-        raw_driver,
-        f"CREATE (:Indicator:{LABEL} {{indicator_type: 'domain', value: 'rv5.it.example', uuid: 'u-i-rv5', "
-        "edgeguard_managed: true, tlp: 'white', pulse_malware_actor_pairs: [$pair]})",
-        pair=f"rv-fam::rv-x::{_pid(p)}",
-    )
+    _pair_indicator(raw_driver, "rv5.it.example", [f"rv-fam::rv-x::{_pid(p)}"], p)
     (row,) = _run(raw_driver, cta.REPORT_ACTORS_QUERY)
     assert {r["pid"]: sorted(r["names"]) for r in row["reports"]} == {_pid(p): ["rv-x", "rv-y"]}
     _build(monkeypatch, NODE_LIST_STEPS + STEP_2D)

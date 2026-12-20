@@ -153,46 +153,30 @@ def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4j
 
 
 def test_cross_item_rels_inherit_event_id(syncer: MISPToNeo4jSync):
-    """Report-scoped edges (single-event contract, 2026-10: paired by
-    ``pulse_id``) should be stamped with the common event id pulled from
-    the items themselves."""
+    """Cross-item edges are stamped with the event id pulled from the items themselves. Since 2026-12-19 (S2c) the
+    builder's rows are the zone rows (the report-scoped INDICATES / ATTRIBUTED_TO are the link compiler's)."""
     items = [
-        {
-            "type": "actor",
-            "name": "APT-Test",
-            "misp_event_id": "777",
-            "pulse_id": "pulse-1",
-        },
-        {
-            "type": "malware",
-            "name": "Emotet",
-            "misp_event_id": "777",
-            "pulse_id": "pulse-1",
-        },
         {
             "indicator_type": "ipv4",
             "value": "203.0.113.5",
             "type": "indicator",
             "misp_event_id": "777",
             "pulse_id": "pulse-1",
+            "zone": ["energy"],
         },
+        {"type": "malware", "name": "Emotet", "misp_event_id": "777", "pulse_id": "pulse-1"},
     ]
     rels = syncer._build_cross_item_relationships(items)
-    assert rels, "expected report-scoped relationships"
-    assert {r["rel_type"] for r in rels} == {"INDICATES", "ATTRIBUTED_TO"}
-    for r in rels:
-        assert r.get("misp_event_id") == "777", f"rel_type={r.get('rel_type')} missing event id stamp"
+    assert [(r["rel_type"], r["to_key"]) for r in rels] == [("TARGETS", {"name": "energy"})]
+    assert rels[0]["misp_event_id"] == "777"
 
 
 def test_cross_item_rels_handle_missing_event_id(syncer: MISPToNeo4jSync):
     """When items carry no event id (legacy code path) the rels still build,
     just with an empty stamp — the merger's CASE expression will skip the
     array append."""
-    items = [
-        {"type": "malware", "name": "Mal-X", "pulse_id": "pulse-2"},
-        {"type": "actor", "name": "APT-X", "pulse_id": "pulse-2"},
-    ]
+    items = [{"indicator_type": "ipv4", "value": "203.0.113.6", "type": "indicator", "zone": ["finance"]}]
     rels = syncer._build_cross_item_relationships(items)
-    assert rels, "expected at least an ATTRIBUTED_TO rel"
+    assert rels, "expected the zone row"
     for r in rels:
         assert r.get("misp_event_id") == ""

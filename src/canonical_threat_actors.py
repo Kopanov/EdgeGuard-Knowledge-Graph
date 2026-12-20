@@ -17,14 +17,17 @@ lists no such name. A name is looked up by the key EdgeGuard writes for it
 
 ``EDGEGUARD_CANONICAL_THREAT_ACTORS`` overrides the path. A file that is missing, unreadable,
 larger than ``MAX_REFERENCE_BYTES``, of another ``schema_version`` or inconsistent raises
-``ReferenceUnavailable``; the merge then runs on ATT&CK aliases alone.
+``ReferenceUnavailable``; the merge then runs on ATT&CK aliases alone, and the link compiler's attribution
+kind (below) fails every pass, a settle, a build or a compile after a merge, writing and removing nothing, until the
+reference is back.
 
 The reference is the reviewed authority on the names it lists: an ATT&CK-alias pair whose duplicate
 it marks ambiguous or never_merge, or gives to another actor (or to itself), is not merged.
 
 It also tells how many actors a source report names (``actor_identities``, 2026-10): malware is
-attributed to an actor from an OTX pulse only when the actors the pulse names are one actor
-(``run_misp_to_neo4j``, ``build_relationships`` step 2d, ``scripts/verify_fresh_baseline.py``).
+attributed to an actor from an OTX pulse only when the actors the pulse names are one actor. The link
+compiler's attribution kind (``link_kinds`` K5, compiled by the sync's settle and the build) reads that set, and
+the acceptance check ``attribution_from_single_actor_reports`` (``scripts/verify_fresh_baseline.py``) judges it.
 """
 
 from __future__ import annotations
@@ -37,9 +40,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from link_tlp import OTX_FEED
+from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
-from relationship_provenance import as_list
+from relationship_provenance import as_list, entry_key, ref_feed
 
 REFERENCE_PATH_ENV = "EDGEGUARD_CANONICAL_THREAT_ACTORS"
 DEFAULT_REFERENCE_PATH = Path(__file__).resolve().parent / "reference" / "canonical_threat_actors.json"
@@ -158,17 +161,47 @@ INDICATOR_MARKED_REPORTS_QUERY = (
     'UNWIND i.several_actor_pulses AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
     "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
 )
+
+
 # 2026-12-19 (S2b, build spec S2-3.1, 0.5.5): the same marks read from the records, for the link compiler's K5
 # (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
-# only removes an attribution). No node list is read. Build step 2d keeps ``INDICATOR_MARKED_REPORTS_QUERY`` until
-# slice S2c replaces it with the compiler. One row always: ``pulses`` and ``indicators``.
-INDICATOR_MARKED_RECORDS_QUERY = (
-    f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) WHERE sf.record_tlps IS NOT NULL '
-    "UNWIND sf.record_tlps AS t WITH i, apoc.convert.fromJsonMap(t) AS rec "
-    'UNWIND CASE WHEN rec.sa IS NULL THEN [] WHEN valueType(rec.sa) STARTS WITH "LIST" THEN rec.sa ELSE [rec.sa] END '
-    'AS pid WITH i, trim(toString(pid)) AS pid WHERE pid <> "" '
-    "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
-)
+# only removes an attribution). No node list is read. Check 13b reads it too (2026-12-19, S2c review): the node list
+# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
+# 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a ``record_tlps`` or ``link_facts`` entry that cannot
+# be parsed may hide a mark, so the pulses of its ``source_refs`` count as marked (they can only remove attributions).
+# The plain read parses the edge's ``link_facts`` entries too, so a corrupt one also leads to the tolerant read; a fact
+# carries no ``sa``.
+def indicator_marked_records_query(tolerant: bool = False) -> str:
+    """``INDICATOR_MARKED_RECORDS_QUERY``; *tolerant* (2026-12-19, S2c): the entries of ``link_records.ENTRY_FORM``
+    only (``$entry_re``), the read after the plain one failed on an entry it could not parse, and (owner decision)
+    the OTX pulses of every Indicator OTX edge that holds an entry of the other form, as marked. Both readers (the
+    compiler's K5 and check 13b) read this one statement."""
+    edge = f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
+    entries = as_list("sf.record_tlps") + " + " + as_list("sf.link_facts")
+    present = "WHERE (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
+    marks = (
+        f"WITH i, apoc.convert.fromJsonMap(t) AS rec UNWIND {as_list('rec.sa')} AS pid RETURN i, toString(pid) AS pid"
+    )
+    tail = (
+        'WITH i, trim(pid) AS pid WHERE pid <> "" '
+        "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
+    )
+    if not tolerant:
+        return f"CALL () {{ {edge}{present}UNWIND {entries} AS t {marks} }} {tail}"
+    corrupt = (
+        f"{edge}{present}AND any(x IN {entries} WHERE NOT toString(x) =~ $entry_re) "
+        f"UNWIND {as_list('sf.source_refs')} AS ref WITH i, toString(ref) AS ref "
+        f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+        f'RETURN i, substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid'
+    )
+    return (
+        f"CALL () {{ {edge}{present}UNWIND [x IN {entries} WHERE toString(x) =~ $entry_re] AS t {marks} "
+        f"UNION {corrupt} }} {tail}"
+    )
+
+
+INDICATOR_MARKED_RECORDS_QUERY = indicator_marked_records_query()
+INDICATOR_MARKED_RECORDS_TOLERANT_QUERY = indicator_marked_records_query(tolerant=True)
 # What ``r.sources`` holds on a same-pulse attribution: the feed, or on graphs built before 2026-10-14
 # the evidence name the link carried there.
 REPORT_ATTRIBUTION_FEEDS = ("alienvault_otx", "otx_pulse")
@@ -215,33 +248,46 @@ def canonical_actor_names(reference: Optional[CanonicalReference]) -> Dict[str, 
 
 def attribution_reports_cypher(rel: str) -> str:
     """Cypher list of the OTX pulse ids a same-pulse attribution ``rel`` rests on: its OTX entries of
-    ``source_refs`` (reads ``$otx_ref_prefix``). A list stored as a plain string is read as one entry
-    (``as_list``). No single quotes, so it fits a statement ``apoc.periodic.iterate`` wraps in them.
+    ``source_refs`` and (2026-12-19, S2c, build spec S2-11, as L3-2 drafted it) the OTX keys of its
+    ``restricted_refs`` (a pulse that is not open is cited there only; ``link_tlp.cited_refs``), read with
+    ``$otx_ref_prefix``. A list stored as a plain string is read as one entry. No single quotes, so it fits a statement
+    ``apoc.periodic.iterate`` wraps in them.
 
     2026-11-02: ``report_ids`` is not read. It is a property dropped from relationships in 2026-10
     (the acceptance check ``no_legacy_relationship_properties`` fails an edge that carries it), and
     reading a property key the database does not hold makes Neo4j return a notice that the task log
     shows as a WARNING."""
     return (
-        f"[x IN {as_list(rel + '.source_refs')} WHERE x STARTS WITH $otx_ref_prefix "
-        "| substring(x, size($otx_ref_prefix))]"
+        f"[x IN {cited_refs(rel)} WHERE toString(x) STARTS WITH $otx_ref_prefix "
+        "| substring(toString(x), size($otx_ref_prefix))]"
+    )
+
+
+def attribution_feeds_only_cypher(rel: str, feeds: str) -> str:
+    """Cypher predicate: no feed but those of a same-pulse attribution (the parameter *feeds*, e.g. ``$feeds``) asserts
+    ``rel``: every source in ``sources`` and (2026-12-19, S2c, build spec S2-11) the feed of every ``restricted_refs``
+    entry (a record of another feed that is not open is there only). Check 13b counts such links. No single quotes."""
+    return (
+        f"all(s IN {as_list(rel + '.sources')} WHERE s IN {feeds}) "
+        f"AND all(e IN {as_list(rel + '.restricted_refs')} WHERE {ref_feed(entry_key('toString(e)'))} IN {feeds})"
     )
 
 
 # 2026-10: the acceptance check ``attribution_from_single_actor_reports`` (scripts/verify_fresh_baseline.py;
-# run on a real Neo4j by tests/test_attribution_single_actor_reports_neo4j.py). Of the same-pulse
-# attributions: how many rest only on pulses naming several actors (``$several``) with no other feed
-# (``$feeds`` are the OTX feed names), how many name such a pulse in their provenance, and how many
-# name no pulse. Reads ``$otx_ref_prefix`` (``attribution_reports_cypher``).
+# run on a real Neo4j by tests/test_attribution_single_actor_reports_neo4j.py). Of EdgeGuard's attributions: how many
+# rest only on pulses naming several actors (``$several``) with no other feed (``$feeds`` are the OTX feed names), how
+# many name such a pulse in their provenance, and how many name no pulse. Reads ``$otx_ref_prefix``
+# (``attribution_reports_cypher``). 2026-12-19 (S2c, build spec S2-11): every EdgeGuard ``ATTRIBUTED_TO`` link is
+# judged (the link compiler writes them; the gate on ``match_type`` the old writer set is gone), and both lists are
+# read: a pulse that is not open is in ``restricted_refs``, and a record of another feed there asserts the link too
+# (``attribution_feeds_only_cypher``).
 ATTRIBUTION_CHECK_QUERY = (
     "MATCH (:Malware)-[r:ATTRIBUTED_TO]->(:ThreatActor) "
-    "WHERE r.match_type = 'otx_pulse' AND r.edgeguard_managed = true "
+    "WHERE r.edgeguard_managed = true "
     "WITH r, " + attribution_reports_cypher("r") + " AS reports "
     "RETURN count(r) AS links, "
     "sum(CASE WHEN size(reports) > 0 AND all(p IN reports WHERE p IN $several) "
-    "AND all(s IN "
-    + as_list("r.sources")
-    + " WHERE s IN $feeds) THEN 1 ELSE 0 END) AS resting_on_several_actor_reports, "
+    "AND " + attribution_feeds_only_cypher("r", "$feeds") + " THEN 1 ELSE 0 END) AS resting_on_several_actor_reports, "
     "sum(CASE WHEN any(p IN reports WHERE p IN $several) THEN 1 ELSE 0 END) AS naming_several_actor_reports, "
     "sum(CASE WHEN size(reports) = 0 THEN 1 ELSE 0 END) AS without_reports"
 )

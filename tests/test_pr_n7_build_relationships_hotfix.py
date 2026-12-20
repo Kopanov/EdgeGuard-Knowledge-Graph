@@ -114,41 +114,16 @@ class TestFix1QuoteEscapeBugEliminated:
         # (checked structurally in the next test too)
 
     def test_step9_malware_family_no_unsafe_literal(self):
-        """Step 9: Indicator → Malware (malware_family match). Outer
-        query must use size() check.
+        """Step 9: Indicator → Malware (malware_family match). Since 2026-12-19 (S2c) the step is the link
+        compiler's g9 (K6): it keeps a record whose family label trims to something, with a double-quoted empty
+        string and no single quote (the PR-N7 concern)."""
+        import link_compiler as lc
+        import link_kinds as lk
 
-        PR-N8 R1 hardened outer to ``size(trim(...))``. PR-N10 split
-        the outer into a multi-line tuple for the placeholder NOT IN
-        filter. We check the concatenated parts contain the size-check
-        pattern; the PR-N7 test's primary concern (no `<> ''`) is
-        separately pinned by ``test_no_unsafe_literal_in_any_outer_
-        or_inner_query_string`` which AST-walks the full module."""
-        src = self._src()
-        # Concatenate adjacent quoted string fragments so the multi-line
-        # tuple form (``_q9_outer = ("a " "b " "c")``) matches the same
-        # substring as the pre-PR-N10 single-line form.
-        # Easiest: just check both the OLD single-line form and a more
-        # flexible check on the AST-walked Q9 outer string.
-        import ast
-
-        tree = ast.parse(src)
-        q9_outer_value = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for t in node.targets:
-                    if isinstance(t, ast.Name) and t.id == "_q9_outer":
-                        parts = [
-                            sub.value
-                            for sub in ast.walk(node.value)
-                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-                        ]
-                        q9_outer_value = "".join(parts)
-                        break
-        assert q9_outer_value is not None, "_q9_outer not found"
-        # Accept either the pre-PR-N8-R1 size(x) or the post-R1 size(trim(x))
-        assert "i.malware_family IS NOT NULL" in q9_outer_value and (
-            "size(i.malware_family) > 0" in q9_outer_value or "size(trim(i.malware_family)) > 0" in q9_outer_value
-        ), f"Q9 outer must use a size()-based length check; got: {q9_outer_value!r}"
+        body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
+        assert 'WHERE _k6g_c.mf IS NOT NULL AND trim(toString(_k6g_c.mf)) <> ""' in body
+        assert "'" not in body
+        assert "_q9_outer" not in self._src()
 
     def test_no_unsafe_literal_in_any_outer_or_inner_query_string(self):
         """AST-walk: verify NO ``<> ''`` appears in any string literal

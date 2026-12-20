@@ -523,7 +523,9 @@ class TestThreatFoxRecords:
         item, rels = self._item(sync)
         refs = ["threatfox:42", "threatfox:41"]
         assert item["source_refs"] == refs and item["ioc_ids"] == ["41", "42"]
-        assert rels and all(r["source_refs"] == refs for r in rels), "the item's relationships"
+        # 2026-12-19 (S2c): the malware tag of the indicator is a fact only (the link compiler's K6 writes the link)
+        assert rels == []
+        assert [f["r"] for f in item["facts"] if f["t"] == "INDICATES"] == [refs], "the item's fact"
         zone_rows = [r for r in sync._build_cross_item_relationships([item]) if r.get("to_type") == "Sector"]
         assert zone_rows and all(r["source_refs"] == refs for r in zone_rows), "the zone rows"
         _query, rows, _r = batch([dict(item)], "threatfox")
@@ -532,8 +534,8 @@ class TestThreatFoxRecords:
     def test_the_stix_link_lists_both(self, sync):
         import stix_exporter
 
-        _item, rels = self._item(sync)
-        refs = stix_exporter._external_references(rels[0]["source_refs"])
+        item, _rels = self._item(sync)
+        refs = stix_exporter._external_references(item["facts"][0]["r"])
         assert [r["external_id"] for r in refs] == ["41", "42"]
 
     def test_the_edge_keeps_every_ref_it_held(self, batch):
@@ -887,7 +889,7 @@ def _dropped_sample(source: str, reason: str) -> float:
     return value or 0.0
 
 
-def _process(sync, monkeypatch, path: str, event_id: str, attrs: List[Dict[str, Any]], context=None) -> List[int]:
+def _process(sync, monkeypatch, path: str, event_id: str, attrs: List[Dict[str, Any]]) -> List[int]:
     """Run one event's attributes through ``path``; the paged path with one attribute per page. The batch
     accepts every row. Returns the number of items of each ``sync_to_neo4j`` call of this event (one call per
     page on the paged path)."""
@@ -902,7 +904,7 @@ def _process(sync, monkeypatch, path: str, event_id: str, attrs: List[Dict[str, 
     sync.neo4j.merge_indicators_batch.side_effect = lambda items, source_id="misp": (len(items), 0)
     if path == "_process_large_event_paged":
         monkeypatch.setattr(sync, "_ATTR_PAGE_SIZE", 1)
-    getattr(sync, path)(event_id, dict(_EVENT, id=event_id, Attribute=attrs), attrs, context)
+    getattr(sync, path)(event_id, dict(_EVENT, id=event_id, Attribute=attrs), attrs)
     return list(calls)
 
 
@@ -968,28 +970,31 @@ class TestValuesNotLifted:
         assert _feed_fact_lines(caplog) == [] and sync.stats["feed_facts_dropped"] == {}
         assert _dropped_sample("threatfox", "type") == before
 
-    @pytest.mark.parametrize("path", _EVENT_PATHS)
-    def test_the_context_of_an_incremental_run_is_not_counted(self, sync, caplog, monkeypatch, path):
-        """An unchanged attribute of an incremental run is parsed only to join the report-scoped build of a
-        changed item of its report (``_same_report_context``) and is not written: its values are not counted.
-        The changed item carries an OTX pulse id, so the context is parsed."""
+    def test_an_unchanged_attribute_of_an_incremental_run_is_not_parsed_nor_counted(self, sync, caplog, monkeypatch):
+        """2026-12-19 (S2c): an incremental run parses only the attributes changed since its window (the report
+        context that made it parse unchanged ones fed the sync's report rows, which the link compiler replaced)."""
+        from datetime import datetime, timezone
+
+        since = datetime(2026, 10, 13, 12, 0, tzinfo=timezone.utc)
         changed = _attr("AlienVault-OTX", {}, value="203.0.113.30", uuid="00000000-0000-4000-8000-0000000000c1")
-        context = [_attr("ThreatFox", {**_TF_DEFAULTS, "ports": ["443"], "ioc_id": "1"})]
+        changed["timestamp"] = str(int(since.timestamp()) + 60)
+        unchanged = _attr("ThreatFox", {**_TF_DEFAULTS, "ports": ["443"], "ioc_id": "1"})
+        unchanged["timestamp"] = str(int(since.timestamp()) - 60)
         real_parse = sync.parse_attribute
-        parsed_context: List[str] = []
+        parsed: List[str] = []
 
         def parse(attr, event):
-            if attr["uuid"] == changed["uuid"]:
-                item = {"type": "indicator", "indicator_type": "ipv4", "value": attr["value"], "tag": "alienvault_otx"}
-                return dict(item, pulse_id="p-1", misp_attribute_id=attr["uuid"]), []
-            parsed_context.append(attr["uuid"])
+            parsed.append(attr["uuid"])
             return real_parse(attr, event)
 
         monkeypatch.setattr(sync, "parse_attribute", parse)
+        monkeypatch.setattr(sync, "fetch_event_details", lambda event_id: dict(_EVENT, Attribute=[changed, unchanged]))
+        sync.neo4j.merge_indicators_batch.side_effect = lambda items, source_id="misp": (len(items), 0)
+        sync._attr_since = since
         before = _dropped_sample("threatfox", "type")
         with caplog.at_level(logging.WARNING):
-            _process(sync, monkeypatch, path, "905", [changed], context)
-        assert parsed_context == [context[0]["uuid"]], "the context was parsed"
+            sync._process_single_event("905", "EdgeGuard-test")
+        assert parsed == [changed["uuid"]]
         assert _feed_fact_lines(caplog) == [] and sync.stats["feed_facts_dropped"] == {}
         assert _dropped_sample("threatfox", "type") == before
 

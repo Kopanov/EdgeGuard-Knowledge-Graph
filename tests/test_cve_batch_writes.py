@@ -953,7 +953,6 @@ class TestTheRunSummaryReportsFallbacks:
         from test_grep_hints import REAL_MARKER_LINES, assert_finds_exactly, attack_value_line, grep_commands, log_line
 
         stats = {
-            "reports_with_several_actors": 27,
             "curated_claims_unattached": 1,
             "curated_claims_not_held_back": 2,
             "items_unroutable": 1,
@@ -973,7 +972,6 @@ class TestTheRunSummaryReportsFallbacks:
         hints = [cmd for text in [*messages, reason] for cmd in grep_commands(text)]
         markers = {arg for cmd in hints for arg in cmd[1:] if not arg.startswith("-")}
         assert markers == {
-            "[ATTRIBUTION]",
             "[CURATED]",
             "[CURATED-ORDER]",
             "[ITEM-UNROUTABLE]",
