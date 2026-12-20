@@ -313,7 +313,7 @@ def test_a_merge_skips_an_entry_not_of_the_form_and_reads_its_edge_red(client, r
     # (APOC keeps the last, so it loosened the merged edge to white). The merge goes ahead; each edge holding such an
     # entry is red and keeps the refs, events and zones it held besides those of its other entries.
     label, canonical, duplicate, _records = _build_pair(client, raw_driver, case)
-    record3 = json.dumps(_record(3, "510", "red", [W], z=["finance"]), separators=(",", ":"), sort_keys=True)
+    record3 = link_records.encode(_record(3, "510", "red", [W], z=["finance"]))
     bad = {"{not json": "{not json", "repeated level": record3[:-1] + ',"l":"white"}'}[how]
     assert not link_records.has_entry_form(bad)
     prefix = link_records.record_prefix(_uuid(3))
