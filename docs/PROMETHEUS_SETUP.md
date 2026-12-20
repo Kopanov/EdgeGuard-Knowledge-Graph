@@ -883,11 +883,12 @@ docker volume rm <project>_prometheus_data <project>_grafana_data <project>_aler
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-20_
 
 ## History
 
-- 2026-12-19 — Link compiler (S2c): `ATTRIBUTED_TO` and both `INDICATES` kinds are compiled, so `edgeguard_link_removal_refused_total{kind}` and `edgeguard_link_compile_seconds{kind,pass}` carry them; `edgeguard_sync_link_tlp_links_settled` counts, for `ATTRIBUTED_TO` and `INDICATES`, the links the settle compiled (written, deleted or closed) instead of the links the settler visited; new counter `edgeguard_link_entries_malformed_total{read}` (with `read` = `levels map` the skipped entries' edges' refs read red; an entry counts when it is not of the entry form, whether or not it parses, a repeated key included); the technique-link counter stays one release as an alias.
+- 2026-12-20 — Link compiler (S2c follow-up): `edgeguard_link_entries_malformed_total{read}` counts an entry when it is not of the entry form, whether or not it parses, a repeated key included.
+- 2026-12-19 — Link compiler (S2c): `ATTRIBUTED_TO` and both `INDICATES` kinds are compiled, so `edgeguard_link_removal_refused_total{kind}` and `edgeguard_link_compile_seconds{kind,pass}` carry them; `edgeguard_sync_link_tlp_links_settled` counts, for `ATTRIBUTED_TO` and `INDICATES`, the links the settle compiled (written, deleted or closed) instead of the links the settler visited; new counter `edgeguard_link_entries_malformed_total{read}` (with `read` = `levels map` the skipped entries' edges' refs read red); the technique-link counter stays one release as an alias.
 - 2026-12-19 — Built-in Alert Rules: rows for the nine alerts the table left out (`EdgeGuardCircuitBreakerHalfOpen`, `EdgeGuardConsecutiveFailuresHigh`, `EdgeGuardMISPUnhealthy`, `EdgeGuardMetricsEndpointDown`, `EdgeGuardNeo4jNodesLow`, `EdgeGuardDiskFree15Pct`, `EdgeGuardDiskFree5Pct`, `EdgeGuardInodesFree10Pct`) and `EdgeGuardPipelineDurationHigh`; the `virustotal_enrich` job is the legacy `/files` collector, not a re-enrichment of the hashes in MISP. Link compiler (S2a): the counter `edgeguard_link_removal_refused_total{kind}` and the gauge `edgeguard_link_compile_seconds{kind,pass}`, set by the compile passes (a refusal of an OTX technique kind also counts in `edgeguard_otx_technique_link_removal_refused_total`); the alerts `EdgeGuardLinkRemovalRefused` and `EdgeGuardLinkInputsOversize` (warning, any increase in 26 hours; 53 alert rules); `edgeguard_link_inputs_oversize_total` now has an alert.
 - 2026-12-19 — Link records (S1b): the counter `edgeguard_link_inputs_oversize_total{list}` (a `SOURCED_FROM` record or fact list above its bound, stored whole, counted once per edge and list per run; no alert).
 - 2026-11-30 — OTX technique links: the counter `edgeguard_otx_technique_link_removal_refused_total{rel_type}` (a removal refused by the share guard of steps 5b and 6b; no alert: the step fails).

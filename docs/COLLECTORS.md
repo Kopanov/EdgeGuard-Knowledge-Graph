@@ -1531,11 +1531,11 @@ Should show populated source-reported timestamps if your upstream provides them.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-20_
 
 ## History
 
-- 2026-12-19 — Link compiler (S2c): a kept graph is not supported (wipe and fresh baseline), so the list-source facts paragraph no longer points at the kept-graph clean-up of the empty rule lists.
+- 2026-12-20 — Link compiler (S2c follow-up): a kept graph is not supported (wipe and fresh baseline), so the list-source facts paragraph no longer points at the kept-graph clean-up of the empty rule lists.
 - 2026-12-19 — Baseline collection limits, CISA KEV: the sync sets `cisa_notes`, `cisa_cwes` and `cisa_forensic_triage` on the `CVE` node (the text said it did not yet).
 - 2026-12-03 — CISA ICS: each CVE item carries its advisory's TLP (`distribution.tlp.label`, amber when missing or unknown, as the report record is gated), and a merged CVE the most restrictive level of its advisories. The items carried none, so MISPWriter tagged them at the default (`white`) while the advisory's record was gated at its label; with a base URL other than CISA's `white` folder, an amber or red advisory's title and note reached a white attribute.
 - 2026-12-03 — VirusTotal looks up only hashes MISP holds at an open TLP level (the sync's rule over the attribute's and the event's `tlp:` tags, `includeEventTags`; untagged attributes fail closed; the MISP query also excludes the restricted `tlp:` tags so they cannot fill the candidate window); restricted hashes are skipped and counted (`vt_skipped_restricted`), and the enrichment carries the most restrictive open level read for the hash (the rest of a page is read for it once the list is full) instead of the deployment default. VirusTotal attributes already written for hashes only restricted records held remain until the next fresh baseline.

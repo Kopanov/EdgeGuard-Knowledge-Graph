@@ -845,11 +845,11 @@ The same answer through the APIs: `GET /reports?deployment_zone=energy` and `GET
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-20_
 
 ## History
 
-- 2026-12-19 — Link compiler (S2c): `CVE.affected_products` no longer points at a kept-graph clean-up (a kept graph is not supported: wipe and fresh baseline).
+- 2026-12-20 — Link compiler (S2c follow-up): `CVE.affected_products` no longer points at a kept-graph clean-up (a kept graph is not supported: wipe and fresh baseline).
 - 2026-12-19 — `SOURCED_FROM` (§3.2): `record_tlps[]` and `link_facts[]` are internal and never exported; an item edge's events and refs follow its record entries; the curated claim edge's shape; the uncalled single-item `INDICATES` writer to `Vulnerability` is gone. §3.1 `Indicator`: no `pulse_id` property (no writer sets it; the pulses that listed an indicator are in its `alienvault_otx` `SOURCED_FROM.source_refs` and on the `ThreatReport`'s `REPORTS_INDICATOR`). Dated facts left the main text: before 2026-11-28, 2,637 CVEs that only CISA ICS described held product names in `affected_products`; `reference_urls_truncated` exists since 2026-11-07; in a graph kept across 2026-11-28, an edge written before keeps its earlier `raw_data` copy until a rebuild.
 - 2026-11-30 — Node lists (§3.1, a contract change): a `ThreatActor`'s or `Malware`'s `pulse_ids[]` now name every open OTX pulse whose report names the node (before: the pulses of the attribute MISP stored first, any level), and `reported_techniques[]` the technique ids those reports state, without tactic ids (a revoked id with no technique node shows as its successor's id).
 - 2026-11-30 — OTX technique links (`otx_pulse` `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE`, §3.2 and §3.2.2): derived from the report links of one OTX report (not from `reported_techniques`); their OTX refs are exactly the stating reports, and a link only restricted reports state is amber with empty open lists; a partner's technique link on such a pair is left to the partner.
