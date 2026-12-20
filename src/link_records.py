@@ -212,9 +212,12 @@ def _entry_form() -> str:
 # never depends on which other entries a read meets. The form does not check a value's type against its key's: an entry
 # of the form whose value has another type (check 18f's ``wrong_type``, such as a list ``e``) is parsed, and a statement
 # that reads a list value as text, or sorts a number, ``true``, ``false`` or ``null`` with texts, fails (a number,
-# ``true`` or ``false`` read as text reads as its text). A corrupt entry is skipped and counted, and the refs of the
-# edges that hold one read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a
-# report node that no such edge carries reads as missing, amber).
+# ``true`` or ``false`` read as text reads as its text), and so does the derive
+# (``relationship_provenance.derive_with``) given an assertion keyed by a ref that is a number, ``true`` or ``false``,
+# or carrying a fact's ``f`` that is not text, ``m`` that is neither text nor null or ``c`` that is neither a number nor
+# null (g9 and g9b fail on such a ref before it). A corrupt entry is skipped and counted, and the refs of the edges that
+# hold one read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that
+# no such edge carries reads as missing, amber).
 ENTRY_FORM = _entry_form()
 _ENTRY_FORM = re.compile(ENTRY_FORM)
 # 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost

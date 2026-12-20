@@ -172,8 +172,8 @@ _WHITE_RANK = TLP_RANK["white"]
 # reads at the level of its other statements (a pair without a pulse id another indicator's OTX record states, the F
 # ``misp`` key of a tag fact on the same edge), amber where the lost record was red, and has no link only when nothing
 # else states it; a key of a ref that is not a report ref (a ThreatFox id), which D3 does not force and which reads at
-# the strictest of the records of the form that carry it; and the keys of a skipped fact entry (``link_facts``: no
-# record; D3 forces its edge's report refs only).
+# the strictest of the records of the form and the facts that carry it; and the keys of a skipped fact entry
+# (``link_facts``: no record; D3 forces its edge's report refs only).
 _LOST_KEYS = ("mf", "pf")
 
 
