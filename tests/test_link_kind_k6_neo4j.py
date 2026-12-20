@@ -788,13 +788,16 @@ def test_a_skipped_entry_on_a_feed_without_report_refs_keeps_its_edge_s_families
 
 # The cases of a family an OTX record names beside an entry the reads skip on the same edge (2026-12-20, owner
 # decision; OTX is a report feed): the generator (g9 reads the record's mf, g9b its pf), the kept record's level,
-# whether the records carry the report ref W, and the K6 link's tlp before and after the corruption.
-OTX_FAMILY_CASES = {
-    "g9, a red record lost": ("g9", "amber", False, "red", "red"),
-    "g9, an open record keeps the key open": ("g9", "white", False, None, None),
-    "g9b, a red record lost": ("g9b", "amber", False, "red", "red"),
-    "g9b, an open record keeps the key open": ("g9b", "white", False, None, None),
-    "g9b, records with a report ref": ("g9b", "amber", True, "red", "red"),
+# the refs both records carry (none, the report ref W, or a null), and the K6 link's tlp before and after the
+# corruption.
+OTX_FAMILY_CASES: Dict[str, Tuple[str, str, Tuple[Optional[str], ...], Optional[str], Optional[str]]] = {
+    "g9, a red record lost": ("g9", "amber", (), "red", "red"),
+    "g9, an open record keeps the key open": ("g9", "white", (), None, None),
+    "g9, records with a null ref": ("g9", "amber", (None,), "red", "red"),
+    "g9b, a red record lost": ("g9b", "amber", (), "red", "red"),
+    "g9b, an open record keeps the key open": ("g9b", "white", (), None, None),
+    "g9b, records with a null ref": ("g9b", "amber", (None,), "red", "red"),
+    "g9b, records with a report ref": ("g9b", "amber", (W,), "red", "red"),
 }
 
 
@@ -806,12 +809,16 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     the entry form. The skipped entry adds one red F ``alienvault_otx`` for the family the kept record names, so the
     link stays red (``a red record lost``; before, it fell to amber); a white kept record still opens the key
     (0.4.2.3). ``records with a report ref``: the records carry W, which D3 forces red, and no red F is added (a key of
-    a report ref is not doubled). The model gives the same assertions and 18e finds no defect."""
-    gen, first, with_ref, before, after = OTX_FAMILY_CASES[case]
+    a report ref is not doubled). ``records with a null ref``: refs that hold a null (a hand-made entry of the entry
+    form; no writer stores one) key the record by its feed, as no ref does, so the kept record asserts F
+    ``alienvault_otx`` and counts: the skipped entry adds the red F for its family. The model gives the same
+    assertions and 18e finds no defect."""
+    gen, first, refs_of, before, after = OTX_FAMILY_CASES[case]
+    with_ref = W in refs_of
     world = World()
     world.add("Malware", "m1", "emotet")
     family: Dict[str, Any] = {"mf": "Emotet"} if gen == "g9" else {"pf": ["emotet"]}
-    refs = [W] if with_ref else []
+    refs = list(refs_of)
     kept = record("80", first, refs, **family)
     lost = record("82", "red", refs, **family)
     world.add("Indicator", "i1", "198.51.100.7", edges=[otx(kept, lost)])
@@ -829,7 +836,8 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
             bad=lkn.BAD_ENTRY,
         ).consume()
     edge = world.nodes["i1"].edges[0]
-    edge.refs = sorted(set(kept["r"]) | set(lost["r"]))  # the edge keeps the refs the corrupted record carried
+    # The edge keeps the refs the corrupted record carried (a null is no ref of the edge).
+    edge.refs = sorted({r for r in kept["r"] + lost["r"] if r is not None})
     edge.records, edge.corrupt = [kept], [lkn.BAD_ENTRY]
     rows = debug(client, K6)
     assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k6(world, levels(client), _targets(world)))

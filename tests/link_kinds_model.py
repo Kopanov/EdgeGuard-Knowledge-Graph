@@ -126,20 +126,27 @@ def fact(t: str, to: str, k: str, feed: str, level: str, e: str, r: Iterable[str
 def _entry(rec: Mapping[str, Any]) -> str:
     """The ``record_tlps`` entry of *rec*; its ``x`` (a closed entry, S4-4), any value, added as the encoding writes
     it, since no writer sets it yet (2026-12-20: an ``x`` present and not ``false`` reads as closed,
-    ``link_records.is_closed_entry``)."""
+    ``link_records.is_closed_entry``). Refs that hold a null are written as given (2026-12-20): no writer stores a
+    null ref (``link_records.record_entry`` drops it), but a hand-made entry of the entry form may, and the compiler
+    keys such a ref by the record's feed."""
     entry = link_records.record_entry(rec)
+    extra: Dict[str, Any] = {}
     if "x" in rec:
-        entry = link_records.encode({**json.loads(entry), "x": rec["x"]})
+        extra["x"] = rec["x"]
+    if any(r is None for r in rec.get("r") or []):
+        extra["r"] = list(rec["r"])
+    if extra:
+        entry = link_records.encode({**json.loads(entry), **extra})
     return entry
 
 
 def folded(e: Edge) -> Dict[str, Any]:
     """The ``SOURCED_FROM`` values the S1b sync computes from an item edge's record entries (build spec 0.2.2):
     ``source_refs`` the sorted union of their ``r``, ``misp_event_ids`` their ``e``, ``tlp`` the strictest ``l``
-    (unknown as amber). Input health and the several-actor set read them, as on a real graph."""
+    (unknown as amber; a null ref left out). Input health and the several-actor set read them, as on a real graph."""
     recs = e.records or []
     return {
-        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or []}),
+        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or [] if r is not None}),
         "misp_event_ids": sorted({str(x["e"]) for x in recs if x.get("e") is not None}),
         "tlp": link_tlp.strictest_total(x.get("l") for x in recs) if recs else None,
     }
