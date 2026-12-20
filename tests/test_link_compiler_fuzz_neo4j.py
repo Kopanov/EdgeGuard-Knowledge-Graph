@@ -63,8 +63,9 @@ without a report node makes every run settle the whole kind; a ``source:`` tag e
 indicator's or an actor's OTX edge, and a withdrawn curated claim that deletes its claim edge, are settled through the
 deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse that names several actors gives no
 attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
-without a pulse id red (it never opens); a record whose own entry the sync writes past the entry form keeps its refs,
-event and zones on its edge, and its refs read red.
+without a pulse id red (it never opens); a record whose own entry is not of the entry form at its write keeps its
+refs, event and zones on its edge, and its refs read red; an entry the sync writes long (thousands of pulse families)
+is of the entry form and reads at its record's level.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: every node written gets the test label.
 """
@@ -1886,12 +1887,11 @@ def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client
 def test_a_key_past_apoc_s_limit_in_utf16_units_is_skipped_by_every_read(client, raw_driver, monkeypatch, feed):
     """2026-12-20 (S2c follow-up): indicator d1's *feed* edge holds its valid record and, beside it, the same record
     with a first key of 25,001 emoji: 50,002 UTF-16 units, past APOC's 50,000 for a key, in an entry of about 25,000
-    characters (within the form's 50,000-character bound). The key is past the form's own bound on a key, so every
-    read skips the entry: the levels map (its OTX refs read red), K5's and K6's per-pass reads, the build, the settle
-    of a later run and the acceptance checks all complete, stored equals fresh, and check 18f names the entry as
-    ``not_entry_form``. Before, the entry was of the form, so APOC's parse of it failed every read that met it."""
+    characters. The key is past the form's own bound on a key, so every read skips the entry: the levels map (its OTX
+    refs read red), K5's and K6's per-pass reads, the build, the settle of a later run and the acceptance checks all
+    complete, stored equals fresh, and check 18f names the entry as ``not_entry_form``. Before, the entry was of the
+    form, so APOC's parse of it failed every read that met it."""
     import link_kinds
-    import link_records
 
     p = PIDS[0]
     inputs = Inputs()
@@ -1907,7 +1907,7 @@ def test_a_key_past_apoc_s_limit_in_utf16_units_is_skipped_by_every_read(client,
     assert all(r.ok for r in hist.build(client))
     (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[1], feed)
     bad = _not_of_the_form(entry, "25,001-emoji key")
-    assert len(bad) < link_records.MAX_ENTRY_FORM_CHARS < len(bad.encode("utf-16-le")) // 2
+    assert len(bad) < 50_000 < len(bad.encode("utf-16-le")) // 2
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], feed, [entry, bad])
     levels = client.read_link_levels()
     assert levels.forced == ((f"alienvault_otx:{PIDS[2]}",) if feed == "alienvault_otx" else ())
@@ -1979,31 +1979,92 @@ def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monk
     assert (bad in after["x"]) is not replaced and (after["tlp"] == "red"), after
 
 
-# 2026-12-20 (S2c follow-up): pulse families enough for the entry the sync writes for one OTX record to pass the entry
-# form's 50,000 characters (``link_records.MAX_ENTRY_FORM_CHARS``): no writer bounds an entry.
-MANY_FAMILIES = [f"zz-family-{i:05d}-xxxxxxxx" for i in range(2600)]
+# 2026-12-20 (S2c follow-up, owner decision): pulse families enough for the entry the sync writes for one OTX record to
+# be about 84,000 characters, past the 50,000 that once left an entry out of the entry form: no writer bounds an entry,
+# and length alone never makes one corrupt.
+MANY_FAMILIES = [f"family-ascii-{i:05d}" for i in range(4000)]
+
+
+@pytest.mark.parametrize("families", [1, 4000], ids=["short entry", "84,000-character entry"])
+def test_a_long_entry_the_sync_writes_is_of_the_entry_form_and_reads_at_its_level(
+    client, raw_driver, monkeypatch, caplog, families
+):
+    """2026-12-20 (S2c follow-up, owner decision): indicator d0's white OTX record in white pulse P1 names *families*
+    pulse families (``OTX_META`` ``mf``), d1's white record is in P1 too, and P1 names CVE cve0. With 4,000 families
+    the entry the sync writes for d0 is about 84,000 characters. It is of the entry form (length alone never makes an
+    entry corrupt): check 18f names it ``oversized``, not ``not_entry_form``; no ``[LINK-ENTRIES-MALFORMED]`` line is
+    logged; nothing is forced; and both K7 links of P1 (d0 -> cve0, d1 -> cve0) are open, as with a short entry.
+    Before, an entry past 50,000 characters was not of the form: P1 was forced red and both links were red."""
+    import link_kinds
+    import link_records
+
+    p1 = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "mf": MANY_FAMILIES[:families]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p1})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+    inputs.pulses[p1] = Pulse(p1, "white", indicators=DOMAINS[:2], cves=[CVES[0]])
+    with caplog.at_level(logging.INFO):
+        assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+        assert all(r.ok for r in hist.build(client))
+        levels = client.read_link_levels()
+        link_kinds.read_k5_params(client)
+        link_kinds.read_k6_params(client)
+    assert caplog.records and not [r for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    assert link_records.has_entry_form(entry) and (len(entry) > 80_000) is (families == 4000), len(entry)
+    assert levels.forced == ()
+    ref = f"alienvault_otx:{p1}"
+    links = hist.own_links(raw_driver)[K7]
+    starts = {_node_uuid(raw_driver, "Indicator", "value", d) for d in DOMAINS[:2]}
+    assert {s for s, _ in links} == starts and len(links) == 2
+    for link in links.values():
+        assert not link.get("tlp") and not link.get("restricted_refs") and link.get("source_refs") == [ref], link
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    detail = check["detail"]
+    assert (detail["not_entry_form"], detail["oversized"]) == (0, 1 if families == 4000 else 0), copy.deepcopy(check)
+
+
+def _corrupt_own_entry(monkeypatch, key: str) -> None:
+    """The sync writes the entry of record *key* with ``"l":"white"`` appended: a repeated key, which no writer makes
+    (``link_records.encode`` writes each key once), so the row's own entry is not of the entry form at its write."""
+    import link_records
+
+    real = link_records.record_entry
+
+    def entry(record: Dict[str, Any]) -> str:
+        text = real(record)
+        return text[:-1] + ',"l":"white"}' if record.get("a") == key else text
+
+    monkeypatch.setattr(link_records, "record_entry", entry)
 
 
 @pytest.mark.parametrize("when", ["new edge", "new pulse"])
-def test_a_record_written_past_the_entry_form_keeps_its_refs_on_its_edge_and_reads_them_red(
+def test_a_record_whose_own_entry_is_corrupt_keeps_its_refs_on_its_edge_and_reads_them_red(
     client, raw_driver, monkeypatch, when
 ):
     """2026-12-20 (S2c follow-up): indicator d0's one OTX record is red, tagged ``zone:energy`` with the industry
-    Energy, in white pulses that each name a CVE (a K7 report join). Its pulse families make the entry the sync writes
-    past the entry form's 50,000 characters, so the fold skips the row's own entry. The edge still keeps the row's
-    refs, event and zones beside its stored ones: every pulse the record cites reaches ``source_refs``, the levels map
-    reads it red (owner decision D3) and the record's links to the CVEs are red, as the record is. *when*: the entry
-    is past the form at the edge's first write (``new edge``: pulse P1), or a later read of the record adds pulse P1
-    and the families (``new pulse``: P0 was on the edge, P1 is new to it). Before, the fold dropped the row's values:
-    ``new edge`` left ``source_refs`` and ``misp_event_ids`` empty and ``new pulse`` left P1 out, so P1 was not forced
-    and the link d0 -> cve1 was open."""
+    Energy, in white pulses that each name a CVE (a K7 report join). The entry the sync writes for it is not of the
+    entry form (a repeated ``l``, injected before the write: no writer makes one), so the fold skips the row's own
+    entry. The edge still keeps the row's refs, event and zones beside its stored ones: every pulse the record cites
+    reaches ``source_refs``, the levels map reads it red (owner decision D3) and the record's links to the CVEs are
+    red, as the record is. *when*: the entry is corrupt at the edge's first write (``new edge``: pulse P1), or a later
+    read of the record adds pulse P1 (``new pulse``: P0 was on the edge, P1 is new to it). Before, the fold dropped the
+    row's values: ``new edge`` left ``source_refs`` and ``misp_event_ids`` empty and ``new pulse`` left P1 out, so P1
+    was not forced and the link d0 -> cve1 was open."""
     import link_records
 
     p0, p1 = PIDS[0], PIDS[1]
     inputs = Inputs()
     meta: Dict[str, Any] = {"otx_industries": ["Energy"]}
     if when == "new edge":
-        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p1, mf=MANY_FAMILIES), ["zone:energy"])
+        rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p1), ["zone:energy"])
+        _corrupt_own_entry(monkeypatch, rec.uuid)
     else:
         rec = _add(inputs, "otx_ind", DOMAINS[0], "red", dict(meta, pulse_id=p0), ["zone:energy"])
         _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p0})
@@ -2012,7 +2073,8 @@ def test_a_record_written_past_the_entry_form_keeps_its_refs_on_its_edge_and_rea
     inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[1]])
     assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
     if when == "new pulse":
-        rec.meta = dict(meta, pulse_id=p0, report_ids=[p0, p1], mf=MANY_FAMILIES)
+        rec.meta = dict(meta, pulse_id=p0, report_ids=[p0, p1])
+        _corrupt_own_entry(monkeypatch, rec.uuid)
         assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[rec.uuid], pulses=[])[0]
     assert all(r.ok for r in hist.build(client))
     (edge,) = _cypher(
@@ -2023,7 +2085,7 @@ def test_a_record_written_past_the_entry_form_keeps_its_refs_on_its_edge_and_rea
         v=DOMAINS[0],
     )
     (entry,) = edge["x"]
-    assert len(entry) > link_records.MAX_ENTRY_FORM_CHARS and not link_records.has_entry_form(entry)
+    assert entry.startswith(link_records.record_prefix(rec.uuid)) and not link_records.has_entry_form(entry)
     refs = [f"alienvault_otx:{p}" for p in ((p0, p1) if when == "new pulse" else (p1,))]
     assert (edge["refs"], edge["events"], edge["tlp"]) == (refs, [rec.event], "red"), edge["refs"]
     assert (edge["zones"], edge["stated"]) == (["energy"], ["energy"])

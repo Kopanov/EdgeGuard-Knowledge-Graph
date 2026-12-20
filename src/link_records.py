@@ -43,8 +43,8 @@ __all__ = [
     "LINK_FACTS",
     "LIST_NAMES",
     "MAX_ENTRY_BYTES",
-    "MAX_ENTRY_FORM_CHARS",
     "MAX_ENTRY_NAME_CHARS",
+    "MAX_ENTRY_TEXT_CHARS",
     "MAX_LIST_BYTES",
     "MAX_LIST_ENTRIES",
     "RECORD_OPTIONAL_KEYS",
@@ -142,63 +142,76 @@ _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 
 
-# 2026-12-19 (S2c): the longest entry of ``ENTRY_FORM``, in characters (code points, as Python's ``re`` and Java's regex
-# engine count them): a longer entry is left out of the form, so a match's work is bounded. 2026-12-20 (S2c follow-up):
-# no writer bounds an entry (``MAX_ENTRY_BYTES`` is only counted, check 18f ``oversized``), so a record whose lists grow
-# past it (an OTX indicator that many pulses list: the sync unions their families, pairs, marks and refs) is written
-# past it and is corrupt to every reader. The sync's fold keeps the refs, event and zones of such a row on its edge
-# (``neo4j_client._sourced_entry_fold``), so the compiler reads its refs red.
-MAX_ENTRY_FORM_CHARS = 50_000
 # 2026-12-20 (S2c follow-up): the longest key (member name) of ``ENTRY_FORM``, in characters or escapes. APOC's parser
 # (Jackson) refuses a key longer than 50,000 UTF-16 units once decoded; a character outside the Basic Multilingual
 # Plane (an emoji) is two units, an escape (``\n``, ``\u0041``) decodes to one, so a key of at most 25,000 of them
 # always parses. A longer key is left out of the form: the entry is skipped, not a parse error that stops the read.
 MAX_ENTRY_NAME_CHARS = 25_000
-# 2026-12-19 (S2c): a JSON text token, as ``ENTRY_FORM`` reads one (``$entry_text_re``: the readers count an entry's
-# keys by removing its text tokens, ``cypher_entry_of_form``).
+# 2026-12-20 (S2c follow-up): the longest text value of ``ENTRY_FORM`` (a member's value or an item of a list value),
+# in characters or escapes, by the key's rule: APOC's parser refuses a text longer than 20,000,000 UTF-16 units once
+# decoded, so a text of at most 10,000,000 characters or escapes always parses, and a longer one is left out of the
+# form (the entry is skipped, not a parse error that stops the read). It is the parser's limit, not a bound on an
+# entry: the form bounds no entry's length (2026-12-20, owner decision: length alone never makes an entry corrupt),
+# only its keys, its texts and its numbers, each at what the parser reads; the parser bounds neither a document's
+# length nor its count of tokens, and the form nests two levels, far below the parser's 1,000. So an entry the
+# writers make of many members or long lists (an OTX record whose pulses name thousands of families) is of the form;
+# check 18f counts one above ``MAX_ENTRY_BYTES`` as ``oversized``.
+MAX_ENTRY_TEXT_CHARS = 10_000_000
+# 2026-12-19 (S2c): a JSON text token, as ``ENTRY_FORM`` reads one, of any length (``$entry_text_re``: the readers
+# count an entry's keys by removing its text tokens, ``cypher_entry_of_form``, in a text of the form only).
 ENTRY_TEXT = r'"[^"\\\x00-\x1f]*+(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*+)*+"'
-# 2026-12-20 (S2c follow-up): a key of ``ENTRY_FORM``: a text token of at most ``MAX_ENTRY_NAME_CHARS`` steps, each one
-# character or one escape (the same pattern text in Python 3.11 and later and in Java).
-ENTRY_NAME = rf'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{{4}})){{0,{MAX_ENTRY_NAME_CHARS}}}+"'
+
+
+def _text_token(steps: int) -> str:
+    """A JSON text token of at most *steps* steps, each one character or one escape (the same pattern text in Python
+    3.11 and later and in Java; the repeat is possessive, so it neither backtracks nor recurses per step)."""
+    return rf'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{{4}})){{0,{steps}}}+"'
+
+
+# 2026-12-20 (S2c follow-up): a key of ``ENTRY_FORM``: a text token of at most ``MAX_ENTRY_NAME_CHARS`` steps.
+ENTRY_NAME = _text_token(MAX_ENTRY_NAME_CHARS)
 
 
 def _entry_form() -> str:
-    """The pattern of ``ENTRY_FORM``: one JSON object of at most ``MAX_ENTRY_FORM_CHARS`` characters whose keys are
-    ``ENTRY_NAME`` (at most ``MAX_ENTRY_NAME_CHARS`` characters or escapes; 2026-12-20, S2c follow-up) and whose values
-    are text, numbers, ``true``, ``false``, ``null`` or lists of those, JSON whitespace between the tokens. A number has an
-    integer part of at most 18 digits, a fraction of at most 32 and an exponent of at most 3 digits, a positive one at
-    most 290 (2026-12-19, S2c): APOC's parser (Jackson) refuses a number of more than 1,000 characters, and every
-    number of the form is finite (an exponent above 290 could read as infinity, which JSON cannot write back). Every
-    quantifier is possessive, so a long entry is matched without backtracking and without recursion (Java's regex
-    engine, which Cypher's ``=~`` uses, recurses on a greedy group); the exponent's longest choices come first for that
-    reason. The length is a look-ahead that stops at ``ENTRY_SEPARATOR``, so the pattern reads one entry of a joined
-    list too (``ENTRY_LIST_FORM``)."""
+    """The pattern of ``ENTRY_FORM``: one JSON object whose keys are ``ENTRY_NAME`` (at most ``MAX_ENTRY_NAME_CHARS``
+    characters or escapes; 2026-12-20, S2c follow-up) and whose values are texts of at most ``MAX_ENTRY_TEXT_CHARS``
+    characters or escapes (2026-12-20, S2c follow-up), numbers, ``true``, ``false``, ``null`` or lists of those, JSON
+    whitespace between the tokens. A number has an integer part of at most 18 digits, a fraction of at most 32 and an
+    exponent of at most 3 digits, a positive one at most 290 (2026-12-19, S2c): APOC's parser (Jackson) refuses a
+    number of more than 1,000 characters, and every number of the form is finite (an exponent above 290 could read as
+    infinity, which JSON cannot write back). No length bounds the entry itself (2026-12-20, owner decision). Every
+    quantifier is possessive, so an entry of any length is matched without backtracking and without recursion per
+    member, item or character (Java's regex engine, which Cypher's ``=~`` uses, recurses on a greedy group); the
+    exponent's longest choices come first for that reason. No token of the form holds ``ENTRY_SEPARATOR``, so the
+    pattern reads one entry of a joined list too (``ENTRY_LIST_FORM``)."""
     ws = r"[ \t\n\r]*+"
-    text = ENTRY_TEXT
+    text = _text_token(MAX_ENTRY_TEXT_CHARS)
     exponent = r"[eE](?:-[0-9]{1,3}+|\+?+(?:290|2[0-8][0-9]|[01][0-9]{2}|[0-9]{1,2}+))"
     number = rf"-?+(?:0|[1-9][0-9]{{0,17}}+)(?:\.[0-9]{{1,32}}+)?+(?:{exponent})?+"
     scalar = f"(?:{text}|{number}|true|false|null)"
     array = rf"\[{ws}(?:{scalar}(?:{ws},{ws}{scalar})*+)?+{ws}\]"
     value = f"(?:{scalar}|{array})"
     member = f"{ENTRY_NAME}{ws}:{ws}{value}"
-    length = rf"(?![^\x1e]{{{MAX_ENTRY_FORM_CHARS + 1}}})"
-    return rf"{length}{ws}\{{{ws}(?:{member}(?:{ws},{ws}{member})*+)?+{ws}\}}{ws}"
+    return rf"{ws}\{{{ws}(?:{member}(?:{ws},{ws}{member})*+)?+{ws}\}}{ws}"
 
 
 # 2026-12-19 (S2c, the owner's accepted follow-up b): the form an entry must have for the link compiler to parse it. It
 # is a regular expression for Cypher's ``=~`` (Java syntax, passed as the parameter ``$entry_re``, never written into a
 # statement) and for Python's ``re`` (3.11 and later read possessive quantifiers): every text it matches is a JSON
-# object ``apoc.convert.fromJsonMap`` parses (a nested object, ``NaN``, an integer of more than 18 digits and a number
-# or key past the parser's limits are left out: APOC parses the first two, so they are skipped although they parse, and
-# fails on the others; 2026-12-20, S2c follow-up: a key's limit counts UTF-16 units, ``MAX_ENTRY_NAME_CHARS``). A
-# regular expression cannot see a repeated key, which JSON allows and APOC reads as its last value: an entry with one is
-# not of the entry form either (``has_entry_form``, ``cypher_entry_of_form``; the readers compare its keys with its
-# members). ``encode`` writes only entries of the entry form up to its length (a longer one, ``MAX_ENTRY_FORM_CHARS``,
-# is not of it). An entry is corrupt exactly when it is not of the entry form, in every reader and every pass (the
-# levels map, the per-pass reads of K5 and K6, the generators, check 13b's marks and check 18f, ``not_entry_form``): the
-# readers parse the entries of the entry form only, so no result depends on which other entries a read meets. A corrupt
-# entry is skipped and counted, and the refs of the edges that hold one read red (``link_tlp.MALFORMED_REF_LEVEL``;
-# owner decision 2026-12-19, S2c: a ref without a report node that no such edge carries reads as missing, amber).
+# object ``apoc.convert.fromJsonMap`` parses (a nested object, ``NaN``, an integer of more than 18 digits and a number,
+# key or text past the parser's limits are left out: APOC parses the first two, so they are skipped although they
+# parse, and fails on the others; 2026-12-20, S2c follow-up: the limits of a key and of a text count UTF-16 units,
+# ``MAX_ENTRY_NAME_CHARS`` and ``MAX_ENTRY_TEXT_CHARS``). A regular expression cannot see a repeated key, which JSON
+# allows and APOC reads as its last value: an entry with one is not of the entry form either (``has_entry_form``,
+# ``cypher_entry_of_form``; the readers compare its keys with its members). ``encode`` writes entries of the entry form
+# whatever their length (2026-12-20, owner decision: length alone never makes an entry corrupt), as long as each text
+# is within ``MAX_ENTRY_TEXT_CHARS`` and each number within the form's bounds (``encode`` escapes every character
+# outside ASCII, so a text's steps are its UTF-16 units). An entry is corrupt exactly when it is not of the entry form,
+# in every reader and every pass (the levels map, the per-pass reads of K5 and K6, the generators, check 13b's marks and
+# check 18f, ``not_entry_form``): the readers parse the entries of the entry form only, so no result depends on which
+# other entries a read meets. A corrupt entry is skipped and counted, and the refs of the edges that hold one read red
+# (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that no such edge
+# carries reads as missing, amber).
 ENTRY_FORM = _entry_form()
 _ENTRY_FORM = re.compile(ENTRY_FORM)
 # 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost
@@ -385,7 +398,8 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     judged beyond its type. 2026-12-19 (S2c): ``not_entry_form`` (not of the entry form, ``has_entry_form``: the entry
     every reader of the link compiler skips as corrupt; with ``unparsable`` (a repeated key among others) or a value
     defect, or alone for a number past the form's bounds: more than 18 integer or 32 fraction digits, an exponent above
-    290)."""
+    290; 2026-12-20, S2c follow-up: with ``oversized`` for a key or a text past the parser's limits,
+    ``MAX_ENTRY_NAME_CHARS`` and ``MAX_ENTRY_TEXT_CHARS``, never for an entry's length alone)."""
     if list_name not in _REQUIRED:
         raise ValueError(f"entry_defects: unknown list {list_name!r}")
     defects: Set[str] = set()

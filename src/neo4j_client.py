@@ -1106,9 +1106,9 @@ def _entry_union(key: str, rel_var: Optional[str] = None, row_expr: Optional[str
     (2026-12-20, S2c follow-up), and when the edge holds an entry the fold skips (``_rbad``), the edge's stored value
     of the property ``key`` folds into (``_ENTRY_KEY_PROPS``) joins them: the skipped entry's own values are unknown,
     so none is dropped. With *row_expr* (a writer's row: the Cypher list of the values the row writes), those join
-    too when an entry is skipped: the skipped entry can be the row's own (one the sync writes past the form's bound),
-    whose values are then in no entry the fold reads, and on a new edge, or for a ref new to the edge, in no stored
-    list either."""
+    too when an entry is skipped: the skipped entry can be the row's own (one holding a text past the parser's limit,
+    ``link_records.MAX_ENTRY_TEXT_CHARS``), whose values are then in no entry the fold reads, and on a new edge, or for
+    a ref new to the edge, in no stored list either."""
     union = f"reduce(_ru = [], _m IN _rm | _ru + coalesce(_m.{key}, []))"
     if rel_var is not None:
         prop = _ENTRY_KEY_PROPS[key]
@@ -1180,10 +1180,11 @@ def _sourced_entry_fold(rel_var: str, row: Optional[Mapping[str, str]] = None) -
 
     *row* (2026-12-20, S2c follow-up): a writer's values of the row it writes, as Cypher, by entry key (``e`` the MISP
     event, ``r``, ``z``, ``sz`` and ``sr`` the lists; ``_ROW_ENTRY_KEYS``). An edge holding a skipped entry also keeps
-    them: the skipped entry can be the row's own (an entry the sync writes past the form's bound), and the row's refs
-    must then still reach ``source_refs``, which the compiler reads red for the edge (owner decision D3), on a new
-    edge as for a ref new to the edge. An edge without a skipped entry folds from its entries alone (the row's values
-    are in its entry). The strip and the merges carry no row."""
+    them: the skipped entry can be the row's own (an entry holding a text past the parser's limit,
+    ``link_records.MAX_ENTRY_TEXT_CHARS``), and the row's refs must then still reach ``source_refs``, which the
+    compiler reads red for the edge (owner decision D3), on a new edge as for a ref new to the edge. An edge without a
+    skipped entry folds from its entries alone (the row's values are in its entry). The strip and the merges carry no
+    row."""
     bodies = _sourced_entry_bodies(rel_var, row)
     return _from_entries(rel_var, "{" + ", ".join(f"{prop}: {bodies[prop]}" for prop in SOURCED_ENTRY_PROPS) + "}")
 

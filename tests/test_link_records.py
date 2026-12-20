@@ -528,8 +528,10 @@ _LIST_PIECES = [
     '{"a":"9/13","c":0.' + "1" * 33 + "}",
     '{"a":"9/14","c":1e291}',
     '{"a":"9/15","c":1.5e290}',
-    '{"k":"' + "v" * (lr.MAX_ENTRY_FORM_CHARS - 8) + '"}',
-    '{"k":"' + "v" * (lr.MAX_ENTRY_FORM_CHARS - 7) + '"}',
+    # 2026-12-20 (S2c follow-up, owner decision): entries of 50,000, 50,001 and about 84,000 characters, all of the form
+    '{"k":"' + "v" * 49_992 + '"}',
+    '{"k":"' + "v" * 49_993 + '"}',
+    lr.encode({"a": "9/17", "e": "5", "l": "white", "pf": [f"family-{i:05d}" for i in range(4000)], "r": []}),
     '{"' + "k" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
     '{"' + "\U0001f600" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
     '{"' + "\U0001f600" * (lr.MAX_ENTRY_NAME_CHARS + 1) + '":1}',
@@ -589,20 +591,69 @@ def test_one_match_per_list_gives_each_entry_s_verdict():
         ('{"' + "\U0001f600" * 25_001 + '":1}', False),
         ('{"' + "\\u0041" * 8_000 + '":1}', True),
         ('{"' + "k" * 60_000 + '":1}', False),
-        ('{"k":"' + "v" * 49_992 + '"}', True),
-        ('{"k":"' + "v" * 49_993 + '"}', False),
     ],
 )
 def test_the_entry_form_leaves_out_what_apoc_reads_otherwise_or_not_at_all(text, form):
-    """2026-12-19 (S2c): a repeated key (APOC reads its last value, ``decode`` refuses it), a number past the parser's
-    1,000 characters or past a finite value, and an entry longer than ``MAX_ENTRY_FORM_CHARS`` are not of the entry
-    form, so every reader skips them as corrupt; 18f's ``not_entry_form`` agrees. 2026-12-20 (S2c follow-up): nor is a
-    key of more than ``MAX_ENTRY_NAME_CHARS`` characters or escapes: the parser's limit on a key is 50,000 UTF-16
-    units, and 25,001 emoji are 50,002 of them in an entry of about 25,000 characters."""
+    """2026-12-19 (S2c): a repeated key (APOC reads its last value, ``decode`` refuses it) and a number past the
+    parser's 1,000 characters or past a finite value are not of the entry form, so every reader skips them as corrupt;
+    18f's ``not_entry_form`` agrees. 2026-12-20 (S2c follow-up): nor is a key of more than ``MAX_ENTRY_NAME_CHARS``
+    characters or escapes: the parser's limit on a key is 50,000 UTF-16 units, and 25,001 emoji are 50,002 of them in
+    an entry of about 25,000 characters."""
     assert lr.has_entry_form(text) is form
     assert ("not_entry_form" in lr.entry_defects(text, lr.LINK_FACTS)[0]) is not form
     if form:
         assert all(abs(v) < float("inf") for v in json.loads(text).values() if isinstance(v, float))
+
+
+_FAMILIES = [f"family-ascii-{i:05d}" for i in range(4000)]
+# 2026-12-20 (S2c follow-up, owner decision): long entries, built when a test runs (by name, not as test ids).
+_LONG_ENTRIES = {
+    "50,000 characters": lambda: '{"k":"' + "v" * 49_992 + '"}',
+    "50,001 characters": lambda: '{"k":"' + "v" * 49_993 + '"}',
+    "a record of 4,000 families": lambda: lr.encode({"a": "9/1", "e": "5", "l": "white", "pf": _FAMILIES, "r": []}),
+    "200,000 list items": lambda: '{"k":[' + ",".join(['"ab"'] * 200_000) + "]}",
+    "100,000 members": lambda: "{" + ",".join(f'"k{i:06d}":{i}' for i in range(100_000)) + "}",
+    "a text of the limit": lambda: '{"k":"' + "v" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
+    "a text past the limit": lambda: '{"k":"' + "v" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"}',
+    "emoji of the limit": lambda: '{"k":"' + "\U0001f600" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
+    "a list item of emoji past it": lambda: '{"k":["x","' + "\U0001f600" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"]}',
+    "escapes and characters past it": lambda: '{"k":"' + "\\u0041" * 10 + "v" * (lr.MAX_ENTRY_TEXT_CHARS - 9) + '"}',
+}
+
+
+@pytest.mark.parametrize(
+    "name, form",
+    [
+        ("50,000 characters", True),
+        ("50,001 characters", True),
+        ("a record of 4,000 families", True),
+        ("200,000 list items", True),
+        ("100,000 members", True),
+        ("a text of the limit", True),
+        ("a text past the limit", False),
+        ("emoji of the limit", True),
+        ("a list item of emoji past it", False),
+        ("escapes and characters past it", False),
+    ],
+)
+def test_an_entry_s_length_alone_never_leaves_it_out_of_the_form(name, form):
+    """2026-12-20 (S2c follow-up, owner decision): an entry's length alone never leaves it out of the entry form
+    (before, one of more than 50,000 characters was not of it, so an entry the sync wrote for an OTX record whose
+    pulses name thousands of families was corrupt to every reader), but a text of more than ``MAX_ENTRY_TEXT_CHARS``
+    characters or escapes does, as the parser's own limit (20,000,000 UTF-16 units, an emoji two of them, an escape
+    one). Check 18f still counts a long entry as ``oversized``."""
+    text = _LONG_ENTRIES[name]()
+    assert lr.has_entry_form(text) is form
+    defects = lr.entry_defects(text, lr.LINK_FACTS)[0]
+    assert ("not_entry_form" in defects) is not form and "oversized" in defects
+
+
+def test_a_record_entry_of_4000_families_is_oversized_and_nothing_else():
+    """2026-12-20 (S2c follow-up, owner decision): the entry ``encode`` writes for a white OTX record whose pulse
+    names 4,000 families (about 84,000 characters) is of the entry form; check 18f names it ``oversized`` only."""
+    text = lr.encode({"a": "9/1", "e": "5", "l": "white", "pf": _FAMILIES, "r": ["alienvault_otx:p"]})
+    assert len(text) > 80_000 and lr.has_entry_form(text)
+    assert lr.entry_defects(text, lr.RECORD_TLPS)[0] == {"oversized"}
 
 
 def test_encode_writes_entries_of_the_entry_form():
