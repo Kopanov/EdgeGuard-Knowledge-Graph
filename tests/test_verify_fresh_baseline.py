@@ -1063,6 +1063,9 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
         return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
         return []
+    # 2026-12-19 (S2c): every whole-graph read counts the entries it skipped (none here).
+    if s.endswith("AS malformed"):
+        return [{"malformed": 0}]
     return None
 
 
@@ -2377,8 +2380,8 @@ class TestAttributionFromSingleActorReports:
 
     def test_the_marks_are_read_from_the_records_not_the_node_list(self, vfb, monkeypatch):
         """2026-12-19 (S2c review, build spec S2-3.1): check 13b reads the ``sa`` of the Indicator OTX record entries,
-        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. An entry it
-        cannot parse is skipped: the read is made again over the entries of the entry form."""
+        the compiler's read; the node list ``several_actor_pulses`` (which only grows) is never read. The read parses
+        the entries of the entry form only (2026-12-19, S2c: one read, the compiler's filter)."""
         import canonical_threat_actors
         import link_records
 
@@ -2387,15 +2390,13 @@ class TestAttributionFromSingleActorReports:
         def post(st, params=None, timeout=180):
             seen.append(st)
             if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
-                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`: Caused by: bad entry")
-            if st == canonical_threat_actors.INDICATOR_MARKED_RECORDS_TOLERANT_QUERY:
-                assert params == {"entry_re": link_records.ENTRY_FORM}
+                assert params == link_records.ENTRY_PARAMS
                 return [{"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}]
             return _healthy_rows(st, params or {})
 
         monkeypatch.setattr(vfb, "_post", post)
         assert vfb._marked_records() == {"pulses": ["6a189defc88ad66cd0a9d87d"], "indicators": 1}
-        assert not any("several_actor_pulses" in st for st in seen)
+        assert seen == [canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY]
 
     def test_the_pulses_are_step_2ds_union_of_the_actor_nodes_and_the_indicator_marks(self, vfb, monkeypatch):
         """2026-10: the set is the one step 2d uses (``canonical_threat_actors.several_actor_reports``).

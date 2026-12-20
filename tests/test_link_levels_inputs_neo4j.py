@@ -156,15 +156,16 @@ def test_gc_t6_2d_9108_a_record_without_its_report_node_reads_amber(session):
     [
         "{not json",  # apoc.convert.fromJsonMap fails on it
         '{"r": ["alienvault_otx:x"], "n": 123456789012345678901}',  # an integer APOC cannot hold
-        '{"r": {"nested": 1}}',  # parses, but not of the entry form: skipped too
+        '{"r": {"nested": 1}}',  # APOC parses it, but it is not of the entry form: corrupt too (2026-12-19, S2c)
     ],
 )
 def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, caplog, bad):
-    """2026-12-19 (S2c, the owner's accepted follow-up b): an entry the read cannot parse no longer fails the levels
-    map. It is skipped and counted (a WARNING with counts only, and the metric), and the refs of the edge that holds it
-    (``source_refs``) read red (owner decision, 2026-12-19: ``LinkLevels.forced``, ``MALFORMED_REF_LEVEL``), even a ref
-    whose report node exists, because the skipped entry's own refs and levels are unknown. A ref without a report node
-    that the edge does not carry stays amber (0.5.3). The edge's other entries are read as before."""
+    """2026-12-19 (S2c, the owner's accepted follow-up b): an entry not of the entry form (whether or not APOC can
+    parse it) does not fail the levels map. It is skipped and counted (a WARNING with counts only, and the metric),
+    and the refs of the edge that holds it (``source_refs``) read red (owner decision, 2026-12-19:
+    ``LinkLevels.forced``, ``MALFORMED_REF_LEVEL``), even a ref whose report node exists, because the skipped entry's
+    own refs and levels are unknown. A ref without a report node that the edge does not carry stays amber (0.5.3). The
+    edge's other entries are read as before."""
     import metrics_server
 
     def counted() -> float:
@@ -182,12 +183,6 @@ def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, cap
     _item(session, "alienvault_otx", records=[_record(["alienvault_otx:present"])], uuid="i-2")
     before = counted()
     caplog.set_level("WARNING", logger="link_tlp")
-    if bad.startswith('{"r": {'):
-        # Of the entry form's view only: APOC parses it, so the plain read does not fail and nothing is skipped.
-        levels = _levels(session)
-        assert levels.missing == {"alienvault_otx": ["alienvault_otx:gone"], "cisa_ics": []}
-        assert counted() == before
-        return
     levels = _levels(session)
     assert levels.missing == {"alienvault_otx": ["alienvault_otx:gone", "alienvault_otx:present"], "cisa_ics": []}
     assert levels.forced == ("alienvault_otx:present",)
@@ -203,7 +198,7 @@ def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, cap
 
 
 def test_a_failure_that_is_not_an_entry_fails_the_read(session):
-    """The tolerant read is for an entry the plain read cannot parse only: any other failure still fails the read."""
+    """A failed read still fails the levels map (fail closed): only an entry not of the entry form is skipped."""
 
     def run(query: str, params: Dict[str, Any]):
         if "AS refs" in query and "record_tlps" in query:
@@ -213,3 +208,43 @@ def test_a_failure_that_is_not_an_entry_fails_the_read(session):
     _item(session, "alienvault_otx", records=[_record(["alienvault_otx:gone"])])
     with pytest.raises(neo4j.exceptions.TransientError):
         link_tlp.load_link_levels(run)
+
+
+def test_cypher_keeps_the_entries_python_keeps(session):
+    """2026-12-19 (S2c): ``link_records.cypher_entries_of_form`` on Neo4j keeps exactly the entries
+    ``link_records.has_entry_form`` keeps, whatever else the list holds (the one match per list in the common case, the
+    match per entry otherwise), and a null list stays null; ``cypher_entry_of_form`` judges one entry alike. A
+    repeated key, a number or a key past APOC's parser limits, and a number that would read as infinity are left out
+    (APOC raises on the second and third, so the read would fail), and none stops the read."""
+    import random
+
+    pieces = [
+        _record(["alienvault_otx:p"]),
+        _record([], a=OTHER_KEY),
+        '{"zz":{"q":1},"a":"9/3","e":"5","l":"white","r":[]}',
+        '{"a":"9/4","e":"5","l":"white","r":[]}{"a":"9/5"}',
+        '{"zz":1234567890123456789012,"a":"9/6"}',
+        "{not json",
+        "",
+        '{"a":"9/7"}\x1e{"a":"9/8"}',
+        "\x1e",
+        ' {"a" : [1, 2.5e3, true, null] } ',
+        '{"a":"9/10","e":"5","l":"red","l":"white","r":[]}',
+        '{"a":"9/11","e":"x:\\":y","r":["p:q"],"sa":["p"],"sa":[]}',
+        '{"a":"9/12","e":"x:\\":y","r":["p:q"],"z":null}',
+        '{"a":"9/13","c":0.' + "1" * 1100 + "}",
+        '{"a":"9/14","c":1e400}',
+        '{"a":"9/15","c":1.5e290}',
+        '{"' + "k" * 60_000 + '":1}',
+    ]
+    rng = random.Random(20261219)
+    lists = [[], *([p] for p in pieces)] + [[rng.choice(pieces) for _ in range(rng.randint(1, 5))] for _ in range(300)]
+    statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t')} AS k"
+    rows = [r["k"] for r in session.run(statement, lists=lists, **link_records.ENTRY_PARAMS)]
+    assert rows == [[x for x in entries if link_records.has_entry_form(x)] for entries in lists]
+    one = f"UNWIND $pieces AS x RETURN {link_records.cypher_entry_of_form('x', '_o')} AS ok"
+    verdicts = [r["ok"] for r in session.run(one, pieces=pieces, **link_records.ENTRY_PARAMS)]
+    assert verdicts == [link_records.has_entry_form(x) for x in pieces]
+    assert sum(verdicts) == 5, "two records, the spaced object, the text holding colons and quotes, 1.5e290"
+    nulls = session.run(f"RETURN {link_records.cypher_entries_of_form('null', '_t')} AS k", **link_records.ENTRY_PARAMS)
+    assert nulls.single()["k"] is None

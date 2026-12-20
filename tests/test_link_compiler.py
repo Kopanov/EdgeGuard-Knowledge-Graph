@@ -24,6 +24,7 @@ for _p in (TESTS.parent / "src", TESTS):
 import link_compiler_synthetic as syn  # noqa: E402
 
 import link_compiler as lc  # noqa: E402
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 
 LABEL = "INDICATES:LcStart->LcEnd"
@@ -411,6 +412,10 @@ class FakeClient:
         if query == lc.own_count_statement(spec):
             self.calls.append(("own", None))
             return [{"own": self.own}]
+        if query == lc.BATCH_MALFORMED_STATEMENT:
+            # 2026-12-19 (S2c): every batch statement counts the entries it skipped (none here).
+            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
+            return [{"malformed": 0}]
         batch = tuple(params["lc_ids"])
         if query == lc.plan_statement(spec):
             self.calls.append(("plan", batch))
@@ -619,7 +624,7 @@ def test_the_levels_map_and_the_stating_join_flag_reach_every_statement(kind, mo
     real = client.run_strict
 
     def run_strict(query, params=None):
-        if params and "lc_ids" in params:
+        if params and "lc_ids" in params and query != lc.BATCH_MALFORMED_STATEMENT:
             seen.append(dict(params))
         return real(query, params)
 

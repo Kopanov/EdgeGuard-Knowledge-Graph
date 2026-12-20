@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from link_records import cypher_entries_of_form
 from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list, entry_key, ref_feed
@@ -169,13 +170,12 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 # that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
 # 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a ``record_tlps`` or ``link_facts`` entry that cannot
 # be parsed may hide a mark, so the pulses of its ``source_refs`` count as marked (they can only remove attributions).
-# The plain read parses the edge's ``link_facts`` entries too, so a corrupt one also leads to the tolerant read; a fact
-# carries no ``sa``.
-def indicator_marked_records_query(tolerant: bool = False) -> str:
-    """``INDICATOR_MARKED_RECORDS_QUERY``; *tolerant* (2026-12-19, S2c): the entries of ``link_records.ENTRY_FORM``
-    only (``$entry_re``), the read after the plain one failed on an entry it could not parse, and (owner decision)
-    the OTX pulses of every Indicator OTX edge that holds an entry of the other form, as marked. Both readers (the
-    compiler's K5 and check 13b) read this one statement."""
+# An entry is corrupt exactly when it is not of ``link_records.ENTRY_FORM`` (2026-12-19, S2c), whether or not APOC
+# could parse it, in the edge's ``link_facts`` too (a fact carries no ``sa``).
+def indicator_marked_records_query() -> str:
+    """``INDICATOR_MARKED_RECORDS_QUERY`` (2026-12-19, S2c): the marks of the entries of ``link_records.ENTRY_FORM``
+    only (``$entry_re``) and (owner decision) the OTX pulses of every Indicator OTX edge that holds an entry of
+    another form, as marked. Both readers (the compiler's K5 and check 13b) read this one statement."""
     edge = f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
     entries = as_list("sf.record_tlps") + " + " + as_list("sf.link_facts")
     present = "WHERE (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
@@ -186,22 +186,19 @@ def indicator_marked_records_query(tolerant: bool = False) -> str:
         'WITH i, trim(pid) AS pid WHERE pid <> "" '
         "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
     )
-    if not tolerant:
-        return f"CALL () {{ {edge}{present}UNWIND {entries} AS t {marks} }} {tail}"
     corrupt = (
-        f"{edge}{present}AND any(x IN {entries} WHERE NOT toString(x) =~ $entry_re) "
+        f"{edge}{present}AND size({entries}) > size({cypher_entries_of_form(entries, '_ce')}) "
         f"UNWIND {as_list('sf.source_refs')} AS ref WITH i, toString(ref) AS ref "
         f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
         f'RETURN i, substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid'
     )
     return (
-        f"CALL () {{ {edge}{present}UNWIND [x IN {entries} WHERE toString(x) =~ $entry_re] AS t {marks} "
+        f"CALL () {{ {edge}{present}UNWIND {cypher_entries_of_form(entries, '_ck')} AS t {marks} "
         f"UNION {corrupt} }} {tail}"
     )
 
 
 INDICATOR_MARKED_RECORDS_QUERY = indicator_marked_records_query()
-INDICATOR_MARKED_RECORDS_TOLERANT_QUERY = indicator_marked_records_query(tolerant=True)
 # What ``r.sources`` holds on a same-pulse attribution: the feed, or on graphs built before 2026-10-14
 # the evidence name the link carried there.
 REPORT_ATTRIBUTION_FEEDS = ("alienvault_otx", "otx_pulse")

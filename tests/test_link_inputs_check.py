@@ -107,6 +107,9 @@ DEFECTS = {
     "record_on_two_item_edges": [node("u", item(record_tlps=[rec()]), item(record_tlps=[rec(l="amber")]))],
     "entries_on_report_edge": [node("u", {"place": "report", "record_tlps": [rec()], "link_facts": None})],
     "records_on_curated_edge": [node("u", {"place": "curated", "record_tlps": [rec()], "link_facts": [fact()]})],
+    # 2026-12-19 (S2c): alone only for a number of more than 18 integer digits (APOC fails on it; every other entry
+    # the form leaves out has another defect too)
+    "not_entry_form": [node("u", item(link_facts=[fact(c=10**18)]))],
 }
 
 

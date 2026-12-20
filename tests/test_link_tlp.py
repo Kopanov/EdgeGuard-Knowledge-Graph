@@ -27,6 +27,7 @@ os.environ.setdefault("NEO4J_PASSWORD", "test-pw-link-tlp")
 os.environ.setdefault("MISP_API_KEY", "test-key-link-tlp")
 
 import campaign_evidence  # noqa: E402
+import link_records  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
@@ -195,18 +196,16 @@ class TestLevelsMap:
 
     @pytest.mark.parametrize("node_level", [None, "white", "green", "amber", "amber+strict", "red"])
     def test_a_ref_an_unparsable_entry_forces_reads_red_whatever_its_node(self, node_level):
-        """2026-12-19 (S2c, owner decision): the refs of an item edge that holds an entry the read cannot parse
+        """2026-12-19 (S2c, owner decision): the refs of an item edge that holds an entry not of the entry form
         (``forced``) read red, the strictest level, over any stored map level (none, white, green, amber, ...); a
-        missing ref no such edge carries keeps amber (0.5.3)."""
+        missing ref no such edge carries keeps amber (0.5.3). One read, always with the entry form."""
         forced = "alienvault_otx:f"
 
         def run(query, params):
             if query == link_tlp.FEEDS_WITH_NODES_QUERY:
                 return [{"feed": "alienvault_otx", "nodes": 2}, {"feed": "cisa_ics", "nodes": 0}]
             if query == link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]:
-                raise RuntimeError("Failed to invoke function `apoc.convert.fromJsonMap`")
-            if query == link_tlp.MISSING_REFS_TOLERANT_QUERIES["alienvault_otx"]:
-                assert params == {"entry_re": link_tlp.ENTRY_FORM}
+                assert params == link_records.ENTRY_PARAMS
                 return [{"refs": ["alienvault_otx:gone"], "malformed": 1, "forced": [forced]}]
             if query == link_tlp.LEVELS_QUERY:
                 return [] if node_level in (None, "white") else [{"record_ref": forced, "tlp": node_level}]
@@ -271,11 +270,13 @@ class TestLevelsMap:
             source = f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory'
             assert parts[0] == source + " UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
             assert parts[1] == (
-                source + " AND sf.record_tlps IS NOT NULL UNWIND sf.record_tlps AS _mr_t "
+                source + " AND sf.record_tlps IS NOT NULL "
+                f"UNWIND {link_records.cypher_entries_of_form('sf.record_tlps', '_mr_x')} AS _mr_t "
                 "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
             )
             assert parts[2] == (
-                source + " AND sf.link_facts IS NOT NULL UNWIND sf.link_facts AS _mr_f WITH "
+                source + " AND sf.link_facts IS NOT NULL "
+                f"UNWIND {link_records.cypher_entries_of_form('sf.link_facts', '_mr_x')} AS _mr_f WITH "
                 'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref '
                 "RETURN ref"
             )

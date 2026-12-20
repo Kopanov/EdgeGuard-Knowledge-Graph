@@ -12,8 +12,10 @@ import ast
 import itertools
 import json
 import random
+import re
 import sys
 from pathlib import Path
+from typing import List
 
 import pytest
 
@@ -400,10 +402,12 @@ class TestEntryRules:
 
     def test_a_lone_surrogate_is_judged_not_raised(self):
         # one malformed string must not abort the verdict of every edge
-        assert lr.list_defects(["\ud800"], lr.RECORD_TLPS)["defects"] == {"unparsable": 1}
+        # 2026-12-19 (S2c): and not of the entry form, the one rule of a corrupt entry in every reader
+        assert lr.list_defects(["\ud800"], lr.RECORD_TLPS)["defects"] == {"unparsable": 1, "not_entry_form": 1}
         assert lr.entry_defects("\ud800" * (lr.MAX_ENTRY_BYTES // 3 + 1), lr.RECORD_TLPS)[0] == {
             "oversized",
             "unparsable",
+            "not_entry_form",
         }
 
     def test_a_fact_lacking_a_required_key(self):
@@ -475,3 +479,94 @@ class TestEntryRules:
     def test_a_record_on_two_item_edges(self):
         assert lr.records_on_several_edges([[UUID, UUID2], [UUID2], []]) == 1
         assert lr.records_on_several_edges([[UUID], [UUID2]]) == 0
+
+
+# 2026-12-19 (S2c): a list is matched once (``ENTRY_LIST_FORM`` over its entries joined, each followed by
+# ``ENTRY_SEPARATOR``, and one separator per entry); the verdict per entry is ``has_entry_form``'s.
+_LIST_PIECES = [
+    lr.encode({"a": "9/1", "e": "5", "l": "white", "r": []}),
+    lr.encode({"a": "9/2", "e": "5", "l": "amber", "r": ["alienvault_otx:p"], "sa": ["p"]}),
+    '{"zz":{"q":1},"a":"9/3","e":"5","l":"white","r":[]}',
+    '{"a":"9/4","e":"5","l":"white","r":[]}{"a":"9/5"}',
+    '{"zz":1234567890123456789012,"a":"9/6"}',
+    "{not json",
+    "",
+    "{}",
+    '{"a":"9/7"}\x1e{"a":"9/8"}',
+    '{"a":"9/9"}\x1e',
+    "\x1e",
+    ' {"a" : [1, 2.5e3, true, null] } ',
+    '{"a":"9/10","e":"5","l":"red","l":"white","r":[]}',
+    '{"a":"9/11","e":"x:\\":y","r":["p:q"],"sa":["p"],"sa":[]}',
+    '{"a":"9/12","e":"x:\\":y","r":["p:q"]}',
+    '{"a":"9/13","c":0.' + "1" * 33 + "}",
+    '{"a":"9/14","c":1e291}',
+    '{"a":"9/15","c":1.5e290}',
+    '{"' + "k" * (lr.MAX_ENTRY_FORM_CHARS - 6) + '":1}',
+    '{"' + "k" * (lr.MAX_ENTRY_FORM_CHARS - 5) + '":1}',
+]
+
+
+def _list_verdict(entries: List[str]) -> List[str]:
+    """The Cypher of ``cypher_entries_of_form`` in Python: one match of the joined list, then its members (colons
+    outside text tokens) against the keys of its parsed entries (a repeated key reads once, as APOC reads it)."""
+    joined = "".join(x + lr.ENTRY_SEPARATOR for x in entries)
+    if re.fullmatch(lr.ENTRY_LIST_FORM, joined) and len(joined.split(lr.ENTRY_SEPARATOR)) == len(entries) + 1:
+        members = re.sub(lr.ENTRY_TEXT, "", joined).count(":")
+        if members == sum(len(json.loads(x)) for x in entries):
+            return list(entries)
+    return [x for x in entries if lr.has_entry_form(x)]
+
+
+def test_one_match_per_list_gives_each_entry_s_verdict():
+    rng = random.Random(20261219)
+    lists = [[], *([p] for p in _LIST_PIECES)]
+    lists += [[rng.choice(_LIST_PIECES) for _ in range(rng.randint(1, 6))] for _ in range(2000)]
+    for entries in lists:
+        assert _list_verdict(entries) == [x for x in entries if lr.has_entry_form(x)], entries
+    assert lr.ENTRY_SEPARATOR not in "".join(p for p in _LIST_PIECES if lr.has_entry_form(p))
+    assert set(lr.ENTRY_PARAMS) == {"entry_re", "entry_list_re", "entry_sep", "entry_text_re"}
+    text = lr.cypher_entries_of_form("sf.record_tlps", "_t")
+    assert "'" not in text and "=~ $entry_list_re" in text and "=~ $entry_re" in text
+    assert "apoc.text.replace(" in text and "$entry_text_re" in text, "a repeated key is counted, per list and entry"
+    one = lr.cypher_entry_of_form("x", "_o")
+    assert "'" not in one and one.startswith("CASE WHEN toString(x) =~ $entry_re THEN ") and "$entry_text_re" in one
+
+
+@pytest.mark.parametrize(
+    "text, form",
+    [
+        ('{"a":"9/1","l":"red","l":"white"}', False),
+        ('{"a":"9/1","sa":["p"],"sa":[]}', False),
+        ('{"a":"9/1","b":{"a":1}}', False),
+        ('{"a":"9/1","c":0.' + "1" * 32 + "}", True),
+        ('{"a":"9/1","c":0.' + "1" * 33 + "}", False),
+        ('{"a":"9/1","c":0.' + "1" * 1100 + "}", False),
+        ('{"a":"9/1","c":1e290}', True),
+        ('{"a":"9/1","c":9.99E+290}', True),
+        ('{"a":"9/1","c":1e291}', False),
+        ('{"a":"9/1","c":1e400}', False),
+        ('{"a":"9/1","c":1e' + "1" * 1100 + "}", False),
+        ('{"a":"9/1","c":1e-999}', True),
+        ('{"a":"9/1","c":1e-1000}', False),
+        ('{"a":"9/1","c":1e05}', True),
+        ('{"' + "k" * 49_990 + '":1}', True),
+        ('{"' + "k" * 60_000 + '":1}', False),
+    ],
+)
+def test_the_entry_form_leaves_out_what_apoc_reads_otherwise_or_not_at_all(text, form):
+    """2026-12-19 (S2c): a repeated key (APOC reads its last value, ``decode`` refuses it), a number past the parser's
+    1,000 characters or past a finite value, and an entry longer than ``MAX_ENTRY_FORM_CHARS`` (the parser's limit on a
+    key) are not of the entry form, so every reader skips them as corrupt; 18f's ``not_entry_form`` agrees."""
+    assert lr.has_entry_form(text) is form
+    assert ("not_entry_form" in lr.entry_defects(text, lr.LINK_FACTS)[0]) is not form
+    if form:
+        assert all(abs(v) < float("inf") for v in json.loads(text).values() if isinstance(v, float))
+
+
+def test_encode_writes_entries_of_the_entry_form():
+    """The floats Python writes (``repr``: up to 17 significant digits, exponents to 3 digits) stay of the form up to
+    the exponent bound."""
+    for c in (0.1, 1e-05, 0.00012345678901234567, 1.2345678901234567e16, 1e-300, 1.7976931348623157e290, 10**18 - 1):
+        text = lr.encode({"a": "9/1", "c": c, "e": "5", "f": "x", "k": "y", "l": "white", "q": "F", "r": []})
+        assert lr.has_entry_form(text), c

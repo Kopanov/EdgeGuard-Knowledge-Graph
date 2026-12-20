@@ -73,6 +73,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import logging
 import os
 import random
 import sys
@@ -1604,3 +1605,228 @@ def test_a_corrupt_entry_on_a_node_s_own_record_leaves_a_pair_with_a_pulse_id(cl
     assert all(r.ok for r in hist.build(client))
     (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
     assert not link.get("tlp") and link.get("source_refs") == [f"alienvault_otx:{p1}"], link
+
+
+# --------------------------------------------------------------------------- #
+# One rule of a corrupt entry (2026-12-19, S2c): not of ``link_records.ENTRY_FORM``, in every reader and every pass
+# --------------------------------------------------------------------------- #
+
+
+def _entries(raw_driver, label: str, key: str, value: str, feed: str) -> List[str]:
+    (row,) = _cypher(
+        raw_driver,
+        f"MATCH (n:{label} {{{key}: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) RETURN sf.record_tlps AS x",
+        v=value,
+        f=feed,
+    )
+    return list(row["x"] or [])
+
+
+def _set_entries(raw_driver, label: str, key: str, value: str, feed: str, entries: List[str]) -> None:
+    _cypher(
+        raw_driver,
+        f"MATCH (n:{label} {{{key}: $v}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) SET sf.record_tlps = $x",
+        v=value,
+        f=feed,
+        x=entries,
+    )
+
+
+def _post_on(raw_driver):
+    def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
+        with raw_driver.session(default_access_mode="READ") as session:
+            return [dict(r) for r in session.run(statement, params or {})]
+
+    return post
+
+
+def _malformed_counted(read: str) -> float:
+    import metrics_server
+
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+
+
+def _not_of_the_form(entry: str, how: str) -> str:
+    """*entry* (a well-formed record entry) made into one APOC parses but the entry form leaves out (*how*), or one
+    APOC fails on (a 22-digit number, a fraction of 1,100 digits, a key of 60,000 characters)."""
+    import link_records
+
+    rec = json.loads(entry)
+    out = {
+        "joined objects": link_records.encode({k: v for k, v in rec.items() if k != "sa"}) + entry,
+        "nested object": '{"zz":{"q":1},' + entry[1:],
+        "22-digit number": '{"zz":1234567890123456789012,' + entry[1:],
+        "repeated level": entry[:-1] + ',"l":"white"}',
+        "repeated mark": entry[:-1] + ',"sa":[]}',
+        "1,100-digit fraction": '{"zz":0.' + "1" * 1100 + "," + entry[1:],
+        "60,000-character key": '{"' + "k" * 60_000 + '":1,' + entry[1:],
+    }[how]
+    assert not link_records.has_entry_form(out)
+    return out
+
+
+@pytest.mark.parametrize("how", ["joined objects", "repeated mark"])
+def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agrees(client, raw_driver, monkeypatch, how):
+    """Pulse P names turla alone; the only several-actor evidence is indicator d1's ``sa`` mark. d1's entry is replaced
+    by one that hides the mark from APOC (*how*): a well-formed object without the mark joined to the original (APOC
+    parses the first object), or the original with ``"sa":[]`` appended (APOC keeps a repeated key's last value). The
+    text is not of the entry form, so every reader takes it as corrupt: the edge's pulses name several actors in the
+    compiler's read and in check 13b's, the attribution fuzzfam-a -> turla stays away, 18f flags the entry and the
+    compiler's counters count it."""
+    p = PIDS[0]
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
+    _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p, "sap": [p]})
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[1]], malware=[FAMILIES[0]], adversary=ACTORS[0])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert hist.own_links(raw_driver)[K5] == {}, "P is marked several-actor"
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[1], "alienvault_otx")
+    assert '"sa"' in entry
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "alienvault_otx", [_not_of_the_form(entry, how)])
+    import link_kinds
+
+    k5_before, map_before = _malformed_counted(K5[0]), _malformed_counted("levels map")
+    values = link_kinds.read_k5_params(client)
+    assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
+    assert _malformed_counted(K5[0]) - k5_before == 2, "the marks read and the pair table each skipped it"
+    assert all(r.ok for r in hist.build(client))
+    assert _malformed_counted("levels map") > map_before
+    assert hist.own_links(raw_driver)[K5] == {}, "no attribution opens on the hidden mark"
+    assert hist.differing(hist.own_links(raw_driver, [K5]), hist.fresh_links(client, [K5])) == {}
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+    rep = vfb.run_checks(False, False)
+    checks = {c["check"]: c for c in rep.checks}
+    check = checks["attribution_from_single_actor_reports"]
+    assert check["ok"] is not False and check["detail"]["pulses_marked_on_indicators"] == 1, copy.deepcopy(check)
+    inputs_check = checks["link_inputs_well_formed"]
+    assert inputs_check["ok"] is False and inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        "nested object",
+        "22-digit number",
+        "joined objects",
+        "repeated level",
+        "1,100-digit fraction",
+        "60,000-character key",
+    ],
+)
+def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client, raw_driver, monkeypatch, how):
+    """Indicator d0's OTX record names family fuzzfam-a (``mf``; K6's g9), indicator d1's ThreatFox record names
+    fuzzfam-b. d0's entry is replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on
+    the second), and d1's by text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP
+    record of its value): the settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in
+    both passes, so d0's links as the settle stored them equal fresh, the build leaves them as they are (it settles
+    only d1's hand edit), and a second build writes nothing (before, the settle parsed a nested object the build's
+    batch skipped next to d1's entry)."""
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
+    _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": PIDS[1]})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": PIDS[0], "mf": [FAMILIES[0]]})
+    _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[1].upper()})
+    inputs.pulses[PIDS[0]] = Pulse(PIDS[0], "white")
+    inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    assert len(hist.own_links(raw_driver)[K6]) == 2, "d0 -> fuzzfam-a and d1 -> fuzzfam-b"
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [_not_of_the_form(entry, how)])
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "threatfox", ["{not json"])
+    touch = _add(inputs, "misp_ind", DOMAINS[0], "white", {})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[touch.uuid], pulses=[])[0]
+    d0 = _node_uuid(raw_driver, "Indicator", "value", DOMAINS[0])
+
+    def of_d0(links: hist.Links) -> hist.Links:
+        return {K6: {pair: p for pair, p in links[K6].items() if pair[0] == d0}}
+
+    settled = of_d0(hist.own_links(raw_driver, [K6]))
+    fresh = of_d0(hist.fresh_links(client, [K6]))
+    assert hist.differing(settled, fresh) == {}, "the settle (d0 alone) and fresh (every node) read the entry alike"
+    assert all(r.ok for r in hist.build(client))
+    assert of_d0(hist.own_links(raw_driver, [K6])) == settled, "a build, d0 beside d1's unparseable entry, agrees"
+    assert hist.differing(hist.own_links(raw_driver, [K6]), hist.fresh_links(client, [K6])) == {}
+    assert hist.written(hist.build(client)) == 0
+
+
+@pytest.mark.parametrize("where", ["report join", "pair without a pulse id"])
+def test_a_repeated_level_reads_as_a_corrupt_entry(client, raw_driver, monkeypatch, where):
+    """A red OTX record with ``"l":"white"`` appended: APOC keeps a repeated key's last value, so a reader that took
+    it as valid read the record white and opened its link. It is not of the entry form, so it is corrupt: in a report
+    join (indicator d0's red record raises CVE link d0 -> cve0 of white pulse P) its edge's refs read red (forced), and
+    for a pair without a pulse id (the malware's own red OTX record) it reads as a red record. The link stays red,
+    stored equals fresh, and check 18f names the entry as ``not_entry_form``."""
+    p1, p2, p3 = PIDS[0], PIDS[1], PIDS[2]
+    inputs = Inputs()
+    if where == "report join":
+        _add(inputs, "otx_ind", DOMAINS[0], "red", {"pulse_id": p1})
+        _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p1})
+        inputs.pulses[p1] = Pulse(p1, "white", indicators=[DOMAINS[0]], cves=[CVES[0]])
+        kind, (label, key, value) = K7, ("Indicator", "value", DOMAINS[0])
+    else:
+        _add(inputs, "otx_mal", FAMILIES[0], "red", {"pid": p2})
+        _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p3})
+        _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p1, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}"]})
+        for p in (p1, p2, p3):
+            inputs.pulses[p] = Pulse(p, "white")
+        kind, (label, key, value) = K5, ("Malware", "name", FAMILIES[0])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert all(r.ok for r in hist.build(client))
+    (before,) = hist.own_links(raw_driver)[kind].values()
+    assert before.get("tlp") == "red", before
+    (entry,) = _entries(raw_driver, label, key, value, "alienvault_otx")
+    _set_entries(raw_driver, label, key, value, "alienvault_otx", [_not_of_the_form(entry, "repeated level")])
+    assert all(r.ok for r in hist.build(client))
+    (link,) = hist.own_links(raw_driver)[kind].values()
+    assert link.get("tlp") == "red" and not link.get("sources") and not link.get("source_refs"), link
+    assert hist.differing(hist.own_links(raw_driver, [kind]), hist.fresh_links(client, [kind])) == {}
+    assert hist.written(hist.build(client)) == 0
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    assert check["ok"] is False and check["detail"]["not_entry_form"] == 1, copy.deepcopy(check)
+
+
+def test_the_malformed_counters_and_18f_count_the_entries_the_compiler_skips(client, raw_driver, monkeypatch, caplog):
+    """Four entries not of the entry form on indicators' OTX edges (one APOC fails on, three it parses): the levels
+    map counts four, K5's two whole-graph reads (the marks and the pair table) four each, and check 18f's
+    ``not_entry_form`` four; a well-formed entry is counted by none. Before they are planted, a build and the reads
+    skip nothing, so no ``[LINK-ENTRIES-MALFORMED]`` line is logged (a count of 0 logs nothing: the levels map, the
+    per-pass reads and every batch)."""
+    import link_kinds
+
+    inputs = Inputs()
+    for i, d in enumerate(DOMAINS):
+        _add(inputs, "otx_ind", d, "white", {"pulse_id": PIDS[i], "sap": [PIDS[i]]})
+        inputs.pulses[PIDS[i]] = Pulse(PIDS[i], "white")
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    with caplog.at_level(logging.INFO):
+        assert all(r.ok for r in hist.build(client))
+        link_kinds.read_k5_params(client)
+    assert caplog.records and not [r for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
+    shapes = ["nested object", "22-digit number", "joined objects"]
+    for d, how in zip(DOMAINS[:3], shapes, strict=True):
+        (entry,) = _entries(raw_driver, "Indicator", "value", d, "alienvault_otx")
+        _set_entries(raw_driver, "Indicator", "value", d, "alienvault_otx", [entry, _not_of_the_form(entry, how)])
+    (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx")
+    _set_entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx", sorted([entry, "{not json"]))
+    map_before, k5_before = _malformed_counted("levels map"), _malformed_counted(K5[0])
+    levels = client.read_link_levels()
+    assert _malformed_counted("levels map") - map_before == 4
+    assert sorted(levels.forced) == sorted(f"alienvault_otx:{p}" for p in PIDS)
+    link_kinds.read_k5_params(client)
+    assert _malformed_counted(K5[0]) - k5_before == 8
+    vfb = _vfb()
+    monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
+    rep = vfb.Report()
+    vfb._link_input_checks(rep)
+    (check,) = rep.checks
+    assert check["ok"] is False and check["detail"]["not_entry_form"] == 4, copy.deepcopy(check)

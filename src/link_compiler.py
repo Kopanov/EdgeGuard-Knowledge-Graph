@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from link_records import ENTRY_FORM, SOURCED_REMOVED_AT, is_entry_parse_error
+from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_entries_of_form
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -772,37 +772,35 @@ def _run(client: Any, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     return list(client.run_strict(query, params))
 
 
-# 2026-12-19 (S2c, follow-up b): the entries of the batch's start nodes that are not of the entry form, counted when a
-# batch statement is read again without them (``_run_entries``).
+# 2026-12-19 (S2c, follow-up b): the entries of the batch's start nodes that are not of the entry form, which every
+# batch statement skips (``_run_entries``).
 BATCH_MALFORMED_STATEMENT = (
     "UNWIND $lc_ids AS _me_id MATCH (n) WHERE elementId(n) = _me_id "
     "MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) "
-    "RETURN sum(size([_me_x IN "
+    "WITH "
     + native_as_list("_me_sf.record_tlps")
     + " + "
     + native_as_list("_me_sf.link_facts")
-    + " WHERE NOT toString(_me_x) =~ $entry_re])) AS malformed"
+    + f" AS _me_l RETURN sum(size(_me_l) - size({cypher_entries_of_form('_me_l', '_me_x')})) AS malformed"
 )
 
 
 def _run_entries(client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
-    accepted follow-up b). When it fails on a ``record_tlps`` or ``link_facts`` entry it cannot parse
-    (``link_records.is_entry_parse_error``), it is read again over the entries of ``link_records.ENTRY_FORM`` only
-    (``$entry_re``, ``link_kinds.ENTRY_KEPT``): the malformed entry asserts nothing, and the refs of its edge read red
+    accepted follow-up b). It reads the ``record_tlps`` and ``link_facts`` entries of ``link_records.ENTRY_FORM`` only
+    (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is not of that form, whether or not
+    APOC could parse it, so a batch's result never depends on the other nodes of the batch. The corrupt entry asserts
+    nothing, and the refs of its edge read red
     (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
-    where a level is read from the node's own records it reads as a closed red record (``link_kinds.ENTRY_SKIPPED``).
-    The entries skipped on the batch's start nodes are counted: a WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the
-    metric (``link_tlp.note_malformed_entries``). Any other error, or a failure of the second read, is raised."""
-    try:
-        return _run(client, statement, params)
-    except Exception as e:  # noqa: BLE001 - only a parse error is read again
-        if params.get("entry_re") is not None or not is_entry_parse_error(e):
-            raise
-    tolerant = {**params, "entry_re": ENTRY_FORM}
-    rows = _run(client, statement, tolerant)
-    counted = _run(client, BATCH_MALFORMED_STATEMENT, {"lc_ids": tolerant.get("lc_ids") or [], "entry_re": ENTRY_FORM})
-    link_tlp.note_malformed_entries(spec.rel_type, int((counted[0] if counted else {}).get("malformed") or 0))
+    where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``).
+    The entries skipped on the batch's start nodes are counted; when there are any, a WARNING
+    ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``). An error is raised."""
+    entry_params = {**params, **ENTRY_PARAMS}
+    rows = _run(client, statement, entry_params)
+    counted = _run(client, BATCH_MALFORMED_STATEMENT, {"lc_ids": entry_params.get("lc_ids") or [], **ENTRY_PARAMS})
+    skipped = int((counted[0] if counted else {}).get("malformed") or 0)
+    if skipped:
+        link_tlp.note_malformed_entries(spec.rel_type, skipped)
     return rows
 
 
@@ -826,7 +824,7 @@ def _cypher_params(spec: LinkKind, params: Mapping[str, Any]) -> Dict[str, Any]:
         out["link_unforced"] = levels.unforced_param()
     out.setdefault("link_bare_feeds", [])
     out.setdefault("link_unforced", {})
-    out.setdefault("entry_re", None)  # every entry parsed; ``_run_entries`` reads a failed batch again without them
+    out.update(ENTRY_PARAMS)  # an entry not of the entry form is corrupt in every read (2026-12-19, S2c)
     out["stating_join"] = spec.kind in link_tlp.STATING_JOIN
     out["link_type"] = spec.rel_type
     return out

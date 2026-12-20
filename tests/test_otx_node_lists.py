@@ -384,6 +384,8 @@ class TestReportActorsQuery:
                     ]
                 if query == lk.INDICATOR_MARKED_RECORDS_QUERY:
                     return [{"pulses": [], "indicators": 0}]
+                if query.endswith("AS malformed"):
+                    return [{"malformed": 0}]
                 return []
 
         with caplog.at_level(logging.DEBUG):
