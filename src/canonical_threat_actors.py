@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from link_records import cypher_entries_of_form
+from link_records import RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries
 from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list, entry_key, ref_feed
@@ -170,30 +170,28 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 # that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
 # 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a ``record_tlps`` or ``link_facts`` entry that cannot
 # be parsed may hide a mark, so the pulses of its ``source_refs`` count as marked (they can only remove attributions).
-# An entry is corrupt exactly when it is not of ``link_records.ENTRY_FORM`` (2026-12-19, S2c), whether or not APOC
-# could parse it, in the edge's ``link_facts`` too (a fact carries no ``sa``).
+# An entry is corrupt exactly when it is not of the entry form of its list (``link_records.has_entry_form``;
+# 2026-12-19, S2c), whether or not APOC could parse it, in the edge's ``link_facts`` too (a fact carries no ``sa``).
 def indicator_marked_records_query() -> str:
-    """``INDICATOR_MARKED_RECORDS_QUERY`` (2026-12-19, S2c): the marks of the entries of ``link_records.ENTRY_FORM``
-    only (``$entry_re``) and (owner decision) the OTX pulses of every Indicator OTX edge that holds an entry of
-    another form, as marked. Both readers (the compiler's K5 and check 13b) read this one statement."""
+    """``INDICATOR_MARKED_RECORDS_QUERY`` (2026-12-19, S2c): the marks of the record entries of the entry form only
+    (``link_records.cypher_entries_of_form``) and (owner decision) the OTX pulses of every Indicator OTX edge that holds
+    an entry of another form, in either list, as marked. Both readers (the compiler's K5 and check 13b) read this one
+    statement."""
     edge = f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
-    entries = as_list("sf.record_tlps") + " + " + as_list("sf.link_facts")
-    present = "WHERE (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
-    marks = (
-        f"WITH i, apoc.convert.fromJsonMap(t) AS rec UNWIND {as_list('rec.sa')} AS pid RETURN i, toString(pid) AS pid"
-    )
+    marks = "UNWIND coalesce(apoc.convert.fromJsonMap(t).sa, []) AS pid RETURN i, pid"
     tail = (
         'WITH i, trim(pid) AS pid WHERE pid <> "" '
         "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
     )
     corrupt = (
-        f"{edge}{present}AND size({entries}) > size({cypher_entries_of_form(entries, '_ce')}) "
+        f"{edge}WHERE {cypher_skipped_entries('sf', '_ce')} > 0 "
         f"UNWIND {as_list('sf.source_refs')} AS ref WITH i, toString(ref) AS ref "
         f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
         f'RETURN i, substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid'
     )
     return (
-        f"CALL () {{ {edge}{present}UNWIND {cypher_entries_of_form(entries, '_ck')} AS t {marks} "
+        f"CALL () {{ {edge}WHERE sf.record_tlps IS NOT NULL "
+        f"UNWIND {cypher_entries_of_form('sf.record_tlps', '_ck', RECORD_TLPS)} AS t {marks} "
         f"UNION {corrupt} }} {tail}"
     )
 

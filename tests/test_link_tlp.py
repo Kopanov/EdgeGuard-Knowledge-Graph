@@ -271,14 +271,13 @@ class TestLevelsMap:
             assert parts[0] == source + " UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
             assert parts[1] == (
                 source + " AND sf.record_tlps IS NOT NULL "
-                f"UNWIND {link_records.cypher_entries_of_form('sf.record_tlps', '_mr_x')} AS _mr_t "
-                "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
+                f"UNWIND {link_records.cypher_entries_of_form('sf.record_tlps', '_mr_x', 'record_tlps')} AS _mr_t "
+                "UNWIND apoc.convert.fromJsonMap(_mr_t).r AS ref RETURN ref"
             )
             assert parts[2] == (
                 source + " AND sf.link_facts IS NOT NULL "
-                f"UNWIND {link_records.cypher_entries_of_form('sf.link_facts', '_mr_x')} AS _mr_f WITH "
-                'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref '
-                "RETURN ref"
+                f"UNWIND {link_records.cypher_entries_of_form('sf.link_facts', '_mr_x', 'link_facts')} AS _mr_f WITH "
+                'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND _mr_m.r AS ref RETURN ref'
             )
             assert "'" not in query
 

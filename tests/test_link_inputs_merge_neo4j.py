@@ -325,7 +325,7 @@ def test_a_merge_skips_an_entry_not_of_the_form_and_reads_its_edge_red(client, r
     label, canonical, duplicate, _records = _build_pair(client, raw_driver, case, stated=True)
     record3 = link_records.encode(dict(_record3(stated=True), l="red"))
     bad = {"{not json": "{not json", "repeated level": record3[:-1] + ',"l":"white"}'}[how]
-    assert not link_records.has_entry_form(bad)
+    assert not any(link_records.has_entry_form(bad, name) for name in link_records.LIST_NAMES)
     prefix = link_records.record_prefix(_uuid(3))
     with raw_driver.session() as session:
         session.run(
@@ -373,7 +373,8 @@ def test_check_18f_passes_on_the_writers_graph_and_fails_on_a_broken_entry(clien
             bad=broken,
         ).consume()
     ok, detail = _check_18f(raw_driver, monkeypatch)
-    assert ok is False and detail["unknown_keys"] == 1 and detail["defects"] == 1, detail
+    # 2026-12-21 (owner decision): a key the format does not name leaves the entry out of the entry form too
+    assert ok is False and (detail["unknown_keys"], detail["not_entry_form"], detail["defects"]) == (1, 1, 2), detail
     assert "zz-hand-broken" not in json.dumps(detail, default=str)
     with raw_driver.session() as session:
         uuid = session.run(f"MATCH (n:ThreatActor:{LABEL} {{name: 'apt28'}}) RETURN n.uuid AS u").single()["u"]

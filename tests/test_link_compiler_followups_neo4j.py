@@ -7,10 +7,11 @@ Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_ki
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import pytest
 
@@ -21,19 +22,20 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import test_link_kind_k6_neo4j as k6t  # noqa: E402
 import test_link_kinds_neo4j as k57t  # noqa: E402
-from link_kinds_model import A2, OTX, A, Edge, W, fact, pid, record  # noqa: E402
+from link_kinds_model import A2, OTX, A, Edge, W, World, fact, pid, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_link_kinds_neo4j import build, compile_, params  # noqa: E402
 
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
+import link_records  # noqa: E402
 import metrics_server  # noqa: E402
 
 raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-K5, K6, K7 = link_kinds.K5, link_kinds.K6, link_kinds.K7
+KINDS = K5, K6, K7 = link_kinds.K5, link_kinds.K6, link_kinds.K7
 
 
 def _run(driver, query: str, **kw: Any) -> List[Dict[str, Any]]:
@@ -203,6 +205,92 @@ def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_che
         assert link["p"]["misp_event_ids"] == ["52"], "the well-formed fact still asserts the link"
     row = lc.check_kind(client, spec, params(client))
     assert not any(row[d] for d in lc.LINK_CHECK_DEFECTS), row
+
+
+_GONE = object()
+# 2026-12-21 (owner decision): one value of another type than the writers give its key, or a required key absent, in an
+# entry that parses: a record of the indicator's OTX edge, a tag fact of its MISP edge or of the malware's.
+BROKEN_VALUES: Dict[str, Tuple[str, str, Dict[str, Any]]] = {
+    "a record's event a list": ("i1", "record_tlps", {"e": ["72"]}),
+    "a record's level a list": ("i1", "record_tlps", {"l": ["white"]}),
+    "a record's key a list": ("i1", "record_tlps", {"a": ["9/1"]}),
+    "a number among a record's refs": ("i1", "record_tlps", {"r": [W, 7]}),
+    "true among a record's refs": ("i1", "record_tlps", {"r": [True]}),
+    "a null among a record's refs": ("i1", "record_tlps", {"r": [None]}),
+    "a record's family a list": ("i1", "record_tlps", {"mf": ["Emotet"]}),
+    "a record's pulse family a number": ("i1", "record_tlps", {"pf": [7]}),
+    "a record's mark a number": ("i1", "record_tlps", {"sa": [7]}),
+    "a record without a level": ("i1", "record_tlps", {"l": _GONE}),
+    "a record without refs": ("i1", "record_tlps", {"r": _GONE}),
+    **{
+        f"{node}'s fact, {what}": (node, "link_facts", change)
+        for node in ("i1", "m1")
+        for what, change in {
+            "its feed a number": {"f": 7},
+            "no feed": {"f": _GONE},
+            "no kind": {"q": _GONE},
+            "its label a number": {"m": 7},
+            "its confidence a text": {"c": "0.5"},
+            "a number among its refs": {"r": [7]},
+            "a list as its end": {"k": ["emotet", "turla"]},
+            "its level a number": {"l": 1},
+            "its event a list": {"e": ["52"]},
+            "a number among its cited ids": {"ci": ["T1", 7]},
+        }.items()
+    },
+}
+
+
+def _broken_world() -> World:
+    world = World()
+    states = {"mf": "Emotet", "pf": ["emotet"], "pp": ["emotet::turla"]}
+    tag = fact("INDICATES", "Malware", "emotet", "misp", "white", "52", m="misp_attribute_tag", c=0.5)
+    world.add("Indicator", "i1", "198.51.100.7", edges=[k57t.otx(record("72", "white", [W], **states))])
+    world.nodes["i1"].edges.append(Edge("misp", facts=[tag]))
+    tag = fact("ATTRIBUTED_TO", "ThreatActor", "turla", "misp", "white", "52", m="misp_attribute_tag", c=0.5)
+    world.add("Malware", "m1", "emotet", edges=[k57t.otx(record("73", "white")), Edge("misp", facts=[tag])])
+    world.add("ThreatActor", "a1", "turla", edges=[k57t.otx(record("73", "white"))])
+    world.add("CVE", "c1", "CVE-2026-0001")
+    world.report(W, "white", ["501"], ["i1", "m1", "c1"])
+    return world
+
+
+@pytest.mark.parametrize("case", list(BROKEN_VALUES))
+def test_an_entry_with_a_value_of_another_type_stops_no_read_and_reads_as_a_corrupt_one(client, raw_driver, case):
+    """2026-12-21 (owner decision): an entry that parses, whose value has another type than the writers give its key (or
+    that lacks a required key), is not of the entry form of its list. Beside a valid entry of the same node it stops
+    nothing: the levels map, the per-pass reads of K5 and K6, both lookups for a created malware and a created actor,
+    the plan and compile of every kind and check 18e all complete, the skip is counted, and the links are those the
+    same graph has with a text that is not JSON in its place. Before, it was of the form: a statement that read the
+    value, or the derive given it, failed (the kind's plan or a batch, a settle's lookup), or it was read, at amber for
+    an absent level and under the feed's key for absent refs."""
+    node, name, change = BROKEN_VALUES[case]
+    world = _broken_world()
+    build(raw_driver, world)
+    where = f"MATCH (n:{LABEL} {{uuid: $u}})-[sf:SOURCED_FROM]->(:Source {{source_id: $f}}) "
+    where_args = {"u": node, "f": OTX if name == "record_tlps" else "misp"}
+    ((entry,),) = [r["x"] for r in _run(raw_driver, where + f"RETURN sf.{name} AS x", **where_args)]
+    broken = {k: v for k, v in {**json.loads(entry), "a": "9/zz", **change}.items() if v is not _GONE}
+    links = []
+    for bad in (json.dumps(broken), "{not json"):
+        assert not link_records.has_entry_form(bad, name)
+        _run(raw_driver, where + f"SET sf.{name} = [$entry, $bad]", entry=entry, bad=bad, **where_args)
+        before = _counted(K5[0]) + _counted(K6[0])
+        values = {K5: link_kinds.read_k5_params(client), K6: link_kinds.read_k6_params(client)}
+        ids = {r["u"]: r["id"] for r in _run(raw_driver, f"MATCH (n:{LABEL}) RETURN n.uuid AS u, elementId(n) AS id")}
+        touched = {"nodes": {"Indicator": frozenset({ids["i1"]})}, "report_refs": frozenset({W}), "sync_run": False}
+        created = lc.Touched(
+            **touched, created={"Malware": frozenset({ids["m1"]}), "ThreatActor": frozenset({ids["a1"]})}
+        )
+        assert link_kinds.k5_visit_lookup(client, created, values[K5]) == [ids["m1"]]
+        assert link_kinds.k6_visit_lookup(client, created, values[K6]) == [ids["i1"]]
+        for kind in (K5, K6, K7):
+            compile_(client, kind)
+            check = lc.check_kind(client, kind, params(client))
+            assert not any(check[d] for d in lc.LINK_CHECK_DEFECTS), (kind, check)
+        assert _counted(K5[0]) + _counted(K6[0]) > before, "skipped, and counted"
+        links.append({kind: {pair: k57t.fields(p) for pair, p in k57t.own(raw_driver, kind).items()} for kind in KINDS})
+    assert links[0] == links[1] and all(links[0].values()), links[0]
 
 
 def test_a_failure_that_is_not_an_entry_fails_the_per_pass_read(client, raw_driver, monkeypatch):

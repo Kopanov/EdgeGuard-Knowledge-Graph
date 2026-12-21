@@ -460,7 +460,7 @@ def test_t5_8_the_mirror_uses_step_9b_s_pattern_names_and_placeholders():
     from attack_software_names import CYPHER_SOFTWARE_ID_SUFFIX, cypher_family_name_variants
 
     body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9b"]
-    assert cypher_family_name_variants("toLower(trim(toString(_k6b_fam)))") in body
+    assert cypher_family_name_variants("toLower(trim(_k6b_fam))") in body
     assert 'WHERE _k6b_name <> "" AND NOT _k6b_name IN $placeholders ' in body
     assert "MATCH (e:Malware {name: _k6b_name}) " in body
     assert "aliases" not in body.split("MATCH (e:Malware {name: _k6b_name})")[1]

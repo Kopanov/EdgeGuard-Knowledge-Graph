@@ -415,7 +415,7 @@ class FakeClient:
             return [{"own": self.own}]
         if query == lc.BATCH_MALFORMED_STATEMENT:
             # 2026-12-19 (S2c): the batches count the entries they skipped (2026-12-20: one pass of them, the plan's).
-            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
             self.calls.append(("count", tuple(params["lc_ids"])))
             return [{"malformed": self.malformed}]
         batch = tuple(params["lc_ids"])

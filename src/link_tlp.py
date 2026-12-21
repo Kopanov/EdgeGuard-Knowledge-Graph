@@ -39,7 +39,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from link_records import ENTRY_PARAMS, cypher_entries_of_form
+from link_records import ENTRY_PARAMS, LINK_FACTS, RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries
 from report_records import PUBLIC_TLP, REPORT_LABELS, TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS, tlp_level
 from source_registry import CURATED_OTHER_LABEL, curated_source_ids
 
@@ -754,21 +754,15 @@ def _link_cited_refs(kind: Kind) -> str:
     )
 
 
-def _entries(expr: str, var: str) -> str:
-    """Cypher: the entries of the entry list *expr* that are of ``link_records.ENTRY_FORM``
-    (``link_records.cypher_entries_of_form``; 2026-12-19, S2c), so a read never parses an entry it cannot and skips the
-    same entries as every other read."""
-    return cypher_entries_of_form(expr, var)
-
-
 def _record_refs_part(feed: str) -> str:
     """Cypher (a ``UNION`` part of ``missing_refs_query``; 2026-12-19, S2a, build spec S2-7): the refs ``r`` of the
-    record entries (``record_tlps``) on the item edges to *feed*'s ``Source``, as ``ref``."""
+    record entries (``record_tlps``) on the item edges to *feed*'s ``Source``, as ``ref``. Only the entries of the
+    entry form are parsed (``link_records.cypher_entries_of_form``; 2026-12-19, S2c), as in every other read."""
     return (
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.record_tlps IS NOT NULL "
-        f"UNWIND {_entries('sf.record_tlps', '_mr_x')} AS _mr_t "
-        "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
+        f"UNWIND {cypher_entries_of_form('sf.record_tlps', '_mr_x', RECORD_TLPS)} AS _mr_t "
+        "UNWIND apoc.convert.fromJsonMap(_mr_t).r AS ref RETURN ref"
     )
 
 
@@ -778,9 +772,9 @@ def _fact_refs_part(feed: str) -> str:
     return (
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory AND sf.link_facts IS NOT NULL "
-        f"UNWIND {_entries('sf.link_facts', '_mr_x')} AS _mr_f "
+        f"UNWIND {cypher_entries_of_form('sf.link_facts', '_mr_x', LINK_FACTS)} AS _mr_f "
         "WITH apoc.convert.fromJsonMap(_mr_f) AS _mr_m "
-        'WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref RETURN ref'
+        'WHERE _mr_m.q = "R" UNWIND _mr_m.r AS ref RETURN ref'
     )
 
 
@@ -795,8 +789,8 @@ def missing_refs_query(feed: str) -> str:
     a link cites then still counts as amber, and the settler never opens it (build spec 0.1, O-21). That part is the
     one read of a feed link; it stays until slice S3 compiles those kinds (S3-11).
 
-    2026-12-19 (S2c, follow-up b): it parses the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``: an entry
-    is corrupt exactly when it is not of that form, whether or not APOC could parse it) and returns two more columns:
+    2026-12-19 (S2c, follow-up b): it parses the entries of the entry form only (``link_records.has_entry_form``: an
+    entry is corrupt exactly when it is not of that form, whether or not APOC could parse it) and returns two more columns:
     ``malformed``, the entries of another form on the feed's item edges (skipped; check 18f names the edges), and
     ``forced``, the refs of the feed the edges that hold one carry (their ``source_refs``, the
     sync's fold of the entries' ``r``): those refs read at ``MALFORMED_REF_LEVEL`` (red; 2026-12-19, S2c, owner
@@ -825,9 +819,7 @@ def missing_refs_query(feed: str) -> str:
         "CALL () { "
         f'MATCH (:Source {{source_id: "{feed}"}})<-[sf:SOURCED_FROM]-(n) '
         "WHERE NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory "
-        "AND (sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL) "
-        f"WITH sf, {as_list(x='sf.record_tlps')} + {as_list(x='sf.link_facts')} AS _mr_l "
-        f"WITH sf, size(_mr_l) - size({cypher_entries_of_form('_mr_l', '_mr_y')}) AS _mr_bad WHERE _mr_bad > 0 "
+        f"WITH sf, {cypher_skipped_entries('sf', '_mr_y')} AS _mr_bad WHERE _mr_bad > 0 "
         f"UNWIND {as_list(x='sf.source_refs')} + [null] AS _mr_ref "
         "WITH sf, _mr_bad, toString(_mr_ref) AS _mr_ref "
         "WITH sf, _mr_bad, collect(_mr_ref) AS _mr_refs "

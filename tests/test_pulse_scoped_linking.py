@@ -272,8 +272,8 @@ class TestPulseScopedSteps:
         import link_kinds as lk
 
         query = lk.PAIR_TABLE_QUERY
-        assert "UNWIND " + lk.native_as_list("rec.pp") + " AS pair " in query, "one pair of the record per row"
-        assert 'split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3]' in query
+        assert "UNWIND coalesce(rec.pp, []) AS pair " in query, "one pair of the record per row"
+        assert 'split(pair, "::") AS parts WHERE size(parts) IN [2, 3]' in query
         assert "UNWIND fams" not in query and "UNWIND advs" not in query, "no family × adversary cross product"
         assert "MATCH (m:Malware {name: fname}) " in query
         assert "OPTIONAL MATCH (named:ThreatActor {name: aname}) " in query

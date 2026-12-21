@@ -185,7 +185,7 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
     """S2-4.2, S2-4.3, O-D10: g9 reads each record's ``mf`` through ``$family_targets``; g9b each OTX record's ``pf``
     with that record's refs; neither reads the node's family fields, and step 9's "every feed" fallback is gone."""
     _rj, g9, g9b, _f = lc.get_kind(lk.K6).generators
-    assert "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name" in g9.body
+    assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name" in g9.body
     assert "MATCH (e:Malware {name: _k6g_name})" in g9.body
     assert 'WHERE _k6b_ns.source_id = "alienvault_otx"' in g9b.body and "_k6b_rec.pf" in g9b.body
     assert "$software_id_suffix" in g9b.body and "$folded_families" in g9b.body and "$placeholders" in g9b.body
@@ -199,24 +199,20 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
 
 def test_the_marks_query_reads_the_records_not_the_node_list():
     q = cta.INDICATOR_MARKED_RECORDS_QUERY
-    assert "sf.record_tlps" in q and "rec.sa" in q and "several_actor_pulses" not in q
+    assert "sf.record_tlps" in q and "fromJsonMap(t).sa" in q and "several_actor_pulses" not in q
     assert "'" not in q and "\\" not in q
     assert "several_actor_pulses" in cta.INDICATOR_MARKED_REPORTS_QUERY, "today's writers keep theirs until S2c"
 
 
 def test_the_marks_read_counts_a_corrupt_edge_s_pulses_as_marked():
-    """2026-12-19 (S2c, owner decision): the marks read parses the entries of the entry form only, in either list,
-    and adds the OTX pulses of every Indicator OTX edge holding an entry of another form (whether or not APOC could
+    """2026-12-19 (S2c, owner decision): the marks read parses the record entries of the entry form only and adds the
+    OTX pulses of every Indicator OTX edge holding an entry of another form, in either list (whether or not APOC could
     parse it). One statement for both readers (K5 and check 13b); no plain read without the filter."""
     q = cta.INDICATOR_MARKED_RECORDS_QUERY
-    assert "sf.link_facts" in q and not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
-    assert q.count("$entry_list_re") == 2 and " UNION " in q
-    assert (
-        link_records.cypher_entries_of_form(cta.as_list("sf.record_tlps") + " + " + cta.as_list("sf.link_facts"), "_ck")
-        in q
-    )
+    assert " UNION " in q and not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
+    assert link_records.cypher_entries_of_form("sf.record_tlps", "_ck", link_records.RECORD_TLPS) in q
+    assert f"WHERE {link_records.cypher_skipped_entries('sf', '_ce')} > 0 " in q, "record_tlps and link_facts"
     assert "sf.source_refs" in q
-    assert "(sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL)" in q
     assert "'" not in q and "\\" not in q
     assert q.endswith("RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators")
 
@@ -238,7 +234,7 @@ class _Client:
         if query == cta.REPORT_ACTORS_QUERY:
             return [{"reports": [{"pid": "p1", "names": ["one", "two"]}], "pulses": 3}]
         if query == cta.INDICATOR_MARKED_RECORDS_QUERY:
-            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
             return [{"pulses": ["p2"], "indicators": 1}]
         if query == lk.PAIR_TABLE_QUERY:
             assert params["several"] == ["p1", "p2"] and params["entry_sep"] == link_records.ENTRY_SEPARATOR
@@ -300,7 +296,7 @@ def test_a_pair_without_a_pulse_id_beside_a_skipped_entry_gets_one_red_row(monke
     assert len(out["m"]) == 5 and len(out["n"]) == 1
 
 
-@pytest.mark.parametrize("which", ["REPORTS_ACTOR", "rec.sa", "merged_from", "rec.pp"])
+@pytest.mark.parametrize("which", ["REPORTS_ACTOR", "fromJsonMap(t).sa", "merged_from", "rec.pp"])
 def test_a_failed_per_run_read_raises(monkeypatch, which):
     """0.5.5, 0.8: a failed read is a plan failure, the folded-families read included (step 2d took an empty map)."""
     monkeypatch.setattr(lk, "_actor_reference", lambda: None)
@@ -407,7 +403,7 @@ class _K6Client:
         if query.endswith("AS malformed"):
             return [{"malformed": 0}]
         if query == lk.FAMILY_LABELS_QUERY:
-            assert params["entry_re"] == link_records.ENTRY_FORM
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
             return [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
         if query == lk.CYPHER_MALWARE_NAMES_READ:
             return [{"name": "salat stealer", "aliases": [], "source": ["alienvault_otx"], "mitre_id": None}]
@@ -450,12 +446,16 @@ def test_the_18e_statement_is_read_only_and_reports_every_class():
     assert lc.LINK_CHECK_DEFECTS == ("differs", "missing", "stale", "beside_partner")
 
 
+_LIST_RE = re.compile(r"=~ \$entry_(?:record|fact)_list_re")
+_ONE_RE = re.compile(r"=~ \$entry_(?:record|fact)_re")
+
+
 def _parses_of_kept_entries(text: str) -> int:
     """The ``apoc.convert.fromJsonMap`` calls of *text* that parse an entry the form filter kept: every call but those
     of the filters themselves (2026-12-19, S2c: ``cypher_entries_of_form`` holds two, the keys of the whole list and
-    of one entry, ``cypher_entry_of_form`` one; each holds one ``=~ $entry_re``, the list filter also one
-    ``=~ $entry_list_re``)."""
-    return text.count("apoc.convert.fromJsonMap(") - text.count("=~ $entry_re") - text.count("=~ $entry_list_re")
+    of one entry, ``cypher_entry_of_form`` one; each holds one match of an entry's pattern, which stands twice in the
+    list filter, the list filter also one of a list's)."""
+    return text.count("apoc.convert.fromJsonMap(") - len(_ONE_RE.findall(text)) - len(_LIST_RE.findall(text))
 
 
 @pytest.mark.parametrize("kind", [lk.K5, lk.K6, lk.K7])
@@ -470,7 +470,7 @@ def test_the_report_join_reads_the_start_records_once_and_filters_the_end_entrie
     )
     assert collect < records < unwind
     assert _parses_of_kept_entries(text) == 2, "one parse for the start node, one for the end node"
-    kept = link_records.cypher_entries_of_form("_tee.sf.record_tlps", "_teq")
+    kept = link_records.cypher_entries_of_form("_tee.sf.record_tlps", "_teq", link_records.RECORD_TLPS)
     assert f"[_tek IN [{kept}] | [_tet IN [_tey IN _tek WHERE _tey CONTAINS _tref] | " in text
     assert "_tny CONTAINS" not in text, "the start node's entries are not filtered by the ref"
 
@@ -485,9 +485,8 @@ def test_the_generators_parse_only_the_entries_of_the_entry_form():
         for gen in spec.generators:
             text = gen.body
             parses = _parses_of_kept_entries(text)
-            assert parses and text.count("=~ $entry_list_re") >= parses, (spec.label, gen.gid)
-            assert "$entry_re IS NULL" not in text and "$entry_re IS NOT NULL" not in text
-    for given in ({}, {"entry_re": None, "entry_list_re": None}):
+            assert parses and len(_LIST_RE.findall(text)) >= parses, (spec.label, gen.gid)
+    for given in ({}, dict.fromkeys(link_records.ENTRY_PARAMS)):
         params = lc._cypher_params(lc.get_kind(lk.K7), {"link_levels": {}, **given})
         assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
 
@@ -504,9 +503,9 @@ def test_every_whole_graph_read_parses_the_entries_of_the_entry_form_only():
         cta.INDICATOR_MARKED_RECORDS_QUERY,
         *link_tlp.MISSING_REFS_QUERIES.values(),
     ):
-        assert "=~ $entry_re" in query and "$entry_re IS NULL" not in query, query[:60]
+        assert _ONE_RE.search(query), query[:60]
     for query in (lk.PAIR_TABLE_QUERY, cta.INDICATOR_MARKED_RECORDS_QUERY, *link_tlp.MISSING_REFS_QUERIES.values()):
-        assert "=~ $entry_list_re" in query, "a whole list is matched once in the common case"
+        assert _LIST_RE.search(query), "a whole list is matched once in the common case"
         assert "'" not in query
     for name in ("PAIR_TABLE_TOLERANT_QUERY", "FAMILY_LABELS_TOLERANT_QUERY", "K6_CREATED_MALWARE_TOLERANT_QUERY"):
         assert not hasattr(lk, name)

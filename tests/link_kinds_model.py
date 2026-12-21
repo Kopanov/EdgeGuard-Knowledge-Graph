@@ -59,8 +59,8 @@ def pid(ref: str) -> str:
 class Edge:
     """One item edge to *feed*'s ``Source``: record entries (maps for ``link_records.record_entry``), fact entries
     (maps for ``link_records.fact_entry``), or neither (a pre-S1 edge: ``tlp``, ``refs``, ``events``). ``corrupt``
-    (2026-12-19, S2c): ``record_tlps`` texts written as given, beside the records' entries (an entry that is not of
-    ``link_records.ENTRY_FORM`` is one the compiler skips: ``records_of``, ``several_refs``)."""
+    (2026-12-19, S2c): ``record_tlps`` texts written as given, beside the records' entries (an entry that is not of the
+    entry form is one the compiler skips: ``records_of``, ``several_refs``)."""
 
     feed: str
     records: Optional[List[Dict[str, Any]]] = None
@@ -72,9 +72,9 @@ class Edge:
 
 
 def skips_entries(e: Edge) -> bool:
-    """Whether the compiler skips an entry of *e*'s ``record_tlps``: one of ``corrupt`` is not of
-    ``link_records.ENTRY_FORM`` (2026-12-19, S2c)."""
-    return any(not link_records.has_entry_form(x) for x in e.corrupt)
+    """Whether the compiler skips an entry of *e*'s ``record_tlps``: one of ``corrupt`` is not of the entry form
+    (``link_records.has_entry_form``; 2026-12-19, S2c)."""
+    return any(not link_records.has_entry_form(x, link_records.RECORD_TLPS) for x in e.corrupt)
 
 
 @dataclass
@@ -126,27 +126,20 @@ def fact(t: str, to: str, k: str, feed: str, level: str, e: str, r: Iterable[str
 def _entry(rec: Mapping[str, Any]) -> str:
     """The ``record_tlps`` entry of *rec*; its ``x`` (a closed entry, S4-4), any value, added as the encoding writes
     it, since no writer sets it yet (2026-12-20: an ``x`` present and not ``false`` reads as closed,
-    ``link_records.is_closed_entry``). Refs that hold a null are written as given (2026-12-20): no writer stores a
-    null ref (``link_records.record_entry`` drops it), but a hand-made entry of the entry form may, and the compiler
-    keys such a ref by the record's feed."""
+    ``link_records.is_closed_entry``)."""
     entry = link_records.record_entry(rec)
-    extra: Dict[str, Any] = {}
     if "x" in rec:
-        extra["x"] = rec["x"]
-    if any(r is None for r in rec.get("r") or []):
-        extra["r"] = list(rec["r"])
-    if extra:
-        entry = link_records.encode({**json.loads(entry), **extra})
+        entry = link_records.encode({**json.loads(entry), "x": rec["x"]})
     return entry
 
 
 def folded(e: Edge) -> Dict[str, Any]:
     """The ``SOURCED_FROM`` values the S1b sync computes from an item edge's record entries (build spec 0.2.2):
     ``source_refs`` the sorted union of their ``r``, ``misp_event_ids`` their ``e``, ``tlp`` the strictest ``l``
-    (unknown as amber; a null ref left out). Input health and the several-actor set read them, as on a real graph."""
+    (unknown as amber). Input health and the several-actor set read them, as on a real graph."""
     recs = e.records or []
     return {
-        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or [] if r is not None}),
+        "source_refs": sorted({str(r) for x in recs for r in x.get("r") or []}),
         "misp_event_ids": sorted({str(x["e"]) for x in recs if x.get("e") is not None}),
         "tlp": link_tlp.strictest_total(x.get("l") for x in recs) if recs else None,
     }
@@ -263,12 +256,12 @@ class Levels:
 
 def _keyed(e: Edge) -> List[Dict[str, Any]]:
     """The records of *e* that assert a key without a ref of its feed beside a skipped entry (2026-12-20, owner
-    decision): on a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) every one, on a report feed those whose
-    refs are empty or hold a null (``_per_record`` keys a null ref by the feed)."""
+    decision): on a feed that is not a report feed (``link_tlp.REPORT_FEEDS``) every one, on a report feed those
+    without a ref."""
     recs = e.records or []
     if e.feed not in link_tlp.REPORT_FEEDS:
         return list(recs)
-    return [x for x in recs if not x.get("r") or any(r is None for r in x["r"])]
+    return [x for x in recs if not x.get("r")]
 
 
 def _families(e: Edge) -> List[str]:

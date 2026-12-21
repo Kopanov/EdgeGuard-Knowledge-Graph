@@ -527,7 +527,7 @@ def test_a_fact_not_of_the_entry_form_reads_the_claim_edge_red_and_the_write_goe
     _write(sync, raw_driver, [(_package_attr(22, claims, tags=("tlp:amber",)), _package_event(tags=("tlp:amber",)))])
     (fact,) = _edges(raw_driver, "ThreatActor", "name", ACTOR)[CURATED]["link_facts"]
     bad = "{not json" if how == "{not json" else fact[:-1] + ',"l":"white"}'
-    assert not link_records.has_entry_form(bad)
+    assert not link_records.has_entry_form(bad, link_records.LINK_FACTS)
     edge = "MATCH (:ThreatActor {name: $n})-[sf:SOURCED_FROM]->(:Source {source_id: $s}) "
     with raw_driver.session() as session:
         session.run(edge + "SET sf.link_facts = [$x]", n=ACTOR, s=CURATED, x=bad).consume()

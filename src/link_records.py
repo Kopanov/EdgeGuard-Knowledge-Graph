@@ -18,7 +18,7 @@ Nothing here logs or returns the text of an entry: the rules return defect names
 counts and node uuids only.
 
 Standard library only (``report_records`` imports the standard library only): the acceptance script imports it
-directly, next to ``link_tlp`` (which imports ``ENTRY_FORM`` from it, 2026-12-19, S2c).
+directly, next to ``link_tlp`` (which imports ``ENTRY_PARAMS`` from it, 2026-12-19, S2c).
 """
 
 from __future__ import annotations
@@ -33,9 +33,8 @@ from report_records import tlp_level
 __all__ = [
     "FACT_OPTIONAL_KEYS",
     "FACT_REQUIRED_KEYS",
-    "ENTRY_FORM",
-    "ENTRY_LIST_FORM",
-    "ENTRY_NAME",
+    "ENTRY_FORMS",
+    "ENTRY_LIST_FORMS",
     "ENTRY_PARAMS",
     "ENTRY_SEPARATOR",
     "ENTRY_TEXT",
@@ -43,7 +42,6 @@ __all__ = [
     "LINK_FACTS",
     "LIST_NAMES",
     "MAX_ENTRY_BYTES",
-    "MAX_ENTRY_NAME_CHARS",
     "MAX_ENTRY_TEXT_CHARS",
     "MAX_LIST_BYTES",
     "MAX_LIST_ENTRIES",
@@ -61,6 +59,7 @@ __all__ = [
     "cypher_entries_of_form",
     "cypher_entry_closed",
     "cypher_entry_of_form",
+    "cypher_skipped_entries",
     "has_entry_form",
     "is_closed_entry",
     "is_record_key",
@@ -104,7 +103,8 @@ MAX_ENTRY_BYTES = 16 * 1024
 # ``re.match`` with ``$`` also accepts a trailing newline, which would make ``"<uuid>\n"`` a second key of one record.
 # 2026-12-19 (S1b, the owner's default D2): the type of every key of an entry (build spec 0.2.2, 0.2.3): ``text`` a
 # string, ``list`` a list of strings (sorted, distinct; an optional one never empty), ``number`` a JSON number (not a
-# boolean). ``x`` is judged by its own rule (``bad_x``), ``a`` by the record-key rule (``bad_record_key``).
+# boolean). ``x`` is judged by its own rule (``bad_x``), ``a`` by the record-key rule (``bad_record_key``). 2026-12-21
+# (owner decision): the entry form reads the same types (``_entry_form``: a text for ``a``, any value for ``x``).
 _KEY_TYPES: Dict[str, Dict[str, str]] = {
     RECORD_TLPS: {
         "a": "key",
@@ -142,158 +142,165 @@ _UUID_KEY = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 _EVENT_ATTRIBUTE_KEY = re.compile(r"[0-9]+/[0-9]+")
 
 
-# 2026-12-20 (S2c follow-up): the longest key (member name) of ``ENTRY_FORM``, in characters or escapes. APOC's parser
-# (Jackson) refuses a key longer than 50,000 UTF-16 units once decoded; a character outside the Basic Multilingual
-# Plane (an emoji) is two units, an escape (``\n``, ``\u0041``) decodes to one, so a key of at most 25,000 of them
-# always parses. A longer key is left out of the form: the entry is skipped, not a parse error that stops the read.
-MAX_ENTRY_NAME_CHARS = 25_000
-# 2026-12-20 (S2c follow-up): the longest text value of ``ENTRY_FORM`` (a member's value or an item of a list value),
-# in characters or escapes, by the key's rule: APOC's parser refuses a text longer than 20,000,000 UTF-16 units once
-# decoded, so a text of at most 10,000,000 characters or escapes always parses, and a longer one is left out of the
-# form (the entry is skipped, not a parse error that stops the read). It is the parser's limit, not a bound on an
-# entry: the form bounds no entry's length (2026-12-20, owner decision: length alone never makes an entry corrupt),
-# only its keys, its texts and its numbers, each at what the parser reads; the parser bounds neither a document's
-# length nor its count of tokens, and the form nests two levels, far below the parser's 1,000. So an entry the
-# writers make of many members or long lists (an OTX record whose pulses name thousands of families) is of the form;
-# check 18f counts one above ``MAX_ENTRY_BYTES`` as ``oversized``.
+# 2026-12-20 (S2c follow-up): the longest text value of the entry form (a member's value or an item of a list value), in
+# characters or escapes: APOC's parser (Jackson) refuses a text longer than 20,000,000 UTF-16 units once decoded; a
+# character outside the Basic Multilingual Plane (an emoji) is two units, an escape (``\n``, ``\u0041``) decodes to one,
+# so a text of at most 10,000,000 of them always parses, and a longer one is left out of the form (the entry is skipped,
+# not a parse error that stops the read). It is the parser's limit, not a bound on an entry: the form bounds no entry's
+# length (2026-12-20, owner decision: length alone never makes an entry corrupt), only its texts and its numbers, each at
+# what the parser reads; the parser bounds neither a document's length nor its count of tokens. So an entry the writers
+# make of long lists (an OTX record whose pulses name thousands of families) is of the form; check 18f counts one above
+# ``MAX_ENTRY_BYTES`` as ``oversized``.
 MAX_ENTRY_TEXT_CHARS = 10_000_000
-# 2026-12-19 (S2c): a JSON text token, as ``ENTRY_FORM`` reads one, of any length (``$entry_text_re``: the readers
-# count an entry's keys by removing its text tokens, ``cypher_entry_of_form``, in a text of the form only).
+# 2026-12-19 (S2c): a JSON text token, as the entry form reads one, of any length (``$entry_text_re``: the readers count
+# an entry's keys by removing its text tokens, ``cypher_entry_of_form``, in a text of the form only).
 ENTRY_TEXT = r'"[^"\\\x00-\x1f]*+(?:\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})[^"\\\x00-\x1f]*+)*+"'
 
 
-def _text_token(steps: int) -> str:
-    """A JSON text token of at most *steps* steps, each one character or one escape (the same pattern text in Python
-    3.11 and later and in Java; the repeat is possessive, so it neither backtracks nor recurses per step)."""
-    return rf'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{{4}})){{0,{steps}}}+"'
-
-
-# 2026-12-20 (S2c follow-up): a key of ``ENTRY_FORM``: a text token of at most ``MAX_ENTRY_NAME_CHARS`` steps.
-ENTRY_NAME = _text_token(MAX_ENTRY_NAME_CHARS)
-
-
-def _entry_form() -> str:
-    """The pattern of ``ENTRY_FORM``: one JSON object whose keys are ``ENTRY_NAME`` (at most ``MAX_ENTRY_NAME_CHARS``
-    characters or escapes; 2026-12-20, S2c follow-up) and whose values are texts of at most ``MAX_ENTRY_TEXT_CHARS``
-    characters or escapes (2026-12-20, S2c follow-up), numbers, ``true``, ``false``, ``null`` or lists of those, JSON
-    whitespace between the tokens. A number has an integer part of at most 18 digits, a fraction of at most 32 and an
-    exponent of at most 3 digits, a positive one at most 290 (2026-12-19, S2c): APOC's parser (Jackson) refuses a
-    number of more than 1,000 characters, and every number of the form is finite (an exponent above 290 could read as
+def _entry_form(list_name: str) -> str:
+    """The pattern of ``ENTRY_FORMS[list_name]``: one JSON object whose keys are those of the list's format, each as the
+    writers spell it, and whose values have the type of their key (``_KEY_TYPES``; 2026-12-21, owner decision): a text
+    for a text key and for ``a``, a list of texts (or an empty list) for a list key, a number for ``c``, and for ``x``
+    any text, number, ``true``, ``false``, ``null`` or list of those (its reading is ``is_closed_entry``'s). The keys
+    may come in any order, with JSON white space between the tokens. A text has at most ``MAX_ENTRY_TEXT_CHARS``
+    characters or escapes (2026-12-20, S2c follow-up). A number has an integer part of at most 18 digits, a fraction of
+    at most 32 and an exponent of at most 3 digits, a positive one at most 290 (2026-12-19, S2c): APOC's parser refuses
+    a number of more than 1,000 characters, and every number of the form is finite (an exponent above 290 could read as
     infinity, which JSON cannot write back). No length bounds the entry itself (2026-12-20, owner decision). Every
     quantifier is possessive, so an entry of any length is matched without backtracking and without recursion per
     member, item or character (Java's regex engine, which Cypher's ``=~`` uses, recurses on a greedy group); the
     exponent's longest choices come first for that reason. No token of the form holds ``ENTRY_SEPARATOR``, so the
-    pattern reads one entry of a joined list too (``ENTRY_LIST_FORM``)."""
+    pattern reads one entry of a joined list too (``ENTRY_LIST_FORMS``)."""
     ws = r"[ \t\n\r]*+"
-    text = _text_token(MAX_ENTRY_TEXT_CHARS)
+    text = rf'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{{4}})){{0,{MAX_ENTRY_TEXT_CHARS}}}+"'
     exponent = r"[eE](?:-[0-9]{1,3}+|\+?+(?:290|2[0-8][0-9]|[01][0-9]{2}|[0-9]{1,2}+))"
     number = rf"-?+(?:0|[1-9][0-9]{{0,17}}+)(?:\.[0-9]{{1,32}}+)?+(?:{exponent})?+"
     scalar = f"(?:{text}|{number}|true|false|null)"
-    array = rf"\[{ws}(?:{scalar}(?:{ws},{ws}{scalar})*+)?+{ws}\]"
-    value = f"(?:{scalar}|{array})"
-    member = f"{ENTRY_NAME}{ws}:{ws}{value}"
-    return rf"{ws}\{{{ws}(?:{member}(?:{ws},{ws}{member})*+)?+{ws}\}}{ws}"
+
+    def array(item: str) -> str:
+        return rf"\[{ws}(?:{item}(?:{ws},{ws}{item})*+)?+{ws}\]"
+
+    values = {"key": text, "text": text, "list": array(text), "number": number, "x": f"(?:{scalar}|{array(scalar)})"}
+    types = _KEY_TYPES[list_name]
+    members = [
+        f'"(?:{"|".join(key for key, of in types.items() if of == kind)})"{ws}:{ws}{value}'
+        for kind, value in values.items()
+        if kind in types.values()
+    ]
+    member = f"(?:{'|'.join(members)})"
+    return rf"{ws}\{{{ws}{member}(?:{ws},{ws}{member})*+{ws}\}}{ws}"
 
 
-# 2026-12-19 (S2c, the owner's accepted follow-up b): the form an entry must have for the link compiler to parse it. It
-# is a regular expression for Cypher's ``=~`` (Java syntax, passed as the parameter ``$entry_re``, never written into a
-# statement) and for Python's ``re`` (3.11 and later read possessive quantifiers): every text it matches is a JSON
-# object ``apoc.convert.fromJsonMap`` parses (a nested object, ``NaN``, an integer of more than 18 digits and a number,
-# key or text past the parser's limits are left out: APOC parses the first two, so they are skipped although they
-# parse, and fails on the others; 2026-12-20, S2c follow-up: the limits of a key and of a text count UTF-16 units,
-# ``MAX_ENTRY_NAME_CHARS`` and ``MAX_ENTRY_TEXT_CHARS``). A regular expression cannot see a repeated key, which JSON
-# allows and APOC reads as its last value: an entry with one is not of the entry form either (``has_entry_form``,
-# ``cypher_entry_of_form``; the readers compare its keys with its members). ``encode`` writes entries of the entry form
-# whatever their length (2026-12-20, owner decision: length alone never makes an entry corrupt), as long as each text
-# is within ``MAX_ENTRY_TEXT_CHARS`` and each number within the form's bounds (``encode`` escapes every character
-# outside ASCII, so a text's steps are its UTF-16 units). An entry is corrupt exactly when it is not of the entry form,
-# in every reader and every pass (the levels map, the per-pass reads of K5 and K6, the generators, check 13b's marks and
-# check 18f, ``not_entry_form``): the readers parse the entries of the entry form only, so whether an entry is skipped
-# never depends on which other entries a read meets. The form does not check a value's type against its key's: an entry
-# of the form whose value has another type (check 18f's ``wrong_type``, such as a list ``e``) is parsed, and a statement
-# that reads a list value as text, or sorts a number, ``true``, ``false`` or ``null`` with texts, fails (a number,
-# ``true`` or ``false`` read as text reads as its text), and so does the derive
-# (``relationship_provenance.derive_with``) given an assertion keyed by a ref that is a number, ``true`` or ``false``,
-# or carrying a fact's ``f`` that is not text, ``m`` that is neither text nor null or ``c`` that is neither a number nor
-# null (g9 and g9b fail on such a ref before it). A corrupt entry is skipped and counted, and the refs of the edges that
-# hold one read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that
-# no such edge carries reads as missing, amber).
-ENTRY_FORM = _entry_form()
-_ENTRY_FORM = re.compile(ENTRY_FORM)
-# 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost
-# (about 7 microseconds for ``ENTRY_FORM``), so a reader matches a whole list once: its entries joined, each followed by
-# ``ENTRY_SEPARATOR``, against ``ENTRY_LIST_FORM``. No entry of ``ENTRY_FORM`` holds the separator (a control
-# character: no text, number or white space of the form holds one), so when the joined text matches and holds exactly
-# one separator per entry, every entry is of the form; otherwise each entry is matched on its own
-# (``cypher_entries_of_form``). The repeated keys are counted the same way: the members of the joined text (its colons
-# outside text tokens) against the keys of its parsed entries. Same verdict per entry, one match per list in the
-# common case.
+# 2026-12-19 (S2c, the owner's accepted follow-up b): the form an entry must have for the link compiler to parse it, per
+# list (2026-12-21). Each is a regular expression for Cypher's ``=~`` (Java syntax, passed as a parameter, never written
+# into a statement) and for Python's ``re`` (3.11 and later read possessive quantifiers): every text it matches is a JSON
+# object ``apoc.convert.fromJsonMap`` parses. What a regular expression cannot see, a repeated key (JSON allows it and
+# APOC reads its last value) and a required key that is absent, is not of the entry form either (``has_entry_form``,
+# ``cypher_entry_of_form``; the readers compare the entry's keys with its members). An entry is corrupt exactly when it
+# is not of the entry form of its list, in every reader, every writer's fold and every pass (the levels map, the per-pass
+# reads of K5 and K6, the generators, check 13b's marks and check 18f, ``not_entry_form``): the readers parse the entries
+# of the form only, so whether an entry is skipped never depends on which other entries a read meets. 2026-12-21 (owner
+# decision, fail closed): the form gives each key's value the type the writers give it (``record_entry``,
+# ``fact_entry``), so a statement never meets a value it cannot read (a list where it reads a text, a number to sort with
+# texts, a ref or a label that is no text); an entry with a value of another type, a required key absent or a key the
+# format does not name is skipped as any corrupt entry (such a key may be a statement misspelled). ``record_entry`` and
+# ``fact_entry`` write entries of the form whatever their length, as long as each text is within
+# ``MAX_ENTRY_TEXT_CHARS`` and each number within the form's bounds (``encode`` escapes every character outside ASCII, so
+# a text's steps are its UTF-16 units). A corrupt entry is skipped and counted, and the refs of the edges that hold one
+# read red (``link_tlp.MALFORMED_REF_LEVEL``; owner decision 2026-12-19, S2c: a ref without a report node that no such
+# edge carries reads as missing, amber).
+ENTRY_FORMS: Dict[str, str] = {name: _entry_form(name) for name in LIST_NAMES}
+_ENTRY_FORMS = {name: re.compile(form) for name, form in ENTRY_FORMS.items()}
+# 2026-12-19 (S2c): Cypher's ``=~`` compiles its pattern at every match, and that, not the text, is most of its cost, so
+# a reader matches a whole list once: its entries joined, each followed by ``ENTRY_SEPARATOR``, against the list's
+# ``ENTRY_LIST_FORMS``. No entry of the form holds the separator (a control character: no text, number or white space of
+# the form holds one), so when the joined text matches and holds exactly one separator per entry, every entry is matched;
+# otherwise each entry is matched on its own (``cypher_entries_of_form``). The keys are counted the same way: the members
+# of the joined text (its colons outside text tokens) against the keys of its parsed entries. Same verdict per entry, one
+# match per list in the common case.
 ENTRY_SEPARATOR = "\x1e"
-ENTRY_LIST_FORM = "(?:" + ENTRY_FORM + r"\x1e)*+"
-# The parameters of every statement that reads entries: ``$entry_re``, ``$entry_list_re``, ``$entry_sep`` and
+ENTRY_LIST_FORMS: Dict[str, str] = {name: f"(?:{form}\\x1e)*+" for name, form in ENTRY_FORMS.items()}
+# The parameters of every statement that reads entries: ``$entry_record_re`` and ``$entry_record_list_re`` for
+# ``record_tlps``, ``$entry_fact_re`` and ``$entry_fact_list_re`` for ``link_facts``, ``$entry_sep`` and
 # ``$entry_text_re``.
+_FORM_PARAMS: Dict[str, str] = {RECORD_TLPS: "entry_record", LINK_FACTS: "entry_fact"}
 ENTRY_PARAMS: Dict[str, str] = {
-    "entry_re": ENTRY_FORM,
-    "entry_list_re": ENTRY_LIST_FORM,
+    **{f"{param}_re": ENTRY_FORMS[name] for name, param in _FORM_PARAMS.items()},
+    **{f"{param}_list_re": ENTRY_LIST_FORMS[name] for name, param in _FORM_PARAMS.items()},
     "entry_sep": ENTRY_SEPARATOR,
     "entry_text_re": ENTRY_TEXT,
 }
 
 
-def _no_repeated_key(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
-    """``json.loads`` hook of ``has_entry_form``: a repeated key raises ``ValueError``."""
-    out = dict(pairs)
-    if len(out) != len(pairs):
-        raise ValueError("repeated key")
-    return out
-
-
-def has_entry_form(text: Any) -> bool:
-    """Whether *text* is an entry of the entry form: a string of ``ENTRY_FORM`` (the whole text) with no key repeated
-    (2026-12-19, S2c)."""
-    if not isinstance(text, str) or _ENTRY_FORM.fullmatch(text) is None:
+def has_entry_form(text: Any, list_name: str) -> bool:
+    """Whether *text* is an entry of the entry form of *list_name* (``RECORD_TLPS`` or ``LINK_FACTS``): a string of
+    ``ENTRY_FORMS[list_name]`` (the whole text) with every required key and no key repeated (2026-12-19, S2c)."""
+    if not isinstance(text, str) or _ENTRY_FORMS[list_name].fullmatch(text) is None:
         return False
-    try:
-        json.loads(text, object_pairs_hook=_no_repeated_key)
-    except ValueError:
-        return False
-    return True
+    obj = decode(text)  # None for a repeated key
+    return obj is not None and all(key in obj for key in _REQUIRED[list_name])
 
 
 def _cypher_members(text: str, var: str) -> str:
-    """Cypher: the members of the JSON text *text* of ``ENTRY_FORM`` (or of such texts joined), counted as its colons
+    """Cypher: the members of the JSON text *text* of the entry form (or of such texts joined), counted as its colons
     outside text tokens (``$entry_text_re``)."""
     stripped = f'apoc.text.replace({text}, $entry_text_re, "")'
     return f'[{var} IN [{stripped}] | size({var}) - size(replace({var}, ":", ""))][0]'
 
 
-def cypher_entry_of_form(expr: str, var: str) -> str:
-    """Cypher boolean (2026-12-19, S2c): whether the entry *expr* is of the entry form, as ``has_entry_form`` says:
-    of ``ENTRY_FORM`` (``$entry_re``) and with as many keys as members (no key repeated). It parses the entry only
-    when it is of ``ENTRY_FORM``. *var* prefixes its variable. Double quotes only; the statement takes
-    ``ENTRY_PARAMS``."""
+def _cypher_keys(text: str, var: str, list_name: str) -> str:
+    """Cypher: how many keys the entry *text* (of ``ENTRY_FORMS[list_name]``) holds; -1, which no count of members
+    equals, when a required key is absent (2026-12-21)."""
+    required = "[" + ", ".join(f'"{key}"' for key in _REQUIRED[list_name]) + "]"
+    return (
+        f"[{var} IN [keys(apoc.convert.fromJsonMap({text}))] | "
+        f"CASE WHEN all({var}q IN {required} WHERE {var}q IN {var}) THEN size({var}) ELSE -1 END][0]"
+    )
+
+
+def cypher_entry_of_form(expr: str, var: str, list_name: str) -> str:
+    """Cypher boolean (2026-12-19, S2c): whether the entry *expr* is of the entry form of *list_name*, as
+    ``has_entry_form`` says: of its ``ENTRY_FORMS`` pattern, with every required key and as many keys as members (no key
+    repeated). It parses the entry only when the pattern matches it. *var* prefixes its variables. Double quotes only;
+    the statement takes ``ENTRY_PARAMS``."""
     text = f"toString({expr})"
     return (
-        f"CASE WHEN {text} =~ $entry_re THEN size(keys(apoc.convert.fromJsonMap({text}))) = "
+        f"CASE WHEN {text} =~ ${_FORM_PARAMS[list_name]}_re THEN {_cypher_keys(text, var + 'h', list_name)} = "
         f"{_cypher_members(text, var + 'd')} ELSE false END"
     )
 
 
-def cypher_entries_of_form(expr: str, var: str) -> str:
-    """Cypher list (2026-12-19, S2c): the entries of the list *expr* that are of the entry form (``has_entry_form``),
-    in their order (null for a null list). One match of ``$entry_list_re`` over the joined list, and one count of its
-    members against the keys of its parsed entries, decide the common case (every entry of the form: the list itself);
-    otherwise each entry is judged on its own (``cypher_entry_of_form``). *var* names the variables (a prefix no other
-    variable of the statement starts with). Double quotes only; the statement takes ``ENTRY_PARAMS``."""
+def cypher_entries_of_form(expr: str, var: str, list_name: str) -> str:
+    """Cypher list (2026-12-19, S2c): the entries of the list *expr* that are of the entry form of *list_name*
+    (``has_entry_form``), in their order (null for a null list). One match of the ``ENTRY_LIST_FORMS`` pattern over the
+    joined list, and one count of its members against the keys of its parsed entries, decide the common case (every
+    entry of the form: the list itself); otherwise each entry is judged on its own (``cypher_entry_of_form``). *var*
+    names the variables (a prefix no other variable of the statement starts with). Double quotes only; the statement
+    takes ``ENTRY_PARAMS``."""
     joined = f'reduce({var}j = "", {var} IN {expr} | {var}j + toString({var}) + $entry_sep)'
-    keys = f"reduce({var}n = 0, {var}k IN {expr} | {var}n + size(keys(apoc.convert.fromJsonMap(toString({var}k)))))"
-    each = f"[{var} IN {expr} WHERE {cypher_entry_of_form(var, var)}]"
+    keys = f"reduce({var}n = 0, {var}k IN {expr} | {var}n + {_cypher_keys(f'toString({var}k)', var + 'h', list_name)})"
+    each = f"[{var} IN {expr} WHERE {cypher_entry_of_form(var, var, list_name)}]"
     return (
-        f"[{var}s IN [{joined}] | CASE WHEN {var}s =~ $entry_list_re "
+        f"[{var}s IN [{joined}] | CASE WHEN {var}s =~ ${_FORM_PARAMS[list_name]}_list_re "
         f"AND size(split({var}s, $entry_sep)) = size({expr}) + 1 THEN "
         f"CASE WHEN {_cypher_members(var + 's', var + 'w')} = {keys} THEN {expr} ELSE {each} END "
         f"ELSE {each} END][0]"
     )
+
+
+def cypher_skipped_entries(rel: str, var: str, lists: Sequence[str] = LIST_NAMES) -> str:
+    """Cypher integer (2026-12-21): how many entries of the *lists* of the ``SOURCED_FROM`` edge *rel* are not of the
+    entry form of their list, which every reader skips (an absent list has none). *var* as in
+    ``cypher_entries_of_form``."""
+    counts = []
+    for i, name in enumerate(lists):
+        prop, v = f"{rel}.{name}", f"{var}{i}"
+        as_list = f'CASE WHEN valueType({prop}) STARTS WITH "LIST" THEN {prop} ELSE [{prop}] END'
+        counts.append(
+            f"CASE WHEN {prop} IS NULL THEN 0 ELSE "
+            f"[{v}l IN [{as_list}] | size({v}l) - size({cypher_entries_of_form(v + 'l', v, name)})][0] END"
+        )
+    return f"({' + '.join(counts)})"
 
 
 def encode(obj: Mapping[str, Any]) -> str:
@@ -402,16 +409,16 @@ def entry_defects(text: Any, list_name: str) -> Tuple[Set[str], Optional[Dict[st
     key's null is ``missing_keys``), ``unsorted_inner_list`` and ``duplicate_inner_list`` (a list value not sorted or
     with a repeat), ``empty_optional_list`` (an optional list stored as ``[]``: the writers leave it out). No value is
     judged beyond its type. 2026-12-19 (S2c): ``not_entry_form`` (not of the entry form, ``has_entry_form``: the entry
-    every reader of the link compiler skips as corrupt; with ``unparsable`` (a repeated key among others) or a value
-    defect, or alone for a number past the form's bounds: more than 18 integer or 32 fraction digits, an exponent above
-    290; 2026-12-20, S2c follow-up: with ``oversized`` for a key or a text past the parser's limits,
-    ``MAX_ENTRY_NAME_CHARS`` and ``MAX_ENTRY_TEXT_CHARS``, never for an entry's length alone)."""
+    every reader of the link compiler skips as corrupt; with ``unparsable`` (a repeated key among others),
+    ``missing_keys``, ``unknown_keys`` or ``wrong_type`` (2026-12-21), or alone for a number past the form's bounds:
+    more than 18 integer or 32 fraction digits, an exponent above 290; 2026-12-20, S2c follow-up: with ``oversized`` for
+    a text past the parser's limit, ``MAX_ENTRY_TEXT_CHARS``, never for an entry's length alone)."""
     if list_name not in _REQUIRED:
         raise ValueError(f"entry_defects: unknown list {list_name!r}")
     defects: Set[str] = set()
     if isinstance(text, str) and _utf8_size(text) > MAX_ENTRY_BYTES:
         defects.add("oversized")
-    if not has_entry_form(text):
+    if not has_entry_form(text, list_name):
         defects.add("not_entry_form")
     obj = decode(text)
     if obj is None:

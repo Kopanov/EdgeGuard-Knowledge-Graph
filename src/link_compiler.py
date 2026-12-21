@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_entries_of_form
+from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_skipped_entries
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -777,12 +777,7 @@ def _run(client: Any, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]
 # plan pass, a debug read, a check), not after every batch statement.
 BATCH_MALFORMED_STATEMENT = (
     "UNWIND $lc_ids AS _me_id MATCH (n) WHERE elementId(n) = _me_id "
-    "MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) "
-    "WITH "
-    + native_as_list("_me_sf.record_tlps")
-    + " + "
-    + native_as_list("_me_sf.link_facts")
-    + f" AS _me_l RETURN sum(size(_me_l) - size({cypher_entries_of_form('_me_l', '_me_x')})) AS malformed"
+    f"MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) RETURN sum({cypher_skipped_entries('_me_sf', '_me_x')}) AS malformed"
 )
 
 
@@ -790,9 +785,9 @@ def _run_entries(
     client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any], *, count: bool = False
 ) -> Tuple[List[Dict[str, Any]], int]:
     """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
-    accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of
-    ``link_records.ENTRY_FORM`` only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is
-    not of that form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
+    accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of the
+    entry form only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is not of that
+    form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
     batch. The corrupt entry states no pair of its own, and the refs of its edge read red
     (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
     where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``), and

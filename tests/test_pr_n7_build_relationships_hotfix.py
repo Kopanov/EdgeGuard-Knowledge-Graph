@@ -123,7 +123,7 @@ class TestFix1QuoteEscapeBugEliminated:
         import link_kinds as lk
 
         body = {g.gid: g.body for g in lc.get_kind(lk.K6).generators}["g9"]
-        assert 'CASE WHEN _k6g_c.mf IS NOT NULL AND trim(toString(_k6g_c.mf)) <> "" THEN [_k6g_c]' in body
+        assert 'CASE WHEN _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> "" THEN [_k6g_c]' in body
         assert "'" not in body
         assert "_q9_outer" not in self._src()
 

@@ -251,8 +251,7 @@ class TestFix4CanonicalizationParity:
         # 2026-12-19 (S2c): the link compiler's g9 looks each record's label (``mf``) up the same way.
         body = _g9_body()
         assert (
-            "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name "
-            "MATCH (e:Malware {name: _k6g_name})" in body
+            "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name MATCH (e:Malware {name: _k6g_name})" in body
         )
         assert "MATCH (e:Malware) " not in body, "no scan of every Malware node per indicator"
         assert ".family" not in body, "Malware.family is written by no writer"
@@ -338,7 +337,7 @@ class TestFix4CanonicalizationParity:
         # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only
         # (2026-12-20: a CASE in the fold of the records, which also adds a skipped entry's red F assertions).
         assert src.count("_safe_run_batched(") > 0
-        assert 'CASE WHEN _k6g_c.mf IS NOT NULL AND trim(toString(_k6g_c.mf)) <> "" THEN [_k6g_c]' in _g9_body()
+        assert 'CASE WHEN _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> "" THEN [_k6g_c]' in _g9_body()
 
     def test_no_bare_tolower_on_attributed_to_or_malware_family_in_match_clauses(self):
         """Regression pin: bare ``toLower(m.attributed_to)`` (without

@@ -75,8 +75,8 @@ FAMILIES = ["fam-q0", "fam-q1", "fam-q2"]
 ACTORS = ["actor-q0", "actor-q1", "actor-q2"]
 TF = "threatfox"
 # Entries not of the entry form an OTX or a ThreatFox edge may hold beside its records (2026-12-20, S2c follow-up): one
-# APOC fails on, one with a repeated level (APOC would read white) and a family, and one with a nested object and a
-# bare pulse pair. Every read skips them: on the node's own records a closed red record with the edge's refs, and those
+# APOC fails on, one with a repeated level (APOC would read white) and a family, one with a nested object and a
+# bare pulse pair, and one whose event is a list (2026-12-21). Every read skips them: on the node's own records a closed red record with the edge's refs, and those
 # refs red graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model reads from the
 # graph); one red F per key without a ref its edge's other records state (owner decision 2026-12-20): on a ThreatFox
 # edge per family (g9), on an OTX edge per family label, pulse family and pair without a pulse id of a record without
@@ -85,8 +85,9 @@ CORRUPT = [
     "{not json",
     '{"a":"9/zz1","e":"61","l":"red","mf":"fam-q0","r":[],"l":"white"}',
     '{"a":"9/zz2","e":"62","l":"white","pp":["fam-q1::actor-q1"],"r":[],"zz":{"q":1}}',
+    '{"a":"9/zz3","e":["63"],"l":"white","mf":"fam-q2","r":[]}',
 ]
-assert not any(link_records.has_entry_form(x) for x in CORRUPT)
+assert not any(link_records.has_entry_form(x, link_records.RECORD_TLPS) for x in CORRUPT)
 # The values of a record's ``x`` (2026-12-20, owner decision): ``true`` as a guard writes it, the others as a hand edit
 # leaves them; every one but ``false`` reads as closed (``link_records.is_closed_entry``).
 X_VALUES = [True, True, "true", 1, "false", False, None]
