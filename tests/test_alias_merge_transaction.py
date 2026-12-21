@@ -36,6 +36,7 @@ os.environ.setdefault("NEO4J_PASSWORD", "test-pw-alias-merge-transaction")
 os.environ.setdefault("MISP_API_KEY", "test-key-alias-merge-transaction")
 
 import enrichment_jobs  # noqa: E402
+import link_compiler  # noqa: E402
 from neo4j_client import NEO4J_READ_TIMEOUT, _TimeoutSession  # noqa: E402
 
 WRITE_KINDS = ("apply", "restamp_out", "restamp_in", "normalise")
@@ -113,6 +114,7 @@ class _Graph:
         self.commits: List[List[str]] = []  # the write kinds of each commit, in order
         self.restamped: Set[str] = set()  # canonicals whose moved relationships carry their uuid
         self.transactions: List["_Transaction"] = []
+        self.closed_rows: List[dict] = []  # what the close of the compiled kinds' own links returns
 
     def maybe_fail(self, kind: str) -> None:
         self.seen[kind] = self.seen.get(kind, 0) + 1
@@ -123,7 +125,7 @@ class _Graph:
         if kind == CITATION_READ:
             return _Result(rows=[])  # no report links the duplicates (the report links: the Neo4j tests)
         if kind == COMPILED_CLOSE:
-            return _Result(rows=[])  # no own link of a compiled kind, nothing to compile (S2-T19: the Neo4j tests)
+            return _Result(rows=self.closed_rows)  # none: nothing to compile (S2-T19: the Neo4j tests)
         if kind == "apply":
             return _Result({"merged": sum(len(g["duplicates"]) for g in params["groups"])})
         if kind in ("restamp_out", "restamp_in"):
@@ -232,6 +234,7 @@ JOBS = {
     "actor": (enrichment_jobs.merge_alias_duplicate_actors, "_ACTOR_ALIAS_MERGE_BATCH_SIZE"),
     "twin": (enrichment_jobs.merge_malware_attack_twins, "_MALWARE_TWIN_MERGE_BATCH_SIZE"),
 }
+LABEL = {"actor": "ThreatActor", "twin": "Malware"}
 ONE_PAIR = {
     "actor": {"reddelta": "mustang panda"},
     "twin": {"cobalt strike - s0154": "cobalt strike"},
@@ -328,3 +331,47 @@ def test_a_batch_that_reaches_its_transaction_timeout_is_logged_as_a_timeout(job
     assert f"{tag} merge batch 1/1" in lines[0] and "EDGEGUARD_NEO4J_READ_TIMEOUT" in lines[0]
     assert graph.commits == [] and graph.pending == ONE_PAIR[job]
     assert (res["merged"], res["errors"]) == (0, 1)
+
+
+class _TaskTimeout(BaseException):
+    """As Airflow's ``AirflowTaskTimeout``: no ``Exception``."""
+
+
+@pytest.mark.parametrize("job", sorted(JOBS))
+@pytest.mark.parametrize("where", ["pause", "second batch"])
+def test_a_merge_cut_short_after_a_committed_batch_is_a_failed_link_compile(job, where, monkeypatch):
+    """2026-12-21: the committed batch closed links that the job compiles after its last batch. The task's timeout before
+    that must not end as an ordinary error: the retry finds the pair merged, compiles nothing and succeeds."""
+    monkeypatch.setattr(enrichment_jobs, JOBS[job][1], 1)
+    timeout = _TaskTimeout()
+
+    def cut_short(*_args):
+        raise timeout
+
+    def pause():
+        monkeypatch.setattr(enrichment_jobs, "_report_link_citations", cut_short)  # the next batch's first statement
+
+    monkeypatch.setattr(enrichment_jobs, "query_pause", cut_short if where == "pause" else pause)
+    graph = _Graph(job, TWO_PAIRS[job])
+    counts = {
+        f"_mc_{column}{kind}": 0 for column in "dcy" for kind in range(len(link_compiler.merged_kinds(LABEL[job])))
+    }
+    graph.closed_rows = [{"_mc_id": "4:x:1", **counts}]
+    with pytest.raises(enrichment_jobs.LinkCompileFailed, match="cut short .*_TaskTimeout") as failure:
+        _run(job, graph)
+    assert failure.value.__cause__ is timeout
+    assert len(graph.commits) == 1 and len(graph.pending) == 1, "one batch is committed, the other is not"
+
+
+@pytest.mark.parametrize("job", sorted(JOBS))
+def test_a_merge_cut_short_before_any_commit_keeps_its_error(job, monkeypatch):
+    """Nothing is merged and nothing closed: the task's retries do the whole job."""
+
+    def cut_short(*_args):
+        raise _TaskTimeout()
+
+    monkeypatch.setattr(enrichment_jobs, "_report_link_citations", cut_short)
+    graph = _Graph(job, ONE_PAIR[job])
+    with pytest.raises(_TaskTimeout):
+        _run(job, graph)
+    assert graph.commits == [] and graph.pending == ONE_PAIR[job]

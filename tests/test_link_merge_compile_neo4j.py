@@ -147,6 +147,28 @@ def test_s2_t19_a_failed_compile_after_the_alias_merge_leaves_the_links_closed(c
     _no_defect(client, K5)
 
 
+def test_a_failed_compile_fails_the_enrichment_run_and_a_second_run_would_hide_it(client, raw_driver, monkeypatch):
+    """2026-12-21: why the DAG tasks fail without a retry (``enrichment_jobs.LinkCompileFailed``): a second run, with
+    the cause fixed, finds no pair to merge, compiles nothing and succeeds, and the link stays closed."""
+    _alias_compiled(client, raw_driver)
+    for job in ("bridge_vulnerability_cve", "decay_ioc_confidence", "build_campaign_nodes"):
+        monkeypatch.setattr(enrichment_jobs, job, lambda _client: {})
+    monkeypatch.setattr(enrichment_jobs.config, "ENABLE_EPSS", False)
+
+    def unreadable():
+        raise ReferenceUnavailable("the reference cannot be read")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(link_kinds, "_actor_reference", unreadable)
+        with pytest.raises(enrichment_jobs.LinkCompileFailed, match="actor_alias_merge: 1 kind"):
+            enrichment_jobs.run_all_enrichment_jobs(client)
+    closed = own(raw_driver, K5)
+    second = enrichment_jobs.run_all_enrichment_jobs(client)
+    assert (second["actor_alias_merge"]["merged"], second["actor_alias_merge"]["errors"]) == (0, 0)
+    assert own(raw_driver, K5) == closed
+    assert _closed_fields(closed[("m1", "a1")]) == _closed(closed[("m1", "a1")]), "still in the closed form"
+
+
 # --------------------------------------------------------------------------- #
 # The twin merge: K6 links that end at the malware, K5 links that start at it
 # --------------------------------------------------------------------------- #

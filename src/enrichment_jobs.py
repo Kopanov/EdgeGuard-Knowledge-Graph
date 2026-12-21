@@ -2118,13 +2118,43 @@ def _add_compiled_close(into: Dict[str, Any], batch: Mapping[str, Any]) -> None:
             into.setdefault(key, {})[kind] = into.get(key, {}).get(kind, 0) + n
 
 
+class LinkCompileFailed(RuntimeError):
+    """The link compile after a merge job failed (2026-12-21): the links its close closed stay closed until a build
+    compiles them. The merge is committed, so a second enrichment run finds no pair to merge, compiles nothing and
+    succeeds: the DAG tasks fail without a retry on it (``AirflowFailException``)."""
+
+
+_LINKS_STAY_CLOSED = (
+    "the links it closed stay closed until the next build_relationships, a second enrichment run does not compile them"
+)
+
+
+def _compile_cut_short(log_tag: str, exc: BaseException) -> LinkCompileFailed:
+    """*exc* ended a merge job after a batch committed and before its links were compiled."""
+    return LinkCompileFailed(
+        f"the link compile after a merge was cut short ({log_tag}, {type(exc).__name__}); {_LINKS_STAY_CLOSED}"
+    )
+
+
+def _raise_link_compile_failure(summary: Mapping[str, Any], cause: Optional[BaseException] = None) -> None:
+    """Raise ``LinkCompileFailed`` when a merge job of *summary* counts a failed compile (``link_compile_failed``).
+    *cause*: what a later job raised, which must not hide it."""
+    failed = {job: n for job, r in summary.items() if (n := _summary_number(r, "link_compile_failed"))}
+    if not failed:
+        return
+    kinds = ", ".join(f"{job}: {n} kind(s)" for job, n in failed.items())
+    later = f"; a later job failed too ({type(cause).__name__}: {cause})" if cause is not None else ""
+    raise LinkCompileFailed(f"the link compile after a merge failed ({kinds}); {_LINKS_STAY_CLOSED}{later}") from cause
+
+
 def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], results: Dict, log_tag: str) -> None:
     """After a merge job's last batch (2026-12-19, S2c, build spec S2-14, 0.8): the compiled kinds that start or end at
     *label* over the merged nodes and the start nodes of their former own links (``link_compiler.compile_after_merge``;
     each kind logs its ``[LINK-COMPILE]`` line). A kind that fails leaves the links its close closed; the merged
     nodes compile at the next build. Counted in ``results["link_compile_failed"]`` (set once a batch committed) and in
     ``errors``, with one ERROR line (counts and kinds only). Nothing runs when no batch committed; a client without the
-    compiler's reads counts as a failure."""
+    compiler's reads counts as a failure. A compile that is cut short (an unexpected error, the task's timeout) raises
+    ``LinkCompileFailed``."""
     canonicals = sorted(compiled.get("canonicals") or ())
     if not canonicals:
         return
@@ -2160,7 +2190,11 @@ def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], 
         results["link_compile_failed"] += 1
         results["errors"] += 1
         return
-    failed = [r.kind for r in link_compiler.compile_after_merge(neo4j_client, label, canonicals, starts) if not r.ok]
+    try:
+        compiles = link_compiler.compile_after_merge(neo4j_client, label, canonicals, starts)
+    except BaseException as exc:  # BaseException: Airflow's task timeout is no Exception
+        raise _compile_cut_short(log_tag, exc) from exc
+    failed = [r.kind for r in compiles if not r.ok]
     if failed:
         logger.error(
             "[%s] the compile after the merge failed for %d kind(s) (%s); their links stay closed and the merged "
@@ -2203,89 +2237,97 @@ def _run_alias_merge_batches(
     compiled kinds at the group's nodes are closed or deleted (``statements.compiled_close``,
     ``link_compiler.merge_close_part``); once the batch is committed, its merged nodes and the start nodes of those
     links are added to *compiled* (``link_compiler.merge_close_rows``), which the job compiles after its last batch
-    (``_compile_after_merge``).
+    (``_compile_after_merge``). Cut short after such a batch (2026-12-21: the task's timeout), it raises
+    ``LinkCompileFailed``: a retry finds the committed pairs merged and would not compile them.
     """
     batches = [pairs[i : i + batch_size] for i in range(0, len(pairs), batch_size)]
-    for batch_no, batch in enumerate(batches, start=1):
-        grouped: Dict[str, List[str]] = {}
-        for canonical, dup in batch:
-            grouped.setdefault(canonical, []).append(dup)
-        groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
-        canonical_names = [g["canonical"] for g in groups]
-        try:
-            # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
-            # of the report links it moves, the merge, the two uuid re-stamps and the list
-            # normalisation). Each was an auto-commit transaction of its own, so the merge, which deletes
-            # the duplicates, was committed before the re-stamps and the normalisation ran: when one of
-            # those failed, the log reported the batch as rolled back while the merge stood, and no later
-            # run repaired the canonical's moved edges, because no pair named it again once its
-            # duplicates were gone. Now a failure rolls the whole batch back and the next run merges its
-            # pairs from the start. The timeout belongs to the transaction: ``timeout=`` on ``tx.run``
-            # would only be a query parameter.
-            with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
-                citations, cited = _report_link_citations(tx, statements, groups, apply_params)
-                closed_rows: List[Dict[str, Any]] = []
-                if statements.compiled_close:
-                    closed_rows = [dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)]
-                rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
-                merged = int((rec["merged"] if rec else 0) or 0)
-                restamped = 0
-                for restamp_cypher in (statements.restamp_out, statements.restamp_in):
-                    rs = tx.run(restamp_cypher, canonicals=canonical_names).single()
-                    restamped += int((rs["restamped"] if rs else 0) or 0)
-                # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
-                tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
-                tx.commit()
-            # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
-            results["merged"] += merged
-            results["restamped_edges"] += restamped
-            if compiled is not None and statements.label:
-                _add_compiled_close(compiled, link_compiler.merge_close_rows(statements.label, closed_rows))
-            logger.info(
-                "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
-                "given the names stated for the folded nodes, %d restricted report(s) given none",
-                log_tag,
-                batch_no,
-                len(batches),
-                merged,
-                len(groups),
-                canonical_noun,
-                cited["links"],
-                cited["reports"],
-                cited["restricted"],
-            )
-        except Exception as batch_err:
-            # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
-            # only; the statements of this transaction reach the driver without it, so the batch
-            # names its own timeout (2026-10-16), which covers its five statements together.
-            _log_if_timed_out(
-                batch_err,
-                float(NEO4J_READ_TIMEOUT),
-                f"[{log_tag}] merge batch {batch_no}/{len(batches)} (report link read, merge, uuid re-stamps "
-                "and list normalisation in one transaction)",
-            )
-            if _is_apoc_missing_error(batch_err):
-                logger.warning(
-                    "[%s] APOC unavailable (%s) — skipping the merge; install the APOC plugin to enable it. "
-                    "%d pair(s) left untouched.",
+    try:
+        for batch_no, batch in enumerate(batches, start=1):
+            grouped: Dict[str, List[str]] = {}
+            for canonical, dup in batch:
+                grouped.setdefault(canonical, []).append(dup)
+            groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
+            canonical_names = [g["canonical"] for g in groups]
+            try:
+                # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
+                # of the report links it moves, the merge, the two uuid re-stamps and the list
+                # normalisation). Each was an auto-commit transaction of its own, so the merge, which deletes
+                # the duplicates, was committed before the re-stamps and the normalisation ran: when one of
+                # those failed, the log reported the batch as rolled back while the merge stood, and no later
+                # run repaired the canonical's moved edges, because no pair named it again once its
+                # duplicates were gone. Now a failure rolls the whole batch back and the next run merges its
+                # pairs from the start. The timeout belongs to the transaction: ``timeout=`` on ``tx.run``
+                # would only be a query parameter.
+                with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
+                    citations, cited = _report_link_citations(tx, statements, groups, apply_params)
+                    closed_rows: List[Dict[str, Any]] = []
+                    if statements.compiled_close:
+                        closed_rows = [
+                            dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)
+                        ]
+                    rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
+                    merged = int((rec["merged"] if rec else 0) or 0)
+                    restamped = 0
+                    for restamp_cypher in (statements.restamp_out, statements.restamp_in):
+                        rs = tx.run(restamp_cypher, canonicals=canonical_names).single()
+                        restamped += int((rs["restamped"] if rs else 0) or 0)
+                    # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
+                    tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
+                    tx.commit()
+                # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
+                results["merged"] += merged
+                results["restamped_edges"] += restamped
+                if compiled is not None and statements.label:
+                    _add_compiled_close(compiled, link_compiler.merge_close_rows(statements.label, closed_rows))
+                logger.info(
+                    "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
+                    "given the names stated for the folded nodes, %d restricted report(s) given none",
                     log_tag,
-                    batch_err,
-                    len(pairs),
+                    batch_no,
+                    len(batches),
+                    merged,
+                    len(groups),
+                    canonical_noun,
+                    cited["links"],
+                    cited["reports"],
+                    cited["restricted"],
                 )
-                results["apoc_missing"] = 1
-                return False
-            results["errors"] += 1
-            logger.error(
-                "[%s] batch %d/%d FAILED (%d pairs rolled back): %s",
-                log_tag,
-                batch_no,
-                len(batches),
-                len(batch),
-                batch_err,
-                exc_info=True,
-            )
-        if batch_no < len(batches):
-            query_pause()
+            except Exception as batch_err:
+                # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
+                # only; the statements of this transaction reach the driver without it, so the batch
+                # names its own timeout (2026-10-16), which covers its five statements together.
+                _log_if_timed_out(
+                    batch_err,
+                    float(NEO4J_READ_TIMEOUT),
+                    f"[{log_tag}] merge batch {batch_no}/{len(batches)} (report link read, merge, uuid re-stamps "
+                    "and list normalisation in one transaction)",
+                )
+                if _is_apoc_missing_error(batch_err):
+                    logger.warning(
+                        "[%s] APOC unavailable (%s) — skipping the merge; install the APOC plugin to enable it. "
+                        "%d pair(s) left untouched.",
+                        log_tag,
+                        batch_err,
+                        len(pairs),
+                    )
+                    results["apoc_missing"] = 1
+                    return False
+                results["errors"] += 1
+                logger.error(
+                    "[%s] batch %d/%d FAILED (%d pairs rolled back): %s",
+                    log_tag,
+                    batch_no,
+                    len(batches),
+                    len(batch),
+                    batch_err,
+                    exc_info=True,
+                )
+            if batch_no < len(batches):
+                query_pause()
+    except BaseException as exc:  # BaseException: Airflow's task timeout is no Exception
+        if not (compiled or {}).get("canonicals"):
+            raise
+        raise _compile_cut_short(log_tag, exc) from exc
     return True
 
 
@@ -2789,9 +2831,10 @@ def run_all_enrichment_jobs(neo4j_client) -> Dict:
     campaign's indicators are those active after the aging. The aging runs at the database's
     current time, lifted to a node's ``aging_evaluated_at`` when that is later.
 
-    Returns a summary dict for logging/metrics.
+    Returns a summary dict for logging/metrics. Raises ``LinkCompileFailed`` when the link compile after a merge
+    failed (2026-12-21): after the last job, or as soon as a later one raises.
     """
-    summary = {}
+    summary: Dict[str, Any] = {}
 
     logger.info("=" * 55)
     logger.info("Running post-sync enrichment jobs")
@@ -2807,36 +2850,41 @@ def run_all_enrichment_jobs(neo4j_client) -> Dict:
                 logger.debug("Metrics recording failed", exc_info=True)
         return result
 
-    logger.info("\n[1/6] Vulnerability↔CVE REFERS_TO Bridge...")
-    summary["bridge"] = _timed("bridge", bridge_vulnerability_cve, neo4j_client)
+    try:
+        logger.info("\n[1/6] Vulnerability↔CVE REFERS_TO Bridge...")
+        summary["bridge"] = _timed("bridge", bridge_vulnerability_cve, neo4j_client)
 
-    # Must precede build_campaign_nodes: campaigns are keyed on actor name.
-    logger.info("\n[2/6] ThreatActor Alias-Duplicate Merge...")
-    summary["actor_alias_merge"] = _timed("actor_alias_merge", merge_alias_duplicate_actors, neo4j_client)
+        # Must precede build_campaign_nodes: campaigns are keyed on actor name.
+        logger.info("\n[2/6] ThreatActor Alias-Duplicate Merge...")
+        summary["actor_alias_merge"] = _timed("actor_alias_merge", merge_alias_duplicate_actors, neo4j_client)
 
-    # 2026-10: also before build_campaign_nodes, so a campaign links the ATT&CK malware node, not a twin.
-    logger.info("\n[3/6] Malware ATT&CK-id Twin Merge...")
-    summary["malware_twin_merge"] = _timed("malware_twin_merge", merge_malware_attack_twins, neo4j_client)
+        # 2026-10: also before build_campaign_nodes, so a campaign links the ATT&CK malware node, not a twin.
+        logger.info("\n[3/6] Malware ATT&CK-id Twin Merge...")
+        summary["malware_twin_merge"] = _timed("malware_twin_merge", merge_malware_attack_twins, neo4j_client)
 
-    # 2026-10-16: before build_campaign_nodes, which links only active indicators.
-    logger.info("\n[4/6] Indicator Aging...")
-    summary["decay"] = _timed("decay", decay_ioc_confidence, neo4j_client)
+        # 2026-10-16: before build_campaign_nodes, which links only active indicators.
+        logger.info("\n[4/6] Indicator Aging...")
+        summary["decay"] = _timed("decay", decay_ioc_confidence, neo4j_client)
 
-    logger.info("\n[5/6] Campaign Node Builder...")
-    summary["campaigns"] = _timed("campaigns", build_campaign_nodes, neo4j_client)
+        logger.info("\n[5/6] Campaign Node Builder...")
+        summary["campaigns"] = _timed("campaigns", build_campaign_nodes, neo4j_client)
 
-    # FIRST EPSS, the one feed written straight to Neo4j. Flag-off = INFO line, no network call.
-    # A feed outage is logged and skipped inside the job (never raises).
-    logger.info("\n[6/6] EPSS scores...")
-    if config.ENABLE_EPSS:
-        summary["epss"] = _timed("epss", enrich_cve_epss, neo4j_client)
-    else:
-        logger.info("EPSS enrichment disabled (EDGEGUARD_ENABLE_EPSS=false) — skipping")
-        summary["epss"] = {"skipped": "disabled"}
+        # FIRST EPSS, the one feed written straight to Neo4j. Flag-off = INFO line, no network call.
+        # A feed outage is logged and skipped inside the job (never raises).
+        logger.info("\n[6/6] EPSS scores...")
+        if config.ENABLE_EPSS:
+            summary["epss"] = _timed("epss", enrich_cve_epss, neo4j_client)
+        else:
+            logger.info("EPSS enrichment disabled (EDGEGUARD_ENABLE_EPSS=false) — skipping")
+            summary["epss"] = {"skipped": "disabled"}
+    except BaseException as exc:  # BaseException: Airflow's task timeout is no Exception
+        _raise_link_compile_failure(summary, exc)
+        raise
 
     # PR #33 round 13: explicit aggregated summary so an operator scanning logs
     # sees totals from all 6 jobs without grepping each function's output.
     logger.info("[ENRICHMENT SUMMARY] %s", enrichment_summary_line(summary))
+    _raise_link_compile_failure(summary)
     logger.info("[DONE] All enrichment jobs complete")
     return summary
 

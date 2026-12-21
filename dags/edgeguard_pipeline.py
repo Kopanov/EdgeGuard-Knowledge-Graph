@@ -2578,9 +2578,14 @@ def run_build_relationships(**context):
 
 
 def run_enrichment_jobs(**context):
-    """Run the post-sync enrichment jobs (merges, indicator aging, campaigns, EPSS)."""
+    """Run the post-sync enrichment jobs (merges, indicator aging, campaigns, EPSS).
+
+    2026-12-21: when a link compile after a merge failed (``LinkCompileFailed``), the task fails without its retries
+    (``AirflowFailException``): the merge is committed, so a retry would find nothing to merge, compile nothing and
+    succeed, and the failure alert would never fire.
+    """
     _skip_while_baseline_holds_lock("run_enrichment_jobs", context)
-    from enrichment_jobs import run_all_enrichment_jobs
+    from enrichment_jobs import LinkCompileFailed, run_all_enrichment_jobs
     from neo4j_client import Neo4jClient
 
     client = Neo4jClient()
@@ -2588,6 +2593,8 @@ def run_enrichment_jobs(**context):
         client.connect()
         summary = run_all_enrichment_jobs(client)
         logger.info(f"Enrichment summary: {summary}")
+    except LinkCompileFailed as e:
+        raise AirflowFailException(f"Enrichment failed: {e}") from e
     except Exception as e:
         logger.error(f"Enrichment failed: {e}")
         raise AirflowException(f"Enrichment failed: {e}")
@@ -3398,10 +3405,11 @@ def run_baseline_build_relationships(**context):
 
 
 def run_baseline_enrichment(**context):
-    """Run all enrichment jobs after baseline sync."""
+    """Run all enrichment jobs after baseline sync. A failed link compile after a merge fails the task as in
+    ``run_enrichment_jobs`` (``AirflowFailException``, 2026-12-21)."""
     # 2026-10-16: only under this run's own lock (``_require_baseline_lock``).
     _require_baseline_lock(context, "run_enrichment_jobs", own=True)
-    from enrichment_jobs import run_all_enrichment_jobs
+    from enrichment_jobs import LinkCompileFailed, run_all_enrichment_jobs
     from neo4j_client import Neo4jClient
 
     client = Neo4jClient()
@@ -3409,6 +3417,8 @@ def run_baseline_enrichment(**context):
         client.connect()
         summary = run_all_enrichment_jobs(client)
         logger.info(f"[BASELINE] Enrichment complete: {summary}")
+    except LinkCompileFailed as e:
+        raise AirflowFailException(f"Baseline enrichment failed: {e}") from e
     except Exception as e:
         logger.error(f"[BASELINE] Enrichment failed: {e}")
         raise AirflowException(f"Baseline enrichment failed: {e}")
@@ -3424,6 +3434,12 @@ def run_baseline_enrichment(**context):
 
 # Where the recovery from a postcheck violation is described.
 _POSTCHECK_RUNBOOK = "docs/RUNBOOK.md § 7d"
+# How a run goes on after a task of the critical chain failed (2026-12-21). After the enrichment the build runs again too:
+# a merge the task committed closes links that only a compile opens, and a second enrichment run has nothing to merge.
+_POSTCHECK_RESUME = (
+    "the baseline is incomplete; fix the cause, then clear the failed task (build_relationships when run_enrichment_jobs "
+    "failed: a second enrichment run does not compile the links a merge closed) with its downstream tasks to resume the run"
+)
 
 
 def _baseline_collector_outcomes(context) -> dict[str, dict]:
@@ -4109,8 +4125,7 @@ def assert_baseline_postconditions(**context):
                 not_succeeded = {task: state for task, state in chain_states.items() if state != "success"}
                 if not_succeeded:
                     raise AirflowException(
-                        f"[BASELINE-POSTCHECK] upstream task(s) did not succeed: {not_succeeded} — "
-                        "the baseline is incomplete; fix the failed task and clear it to resume the run"
+                        f"[BASELINE-POSTCHECK] upstream task(s) did not succeed: {not_succeeded} — {_POSTCHECK_RESUME}"
                     )
             missing: list[str] = []
             for upstream_task_id in sorted(_BASELINE_CRITICAL_CHAIN) if chain_states is None else []:
@@ -4123,8 +4138,7 @@ def assert_baseline_postconditions(**context):
                     missing.append(upstream_task_id)
             if missing:
                 raise AirflowException(
-                    f"[BASELINE-POSTCHECK] upstream task(s) {missing} did not succeed (no XCom marker) — "
-                    "the baseline is incomplete; fix the failed task and clear it to resume the run"
+                    f"[BASELINE-POSTCHECK] upstream task(s) {missing} did not succeed (no XCom marker) — {_POSTCHECK_RESUME}"
                 )
 
     client = Neo4jClient()

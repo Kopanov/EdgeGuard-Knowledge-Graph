@@ -373,6 +373,9 @@ Device, NetworkService, SoftwareVersion, Application, Role, User and Vulnerabili
   `baseline_enrichment_task` and `baseline_source_keys` definitions in
   `dags/edgeguard_pipeline.py` (search `retries=0`) for the sites and the
   comments that explain them.
+- `run_enrichment_jobs` ends FAILED without a retry (`AirflowFailException`, in both DAGs) when the link compile after
+  a merge failed or was cut short: the merge is committed, so a retry would find no pair to merge, compile nothing and succeed, and no
+  failure callback would run ([RUNBOOK.md](RUNBOOK.md), "MISP → Neo4j sync schedule")
 - Execution timeouts on all tasks (prevents hung workers)
 - `dagrun_timeout` on the baseline and the five scheduled DAGs (prevents entire DAG runs from hanging indefinitely); the metrics DAGs of `dags/edgeguard_metrics_server.py` have none
 - `max_active_runs=1` on the baseline, the five scheduled DAGs and the two metrics-server DAGs (prevents concurrent run pile-up)
@@ -747,7 +750,7 @@ _Last updated: 2026-12-21_
 
 ## History
 
-- 2026-12-21 — The limit of `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12). `source_key_check` also fails without the canonical threat-actor reference, before the lock and the wipe, and `run_neo4j_sync` and `full_neo4j_sync` before they read or write.
+- 2026-12-21 — The limit of `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12). `source_key_check` also fails without the canonical threat-actor reference, before the lock and the wipe, and `run_neo4j_sync` and `full_neo4j_sync` before they read or write. `run_enrichment_jobs` ends FAILED without a retry when the link compile after a merge failed (it succeeded, so nothing alerted).
 - 2026-12-19 — Link compiler (S2c): `run_neo4j_sync` and the baseline's `full_neo4j_sync` compile `ATTRIBUTED_TO` and both `INDICATES` kinds in their settle, inside the task; the sync writes no report-scoped rows; the baseline settle is a full compile within the 6 h `execution_timeout` (estimated, not yet measured).
 - 2026-12-03 — Backup gate of `baseline_clean`: under `wipe_scope` `all` the clean-install skip needs the whole Neo4j database to be empty (a database holding only partner nodes was wiped without a backup), an unreadable total node count enforces the gate and fails the post-wipe verify, and `backup_check_passed_cli` is trusted there only with the new key `backup_check_wipe_scope` `all`.
 - 2026-12-03 — Troubleshooting: `edgeguard clear neo4j` and `scripts/clear_neo4j.py` remove the sync state file, so the next scheduled sync runs in full and refills the graph (it ran incrementally and brought back only the last changes); `edgeguard clear misp` fails while it cannot show that no EdgeGuard event is left.

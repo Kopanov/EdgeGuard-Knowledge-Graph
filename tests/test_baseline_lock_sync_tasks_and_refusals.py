@@ -162,6 +162,7 @@ def sync_tasks(dag, lock, tmp_path, monkeypatch):
 
     fake_enrichment = ModuleType("enrichment_jobs")
     fake_enrichment.run_all_enrichment_jobs = lambda _client: ran.append("run_enrichment_jobs") or {}
+    fake_enrichment.LinkCompileFailed = LookupError
     monkeypatch.setitem(sys.modules, "enrichment_jobs", fake_enrichment)
     fake_client = ModuleType("neo4j_client")
     fake_client.Neo4jClient = MagicMock

@@ -329,7 +329,7 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 
 ### 2. run_enrichment_jobs
 
-Runs `src/enrichment_jobs.py` — **six** jobs in sequence (`run_all_enrichment_jobs`):
+Runs `src/enrichment_jobs.py` — **six** jobs in sequence (`run_all_enrichment_jobs`). When the link compile after a merge (1b, 1c) failed, the task still runs the other jobs and then fails without a retry, which would find no pair to merge and compile nothing ([RUNBOOK.md](RUNBOOK.md), "MISP → Neo4j sync schedule"):
 
 1. **Vulnerability↔CVE bridge** (`bridge_vulnerability_cve` — `REFERS_TO`)
 1b. **Actor alias merge** (`merge_alias_duplicate_actors` — folds non-MITRE actors named by an alias of exactly one MITRE actor, or resolved by the canonical threat-actor reference to another actor on the graph, into that node; `EDGEGUARD_ENABLE_ACTOR_ALIAS_MERGE`, `EDGEGUARD_CANONICAL_THREAT_ACTORS`)
@@ -521,7 +521,7 @@ _Last updated: 2026-12-21_
 
 ## History
 
-- 2026-12-21 — The limit of the baseline's `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12).
+- 2026-12-21 — The limit of the baseline's `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12). `run_enrichment_jobs` fails without a retry when the link compile after a merge failed.
 - 2026-12-19 — Link compiler (S2c): the sync no longer writes report-scoped relationship rows; the settle inside the sync task and `build_relationships` step 2d compile `ATTRIBUTED_TO` and both `INDICATES` kinds from the records (the relationship table names step 2d for all three).
 - 2026-11-30 — `EMPLOYS_TECHNIQUE` (Q5b): from the report links of one OTX report, not from `a.reported_techniques`.
 - 2026-11-28 — `EDGEGUARD_INCREMENTAL_LIMIT`: CISA ICS keeps its own cap because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said an advisory naming 200 or more CVEs would hold the cursor, which an item limit no longer does).
