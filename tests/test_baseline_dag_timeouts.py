@@ -79,6 +79,11 @@ def _extract_task_timeout(src: str, task_var_name: str) -> timedelta:
         if not kv:
             continue
         k, _, v = kv.partition("=")
+        if v.strip() == "_baseline_sync_timeout_hours(":
+            # 2026-12-21: a setting (tests/test_neo4j_full_sync_request.py); its default is judged here.
+            default = re.search(r"^_BASELINE_SYNC_TIMEOUT_DEFAULT_HOURS = (\d+)$", src, re.M)
+            assert default is not None
+            v = default.group(1)
         kwargs[k.strip()] = float(v.strip())
     return timedelta(**kwargs)
 

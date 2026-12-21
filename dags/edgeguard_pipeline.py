@@ -2376,46 +2376,45 @@ _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS = 8
 _NEO4J_SYNC_TIMEOUT_MAX_HOURS = 22
 
 
-def _neo4j_sync_timeout_hours() -> int:
-    """``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`` in whole hours (default 8, at most 22).
+def _timeout_hours(name: str, default: int, maximum: int, why: str) -> int:
+    """The task limit the environment variable *name* sets, in whole hours.
 
-    - Unset or empty (or only whitespace): the default, without a warning.
-    - Not a whole number or below 1: a warning and the default.
-    - Above 22: a warning and 22. The cap is applied before ``timedelta``, so a huge value cannot
-      raise ``OverflowError`` while the DAG file is parsed.
+    - Unset or empty (or only whitespace): *default*, without a warning.
+    - Not a whole number or below 1: a warning and *default*.
+    - Above *maximum*: a warning (*why* names the reason) and *maximum*. The cap is applied before
+      ``timedelta``, so a huge value cannot raise ``OverflowError`` while the DAG file is parsed.
     """
-    raw = (os.getenv("EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS") or "").strip()
+    raw = (os.getenv(name) or "").strip()
     if not raw:
-        return _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS
+        return default
     try:
         hours = int(raw)
     except ValueError:
         hours = 0
     if hours < 1:
-        logger.warning(
-            "Invalid EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS=%r (expected whole hours from 1 to %d) — using %d",
-            raw,
-            _NEO4J_SYNC_TIMEOUT_MAX_HOURS,
-            _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS,
-        )
-        return _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS
-    if hours > _NEO4J_SYNC_TIMEOUT_MAX_HOURS:
-        logger.warning(
-            "EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS=%r is above %d — using %d (three attempts must end inside the "
-            "68 h dagrun_timeout)",
-            raw,
-            _NEO4J_SYNC_TIMEOUT_MAX_HOURS,
-            _NEO4J_SYNC_TIMEOUT_MAX_HOURS,
-        )
-        return _NEO4J_SYNC_TIMEOUT_MAX_HOURS
+        logger.warning("Invalid %s=%r (expected whole hours from 1 to %d) — using %d", name, raw, maximum, default)
+        return default
+    if hours > maximum:
+        logger.warning("%s=%r is above %d — using %d (%s)", name, raw, maximum, maximum, why)
+        return maximum
     return hours
+
+
+def _neo4j_sync_timeout_hours() -> int:
+    """``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`` in whole hours (default 8, at most 22; ``_timeout_hours``)."""
+    return _timeout_hours(
+        "EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS",
+        _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS,
+        _NEO4J_SYNC_TIMEOUT_MAX_HOURS,
+        "three attempts must end inside the 68 h dagrun_timeout",
+    )
 
 
 run_neo4j_sync_task = PythonOperator(
     task_id="run_neo4j_sync",
     python_callable=run_neo4j_sync,
     # 2026-10: 8 h (was 4 h). This task runs a full sync too (first run, or NEO4J_FULL_SYNC=true), which
-    # has to fit the 6 h of the baseline DAG's ``full_neo4j_sync`` (see the baseline dagrun_timeout
+    # has to fit the limit of the baseline DAG's ``full_neo4j_sync`` (6 h by default, see the baseline dagrun_timeout
     # comment). At 4 h such a sync timed out and its retries ran incrementally; now the request is kept
     # until a full sync succeeds, so a limit at the full sync's duration could fail every attempt of every
     # scheduled run. 8 h is the 6 h plus a third. 2026-11: the sync writes CVEs in batches; with one
@@ -2648,8 +2647,9 @@ baseline_dag = DAG(
     catchup=False,
     max_active_runs=1,  # Only one baseline at a time
     # Worst-case wall time: tier1 sequential (cisa 14s + mitre 28s + otx ~3h
-    # + nvd ~5h ≈ 8h) + tier2 (~2h) + full_sync (~6h) +
-    # build_rels (~5h) + enrich (~5h) = ~26h realistic.
+    # + nvd ~5h ≈ 8h) + tier2 (~2h) + full_sync (~6h, its default limit) +
+    # build_rels (~5h) + enrich (~5h) = ~26h realistic. 2026-12-21: at the
+    # largest full_sync limit (EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS=12) ~32h, no headroom.
     # 2026-10: the tier2 collectors take slots of the shared collector pool
     # (EDGEGUARD_COLLECTOR_POOL_SLOTS, default 4) instead of all running at
     # once. On 13 Oct 2026 they ran in 49 min all together, so the pool adds
@@ -3367,7 +3367,7 @@ def run_baseline_full_sync(**context):
     _record_successful_sync_metrics((datetime.now(timezone.utc) - sync_started_at).total_seconds(), node_counts=False)
     # 2026-10: the scheduled sync derives its window from this file. Without a stamp it ran a full
     # sync after the baseline (no file) or treated every attribute since the previous baseline as
-    # changed (a stale file): the baseline's full sync (up to the 6 h of full_neo4j_sync) again, within the
+    # changed (a stale file): the baseline's full sync (up to the limit of full_neo4j_sync) again, within the
     # scheduled task's own limit (EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS, 8 h by default; 4 h before 2026-10).
     import json
 
@@ -4976,10 +4976,27 @@ with TaskGroup(
         dag=baseline_dag,
     )
 
+# 2026-12-21: the limit of the baseline's full sync is a setting. 12 h at most: with the collection (tier1 ~8 h, tier2
+# ~2 h) and build_relationships and run_enrichment_jobs at their 5 h limits it uses the whole 32 h dagrun_timeout, with
+# nothing left for the wipe and the short tasks; the default 6 h leaves the ~6 h of headroom counted at baseline_dag.
+_BASELINE_SYNC_TIMEOUT_DEFAULT_HOURS = 6
+_BASELINE_SYNC_TIMEOUT_MAX_HOURS = 12
+
+
+def _baseline_sync_timeout_hours() -> int:
+    """``EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`` in whole hours (default 6, at most 12; ``_timeout_hours``)."""
+    return _timeout_hours(
+        "EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS",
+        _BASELINE_SYNC_TIMEOUT_DEFAULT_HOURS,
+        _BASELINE_SYNC_TIMEOUT_MAX_HOURS,
+        "the tasks after it must end inside the 32 h dagrun_timeout",
+    )
+
+
 baseline_full_sync_task = PythonOperator(
     task_id="full_neo4j_sync",
     python_callable=run_baseline_full_sync,
-    execution_timeout=timedelta(hours=6),
+    execution_timeout=timedelta(hours=_baseline_sync_timeout_hours()),
     # PR-N29 (Holistic H1, pre-baseline audit 2026-04-23): inherit
     # baseline_dag's ``retries: 1`` → override to 0 on the long, slow,
     # idempotent critical-chain tasks. A 6h task retrying once eats

@@ -76,6 +76,7 @@ AIRFLOW_KNOBS = [
     ("EDGEGUARD_MAX_EVENT_ATTRIBUTES", "50000"),
     ("EDGEGUARD_MISP_PAGED_FETCH_ABOVE", "20000"),
     ("EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS", "8"),
+    ("EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS", "6"),
     ("EDGEGUARD_MISP_EVENT_SPLIT_ABOVE", "20000"),
     ("EDGEGUARD_MISP_PAGE_SIZE", "500"),
     ("EDGEGUARD_MISP_MAX_PAGES", "100"),
@@ -155,19 +156,24 @@ class TestKnobForwarding:
             assert m, f"{name}: expected {caster}(os.getenv(..., default)) in run_misp_to_neo4j.py"
             assert _default_of(env[name], name) == m.group(1), f"{name}: compose default drifted from the code default"
 
-    def test_sync_timeout_default_matches_the_dag(self):
+    @pytest.mark.parametrize(
+        "name, constant",
+        [
+            ("EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS", "_NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS"),
+            ("EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS", "_BASELINE_SYNC_TIMEOUT_DEFAULT_HOURS"),
+        ],
+    )
+    def test_sync_timeout_default_matches_the_dag(self, name, constant):
         # The DAG's default constant (tests/test_neo4j_full_sync_request.py checks that an unset variable
-        # gives the run_neo4j_sync task this limit).
+        # gives the task this limit).
         tree = ast.parse((_ROOT / "dags" / "edgeguard_pipeline.py").read_text())
         defaults = [
             ast.literal_eval(node.value)
             for node in tree.body
-            if isinstance(node, ast.Assign)
-            and [getattr(t, "id", None) for t in node.targets] == ["_NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS"]
+            if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [constant]
         ]
-        assert len(defaults) == 1, "expected one module-level _NEO4J_SYNC_TIMEOUT_DEFAULT_HOURS in the DAG file"
+        assert len(defaults) == 1, f"expected one module-level {constant} in the DAG file"
         env = _compose()["services"]["airflow"]["environment"]
-        name = "EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS"
         assert _default_of(env[name], name) == str(defaults[0])
 
     def test_cors_default_matches_both_api_modules(self):

@@ -90,8 +90,8 @@ All tasks have explicit `execution_timeout` values to prevent hung workers from 
 | Baseline collectors OTX / NVD (unlimited)            | 5 hours each |
 | Baseline collectors CISA / MITRE / Tier 2 feeds      | 2 hours each |
 | Baseline wipe (`baseline_clean`) | 60 minutes |
-| Neo4j sync (`run_neo4j_sync`; incremental, or full on the first run and on `NEO4J_FULL_SYNC=true`) | 8 hours by default (`EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`, whole hours, at most 22; a full sync of a 730-day MISP has to fit the baseline full sync's limit of 6 hours, and the 8 hours are that limit plus a third, because a requested full sync stands until it succeeds) |
-| Neo4j full sync (baseline) | 6 hours |
+| Neo4j sync (`run_neo4j_sync`; incremental, or full on the first run and on `NEO4J_FULL_SYNC=true`) | 8 hours by default (`EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`, whole hours, at most 22; a full sync of a 730-day MISP has to fit the baseline full sync's limit, and the 8 hours are that limit's default plus a third, because a requested full sync stands until it succeeds) |
+| Neo4j full sync (baseline) | 6 hours by default (`EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`, whole hours, at most 12: with 10 hours of collection and the build and the enrichment at their limits, 12 uses the whole 32-hour run) |
 | build_relationships | 5 hours |
 | run_enrichment_jobs | 5 hours |
 | Neo4j quality check | 15 minutes |
@@ -517,10 +517,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-21_
 
 ## History
 
+- 2026-12-21 — The limit of the baseline's `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12).
 - 2026-12-19 — Link compiler (S2c): the sync no longer writes report-scoped relationship rows; the settle inside the sync task and `build_relationships` step 2d compile `ATTRIBUTED_TO` and both `INDICATES` kinds from the records (the relationship table names step 2d for all three).
 - 2026-11-30 — `EMPLOYS_TECHNIQUE` (Q5b): from the report links of one OTX report, not from `a.reported_techniques`.
 - 2026-11-28 — `EDGEGUARD_INCREMENTAL_LIMIT`: CISA ICS keeps its own cap because a limit of 200 (advisory, CVE) items would leave the advisories changed after a large one to later runs (the text said an advisory naming 200 or more CVEs would hold the cursor, which an item limit no longer does).
