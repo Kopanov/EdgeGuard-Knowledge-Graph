@@ -4251,15 +4251,28 @@ def _baseline_source_key_check(**context) -> None:
     source the operator declared mandatory (``EDGEGUARD_BASELINE_REQUIRED_SOURCES``); a
     missing or rejected key of an optional source never blocks, and neither does a provider
     that cannot be reached.
+
+    2026-12-21: it also loads the canonical threat-actor reference. Without it the run's full sync
+    refuses to start (``MISPToNeo4jSync.run``), which would be hours after the wipe.
     """
+    from canonical_threat_actors import ReferenceUnavailable, load_canonical_reference
     from source_key_check import LOG_PREFIX, baseline_blockers, check_source_keys, log_report
 
     statuses = check_source_keys()
     log_report(statuses, logger)
     blockers = baseline_blockers(statuses)
+    for blocker in blockers:
+        logger.error("%s BLOCKER %s", LOG_PREFIX, blocker)
+    try:
+        reference = load_canonical_reference()
+    except ReferenceUnavailable as e:
+        raise AirflowException(
+            f"The canonical threat-actor reference is unavailable ({e}), so this baseline could not sync to Neo4j; "
+            "nothing was locked or wiped. Restore the file (EDGEGUARD_CANONICAL_THREAT_ACTORS; unset or empty: the "
+            "shipped src/reference/canonical_threat_actors.json) and trigger the baseline again."
+        ) from e
+    logger.info("Canonical threat-actor reference %s: %d actors", reference.version, reference.actor_count)
     if blockers:
-        for blocker in blockers:
-            logger.error("%s BLOCKER %s", LOG_PREFIX, blocker)
         raise AirflowException(
             f"{len(blockers)} source API key problem(s) would stop or hollow this baseline; nothing was locked or "
             "wiped. Correct the key(s) listed above and trigger the baseline again."

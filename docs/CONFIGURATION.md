@@ -314,7 +314,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_AGING_FACTORS` | `0.85,0.70,0.55` | Confidence factor per tier |
 | `EDGEGUARD_AGING_RETIRE_DAYS` | `730` | Age without a report at which an indicator retires |
 | `EDGEGUARD_ENABLE_ACTOR_ALIAS_MERGE` | `true` | Merge duplicate actors (`false` = report only) |
-| `EDGEGUARD_CANONICAL_THREAT_ACTORS` | the shipped file | Path of the canonical threat-actor reference |
+| `EDGEGUARD_CANONICAL_THREAT_ACTORS` | the shipped file | Path of the canonical threat-actor reference. With a missing or unreadable file no MISP→Neo4j sync and no baseline starts |
 | `EDGEGUARD_ENABLE_MALWARE_TWIN_MERGE` | `true` | Fold ATT&CK malware twins (`false` = report only) |
 | `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` | `7` | Actors, linked by an open link, from which a malware is shared; an indicator of it counts for a campaign only through a link a record reporting it cites (`0` = off) |
 
@@ -501,7 +501,7 @@ _Last updated: 2026-12-21_
 
 ## History
 
-- 2026-12-21 — `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6, at most 12): the limit of the baseline's `full_neo4j_sync`, a fixed 6 h before.
+- 2026-12-21 — `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6, at most 12): the limit of the baseline's `full_neo4j_sync`, a fixed 6 h before. `EDGEGUARD_CANONICAL_THREAT_ACTORS`: a sync and a baseline refuse to start without the reference (a sync went on and failed at its settle).
 - 2026-12-19 — Link compiler (S2c): `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` now guard the compiled kinds `ATTRIBUTED_TO` and both `INDICATES` kinds, in the sync's settle and in build step 2d; the settle judges `ATTRIBUTED_TO` over its whole kind when the run touched an OTX input (a missing OTX ref counts on every run), and a refusal fails the sync; how to raise the share for one run (the build and enrichment of that DAG run use it too).
 - 2026-12-19 — `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` (0.05; 0 = close, never delete; 1 = no cap; `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` read while it is unset) and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` (50), in "Relationship build": the removal guard of the link compiler (S2a), compared in exact decimal arithmetic; an invalid floor logs a warning; `docker-compose.yml` forwards both. `EDGEGUARD_PYMISP_DEBUG` (unset), in "Monitoring and alerting": lifts the WARNING pin of the `pymisp` logger (it had no row). `EDGEGUARD_QUERY_PAUSE_SECONDS`: `docker-compose.yml` does not forward it.
 - 2026-12-03 — `EDGEGUARD_CISA_ICS_BASE_URL` and `EDGEGUARD_DEFAULT_TLP`: the CVE items of each CISA ICS advisory take its TLP label (amber when it has none, whatever `EDGEGUARD_DEFAULT_TLP` says), so a provider other than CISA's `white` folder keeps its restricted advisories restricted.

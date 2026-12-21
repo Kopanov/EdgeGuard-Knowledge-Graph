@@ -919,6 +919,31 @@ def test_baseline_task_stops_the_run_on_a_blocker(dag, monkeypatch, caplog) -> N
         dag._baseline_source_key_check()
 
 
+@pytest.mark.parametrize("content", [None, "{not json"], ids=["missing", "unreadable"])
+@pytest.mark.parametrize("key_check", ["true", "false"])
+def test_baseline_task_stops_the_run_without_the_actor_reference(
+    dag, monkeypatch, tmp_path, caplog, content, key_check
+) -> None:
+    """2026-12-21: the full sync refuses to start without the canonical threat-actor reference, hours after the wipe;
+    this task, before the lock and the wipe, says so first, whether or not the live key check runs."""
+    import source_key_check
+
+    path = tmp_path / "reference.json"
+    if content is not None:
+        path.write_text(content)
+    monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(path))
+    monkeypatch.setenv("EDGEGUARD_SOURCE_KEY_CHECK", key_check)
+    if key_check == "true":
+        monkeypatch.setattr(source_key_check, "check_source_keys", lambda sources=None: [OTX_VALID, NVD_REJECTED])
+    with caplog.at_level(logging.ERROR), pytest.raises(dag.AirflowException) as failure:
+        dag._baseline_source_key_check()
+    message = str(failure.value)
+    assert "canonical threat-actor reference is unavailable" in message and str(path) in message
+    assert "nothing was locked or wiped" in message
+    blockers = [r.getMessage() for r in caplog.records if "BLOCKER" in r.getMessage()]
+    assert len(blockers) == (1 if key_check == "true" else 0), "a key problem is still listed"
+
+
 class _SkippingCollector:
     result: Dict[str, Any] = {}
 
