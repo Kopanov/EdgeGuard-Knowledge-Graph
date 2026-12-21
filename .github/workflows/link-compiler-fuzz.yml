@@ -1,6 +1,7 @@
-# The link compiler's model test and fuzz at the gate's size (build spec S2-13, 2026-12-19): 200 scenarios per
-# compiled kind (K5, K6, K7) with failure injection. Nightly and by hand only, never on a push or a pull request
-# (CI's integration step runs a few scenarios per kind). The failure classes' counts are kept as an artifact.
+# The link compiler's model test and fuzz at the gate's size (build spec S2-13, 2026-12-19): the fuzz runs 200
+# scenarios per compiled kind (K5, K6, K7), the model test 600 (2026-12-21; every one holds the three kinds), both with
+# failure injection. Nightly and by hand only, never on a push or a pull request (CI's integration step runs a few
+# scenarios per kind). The failure classes' counts are kept as an artifact.
 name: Link compiler fuzz
 
 on:
@@ -16,7 +17,7 @@ env:
 
 jobs:
   fuzz:
-    name: Link compiler fuzz (200 per kind)
+    name: Link compiler model test (600) and fuzz (200 per kind)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     services:
@@ -58,7 +59,7 @@ jobs:
           EDGEGUARD_IT_NEO4J_PASSWORD: edgeguard-ci-only
           EDGEGUARD_IT_NEO4J_REQUIRED: "1"
           EDGEGUARD_LINK_FUZZ_SCENARIOS: "200"
-          EDGEGUARD_LINK_MODEL_SCENARIOS: "200"
+          EDGEGUARD_LINK_MODEL_SCENARIOS: "600"
           EDGEGUARD_LINK_FUZZ_REPORT: link-compiler-fuzz-counts.json
         run: pytest tests/test_link_compiler_model_neo4j.py tests/test_link_compiler_fuzz_neo4j.py -q -rs
 
