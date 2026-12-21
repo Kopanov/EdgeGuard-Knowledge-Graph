@@ -4,11 +4,11 @@ the prototype's ``design/proto/model_test.py``).
 Each scenario draws a random world of the three compiled kinds (``link_tlp.COMPILED_KINDS``: K5 ``ATTRIBUTED_TO``
 Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX, ThreatFox
 and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any value: one
-present and not ``false`` reads as closed, 2026-12-20) and tag facts, entries not of the entry form on some OTX and
-ThreatFox edges (2026-12-20: ``CORRUPT``, planted and removed by the history too; on ThreatFox, no report feed, the
-skipped entry keeps its edge's families red; owner decision, extended: on an indicator's OTX edge it keeps red the
-family labels and pulse families its records without a ref name and the pairs without a pulse id its records state, so
-some indicators get two or three such records stating the same keys, half of them beside a planted entry), OTX report
+present and not ``false`` reads as closed, 2026-12-20) and tag facts, records and facts not of the entry form on some
+edges (2026-12-20: ``CORRUPT``; 2026-12-21: ``CORRUPT_FACTS``; planted and removed by the history too; such an entry
+keeps red every key its edge's other entries state that D3 does not force, owner decision, so some indicators get two or
+three OTX records without a ref stating the same keys, half of them beside a planted entry, and two ThreatFox records
+that may share an id), OTX report
 nodes at every level with their report links, and a ref without a report node. It writes the world, builds it once, then
 runs a random history. Every step is a sync (records re-tagged or re-referenced, entries added or dropped, facts
 changed, report levels and report links changed, reports deleted and written back; the changed item edges stamped
@@ -75,19 +75,24 @@ FAMILIES = ["fam-q0", "fam-q1", "fam-q2"]
 ACTORS = ["actor-q0", "actor-q1", "actor-q2"]
 TF = "threatfox"
 # Entries not of the entry form an OTX or a ThreatFox edge may hold beside its records (2026-12-20, S2c follow-up): one
-# APOC fails on, one with a repeated level (APOC would read white) and a family, one with a nested object and a
-# bare pulse pair, and one whose event is a list (2026-12-21). Every read skips them: on the node's own records a closed red record with the edge's refs, and those
-# refs red graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model reads from the
-# graph); one red F per key without a ref its edge's other records state (owner decision 2026-12-20): on a ThreatFox
-# edge per family (g9), on an OTX edge per family label, pulse family and pair without a pulse id of a record without
-# a ref (g9, g9b, the pair table).
+# APOC fails on, one with a repeated level (APOC would read white) and a family, one with a nested object and a bare
+# pulse pair, and one whose event is a list (2026-12-21). Every read skips them: the edge gives a closed red record with
+# its refs, those refs read red graph-wide (``link_kinds_model.records_of``, ``several_refs``; the levels map the model
+# reads from the graph), and every other key its records and facts state is asserted red too (owner decision
+# 2026-12-21; ``link_kinds_model.asserted``).
 CORRUPT = [
     "{not json",
     '{"a":"9/zz1","e":"61","l":"red","mf":"fam-q0","r":[],"l":"white"}',
     '{"a":"9/zz2","e":"62","l":"white","pp":["fam-q1::actor-q1"],"r":[],"zz":{"q":1}}',
     '{"a":"9/zz3","e":["63"],"l":"white","mf":"fam-q2","r":[]}',
 ]
+# Facts not of the entry form (2026-12-21): one that is no JSON and one whose feed is a number.
+CORRUPT_FACTS = [
+    "{not json",
+    '{"a":"9/zz4","c":0.5,"e":"52","f":7,"k":"fam-q0","l":"red","m":"t","q":"F","r":[],"t":"INDICATES","to":"Malware"}',
+]
 assert not any(link_records.has_entry_form(x, link_records.RECORD_TLPS) for x in CORRUPT)
+assert not any(link_records.has_entry_form(x, link_records.LINK_FACTS) for x in CORRUPT_FACTS)
 # The values of a record's ``x`` (2026-12-20, owner decision): ``true`` as a guard writes it, the others as a hand edit
 # leaves them; every one but ``false`` reads as closed (``link_records.is_closed_entry``).
 X_VALUES = [True, True, "true", 1, "false", False, None]
@@ -183,11 +188,14 @@ def _node_edges(rng: random.Random, label: str) -> List[Edge]:
         if rng.random() < (0.5 if keyless else 0.12):
             edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label == "Indicator" and rng.random() < 0.4:
-        edges.append(Edge(TF, records=[_tf_record(rng)]))
+        edges.append(Edge(TF, records=[_tf_record(rng) for _ in range(rng.randint(1, 2))]))
         if rng.random() < 0.2:
             edges[-1].corrupt = [rng.choice(CORRUPT)]
     if label in ("Malware", "Indicator") and rng.random() < 0.4:
         edges.append(Edge("misp", facts=_facts(rng, K5 if label == "Malware" else K6)))
+    for edge in edges:
+        if rng.random() < (0.25 if edge.facts else 0.05):
+            edge.corrupt_facts = [rng.choice(CORRUPT_FACTS)]
     return edges
 
 
@@ -251,6 +259,9 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
         node.edges = _node_edges(rng, node.label)
         return
     edge = rng.choice(node.edges)
+    if op == "corrupt" and (edge.records is None or rng.random() < 0.3):
+        edge.corrupt_facts = [] if edge.corrupt_facts else [rng.choice(CORRUPT_FACTS)]
+        return
     if op == "facts" or edge.records is None:
         edge.facts = _facts(rng, K5 if node.label == "Malware" else K6) if rng.random() < 0.8 else []
         return
@@ -275,12 +286,9 @@ def _mutate(rng: random.Random, world: World, step: Step) -> None:
 
 def _edge_props(e: Edge) -> Dict[str, Any]:
     """The properties ``link_kinds_model.write_world`` gives an item edge (its entries not of the form included)."""
-    props: Dict[str, Any] = {}
-    if e.records is not None or e.corrupt:
-        props["record_tlps"] = sorted(mdl._entry(x) for x in e.records or []) + list(e.corrupt)
-        props.update({k: v for k, v in mdl.folded(e).items() if v is not None})
-    if e.facts is not None:
-        props["link_facts"] = sorted(link_records.fact_entry(x) for x in e.facts)
+    props = mdl.entry_props(e)
+    if "record_tlps" in props:
+        props.update({k: v for k, v in mdl.folded(e).items() if v is not None}, source_refs=mdl.edge_refs(e))
     return props
 
 
@@ -494,3 +502,80 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     assert all(r.ok for r in hist.build(client)), "the fresh build"
     assert hist.differing(hist.own_links(raw_driver), incremental) == {}, "incremental equals fresh"
     assert sum(len(v) for v in incremental.values()) > 0, "the scenario links something"
+
+
+# --------------------------------------------------------------------------- #
+# No corrupt entry opens a link (2026-12-21, owner decision)
+# --------------------------------------------------------------------------- #
+
+State = Tuple[link_tlp.Kind, str, str, str]  # the kind, the start and end names, the key
+
+
+def _states(node: Any, feed: str, entry: Dict[str, Any]) -> Set[State]:
+    """The keys the record or fact *entry* of *node*'s edge to *feed* states, per pair (names as the kinds read them)."""
+    if "t" in entry:
+        kind = K5 if entry["t"] == K5[0] else K6
+        return {(kind, node.name, entry["k"], ref) for ref in entry["r"] or [entry["f"]]}
+    out: Set[State] = set()
+    families = [entry["mf"]] if entry.get("mf") else []
+    if feed == OTX:
+        families += entry.get("pf") or []
+        for pair in entry.get("pp") or []:
+            family, actor, *p = pair.split("::")
+            out.add((K5, family, actor, f"{OTX}:{p[0]}" if p else OTX))
+    return out | {(K6, node.name, f.lower(), ref) for f in families for ref in entry.get("r") or [feed]}
+
+
+def _as_written(world: World) -> None:
+    """The marks and pairs of the OTX records name pulses of their record only, as the sync writes them."""
+    for e in [e for n in world.of("Indicator") for e in n.edges if e.feed == OTX]:
+        for rec in e.records or []:
+            pids = {pid(r) for r in rec["r"]}
+            rec["sa"] = [x for x in rec.get("sa") or [] if x in pids]
+            rec["pp"] = [x for x in rec.get("pp") or [] if x.count("::") == 1 or x.split("::")[2] in pids]
+
+
+@pytest.mark.parametrize("n", range(SCENARIOS))
+def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, raw_driver, n):
+    """2026-12-21 (owner decision), the rule judged by what it is for and not by the model: in a random world, records and
+    facts are replaced one after another by an entry not of the entry form (their edge keeps its refs). After each build
+    no link reads at a lower level than before or shows a ref, feed or event it did not show. Left out: a pair for
+    which the lost entry stated a key that no other entry of its edge states and D3 does not force (the residual the
+    owner accepted: only the corrupt entry held it)."""
+    rng = random.Random(SEED * 2000 + n)
+    world = _world(rng)
+    _as_written(world)
+    mdl.write_world(raw_driver, world, LABEL)
+    assert all(r.ok for r in hist.build(client))
+    before = hist.own_links(raw_driver)
+    names = {node.name: uuid for uuid, node in world.nodes.items()}
+    for _ in range(6):
+        held = [
+            (node, e, x)
+            for node in world.nodes.values()
+            for e in node.edges
+            for x in [*(e.records or []), *(e.facts or [])]
+        ]
+        node, edge, lost = rng.choice(held)
+        edge.refs = mdl.edge_refs(edge)
+        kept, corrupt = (edge.facts, edge.corrupt_facts) if "t" in lost else (edge.records, edge.corrupt)
+        assert kept is not None
+        kept[:] = [x for x in kept if x is not lost]
+        corrupt.append(rng.choice(CORRUPT_FACTS if "t" in lost else CORRUPT))
+        siblings = [*(edge.records or []), *(edge.facts or [])]
+        own = _states(node, edge.feed, lost) - {s for x in siblings for s in _states(node, edge.feed, x)}
+        alone = {(k, names.get(s), names.get(e)) for k, s, e, key in own if key not in edge.refs or edge.feed != OTX}
+        step = Step()
+        step.nodes.add(node.uuid)
+        _write_step(raw_driver, world, step)
+        assert all(r.ok for r in hist.build(client))
+        after = hist.own_links(raw_driver)
+        for kind, links in after.items():
+            for pair, link in links.items():
+                was = before[kind].get(pair)
+                if (kind, *pair) in alone:
+                    continue
+                assert was is not None and not hist.more_open(link, was), (kind, pair, was, link, lost)
+                rank = [link_tlp.TLP_RANK[link_tlp.level_of(x.get("tlp") or "white")] for x in (was, link)]
+                assert rank[0] <= rank[1], (kind, pair, was, link, lost)
+        before = after

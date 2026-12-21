@@ -334,10 +334,9 @@ class TestFix4CanonicalizationParity:
         src = self._src()
         # Q2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to).
 
-        # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only
-        # (2026-12-20: a CASE in the fold of the records, which also adds a skipped entry's red F assertions).
+        # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only.
         assert src.count("_safe_run_batched(") > 0
-        assert 'CASE WHEN _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> "" THEN [_k6g_c]' in _g9_body()
+        assert ' WHERE _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> ""] AS _k6g_rec ' in _g9_body()
 
     def test_no_bare_tolower_on_attributed_to_or_malware_family_in_match_clauses(self):
         """Regression pin: bare ``toLower(m.attributed_to)`` (without

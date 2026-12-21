@@ -1030,8 +1030,8 @@ BARE_PAIR_CASES = {
 def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(client, raw_driver, case):
     """2026-12-20 (owner decision): a pair without a pulse id is a key without a ref (F ``alienvault_otx``), so D3
     forces nothing for it. Indicator i1's OTX edge holds a kept record and a red one stating a pair; the red one is then
-    replaced by an entry not of the entry form. The pair table gives one more row for each pair without a pulse id
-    that a record of the entry form on that edge states: red, closed, no ref (one red F). *case*: ``a red record
+    replaced by an entry not of the entry form. Each pair without a pulse id that a record of the entry form on that edge
+    states is asserted once more, red. *case*: ``a red record
     lost`` (amber kept: the attribution stays red; before, it fell to amber); ``an open record keeps the pair open``
     (white kept: it still opens the key, 0.4.2.3); ``another pair`` (the lost record stated carbon::turla, no record of
     the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). A pair with
@@ -1082,11 +1082,11 @@ def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(cli
 
 @pytest.mark.parametrize("sibling", [False, True], ids=["no other record", "a record without the pair"])
 def test_a_pair_only_another_indicator_still_states_reads_at_its_level(client, raw_driver, sibling):
-    """A residual the owner decision accepts (2026-12-20), pinned: the red row of the rule above comes only for a pair
-    that a record of the entry form on the skipped entry's own edge states. Indicators i1 and i2 both state
+    """A residual the owner decision accepts (2026-12-20), pinned: the red assertion of the rule above comes only for a
+    pair that a record of the entry form on the skipped entry's own edge states. Indicators i1 and i2 both state
     kazuar::turla without a pulse id (one key, F ``alienvault_otx``): i1 in an amber record, i2 in a red one, alone
     on its OTX edge or beside a white record that states no pair. i2's red record is then replaced by an entry not of
-    the entry form. No record of the form on i2's edge states the pair, so no red row comes; the link stays, since
+    the entry form. No record of the form on i2's edge states the pair, so no red one comes; the link stays, since
     i1's record still states the pair, and reads at that record's level: amber, where it read red. The model gives
     the same rows."""
     world = pair_world()
@@ -1122,3 +1122,34 @@ def test_a_pair_only_another_indicator_still_states_reads_at_its_level(client, r
     assert after.get("tlp") == "amber" and after.get("restricted_refs") == ["amber|alienvault_otx"], after
     check = lc.check_kind(client, K5, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("where", ["m1", "m1, facts only", "i1"])
+def test_a_skipped_fact_raises_a_pair_without_a_pulse_id_as_a_skipped_record_does(client, raw_driver, where):
+    """2026-12-21 (owner decision): one rule for both lists. A pair without a pulse id (kazuar::turla in i1's amber OTX
+    record, F ``alienvault_otx``) reads the OTX edges of the malware, the actor and the indicator. A red fact on the OTX
+    edge of *where* (m1's states the same key, so the link was red) is replaced by an entry not of the entry form: the
+    edge reads red, whether it holds records beside its facts or not, and the link stays or gets red. Before, a skipped
+    fact changed nothing and the link read amber. The model gives the same assertions."""
+    world = pair_world()
+    world.nodes["m1"].edges.append(otx(record("501", "white")))
+    world.nodes["a1"].edges.append(otx(record("502", "white")))
+    world.add("Indicator", "i1", edges=[otx(record("503", "amber", pp=["kazuar::turla"]))])
+    node = where.split(",")[0]
+    edge = world.nodes[node].edges[0]
+    if node == "m1":
+        edge.facts = [fact("ATTRIBUTED_TO", "ThreatActor", "turla", OTX, "red", "52", m="misp_attribute_tag", c=0.5)]
+        if "facts only" in where:
+            edge.records = None
+    build(raw_driver, world)
+    compile_(client, K5)
+    assert own(raw_driver, K5)[("m1", "a1")].get("tlp") == ("red" if node == "m1" else "amber")
+    _wipe(raw_driver)
+    edge.facts, edge.corrupt_facts = None, [BAD_ENTRY]
+    build(raw_driver, world)
+    rows = debug(client, K5)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k5(world, levels(client), load_canonical_reference()))
+    assert "red" in {a["level"] for a in rows[("m1", "a1")]["assertions"]}
+    compile_(client, K5)
+    link = own(raw_driver, K5)[("m1", "a1")]
+    assert link.get("tlp") == "red" and link.get("restricted_refs") == ["red|alienvault_otx"], link

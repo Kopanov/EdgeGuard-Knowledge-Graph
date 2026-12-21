@@ -261,39 +261,15 @@ class _SkippedClient(_Client):
         if query != lk.PAIR_TABLE_QUERY:
             return super().run_strict(query, params)
         self.sent.append(query)
-        base = {"rec": "9/1", "e": "72", "l": "amber", "r": [], "x": False, "has_report": False, "report_events": []}
-        return [
-            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True},
-            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True, "rec": "9/2"},
-            {**base, "malware": "m", "actor": "a", "indicator": "i2", "pid": None, "skipped": False},
-            {**base, "malware": "m", "actor": "b", "indicator": "i1", "pid": "p9", "skipped": True, "r": ["x:p9"]},
-            {**base, "malware": "n", "actor": "a", "indicator": "i3", "pid": None},
-        ]
+        return [{"malware": "m", "actor": "a", "indicator": f"i{x}", "skipped": x} for x in (True, False, None)]
 
 
-def test_a_pair_without_a_pulse_id_beside_a_skipped_entry_gets_one_red_row(monkeypatch):
-    """2026-12-20 (owner decision): a pair without a pulse id that a record of the entry form states on an indicator's
-    OTX edge holding a skipped entry gets one more row, red and closed, with no ref and no event: once per malware,
-    actor and indicator (two records of one edge stating it give one), never for a pair with a pulse id (a report ref,
-    D3) or a pair from an edge without a skipped entry (``skipped`` false or absent)."""
+def test_the_pair_table_s_rows_say_whether_their_edge_holds_a_skipped_entry(monkeypatch):
+    """2026-12-21 (owner decision): g2d asserts a pair without a pulse id once more, red, when its row's indicator OTX
+    edge holds an entry the read skips; the row carries that (false when the read does not say so)."""
     monkeypatch.setattr(lk, "_actor_reference", lambda: None)
-    out = lk.read_k5_params(_SkippedClient())["k5_pairs"]
-    lost = [r for rows in out.values() for r in rows if r["rec"] is None]
-    assert [(r["a"], r["i"]) for r in out["m"] if r["rec"] is None] == [("a", "i1")]
-    (row,) = lost
-    assert row == {
-        "a": "a",
-        "i": "i1",
-        "pid": None,
-        "rec": None,
-        "e": None,
-        "l": link_tlp.MALFORMED_REF_LEVEL,
-        "r": [],
-        "x": True,
-        "has_report": False,
-        "report_events": [],
-    }
-    assert len(out["m"]) == 5 and len(out["n"]) == 1
+    rows = lk.read_k5_params(_SkippedClient())["k5_pairs"]["m"]
+    assert {r["i"]: r["skipped"] for r in rows} == {"iTrue": True, "iFalse": False, "iNone": False}
 
 
 @pytest.mark.parametrize("which", ["REPORTS_ACTOR", "fromJsonMap(t).sa", "merged_from", "rec.pp"])
@@ -471,7 +447,7 @@ def test_the_report_join_reads_the_start_records_once_and_filters_the_end_entrie
     assert collect < records < unwind
     assert _parses_of_kept_entries(text) == 2, "one parse for the start node, one for the end node"
     kept = link_records.cypher_entries_of_form("_tee.sf.record_tlps", "_teq", link_records.RECORD_TLPS)
-    assert f"[_tek IN [{kept}] | [_tet IN [_tey IN _tek WHERE _tey CONTAINS _tref] | " in text
+    assert f"[_tek IN [{kept}] | " in text and "[_tet IN [_tey IN _tek WHERE _tey CONTAINS _tref] | " in text
     assert "_tny CONTAINS" not in text, "the start node's entries are not filtered by the ref"
 
 
