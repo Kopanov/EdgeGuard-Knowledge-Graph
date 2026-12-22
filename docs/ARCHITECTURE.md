@@ -259,7 +259,7 @@ When data is pushed to MISP, it gets tagged with:
 | `USES_TECHNIQUE` | Indicator → Technique | Report — the OTX report the indicator came from lists the technique (not that the indicator executed it): pulse `attack_ids` inherited by each indicator of the pulse → `build_relationships.py` (`match_type='otx_attack_ids'`, 0.6, the confidence of every link from a pulse's ATT&CK ids). |
 | `ATTRIBUTED_TO` | Malware → ThreatActor | The link compiler, from the records: an OTX report that links both, the pulse pairs the indicators carry, and the malware's threat-actor tag facts (`otx_pulse` 0.6, `misp_attribute_tag`), only from a pulse whose actors are one actor; written at the sync's settle and in `build_relationships.py` step 2d. No attribution is derived from whole-event co-occurrence. Actor/malware `aliases` survive the MISP round-trip via `alias:` tags. The exact match of a malware's own `attributed_to` claim against an actor's `name` or `aliases` (`match_type='exact'`, 1.0, step 2) writes nothing: no collector, sync path or merge writes `Malware.attributed_to`, so the step runs no query. |
 | `INDICATES` | Indicator → Malware | The link compiler, from the records: an OTX report that links both and the pulse families of the indicator's OTX records (`otx_pulse`, 0.6), the family label of each record (`malware_family`, 0.8) and the indicator's malware tag facts; written at the sync's settle and in `build_relationships.py` step 2d. No query links by whole-event `misp_event_ids[]` co-occurrence. |
-| `INDICATES` | Indicator → CVE | The link compiler, from an OTX report that links both (`match_type='otx_pulse'`, 0.6, no cap on a report's indicators or CVEs; the pulse in `r.source_refs[]`), at the sync's settle and in `build_relationships.py` step 2d. "Named in the same report", not an exploitation claim; the `CVE` node is matched by `cve_id`, never created by the link. |
+| `INDICATES` | Indicator → CVE | The link compiler, from an OTX report that links both, or that links the CVE while the indicator's own OTX record cites it (OTX takes an IPv4 address off a report's list after about 30 days) (`match_type='otx_pulse'`, 0.6, no cap on a report's indicators or CVEs; the pulse in `r.source_refs[]`), at the sync's settle and in `build_relationships.py` step 2d. "Named in the same report", not an exploitation claim; the `CVE` node is matched by `cve_id`, never created by the link. |
 | `EXPLOITS` | Indicator → CVE/Vulnerability; ThreatActor / Malware → CVE | Indicator tagged with matching `cve_id` (`match_type='cve_tag'`, 1.0; no collector writes such a tag); never derived from event co-membership or a shared report. Actor and malware links come only from curated packages (the package's curated label, 0.85, on the link a claim creates; MATCH on existing nodes; each claim's level, the package's TLP level, in `r.claim_tlps`, and `r.tlp` the least level of the link's assertions, null for white or clear). |
 | `IN_TACTIC` | Technique → Tactic | MITRE ATT&CK tactic phases |
 | `SUBTECHNIQUE_OF` | Technique → Technique | Sub-technique → parent technique (MITRE dotted id) |
@@ -536,10 +536,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-22_
 
 ## History
 
+- 2026-12-22 — `INDICATES` Indicator → CVE also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.
 - 2026-12-19 — Link compiler (S2c): `ATTRIBUTED_TO` and both `INDICATES` kinds are written by the link compiler from the records, at the sync's settle and in build step 2d; the sync no longer writes report-scoped rows (no per-pulse caps), and steps 9 and 9b are compiled in step 2d (their slots only log).
 - 2026-12-19 — `SOURCED_FROM`: the row names `record_tlps`, `link_facts` and `tlp`, the entries an item edge's lists follow, and the curated claim edge. Relationship lists: only the links the sync and the relationship build add to grow as sets; report and campaign links replace theirs, and `misp_event_ids` on a link built from records holds open events only.
 - 2026-11-30 — OTX node lists: a node's `reported_techniques` and `pulse_ids` come from the open OTX reports that name it (build step 1c); the sync no longer writes them. The post-sync diagram names step 1c.

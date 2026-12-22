@@ -33,7 +33,8 @@ graph links to the indicator as named in the same OTX report: an alert built wit
 shows CVEs when the graph links the selected indicator to such a CVE (`INDICATES`, `otx_pulse`), and
 `cves: []` with `cves_found: 0` otherwise. The link compiler writes the link from the OTX report's
 links, for every indicator and CVE the report names and the graph holds, at the end of the sync that
-wrote their records and in build step 2d; an indicator of a pulse that lists CVEs has no such link
+wrote their records and in build step 2d; an indicator the report no longer lists keeps the link
+while its own record cites the report. An indicator of a pulse that lists CVEs has no such link
 while the pulse's report node is missing or the link has not been compiled yet
 ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#relationship-types)).
 A same-report CVE says that one report names the indicator and the CVE, not that the indicator
@@ -348,10 +349,11 @@ lines were written, how many keys were skipped (URL and IPv6 keys contain `:`) a
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-22_
 
 ## History
 
+- 2026-12-22 — The same-report CVE of an alert: an indicator its OTX report no longer lists keeps the link while its own record cites the report.
 - 2026-12-19 — The same-report CVE of an alert: the link compiler writes the link from the OTX report's links (the per-pulse caps of the sync are gone; link compiler S2c).
 - 2026-12-19 — The STIX step lists `report` as an export object type, with its identifier forms.
 - 2026-11-29 — Open links only: a link's `tlp` is the least level of its assertions, so a link that an open record or claim also asserts counts (a restricted curated claim set its level on the link).

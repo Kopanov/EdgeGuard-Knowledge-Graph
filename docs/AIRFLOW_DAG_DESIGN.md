@@ -307,7 +307,7 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 |-------------|--------|-------------------------|
 | `(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both, the pulse pairs the indicators' OTX records carry (only from a pulse whose actors are one actor), and the malware's threat-actor tag facts | **0.6** (`otx_pulse`) / the attribute's confidence (`misp_attribute_tag`) |
 | `(Indicator)-[:INDICATES]->(Malware)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both and the pulse families of the indicator's OTX records (`otx_pulse`), the family label of each of its records (`malware_family`, Q9), its malware tag facts; there is no whole-event `misp_event_ids[]` co-occurrence query | **0.6** (`otx_pulse`) / **0.8** (`malware_family`) |
-| `(Indicator)-[:INDICATES]->(CVE)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links the indicator and the CVE, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_pulse'` |
+| `(Indicator)-[:INDICATES]->(CVE)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links the indicator and the CVE, or that links the CVE while the indicator's own OTX record cites it, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_pulse'` |
 | `(Indicator)-[:EXPLOITS]->(CVE\|Vulnerability)` | Indicator `cve_id` matches node `cve_id` | **1.0**, `match_type='cve_tag'` |
 | `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)` | `t.mitre_id IN a.uses_techniques` — **explicit STIX from MITRE bundle** (Q5); also one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and `REPORTS_TECHNIQUE`, Q5b) | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
 | `(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN m.uses_techniques` — **same STIX `uses` rows** (malware → attack-pattern) | **0.95** (`match_type='mitre_explicit'`) |
@@ -517,10 +517,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-21_
+_Last updated: 2026-12-22_
 
 ## History
 
+- 2026-12-22 — The relationship table: `(Indicator)-[:INDICATES]->(CVE)` also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.
 - 2026-12-21 — The limit of the baseline's `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12). `run_enrichment_jobs` fails without a retry when the link compile after a merge failed.
 - 2026-12-19 — Link compiler (S2c): the sync no longer writes report-scoped relationship rows; the settle inside the sync task and `build_relationships` step 2d compile `ATTRIBUTED_TO` and both `INDICATES` kinds from the records (the relationship table names step 2d for all three).
 - 2026-11-30 — `EMPLOYS_TECHNIQUE` (Q5b): from the report links of one OTX report, not from `a.reported_techniques`.
