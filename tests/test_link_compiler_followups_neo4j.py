@@ -127,11 +127,11 @@ def _malformed_edge(driver, uuid: str, feed: str = OTX) -> None:
 def test_k5_per_pass_reads_skip_a_malformed_entry(client, raw_driver, caplog):
     """Follow-up (b): the several-actor marks and the pair table read past an entry they cannot parse (counted, a
     WARNING with counts only) and still give the rows of the well-formed entries. The pulses of an Indicator OTX edge
-    that holds such an entry count as naming several actors (2026-12-19, S2c, owner decision): W, the pulse of i1's
-    edge, joins A2 there."""
+    that holds such an entry may name several actors (2026-12-21, owner decision): W, the pulse of i1's edge, is
+    doubtful; A2, which i2's well-formed entry marks, names several and is not."""
     world = k57t.pair_world()
     world.report(W, "white", ["501"])
-    # The pair names pulse A, which is not on i1's edge: the corrupt edge makes W several-actor, not A.
+    # The pair names pulse A, which is not on i1's edge: the corrupt edge makes W doubtful, not A.
     world.add("Indicator", "i1", edges=[k57t.otx(record("72", "white", [W], pp=[f"kazuar::turla::{pid(A)}"]))])
     world.add("Indicator", "i2", edges=[k57t.otx(record("73", "white", [A2], sa=[pid(A2)]))])
     build(raw_driver, world)
@@ -140,9 +140,9 @@ def test_k5_per_pass_reads_skip_a_malformed_entry(client, raw_driver, caplog):
     before = _counted(K5)
     caplog.set_level(logging.WARNING, logger="link_tlp")
     values = link_kinds.read_k5_params(client)
-    assert sorted(values["k5_several_refs"]) == sorted([A2, W]), "the well-formed mark, and the corrupt edge's pulse"
+    assert (values["k5_several_refs"], values["k5_doubtful_refs"]) == ([A2], [W])
     ((row,),) = values["k5_pairs"].values()
-    assert row["pid"] == pid(A)
+    assert row["pid"] == pid(A) and row["doubtful"] is False
     assert _counted(K5) == before + 4, "two entries, each skipped by the two reads"
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED] ATTRIBUTED_TO" in r.getMessage()]
     assert len(lines) == 2 and all(": 2 record or fact entries skipped" in x for x in lines), lines

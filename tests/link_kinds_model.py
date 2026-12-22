@@ -369,8 +369,7 @@ def report_join(
 def several_refs(world: World, reference: Any) -> List[str]:
     """The refs of the OTX pulses that name several actors: the actors the reports and the actors' OTX edges name
     (the edge's ``source_refs``: the fold of its entries, ``edge_refs``; judged with *reference*), and the ``sa``
-    marks of every Indicator OTX record; the pulses of an Indicator OTX edge with an entry the compiler skips count as
-    marked (D3, 2026-12-19, S2c)."""
+    marks of every Indicator OTX record."""
     names: Dict[str, set] = {}
     for rp in world.reports.values():
         if rp.ref.startswith(OTX_REPORT_REF_PREFIX):
@@ -392,15 +391,14 @@ def several_refs(world: World, reference: Any) -> List[str]:
         for x in e.records
         for m in x.get("sa") or []
     ]
-    marks += [
-        pid(r)
-        for i in world.of("Indicator")
-        for e in i.edges
-        if e.feed == OTX and skips_entries(e)
-        for r in edge_refs(e)
-        if str(r).startswith(OTX_REPORT_REF_PREFIX)
-    ]
     return [OTX_REPORT_REF_PREFIX + p for p in several_actor_reports(rows, marks, reference)]
+
+
+def doubtful_refs(world: World, several: Iterable[str]) -> List[str]:
+    """The refs of the OTX pulses that may name several actors (2026-12-21, owner decision): those of an Indicator OTX
+    edge with an entry the compiler skips, but the ones of *several*."""
+    edges = [e for i in world.of("Indicator") for e in i.edges if e.feed == OTX and skips_entries(e)]
+    return sorted({r for e in edges for r in edge_refs(e) if r.startswith(OTX_REPORT_REF_PREFIX)} - set(several))
 
 
 def otx_pids(node: Node) -> List[str]:
@@ -410,12 +408,15 @@ def otx_pids(node: Node) -> List[str]:
     ]
 
 
-def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
+def pair_table(
+    world: World, reference: Any, several: Iterable[str], doubtful: Iterable[str] = ()
+) -> Dict[str, List[Dict[str, Any]]]:
     """The pair table (0.5.5) keyed by the malware's uuid: one row per ``pp`` entry of every Indicator OTX record,
     after the name resolution (no software ids or folded names in these fixtures: a family is found by its name) and
     the several-actor filter (a bare pair by the pulses both nodes' OTX records cite, ``otx_pids``). ``skipped``: the
-    row's Indicator OTX edge holds an entry the compiler skips (``skips_entries``)."""
-    sev = {pid(r) for r in several}
+    row's Indicator OTX edge holds an entry the compiler skips (``skips_entries``). ``doubt``: every pulse of the row
+    names several actors or may (*doubtful*)."""
+    sev, maybe = {pid(r) for r in several}, {pid(r) for r in doubtful}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     canonical = canonical_actor_names(reference)
     malware = {n.name: n for n in world.of("Malware")}
@@ -434,15 +435,13 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                     p = parts[2].strip() if len(parts) == 3 and parts[2].strip() else None
                     if not fam or not aname or fam in placeholders or aname in placeholders:
                         continue
-                    if p is not None and p in sev:
-                        continue
                     m = malware.get(fam)
                     a = actors.get(aname) or actors.get(canonical.get(aname, aname))
                     if m is None or a is None:
                         continue
                     # 2026-12-19 (S2c, follow-up e): the pulses both nodes' OTX records cite, not their pulse_ids.
-                    shared = [x for x in otx_pids(m) if x in otx_pids(a)]
-                    if p is None and shared and all(x in sev for x in shared):
+                    pulses = {p} if p else set(otx_pids(m)) & set(otx_pids(a))
+                    if pulses and pulses <= sev:
                         continue
                     rp = world.reports.get(OTX_REPORT_REF_PREFIX + p) if p else None
                     out.setdefault(m.uuid, []).append(
@@ -456,6 +455,7 @@ def pair_table(world: World, reference: Any, several: Iterable[str]) -> Dict[str
                             "has_report": rp is not None,
                             "report_events": [str(v) for v in rp.events] if rp else [],
                             "skipped": skips_entries(e),
+                            "doubt": bool(pulses) and pulses <= sev | maybe,
                         }
                     )
     return out
@@ -466,7 +466,8 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
     report's events or the record's, ``stated`` when above white and a report states the pair with the ref; a row
     without a pid is F at the strictest of the carrying record (``l``, its refs' map levels, amber when closed) and
     the two nodes' OTX record levels (``l``, amber when closed), with the events both nodes' OTX records share; one whose
-    indicator's edge holds an entry the compiler skips is asserted once more, red (``asserted``)."""
+    indicator's edge holds an entry the compiler skips is asserted once more, red (``asserted``). ``doubt`` as the row's
+    (``settled_doubt``)."""
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for m_uuid, rows in pairs.items():
         m_node = world.nodes[m_uuid]
@@ -487,7 +488,7 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
                     rp.ref for rp in world.reports.values() if m_uuid in rp.links and a_node.uuid in rp.links
                 }
                 stated = link_tlp.TLP_RANK[TLP_LEVELS[level]] > 1 and key in stated_refs
-                _add(out, m_uuid, a_node.uuid, _a("g2d", "R", key, level, events, stated))
+                x = _a("g2d", "R", key, level, events, stated)
             else:
                 mr, ar = records_of(m_node, OTX), records_of(a_node, OTX)
                 ords = [lo] + [levels.map_ord(s, lo) for s in row["r"] if link_tlp.is_report_ref(s)]
@@ -495,7 +496,8 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
                 ords += [max(ord_of(c["l"]), AMBER) if c["x"] else ord_of(c["l"]) for c in mr + ar]
                 a_events = {v for c in ar for v in c["es"]}
                 events = sorted({v for c in mr for v in c["es"] if v in a_events})
-                _add(out, m_uuid, a_node.uuid, _a("g2d", "F", OTX, max(ords), events, False))
+                x = _a("g2d", "F", OTX, max(ords), events, False)
+            _add(out, m_uuid, a_node.uuid, {**x, "doubt": row["doubt"]})
     return out
 
 
@@ -538,17 +540,28 @@ def facts(
     return out
 
 
+def settled_doubt(xs: Iterable[Mapping[str, Any]], doubtful: Iterable[str]) -> List[Dict[str, Any]]:
+    """The assertions *xs* of one pair (2026-12-21, owner decision): one of a pulse that may name several actors (its
+    key in *doubtful*, or a pair-table row that says so, ``doubt``) reads red; none when they all are."""
+    maybe = set(doubtful)
+    judged = [(x, x.get("doubt") or x["key"] in maybe) for x in xs]
+    if all(doubt for _x, doubt in judged):
+        return []
+    return [{**x, "level": link_tlp.MALFORMED_REF_LEVEL} if doubt else dict(x) for x, doubt in judged]
+
+
 def k5(world: World, levels: Levels, reference: Any) -> Dict[Pair, List[Dict[str, Any]]]:
     several = several_refs(world, reference)
+    doubtful = doubtful_refs(world, several)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for part in (
         report_join(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
-        g2d(world, levels, pair_table(world, reference, several)),
+        g2d(world, levels, pair_table(world, reference, several, doubtful)),
         facts(world, ("ATTRIBUTED_TO", "Malware", "ThreatActor"), levels, several),
     ):
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)
-    return out
+    return {pair: kept for pair, xs in out.items() if (kept := settled_doubt(xs, doubtful))}
 
 
 def k7(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:

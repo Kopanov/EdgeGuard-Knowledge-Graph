@@ -24,6 +24,11 @@ report and tag rows and build steps 2d, 9 and 9b are gone.
   several actors (``$k5_several_refs``) asserts nothing (2026-12-19, S2c, owner decision: such a pulse gives no
   attribution from any source, a hand-added tag included; an analyst states one with a curated claim).
 
+A pulse that may name several actors (``$k5_doubtful_refs``: an indicator's OTX edge citing it holds a corrupt entry,
+which may hide a mark, and nothing readable marks it; 2026-12-21, owner decision) makes its assertion, in each of the
+three generators, ``doubtful`` (``link_compiler.Generator``): red, and no attribution of its own. So a corrupt entry
+gives no attribution, and an attribution another pulse states never opens because a doubtful pulse stated it too.
+
 The settle visits the whole of K5 whenever its run touched an OTX input of the kind (an OTX indicator, actor or
 malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decision).
 
@@ -279,19 +284,24 @@ def _events(expr: str, p: str) -> str:
     return f"[{p}v IN {native_as_list(expr)} WHERE {p}v IS NOT NULL | toString({p}v)]"
 
 
-def _assertion(g: str, kind: str, key: str, level_pos: str, events: str, stated: str, rec: str) -> str:
-    """Cypher map: one OTX-pulse assertion (0.3) at the level position *level_pos*."""
+def _assertion(
+    g: str, kind: str, key: str, level_pos: str, events: str, stated: str, rec: str, doubtful: Optional[str] = None
+) -> str:
+    """Cypher map: one OTX-pulse assertion (0.3) at the level position *level_pos*; *doubtful*: a Cypher boolean
+    (``link_compiler.Generator``)."""
+    doubt = f", doubtful: {doubtful}" if doubtful else ""
     return (
         f'{{g: "{g}", kind: {kind}, feed: "{OTX}", key: {key}, level: {_LEVELS}[{level_pos}], events: {events}, '
-        f'label: "{OTX_PULSE_LABEL}", conf: {OTX_PULSE_CONF}, cited: [], stated: {stated}, rec: {rec}}}'
+        f'label: "{OTX_PULSE_LABEL}", conf: {OTX_PULSE_CONF}, cited: [], stated: {stated}, rec: {rec}{doubt}}}'
     )
 
 
-def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> str:
+def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None, doubtful: Optional[str] = None) -> str:
     """The report join of *kind* (0.5.3, 0.5.4): one R assertion per OTX report that links both ends through
     EdgeGuard's report links, expanded from the bound start node (no ``record_ref`` seek, 0.6.2.4). Its level is the
     ref's map level raised by the records on either end that carry the ref; its events are the report node's.
-    *exclude*: a parameter list of refs left out (the several-actor set of K5).
+    *exclude*: a parameter list of refs left out (the several-actor set of K5); *doubtful*: one of refs whose assertion
+    is doubtful (2026-12-21).
 
     2026-12-19 (S2c, follow-up h): the start node's records that carry a ref are read once per start node that has a
     joined report (not once per joined row), and the end node's are parsed only for the entries whose text holds the
@@ -315,7 +325,16 @@ def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> 
         f"WITH n, e, {ns}, {rp}, toString({rp}.record_ref) AS {ref} {skip}"
         f"WITH n, e, {rp}, {ref}, {map_level} AS {m_ord}, {carriers} AS {p}cs "
         f"RETURN e, "
-        + _assertion("report_join", '"R"', ref, level, _events(f"{rp}.misp_event_ids", p + "ev"), "true", ref)
+        + _assertion(
+            "report_join",
+            '"R"',
+            ref,
+            level,
+            _events(f"{rp}.misp_event_ids", p + "ev"),
+            "true",
+            ref,
+            f"{ref} IN {doubtful}" if doubtful else None,
+        )
         + " AS a"
     )
 
@@ -324,14 +343,15 @@ def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> 
 # K5 ATTRIBUTED_TO Malware -> ThreatActor
 # --------------------------------------------------------------------------- #
 
-K5_PARAMS = ("k5_pairs", "k5_several_refs")
+K5_PARAMS = ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
 
 
 def _g2d_body() -> str:
     """g2d (0.5.5): the pair table's rows of the start malware, each the actor's element id, the pid or null, and the
     carrying record (``l``, ``r``, ``x``, ``e``, ``rec``), with whether the pid has a report node and its events. A row
     without a pid whose indicator's OTX edge holds an entry the read skips (``skipped``) is asserted once more, red
-    (``_asserted``; a pid is a report ref, D3)."""
+    (``_asserted``; a pid is a report ref, D3). A row of pulses that may name several actors (``doubtful``) makes its
+    assertion doubtful."""
     each, row, key, lo = "_k5p_each", "_k5p_row", "_k5p_key", "_k5p_lo"
     m_ord = (
         f"CASE WHEN $link_levels[{key}] IS NOT NULL THEN {level_ord(f'$link_levels[{key}]', '_k5p_ml')} "
@@ -371,24 +391,28 @@ def _g2d_body() -> str:
         "RETURN e, CASE WHEN "
         + key
         + " IS NULL THEN "
-        + _assertion("g2d", '"F"', f'"{OTX}"', bare_level, shared, "false", f"{row}.rec")
+        + _assertion("g2d", '"F"', f'"{OTX}"', bare_level, shared, "false", f"{row}.rec", f"{row}.doubtful")
         + " ELSE "
-        + _assertion("g2d", '"R"', key, "_k5p_pos", events, stated, f"{row}.rec")
+        + _assertion("g2d", '"R"', key, "_k5p_pos", events, stated, f"{row}.rec", f"{row}.doubtful")
         + " END AS a"
     )
 
 
-def _facts_body(p: str, end_label: str, end_match: str, exclude: Optional[str] = None) -> str:
+def _facts_body(
+    p: str, end_label: str, end_match: str, exclude: Optional[str] = None, doubtful: Optional[str] = None
+) -> str:
     """The tag facts of the start node (0.5.3): its ``link_facts`` entries on every ``SOURCED_FROM`` edge whose
     ``t`` is the kind's type (``$link_type``) and ``to`` is *end_label*, the end node matched by *end_match* (the
     fact as ``{p}f``). One assertion per ref (R for a report ref, at the R level of 0.5.3 with the fact's level as
     the record's; C for a curated claim), else one keyed by the fact's feed, at the fact's level; the fact's event,
     label, confidence and cited ids; never ``stated``. *exclude* (a list parameter, K5's ``$k5_several_refs``;
     2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing).
+    *doubtful* (K5's ``$k5_doubtful_refs``; 2026-12-21): the assertion of a ref in it is doubtful.
     A key of a fact whose edge holds an entry the read skips, in either list, is asserted once more, red, unless it is a
     report ref of the edge's own feed (``_asserted``, D3)."""
     f, ref, isr, feed, lost, each = f"{p}f", f"{p}k", f"{p}isr", f"{p}fd", f"{p}b", f"{p}each"
     drop = f"WITH * WHERE {ref} IS NULL OR NOT {ref} IN {exclude} " if exclude else ""
+    doubt = f", doubtful: {ref} IN {doubtful}" if doubtful else ""
     is_r = f'({ref} IS NOT NULL AND {f}.q <> "C" AND {is_report_ref(ref, p + "q")})'
     r_level = _raised(f, ref, _map_ord(ref, level_ord(f + ".l", p + "fo"), p + "mo"), p + "r")
     return (
@@ -408,13 +432,14 @@ def _facts_body(p: str, end_label: str, end_match: str, exclude: Optional[str] =
         f'kind: CASE WHEN {f}.q = "C" THEN "C" WHEN {isr} THEN "R" ELSE "F" END, feed: {f}.f, '
         f"key: coalesce({ref}, {f}.f), "
         f"level: {_LEVELS}[CASE WHEN {isr} THEN {r_level} ELSE {level_ord(f + '.l', p + 'fl')} END], "
-        f"events: [{f}.e], label: {f}.m, conf: {f}.c, cited: coalesce({f}.ci, []), stated: false, rec: {f}.a}} AS a"
+        f"events: [{f}.e], label: {f}.m, conf: {f}.c, cited: coalesce({f}.ci, []), stated: false, rec: {f}.a{doubt}}} "
+        "AS a"
     )
 
 
 K5_REPORT_JOIN = lc.Generator(
     gid="report_join",
-    body=_report_join(K5, "_k5j_", exclude="$k5_several_refs"),
+    body=_report_join(K5, "_k5j_", exclude="$k5_several_refs", doubtful="$k5_doubtful_refs"),
     starts=(
         "MATCH (n:Malware)<-[_k5js:REPORTS_MALWARE]-(:ThreatReport) WHERE _k5js.edgeguard_managed = true "
         "RETURN DISTINCT n"
@@ -433,7 +458,8 @@ K5_REPORT_JOIN = lc.Generator(
         ),
         lc.Reads(
             "Indicator",
-            "the sa marks of its OTX records (the several-actor set, 0.5.5)",
+            "the sa marks of its OTX records (the several-actor set, 0.5.5), and the pulses of its OTX edge when the "
+            "edge holds an entry a read skips (the doubtful set)",
             lookup="several-actor set: the REPORTS_MALWARE ends of the reports of the affected pids",
         ),
     ),
@@ -449,7 +475,7 @@ K5_G2D = lc.Generator(
         lc.Reads(
             "Indicator",
             "the pp and sa of its OTX records (the pair table, 0.5.5), and whether its OTX edge holds an entry a read "
-            "skips (a pair without a pulse id is then asserted red too)",
+            "skips (a pair without a pulse id is then asserted red too, and the edge's pulses are doubtful)",
             lookup="pair table: the malware of the indicator's rows",
         ),
         lc.Reads(
@@ -481,6 +507,7 @@ K5_FACTS = lc.Generator(
         "ThreatActor",
         "(e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])",
         exclude="$k5_several_refs",
+        doubtful="$k5_doubtful_refs",
     ),
     starts=("MATCH (n:Malware)-[_k5fs:SOURCED_FROM]->(:Source) WHERE _k5fs.link_facts IS NOT NULL RETURN DISTINCT n"),
     reads=(
@@ -493,7 +520,8 @@ K5_FACTS = lc.Generator(
         ),
         lc.Reads(
             "Indicator",
-            "the sa marks of its OTX records (the several-actor set, 0.5.5: a ref of such a pulse asserts nothing)",
+            "the sa marks of its OTX records (the several-actor set, 0.5.5: a ref of such a pulse asserts nothing), and "
+            "the pulses of its OTX edge when the edge holds an entry a read skips (a ref of one is doubtful)",
             lookup="several-actor set: the whole kind when the run touched an OTX input",
         ),
     ),
@@ -514,6 +542,8 @@ K5_FACTS = lc.Generator(
 # the owner's accepted follow-up e): the pulses both nodes cite are the refs of their OTX records (each OTX item edge's
 # ``source_refs``, the sync's fold of its entries' ``r``; the refs of an edge written before S1), no longer the node
 # lists ``pulse_ids`` the build's step 1c writes from the open reports, so the settle and the build read one input.
+# 2026-12-21 (owner decision): a pair whose pulses all name several actors or may (``$doubtful``), and do not all name
+# several, is kept as a ``doubtful`` row: its assertion reads red and states no attribution alone.
 # Per row: the malware's, the actor's and the carrying indicator's element ids, the pid, the carrying record, and
 # whether the pid has a report node with its events. Read once per pass (a read with a ``record_ref`` lookup per pid
 # row: it is not a batch statement).
@@ -529,9 +559,9 @@ def _otx_refs(node: str, p: str) -> str:
 def pair_table_query() -> str:
     """``PAIR_TABLE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c), and per
     row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form, in either list (``_skips``;
-    owner decision: g2d asserts a pair without a pulse id of such an edge once more, red). 2026-12-21: every row carries
-    ``malformed``, the ``record_tlps`` entries of another form the read skipped; one row without a pair when there is
-    none."""
+    owner decision: g2d asserts a pair without a pulse id of such an edge once more, red) and ``doubtful`` (every pulse
+    of the pair names several actors or is in ``$doubtful``; 2026-12-21). 2026-12-21: every row carries ``malformed``,
+    the ``record_tlps`` entries of another form the read skipped; one row without a pair when there is none."""
     return (
         "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
         f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_pe', RECORD_TLPS)} AS kept "
@@ -548,7 +578,6 @@ def pair_table_query() -> str:
         'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
         "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, skipped, rec, fname, aname, pid "
         'WHERE fname <> "" AND aname <> "" AND NOT fname IN $placeholders AND NOT aname IN $placeholders '
-        "AND (pid IS NULL OR NOT pid IN $several) "
         "MATCH (m:Malware {name: fname}) "
         "OPTIONAL MATCH (named:ThreatActor {name: aname}) "
         "OPTIONAL MATCH (canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
@@ -557,16 +586,16 @@ def pair_table_query() -> str:
         + _otx_refs("m", "_ptm")
         + " WHERE p IN "
         + _otx_refs("a", "_pta")
-        + "] ELSE [] END AS shared "
-        "WHERE pid IS NOT NULL OR size(shared) = 0 OR any(p IN shared WHERE NOT p IN $several) "
+        + "] ELSE [pid] END AS pulses WHERE size(pulses) = 0 OR any(p IN pulses WHERE NOT p IN $several) "
         "OPTIONAL MATCH (rp:ThreatReport {record_ref: $prefix + pid}) "
         "RETURN elementId(m) AS malware, elementId(a) AS actor, i AS indicator, pid, rec.a AS rec, "
         "rec.e AS e, rec.l AS l, rec.r AS r, "
         f"{cypher_entry_closed('rec')} AS x, rp IS NOT NULL AS has_report, "
         "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
         + native_as_list("rp.misp_event_ids")
-        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped } "
-        "RETURN malware, actor, indicator, pid, rec, e, l, r, x, has_report, report_events, skipped, malformed"
+        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped, "
+        "size(pulses) > 0 AND all(p IN pulses WHERE p IN $several OR p IN $doubtful) AS doubtful } "
+        "RETURN malware, actor, indicator, pid, rec, e, l, r, x, has_report, report_events, skipped, doubtful, malformed"
     )
 
 
@@ -611,17 +640,16 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     """K5's per-run values (0.5.5), read once per pass: ``k5_several_refs``, the refs of the OTX pulses that name
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
     ``REPORT_ACTORS_QUERY``, and the ``sa`` marks of every Indicator OTX record entry at any level,
-    ``INDICATOR_MARKED_RECORDS_QUERY``; the pulses of an Indicator OTX edge that holds an entry not of the entry form
-    (``link_records.has_entry_form``, whether or not it parses) count as marked, 2026-12-19, S2c, owner decision),
-    and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a
-    map from the malware's element id to its rows. Raises when a read fails, the canonical reference's included (a
-    plan-pass failure, 0.8)."""
+    ``INDICATOR_MARKED_RECORDS_QUERY``), ``k5_doubtful_refs``, the refs of the other pulses of the Indicator OTX edges
+    that hold an entry not of the entry form (``link_records.has_entry_form``, whether or not it parses), which may hide
+    a mark (owner decision 2026-12-21: a doubtful pulse gives no attribution of its own and reads red in one another
+    pulse states), and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a map from the malware's element id to its
+    rows. Raises when a read fails, the canonical reference's included (a plan-pass failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
-    # The marks read reads the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
-    # entry not of the entry form counts its pulses as naming several actors).
     marked = dict(entry_rows(client, K5, INDICATOR_MARKED_RECORDS_QUERY, {})[0])
     several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
+    doubtful = sorted(set(marked.get("doubtful") or []) - set(several))
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
     )
@@ -633,6 +661,7 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
             "otx": OTX,
             "prefix": OTX_REPORT_REF_PREFIX,
             "several": several,
+            "doubtful": doubtful,
             "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
             "canonical_actor_names": canonical_actor_names(reference),
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
@@ -657,18 +686,24 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
                 "has_report": row.get("has_report") is True,
                 "report_events": list(row.get("report_events") or []),
                 "skipped": row.get("skipped") is True,
+                "doubtful": row.get("doubtful") is True,
             }
         )
     logger.info(
-        "[LINK-COMPILE] ATTRIBUTED_TO: %d pulse(s) name several actors (%d marked on %d indicator(s)); "
-        "pair table %d row(s) over %d malware",
+        "[LINK-COMPILE] ATTRIBUTED_TO: %d pulse(s) name several actors (%d marked on %d indicator(s)), %d may "
+        "(a corrupt entry); pair table %d row(s) over %d malware",
         len(several),
         len(marked.get("pulses") or []),
         int(marked.get("indicators") or 0),
+        len(doubtful),
         sum(len(v) for v in pairs.values()),
         len(pairs),
     )
-    return {"k5_pairs": pairs, "k5_several_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several]}
+    return {
+        "k5_pairs": pairs,
+        "k5_several_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several],
+        "k5_doubtful_refs": [OTX_REPORT_REF_PREFIX + pid for pid in doubtful],
+    }
 
 
 # The settle's lookups of K5 (0.5.10, 0.7.2; 2026-12-19, S2c). The pulse ids the touched actors' and the touched

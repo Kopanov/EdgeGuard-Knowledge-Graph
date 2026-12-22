@@ -167,17 +167,19 @@ INDICATOR_MARKED_REPORTS_QUERY = (
 # 2026-12-19 (S2b, build spec S2-3.1, 0.5.5): the same marks read from the records, for the link compiler's K5
 # (``link_kinds``): the ``sa`` of every Indicator OTX record entry (``SOURCED_FROM.record_tlps``), at any level (a mark
 # only removes an attribution). No node list is read. Check 13b reads it too (2026-12-19, S2c review): the node list
-# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses`` and ``indicators``.
-# 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a ``record_tlps`` or ``link_facts`` entry that cannot
-# be parsed may hide a mark, so the pulses of its ``source_refs`` count as marked (they can only remove attributions).
-# An entry is corrupt exactly when it is not of the entry form of its list (``link_records.has_entry_form``;
-# 2026-12-19, S2c), whether or not APOC could parse it, in the edge's ``link_facts`` too (a fact carries no ``sa``).
+# that ``INDICATOR_MARKED_REPORTS_QUERY`` reads only grows. One row always: ``pulses``, ``indicators`` and ``doubtful``.
+# 2026-12-19 (S2c, owner decision): an Indicator OTX edge holding a corrupt ``record_tlps`` or ``link_facts`` entry may
+# hide a mark. 2026-12-21: the pulses of its ``source_refs`` are ``doubtful``, a list of their own and no mark: the link
+# compiler gives a doubtful pulse no attribution of its own, and one that another pulse states reads its ref red
+# (``link_kinds.read_k5_params``; a mark would drop its statement, a red one too, and so open the link). An entry is
+# corrupt exactly when it is not of the entry form of its list (``link_records.has_entry_form``; 2026-12-19, S2c),
+# whether or not APOC could parse it, in the edge's ``link_facts`` too (a fact carries no ``sa``).
 def indicator_marked_records_query() -> str:
     """``INDICATOR_MARKED_RECORDS_QUERY`` (2026-12-19, S2c): the marks of the record entries of the entry form only
-    (``link_records.cypher_entries_of_form``) and (owner decision) the OTX pulses of every Indicator OTX edge that holds
-    an entry of another form, in either list, as marked. Both readers (the compiler's K5 and check 13b) read this one
-    statement. 2026-12-21: one scan of the edges, each list matched once, with a third column: ``malformed``, the
-    entries of another form it skipped."""
+    (``link_records.cypher_entries_of_form``) and, as ``doubtful`` (owner decision), the OTX pulses of every Indicator
+    OTX edge that holds an entry of another form, in either list. Both readers (the compiler's K5 and check 13b, which
+    judges by the marks) read this one statement. 2026-12-21: one scan of the edges, each list matched once, with one
+    more column: ``malformed``, the entries of another form it skipped."""
     marks = (
         'reduce(_cm = [], t IN [t IN coalesce(kept, []) WHERE t CONTAINS "sa"] '
         "| _cm + coalesce(apoc.convert.fromJsonMap(t).sa, []))"
@@ -192,12 +194,15 @@ def indicator_marked_records_query() -> str:
         f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_ck', RECORD_TLPS)} AS kept "
         f"WITH i, sf, kept, {cypher_skipped_of('sf.record_tlps', 'kept')} + "
         f"{cypher_skipped_entries('sf', '_ce', (LINK_FACTS,))} AS bad "
-        f"WITH i, bad, {marks} + CASE WHEN bad > 0 THEN {refs} ELSE [] END AS pids "
-        "WITH sum(bad) AS malformed, collect(CASE WHEN size(pids) > 0 THEN {i: elementId(i), pids: pids} END) AS edges "
+        f"WITH i, bad, {marks} AS pids, CASE WHEN bad > 0 THEN {refs} ELSE [] END AS maybe "
+        "WITH sum(bad) AS malformed, collect(CASE WHEN size(pids) + size(maybe) > 0 "
+        "THEN {i: elementId(i), pids: pids, maybe: maybe} END) AS edges "
         "CALL (edges) { UNWIND edges AS edge UNWIND edge.pids AS pid "
         'WITH edge.i AS i, trim(pid) AS pid WHERE pid <> "" '
         "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators } "
-        "RETURN pulses, indicators, malformed"
+        "CALL (edges) { UNWIND edges AS edge UNWIND edge.maybe AS pid "
+        'WITH trim(pid) AS pid WHERE pid <> "" RETURN collect(DISTINCT pid) AS doubtful } '
+        "RETURN pulses, indicators, doubtful, malformed"
     )
 
 

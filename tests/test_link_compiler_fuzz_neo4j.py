@@ -1423,7 +1423,7 @@ def test_a_withdrawn_curated_claim_is_settled(client, raw_driver, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# A corrupt entry (2026-12-19, S2c, owner decision): its edge's refs read red; its OTX pulses name several actors
+# A corrupt entry (2026-12-19, S2c, owner decision): its edge's refs read red; its OTX pulses may name several actors
 # --------------------------------------------------------------------------- #
 
 
@@ -1513,27 +1513,38 @@ def test_a_forced_ref_never_explains_another_record_s_level_away(client, raw_dri
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 
 
-def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkeypatch):
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside another pulse"])
+def test_a_corrupt_entry_s_pulses_may_name_several_actors(client, raw_driver, monkeypatch, beside):
     """Pulse P names turla alone, and the only several-actor evidence for it is indicator d1's ``sap`` mark; that
-    entry is corrupted. The corrupt edge's pulses count as naming several actors, in the compiler's read and in check
-    13b's, so the attribution fuzzfam-a -> turla stays away (it would open on a skipped mark) and 13b agrees."""
-    p = PIDS[0]
+    entry is corrupted. P may name several actors, so it gives no attribution of its own: fuzzfam-a -> turla stays away
+    (it would open on a skipped mark). *beside*: P2 gives the attribution too, which then keeps P, red (2026-12-21).
+    Check 13b judges by the marks the readable records hold: none, so it passes on the link that names P."""
+    p, p2 = PIDS[:2]
     inputs = Inputs()
     _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": p})
     _add(inputs, "otx_act", ACTORS[0], "white", {"pid": p})
     _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": p, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p}"]})
     _add(inputs, "otx_ind", DOMAINS[1], "white", {"pulse_id": p, "sap": [p]})
     inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[1]], malware=[FAMILIES[0]], adversary=ACTORS[0])
+    ref, ref2 = f"alienvault_otx:{p}", f"alienvault_otx:{p2}"
+    if beside:
+        _add(inputs, "otx_ind", DOMAINS[2], "white", {"pulse_id": p2, "pa": [f"{FAMILIES[0]}::{ACTORS[0]}::{p2}"]})
+        inputs.pulses[p2] = Pulse(p2, "white")
+
+    def link() -> Any:
+        links = list(_k5_equals_fresh(client, raw_driver)[K5].values())
+        return [(x.get("tlp"), x["source_refs"], x.get("restricted_refs")) for x in links]
+
     assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
     assert all(r.ok for r in hist.build(client))
-    assert hist.own_links(raw_driver)[K5] == {}, "P is marked several-actor"
+    assert link() == ([(None, [ref2], None)] if beside else []), "P is marked several-actor"
     _corrupt(raw_driver, DOMAINS[1])
     import link_kinds
 
     values = link_kinds.read_k5_params(client)
-    assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
+    assert (values["k5_several_refs"], values["k5_doubtful_refs"]) == ([], [ref])
     assert all(r.ok for r in hist.build(client))
-    assert hist.own_links(raw_driver)[K5] == {}, "no attribution opens on the skipped mark"
+    assert link() == ([("red", [ref2], [f"red|{ref}"])] if beside else []), "no attribution opens on the skipped mark"
     vfb = _vfb()
 
     def post(statement: str, params: Optional[Dict[str, Any]] = None, timeout: int = 180) -> List[Dict[str, Any]]:
@@ -1541,7 +1552,11 @@ def test_a_corrupt_entry_s_pulses_name_several_actors(client, raw_driver, monkey
             return [dict(r) for r in session.run(statement, params or {})]
 
     monkeypatch.setattr(vfb, "_post", post)
-    assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+    marked = vfb._marked_records()
+    assert (marked["pulses"], marked["indicators"], marked["doubtful"]) == ([], 0, [p])
+    checks = {c["check"]: c for c in vfb.run_checks(False, False).checks}
+    check = checks["attribution_from_single_actor_reports"]
+    assert check["ok"] is (True if beside else None) and check["detail"]["links"] == int(beside), copy.deepcopy(check)
 
 
 def _corrupt_node_edge(raw_driver, label: str, name: str, entries: List[str]) -> None:
@@ -1907,8 +1922,8 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
     """Pulse P names turla alone; the only several-actor evidence is indicator d1's ``sa`` mark. d1's entry is replaced
     by one that hides the mark from APOC (*how*): a well-formed object without the mark joined to the original (APOC
     parses the first object), or the original with ``"sa":[]`` appended (APOC keeps a repeated key's last value). The
-    text is not of the entry form, so every reader takes it as corrupt: the edge's pulses name several actors in the
-    compiler's read and in check 13b's, the attribution fuzzfam-a -> turla stays away, 18f flags the entry and the
+    text is not of the entry form, so every reader takes it as corrupt: the edge's pulses may name several actors (the
+    marks read's ``doubtful``, no mark), the attribution fuzzfam-a -> turla stays away, 18f flags the entry and the
     compiler's counters count it."""
     p = PIDS[0]
     inputs = Inputs()
@@ -1927,7 +1942,7 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
 
     k5_before, map_before = _malformed_counted(K5), _malformed_counted()
     values = link_kinds.read_k5_params(client)
-    assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
+    assert (values["k5_several_refs"], values["k5_doubtful_refs"]) == ([], [f"alienvault_otx:{p}"])
     assert _malformed_counted(K5) - k5_before == 2, "the marks read and the pair table each skipped it"
     assert all(r.ok for r in hist.build(client))
     assert _malformed_counted() > map_before
@@ -1935,11 +1950,11 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
     assert hist.differing(hist.own_links(raw_driver, [K5]), hist.fresh_links(client, [K5])) == {}
     vfb = _vfb()
     monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
-    assert vfb._marked_records().get("pulses") == [p], "13b reads the corrupt edge's pulse as marked"
+    assert (vfb._marked_records()["pulses"], vfb._marked_records()["doubtful"]) == ([], [p])
     rep = vfb.run_checks(False, False)
     checks = {c["check"]: c for c in rep.checks}
     check = checks["attribution_from_single_actor_reports"]
-    assert check["ok"] is not False and check["detail"]["pulses_marked_on_indicators"] == 1, copy.deepcopy(check)
+    assert check["ok"] is None and check["detail"]["pulses_marked_on_indicators"] == 0, copy.deepcopy(check)
     inputs_check = checks["link_inputs_well_formed"]
     assert inputs_check["ok"] is False and inputs_check["detail"]["not_entry_form"] == 1, copy.deepcopy(inputs_check)
 

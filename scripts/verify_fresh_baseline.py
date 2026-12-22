@@ -640,8 +640,9 @@ def _one(statement: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, A
 
 def _marked_records() -> Dict[str, Any]:
     """Check 13b's several-actor marks (2026-12-19, S2c review): ``INDICATOR_MARKED_RECORDS_QUERY``, the read the link
-    compiler's K5 makes, over the entries of the entry form only (``link_records.has_entry_form``: an entry of another
-    form is corrupt in every reader, and its edge's pulses count as marked)."""
+    compiler's K5 makes, over the entries of the entry form only (``link_records.has_entry_form``). The check judges by
+    the marks (``pulses``); the pulses of an edge that holds an entry of another form are the read's ``doubtful``, not
+    marks: the compiler keeps the ref of one, red, on an attribution another pulse states (2026-12-21)."""
     return _one(INDICATOR_MARKED_RECORDS_QUERY, dict(link_records.ENTRY_PARAMS))
 
 

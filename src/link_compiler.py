@@ -162,7 +162,10 @@ class Generator:
 
     ``gid``: its id (``report_join``, ``g9``, ...). ``body``: Cypher run with the start node bound as ``n`` (``CALL
     (n) { ... }``), ending in ``RETURN <end> AS e, <assertion map> AS a``; ``e`` is the end node (for a ``Sector``
-    kind, the sector's name) and ``a`` a map with the fields of ``link_tlp.Assertion``. ``starts``: Cypher that
+    kind, the sector's name) and ``a`` a map with the fields of ``link_tlp.Assertion``. 2026-12-21 (owner decision): an
+    assertion may also say ``doubtful: true``, that its record may not give it (K5: a pulse a corrupt entry may hide a
+    several-actor mark of). It then reads at ``link_tlp.MALFORMED_REF_LEVEL`` (red) whatever level it names, and a pair
+    with no other assertion is not stated (``_pair_rows``): it neither gives a link nor opens one. ``starts``: Cypher that
     returns (``RETURN n``) every start node the generator may state a pair for (a superset is fine): the outer rows of
     the build. ``reads``: its reader declaration (0.5.10), at least one line. ``report_feeds``: the report feeds of
     its R assertions (input health, 0.6.1); empty for a generator with no R assertion. ``report_join``: it joins
@@ -376,15 +379,20 @@ def _pair_rows(spec: LinkKind, *, write: bool) -> str:
     """Cypher clauses with ``n`` bound, ending with one row per stated pair: ``n``, ``e`` (the end node; null for a
     ``Sector`` not yet in the graph when *write* is false), ``_lc_end`` (the end's element id, or the sector's name),
     ``_lc_as`` (its assertions), ``_v`` and ``_unjoined``
-    (the derive), ``_lc_h`` (a partner link holds the pair)."""
+    (the derive), ``_lc_h`` (a partner link holds the pair). A doubtful assertion reads red and states no pair alone
+    (``Generator``)."""
     gens = " UNION ALL ".join(g.body.strip() for g in spec.generators)
     head = f"CALL (n) {{ {gens} }} WITH n, e, a WHERE e IS NOT NULL AND a IS NOT NULL "
+    stated = (
+        f'collect(CASE WHEN a.doubtful THEN a {{.*, level: "{link_tlp.MALFORMED_REF_LEVEL}"}} ELSE a END) AS _lc_as '
+        "WHERE any(_lc_a IN _lc_as WHERE NOT coalesce(_lc_a.doubtful, false)) "
+    )
     if spec.sector:
-        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, collect(a) AS _lc_as "
+        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, {stated}"
         end = _sector_merge("_lc_z") if write else "OPTIONAL MATCH (e:Sector {name: _lc_z}) "
         group += end + "WITH n, e, _lc_z AS _lc_end, _lc_as "
     else:
-        group = f"AND e:{spec.end} WITH n, e, elementId(e) AS _lc_end, collect(a) AS _lc_as "
+        group = f"AND e:{spec.end} WITH n, e, elementId(e) AS _lc_end, {stated}"
     return (
         head
         + group
