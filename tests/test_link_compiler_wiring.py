@@ -234,6 +234,37 @@ class TestS2T13SettleFailures:
         assert result.ok is False
         assert "down" not in caplog.text.replace("stage=plan", "")
 
+    def test_the_settle_reads_once_which_refs_are_no_longer_read_red(self, monkeypatch):
+        """2026-12-22: one read per settle, and its refs join the report refs whose links the kinds visit; none
+        without a levels map (every kind closes what it visits then)."""
+        otx, ics = "alienvault_otx:", "cisa_ics:"
+        levels = link_tlp.LinkLevels({f"{otx}red": "red"}, {"alienvault_otx": [f"{otx}f"]}, ("cisa_ics",), (f"{otx}f",))
+        statement = lc.red_entries_statement(COMPILED)
+        assert statement.startswith("MATCH ()-[_lc_r:ATTRIBUTED_TO|INDICATES]->() ")
+        sent: List[Any] = []
+
+        class Reads(_Client):
+            def run_strict(self, query, params=None):
+                if query != statement:
+                    return super().run_strict(query, params)
+                sent.append(params)
+                return [{"refs": [f"{otx}good", f"{otx}red", f"{otx}f", f"{ics}x", "threatfox:1", None]}]
+
+        seen: List[Any] = []
+
+        def visit_set(_client, _spec, touched, _values):
+            seen.append(touched.report_refs)
+            return ["n"]
+
+        monkeypatch.setattr(lc, "visit_set", visit_set)
+        monkeypatch.setattr(lc, "compile_kind", _ok_compile([]))
+        assert lc.settle_kinds(Reads([]), levels, run_start="t", report_refs=[f"{otx}c"]).ok
+        assert sent == [{"lc_red": "red|"}]
+        assert seen == [frozenset({f"{otx}c", f"{otx}good"})] * len(COMPILED)
+        sent.clear()
+        lc.settle_kinds(Reads([]), None, run_start="t")
+        assert sent == []
+
     def test_a_failed_touched_read_is_retried_once_then_fails_and_closes_nothing(self, monkeypatch, caplog):
         calls: List[str] = []
         client = _Client(calls, fail={"_lc_sf.updated_at >= $run_start": 2})
