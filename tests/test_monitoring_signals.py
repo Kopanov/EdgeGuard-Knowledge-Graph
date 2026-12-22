@@ -395,7 +395,9 @@ class TestNodeGauges:
                 events.append("closed")
 
         monkeypatch.setitem(
-            sys.modules, "enrichment_jobs", SimpleNamespace(run_all_enrichment_jobs=run_all_enrichment_jobs)
+            sys.modules,
+            "enrichment_jobs",
+            SimpleNamespace(run_all_enrichment_jobs=run_all_enrichment_jobs, LinkCompileFailed=LookupError),
         )
         _install_client(monkeypatch, _Client)
 

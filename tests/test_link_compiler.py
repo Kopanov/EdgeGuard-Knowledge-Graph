@@ -904,15 +904,15 @@ def _workflow(name: str) -> Dict[str, Any]:
 
 
 def test_s2_13_the_fuzz_job_runs_200_per_kind_nightly_and_by_hand_never_on_a_pull_request():
-    """S2-13 (2026-12-19, S2c): a nightly and manual job runs the model test and the fuzz at 200 scenarios per
-    compiled kind; it is never triggered by a push or a pull request, and CI's integration step keeps the small
+    """S2-13 (2026-12-19, S2c): a nightly and manual job runs the fuzz at 200 scenarios per compiled kind and the model
+    test at 600 (2026-12-21); it is never triggered by a push or a pull request, and CI's integration step keeps the small
     default (no scenario count set)."""
     fuzz = _workflow("link-compiler-fuzz.yml")
     assert set(fuzz["on"]) == {"schedule", "workflow_dispatch"}
     (job,) = fuzz["jobs"].values()
     step = next(s for s in job["steps"] if "pytest" in str(s.get("run", "")))
     assert step["env"]["EDGEGUARD_LINK_FUZZ_SCENARIOS"] == "200"
-    assert step["env"]["EDGEGUARD_LINK_MODEL_SCENARIOS"] == "200"
+    assert step["env"]["EDGEGUARD_LINK_MODEL_SCENARIOS"] == "600"
     assert step["env"]["EDGEGUARD_IT_NEO4J_REQUIRED"] == "1"
     for name in ("tests/test_link_compiler_model_neo4j.py", "tests/test_link_compiler_fuzz_neo4j.py"):
         assert name in step["run"], name

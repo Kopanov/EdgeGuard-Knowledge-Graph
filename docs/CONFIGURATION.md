@@ -274,7 +274,8 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_MISP_RETRY_COOLDOWN_SEC` | `15.0` | Pause before retrying events that failed |
 | `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` | `500` | Parsed items merged per chunk |
 | `EDGEGUARD_REL_BATCH_SIZE` | `500` | Relationships per Neo4j write batch |
-| `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` | `8` | Hours before Airflow stops the `run_neo4j_sync` task (per attempt), whole hours from 1 to 22: a larger value uses 22, an invalid one 8, both with a warning. A full sync has to fit the 6 h of the baseline's `full_neo4j_sync`; below the duration of a full sync a requested `NEO4J_FULL_SYNC` fails every attempt of every run. The 68 h `dagrun_timeout` of `edgeguard_neo4j_sync` is derived from the default: above 12 h a run in which every task fails on all attempts exceeds the 68 h, which then cuts the late tasks; from 12 h on, a run whose successful attempt started after the next 02:00 UTC makes the next daily run skip. The threshold of `EdgeGuardNeo4jSyncStale` follows the limit (57 h at 8 h, 3 h more for each hour above 8): each attempt records its limit in `edgeguard_neo4j_sync_task_limit_seconds` when it starts |
+| `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` | `8` | Hours before Airflow stops the `run_neo4j_sync` task (per attempt), whole hours from 1 to 22: a larger value uses 22, an invalid one 8, both with a warning. A full sync has to fit the limit of the baseline's `full_neo4j_sync` (`EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`, 6 h); below the duration of a full sync a requested `NEO4J_FULL_SYNC` fails every attempt of every run. The 68 h `dagrun_timeout` of `edgeguard_neo4j_sync` is derived from the default: above 12 h a run in which every task fails on all attempts exceeds the 68 h, which then cuts the late tasks; from 12 h on, a run whose successful attempt started after the next 02:00 UTC makes the next daily run skip. The threshold of `EdgeGuardNeo4jSyncStale` follows the limit (57 h at 8 h, 3 h more for each hour above 8): each attempt records its limit in `edgeguard_neo4j_sync_task_limit_seconds` when it starts |
+| `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` | `6` | Hours before Airflow stops the baseline's `full_neo4j_sync` task (one attempt, no retry), whole hours from 1 to 12: a larger value uses 12, an invalid one 6, both with a warning. Read when the DAG file is parsed: set it before the baseline starts. Use the smallest value that fits: at 12 h, 10 h of collection and `build_relationships` and `run_enrichment_jobs` at their 5 h limits use the whole 32 h `dagrun_timeout`, with nothing left for the wipe and the short tasks. A graph whose full sync needs 8 h or more also needs a higher `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`, or a requested `NEO4J_FULL_SYNC` cannot finish |
 | `EDGEGUARD_NEO4J_READ_TIMEOUT` | `3600` | Transaction timeout of pipeline statements (s) |
 | `EDGEGUARD_MISP_DELETE_TIMEOUT_SEC` | `900` | Read timeout of one MISP event delete |
 | `EDGEGUARD_QUERY_PAUSE_SECONDS` | `0` | Pause between Neo4j chunks (at most 60); `docker-compose.yml` does not forward it |
@@ -313,7 +314,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_AGING_FACTORS` | `0.85,0.70,0.55` | Confidence factor per tier |
 | `EDGEGUARD_AGING_RETIRE_DAYS` | `730` | Age without a report at which an indicator retires |
 | `EDGEGUARD_ENABLE_ACTOR_ALIAS_MERGE` | `true` | Merge duplicate actors (`false` = report only) |
-| `EDGEGUARD_CANONICAL_THREAT_ACTORS` | the shipped file | Path of the canonical threat-actor reference |
+| `EDGEGUARD_CANONICAL_THREAT_ACTORS` | the shipped file | Path of the canonical threat-actor reference. With a missing or unreadable file no MISP→Neo4j sync and no baseline starts |
 | `EDGEGUARD_ENABLE_MALWARE_TWIN_MERGE` | `true` | Fold ATT&CK malware twins (`false` = report only) |
 | `EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS` | `7` | Actors, linked by an open link, from which a malware is shared; an indicator of it counts for a campaign only through a link a record reporting it cites (`0` = off) |
 
@@ -496,10 +497,11 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-21_
 
 ## History
 
+- 2026-12-21 — `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6, at most 12): the limit of the baseline's `full_neo4j_sync`, a fixed 6 h before. `EDGEGUARD_CANONICAL_THREAT_ACTORS`: a sync and a baseline refuse to start without the reference (a sync went on and failed at its settle).
 - 2026-12-19 — Link compiler (S2c): `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` now guard the compiled kinds `ATTRIBUTED_TO` and both `INDICATES` kinds, in the sync's settle and in build step 2d; the settle judges `ATTRIBUTED_TO` over its whole kind when the run touched an OTX input (a missing OTX ref counts on every run), and a refusal fails the sync; how to raise the share for one run (the build and enrichment of that DAG run use it too).
 - 2026-12-19 — `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` (0.05; 0 = close, never delete; 1 = no cap; `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` read while it is unset) and `EDGEGUARD_LINK_REMOVAL_MIN_LINKS` (50), in "Relationship build": the removal guard of the link compiler (S2a), compared in exact decimal arithmetic; an invalid floor logs a warning; `docker-compose.yml` forwards both. `EDGEGUARD_PYMISP_DEBUG` (unset), in "Monitoring and alerting": lifts the WARNING pin of the `pymisp` logger (it had no row). `EDGEGUARD_QUERY_PAUSE_SECONDS`: `docker-compose.yml` does not forward it.
 - 2026-12-03 — `EDGEGUARD_CISA_ICS_BASE_URL` and `EDGEGUARD_DEFAULT_TLP`: the CVE items of each CISA ICS advisory take its TLP label (amber when it has none, whatever `EDGEGUARD_DEFAULT_TLP` says), so a provider other than CISA's `white` folder keeps its restricted advisories restricted.

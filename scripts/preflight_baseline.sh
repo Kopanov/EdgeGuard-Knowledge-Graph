@@ -481,18 +481,14 @@ fi
 # (c) all three critical-chain tasks have retries=0 in the baseline DAG
 RETRIES_ZERO_COUNT=0
 for task in full_neo4j_sync build_relationships run_enrichment_jobs; do
-  # Find the PythonOperator block whose task_id matches; allow ~3000 chars of
-  # surrounding context (kwargs are spread out on multi-line definitions).
+  # The arguments of the last task with that id, up to the operator's closing
+  # parenthesis: the baseline's (the sync DAG names two of its tasks the same).
+  # The argument's own line, not the comments that mention it.
   if .venv/bin/python -c "
-import re, sys
+import sys
 text = open('dags/edgeguard_pipeline.py').read()
-anchor = 'task_id=\"$task\"'
-idx = text.find(anchor)
-if idx == -1:
-    sys.exit(2)  # task_id missing → DAG structurally broken
-start = text.rfind('PythonOperator(', 0, idx)
-block = text[start:idx + 3000]
-sys.exit(0 if 'retries=0' in block else 1)
+idx = text.rfind('task_id=\"$task\"')
+sys.exit(0 if '\n    retries=0,' in text[idx:text.find('\n)\n', idx)] else 1)
 " 2>/dev/null; then
     RETRIES_ZERO_COUNT=$((RETRIES_ZERO_COUNT+1))
   else

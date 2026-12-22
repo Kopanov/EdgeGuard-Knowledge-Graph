@@ -77,6 +77,11 @@ class TestChainStopsAfterAFailedClean:
             ep.run_baseline_full_sync(**ctx)
 
 
+# 2026-12-21: the postcheck's alert is the last of a failed run. After a failed enrichment it must not name that task as the
+# one to clear: a second enrichment run succeeds while the links a merge closed stay closed.
+_WHAT_TO_CLEAR = "clear the failed task (build_relationships when run_enrichment_jobs failed: "
+
+
 class TestPostcheckFailsWithoutTheChainMarkers:
     """Airflow 3: ``ti.get_dagrun()`` does not exist, so the postcheck reads the XCom markers."""
 
@@ -88,8 +93,9 @@ class TestPostcheckFailsWithoutTheChainMarkers:
     def test_missing_enrichment_marker_fails_the_task(self):
         ep = _import_dag_module()
         ti = self._ti({"full_neo4j_sync": {"synced": True}, "build_relationships": {"built": True}})
-        with pytest.raises(ep.AirflowException, match=r"\['run_enrichment_jobs'\] did not succeed"):
+        with pytest.raises(ep.AirflowException, match=r"\['run_enrichment_jobs'\] did not succeed") as failure:
             ep.assert_baseline_postconditions(task_instance=ti)
+        assert _WHAT_TO_CLEAR in str(failure.value)
 
     def test_chain_tasks_return_their_markers(self):
         ep = _import_dag_module()
@@ -170,8 +176,11 @@ class TestLiveTaskStatesDecide:
         ep = _import_dag_module()
         states = {"full_neo4j_sync": "success", "build_relationships": "success", "run_enrichment_jobs": "failed"}
         ti = self._ti(states, xcom={"stale": True})
-        with pytest.raises(ep.AirflowException, match=r"did not succeed: \{'run_enrichment_jobs': 'failed'\}"):
+        with pytest.raises(
+            ep.AirflowException, match=r"did not succeed: \{'run_enrichment_jobs': 'failed'\}"
+        ) as failure:
             ep.assert_baseline_postconditions(task_instance=ti)
+        assert _WHAT_TO_CLEAR in str(failure.value)
 
     def test_postcheck_reads_the_chain_states_of_this_run(self):
         ep = _import_dag_module()

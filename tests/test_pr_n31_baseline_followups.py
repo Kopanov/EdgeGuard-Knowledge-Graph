@@ -43,9 +43,11 @@ from __future__ import annotations
 
 import importlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from stub_cleanup import drop_modules_for_test
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -415,11 +417,31 @@ class TestPRN31PreflightInvariants:
             "PR-N31: preflight must verify lock max-age is 48h (PR-N29 M3)"
         )
 
-    def test_checks_for_critical_chain_retries_zero(self):
+    @pytest.mark.parametrize("without", [None, "full_neo4j_sync", "build_relationships", "run_enrichment_jobs"])
+    def test_checks_for_critical_chain_retries_zero(self, tmp_path, without):
+        """Part (c) run on the DAG file as it is, and with ``retries=0`` removed from one baseline task: that task fails,
+        although comments and the task below it still name the argument (2026-12-21)."""
+        dag = (REPO_ROOT / "dags" / "edgeguard_pipeline.py").read_text()
+        if without:
+            at = dag.index("\n    retries=0,", dag.rindex(f'task_id="{without}"'))
+            dag = dag[:at] + dag[at + len("\n    retries=0,") :]
+        (tmp_path / "dags").mkdir()
+        (tmp_path / "dags" / "edgeguard_pipeline.py").write_text(dag)
+        python = tmp_path / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
         text = self.PREFLIGHT_FILE.read_text()
-        # Must check ALL THREE critical-chain tasks
-        for task in ("full_neo4j_sync", "build_relationships", "run_enrichment_jobs"):
-            assert task in text, f"PR-N31: preflight must check retries=0 for critical-chain task {task}"
+        section = text[text.index("# (c) all three critical-chain tasks") : text.index("# (d) sentinel class")]
+        done = subprocess.run(
+            ["bash", "-c", 'pass() { echo "PASS|$*"; }\nfail() { echo "FAIL|$*"; }\n' + section],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        (line,) = done.stdout.splitlines()
+        assert line.startswith(f"FAIL|{without} is missing retries=0" if without else "PASS|all 3 critical-chain tasks")
 
     def test_checks_for_pr_n31_metric_wiring(self):
         text = self.PREFLIGHT_FILE.read_text()

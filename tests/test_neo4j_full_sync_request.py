@@ -7,7 +7,8 @@ file, and the repair the operator asked for was silently incomplete. The flag is
 after a successful full sync. Because it then persists until a full sync succeeds, the task's
 limit is 8 h (was 4 h; a full sync has to fit the 6 h of the baseline's full sync), the DAG run's limit covers
 every task failing on all attempts, and the last failed attempt alerts that incremental syncs are
-suspended while the flag stays set. The 8 h limit is the default of ``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``.
+suspended while the flag stays set. The 8 h limit is the default of ``EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS``; the 6 h
+of the baseline's full sync is the default of ``EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`` (2026-12-21).
 
 The DAG module is imported as Airflow would import it; the Variable store and
 ``MISPToNeo4jSync`` are stand-ins.
@@ -290,6 +291,61 @@ def test_the_cap_keeps_three_sync_attempts_inside_the_limit(dag_module):
     due = timedelta(hours=dag_module.NEO4J_SYNC_HOUR_UTC)
     collection = timedelta(days=1, hours=dag_module.DAILY_COLLECTION_HOUR_UTC)
     assert due + latest_start < collection, "the next daily run is not skipped at the default limit"
+
+
+_BASELINE_INVALID = "(expected whole hours from 1 to 12) — using 6"
+_BASELINE_ABOVE_CAP = "is above 12 — using 12 (the tasks after it must end inside the 32 h dagrun_timeout)"
+
+
+@pytest.mark.parametrize(
+    "value, hours, warning",
+    [
+        (None, 6, None),
+        ("10", 10, None),
+        ("", 6, None),
+        ("12", 12, None),
+        ("0", 6, _BASELINE_INVALID),
+        ("abc", 6, _BASELINE_INVALID),
+        ("13", 12, _BASELINE_ABOVE_CAP),
+        (str(24 * 10**9), 12, _BASELINE_ABOVE_CAP),
+    ],
+    ids=["unset", "set", "empty", "cap", "zero", "text", "above-cap", "huge"],
+)
+def test_the_baseline_sync_limit_follows_its_own_env_knob(monkeypatch, caplog, dag_module, value, hours, warning):
+    """EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS, read when the DAG file is parsed: the execution_timeout of
+    ``full_neo4j_sync``, validated like the scheduled sync's, whose limit it leaves alone."""
+    if value is None:
+        monkeypatch.delenv("EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS", raising=False)
+    else:
+        monkeypatch.setenv("EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS", value)
+    with caplog.at_level(logging.WARNING):
+        module = _load_dag_module(skip_if_not_importable=False)
+    assert module.baseline_dag.get_task("full_neo4j_sync").execution_timeout == timedelta(hours=hours)
+    assert module.run_neo4j_sync_task.execution_timeout == timedelta(hours=8)
+    warnings = [r.getMessage() for r in caplog.records if "SYNC_TIMEOUT_HOURS" in r.getMessage()]
+    if warning is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1 and warning in warnings[0]
+        assert "EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS" in warnings[0] and repr(value) in warnings[0]
+
+
+def test_the_baseline_cap_uses_the_whole_limit_of_the_run(dag_module):
+    """12 h, with a collection of 10 h (tier1 ~8 h, tier2 ~2 h: the baseline's dagrun_timeout comment) and the build and
+    the enrichment at their limits, is the DAG run's limit exactly: nothing is left for the wipe and the short tasks, as
+    the docs say, and a larger cap would exceed it."""
+    dag = dag_module.baseline_dag
+    after = [dag.get_task(name).execution_timeout for name in ("build_relationships", "run_enrichment_jobs")]
+    cap = timedelta(hours=dag_module._BASELINE_SYNC_TIMEOUT_MAX_HOURS)
+    assert timedelta(hours=10) + cap + sum(after, timedelta()) == dag.dagrun_timeout
+
+
+@pytest.mark.parametrize("task", ["full_neo4j_sync", "build_relationships", "run_enrichment_jobs"])
+def test_the_long_baseline_tasks_have_one_attempt(dag_module, task):
+    """``retries=0`` overrides the baseline's default of one retry: a second attempt of a task this long would take the
+    run over its limit. Read from the loaded DAG: the file's comments name the argument too."""
+    assert dag_module.baseline_dag.default_args["retries"] == 1
+    assert dag_module.baseline_dag.get_task(task).retries == 0
 
 
 def test_the_dag_run_limit_covers_every_task_failing_on_all_attempts(dag_module):

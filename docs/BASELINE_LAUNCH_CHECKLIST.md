@@ -573,7 +573,9 @@ retries, and step 1 marks the runs still listed as running failed.
   stopped"). `edgeguard dag status` reports the same and exits 1.
 * Watch the three critical-chain tasks' durations (`full_neo4j_sync`,
   `build_relationships`, `run_enrichment_jobs`) in the Airflow UI (Gantt /
-  task duration) against their limits (6 h / 5 h / 5 h). Prometheus records
+  task duration) against their limits (6 h by default / 5 h / 5 h; the first is
+  `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`, at most 12, set before the run).
+  Prometheus records
   only the sync's duration (`edgeguard_neo4j_sync_duration_seconds`,
   `edgeguard_pipeline_duration_seconds{pipeline_type="misp_to_neo4j"}`,
   buckets up to 600 s), per-job enrichment durations
@@ -800,6 +802,7 @@ _Last updated: 2026-12-21_
 
 ## History
 
+- 2026-12-21 — The limit of `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12), set before the run.
 - 2026-12-21 — Record inputs (18f): an entry with a value of another type than its key's, a key its format does not name or a required key absent is `not_entry_form` too, since the compiler skips it (it read such an entry). Attribution from a source report (13b): the pulses of an indicator's OTX edge that holds a corrupt entry no longer count as naming several actors, since the compiler keeps their refs, red, on an attribution another pulse states.
 - 2026-12-20 — Link compiler (S2c follow-up): the kept-graph clean-ups of 17t and 17y(f) are gone and point at the wipe and fresh baseline, and so is the kept-graph exception of `--require-cve-source-facts` (a kept graph is not supported); 18f flags an entry not of the entry form the compiler reads (`not_entry_form`, a repeated key and a number past the form's bounds included), and 13b reads the several-actor marks over that form only. An entry with a key of more than 25,000 characters or escapes, or a text of more than 10,000,000, is not of the entry form either (APOC's parser counts the UTF-16 units of a key and of a text, so a key of 25,001 emoji failed every read that met it; it is accepted that an ASCII text of more than 10 million and at most 20 million characters makes its entry corrupt (red) although the parser reads it, as the key bound does for an ASCII key above 25,000 characters that the parser still reads); an entry's length alone is never `not_entry_form` (above 16 KiB it is `oversized` only). 18f counts an entry as closed when its `x` is present and not `false`, as the compiler reads it (only `true` counted; an `x` that is not `true` is still `bad_x`). The link-level row says that a corrupt entry reads its edge's refs red only on a report feed that has report nodes. The 18f row says that a value of another type than its key's (`wrong_type`, `bad_record_key`) does not take an entry out of the entry form, so the compiler reads it and a sync write or compiler read that meets it can fail (it said an entry above 16 KiB reads at its record's level).
 - 2026-12-19 — Link compiler (S2c): this release needs a wipe and a fresh baseline (step 0: a kept graph is not supported; the kept-graph full-sync note is gone; step 0's deploy checks come before steps 1–5); 18a fails an R entry only when it is more open than its report's level (an equal or stricter one passes). 13b reads the several-actor marks from the indicators' OTX records, as the compiler does (it read the node list, which only grows). 18e expects 0 defects for `ATTRIBUTED_TO` Malware → ThreatActor and both `INDICATES` kinds after a fresh baseline (the compiler is their only writer). 13b judges every EdgeGuard `ATTRIBUTED_TO` link, reads both ref lists and fails on a missing count; 10a6 reads the report a link cites from both lists.
