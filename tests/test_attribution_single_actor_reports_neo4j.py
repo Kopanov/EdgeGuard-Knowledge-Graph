@@ -30,7 +30,8 @@ that remains.
 2026-12-19 (S2c, build spec S2-9): the link compiler's K5 (``link_kinds``) replaces step 2d: it recomputes the
 attributions from their inputs and removes an own link without one, so the trim is gone. The indicators hold their
 pairs and marks as the sync writes them now, in their OTX record (``pp`` and ``sa`` in ``SOURCED_FROM.record_tlps``),
-and "step 2d" below is K5's compile (with the several-actor pulses ``read_k5_params`` reads).
+and "step 2d" below is K5's compile (with the several-actor pulses ``read_k5_params`` reads). 2026-12-21: ThreatFox
+asserts lockbit to Gamaredon in a tag fact, and ``six.it.example`` carries p3's pairs, one per name of its actor.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``,
 writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
@@ -63,6 +64,7 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 OTX = "{match_type: 'otx_pulse', confidence_score: 0.6, edgeguard_managed: true"
 FIXTURE = f"""
 CREATE (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}})
+CREATE (:Source:{LABEL} {{source_id: 'threatfox'}})
 CREATE (turla:ThreatActor:{LABEL} {{name: 'turla', uuid: 'u-turla', source: ['alienvault_otx'], pulse_ids: ['p1', 'p2']}})
 CREATE (gam:ThreatActor:{LABEL} {{name: 'gamaredon group', uuid: 'u-gam', source: ['alienvault_otx'], pulse_ids: ['p2']}})
 CREATE (tg:ThreatActor:{LABEL} {{name: 'the gentlemen', uuid: 'u-tg', source: ['alienvault_otx'], pulse_ids: ['p3']}})
@@ -84,8 +86,6 @@ CREATE (crutch:Malware:{LABEL} {{name: 'crutch', uuid: 'u-crutch', pulse_ids: ['
 CREATE (turla)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p1', 'alienvault_otx:p2']}}]->(otx)
 CREATE (kaz)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p1', 'alienvault_otx:p2']}}]->(otx)
 CREATE (gam)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
-CREATE (tg)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p3']}}]->(otx)
-CREATE (st)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p3']}}]->(otx)
 CREATE (ptero)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
 CREATE (loader)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p1', 'alienvault_otx:p2']}}]->(otx)
 CREATE (snake)-[:SOURCED_FROM {{source_refs: ['alienvault_otx:p2']}}]->(otx)
@@ -110,6 +110,7 @@ CREATE (i2:Indicator:{LABEL} {{indicator_type: 'domain', value: 'two.it.example'
 CREATE (i3:Indicator:{LABEL} {{indicator_type: 'domain', value: 'three.it.example', uuid: 'u-i3', active: true}})
 CREATE (i4:Indicator:{LABEL} {{indicator_type: 'domain', value: 'four.it.example', uuid: 'u-i4', active: true}})
 CREATE (i5:Indicator:{LABEL} {{indicator_type: 'domain', value: 'five.it.example', uuid: 'u-i5', active: true}})
+CREATE (i6:Indicator:{LABEL} {{indicator_type: 'domain', value: 'six.it.example', uuid: 'u-i6', active: true}})
 CREATE (i4)-[:INDICATES {{match_type: 'malware_family', confidence_score: 0.8, sources: 'threatfox',
         source_refs: 'threatfox:9'}}]->(strmal2)
 CREATE (i1)-[:INDICATES {{match_type: 'otx_pulse', confidence_score: 0.6}}]->(kaz)
@@ -117,7 +118,8 @@ CREATE (i2)-[:INDICATES {{match_type: 'otx_pulse', confidence_score: 0.6}}]->(pt
 CREATE (i3)-[:INDICATES {{match_type: 'otx_pulse', confidence_score: 0.6}}]->(lb)
 """
 # The OTX record of each indicator (2026-12-19, S2c): its event, its pulse, the pulse's malware-actor pairs (``pp``)
-# and the pulses the collector marked as naming several actors (``sa``).
+# and the pulses the collector marked as naming several actors (``sa``). 2026-12-21: also the OTX records of p3's
+# malware and of both names it gives its one actor, which the pair without a pulse id is judged by.
 RECORDS = {
     "u-i1": ("71", "p1", {"pp": ["kazuar::turla::p1", "loader::snake"]}),
     "u-i2": (
@@ -136,6 +138,24 @@ RECORDS = {
     "u-i3": ("73", "p5", {"pp": ["lockbit::venomous bear::p5"]}),
     "u-i4": ("74", "p6", {"sa": ["p6"]}),
     "u-i5": ("75", "p6", {"pp": ["crutch::turla::p6"]}),
+    "u-i6": ("76", "p3", {"pp": ["gentlemen::the gentlemen::p3", "gentlemen::storm-2697"]}),
+    "u-gent": ("76", "p3", {}),
+    "u-tg": ("76", "p3", {}),
+    "u-st": ("76", "p3", {}),
+}
+# 2026-12-21: another feed's assertion of an attribution, a tag fact on the malware's ThreatFox edge.
+LOCKBIT_FACT = {
+    "a": "81/99",
+    "t": "ATTRIBUTED_TO",
+    "to": "ThreatActor",
+    "k": "gamaredon group",
+    "q": "F",
+    "f": "threatfox",
+    "r": ["threatfox:1"],
+    "l": "white",
+    "e": "81",
+    "m": "misp_attribute_tag",
+    "c": 0.5,
 }
 
 
@@ -156,14 +176,21 @@ def _write_records(session) -> None:
             {"a": f"{event}/{n}", "e": event, "l": "white", "r": [f"alienvault_otx:{pulse}"], **extra}
         )
         session.run(
-            f"MATCH (i:Indicator:{LABEL} {{uuid: $u}}), (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}}) "
-            "CREATE (i)-[:SOURCED_FROM {record_tlps: [$entry], source_refs: [$ref], misp_event_ids: [$e], "
+            f"MATCH (n:{LABEL} {{uuid: $u}}), (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}}) "
+            "CREATE (n)-[:SOURCED_FROM {record_tlps: [$entry], source_refs: [$ref], misp_event_ids: [$e], "
             "tlp: 'white'}]->(otx)",
             u=uuid,
             entry=entry,
             ref=f"alienvault_otx:{pulse}",
             e=event,
         ).consume()
+    session.run(
+        f"MATCH (lb:Malware:{LABEL} {{uuid: 'u-lb'}}), (tf:Source:{LABEL} {{source_id: 'threatfox'}}) "
+        "CREATE (lb)-[:SOURCED_FROM {record_tlps: [$record], link_facts: [$fact], source_refs: ['threatfox:1'], "
+        "misp_event_ids: ['81'], tlp: 'white'}]->(tf)",
+        record=link_records.record_entry({"a": "81/99", "e": "81", "l": "white", "r": ["threatfox:1"]}),
+        fact=link_records.fact_entry(LOCKBIT_FACT),
+    ).consume()
 
 
 @pytest.fixture(scope="module")
@@ -282,17 +309,22 @@ def test_step_2d_links_and_removes_by_the_pulses_naming_several_actors(client, r
     first = _step_2d(client)
     assert first["several"] == several
     stats = first["stats"]
-    assert (stats["own"], stats["lost"], stats["deleted"], stats["written"]) == (13, 12, 12, 2)
+    assert (stats["own"], stats["lost"], stats["deleted"], stats["written"]) == (13, 9, 9, 5)
     links = _attributions(raw_driver)
     # p2 names two groups and p6 (only the indicator mark shows it) several actors: no link rests on them, and the
     # pairs carrying them are not linked; 'loader::snake' (no pulse id) is judged by the pulses both nodes name (p2
     # only), so nothing links. A pulse naming one actor (p1) and a pair with its pulse (p5, Venomous Bear, a name of
-    # Turla) link the canonical actor, their pulse as provenance. Since S2c an own link without an input goes (the
-    # trim of step 2d is gone): the other feed's assertion, the two names of one actor and the link naming no pulse
-    # rest on no record here. The partner's link stays.
+    # Turla) link the canonical actor, their pulse as provenance. ThreatFox asserts lockbit to gamaredon, so the link
+    # stays without p2. p3 names two names of one actor: both links stay, one through a pair with its pulse, one
+    # through a pair without one (no ref; every pulse both nodes name is judged, and p3 is the only one). Since S2c an
+    # own link without an input goes (the trim of step 2d is gone): the link naming no pulse rests on no record here.
+    # The partner's link stays.
     assert links == {
         ("kazuar", "turla"): ["alienvault_otx:p1"],
         ("lockbit", "turla"): ["alienvault_otx:p5"],
+        ("lockbit", "gamaredon group"): ["threatfox:1"],
+        ("gentlemen", "the gentlemen"): ["alienvault_otx:p3"],
+        ("gentlemen", "storm-2697"): [],
         ("partner tool", "gamaredon group"): ["alienvault_otx:p2"],
     }
 
@@ -300,18 +332,18 @@ def test_step_2d_links_and_removes_by_the_pulses_naming_several_actors(client, r
     assert (second["stats"]["written"], second["stats"]["deleted"]) == (0, 0), "a second run changes nothing"
     assert _attributions(raw_driver) == links, "the pairs on the indicators bring nothing back"
     assert _acceptance(raw_driver, several) == {
-        "links": 2,
+        "links": 5,
         "resting_on_several_actor_reports": 0,
         "naming_several_actor_reports": 0,
-        "without_reports": 0,
-    }
+        "without_reports": 2,
+    }, "lockbit to gamaredon (ThreatFox) and gentlemen to storm-2697 (no pulse id) name no pulse"
 
     # Campaign membership follows: malware no longer attributed to an actor leaves its campaign.
     after = _campaign_malware(client, raw_driver)
     assert ("pterolnk", "turla") not in after and ("kazuar", "gamaredon group") not in after
     assert ("tinyturla", "turla") not in after
     assert ("kazuar", "turla") in after and ("lockbit", "turla") in after
-    assert ("carbon", "turla") not in after and ("lockbit", "gamaredon group") not in after
+    assert ("carbon", "turla") not in after and ("lockbit", "gamaredon group") in after
     # An actor with no attribution left keeps no RUNS; 2026-10-16: its campaign, resting on nothing,
     # is deleted with its links (it was kept, inactive, before).
     assert "unc-it-test" not in _runs(raw_driver) and "turla" in _runs(raw_driver)

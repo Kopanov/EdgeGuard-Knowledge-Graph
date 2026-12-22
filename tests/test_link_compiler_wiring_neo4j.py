@@ -625,21 +625,41 @@ def _scope_graph(driver, holders: int, per_holder: int) -> List[str]:
     return [r["id"] for r in _run(driver, f"MATCH (i:Indicator:{LABEL} {{inside: true}}) RETURN elementId(i) AS id")]
 
 
+def _spy_batches(client, monkeypatch, kind: link_tlp.Kind) -> Dict[str, List[str]]:
+    """The start node ids the plan and the compile batches of *kind* bind from now on (``$lc_ids``), in sent order."""
+    spec = lc.get_kind(kind)
+    names = {lc.plan_statement(spec): "plan", lc.compile_statement(spec): "compile"}
+    sent: Dict[str, List[str]] = {"plan": [], "compile": []}
+    real = client.run_strict
+
+    def run_strict(query, params=None, **kw):
+        if query in names:
+            sent[names[query]] += params["lc_ids"]
+        return real(query, params, **kw)
+
+    monkeypatch.setattr(client, "run_strict", run_strict)
+    return sent
+
+
 @pytest.mark.parametrize("holders, per_holder, refused", [(6, 1, False), (100, 6, True)], ids=["6-lost", "600-lost"])
 def test_s2_t13_the_plan_reads_the_visit_set_and_the_share_is_of_every_own_link(
     client, raw_driver, monkeypatch, holders, per_holder, refused
 ):
     """Plan-pass scope (0.6.1.4), for ``INDICATES`` (K7; K6 visits the same way): 100 visited indicators among 10,000
     own links, share 0.05 and floor 0: 6 lost links are deleted (6 <= 0.05 x 10,000), 600 are refused (closed, not
-    deleted). K5 reads its whole kind when the run touched an OTX input of it (the next test)."""
+    deleted). The plan and compile batches bind the visited indicators and no other (2026-12-21: a spy on what is sent;
+    the counts alone would hold too for a plan that read the whole kind and judged the visit set). K5 reads its whole
+    kind when the run touched an OTX input of it (the next test)."""
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "0.05")
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
     ids = _scope_graph(raw_driver, holders, per_holder)
     lost = holders * per_holder
+    sent = _spy_batches(client, monkeypatch, K7)
     result = lc.compile_kind(client, K7, {"link_levels": client.read_link_levels()}, ids, report_phase_failed={})
     assert len(ids) == 100 and result.stats["nodes"] == 100
     assert result.stats["own"] == TOTAL_OWN, "the denominator is every own link of the kind"
     assert result.stats["lost"] == lost, "lost counts the visit set's links only"
+    assert sorted(sent["plan"]) == sorted(ids) and sorted(sent["compile"]) == sorted(ids), "the visit set, each once"
     if refused:
         assert not result.ok and result.failed == ["refused"]
         assert result.stats["deleted"] == 0 and result.stats["closed"] == lost
