@@ -1,8 +1,9 @@
 """The compiled kinds K5 and K7 on a real Neo4j (2026-12-19, build spec slice S2b: S2-3, S2-5, S2-16).
 
 K5 ``ATTRIBUTED_TO`` Malware->ThreatActor (generators ``report_join``, ``g2d``, ``facts``) and K7 ``INDICATES``
-Indicator->CVE (``report_join``), compiled with ``link_compiler.compile_kind`` directly (nothing else calls it for
-them before slice S2c):
+Indicator->CVE (``report_join``; ``cited_report``, 2026-12-22, whose own cases are in
+``test_expired_indicator_cve_links_neo4j.py``), compiled with ``link_compiler.compile_kind`` directly (nothing else
+calls it for them before slice S2c):
 
 * S2-T1: the batch statement's plan (``EXPLAIN`` and ``PROFILE`` with the pass's parameters) binds the start nodes by
   element id, has no per-row ``record_ref`` seek, and is one text for every batch;
@@ -348,8 +349,8 @@ def test_s2_t3_golden_case_at_compile_level(client, raw_driver, case_id):
 
 
 def test_gc_del_syncrow_k7_a_deleted_report_takes_its_join_link(client, raw_driver):
-    """GC-DEL-SYNCROW (the K7 half): the report join is the only input of an Indicator->CVE link (the indicator's
-    OTX record carries W, as the sync writes it); report W goes while another OTX report stays (else the feed has
+    """GC-DEL-SYNCROW (the K7 half): an Indicator->CVE link rests on its report's node (the indicator's OTX record
+    carries W, as the sync writes it, and W alone states no CVE); report W goes while another OTX report stays (else the feed has
     refs and no report node: the input-health refusal of GC-P-HEALTH), and the compile deletes the link (under the
     share guard; the floor keeps one lost link from refusing)."""
     world = _k7_world(W, "white", ["501"], "white")
@@ -575,7 +576,7 @@ def test_s2_t4_k5_generators_equal_their_python_models(client, raw_driver, confo
         assert fields(row["derived"]) == fields(derived), pair
 
 
-def test_s2_t4_k7_report_join_equals_its_python_model(client, raw_driver, conformance_world):
+def test_s2_t4_k7_generators_equal_their_python_model(client, raw_driver, conformance_world):
     model = mdl.k7(conformance_world, levels(client))
     rows = debug(client, K7)
     want, got = mdl.model_bags(model), mdl.debug_bags(rows.values())
@@ -583,6 +584,7 @@ def test_s2_t4_k7_report_join_equals_its_python_model(client, raw_driver, confor
     for pair in want:
         assert got[pair] == want[pair], pair
     assert len({x[4] for xs in want.values() for x in xs}) >= 3, "several levels"
+    assert {a["g"] for xs in model.values() for a in xs} == {"report_join", "cited_report"}, "both generators"
 
 
 def test_the_compile_stores_the_debug_entry_s_derive(client, raw_driver, conformance_world):

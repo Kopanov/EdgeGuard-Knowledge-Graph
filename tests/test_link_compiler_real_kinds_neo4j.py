@@ -13,7 +13,8 @@ Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware and K7 ``INDICATES`` I
   pair ends with the partner link only, and the partner link is never written, marked or deleted.
 
 K5 and K6 read tag facts (an OTX fact citing report W, the ``facts`` generators), K7 the report join (report W lists
-the indicator and the CVE). The build is the build's step (``build_relationships._compile_kinds_step``, every kind
+the indicator and the CVE); its lost input is the report's link and the ref of the indicator's own record, since a
+record that still cites W keeps the link (2026-12-22, ``cited_report``). The build is the build's step (``build_relationships._compile_kinds_step``, every kind
 in order, pass ``build``); the settle is ``link_compiler.settle_kinds`` with the run start read before the writes.
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``.
 """
@@ -111,8 +112,10 @@ def _world(kind: link_tlp.Kind, n: int, conf: float = 0.5) -> Tuple[World, List[
 
 def _lose(driver, kind: link_tlp.Kind, uuids: List[str]) -> None:
     """The run takes the inputs of *uuids*: K5, K6 their facts (the edge rewritten and stamped, as the sync's writer
-    stamps it); K7 their report links (the report's links rewritten)."""
+    stamps it); K7 their report links (the report's links rewritten) and the refs their records carry (the edge
+    rewritten and stamped: a record that still cites W states the link, 2026-12-22)."""
     if kind == K7:
+        _set_k7_record(driver, uuids, [])
         _run(
             driver,
             f"MATCH (:ThreatReport:{LABEL} {{record_ref: $w}})-[x:REPORTS_INDICATOR]->(n:{LABEL}) "
@@ -129,8 +132,21 @@ def _lose(driver, kind: link_tlp.Kind, uuids: List[str]) -> None:
         )
 
 
+def _set_k7_record(driver, uuids: List[str], refs: List[str]) -> None:
+    """The OTX record of the indicators *uuids* carries *refs*, on an edge the run wrote."""
+    _run(
+        driver,
+        f"MATCH (n:{LABEL})-[r:SOURCED_FROM]->() WHERE n.uuid IN $u "
+        "SET r.record_tlps = $t, r.source_refs = $refs, r.updated_at = datetime()",
+        u=uuids,
+        t=[link_records.record_entry(record("501", "white", refs))],
+        refs=refs,
+    )
+
+
 def _give_back(driver, kind: link_tlp.Kind, uuid: str) -> None:
     if kind == K7:
+        _set_k7_record(driver, [uuid], [W])
         _run(
             driver,
             f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $w}}), (n:{kind[1]}:{LABEL} {{uuid: $u}}) "
