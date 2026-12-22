@@ -65,7 +65,8 @@ deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse
 attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
 without a pulse id red (it never opens); a corrupt entry on an indicator's OTX edge keeps red the family without a
 pulse ref and the pair without a pulse id its edge's other records state (2026-12-20, owner decision), a white one
-still opening them, and a pair of a pulse the MISP writer cut from the record's ids; a record whose own entry is not of the entry form at its write keeps its
+still opening them, and a pair of a pulse the MISP writer cut from the record's ids; a tag names its malware or its
+actor in any case (2026-12-21); a record whose own entry is not of the entry form at its write keeps its
 refs, event and zones on its edge, and its refs read red; an entry the sync writes long (thousands of pulse families)
 is of the entry form and reads at its record's level.
 
@@ -1704,6 +1705,50 @@ def test_a_record_s_x_present_and_not_false_reads_closed_in_the_pair_table(clien
     assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
     _with_x(raw_driver, "Indicator", "value", DOMAINS[0], x)
     _x_read(client, raw_driver, monkeypatch, K5, f"alienvault_otx:{p1}", x, closed)
+
+
+# --------------------------------------------------------------------------- #
+# A tag names its malware or actor in any case (2026-12-21)
+# --------------------------------------------------------------------------- #
+
+TAG_FORMS = {
+    "malware": (K6, 'misp-galaxy:malware="FuzzFam-A"'),
+    "malware with its ATT&CK id": (K6, 'misp-galaxy:mitre-malware="FuzzFam-A - S9999"'),
+    "malware-type": (K6, "malware-type:FUZZFAM-A"),
+    "threat-actor": (K5, "threat-actor:Turla"),
+    "actor galaxy": (K5, 'misp-galaxy:threat-actor="TURLA"'),
+}
+
+
+@pytest.mark.parametrize("form", sorted(TAG_FORMS))
+def test_a_tag_links_the_node_it_names_in_any_case(client, raw_driver, monkeypatch, form):
+    """Indicator d0 (K6) or malware fuzzfam-a (K5) carries a tag that names its end with capital letters; the node's
+    name is in lower case. The end does not exist yet, so there is no link. A later run writes the end from a feed
+    other than OTX (which would settle the whole kind): its settle finds the start through the fact and writes the
+    link. A build then writes nothing, stored equals fresh and 18e finds no defect."""
+    kind, tag = TAG_FORMS[form]
+    inputs = Inputs()
+    start, end = (
+        (("misp_ind", DOMAINS[0]), ("misp_mal", "FuzzFam-A"))
+        if kind == K6
+        else (
+            ("misp_mal", FAMILIES[0]),
+            ("misp_act", "Turla"),
+        )
+    )
+    _add(inputs, *start, "white", {}, [tag])
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    assert hist.own_links(raw_driver)[kind] == {}, "the end is not in the graph"
+    named = _add(inputs, *end, "white", {})
+    assert _sync_run(client, raw_driver, monkeypatch, inputs, attrs=[named.uuid])[0]
+    ((pair, link),) = hist.own_links(raw_driver)[kind].items()
+    keys = [_node_uuid(raw_driver, kind[1], _KEYS[kind[1]], start[1])]
+    keys.append(_node_uuid(raw_driver, kind[2], "name", end[1].lower()))
+    assert list(pair) == keys and link["match_type"] == "misp_attribute_tag" and not link.get("tlp"), link
+    assert hist.written(hist.build(client)) == 0
+    assert hist.differing(hist.own_links(raw_driver), hist.fresh_links(client)) == {}
+    check = lc.check_kind(client, kind, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 
 
 # --------------------------------------------------------------------------- #

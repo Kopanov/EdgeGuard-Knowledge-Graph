@@ -85,7 +85,7 @@ from neo4j_client import (
     normalize_cve_id_for_graph,
     resolve_vulnerability_cve_id,
 )
-from node_identity import is_placeholder_name
+from node_identity import canonicalize_merge_key, is_placeholder_name
 from query_pause import query_pause
 from relationship_provenance import CURATED_CLAIM_CONFIDENCE, CURATED_CLAIMS_PREFIX, CURATED_PREDICATES
 from resilience import check_service_health, get_circuit_breaker, record_collection_failure, record_collection_success
@@ -1201,9 +1201,13 @@ CURATED_COPIES_KEY = "curated_copies"
 
 
 def _end_key(rel: Mapping[str, Any]) -> Optional[str]:
-    """The end key of a link row as the row carries it (a name, an ATT&CK id, a CVE id or a sector), or None."""
+    """The end key of a link row (a name, an ATT&CK id, a CVE id or a sector) in the form its node carries, as the link
+    writer keys a row (``canonicalize_merge_key``: a malware's or an actor's name in lower case), or None. The link
+    compiler compares it with the node's name as it stands."""
     to_key = rel.get("to_key")
-    value = next(iter(to_key.values()), None) if isinstance(to_key, dict) and len(to_key) == 1 else None
+    if not isinstance(to_key, dict) or len(to_key) != 1:
+        return None
+    (value,) = canonicalize_merge_key(str(rel.get("to_type") or ""), to_key).values()
     return value if isinstance(value, str) and value else None
 
 
@@ -1253,16 +1257,17 @@ def _tag_facts(record: Optional[Mapping[str, Any]], relationships: List[Dict]) -
 
 def _curated_claim_facts(item: Mapping[str, Any], relationships: List[Dict]) -> Dict[str, Any]:
     """A curated attribute's claims as facts (2026-12-19, S1b, build spec 0.2.3, S1-4.3-4.5): ``subject`` the node
-    the claims name (label, key, value), ``facts`` one per claim row (``q`` "C", ``f`` the claim's curated source,
-    ``r`` its ref, ``l`` the claim level of ``_curated_claims_tlp``), and ``unregistered`` the claims under a source
-    that is not a registered curated source (``curated_other``: no ``Source`` node), which write no fact."""
+    the claims name (label, key, value; the value as its node carries it, ``canonicalize_merge_key``), ``facts`` one per
+    claim row (``q`` "C", ``f`` the claim's curated source, ``r`` its ref, ``l`` the claim level of
+    ``_curated_claims_tlp``), and ``unregistered`` the claims under a source that is not a registered curated source
+    (``curated_other``: no ``Source`` node), which write no fact."""
     a = item.get("misp_attribute_id")
     label = {"actor": "ThreatActor", "malware": "Malware"}.get(str(item.get("type") or ""))
     name = item.get("name")
     out: Dict[str, Any] = {"subject": None, "facts": [], "unregistered": 0}
     if not link_records.is_record_key(a) or label is None or not isinstance(name, str) or not name:
         return out
-    out["subject"] = [label, "name", name]
+    out["subject"] = [label, "name", canonicalize_merge_key(label, {"name": name})["name"]]
     from config import EDGEGUARD_DEFAULT_TLP
 
     for rel in relationships:
