@@ -52,7 +52,7 @@ caps go, Q5):
 
 * ``report_join`` over ``REPORTS_INDICATOR`` and ``REPORTS_CVE``. One R assertion per report, as for K5.
 * ``cited_report`` (2026-12-22, owner decision): an OTX report that names the CVE and does not list the indicator,
-  while an OTX record of the indicator cites it. OTX takes an IPv4 address off a report's list about 30 days after
+  while an OTX record of the indicator cites it. In the collected reports an IPv4 address goes off the list about 30 days after
   publication; the indicator's MISP record still says the report named it. One R assertion per report, at the level the
   report join would give it (the records of both ends that carry the ref raise it), with the report node's events,
   ``stated`` false (no report links both ends, 0.5.6). A pair any OTX report joins gets nothing here. The reports each
