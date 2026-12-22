@@ -1857,10 +1857,12 @@ def _post_on(raw_driver):
     return post
 
 
-def _malformed_counted(read: str) -> float:
+def _malformed_counted(kind: Optional[link_tlp.Kind] = None) -> float:
+    """The skipped entries counted for *kind*, or (None) for the levels map."""
     import metrics_server
 
-    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+    labels = {"read": kind[0], "kind": link_tlp.kind_label(kind)} if kind else {"read": "levels map", "kind": ""}
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", labels) or 0.0
 
 
 def _not_of_the_form(entry: str, how: str) -> str:
@@ -1923,12 +1925,12 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[1], "alienvault_otx", [_not_of_the_form(entry, how)])
     import link_kinds
 
-    k5_before, map_before = _malformed_counted(K5[0]), _malformed_counted("levels map")
+    k5_before, map_before = _malformed_counted(K5), _malformed_counted()
     values = link_kinds.read_k5_params(client)
     assert f"alienvault_otx:{p}" in values["k5_several_refs"], "the corrupt edge's pulse names several actors"
-    assert _malformed_counted(K5[0]) - k5_before == 2, "the marks read and the pair table each skipped it"
+    assert _malformed_counted(K5) - k5_before == 2, "the marks read and the pair table each skipped it"
     assert all(r.ok for r in hist.build(client))
-    assert _malformed_counted("levels map") > map_before
+    assert _malformed_counted() > map_before
     assert hist.own_links(raw_driver)[K5] == {}, "no attribution opens on the hidden mark"
     assert hist.differing(hist.own_links(raw_driver, [K5]), hist.fresh_links(client, [K5])) == {}
     vfb = _vfb()
@@ -2276,12 +2278,12 @@ def test_the_malformed_counters_and_18f_count_the_entries_the_compiler_skips(cli
         _set_entries(raw_driver, "Indicator", "value", d, "alienvault_otx", [entry, _not_of_the_form(entry, how)])
     (entry,) = _entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx")
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[3], "alienvault_otx", sorted([entry, "{not json"]))
-    map_before, k5_before = _malformed_counted("levels map"), _malformed_counted(K5[0])
+    map_before, k5_before = _malformed_counted(), _malformed_counted(K5)
     levels = client.read_link_levels()
-    assert _malformed_counted("levels map") - map_before == 4
+    assert _malformed_counted() - map_before == 4
     assert sorted(levels.forced) == sorted(f"alienvault_otx:{p}" for p in PIDS)
     link_kinds.read_k5_params(client)
-    assert _malformed_counted(K5[0]) - k5_before == 8
+    assert _malformed_counted(K5) - k5_before == 8
     vfb = _vfb()
     monkeypatch.setattr(vfb, "_post", _post_on(raw_driver))
     rep = vfb.Report()

@@ -502,7 +502,7 @@ def test_the_plan_pass_counts_the_skipped_entries_once_and_the_compile_not(kind,
 
     def counted() -> float:
         sample = metrics_server.REGISTRY.get_sample_value
-        return sample("edgeguard_link_entries_malformed_total", {"read": syn.KIND[0]}) or 0.0
+        return sample("edgeguard_link_entries_malformed_total", {"read": syn.KIND[0], "kind": LABEL}) or 0.0
 
     client = FakeClient([f"id{i}" for i in range(7)])
     client.malformed = 2
@@ -525,9 +525,9 @@ def test_the_plan_pass_counts_the_skipped_entries_once_and_the_compile_not(kind,
     counts = [c[1] for c in client.calls if c[0] == "count"]
     assert counts == ([batches[0]] if retried else []) + batches, "one count per plan batch attempt, none per compile"
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
-    assert lines == [
-        f"[LINK-ENTRIES-MALFORMED] {syn.KIND[0]}: 6 record or fact entries skipped (not of the entry form)"
-    ], lines
+    assert lines == [f"[LINK-ENTRIES-MALFORMED] {LABEL}: 6 record or fact entries skipped (not of the entry form)"], (
+        lines
+    )
     assert counted() - before == 6
 
 

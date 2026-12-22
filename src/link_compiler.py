@@ -807,10 +807,10 @@ def _run_entries(
 
 def _note_batch_malformed(spec: "LinkKind", skipped: int) -> None:
     """The entries one pass of the kind's batches skipped on its start nodes (2026-12-20, S2c follow-up): when there
-    are any, one WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``), so
+    are any, one WARNING ``[LINK-ENTRIES-MALFORMED] <kind>`` and the metric (``link_tlp.note_malformed_entries``), so
     an entry counts once per pass of the kind, whatever the batch size and the retries."""
     if skipped:
-        link_tlp.note_malformed_entries(spec.rel_type, skipped)
+        link_tlp.note_malformed_entries(spec.label, skipped)
 
 
 def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:

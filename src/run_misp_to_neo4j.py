@@ -2206,6 +2206,13 @@ def _numeric_key(value: str) -> Tuple[int, str]:
     return (int(text), "") if link_tlp._is_digits(text) else (1 << 62, text)
 
 
+def _no_links_settled() -> Dict[str, int]:
+    """``link_tlp_links_settled`` before a settle: 0 for every feed and campaign link type (the links the settler visits)
+    and for every kind the link compiler writes, under its ``link_tlp.kind_label`` (2026-12-21)."""
+    names = link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES
+    return dict.fromkeys([*names, *(link_tlp.kind_label(kind) for kind in link_tlp.COMPILED_KINDS)], 0)
+
+
 def _report_phase_stats() -> Dict[str, Any]:
     """The report counters of one run, every key present (``MISPToNeo4jSync.stats``)."""
     return {
@@ -2234,7 +2241,7 @@ def _report_phase_stats() -> Dict[str, Any]:
         # the visited links of a report-joined kind whose level failed closed (no stating report among their refs).
         "link_rows_report_feed_without_ref": 0,
         "link_tlp_errors": 0,
-        "link_tlp_links_settled": {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES},
+        "link_tlp_links_settled": _no_links_settled(),
         "link_tlp_refs_restricted": 0,
         "link_tlp_refs_opened": 0,
         "link_tlp_missing_refs": dict.fromkeys(link_tlp.REPORT_FEEDS, 0),
@@ -6249,7 +6256,7 @@ class MISPToNeo4jSync:
         for feed in without_nodes:
             logger.error("[LINK-TLP-NO-REPORT-NODES] %s: its refs keep their write level", feed)
         missing_refs = set() if levels is None else {ref for refs in levels.missing.values() for ref in refs}
-        settled = {rel_type: 0 for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES}
+        settled = _no_links_settled()
         if not reads_ok or levels is None or changed is None:
             # 2026-12-19 (S2c review): a failed read (counted) leaves the feed and campaign links at their levels and
             # writes no stamp; the compiled kinds still run over what was read (0.8): the changed refs are visited the
@@ -6315,10 +6322,9 @@ class MISPToNeo4jSync:
             self._link_tlp_failed("stamp", type(exc).__name__)
 
     def _keep_settled(self, settled: Dict[str, int], compiled: Dict[str, int], t0: float) -> None:
-        """Add the compiled kinds' links (``_settle_compiled_kinds``) to the settled links per type and keep them
-        (``link_tlp_links_settled``) with the settle's seconds since *t0* (``link_tlp_settle_seconds``)."""
-        for rel_type, n in compiled.items():
-            settled[rel_type] = settled.get(rel_type, 0) + n
+        """Keep the settled links per type and the compiled kinds' (``_settle_compiled_kinds``), under each kind's own
+        name (``link_tlp_links_settled``), with the settle's seconds since *t0* (``link_tlp_settle_seconds``)."""
+        settled.update(compiled)
         stats = self.__dict__.setdefault("stats", {})
         stats["link_tlp_links_settled"] = settled
         stats["link_tlp_settle_seconds"] = round(time.monotonic() - t0, 3)
@@ -6334,7 +6340,7 @@ class MISPToNeo4jSync:
         refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); input health from this
         run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
         ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
-        written, deleted or closed per link type. A Neo4j client without strict reads (a test double) compiles
+        written, deleted or closed per kind (``link_tlp.kind_label``). A Neo4j client without strict reads (a test double) compiles
         nothing."""
         self._compiled_settle_ok = True
         neo4j = getattr(self, "neo4j", None)
@@ -6369,9 +6375,8 @@ class MISPToNeo4jSync:
             return {}
         out: Dict[str, int] = {}
         for kind_result in result.results:
-            rel_type = kind_result.kind.split(":")[0]
-            n = kind_result.stats["written"] + kind_result.stats["deleted"] + kind_result.stats["closed"]
-            out[rel_type] = out.get(rel_type, 0) + n
+            counts = kind_result.stats
+            out[kind_result.kind] = counts["written"] + counts["deleted"] + counts["closed"]
             if not kind_result.ok:
                 self._compiled_settle_ok = False
                 self._link_tlp_failed("compile", "/".join(kind_result.failed) or "failed", kind_result.kind)

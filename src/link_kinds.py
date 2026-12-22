@@ -588,11 +588,11 @@ def _one_row(client: Any, query: str, params: Dict[str, Any], what: str) -> Dict
     return dict(rows[0])
 
 
-def entry_rows(client: Any, read: str, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The rows of a whole-graph read of a kind's inputs (2026-12-19, S2c, follow-up b): *query* over the entries of
+def entry_rows(client: Any, kind: link_tlp.Kind, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The rows of a whole-graph read of *kind*'s inputs (2026-12-19, S2c, follow-up b): *query* over the entries of
     the entry form only (``cypher_entries_of_form``). Every row's ``malformed`` is the entries of another form the read
     skipped (2026-12-21: counted by the read itself, no longer by a second scan of the graph); when there are any, a
-    WARNING ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric (``link_tlp.note_malformed_entries``). An
+    WARNING ``[LINK-ENTRIES-MALFORMED] <kind>`` and the metric (``link_tlp.note_malformed_entries``). An
     entry is corrupt exactly when it is not of that form, whether or not APOC could parse it, so the read never
     depends on which entries are corrupt elsewhere. Any error is raised, an answer without a row included (a read that
     finds nothing gives one row with its count): the plan pass fails (0.8). The refs of the
@@ -600,10 +600,10 @@ def entry_rows(client: Any, read: str, query: str, params: Dict[str, Any]) -> Li
     map, which skips them the same way."""
     rows = lc._run(client, query, {**params, **ENTRY_PARAMS})
     if not rows:
-        raise RuntimeError(f"{read}: no row")
+        raise RuntimeError(f"{link_tlp.kind_label(kind)}: no row")
     skipped = int(rows[0].get("malformed") or 0)
     if skipped:
-        link_tlp.note_malformed_entries(read, skipped)
+        link_tlp.note_malformed_entries(link_tlp.kind_label(kind), skipped)
     return rows
 
 
@@ -620,14 +620,14 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
     # The marks read reads the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
     # entry not of the entry form counts its pulses as naming several actors).
-    marked = dict(entry_rows(client, K5[0], INDICATOR_MARKED_RECORDS_QUERY, {})[0])
+    marked = dict(entry_rows(client, K5, INDICATOR_MARKED_RECORDS_QUERY, {})[0])
     several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
     )
     rows = entry_rows(
         client,
-        K5[0],
+        K5,
         PAIR_TABLE_QUERY,
         {
             "otx": OTX,
@@ -1056,7 +1056,7 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
     ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
     plan-pass failure, 0.8)."""
-    rows = entry_rows(client, K6[0], FAMILY_LABELS_QUERY, {})
+    rows = entry_rows(client, K6, FAMILY_LABELS_QUERY, {})
     labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
@@ -1140,7 +1140,7 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     labels = sorted(str(label) for label, ends in targets.items() if set(ends or []) & set(names))
     rows = entry_rows(
         client,
-        K6[0],
+        K6,
         K6_CREATED_MALWARE_QUERY,
         {
             "labels": labels,

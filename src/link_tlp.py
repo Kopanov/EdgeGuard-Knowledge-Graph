@@ -916,7 +916,8 @@ _logger = logging.getLogger(__name__)
 def note_malformed_entries(read: str, skipped: int, *, feed: str = "", refs: Optional[int] = None) -> None:
     """The line and the metric of a read that skipped entries not of the entry form (2026-12-19, S2c, the owner's
     accepted follow-up b): WARNING ``[LINK-ENTRIES-MALFORMED] <read>[ <feed>]: <n> record or fact entries skipped (not
-    of the entry form)[; <refs> ref(s) of their edges read as red]`` and ``edgeguard_link_entries_malformed_total{read}``.
+    of the entry form)[; <refs> ref(s) of their edges read as red]`` and
+    ``edgeguard_link_entries_malformed_total{read,kind}``. *read*: ``levels map``, or the kind that read (``kind_label``).
     Counts and names only; check 18f names the edges. The refs of such an edge read red on every link of every kind
     that cites them (``LinkLevels.forced``; 2026-12-19, S2c, owner decision): only the levels map, which forces them,
     gives *refs* (2026-12-20, S2c follow-up: a kind's read printed ``0 ref(s)``). A count is per read and pass, not of

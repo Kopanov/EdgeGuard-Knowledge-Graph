@@ -244,6 +244,40 @@ class TestS2T13SettleFailures:
         assert "[LINK-COMPILE-RETRY] touched nodes: RuntimeError" in caplog.text
         assert "[LINK-TLP-FAILED] stage=touched RuntimeError" in caplog.text
 
+    def test_the_links_of_each_kind_are_counted_under_its_own_name(self, monkeypatch):
+        """2026-12-21: the two kinds of ``INDICATES`` are not summed: the settle's count, and the gauge
+        ``edgeguard_sync_link_tlp_links_settled`` the sync exports it to, tell them apart; a kind that wrote nothing
+        is 0, so a value of the run before is reset."""
+        from test_link_tlp import _SettlerDouble
+
+        import metrics_server
+        from run_misp_to_neo4j import _no_links_settled
+
+        counts = {spec.label: {"written": 10 * i, "deleted": i, "closed": 1} for i, spec in enumerate(COMPILED, 1)}
+
+        def compile_kind(client, kind, params, visit=None, **kw):
+            result = lc.CompileResult(kind=lc.get_kind(kind).label, pass_name="settle")
+            result.stats.update(counts[result.kind])
+            return result
+
+        double = _SettlerDouble(self.LEVELS, changed=[])
+        double.run_strict = _Client([]).run_strict
+        sync = _settled_sync(double, monkeypatch, compile_kind)
+        sync._settle_link_tlp()
+        want = {label: sum(c.values()) for label, c in counts.items()}
+        settled = sync.stats["link_tlp_links_settled"]
+        assert {k: n for k, n in settled.items() if ":" in k} == want and len(set(want.values())) == 3
+
+        def exported():
+            sample = metrics_server.REGISTRY.get_sample_value
+            name = "edgeguard_sync_link_tlp_links_settled"
+            return {k: sample(name, {"rel_type": k.split(":")[0], "kind": k}) for k in want}
+
+        metrics_server.record_sync_link_tlp(settled, 0, 0, {}, 0, 0)
+        assert exported() == want
+        metrics_server.record_sync_link_tlp(_no_links_settled(), 0, 0, {}, 0, 0)
+        assert exported() == dict.fromkeys(want, 0), "a run that settles nothing resets every kind"
+
     def test_a_touched_read_that_fails_once_is_retried(self, monkeypatch):
         calls: List[str] = []
         client = _Client(calls, fail={"_lc_sf.updated_at >= $run_start": 1})
@@ -335,7 +369,7 @@ class TestS2T13SettleInputReads:
 
     def _sync(self, monkeypatch, fails, levels=None, real_compile=False, changed=None, counts=None):
         """*changed*: the changed refs the double answers ([P] when None); *counts*: what the recorded compile returns
-        (the links written, deleted or closed per link type). With *real_compile* the touched reads find a node per
+        (the links written, deleted or closed per kind). With *real_compile* the touched reads find a node per
         label only through the reads given P (the refs read and the report read): the run wrote nothing."""
         from test_link_tlp import _SettlerDouble
 
@@ -474,16 +508,14 @@ class TestS2T13SettleInputReads:
         ticks = iter(range(100_000))
         monkeypatch.setattr(run_misp_to_neo4j.time, "monotonic", lambda: next(ticks) * 0.5)
         levels = self.LEVELS._replace(feeds_without_nodes=("cisa_ics",))
-        counts = {"ATTRIBUTED_TO": 5, "INDICATES": 7}
+        counts = {spec.label: 5 + i for i, spec in enumerate(COMPILED)}
         sync, double, compiled, _sent = self._sync(monkeypatch, dict(fails), levels=levels, counts=counts)
         assert "link_tlp_settle_seconds" not in sync.stats
         sync._settle_link_tlp()
         assert len(compiled) == 1 and sync.stats["link_tlp_errors"] == 1 and self._l1_and_stamp(double) == []
         settled = sync.stats["link_tlp_links_settled"]
-        assert {t: settled[t] for t in counts} == counts
-        assert {t: n for t, n in settled.items() if t not in counts} == {
-            t: 0 for t in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES if t not in counts
-        }
+        types = link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES
+        assert settled == {**dict.fromkeys(types, 0), **counts}, "each kind under its own name (2026-12-21)"
         seconds = sync.stats["link_tlp_settle_seconds"]
         assert isinstance(seconds, float) and seconds > 0.0
 

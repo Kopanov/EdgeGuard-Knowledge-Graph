@@ -257,23 +257,25 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
     ], "no statement only counts the skipped entries (2026-12-21)"
 
 
-def _counted(read: str) -> float:
+def _counted(kind: link_tlp.Kind) -> float:
     import metrics_server
 
-    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+    labels = {"read": kind[0], "kind": link_tlp.kind_label(kind)}
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", labels) or 0.0
 
 
 def test_each_whole_graph_read_notes_the_entries_it_skipped_from_its_own_rows(monkeypatch, caplog):
     """2026-12-21: a read's rows carry the count of the entries it skipped (``malformed``); the marks and the pair table
-    each note theirs, as when a statement of its own counted them: one line and the metric per read."""
+    each note theirs, as when a statement of its own counted them: one line and the metric per read, under the kind.
+    The other kinds' series do not move."""
     monkeypatch.setattr(lk, "_actor_reference", lambda: None)
-    before = {read: _counted(read) for read in (lk.K5[0], lk.K6[0])}
+    before = {kind: _counted(kind) for kind in KINDS}
     with caplog.at_level("WARNING", logger="link_tlp"):
         lk.read_k5_params(_Client(malformed=3))
         lk.read_k6_params(_K6Client(malformed=2))
-    assert {read: _counted(read) - n for read, n in before.items()} == {lk.K5[0]: 6, lk.K6[0]: 2}
+    assert {kind: _counted(kind) - before[kind] for kind in KINDS} == {lk.K5: 6, lk.K6: 2, lk.K7: 0}
     assert [r.getMessage() for r in caplog.records if r.name == "link_tlp"] == [
-        f"[LINK-ENTRIES-MALFORMED] {kind[0]}: {n} record or fact entries skipped (not of the entry form)"
+        f"[LINK-ENTRIES-MALFORMED] {link_tlp.kind_label(kind)}: {n} record or fact entries skipped (not of the entry form)"
         for kind, n in ((lk.K5, 3), (lk.K5, 3), (lk.K6, 2))
     ]
 

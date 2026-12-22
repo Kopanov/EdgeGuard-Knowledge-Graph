@@ -1221,10 +1221,14 @@ class TestLinkTlpMetrics:
         def sample(name, **labels):
             return REGISTRY.get_sample_value(name, labels)
 
+        k6, k7 = "INDICATES:Indicator->Malware", "INDICATES:Indicator->CVE"
         metrics_server.record_sync_link_tlp(
-            {"INDICATES": 4, "RUNS": 0}, 2, 1, {"alienvault_otx": 3}, 5, 1, report_feed_rows_without_ref=7
+            {"INDICATES": 4, "RUNS": 0, k6: 8, k7: 9}, 2, 1, {"alienvault_otx": 3}, 5, 1, report_feed_rows_without_ref=7
         )
-        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 4
+        settled = "edgeguard_sync_link_tlp_links_settled"
+        assert sample(settled, rel_type="INDICATES", kind="") == 4, "the links the settler visited"
+        # 2026-12-21: the links the settle compiled, by kind: the two kinds of a type are told apart.
+        assert [sample(settled, rel_type="INDICATES", kind=k) for k in (k6, k7)] == [8, 9]
         assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 7
         assert sample("edgeguard_sync_link_tlp_refs", outcome="restricted") == 2
         assert sample("edgeguard_sync_link_tlp_refs", outcome="opened") == 1
@@ -1232,7 +1236,7 @@ class TestLinkTlpMetrics:
         assert sample("edgeguard_sync_link_tlp_unjoined_links") == 5
         assert sample("edgeguard_sync_link_tlp_errors") == 1
         metrics_server.record_sync_link_tlp({"INDICATES": 0}, 0, 0, {"alienvault_otx": 0}, 0, 0)
-        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 0, "reset each run"
+        assert sample(settled, rel_type="INDICATES", kind="") == 0, "reset each run"
         assert sample("edgeguard_sync_link_tlp_errors") == 0
         assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 0, "reset each run"
         setup = (TESTS.parent / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]

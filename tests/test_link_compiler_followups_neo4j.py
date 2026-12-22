@@ -29,6 +29,7 @@ from test_link_kinds_neo4j import build, compile_, params  # noqa: E402
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
 import link_records  # noqa: E402
+import link_tlp  # noqa: E402
 import metrics_server  # noqa: E402
 
 raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
@@ -106,8 +107,9 @@ def test_a_second_own_link_beside_a_partner_link_yields_with_the_first(client, r
 # --------------------------------------------------------------------------- #
 
 
-def _counted(read: str) -> float:
-    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+def _counted(kind: link_tlp.Kind) -> float:
+    labels = {"read": kind[0], "kind": link_tlp.kind_label(kind)}
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", labels) or 0.0
 
 
 def _malformed_edge(driver, uuid: str, feed: str = OTX) -> None:
@@ -135,13 +137,13 @@ def test_k5_per_pass_reads_skip_a_malformed_entry(client, raw_driver, caplog):
     build(raw_driver, world)
     _malformed_edge(raw_driver, "i1")
     _malformed_edge(raw_driver, "i2")
-    before = _counted(K5[0])
+    before = _counted(K5)
     caplog.set_level(logging.WARNING, logger="link_tlp")
     values = link_kinds.read_k5_params(client)
     assert sorted(values["k5_several_refs"]) == sorted([A2, W]), "the well-formed mark, and the corrupt edge's pulse"
     ((row,),) = values["k5_pairs"].values()
     assert row["pid"] == pid(A)
-    assert _counted(K5[0]) == before + 4, "two entries, each skipped by the two reads"
+    assert _counted(K5) == before + 4, "two entries, each skipped by the two reads"
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED] ATTRIBUTED_TO" in r.getMessage()]
     assert len(lines) == 2 and all(": 2 record or fact entries skipped" in x for x in lines), lines
 
@@ -156,10 +158,10 @@ def test_k6_per_pass_reads_skip_a_malformed_entry(client, raw_driver):
         f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source) "
         'SET sf.record_tlps = sf.record_tlps + [\'{"mf": "Emotet"\']',
     )
-    before = _counted(K6[0])
+    before = _counted(K6)
     values = link_kinds.read_k6_params(client)
     assert values["family_targets"], "the well-formed record's label is read"
-    assert _counted(K6[0]) == before + 1
+    assert _counted(K6) == before + 1
 
 
 def test_a_whole_graph_read_that_finds_nothing_still_counts_what_it_skipped(client, raw_driver, monkeypatch):
@@ -178,14 +180,14 @@ def test_a_whole_graph_read_that_finds_nothing_still_counts_what_it_skipped(clie
     monkeypatch.setattr(client, "run_strict", spy)
 
     def reads(malware: str) -> Tuple[Dict[str, Any], List[str], float, float]:
-        before = _counted(K5[0]), _counted(K6[0])
+        before = _counted(K5), _counted(K6)
         k5, k6 = link_kinds.read_k5_params(client), link_kinds.read_k6_params(client)
-        k6_labels = _counted(K6[0]) - before[1]
+        k6_labels = _counted(K6) - before[1]
         assert k6["family_targets"] == {}
         created = lc.Touched(created={"Malware": frozenset({malware})})
         ids = link_kinds.k6_visit_lookup(client, created, k6)
-        assert _counted(K6[0]) - before[1] - k6_labels == 2 * k6_labels, "both lists"
-        return k5, ids, _counted(K5[0]) - before[0], k6_labels
+        assert _counted(K6) - before[1] - k6_labels == 2 * k6_labels, "both lists"
+        return k5, ids, _counted(K5) - before[0], k6_labels
 
     k5, ids, k5_skipped, k6_skipped = reads("none")
     assert (k5["k5_pairs"], k5["k5_several_refs"], ids, k5_skipped, k6_skipped) == ({}, [], [], 0, 0)
@@ -214,7 +216,7 @@ def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_che
     """Follow-up (b) in the batch statements: the generators parse the entries of the entry form only (the plan, the
     compile, the debug entry and 18e; 2026-12-19, S2c: in every pass, not only after a parse error).
     The node still compiles; the edge's refs read red through the levels map (2026-12-19, S2c, owner decision: the
-    skipped entry's level is unknown); the skipped entry is counted under the link type. K7: a bad record entry beside the record of report W; K6: a bad fact entry beside a
+    skipped entry's level is unknown); the skipped entry is counted under the kind. K7: a bad record entry beside the record of report W; K6: a bad fact entry beside a
     MISP tag fact."""
     if kind == "K7":
         spec, world, edge_feed, bad = K7, k57t._k7_world(W, "white", ["501"], "white"), OTX, "{bad"
@@ -230,18 +232,18 @@ def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_che
         f=edge_feed,
         bad=bad,
     )
-    before = _counted(spec[0])
+    before, label = _counted(spec), link_tlp.kind_label(spec)
     caplog.set_level(logging.WARNING, logger="link_tlp")
     result = compile_(client, spec)
     assert result.stats["written"] == 1
     # 2026-12-20 (S2c follow-up): counted once per pass (the plan's batches; the compile's read the same nodes), in one
     # line without the refs clause of the levels map
-    assert _counted(spec[0]) - before == 1, "the compile pass counts the entry it skipped once"
-    lines = [r.getMessage() for r in caplog.records if f"[LINK-ENTRIES-MALFORMED] {spec[0]}:" in r.getMessage()]
-    assert lines == [f"[LINK-ENTRIES-MALFORMED] {spec[0]}: 1 record or fact entries skipped (not of the entry form)"]
-    before = _counted(spec[0])
+    assert _counted(spec) - before == 1, "the compile pass counts the entry it skipped once"
+    lines = [r.getMessage() for r in caplog.records if f"[LINK-ENTRIES-MALFORMED] {label}:" in r.getMessage()]
+    assert lines == [f"[LINK-ENTRIES-MALFORMED] {label}: 1 record or fact entries skipped (not of the entry form)"]
+    before = _counted(spec)
     lc.check_kind(client, spec, params(client))
-    assert _counted(spec[0]) - before == 1, "a check counts it once"
+    assert _counted(spec) - before == 1, "a check counts it once"
     (link,) = _own_links(raw_driver, spec)
     entries = k57t.debug(client, spec)
     (pair,) = entries
@@ -322,7 +324,7 @@ def test_an_entry_with_a_value_of_another_type_stops_no_read_and_reads_as_a_corr
     for bad in (json.dumps(broken), "{not json"):
         assert not link_records.has_entry_form(bad, name)
         _run(raw_driver, where + f"SET sf.{name} = [$entry, $bad]", entry=entry, bad=bad, **where_args)
-        before = _counted(K5[0]) + _counted(K6[0])
+        before = _counted(K5) + _counted(K6)
         values = {K5: link_kinds.read_k5_params(client), K6: link_kinds.read_k6_params(client)}
         ids = {r["u"]: r["id"] for r in _run(raw_driver, f"MATCH (n:{LABEL}) RETURN n.uuid AS u, elementId(n) AS id")}
         touched = {"nodes": {"Indicator": frozenset({ids["i1"]})}, "report_refs": frozenset({W}), "sync_run": False}
@@ -335,7 +337,7 @@ def test_an_entry_with_a_value_of_another_type_stops_no_read_and_reads_as_a_corr
             compile_(client, kind)
             check = lc.check_kind(client, kind, params(client))
             assert not any(check[d] for d in lc.LINK_CHECK_DEFECTS), (kind, check)
-        assert _counted(K5[0]) + _counted(K6[0]) > before, "skipped, and counted"
+        assert _counted(K5) + _counted(K6) > before, "skipped, and counted"
         links.append({kind: {pair: k57t.fields(p) for pair, p in k57t.own(raw_driver, kind).items()} for kind in KINDS})
     assert links[0] == links[1] and all(links[0].values()), links[0]
 

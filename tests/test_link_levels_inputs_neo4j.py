@@ -173,7 +173,7 @@ def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, cap
 
     def counted() -> float:
         value = metrics_server.REGISTRY.get_sample_value(
-            "edgeguard_link_entries_malformed_total", {"read": "levels map"}
+            "edgeguard_link_entries_malformed_total", {"read": "levels map", "kind": ""}
         )
         return value or 0.0
 
