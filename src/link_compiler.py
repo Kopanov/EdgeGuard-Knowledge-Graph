@@ -188,8 +188,8 @@ class LinkKind:
     lookup then returns a superset it can read without them (the start nodes of every own link those values could
     state, 0.8: the kind closes them), so a failed per-run read still closes every link whose inputs the run wrote. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
     accepted follow-up g): the per-run values one batch of start nodes needs, narrowed from *params* before the batch's
-    statement is sent (the plan, the compile, the debug entry and check 18e); it reads the graph and raises when a read
-    fails (the batch's attempt fails)."""
+    statement is sent (the plan, the compile, the debug entry and check 18e); it may read the graph and raises when a
+    read fails (the batch's attempt fails)."""
 
     rel_type: str
     start: str

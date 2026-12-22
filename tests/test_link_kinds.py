@@ -253,6 +253,18 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
     assert len(client.sent) == 6 and lk.PAIR_TABLE_QUERY in client.sent
 
 
+def test_a_k5_batch_gets_the_pair_rows_of_its_own_malware_only():
+    """2026-12-21: ``k5_pairs`` is read once per pass and sent narrowed to the batch's start nodes, by every statement
+    that takes a batch; the outer rows read the whole table."""
+    spec = lc.get_kind(lk.K5)
+    pairs = {f"m{i}": [{"a": "a1", "pid": None}] for i in range(4)}
+    base = {"lc_ids": ["m1", "m3", "m9"], "k5_pairs": pairs, "k5_several_refs": ["r"], "link_levels": {}}
+    got = lc._batch_params(None, spec, base)  # type: ignore[arg-type]
+    assert got == {**base, "k5_pairs": {"m1": pairs["m1"], "m3": pairs["m3"]}}
+    assert base["k5_pairs"] is pairs, "the pass's table is left as it is"
+    assert lc._batch_params(None, spec, {**base, "lc_ids": []})["k5_pairs"] == {}  # type: ignore[arg-type]
+
+
 class _SkippedClient(_Client):
     """The pair table's rows from an indicator OTX edge that holds an entry the read skips (``skipped``), and from one
     that holds none."""

@@ -24,6 +24,7 @@ writes holds the test label, and it deletes them.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import random
@@ -505,6 +506,48 @@ def test_s2_t1_plan_shape_and_one_text_per_batch(client, raw_driver, conformance
                 assert _shape_problems(ops) == [], [op for op, _d in ops]
         finally:
             session.run(f"DROP INDEX {REF_INDEX} IF EXISTS").consume()
+
+
+def test_a_k5_batch_is_sent_its_own_pair_rows_and_the_links_are_those_of_the_whole_table(
+    client, raw_driver, conformance_world, monkeypatch
+):
+    """2026-12-21: the pair table is read once per pass and each batch (plan, compile, debug entry, check 18e) gets the
+    rows of its start malware only (``k5_batch_params``). The links are the ones a compile that sends the whole table
+    with every batch writes."""
+
+    def links() -> Dict[Tuple[str, str], Dict[str, Any]]:
+        stored = own(raw_driver, K5)
+        return {pair: {k: v for k, v in p.items() if not k.endswith("_at")} for pair, p in stored.items()}
+
+    spec = dataclasses.replace(lc.get_kind(K5), batch_size=2)
+    monkeypatch.setitem(lc._REGISTRY, K5, dataclasses.replace(spec, batch_params=None))
+    compile_(client, K5)
+    want = links()
+    with raw_driver.session() as session:
+        session.run(f"MATCH (:Malware:{LABEL})-[r:ATTRIBUTED_TO]->() DELETE r").consume()
+    monkeypatch.setitem(lc._REGISTRY, K5, spec)
+    table = link_kinds.read_k5_params(client)["k5_pairs"]
+    sent: List[Tuple[str, Dict[str, Any]]] = []
+    real = client.run_strict
+
+    def spy(query, p=None):
+        sent.append((query, dict(p or {})))
+        return real(query, p)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+    debug(client, K5)
+    compile_(client, K5)
+    lc.check_kind(client, K5, params(client))
+    batches: Dict[str, List[Dict[str, Any]]] = {}
+    for query, p in sent:
+        if "lc_ids" in p and "k5_pairs" in p:
+            batches.setdefault(query, []).append(p)
+    named = {lc.plan_statement(spec), lc.compile_statement(spec), lc.debug_statement(spec), lc.check_statement(spec)}
+    assert set(batches) == named and len(table) > 2
+    for ps in batches.values():
+        assert all(p["k5_pairs"] == {i: table[i] for i in p["lc_ids"] if i in table} for p in ps)
+        assert {i for p in ps for i in p["k5_pairs"]} == set(table), "every malware's rows reach its batch"
+    assert links() == want and len(want) > 2
 
 
 # --------------------------------------------------------------------------- #

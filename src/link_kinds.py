@@ -825,6 +825,16 @@ def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     return sorted(out)
 
 
+def k5_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """K5's per-batch value (``LinkKind.batch_params``; 2026-12-21): ``k5_pairs`` narrowed to the rows of the batch's
+    start malware, instead of the whole table with every batch. The table itself stays one whole-graph read per pass: a
+    pair is found in the indicators' records, which no path or index reaches from a malware, and the outer rows and the
+    settle's visit set (the whole kind when the run touched an OTX input, else the malware of the rows that name a
+    touched node or pulse, ``k5_visit_lookup``) need the pairs of every malware."""
+    pairs = params.get("k5_pairs") or {}
+    return {"k5_pairs": {i: pairs[i] for i in ids if i in pairs}}
+
+
 K5_SPEC = lc.LinkKind(
     rel_type=K5[0],
     start=K5[1],
@@ -833,6 +843,7 @@ K5_SPEC = lc.LinkKind(
     params=K5_PARAMS,
     read_params=read_k5_params,
     visit_lookup=k5_visit_lookup,
+    batch_params=k5_batch_params,
 )
 
 
