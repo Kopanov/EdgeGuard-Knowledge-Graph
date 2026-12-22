@@ -218,6 +218,36 @@ def test_a_campaign_that_rested_on_the_deleted_report_alone_shows_nothing_of_it(
     assert links(raw_driver, "RUNS", "PART_OF_CAMPAIGN") == {}, "no evidence is left"
 
 
+@pytest.mark.parametrize("level", CLOSED)
+def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client, raw_driver, monkeypatch, level):
+    """ATT&CK states the pair openly and R stated it too; R is restricted, then deleted. The kept entry stays. The links
+    are at R's level until the campaign builder of the deletion's run, which no longer counts R, sets them open; no
+    later settle closes them again."""
+    world = campaign_world([], [R])
+    world.report(W, "white", [EVENTS[W]])
+    world.nodes["i1"].edges.append(Edge("threatfox", records=[record("77", "white", [], mf="quietloader")]))
+    write(raw_driver, world)
+    _run(
+        raw_driver,
+        f"MATCH (a:ThreatActor:{LABEL}), (m:Malware:{LABEL}) CREATE (a)-[:USES_MALWARE {{edgeguard_managed: true, "
+        "sources: ['mitre_attck'], source_refs: [], misp_event_ids: ['90'], match_type: 'mitre_explicit', "
+        "confidence_score: 0.95}]->(m)",
+    )
+    day(client)
+    day(client, levels={R: level})
+    for run in range(3):
+        settle(client, delete=[R] if run == 0 else ())
+        for where, link in campaign_links(raw_driver).items():
+            assert_kept(link, R, level, (run, where))
+            assert link["sources"] and link.get("tlp") == (level if run == 0 else None), (run, where, link)
+        build()
+        campaigns(client)
+        for where, link in campaign_links(raw_driver).items():
+            assert_kept(link, R, level, (run, where))
+            assert link.get("tlp") is None, (run, where, link)
+        assert [name for name, c in _checks(raw_driver, monkeypatch).items() if c["ok"] is False] == [], run
+
+
 def test_a_white_report_still_opens(client, raw_driver):
     """The report node exists and turned white: its ref and its events open, as before."""
     write(raw_driver, campaign_world([W], [W, R]))
@@ -422,7 +452,8 @@ def test_a_ref_another_skipped_entry_still_forces_stays_red(client, raw_driver):
 
 def test_the_read_names_only_the_refs_no_longer_read_red(client, raw_driver):
     """``read_unforced_refs``: nothing while the entry forces R or on a graph without a red entry; R once it is good;
-    never a ref of a feed without report nodes, whose links keep their write level."""
+    never a ref only a partner's link holds, nor one of a feed without report nodes, whose links keep their write
+    level."""
 
     def read() -> List[str]:
         return sorted(lc.read_unforced_refs(client, lc.registered_kinds(), client.read_link_levels()))
@@ -430,6 +461,12 @@ def test_the_read_names_only_the_refs_no_longer_read_red(client, raw_driver):
     write(raw_driver, forced_world(corrupt=False))
     build()
     assert read() == []
+    _run(
+        raw_driver,
+        f"MATCH (i:Indicator:{LABEL}), (c:CVE:{LABEL} {{uuid: 'c9'}}) CREATE (i)-[:INDICATES {{restricted_refs: [$e]}}]->(c)",
+        e=f"red|{R}",
+    )
+    assert read() == [], "a partner's link"
     k57t._wipe(raw_driver)
     forced_graph(client, raw_driver)
     assert read() == []

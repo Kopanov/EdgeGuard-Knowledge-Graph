@@ -3866,7 +3866,7 @@ class Neo4jClient:
         white, and a deleted report's ref is in none once no input of the map names it; so when a type has entries
         that would open, their refs are looked up once per settle (``_refs_without_report``), and those without a
         node are read as amber for that type (its counts are read again) and keep a stricter stored level
-        (``$kept_refs``). No entry to open: no extra read.
+        (``$kept_refs``). No entry that would open: no extra read; a kept entry is one on every later settle too.
 
         A type that fails is listed in ``failed`` (its name and the error type, never a message) and the others still
         run; the caller writes no stamp then. Logs nothing (the caller logs the counts)."""

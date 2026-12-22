@@ -666,6 +666,31 @@ def _operators(plan):
     return out
 
 
+def test_an_advisory_s_entry_opens_while_the_advisory_is_white_and_stays_once_it_is_deleted(client, raw_driver):
+    """The same rule for the second report feed (2026-12-22): the settler looks for a ``cisa_ics`` ref's report among
+    the advisories, not among the OTX reports. IW's advisory is white, so its entry (written stricter) opens; IA's
+    is amber and then deleted, and nothing the levels map reads names it, so its entry stays."""
+    _reports(client, raw_driver)
+    _write(
+        client,
+        [
+            _row("TARGETS", None, SECTOR, IW, "41", "amber", source="cisa_ics"),
+            _row("TARGETS", None, SECTOR, IA, "42", "amber", source="cisa_ics"),
+            _row("TARGETS", None, SECTOR, "77", "45", "white", source="threatfox"),
+        ],
+        levels=link_tlp.LinkLevels({IW: "amber", IA: "amber"}, {}, ()),
+    )
+    assert _one(raw_driver, IND_SEC)["restricted_refs"] == sorted([f"amber|{IA}", f"amber|{IW}"])
+    assert _settle(client)["link_tlp_refs_opened"] == 1
+    link = _one(raw_driver, IND_SEC)
+    assert (link["restricted_refs"], IW in link["source_refs"]) == ([f"amber|{IA}"], True)
+    assert client.delete_report_nodes("VulnerabilityAdvisory", [IA], "row_deleted").ok
+    assert IA not in client.read_link_levels().as_param(), "nothing in the levels map names IA"
+    assert _settle(client)["link_tlp_refs_opened"] == 0
+    after = _one(raw_driver, IND_SEC)
+    assert after["restricted_refs"] == [f"amber|{IA}"] and IA not in after["source_refs"]
+
+
 def test_the_settler_statements_seek_by_element_id_and_hold_no_single_quote(raw_driver):
     with raw_driver.session() as session:
         for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES:

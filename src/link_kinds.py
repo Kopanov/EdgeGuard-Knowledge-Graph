@@ -808,8 +808,9 @@ def _names(client: Any, ids: List[str]) -> List[str]:
 
 def k5_otx_inputs_touched(client: Any, touched: lc.Touched) -> bool:
     """Whether the run touched an OTX input of K5 (2026-12-19, S2c, owner decision): an OTX report ref
-    (``touched.report_refs``: a ref whose report changed or whose links the run wrote or deleted, and every OTX ref
-    without a report node, which the sync passes on every run), an indicator, actor or malware whose
+    (``touched.report_refs``: a ref whose report changed or whose links the run wrote or deleted, every OTX ref
+    without a report node, which the sync passes on every run, and every OTX ref an own link holds red above its
+    report, ``link_compiler.read_unforced_refs``), an indicator, actor or malware whose
     ``SOURCED_FROM`` edge a write deleted in the run (``touched.removed``: the deleted edge's feed is not kept, so it
     may have been the OTX edge a ``source:`` tag edit emptied), or an indicator, actor or malware (created ones
     included) with an OTX item edge. Raises on a failed read."""

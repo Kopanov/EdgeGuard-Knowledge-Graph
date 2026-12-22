@@ -962,18 +962,26 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
     key). An entry whose ref is in ``$kept_refs`` (2026-12-22: no report node and in no map entry; the caller puts it in
     the map as amber) keeps its stored level when that is stricter. ``sources`` loses a feed whose ref moved out when no
     open ref of it is left (unless an open F assertion of that report feed without a ref is the only one left to state
-    the link, ``_bare_report_feeds_kept``), and gains the feed of every open ref. Events are not keyed by record: a link left with no open assertion keeps all of its events
-    in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
+    the link, ``_bare_report_feeds_kept``), and gains the feed of every open ref. Events are not keyed by record: a
+    link left with no open assertion keeps all of its events in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
     to the restricted list and the link keeps an open assertion, ``restricted_event_ids`` takes all of its events too
     (the moved record's events are among them) and ``misp_event_ids`` stays; otherwise they stay. ``tlp`` is
     recomputed from the lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only
-    tightens. F and C entries are kept as they are. Double quotes only."""
+    tightens, and while an open source states it a kept entry does not count: the deleted report is no evidence, and
+    the builder, which sets the level, would open the link again in every run. F and C entries are kept as they are.
+    Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
     keep = "s, r, t"
     entries = as_list("r.restricted_refs")
+    view = ""
     tlp = _settle_tlp_expr(rel_type, "r", "s", "t")
     if rel_type in CAMPAIGN_LINK_TYPES:
+        view = (
+            f"WITH {keep}, r {{.source_refs, .claim_tlps, .attribute_tlp, restricted_refs: [_st_e IN {entries} "
+            f"WHERE size(r.sources) = 0 OR NOT {entry_key('_st_e')} IN $kept_refs]}} AS _st_view "
+        )
+        tlp = link_tlp_expr("_st_view")
         tlp_set = (
             "r.tlp = CASE WHEN _st_tlp IS NULL THEN r.tlp WHEN r.tlp IS NULL THEN _st_tlp "
             f"WHEN {level_rank('_st_tlp')} > {level_rank('r.tlp')} THEN _st_tlp ELSE r.tlp END"
@@ -1014,7 +1022,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         "r.restricted_event_ids = CASE WHEN size(_st_n_entries) = 0 THEN null "
         f"WHEN size(_st_n_sources) = 0 OR size(_st_moved) > 0 THEN {capped_event_ids(all_events, max_events)} "
         f"WHEN size(_st_rev) = 0 THEN null ELSE {capped_event_ids('_st_rev', max_events)} END "
-        f"WITH {keep}, {tlp} AS _st_tlp "
+        f"{view}WITH {keep}, {tlp} AS _st_tlp "
         f"SET {tlp_set}"
     )
 
