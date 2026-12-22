@@ -337,8 +337,12 @@ class _TaskTimeout(BaseException):
     """As Airflow's ``AirflowTaskTimeout``: no ``Exception``."""
 
 
+# Where the timeout reaches the job, from the first batch's commit to the end of the compile.
+CUT_AT = ["commit", "recording", "pause", "second batch", "session close", "before the compile", "compile"]
+
+
 @pytest.mark.parametrize("job", sorted(JOBS))
-@pytest.mark.parametrize("where", ["pause", "second batch"])
+@pytest.mark.parametrize("where", CUT_AT)
 def test_a_merge_cut_short_after_a_committed_batch_is_a_failed_link_compile(job, where, monkeypatch):
     """2026-12-21: the committed batch closed links that the job compiles after its last batch. The task's timeout before
     that must not end as an ordinary error: the retry finds the pair merged, compiles nothing and succeeds."""
@@ -348,10 +352,28 @@ def test_a_merge_cut_short_after_a_committed_batch_is_a_failed_link_compile(job,
     def cut_short(*_args):
         raise timeout
 
+    def commit(tx):
+        real_commit(tx)
+        raise timeout
+
     def pause():
         monkeypatch.setattr(enrichment_jobs, "_report_link_citations", cut_short)  # the next batch's first statement
 
-    monkeypatch.setattr(enrichment_jobs, "query_pause", cut_short if where == "pause" else pause)
+    if where == "commit":
+        real_commit = _Transaction.commit
+        monkeypatch.setattr(_Transaction, "commit", commit)
+    elif where == "recording":
+        monkeypatch.setattr(link_compiler, "merge_close_rows", cut_short)
+    elif where == "session close":
+        monkeypatch.setattr(_Session, "__exit__", cut_short)
+    elif where == "before the compile":
+        monkeypatch.setattr(enrichment_jobs, "_compile_after_merge", cut_short)
+    elif where == "compile":
+        monkeypatch.setattr(_Client, "run_strict", lambda *_args: [], raising=False)
+        monkeypatch.setattr(_Client, "read_link_levels", lambda *_args: None, raising=False)
+        monkeypatch.setattr(link_compiler, "compile_after_merge", cut_short)
+    else:
+        monkeypatch.setattr(enrichment_jobs, "query_pause", cut_short if where == "pause" else pause)
     graph = _Graph(job, TWO_PAIRS[job])
     counts = {
         f"_mc_{column}{kind}": 0 for column in "dcy" for kind in range(len(link_compiler.merged_kinds(LABEL[job])))
@@ -360,7 +382,8 @@ def test_a_merge_cut_short_after_a_committed_batch_is_a_failed_link_compile(job,
     with pytest.raises(enrichment_jobs.LinkCompileFailed, match="cut short .*_TaskTimeout") as failure:
         _run(job, graph)
     assert failure.value.__cause__ is timeout
-    assert len(graph.commits) == 1 and len(graph.pending) == 1, "one batch is committed, the other is not"
+    committed = 2 if where in ("session close", "before the compile", "compile") else 1
+    assert len(graph.commits) == committed and len(graph.pending) == 2 - committed
 
 
 @pytest.mark.parametrize("job", sorted(JOBS))

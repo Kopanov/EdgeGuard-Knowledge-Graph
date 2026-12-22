@@ -91,17 +91,6 @@ class TestRunner:
             enrichment_jobs.run_all_enrichment_jobs(object())
         assert failure.value is error
 
-    @pytest.mark.parametrize("error", [TypeError("odd row"), _TaskTimeout()], ids=["error", "task-timeout"])
-    def test_a_compile_that_is_cut_short_is_a_failed_compile(self, monkeypatch, error):
-        def cut_short(*_args):
-            raise error
-
-        monkeypatch.setattr(enrichment_jobs.link_compiler, "compile_after_merge", cut_short)
-        client = SimpleNamespace(run_strict=lambda *_a: [], read_link_levels=lambda: None)
-        with pytest.raises(LinkCompileFailed, match=type(error).__name__) as failure:
-            enrichment_jobs._compile_after_merge(client, "Malware", {"canonicals": {"4:x:1"}}, {"errors": 0}, "TEST")
-        assert failure.value.__cause__ is error
-
 
 @pytest.fixture(scope="module")
 def dag_module():

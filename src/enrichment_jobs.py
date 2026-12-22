@@ -2129,11 +2129,13 @@ _LINKS_STAY_CLOSED = (
 )
 
 
-def _compile_cut_short(log_tag: str, exc: BaseException) -> LinkCompileFailed:
-    """*exc* ended a merge job after a batch committed and before its links were compiled."""
-    return LinkCompileFailed(
-        f"the link compile after a merge was cut short ({log_tag}, {type(exc).__name__}); {_LINKS_STAY_CLOSED}"
-    )
+def _raise_if_a_compile_is_owed(compiled: Mapping[str, Any], log_tag: str, exc: BaseException) -> None:
+    """Raise ``LinkCompileFailed`` when *exc* ended a merge job from the first batch's commit on (``commit_started``):
+    the merge may stand and its compile did not end. Before that nothing is merged, and *exc* stays what it is."""
+    if compiled.get("commit_started"):
+        raise LinkCompileFailed(
+            f"the link compile after a merge was cut short ({log_tag}, {type(exc).__name__}); {_LINKS_STAY_CLOSED}"
+        ) from exc
 
 
 def _raise_link_compile_failure(summary: Mapping[str, Any], cause: Optional[BaseException] = None) -> None:
@@ -2153,8 +2155,7 @@ def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], 
     each kind logs its ``[LINK-COMPILE]`` line). A kind that fails leaves the links its close closed; the merged
     nodes compile at the next build. Counted in ``results["link_compile_failed"]`` (set once a batch committed) and in
     ``errors``, with one ERROR line (counts and kinds only). Nothing runs when no batch committed; a client without the
-    compiler's reads counts as a failure. A compile that is cut short (an unexpected error, the task's timeout) raises
-    ``LinkCompileFailed``."""
+    compiler's reads counts as a failure."""
     canonicals = sorted(compiled.get("canonicals") or ())
     if not canonicals:
         return
@@ -2190,11 +2191,7 @@ def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], 
         results["link_compile_failed"] += 1
         results["errors"] += 1
         return
-    try:
-        compiles = link_compiler.compile_after_merge(neo4j_client, label, canonicals, starts)
-    except BaseException as exc:  # BaseException: Airflow's task timeout is no Exception
-        raise _compile_cut_short(log_tag, exc) from exc
-    failed = [r.kind for r in compiles if not r.ok]
+    failed = [r.kind for r in link_compiler.compile_after_merge(neo4j_client, label, canonicals, starts) if not r.ok]
     if failed:
         logger.error(
             "[%s] the compile after the merge failed for %d kind(s) (%s); their links stay closed and the merged "
@@ -2237,97 +2234,92 @@ def _run_alias_merge_batches(
     compiled kinds at the group's nodes are closed or deleted (``statements.compiled_close``,
     ``link_compiler.merge_close_part``); once the batch is committed, its merged nodes and the start nodes of those
     links are added to *compiled* (``link_compiler.merge_close_rows``), which the job compiles after its last batch
-    (``_compile_after_merge``). Cut short after such a batch (2026-12-21: the task's timeout), it raises
-    ``LinkCompileFailed``: a retry finds the committed pairs merged and would not compile them.
+    (``_compile_after_merge``). *compiled* says ``commit_started`` from just before a batch's commit (2026-12-22): from
+    then on the job owes that compile, whatever ends it.
     """
     batches = [pairs[i : i + batch_size] for i in range(0, len(pairs), batch_size)]
-    try:
-        for batch_no, batch in enumerate(batches, start=1):
-            grouped: Dict[str, List[str]] = {}
-            for canonical, dup in batch:
-                grouped.setdefault(canonical, []).append(dup)
-            groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
-            canonical_names = [g["canonical"] for g in groups]
-            try:
-                # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
-                # of the report links it moves, the merge, the two uuid re-stamps and the list
-                # normalisation). Each was an auto-commit transaction of its own, so the merge, which deletes
-                # the duplicates, was committed before the re-stamps and the normalisation ran: when one of
-                # those failed, the log reported the batch as rolled back while the merge stood, and no later
-                # run repaired the canonical's moved edges, because no pair named it again once its
-                # duplicates were gone. Now a failure rolls the whole batch back and the next run merges its
-                # pairs from the start. The timeout belongs to the transaction: ``timeout=`` on ``tx.run``
-                # would only be a query parameter.
-                with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
-                    citations, cited = _report_link_citations(tx, statements, groups, apply_params)
-                    closed_rows: List[Dict[str, Any]] = []
-                    if statements.compiled_close:
-                        closed_rows = [
-                            dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)
-                        ]
-                    rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
-                    merged = int((rec["merged"] if rec else 0) or 0)
-                    restamped = 0
-                    for restamp_cypher in (statements.restamp_out, statements.restamp_in):
-                        rs = tx.run(restamp_cypher, canonicals=canonical_names).single()
-                        restamped += int((rs["restamped"] if rs else 0) or 0)
-                    # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
-                    tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
-                    tx.commit()
-                # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
-                results["merged"] += merged
-                results["restamped_edges"] += restamped
-                if compiled is not None and statements.label:
-                    _add_compiled_close(compiled, link_compiler.merge_close_rows(statements.label, closed_rows))
-                logger.info(
-                    "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
-                    "given the names stated for the folded nodes, %d restricted report(s) given none",
+    for batch_no, batch in enumerate(batches, start=1):
+        grouped: Dict[str, List[str]] = {}
+        for canonical, dup in batch:
+            grouped.setdefault(canonical, []).append(dup)
+        groups = [{"canonical": c, "duplicates": sorted(set(d))} for c, d in sorted(grouped.items())]
+        canonical_names = [g["canonical"] for g in groups]
+        try:
+            # 2026-10-16: the statements of a batch form one transaction (since 2026-11-28 five: the read
+            # of the report links it moves, the merge, the two uuid re-stamps and the list
+            # normalisation). Each was an auto-commit transaction of its own, so the merge, which deletes
+            # the duplicates, was committed before the re-stamps and the normalisation ran: when one of
+            # those failed, the log reported the batch as rolled back while the merge stood, and no later
+            # run repaired the canonical's moved edges, because no pair named it again once its
+            # duplicates were gone. Now a failure rolls the whole batch back and the next run merges its
+            # pairs from the start. The timeout belongs to the transaction: ``timeout=`` on ``tx.run``
+            # would only be a query parameter.
+            with session.begin_transaction(timeout=float(NEO4J_READ_TIMEOUT)) as tx:
+                citations, cited = _report_link_citations(tx, statements, groups, apply_params)
+                closed_rows: List[Dict[str, Any]] = []
+                if statements.compiled_close:
+                    closed_rows = [dict(r) for r in tx.run(statements.compiled_close, groups=groups, **apply_params)]
+                rec = tx.run(statements.apply, groups=groups, report_citations=citations, **apply_params).single()
+                merged = int((rec["merged"] if rec else 0) or 0)
+                restamped = 0
+                for restamp_cypher in (statements.restamp_out, statements.restamp_in):
+                    rs = tx.run(restamp_cypher, canonicals=canonical_names).single()
+                    restamped += int((rs["restamped"] if rs else 0) or 0)
+                # Lists stay lists (see _ACTOR_ALIAS_MERGE_LIST_PROPS).
+                tx.run(statements.normalise, canonicals=canonical_names, **link_records.ENTRY_PARAMS).consume()
+                if compiled is not None:
+                    compiled["commit_started"] = True
+                tx.commit()
+            # Counted after the commit: a batch that rolled back merged and re-stamped nothing.
+            results["merged"] += merged
+            results["restamped_edges"] += restamped
+            if compiled is not None and statements.label:
+                _add_compiled_close(compiled, link_compiler.merge_close_rows(statements.label, closed_rows))
+            logger.info(
+                "[%s] batch %d/%d: merged %d duplicate(s) into %d %s; report links: %d link(s) of %d report(s) "
+                "given the names stated for the folded nodes, %d restricted report(s) given none",
+                log_tag,
+                batch_no,
+                len(batches),
+                merged,
+                len(groups),
+                canonical_noun,
+                cited["links"],
+                cited["reports"],
+                cited["restricted"],
+            )
+        except Exception as batch_err:
+            # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
+            # only; the statements of this transaction reach the driver without it, so the batch
+            # names its own timeout (2026-10-16), which covers its five statements together.
+            _log_if_timed_out(
+                batch_err,
+                float(NEO4J_READ_TIMEOUT),
+                f"[{log_tag}] merge batch {batch_no}/{len(batches)} (report link read, merge, uuid re-stamps "
+                "and list normalisation in one transaction)",
+            )
+            if _is_apoc_missing_error(batch_err):
+                logger.warning(
+                    "[%s] APOC unavailable (%s) — skipping the merge; install the APOC plugin to enable it. "
+                    "%d pair(s) left untouched.",
                     log_tag,
-                    batch_no,
-                    len(batches),
-                    merged,
-                    len(groups),
-                    canonical_noun,
-                    cited["links"],
-                    cited["reports"],
-                    cited["restricted"],
-                )
-            except Exception as batch_err:
-                # The session's proxy (``_TimeoutSession``) logs ``[NEO4J-TIMEOUT]`` for ``session.run``
-                # only; the statements of this transaction reach the driver without it, so the batch
-                # names its own timeout (2026-10-16), which covers its five statements together.
-                _log_if_timed_out(
                     batch_err,
-                    float(NEO4J_READ_TIMEOUT),
-                    f"[{log_tag}] merge batch {batch_no}/{len(batches)} (report link read, merge, uuid re-stamps "
-                    "and list normalisation in one transaction)",
+                    len(pairs),
                 )
-                if _is_apoc_missing_error(batch_err):
-                    logger.warning(
-                        "[%s] APOC unavailable (%s) — skipping the merge; install the APOC plugin to enable it. "
-                        "%d pair(s) left untouched.",
-                        log_tag,
-                        batch_err,
-                        len(pairs),
-                    )
-                    results["apoc_missing"] = 1
-                    return False
-                results["errors"] += 1
-                logger.error(
-                    "[%s] batch %d/%d FAILED (%d pairs rolled back): %s",
-                    log_tag,
-                    batch_no,
-                    len(batches),
-                    len(batch),
-                    batch_err,
-                    exc_info=True,
-                )
-            if batch_no < len(batches):
-                query_pause()
-    except BaseException as exc:  # BaseException: Airflow's task timeout is no Exception
-        if not (compiled or {}).get("canonicals"):
-            raise
-        raise _compile_cut_short(log_tag, exc) from exc
+                results["apoc_missing"] = 1
+                return False
+            results["errors"] += 1
+            logger.error(
+                "[%s] batch %d/%d FAILED (%d pairs rolled back): %s",
+                log_tag,
+                batch_no,
+                len(batches),
+                len(batch),
+                batch_err,
+                exc_info=True,
+            )
+        if batch_no < len(batches):
+            query_pause()
     return True
 
 
@@ -2415,6 +2407,7 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
     }
     placeholders = sorted(_REJECTED_PLACEHOLDER_NAMES)
     reference = _load_actor_reference()
+    compiled: Dict[str, Any] = {}
 
     try:
         with neo4j_client.driver.session() as session:
@@ -2516,7 +2509,6 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
                 return results
 
             pairs = _cap_merge_pairs(pairs, _ACTOR_ALIAS_MERGE_MAX_PAIRS_PER_RUN, "ACTOR-ALIAS-MERGE")
-            compiled: Dict[str, Any] = {}
             if not _run_alias_merge_batches(
                 session,
                 pairs,
@@ -2534,7 +2526,10 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
             ):
                 return results
         _compile_after_merge(neo4j_client, "ThreatActor", compiled, results, "ACTOR-ALIAS-MERGE")
-    except Exception as e:
+    except BaseException as e:  # BaseException: Airflow's task timeout is no Exception
+        _raise_if_a_compile_is_owed(compiled, "ACTOR-ALIAS-MERGE", e)
+        if not isinstance(e, Exception):
+            raise
         # PR-N21: whole-session failures (driver dead, candidate query
         # broken) must fail loudly — only per-batch and APOC-missing
         # conditions are handled above.
@@ -2679,6 +2674,7 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
         "restamped_edges": 0,
         "apoc_missing": 0,
     }
+    compiled: Dict[str, Any] = {}
     try:
         with neo4j_client.driver.session() as session:
             twins = [
@@ -2768,7 +2764,6 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
                 return results
 
             pairs = _cap_merge_pairs(pairs, _MALWARE_TWIN_MERGE_MAX_PAIRS_PER_RUN, "MALWARE-TWIN-MERGE")
-            compiled: Dict[str, Any] = {}
             if not _run_alias_merge_batches(
                 session,
                 pairs,
@@ -2787,7 +2782,10 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
             ):
                 return results
         _compile_after_merge(neo4j_client, "Malware", compiled, results, "MALWARE-TWIN-MERGE")
-    except Exception as e:
+    except BaseException as e:  # BaseException: Airflow's task timeout is no Exception
+        _raise_if_a_compile_is_owed(compiled, "MALWARE-TWIN-MERGE", e)
+        if not isinstance(e, Exception):
+            raise
         # The candidate read lists aliases through APOC functions: without APOC it fails here, before
         # any merge, and the job reports it as the merge does (a WARNING, ``apoc_missing``).
         if _is_apoc_missing_error(e):
