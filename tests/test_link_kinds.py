@@ -166,8 +166,12 @@ def test_cited_report_reads_the_reports_of_the_per_run_value_and_leaves_a_joined
     joined, cited = lc.get_kind(lk.K7).generators
     body = cited.body
     assert body.startswith(
-        "UNWIND coalesce($k7_cited_reports[elementId(n)], []) AS _k7c_row MATCH (_k7c_rp:ThreatReport) "
+        "WITH n, coalesce($k7_cited_reports[elementId(n)], []) AS _k7c_rows WHERE size(_k7c_rows) > 0 "
     )
+    assert body.index("AS _k7c_all ") < body.index("UNWIND _k7c_rows AS _k7c_row MATCH (_k7c_rp:ThreatReport) "), (
+        "the start node's records are read once, before the row per report"
+    )
+    assert "[_k7c_c IN _k7c_all WHERE _k7c_ref IN _k7c_c.r] AS _k7c_ns" in body, "the parsed refs decide"
     assert 'WHERE any(_k7c_c IN _k7c_ns WHERE _k7c_c.f = "alienvault_otx" AND (_k7c_c.a IS NOT NULL OR NOT' in body
     pattern = link_tlp.stated_pair_match(
         lk.K7, "n", "e", report="_k7c_jr", start_link="_k7c_ja", end_link="_k7c_jb", ref_prefix=link_tlp.OTX_REF_PREFIX
@@ -179,7 +183,7 @@ def test_cited_report_reads_the_reports_of_the_per_run_value_and_leaves_a_joined
         assert lk._carried_level(p + "ref", p + "m", p + "cs", p) in g.body, g.gid
     assert cited.report_feeds == joined.report_feeds == ("alienvault_otx",)
     assert _parses_of_kept_entries(body) == 2, "one parse for the start node, one for the end node"
-    assert "_k7c_ny CONTAINS _k7c_ref" in body, "only the entries whose text holds the ref"
+    assert "_k7c_ey CONTAINS _k7c_ref" in body, "of the end node only the entries whose text holds the ref"
 
 
 def test_k5_s_facts_drop_the_refs_of_several_actor_pulses_and_k6_s_do_not():

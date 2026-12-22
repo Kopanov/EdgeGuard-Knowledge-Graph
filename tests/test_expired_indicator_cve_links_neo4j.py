@@ -227,6 +227,22 @@ LEVEL_CASES: Dict[str, Tuple[str, Callable[[], Dict[str, Any]], str]] = {
         lambda: {"cve": [otx(record("501", "white", [W]), corrupt=[BAD_ENTRY])]},
         "red",
     ),
+    # An edge of a feed without report nodes forces no ref red graph-wide: the generator's own raise decides.
+    "a skipped entry on another feed's edge": (
+        "white",
+        lambda: {
+            "ind": [
+                otx(record("501", "white", [W])),
+                Edge("misp", records=[record("51", "white", [W])], corrupt=[BAD_ENTRY]),
+            ]
+        },
+        "red",
+    ),
+    "a skipped entry on the cve's edge of another feed": (
+        "white",
+        lambda: {"cve": [Edge("misp", records=[record("51", "white", [W])], corrupt=[BAD_ENTRY])]},
+        "red",
+    ),
     "an edge without entries": ("white", lambda: {"ind": [Edge(OTX, tlp="amber", refs=[W], events=["501"])]}, "amber"),
 }
 
@@ -335,6 +351,16 @@ def test_a_partner_s_report_or_report_link_states_nothing(client, raw_driver, wh
         run(raw_driver, f"MATCH {REPORT}-[l:REPORTS_CVE]->() REMOVE l.edgeguard_managed", ref=W)
     compile_(client, K7)
     assert PAIR not in own(raw_driver, K7)
+
+
+def test_a_partner_s_list_link_does_not_make_the_report_list_the_indicator(client, raw_driver):
+    """W let go of i1 and a partner's REPORTS_INDICATOR joins them: EdgeGuard's report still does not list i1, so the
+    record that cites W states the link."""
+    build(raw_driver, expired_world())
+    link_report(raw_driver, W, "i1", "REPORTS_INDICATOR", managed=False)
+    compile_(client, K7)
+    assert generators(client)[PAIR] == [("cited_report", W)]
+    assert own(raw_driver, K7)[PAIR]["source_refs"] == [W]
 
 
 def test_a_partner_s_link_from_a_report_that_let_go_states_nothing(client, raw_driver):

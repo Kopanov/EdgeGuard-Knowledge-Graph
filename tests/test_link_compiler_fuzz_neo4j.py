@@ -43,8 +43,9 @@ test, the source-tag edits) guard that class on every PR.
 
 K7 draws one more change (2026-12-22): a pulse's list drops an indicator whose record still cites it, as OTX drops an
 IPv4 address about 30 days after publication; the link to the pulse's CVEs stays (``cited_report``). While no pass has
-failed since the last build, every K7 link is fresh after a clean settle, visited or not. The test after the scenarios
-requires that they drew such indicators.
+failed since the last build, every K7 link is fresh after a clean settle, visited or not (the scenarios hold no entry a
+read skips; ``test_link_compiler_model_neo4j`` names the exception). The test after the scenarios requires that they drew
+such indicators.
 
 ``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
 
@@ -790,7 +791,7 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
             assert hist.settled(post, fresh, starts) == [], "the settle gives the build's values"
             assert hist.snap2(post, fresh, held) == [], ("no link more open than fresh after a clean settle", fault)
             if exact:
-                # 2026-12-22: K7 has no change the settle misses: every link of the kind is fresh, visited or not.
+                # 2026-12-22: no change drawn here is one K7's settle misses: every link is fresh, visited or not.
                 assert hist.differing({K7: post[K7]}, {K7: fresh[K7]}) == {}, "the settle gives the build's K7"
         else:
             assert fault is not None, "only an injected fault fails the settle"

@@ -1285,7 +1285,8 @@ def _cited_report_body() -> str:
     the pair, the closed red record of an edge with an entry a read skips (``_records``: no key, ``b``) states none and
     only raises. A pair any OTX report joins (``link_tlp.stated_pair_match``) is left to ``report_join``. The level and
     the events are the report join's (``_carried_level``). A skipped entry beside the stating record is in that level:
-    its edge's red record carries every ref of the edge."""
+    its edge's red record carries every ref of the edge. The start node's records that carry a ref are read once per
+    start node, not once per report, as in ``_report_join``."""
     p = "_k7c_"
     rp, ref, ns, c, m_ord = f"{p}rp", f"{p}ref", f"{p}ns", f"{p}c", f"{p}m"
     joined = link_tlp.stated_pair_match(
@@ -1293,10 +1294,12 @@ def _cited_report_body() -> str:
     )
     carriers = f"{ns} + [{c} IN {_records('e', p + 'e', contains=ref)} WHERE {ref} IN {c}.r]"
     return (
-        f"UNWIND coalesce($k7_cited_reports[elementId(n)], []) AS {p}row "
+        f"WITH n, coalesce($k7_cited_reports[elementId(n)], []) AS {p}rows WHERE size({p}rows) > 0 "
+        f"WITH n, {p}rows, [{c} IN {_records('n', p + 'n')} WHERE size({c}.r) > 0] AS {p}all "
+        f"UNWIND {p}rows AS {p}row "
         f"MATCH ({rp}:ThreatReport) WHERE elementId({rp}) = {p}row.report "
-        f"WITH n, {rp}, toString({rp}.record_ref) AS {ref} "
-        f"WITH n, {rp}, {ref}, [{c} IN {_records('n', p + 'n', contains=ref)} WHERE {ref} IN {c}.r] AS {ns} "
+        f"WITH n, {rp}, {p}all, toString({rp}.record_ref) AS {ref} "
+        f"WITH n, {rp}, {ref}, [{c} IN {p}all WHERE {ref} IN {c}.r] AS {ns} "
         f'WHERE any({c} IN {ns} WHERE {c}.f = "{OTX}" AND ({c}.a IS NOT NULL OR NOT {c}.b)) '
         f"MATCH ({rp})-[{p}l:REPORTS_CVE]->(e:CVE) "
         f"WHERE {p}l.edgeguard_managed = true AND NOT EXISTS {{ MATCH {joined} }} "
