@@ -6,7 +6,7 @@ Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indi
 and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any value: one
 present and not ``false`` reads as closed, 2026-12-20) and tag facts, records and facts not of the entry form on some
 edges (2026-12-20: ``CORRUPT``; 2026-12-21: ``CORRUPT_FACTS``; planted and removed by the history too; such an entry
-keeps red every key its edge's other entries state that D3 does not force, owner decision, so some indicators get two or
+keeps red every key its edge's other entries state, owner decision, so some indicators get two or
 three OTX records without a ref stating the same keys, half of them beside a planted entry, and two ThreatFox records
 that may share an id), OTX report
 nodes at every level with their report links, and a ref without a report node. It writes the world, builds it once, then
@@ -29,6 +29,9 @@ field but times); the fresh value equals the Python model (``link_kinds_model`` 
 Python); a second build writes nothing; and a fresh graph of the final world, built once, equals the incremental one
 (incremental equals fresh).
 
+A second test corrupts entries of a dense world (2026-12-21) and judges the owner's rule itself: no new link, and none
+more open than before the corruption or than a fresh build of the entries that remain.
+
 This is the one history test with an oracle independent of the generators (``link_kinds_model`` and
 ``link_tlp.derive``); the fuzz and the slice goal's check 18e compare the graph with the compiler's own debug entry
 (self-consistency). ``EDGEGUARD_LINK_MODEL_SCENARIOS`` sets the number of scenarios (per PR: 6; the nightly job:
@@ -38,6 +41,8 @@ This is the one history test with an oracle independent of the generators (``lin
 
 from __future__ import annotations
 
+import copy
+import json
 import os
 import random
 import sys
@@ -199,16 +204,22 @@ def _node_edges(rng: random.Random, label: str) -> List[Edge]:
     return edges
 
 
-def _world(rng: random.Random) -> World:
+def _named_world(indicators: int = 4) -> World:
+    """The nodes of a scenario, without an edge or a report."""
     world = World()
     for i, name in enumerate(FAMILIES):
         world.add("Malware", f"qm{i}", name)
     for i, name in enumerate(ACTORS):
         world.add("ThreatActor", f"qa{i}", name)
-    for i in range(4):
+    for i in range(indicators):
         world.add("Indicator", f"qi{i}", f"198.51.100.{60 + i}")
     for i in range(2):
         world.add("CVE", f"qc{i}", f"CVE-2026-{6000 + i}")
+    return world
+
+
+def _world(rng: random.Random) -> World:
+    world = _named_world()
     for node in world.nodes.values():
         node.edges = _node_edges(rng, node.label)
     for ref in REFS[:4]:
@@ -509,6 +520,117 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
 # --------------------------------------------------------------------------- #
 
 State = Tuple[link_tlp.Kind, str, str, str]  # the kind, the start and end names, the key
+# Chosen so that the six scenarios of a PR fail on each part of the rule taken back alone (about one scenario in four, ten
+# and four): a doubtful pulse dropped as a marked one, a doubtful pulse read as any other, and a pair's pulse outside
+# the edge's refs not asserted red.
+DENSE_SEED = SEED * 47
+CURATED = "coreideas"
+# The feeds of an item's edges in the dense world, beside a malware's curated claims.
+DENSE_FEEDS = {"Indicator": [OTX, "misp", TF, "malwarebazaar"]}
+CUT_PIDS = [f"{i:024x}" for i in (0x61, 0x62)]  # pulses only pairs name: the MISP writer cut them from the records' ids
+
+
+def _dense_level(rng: random.Random) -> str:
+    return rng.choices(["white", "green", "amber", "red"], [6, 1, 1, 3])[0]
+
+
+def _dense_record(rng: random.Random, label: str, feed: str) -> Dict[str, Any]:
+    """A record of the dense world, as the sync writes it: its several-actor marks (``sa``) are among its pulses, and
+    so are the pulses of its pairs (``pp``), but for those of ``CUT_PIDS``. An actor seldom cites a pulse: most pulses
+    name one actor at most."""
+    extra: Dict[str, Any] = {"x": True} if rng.random() < 0.05 else {}
+    refs: List[str] = []
+    if feed == OTX:
+        refs = rng.sample(REFS, rng.choice([0, 0, 0, 1] if label == "ThreatActor" else [0, 1, 1, 2]))
+        if label == "Indicator":
+            tails = ["", *[f"::{p}" for p in [*map(pid, refs), *map(pid, refs), *CUT_PIDS]]]
+            pairs = [f"{rng.choice(FAMILIES)}::{rng.choice(ACTORS)}{rng.choice(tails)}" for _ in range(2)]
+            extra.update(pp=sorted(set(pairs[: rng.randint(1, 2)])), pf=rng.sample(FAMILIES, rng.randint(0, 2)))
+            if refs and rng.random() < 0.3:
+                extra["sa"] = [pid(refs[0])]
+    if feed == TF:
+        refs = sorted(rng.sample(["threatfox:1", "threatfox:2"], rng.randint(0, 2)))
+    if feed in (TF, "malwarebazaar"):
+        extra["mf"] = rng.choice(FAMILIES[:2])
+    return record(str(rng.randint(60, 90)), _dense_level(rng), refs, **extra)
+
+
+def _dense_edge(rng: random.Random, label: str, feed: str) -> Edge:
+    """One to three records and the tag facts of some of them (a fact has its record's key, level, event and refs). Two
+    records in three repeat the first one at a level of their own: the feed's record in another MISP event."""
+    records = [_dense_record(rng, label, feed)]
+    for _ in range(rng.randint(0, 2)):
+        other = _dense_record(rng, label, feed)
+        if rng.random() < 2 / 3:
+            other = {**records[0], **{key: other[key] for key in ("a", "e", "l")}}
+        records.append(other)
+    facts = []
+    if label in ("Indicator", "Malware"):
+        kind, ends = (K6, FAMILIES) if label == "Indicator" else (K5, ACTORS)
+        for r in records:
+            if rng.random() < 0.3:
+                q = "R" if r["r"] and feed == OTX else "F"
+                k = rng.choice(ends[:2])
+                facts.append(fact(kind[0], kind[2], k, feed, r["l"], r["e"], r["r"], a=r["a"], q=q, m="t", c=0.5))
+    return Edge(feed, records=records, facts=facts or None)
+
+
+def _claims(rng: random.Random) -> Edge:
+    """A malware's curated claims: one to three ``C`` facts, each with a claim's ref or none."""
+    out = []
+    for _ in range(rng.randint(1, 3)):
+        refs = rng.choice([[], [f"{CURATED}:c1"], [f"{CURATED}:c2"]])
+        k = rng.choice(ACTORS[:2])
+        out.append(fact(K5[0], K5[2], k, CURATED, _dense_level(rng), "91", refs, q="C", m="curated", c=0.9))
+    return Edge(CURATED, facts=out)
+
+
+def _dense_world(rng: random.Random) -> World:
+    """A world whose links rest on several statements each, most of them white and some red: records of every feed that
+    repeat one another in part, their tag facts, curated claims and the reports' links. One world in six has no report
+    node (``$link_bare_feeds``)."""
+    world = _named_world(indicators=8)
+    for node in world.nodes.values():
+        for feed in DENSE_FEEDS.get(node.label, [OTX, "misp"]):
+            if rng.random() < (0.85 if feed == OTX else 0.3):
+                node.edges.append(_dense_edge(rng, node.label, feed))
+        if node.label == "Malware" and rng.random() < 0.2:
+            node.edges.append(_claims(rng))
+    if rng.random() < 5 / 6:
+        for ref in REFS[:4]:
+            links = rng.sample(sorted(world.nodes), rng.randint(1, 3))
+            world.report(ref, rng.choice(REPORT_LEVELS), [str(rng.randint(500, 520))], links)
+    return world
+
+
+def _drawn(rng: random.Random, world: World) -> Tuple[Any, Edge, Dict[str, Any]]:
+    """An entry to corrupt, with its node and edge: the strictest of three (losing an open one opens nothing), a record
+    of an indicator's OTX edge more often than another."""
+    held = [(node, e, x) for node in world.nodes.values() for e in node.edges for x in _entries_of(e)]
+    if rng.random() < 0.6:
+        otx = [h for h in held if h[0].label == "Indicator" and h[1].feed == OTX and "t" not in h[2]]
+        held = otx if len(otx) >= 3 else held
+    return max(rng.sample(held, 3), key=lambda h: link_tlp.TLP_RANK[link_tlp.level_of(h[2]["l"])])
+
+
+def _corrupted(rng: random.Random, entry: Dict[str, Any]) -> str:
+    """The text of the record or fact *entry* made not of the entry form, one way in six: cut, a text added, a level
+    repeated (APOC would read white), an unknown key, a value of another type, the required ``r`` gone."""
+    name = link_records.LINK_FACTS if "t" in entry else link_records.RECORD_TLPS
+    text = link_records.fact_entry(entry) if "t" in entry else mdl._entry(entry)
+    held = json.loads(text)
+    bad = rng.choice(
+        [
+            text[: rng.randint(1, len(text) - 1)],
+            text + "}",
+            text[:-1] + ',"l":"white"}',
+            link_records.encode({**held, "zz": 1}),
+            link_records.encode({**held, rng.choice(sorted(held)): {"q": 1}}),
+            link_records.encode({k: v for k, v in held.items() if k != "r"}),
+        ]
+    )
+    assert not link_records.has_entry_form(bad, name), bad
+    return bad
 
 
 def _states(node: Any, feed: str, entry: Dict[str, Any]) -> Set[State]:
@@ -526,56 +648,85 @@ def _states(node: Any, feed: str, entry: Dict[str, Any]) -> Set[State]:
     return out | {(K6, node.name, f.lower(), ref) for f in families for ref in entry.get("r") or [feed]}
 
 
-def _as_written(world: World) -> None:
-    """The marks and pairs of the OTX records name pulses of their record only, as the sync writes them."""
-    for e in [e for n in world.of("Indicator") for e in n.edges if e.feed == OTX]:
-        for rec in e.records or []:
-            pids = {pid(r) for r in rec["r"]}
-            rec["sa"] = [x for x in rec.get("sa") or [] if x in pids]
-            rec["pp"] = [x for x in rec.get("pp") or [] if x.count("::") == 1 or x.split("::")[2] in pids]
+def _entries_of(edge: Edge) -> List[Dict[str, Any]]:
+    """The records and facts of the entry form of *edge*."""
+    return [*(edge.records or []), *(edge.facts or [])]
+
+
+def _stated(world: World) -> Set[State]:
+    """The keys the readable statements of *world* give, per pair: every record and fact, and a report's two ends."""
+    out = {s for n in world.nodes.values() for e in n.edges for x in _entries_of(e) for s in _states(n, e.feed, x)}
+    for ref, report in world.reports.items():
+        ends = [world.nodes[u] for u in report.links]
+        out |= {
+            (k, a.name, b.name, ref) for k in (K5, K6, K7) for a in ends for b in ends if k[1:] == (a.label, b.label)
+        }
+    return out
+
+
+def _alone(world: World, node: Any, edge: Edge, lost: Dict[str, Any]) -> Set[State]:
+    """What only the *lost* entry of *edge* stated: the keys no other entry of the edge states, unless its loss reads
+    them red (a ref the edge holds of a feed with report nodes, D3) and a readable statement still gives them. On an OTX
+    edge of a world without a report node the refs its other entries state count too: they stay at the record's level
+    (owner decision 2026-12-20)."""
+    bare = edge.feed == OTX and not world.reports
+    kept = {s for x in _entries_of(edge) for s in _states(node, edge.feed, x)}
+    own = {s for s in _states(node, edge.feed, lost) if s not in kept or (bare and s[3].startswith(f"{OTX}:"))}
+    red = set(edge.refs) if edge.feed == OTX and not bare else set()
+    stated = _stated(world)
+    return {s for s in own if s[3] not in red or s not in stated}
 
 
 @pytest.mark.parametrize("n", range(SCENARIOS))
-def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, raw_driver, n):
-    """2026-12-21 (owner decision), the rule judged by what it is for and not by the model: in a random world, records and
-    facts are replaced one after another by an entry not of the entry form (their edge keeps its refs). After each build
-    no link reads at a lower level than before or shows a ref, feed or event it did not show. Left out: a pair for
-    which the lost entry stated a key that no other entry of its edge states and D3 does not force (the residual the
-    owner accepted: only the corrupt entry held it)."""
-    rng = random.Random(SEED * 2000 + n)
-    world = _world(rng)
-    _as_written(world)
+def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, raw_driver, monkeypatch, n):
+    """2026-12-21 (owner decision), the rule judged by what it is for and not by the model: in a dense random world,
+    built once, three records or facts are replaced by entries not of the entry form (their edges keep their refs), six
+    times over, each time from the first world. After the build there is no link the first world has not, no link reads
+    at a lower level than there or shows a ref, feed or event it does not show there, and none is more open than in a
+    fresh build of the entries that remain. Left out of the comparison with the first world: a pair with a key only a
+    lost entry stated (``_alone``: the residual the owner accepted, since what it stated is unknown). The links equal the
+    Python model's too."""
+    hist.clean_settings(monkeypatch)
+    rng = random.Random(DENSE_SEED + n)
+    world = _dense_world(rng)
     mdl.write_world(raw_driver, world, LABEL)
     assert all(r.ok for r in hist.build(client))
     before = hist.own_links(raw_driver)
     names = {node.name: uuid for uuid, node in world.nodes.items()}
+    intact = {uuid: node.edges for uuid, node in world.nodes.items()}
+    step = Step()
     for _ in range(6):
-        held = [
-            (node, e, x)
-            for node in world.nodes.values()
-            for e in node.edges
-            for x in [*(e.records or []), *(e.facts or [])]
-        ]
-        node, edge, lost = rng.choice(held)
-        edge.refs = mdl.edge_refs(edge)
-        kept, corrupt = (edge.facts, edge.corrupt_facts) if "t" in lost else (edge.records, edge.corrupt)
-        assert kept is not None
-        kept[:] = [x for x in kept if x is not lost]
-        corrupt.append(rng.choice(CORRUPT_FACTS if "t" in lost else CORRUPT))
-        siblings = [*(edge.records or []), *(edge.facts or [])]
-        own = _states(node, edge.feed, lost) - {s for x in siblings for s in _states(node, edge.feed, x)}
-        alone = {(k, names.get(s), names.get(e)) for k, s, e, key in own if key not in edge.refs or edge.feed != OTX}
-        step = Step()
-        step.nodes.add(node.uuid)
+        for uuid, node in world.nodes.items():
+            node.edges = copy.deepcopy(intact[uuid])
+        lost, texts = [], []
+        for _ in range(3):
+            node, edge, entry = _drawn(rng, world)
+            edge.refs = mdl.edge_refs(edge)
+            is_fact = "t" in entry
+            kept = edge.facts if is_fact else edge.records
+            assert kept is not None
+            kept[:] = [x for x in kept if x is not entry]
+            texts.append((edge.corrupt_facts if is_fact else edge.corrupt, _corrupted(rng, entry)))
+            lost.append((node, edge, entry))
+            step.nodes.add(node.uuid)
         _write_step(raw_driver, world, step)
-        assert all(r.ok for r in hist.build(client))
+        remaining = hist.fresh_links(client)
+        for corrupt, text in texts:
+            corrupt.append(text)
+        _write_step(raw_driver, world, step)
+        # Without a report node a build closes the lost links that cite a pulse and does not delete them (refused).
+        failed = [r.failed for r in hist.build(client) if not r.ok]
+        assert not failed or (not world.reports and all(f == ["refused"] for f in failed)), failed
         after = hist.own_links(raw_driver)
+        alone = {(k, names[s], names[e]) for x in lost for k, s, e, _key in _alone(world, *x)}
         for kind, links in after.items():
             for pair, link in links.items():
-                was = before[kind].get(pair)
+                was, rest = before[kind].get(pair), remaining[kind].get(pair)
+                assert was is not None, ("a new link", kind, pair, link, lost)
+                assert not hist.more_open(link, rest), (kind, pair, rest, link, lost)
                 if (kind, *pair) in alone:
                     continue
-                assert was is not None and not hist.more_open(link, was), (kind, pair, was, link, lost)
                 rank = [link_tlp.TLP_RANK[link_tlp.level_of(x.get("tlp") or "white")] for x in (was, link)]
-                assert rank[0] <= rank[1], (kind, pair, was, link, lost)
-        before = after
+                assert not hist.more_open(link, was) and rank[0] <= rank[1], (kind, pair, was, link, lost)
+        model = python_expected(client, world, [])
+        assert hist.differing(hist.fresh_links(client), model) == {}, "Cypher equals Python"
