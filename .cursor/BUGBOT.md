@@ -856,7 +856,7 @@ A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `C
 - a feed-link writer that does not go through `split_prov_set` and `link_tlp_set` (or `inherited_prov_set` / `aggregated_prov_set` with `restricted=True`), or that sets `match_type`, `confidence_score`, `cited_ids`, `created_at` or `imported_at` other than under the open-view rule (`open_view_set`);
 - a statement that reads a link's lists in a `WITH` and writes them in a `SET` over several rows of one link without `relationship_provenance.per_row` (the planner's `Eager` lets the last row win);
 - a second table of TLP ranks or of open levels (reuse `report_records.TLP_RANK`, `PUBLIC_TLP`, `UNKNOWN_TLP_GATES_AS`), or a second list of curated sources (reuse `link_tlp.CURATED_SOURCES`);
-- a settler change that re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);
+- a settler change that opens a restricted entry whose report node does not exist (a ref in no entry of the levels map reads white, deleted or not), re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);
 - a check, stat or log line that prints a title, a description, a stated value or the name of a node whose `tlp` is not open (counts, uuids, record refs and ATT&CK ids only, at most 5 examples; link examples as `src_uuid -> trg_uuid`).
 
 ### Derived links removed only with both guards
@@ -1104,10 +1104,11 @@ When code changes affect user-visible behavior (CLI commands, env vars, DAG sett
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-22_
 
 ## History
 
+- 2026-12-22 — "Feed links keep open and restricted records apart": flag a settler change that opens a restricted entry whose report node does not exist.
 - 2026-12-19 — `SOURCED_FROM`: an item edge with record entries takes its `tlp` and lists from them (`tlp` no longer only tightens); new rule "Record inputs on `SOURCED_FROM`" (one encoder, the strip in the same statement, null not `[]`, no size cut, no entry in logs or exits, the curated claim edge creates nothing).
 - 2026-11-30 — New rule "OTX node lists have one writer" (build step 1c recomputes `pulse_ids` and `reported_techniques` from the open reports, held nodes too; flag a second writer, a recompute of a restricted report or a tactic id, a step that keeps a held node's lists or writes lists while the OTX feed has no report node, a check that does not share step 1c's statement, and a reader that takes `pulse_ids` as every pulse).
 - 2026-11-30 — New rule "Derived links removed only with both guards" (the removal of OTX technique links: the share guard, a failed upsert, covered nodes only, pinned starts, no delete of a link with another assertion, no OTX part from node properties).

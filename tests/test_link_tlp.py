@@ -922,6 +922,90 @@ class TestSettlerStatements:
         assert predicate.startswith("r.edgeguard_managed = true AND ((r.restricted_refs IS NOT NULL AND size(")
         assert "(size($visit_refs) > 0 AND any(_sv_x IN" in predicate and "WHERE _sv_x IN $visit_refs" in predicate
 
+    @pytest.mark.parametrize("rel_type", _SETTLED_TYPES)
+    def test_a_kept_entry_joins_the_closed_ones_at_its_stored_level(self, rel_type):
+        """2026-12-22: the read names the refs that would open; the write keeps the entries of ``$kept_refs``, one
+        per key at the strictest level (``_dedupe_entries``)."""
+        read, write = rp.settle_visit_query(rel_type), rp.settle_write_statement(rel_type)
+        assert read.endswith("AS opening") and "$kept_refs" not in read
+        entry = f'{rp.entry_level("_st_e")} + "|" + {rp.entry_key("_st_e")}'
+        assert f"[_st_e IN _st_re WHERE {rp.entry_key('_st_e')} IN $kept_refs | {entry}] AS _st_closed" in write
+
+    @staticmethod
+    def _settle(reads, answer):
+        """``settle_link_tlp`` over a client whose reads *answer* gives; the writes' parameters per link type."""
+        writes = {}
+
+        class Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return None
+
+            def run(self, _query, params, timeout=None):
+                writes[params["inner"].split("[r:")[1].split("]")[0]] = params["params"]
+                return MagicMock(single=lambda: {"batches": 1, "total": 1, "failedBatches": 0})
+
+        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
+        client.driver = MagicMock(session=lambda **_kw: Session())
+
+        def strict(query, params=None, **_kw):
+            reads.append((query, params))
+            return answer(query, params)
+
+        client._strict_rows = strict
+        levels = link_tlp.LinkLevels({"alienvault_otx:amber": "amber"}, {}, ())
+        return client.settle_link_tlp(levels, []), writes
+
+    def test_no_entry_to_open_costs_no_extra_read(self):
+        reads = []
+        result, writes = self._settle(reads, lambda _q, _p: [{"ids": ["r1"], "refs_opened": 0, "opening": []}])
+        assert result.failed == [] and len(reads) == len(_SETTLED_TYPES) == len(writes)
+        assert all(p["kept_refs"] == [] for p in writes.values())
+        assert all(p["link_levels"] == {"alienvault_otx:amber": "amber"} for p in writes.values())
+
+    def test_the_lookup_reads_each_feeds_own_report_label(self):
+        queries = link_tlp.REPORT_NODE_REFS_QUERIES
+        assert set(queries) == set(link_tlp.REPORT_FEEDS)
+        assert "(n:ThreatReport {record_ref: ref})" in queries["alienvault_otx"]
+        assert "(n:VulnerabilityAdvisory {record_ref: ref})" in queries["cisa_ics"]
+
+    def test_a_ref_without_a_report_node_is_looked_up_once_and_kept(self):
+        """Two types would open the same two refs: one lookup for the settle, and each type's counts are read again
+        with the ref that has no report node in the map as amber; the other opens."""
+        gone, white = "alienvault_otx:gone", "alienvault_otx:white"
+        lookup = link_tlp.REPORT_NODE_REFS_QUERIES["alienvault_otx"]
+        opening = {rp.settle_visit_query(t) for t in ("RUNS", "PART_OF_CAMPAIGN")}
+        reads = []
+
+        def answer(query, params):
+            if query == lookup:
+                return [{"ref": white}]
+            kept = params["link_levels"].get(gone) == "amber"
+            refs = [white] if kept else [gone, white]
+            return [{"ids": ["r1"], "refs_opened": len(refs), "opening": refs}] if query in opening else [{"ids": []}]
+
+        result, writes = self._settle(reads, answer)
+        assert result.failed == [] and result.refs_opened == 2, "the white ref on each of the two links"
+        assert [p for q, p in reads if q == lookup] == [{"refs": [gone, white]}]
+        assert len(reads) == len(_SETTLED_TYPES) + 1 + 2
+        assert set(writes) == {"RUNS", "PART_OF_CAMPAIGN"}
+        for params in writes.values():
+            assert params["kept_refs"] == [gone]
+            assert params["link_levels"] == {"alienvault_otx:amber": "amber", gone: "amber"}
+
+    def test_a_failed_lookup_fails_the_types_that_would_open_a_ref(self):
+        def answer(query, _params):
+            if query in link_tlp.REPORT_NODE_REFS_QUERIES.values():
+                raise RuntimeError("down")
+            opens = query == rp.settle_visit_query("RUNS")
+            return [{"ids": ["r1"], "refs_opened": 1, "opening": ["alienvault_otx:gone"] if opens else []}]
+
+        result, writes = self._settle([], answer)
+        assert result.failed == [("RUNS", "RuntimeError")]
+        assert set(writes) == set(_SETTLED_TYPES) - {"RUNS"}
+
     def test_a_campaign_link_level_only_tightens_and_a_feed_link_level_is_recomputed(self):
         for rel_type in link_tlp.CAMPAIGN_LINK_TYPES:
             write = rp.settle_write_statement(rel_type)

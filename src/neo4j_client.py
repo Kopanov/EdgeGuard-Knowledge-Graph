@@ -3860,21 +3860,32 @@ class Neo4jClient:
         (``relationship_provenance.settle_visit_query``) gives the links to visit (a restricted R entry, or a ref of
         *visit_refs* in ``source_refs``) and the counts; one ``apoc.periodic.iterate`` over their element ids
         (``settle_write_statement``, batches of ``SETTLE_BATCH_SIZE``) re-levels them with *levels*. Only the feeds
-        that have report nodes are re-levelled (``levels.feeds_without_nodes`` keep their write level). A type that
-        fails is listed in ``failed`` (its name and the error type, never a message) and the others still run; the
-        caller writes no stamp then. Logs nothing (the caller logs the counts)."""
+        that have report nodes are re-levelled (``levels.feeds_without_nodes`` keep their write level).
+
+        2026-12-22: a restricted entry opens only when its report node exists. A ref in no entry of *levels* reads
+        white, and a deleted report's ref is in none once no input of the map names it; so when a type has entries
+        that would open, their refs are looked up once per settle (``_refs_without_report``), and those without a
+        node are read as amber for that type (its counts are read again) and keep a stricter stored level
+        (``$kept_refs``). No entry to open: no extra read.
+
+        A type that fails is listed in ``failed`` (its name and the error type, never a message) and the others still
+        run; the caller writes no stamp then. Logs nothing (the caller logs the counts)."""
         param = levels.as_param()
         settle_feeds = [feed for feed in link_tlp.REPORT_FEEDS if feed not in levels.feeds_without_nodes]
         visit = sorted({str(ref) for ref in visit_refs if ref})
         settled: Dict[str, int] = {}
         failed: List[Tuple[str, str]] = []
         restricted = opened = unjoined = 0
+        has_report: Dict[str, bool] = {}
         for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES:
             try:
-                rows = self._strict_rows(
-                    _rel_prov.settle_visit_query(rel_type),
-                    {"link_levels": param, "visit_refs": visit, "settle_feeds": settle_feeds},
-                )
+                query = _rel_prov.settle_visit_query(rel_type)
+                read = {"link_levels": param, "visit_refs": visit, "settle_feeds": settle_feeds}
+                rows = self._strict_rows(query, read)
+                kept = self._refs_without_report((rows[0].get("opening") if rows else None) or [], has_report)
+                if kept:
+                    read["link_levels"] = {**param, **dict.fromkeys(kept, link_tlp.UNKNOWN_TLP_GATES_AS)}
+                    rows = self._strict_rows(query, read)
                 row = rows[0] if rows else {}
                 ids = [str(x) for x in (row.get("ids") or []) if x]
                 settled[rel_type] = len(ids)
@@ -3888,7 +3899,12 @@ class Neo4jClient:
                             "outer": "UNWIND $ids AS _id RETURN _id",
                             "inner": _rel_prov.settle_write_statement(rel_type),
                             "batch": _rel_prov.SETTLE_BATCH_SIZE,
-                            "params": {"ids": ids, "link_levels": param, "settle_feeds": settle_feeds},
+                            "params": {
+                                "ids": ids,
+                                "link_levels": read["link_levels"],
+                                "settle_feeds": settle_feeds,
+                                "kept_refs": kept,
+                            },
                         },
                         timeout=NEO4J_READ_TIMEOUT,
                     ).single()
@@ -3901,6 +3917,17 @@ class Neo4jClient:
             except Exception as e:  # noqa: BLE001 — named by its type only
                 failed.append((rel_type, type(e).__name__))
         return LinkTlpSettleResult(settled, restricted, opened, unjoined, failed)
+
+    def _refs_without_report(self, refs: Iterable[Any], has_report: Dict[str, bool]) -> List[str]:
+        """The refs of *refs* (of report feeds) that have no report node (2026-12-22), read once per ref
+        (*has_report* keeps the answers of one settle). Raises on any error."""
+        asked = sorted({str(ref) for ref in refs if ref})
+        for feed, query in link_tlp.REPORT_NODE_REFS_QUERIES.items():
+            unread = [ref for ref in asked if ref not in has_report and ref.startswith(f"{feed}:")]
+            if unread:
+                found = {str(row["ref"]) for row in self._strict_rows(query, {"refs": unread})}
+                has_report.update({ref: ref in found for ref in unread})
+        return [ref for ref in asked if not has_report.get(ref, False)]
 
     def stamp_link_tlp_settled(self, changed: Sequence[str]) -> int:
         """Stamp ``link_tlp_settled`` with the node's ``tlp`` on the EdgeGuard report nodes of *changed* and on every

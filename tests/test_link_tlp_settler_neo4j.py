@@ -673,7 +673,9 @@ def test_the_settler_statements_seek_by_element_id_and_hold_no_single_quote(raw_
             read = rp.settle_visit_query(rel_type)
             assert "'" not in write and "'" not in read
             plan = (
-                session.run("EXPLAIN UNWIND $ids AS _id " + write, ids=["x"], link_levels={}, settle_feeds=[])
+                session.run(
+                    "EXPLAIN UNWIND $ids AS _id " + write, ids=["x"], link_levels={}, settle_feeds=[], kept_refs=[]
+                )
                 .consume()
                 .plan
             )
