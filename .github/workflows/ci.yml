@@ -95,6 +95,7 @@ jobs:
   neo4j-integration:
     name: Neo4j integration
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     services:
       neo4j:
         image: neo4j:2026.03.1-community

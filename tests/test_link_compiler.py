@@ -9,7 +9,9 @@ answers the compiler's statements. The real kinds ``link_kinds`` registers (2026
 from __future__ import annotations
 
 import logging
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -21,6 +23,7 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import link_compiler_history as hist  # noqa: E402
 import link_compiler_synthetic as syn  # noqa: E402
 
 import link_compiler as lc  # noqa: E402
@@ -903,22 +906,104 @@ def _workflow(name: str) -> Dict[str, Any]:
     return data
 
 
+def test_the_history_tests_name_every_compiled_kind():
+    """2026-12-22: ``link_compiler_history.NAMES`` holds the compiled kinds, in build order, each with its row of the
+    table of shared inputs. A kind the compiler takes fails here until it has a name: then the fuzz draws it (its inputs
+    are the kind's own), the nightly job's pin asks for its shard, and whoever adds it decides whether the model test's
+    world and the real-kinds tests take it."""
+    assert tuple(hist.NAMES.values()) == link_tlp.COMPILED_KINDS
+    assert set(hist.SHARED_INPUTS) == set(hist.NAMES)
+    for name in hist.NAMES:
+        kinds = hist.scenario_kinds(name)
+        assert hist.NAMES[name] in kinds and name not in hist.SHARED_INPUTS[name]
+        assert [k for k in link_tlp.COMPILED_KINDS if k in kinds] == list(kinds), "build order"
+
+
+def test_a_shard_names_its_scenario_sets_and_a_wrong_name_raises(monkeypatch):
+    names = ("K5", "K6", "mixed")
+    monkeypatch.delenv("EG_SETS", raising=False)
+    assert hist.selected("EG_SETS", names) == names
+    monkeypatch.setenv("EG_SETS", "mixed, K5")
+    assert hist.selected("EG_SETS", names) == ("K5", "mixed")
+    monkeypatch.setenv("EG_SETS", "K5,K99")
+    with pytest.raises(ValueError, match="K99"):
+        hist.selected("EG_SETS", names)
+
+
+def _links(kind: Any, **props: Any) -> Dict[Any, Any]:
+    return {kind: {("s1", "e1"): {"source_refs": ["alienvault_otx:1"], "tlp": "clear", **props}}}
+
+
+def test_a_history_judgement_never_skips_a_kind_a_snapshot_lacks():
+    """2026-12-22: the judging helpers take the kinds they judge and read each of them from every snapshot; a snapshot of
+    other kinds is an error, not "no link"."""
+    k6, k7 = hist.named("K6", "K7")
+    empty = {k6: {}, k7: {}}
+    amber = _links(k6, tlp="amber", source_refs=[])
+    open_link = {**empty, **_links(k6)}
+    fresh = {**empty, **amber}
+    nodes: Dict[Any, Any] = {k6: {"s1"}, k7: set()}
+    away: Dict[Any, Any] = {k6: set(), k7: set()}
+    assert hist.snap1(empty, open_link, fresh, (k6, k7)) and hist.snap2(open_link, fresh, (k6, k7))
+    assert hist.settled(open_link, fresh, nodes, (k6, k7)) and hist.snap3(open_link, fresh, away, (k6, k7))
+    assert hist.differing(open_link, fresh)
+    only7 = {k7: {}}
+    for judged in (
+        lambda: hist.snap1(only7, open_link, fresh, (k6, k7)),
+        lambda: hist.snap1(empty, open_link, only7, (k6, k7)),
+        lambda: hist.snap2(only7, fresh, (k6, k7)),
+        lambda: hist.snap2(open_link, fresh, (k6, k7), {k7: set()}),
+        lambda: hist.settled(open_link, only7, nodes, (k6, k7)),
+        lambda: hist.settled(open_link, fresh, {k7: set()}, (k6, k7)),
+        lambda: hist.snap3(open_link, fresh, {k7: set()}, (k6, k7)),
+    ):
+        with pytest.raises(KeyError):
+            judged()
+    with pytest.raises(AssertionError):
+        hist.differing(open_link, only7)
+
+
+def _pytest_call(script: str, shard: str) -> str:
+    """The arguments the step's *script* gives ``pytest`` in the shard *shard*."""
+    out = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", 'pytest() { echo "$@"; }\n' + script],
+        env={"PATH": os.environ["PATH"], "EDGEGUARD_LINK_FUZZ_SETS": shard},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return out.stdout.strip()
+
+
 def test_s2_13_the_fuzz_job_runs_200_per_kind_nightly_and_by_hand_never_on_a_pull_request():
     """S2-13 (2026-12-19, S2c): a nightly and manual job runs the fuzz at 200 scenarios per compiled kind and the model
     test at 600 (2026-12-21); it is never triggered by a push or a pull request, and CI's integration step keeps the small
-    default (no scenario count set)."""
+    default (no scenario count set). 2026-12-22: one shard per compiled kind, one for the scenarios of every kind in one
+    graph and the fuzz file's other tests, one for the model test, each with its own Neo4j; no shard stops another."""
     fuzz = _workflow("link-compiler-fuzz.yml")
     assert set(fuzz["on"]) == {"schedule", "workflow_dispatch"}
     (job,) = fuzz["jobs"].values()
+    shards = job["strategy"]["matrix"]["shard"]
+    assert shards == ["model", "mixed", *hist.NAMES], "adding a kind = adding its name"
+    assert job["strategy"]["matrix"].keys() == {"shard"} and job["strategy"]["fail-fast"] is False
+    assert "neo4j" in job["services"] and job["timeout-minutes"] > 0
     step = next(s for s in job["steps"] if "pytest" in str(s.get("run", "")))
     assert step["env"]["EDGEGUARD_LINK_FUZZ_SCENARIOS"] == "200"
     assert step["env"]["EDGEGUARD_LINK_MODEL_SCENARIOS"] == "600"
     assert step["env"]["EDGEGUARD_IT_NEO4J_REQUIRED"] == "1"
-    for name in ("tests/test_link_compiler_model_neo4j.py", "tests/test_link_compiler_fuzz_neo4j.py"):
-        assert name in step["run"], name
+    assert step["env"]["EDGEGUARD_LINK_MIXED_SCENARIOS"] == "40"
+    assert step["env"]["EDGEGUARD_LINK_FUZZ_SETS"] == "${{ matrix.shard }}"
+    model, whole = "tests/test_link_compiler_model_neo4j.py -q -rs", "tests/test_link_compiler_fuzz_neo4j.py -q -rs"
+    expected = {"model": model, "mixed": whole, **{name: f"{whole} -k s2_t6" for name in hist.NAMES}}
+    assert {shard: _pytest_call(step["run"], shard) for shard in shards} == expected
+    upload = next(s for s in job["steps"] if "upload-artifact" in str(s.get("uses", "")))
+    assert "${{ matrix.shard }}" in upload["with"]["name"], "one artifact per shard (a name is taken once per run)"
+    assert upload["with"]["path"] == step["env"]["EDGEGUARD_LINK_FUZZ_REPORT"]
     ci = _workflow("ci.yml")
     assert "pull_request" in ci["on"]
     for job in ci["jobs"].values():
         for s in job.get("steps", []):
             env = s.get("env") or {}
-            assert "EDGEGUARD_LINK_FUZZ_SCENARIOS" not in env and "EDGEGUARD_LINK_MODEL_SCENARIOS" not in env
+            assert not [name for name in env if name.startswith("EDGEGUARD_LINK_")], "the defaults, every kind"
+    assert 0 < ci["jobs"]["neo4j-integration"]["timeout-minutes"] <= 120

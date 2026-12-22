@@ -1,7 +1,7 @@
 """Shared pieces of the link compiler's history tests (2026-12-19, build spec slice S2c: S2-T5 the model test, S2-T6 the
 fuzz on the real writers, the slice goal's self-check).
 
-A history test reads the own links of the compiled kinds (``link_tlp.COMPILED_KINDS``) as snapshots, keyed by kind
+A history test reads the own links of the kinds it names (``NAMES``) as snapshots, keyed by kind
 and pair (start uuid, end uuid), and judges them against the fresh value of the inputs the graph holds at that moment:
 ``fresh_links`` reads it with the debug entry (``link_compiler.debug_kind``: the generators and the derive, nothing
 written), leaving out the pairs a partner link holds (the pair keeps the partner link only, O-C8). The invariants of
@@ -20,6 +20,11 @@ review) two more of 0.8: a per-run parameter read that fails (``params``: the ki
 settle lookup that fails on the per-run values (``lookup``: the kind's ``visit_lookup`` raises when given them).
 ``fired`` says whether a drawn fault made its pass fail (a fault over a pass with nothing to do changes nothing): the
 gate counts the faults that fired. Times are never compared. Counts, kinds and uuids only in the messages.
+
+2026-12-22: every helper takes the kinds it reads, builds or judges, without a default, and a snapshot that lacks one of
+them is an error (never "no link"): a kind the compiler takes next adds no work to the scenarios of another, and none is
+left out of a judgement unseen. ``scenario_kinds`` says which kinds a one-kind scenario covers (``SHARED_INPUTS``); the
+fuzz's mixed scenarios cover every kind on one graph.
 """
 
 from __future__ import annotations
@@ -39,7 +44,20 @@ for _p in (TESTS.parent / "src", TESTS):
 import link_compiler as lc  # noqa: E402
 import link_tlp  # noqa: E402
 
-KINDS: Tuple[link_tlp.Kind, ...] = tuple(tuple(k) for k in link_tlp.COMPILED_KINDS)  # type: ignore[misc]
+# The compiled kinds by their name in the build spec, in build order. A kind the compiler takes gets its name here
+# (``tests/test_link_compiler.py`` compares this with ``link_tlp.COMPILED_KINDS``), its inputs in the fuzz and its shard
+# in the nightly job. The model test and the real-kinds tests name the kinds their worlds are written for.
+NAMES: Dict[str, link_tlp.Kind] = {
+    "K5": ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
+    "K6": ("INDICATES", "Indicator", "Malware"),
+    "K7": ("INDICATES", "Indicator", "CVE"),
+}
+# The kinds that share a kind's inputs: those whose generators state a pair in the worlds the fuzz draws for it alone. A
+# one-kind scenario builds, settles, reads and checks them too. None today: a K5 world has no family record on an
+# indicator and no indicator on a report, a K6 world no actor and no CVE, a K7 world no malware (measured on drawn
+# worlds by ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
+SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {"K5": (), "K6": (), "K7": ()}
+Kinds = Sequence[link_tlp.Kind]
 Pair = Tuple[str, str]
 Links = Dict[link_tlp.Kind, Dict[Pair, Dict[str, Any]]]
 FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle", "params", "lookup")
@@ -48,6 +66,29 @@ G1_FAULTS: Tuple[str, ...] = ("batch", "refused", "generator", "settle")
 SETTLE_ONLY_FAULTS: Tuple[str, ...] = ("settle", "lookup")
 _SHARE_ENVS = ("EDGEGUARD_LINK_REMOVAL_MAX_SHARE", "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE")
 _FLOOR_ENV = "EDGEGUARD_LINK_REMOVAL_MIN_LINKS"
+
+
+def named(*names: str) -> Tuple[link_tlp.Kind, ...]:
+    """The kinds of *names* (``NAMES``), in the order given; an unknown name raises."""
+    return tuple(NAMES[name] for name in names)
+
+
+def scenario_kinds(name: str) -> Tuple[link_tlp.Kind, ...]:
+    """The kinds a one-kind scenario of *name* covers: its own and those of its ``SHARED_INPUTS`` row, in build
+    order."""
+    covered = {name, *SHARED_INPUTS[name]}
+    assert covered <= set(NAMES), sorted(covered - set(NAMES))
+    return tuple(kind for other, kind in NAMES.items() if other in covered)
+
+
+def selected(env: str, names: Sequence[str]) -> Tuple[str, ...]:
+    """The *names* the variable *env* selects (comma separated; the nightly job's shard), all of them when it is unset.
+    A name that is not one of them raises: a shard never runs nothing under a wrong name."""
+    wanted = [x.strip() for x in os.getenv(env, "").split(",") if x.strip()]
+    unknown = sorted(set(wanted) - set(names))
+    if unknown:
+        raise ValueError(f"{env}: {unknown} not in {list(names)}")
+    return tuple(name for name in names if not wanted or name in wanted)
 
 
 def scenarios(env: str, default: int) -> int:
@@ -66,7 +107,7 @@ def _rows(driver: Any, statement: str, **params: Any) -> List[Dict[str, Any]]:
         return [dict(r) for r in session.run(statement, **params)]
 
 
-def own_links(driver: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Links:
+def own_links(driver: Any, kinds: Kinds) -> Links:
     """The own links (``edgeguard_managed: true``) of *kinds*, by pair, with their properties. Two own links on one
     pair fail the read (no writer leaves one)."""
     out: Links = {}
@@ -84,7 +125,7 @@ def own_links(driver: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Links:
     return out
 
 
-def partner_pairs(driver: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Dict[link_tlp.Kind, Set[Pair]]:
+def partner_pairs(driver: Any, kinds: Kinds) -> Dict[link_tlp.Kind, Set[Pair]]:
     """The pairs of *kinds* a partner link (no EdgeGuard marker) joins."""
     out: Dict[link_tlp.Kind, Set[Pair]] = {}
     for kind in kinds:
@@ -100,7 +141,7 @@ def partner_pairs(driver: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Dict[l
     return out
 
 
-def fresh_links(client: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Links:
+def fresh_links(client: Any, kinds: Kinds) -> Links:
     """The fresh value of every stated pair of *kinds* on the current inputs (the debug entry's derived fields), the
     pairs a partner link holds left out."""
     levels = client.read_link_levels()
@@ -135,10 +176,12 @@ def same(a: Optional[Mapping[str, Any]], b: Optional[Mapping[str, Any]]) -> bool
 
 
 def differing(a: Links, b: Links) -> Dict[str, List[str]]:
-    """Per kind label, the pairs (``"<start> -> <end>"``) where *a* and *b* differ (presence or a derived field)."""
+    """Per kind label, the pairs (``"<start> -> <end>"``) where *a* and *b* differ (presence or a derived field). Both
+    are snapshots of the same kinds."""
+    assert set(a) == set(b) and a, (sorted(a), sorted(b))
     out: Dict[str, List[str]] = {}
-    for kind in set(a) | set(b):
-        xa, xb = a.get(kind, {}), b.get(kind, {})
+    for kind in a:
+        xa, xb = a[kind], b[kind]
         bad = sorted(f"{s} -> {e}" for (s, e) in set(xa) | set(xb) if not same(xa.get((s, e)), xb.get((s, e))))
         if bad:
             out[link_tlp.kind_label(kind)] = bad
@@ -180,12 +223,12 @@ def more_open(cur: Optional[Mapping[str, Any]], fresh: Optional[Mapping[str, Any
     return rank[link_tlp.level_of(cur.get("tlp") or "white")] < rank[link_tlp.level_of(fresh.get("tlp") or "white")]
 
 
-def snap1(pre: Links, post: Links, fresh: Links) -> List[str]:
-    """I-snap-1: the pairs whose post-pass link is neither its pre-pass value, nor the fresh value, nor the closed form
-    of its pre-pass value."""
+def snap1(pre: Links, post: Links, fresh: Links, kinds: Kinds) -> List[str]:
+    """I-snap-1: the pairs of *kinds* whose post-pass link is neither its pre-pass value, nor the fresh value, nor the
+    closed form of its pre-pass value."""
     out = []
-    for kind in KINDS:
-        a, b, f = pre.get(kind, {}), post.get(kind, {}), fresh.get(kind, {})
+    for kind in kinds:
+        a, b, f = pre[kind], post[kind], fresh[kind]
         for pair in set(a) | set(b) | set(f):
             p, q, v = a.get(pair), b.get(pair), f.get(pair)
             if same(q, p) or same(q, v) or (p is not None and q is not None and same(q, closed(p))):
@@ -194,21 +237,25 @@ def snap1(pre: Links, post: Links, fresh: Links) -> List[str]:
     return sorted(out)
 
 
-def snap2(post: Links, fresh: Links, skip: Optional[Mapping[link_tlp.Kind, Set[Pair]]] = None) -> List[str]:
-    """I-snap-2: the links more open than fresh; the pairs of *skip* (a partner link holds them: the own link beside
-    one yields at the next pass that visits its start node, a partner link being no record) left out."""
+def snap2(
+    post: Links, fresh: Links, kinds: Kinds, skip: Optional[Mapping[link_tlp.Kind, Set[Pair]]] = None
+) -> List[str]:
+    """I-snap-2: the links of *kinds* more open than fresh; the pairs of *skip* (a partner link holds them: the own link
+    beside one yields at the next pass that visits its start node, a partner link being no record) left out."""
     return sorted(
         f"{link_tlp.kind_label(kind)} {s} -> {e}"
-        for kind in KINDS
-        for (s, e), props in post.get(kind, {}).items()
-        if (s, e) not in (skip or {}).get(kind, set()) and more_open(props, fresh.get(kind, {}).get((s, e)))
+        for kind in kinds
+        for (s, e), props in post[kind].items()
+        if (skip is None or (s, e) not in skip[kind]) and more_open(props, fresh[kind].get((s, e)))
     )
 
 
-def visit_uuids(client: Any, driver: Any, run_start: Any, refs: Iterable[str], report_refs: Iterable[str]) -> Dict:
-    """The settle's visit set per kind (``read_touched`` and ``visit_set`` as ``settle_kinds`` reads them), as start
-    node uuids."""
-    specs = [lc.get_kind(k) for k in KINDS]
+def visit_uuids(
+    client: Any, driver: Any, run_start: Any, refs: Iterable[str], report_refs: Iterable[str], kinds: Kinds
+) -> Dict[link_tlp.Kind, Set[str]]:
+    """The settle's visit set per kind of *kinds* (``read_touched`` and ``visit_set`` as ``settle_kinds`` reads them),
+    as start node uuids."""
+    specs = [lc.get_kind(k) for k in kinds]
     touched = lc.read_touched(client, specs, run_start, refs, report_refs)
     out: Dict[link_tlp.Kind, Set[str]] = {}
     for spec in specs:
@@ -220,7 +267,7 @@ def visit_uuids(client: Any, driver: Any, run_start: Any, refs: Iterable[str], r
     return out
 
 
-def written_starts(driver: Any, run_start: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> Dict:
+def written_starts(driver: Any, run_start: Any, kinds: Kinds) -> Dict[link_tlp.Kind, Set[str]]:
     """The start nodes per kind whose item edge the run wrote (a ``SOURCED_FROM`` edge stamped at or after
     *run_start*), read by the test itself (0.7.2), not through ``read_touched``: the settle visits each of them."""
     return {
@@ -236,23 +283,23 @@ def written_starts(driver: Any, run_start: Any, kinds: Sequence[link_tlp.Kind] =
     }
 
 
-def settled(post: Links, fresh: Links, starts: Mapping[link_tlp.Kind, Set[str]]) -> List[str]:
-    """After a clean settle: the links (or missing links) of *starts* that differ from fresh."""
+def settled(post: Links, fresh: Links, starts: Mapping[link_tlp.Kind, Set[str]], kinds: Kinds) -> List[str]:
+    """After a clean settle: the links (or missing links) of *starts*, per kind of *kinds*, that differ from fresh."""
     return sorted(
         f"{link_tlp.kind_label(kind)} {s} -> {e}"
-        for kind in KINDS
-        for (s, e) in set(post.get(kind, {})) | set(fresh.get(kind, {}))
-        if s in starts.get(kind, set()) and not same(post[kind].get((s, e)), fresh[kind].get((s, e)))
+        for kind in kinds
+        for (s, e) in set(post[kind]) | set(fresh[kind])
+        if s in starts[kind] and not same(post[kind].get((s, e)), fresh[kind].get((s, e)))
     )
 
 
-def snap3(links: Links, fresh: Links, visit: Mapping[link_tlp.Kind, Set[str]]) -> List[str]:
-    """I-snap-3: the links more open than fresh whose start node the settle does not visit."""
+def snap3(links: Links, fresh: Links, visit: Mapping[link_tlp.Kind, Set[str]], kinds: Kinds) -> List[str]:
+    """I-snap-3: the links of *kinds* more open than fresh whose start node the settle does not visit."""
     return sorted(
         f"{link_tlp.kind_label(kind)} {s} -> {e}"
-        for kind in KINDS
-        for (s, e), props in links.get(kind, {}).items()
-        if more_open(props, fresh.get(kind, {}).get((s, e))) and s not in visit.get(kind, set())
+        for kind in kinds
+        for (s, e), props in links[kind].items()
+        if more_open(props, fresh[kind].get((s, e))) and s not in visit[kind]
     )
 
 
@@ -368,7 +415,7 @@ def default_settings(monkeypatch: Any) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def build(client: Any, kinds: Sequence[link_tlp.Kind] = KINDS) -> List[lc.CompileResult]:
+def build(client: Any, kinds: Kinds) -> List[lc.CompileResult]:
     """The build's compile of *kinds*, in that order (step 2d compiles ``COMPILED_KINDS`` in order; a shuffled order
     must give the same graph)."""
     levels = client.read_link_levels()
