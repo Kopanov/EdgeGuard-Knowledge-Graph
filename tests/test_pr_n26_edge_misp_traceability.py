@@ -323,7 +323,7 @@ class TestPRN28PlaceholderRejectionsNotErrors:
 
     def test_imports_is_placeholder_name(self):
         text = self.SRC_FILE.read_text()
-        assert "from node_identity import is_placeholder_name" in text, (
+        assert re.search(r"^from node_identity import .*\bis_placeholder_name\b", text, re.MULTILINE), (
             "run_misp_to_neo4j.py must import is_placeholder_name to pre-check placeholder rejections (PR-N28)"
         )
 

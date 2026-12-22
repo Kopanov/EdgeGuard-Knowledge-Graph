@@ -53,7 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
-from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_entries_of_form
+from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_skipped_entries
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
 
@@ -162,7 +162,10 @@ class Generator:
 
     ``gid``: its id (``report_join``, ``g9``, ...). ``body``: Cypher run with the start node bound as ``n`` (``CALL
     (n) { ... }``), ending in ``RETURN <end> AS e, <assertion map> AS a``; ``e`` is the end node (for a ``Sector``
-    kind, the sector's name) and ``a`` a map with the fields of ``link_tlp.Assertion``. ``starts``: Cypher that
+    kind, the sector's name) and ``a`` a map with the fields of ``link_tlp.Assertion``. 2026-12-21 (owner decision): an
+    assertion may also say ``doubtful: true``, that its record may not give it (K5: a pulse a corrupt entry may hide a
+    several-actor mark of). It then reads at ``link_tlp.MALFORMED_REF_LEVEL`` (red) whatever level it names, and a pair
+    with no other assertion is not stated (``_pair_rows``): it neither gives a link nor opens one. ``starts``: Cypher that
     returns (``RETURN n``) every start node the generator may state a pair for (a superset is fine): the outer rows of
     the build. ``reads``: its reader declaration (0.5.10), at least one line. ``report_feeds``: the report feeds of
     its R assertions (input health, 0.6.1); empty for a generator with no R assertion. ``report_join``: it joins
@@ -188,8 +191,8 @@ class LinkKind:
     lookup then returns a superset it can read without them (the start nodes of every own link those values could
     state, 0.8: the kind closes them), so a failed per-run read still closes every link whose inputs the run wrote. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
     accepted follow-up g): the per-run values one batch of start nodes needs, narrowed from *params* before the batch's
-    statement is sent (the plan, the compile, the debug entry and check 18e); it reads the graph and raises when a read
-    fails (the batch's attempt fails)."""
+    statement is sent (the plan, the compile, the debug entry and check 18e); it may read the graph and raises when a
+    read fails (the batch's attempt fails)."""
 
     rel_type: str
     start: str
@@ -376,15 +379,20 @@ def _pair_rows(spec: LinkKind, *, write: bool) -> str:
     """Cypher clauses with ``n`` bound, ending with one row per stated pair: ``n``, ``e`` (the end node; null for a
     ``Sector`` not yet in the graph when *write* is false), ``_lc_end`` (the end's element id, or the sector's name),
     ``_lc_as`` (its assertions), ``_v`` and ``_unjoined``
-    (the derive), ``_lc_h`` (a partner link holds the pair)."""
+    (the derive), ``_lc_h`` (a partner link holds the pair). A doubtful assertion reads red and states no pair alone
+    (``Generator``)."""
     gens = " UNION ALL ".join(g.body.strip() for g in spec.generators)
     head = f"CALL (n) {{ {gens} }} WITH n, e, a WHERE e IS NOT NULL AND a IS NOT NULL "
+    stated = (
+        f'collect(CASE WHEN a.doubtful THEN a {{.*, level: "{link_tlp.MALFORMED_REF_LEVEL}"}} ELSE a END) AS _lc_as '
+        "WHERE any(_lc_a IN _lc_as WHERE NOT coalesce(_lc_a.doubtful, false)) "
+    )
     if spec.sector:
-        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, collect(a) AS _lc_as "
+        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, {stated}"
         end = _sector_merge("_lc_z") if write else "OPTIONAL MATCH (e:Sector {name: _lc_z}) "
         group += end + "WITH n, e, _lc_z AS _lc_end, _lc_as "
     else:
-        group = f"AND e:{spec.end} WITH n, e, elementId(e) AS _lc_end, collect(a) AS _lc_as "
+        group = f"AND e:{spec.end} WITH n, e, elementId(e) AS _lc_end, {stated}"
     return (
         head
         + group
@@ -777,12 +785,7 @@ def _run(client: Any, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]
 # plan pass, a debug read, a check), not after every batch statement.
 BATCH_MALFORMED_STATEMENT = (
     "UNWIND $lc_ids AS _me_id MATCH (n) WHERE elementId(n) = _me_id "
-    "MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) "
-    "WITH "
-    + native_as_list("_me_sf.record_tlps")
-    + " + "
-    + native_as_list("_me_sf.link_facts")
-    + f" AS _me_l RETURN sum(size(_me_l) - size({cypher_entries_of_form('_me_l', '_me_x')})) AS malformed"
+    f"MATCH (n)-[_me_sf:SOURCED_FROM]->(:Source) RETURN sum({cypher_skipped_entries('_me_sf', '_me_x')}) AS malformed"
 )
 
 
@@ -790,14 +793,14 @@ def _run_entries(
     client: Any, spec: "LinkKind", statement: str, params: Dict[str, Any], *, count: bool = False
 ) -> Tuple[List[Dict[str, Any]], int]:
     """A batch statement of the kind's generators (a plan, compile, debug or check batch; 2026-12-19, S2c, the owner's
-    accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of
-    ``link_records.ENTRY_FORM`` only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is
-    not of that form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
+    accepted follow-up b), and the entries it skipped. It reads the ``record_tlps`` and ``link_facts`` entries of the
+    entry form only (``link_records.cypher_entries_of_form``): an entry is corrupt exactly when it is not of that
+    form, whether or not APOC could parse it, so a batch's result never depends on the other nodes of the
     batch. The corrupt entry states no pair of its own, and the refs of its edge read red
     (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels map, which skips it the same way;
     where a level is read from the node's own records it reads as a closed red record (``link_kinds._records``), and
-    it adds one red assertion for every key without a ref that a record of the entry form on its edge states (owner
-    decision 2026-12-20: K6's family keys of g9 and g9b, K5's pairs without a pulse id; ``link_kinds._LOST_KEYS``).
+    every other key a record or a fact of the entry form on its edge states is asserted red too (owner decision
+    2026-12-21, ``link_kinds._asserted``).
     *count*: the entries skipped on the batch's start nodes are counted too (``BATCH_MALFORMED_STATEMENT``, one more
     read; else 0). 2026-12-20 (S2c follow-up): one pass of batches counts, and its caller notes the sum once
     (``_note_batch_malformed``): a compile's plan pass (its compile batches read the same nodes), a debug read, a
@@ -812,10 +815,10 @@ def _run_entries(
 
 def _note_batch_malformed(spec: "LinkKind", skipped: int) -> None:
     """The entries one pass of the kind's batches skipped on its start nodes (2026-12-20, S2c follow-up): when there
-    are any, one WARNING ``[LINK-ENTRIES-MALFORMED] <type>`` and the metric (``link_tlp.note_malformed_entries``), so
+    are any, one WARNING ``[LINK-ENTRIES-MALFORMED] <kind>`` and the metric (``link_tlp.note_malformed_entries``), so
     an entry counts once per pass of the kind, whatever the batch size and the retries."""
     if skipped:
-        link_tlp.note_malformed_entries(spec.rel_type, skipped)
+        link_tlp.note_malformed_entries(spec.label, skipped)
 
 
 def _chunks(ids: Sequence[str], size: int) -> List[List[str]]:
@@ -1205,7 +1208,8 @@ class Touched:
     after the run start, a ``SOURCED_FROM`` edge a write deleted since then (``removed``), refs that include a changed
     or missing report ref, an end of a report link of ``reports``), ``created`` per label (``first_imported_at`` at or
     after the run start), ``reports`` (the report nodes whose level changed or whose links the run wrote or deleted)
-    and ``report_refs`` (their refs, those of deleted reports included: the own links that cite one are visited).
+    and ``report_refs`` (their refs, those of deleted reports included; in the compile after a merge, the forced refs:
+    the own links that cite one are visited).
 
     ``removed`` per label (2026-12-19, S2c; 0.7.2 "nodes whose edge the run deleted"): the nodes whose
     ``SOURCED_FROM`` edge a write deleted at or after the run start (``SOURCED_REMOVED_AT``: a record moved to another
@@ -1656,10 +1660,13 @@ def compile_after_merge(
     the whole kind of the sync's settle: 2026-12-19, S2c) and the start nodes of their former own links (*starts*, per
     kind label). The levels map and the kind's per-run values are read first; a kind that cannot start closes the own
     links of what it has (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a
-    failure of the graph: each result says it (``ok``)."""
-    specs = merged_kinds(label)
+    failure of the graph: each result says it (``ok``).
+
+    2026-12-21: when the map holds forced refs (``LinkLevels.forced``), every registered kind is compiled, *label* an
+    end of it or not, and visits the own links that cite one too (``Touched.report_refs``). A merged edge carries the
+    refs of all its nodes' edges, so a corrupt entry one of them held reads more refs red in the whole graph than
+    before the merge."""
     nodes = frozenset(str(x) for x in canonicals if x)
-    touched = Touched(nodes={label: nodes})
     out: List[CompileResult] = []
     levels: Optional[link_tlp.LinkLevels] = None
     levels_error: Optional[BaseException] = None
@@ -1667,7 +1674,9 @@ def compile_after_merge(
         levels = client.read_link_levels()
     except Exception as e:  # noqa: BLE001 - every kind fails its plan (0.8)
         levels_error = e
-    for spec in specs:
+    forced = frozenset(levels.forced) if levels is not None else frozenset()
+    touched = Touched(nodes={label: nodes}, report_refs=forced)
+    for spec in registered_kinds() if forced else merged_kinds(label):
         former = {str(x) for x in starts.get(spec.label, ()) if x}
         error: Optional[BaseException] = levels_error
         values: Optional[Dict[str, Any]] = None

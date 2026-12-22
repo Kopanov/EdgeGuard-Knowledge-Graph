@@ -38,7 +38,7 @@ raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-K5, K6 = link_kinds.K5, link_kinds.K6
+K5, K6, K7 = link_kinds.K5, link_kinds.K6, link_kinds.K7
 Pair = Tuple[str, str]
 
 
@@ -230,6 +230,78 @@ def test_s2_t19_twin_merge_closes_before_and_compiles_after(client, raw_driver, 
         assert_fields(stored[pair], entries[pair]["derived"], kind)
     assert sorted(own(raw_driver, K6)[("i1", "m1")]["misp_event_ids"]) == ["52", "53"]
     _no_defect(client, K5, K6)
+
+
+# --------------------------------------------------------------------------- #
+# A merge that joins a corrupt entry to more refs (2026-12-21)
+# --------------------------------------------------------------------------- #
+
+
+def _joined_refs_world(label: str, corrupt: bool) -> World:
+    """Two nodes of *label* a merge joins: the canonical's OTX edge carries pulse W, the duplicate's pulse A and, when
+    *corrupt*, an entry the compiler skips. Report W (white) states a link of each compiled kind between nodes the
+    merge does not touch, and no other item edge carries W. No ATTRIBUTED_TO link when *label* is ThreatActor: W is on
+    the canonical actor's edge, so a second actor in its report would make it name several."""
+    names = {"Malware": ("cobalt strike", "cobalt strike - s0154"), "ThreatActor": ("turla", "snake")}[label]
+    world = World()
+    world.add(label, "x1", names[0], edges=[k57t.otx(record("501", "white", [W]))])
+    world.add(label, "x2", names[1], edges=[k57t.otx(record("506", "white", [A]))])
+    world.nodes["x2"].edges[0].corrupt = [k57t.BAD_ENTRY] if corrupt else []
+    world.add("Indicator", "i1", "198.51.100.7")
+    world.add("CVE", "c1", "CVE-2026-0001")
+    world.add("Malware", "m1", "emotet")
+    ends = ["i1", "c1", "m1"]
+    if label == "Malware":
+        world.add("ThreatActor", "a1", "apt29")
+        ends.append("a1")
+    world.report(W, "white", ["501"], ends)
+    world.report(A, "white", ["506"])
+    return world
+
+
+@pytest.mark.parametrize("corrupt", [True, False], ids=["corrupt entry", "no corrupt entry"])
+@pytest.mark.parametrize("label", ["Malware", "ThreatActor"])
+def test_a_merge_that_joins_a_corrupt_entry_to_more_refs_reads_their_links_red(
+    client, raw_driver, monkeypatch, label, corrupt
+):
+    """The merged OTX edge carries the refs of both nodes, so the duplicate's corrupt entry reads W red in the whole
+    graph (D3). The compile after the merge visits the own links that cite a forced ref, for every compiled kind, those
+    *label* is no end of included: each is red, as the next build writes it (check 18e finds nothing). Without a
+    corrupt entry the links stay open and only the kinds of *label* compile."""
+    build(raw_driver, _joined_refs_world(label, corrupt))
+    _run(
+        raw_driver,
+        f"MATCH (m:Malware:{LABEL} {{uuid: 'x1'}}) SET m.source = ['mitre_attck'], m.mitre_id = 'S0154' "
+        f"WITH m MATCH (t:Malware:{LABEL} {{uuid: 'x2'}}) SET t.source = ['alienvault_otx']",
+    )
+    pairs = {K6: ("i1", "m1"), K7: ("i1", "c1"), **({K5: ("m1", "a1")} if label == "Malware" else {})}
+    for kind, pair in pairs.items():
+        compile_(client, kind)
+        link = own(raw_driver, kind)[pair]
+        assert (link.get("tlp"), link["source_refs"]) == (None, [W]), kind
+    assert client.read_link_levels().forced == ((A,) if corrupt else ())
+    compiled = []
+    real = lc.compile_kind
+
+    def spy(neo4j_client, kind, *args, **kw):
+        compiled.append(lc.get_kind(kind).label)
+        return real(neo4j_client, kind, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(lc, "compile_kind", spy)
+        merge = {
+            "Malware": enrichment_jobs.merge_malware_attack_twins,
+            "ThreatActor": enrichment_jobs.merge_alias_duplicate_actors,
+        }[label]
+        res = merge(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    assert client.read_link_levels().forced == (tuple(sorted([A, W])) if corrupt else ())
+    want = ("red", [], [f"red|{W}"]) if corrupt else (None, [W], None)
+    for kind, pair in pairs.items():
+        link = own(raw_driver, kind)[pair]
+        assert (link.get("tlp"), link["source_refs"], link.get("restricted_refs")) == want, kind
+    _no_defect(client, *pairs)
+    assert compiled == [s.label for s in (lc.registered_kinds() if corrupt else lc.merged_kinds(label))]
 
 
 def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_driver):

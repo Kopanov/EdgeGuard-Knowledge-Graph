@@ -587,8 +587,8 @@ def test_curated_and_partner_entries_are_never_re_levelled(client, raw_driver, m
     assert before["restricted_refs"] == sorted(["amber|coreideas:c1", "amber|misp", "amber|alienvault_otx"])
     stats = _settle(client)
     # (2026-12-19, S2c: the settle's count holds the link compiler's kinds too, compiled here from the fixture's report
-    # links; the settler's own kinds are counted apart.)
-    compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS}
+    # links, each under its own name; the settler's are counted per type.)
+    compiled = {link_tlp.kind_label(kind) for kind in link_tlp.COMPILED_KINDS}
     settled = {k: v for k, v in stats["link_tlp_links_settled"].items() if k not in compiled}
     assert sum(settled.values()) == 0, "no R entry: not visited"
     after = _one(raw_driver, f"(:ThreatActor:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})")

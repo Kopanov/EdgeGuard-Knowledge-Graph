@@ -271,14 +271,13 @@ class TestLevelsMap:
             assert parts[0] == source + " UNWIND coalesce(sf.source_refs, []) AS ref RETURN ref"
             assert parts[1] == (
                 source + " AND sf.record_tlps IS NOT NULL "
-                f"UNWIND {link_records.cypher_entries_of_form('sf.record_tlps', '_mr_x')} AS _mr_t "
-                "UNWIND coalesce(apoc.convert.fromJsonMap(_mr_t).r, []) AS ref RETURN ref"
+                f"UNWIND {link_records.cypher_entries_of_form('sf.record_tlps', '_mr_x', 'record_tlps')} AS _mr_t "
+                "UNWIND apoc.convert.fromJsonMap(_mr_t).r AS ref RETURN ref"
             )
             assert parts[2] == (
                 source + " AND sf.link_facts IS NOT NULL "
-                f"UNWIND {link_records.cypher_entries_of_form('sf.link_facts', '_mr_x')} AS _mr_f WITH "
-                'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND coalesce(_mr_m.r, []) AS ref '
-                "RETURN ref"
+                f"UNWIND {link_records.cypher_entries_of_form('sf.link_facts', '_mr_x', 'link_facts')} AS _mr_f WITH "
+                'apoc.convert.fromJsonMap(_mr_f) AS _mr_m WHERE _mr_m.q = "R" UNWIND _mr_m.r AS ref RETURN ref'
             )
             assert "'" not in query
 
@@ -1222,10 +1221,14 @@ class TestLinkTlpMetrics:
         def sample(name, **labels):
             return REGISTRY.get_sample_value(name, labels)
 
+        k6, k7 = "INDICATES:Indicator->Malware", "INDICATES:Indicator->CVE"
         metrics_server.record_sync_link_tlp(
-            {"INDICATES": 4, "RUNS": 0}, 2, 1, {"alienvault_otx": 3}, 5, 1, report_feed_rows_without_ref=7
+            {"INDICATES": 4, "RUNS": 0, k6: 8, k7: 9}, 2, 1, {"alienvault_otx": 3}, 5, 1, report_feed_rows_without_ref=7
         )
-        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 4
+        settled = "edgeguard_sync_link_tlp_links_settled"
+        assert sample(settled, rel_type="INDICATES", kind="") == 4, "the links the settler visited"
+        # 2026-12-21: the links the settle compiled, by kind: the two kinds of a type are told apart.
+        assert [sample(settled, rel_type="INDICATES", kind=k) for k in (k6, k7)] == [8, 9]
         assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 7
         assert sample("edgeguard_sync_link_tlp_refs", outcome="restricted") == 2
         assert sample("edgeguard_sync_link_tlp_refs", outcome="opened") == 1
@@ -1233,7 +1236,7 @@ class TestLinkTlpMetrics:
         assert sample("edgeguard_sync_link_tlp_unjoined_links") == 5
         assert sample("edgeguard_sync_link_tlp_errors") == 1
         metrics_server.record_sync_link_tlp({"INDICATES": 0}, 0, 0, {"alienvault_otx": 0}, 0, 0)
-        assert sample("edgeguard_sync_link_tlp_links_settled", rel_type="INDICATES") == 0, "reset each run"
+        assert sample(settled, rel_type="INDICATES", kind="") == 0, "reset each run"
         assert sample("edgeguard_sync_link_tlp_errors") == 0
         assert sample("edgeguard_sync_link_rows_report_feed_without_ref") == 0, "reset each run"
         setup = (TESTS.parent / "docs" / "PROMETHEUS_SETUP.md").read_text().split("\n## History", 1)[0]

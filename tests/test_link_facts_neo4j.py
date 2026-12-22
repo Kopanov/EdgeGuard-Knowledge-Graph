@@ -161,13 +161,13 @@ def test_a_reread_replaces_the_attribute_s_facts(client, raw_driver, sync):
     first = _attr(1, "domain", v, tags=[_tag_of("misp"), "tlp:white", 'misp-galaxy:malware="Family One"'])
     _write(sync, raw_driver, [(first, _event(52))])
     (edge,) = _edges(raw_driver, "Indicator", "value", v).values()
-    assert _keys(edge) == [(_uuid(1), "INDICATES", "Family One", "white")]
+    assert _keys(edge) == [(_uuid(1), "INDICATES", "family one", "white")]
     assert edge["link_facts"][0].startswith(link_records.fact_prefix(_uuid(1)))
 
     moved = _attr(1, "domain", v, tags=[_tag_of("misp"), "tlp:amber", 'misp-galaxy:malware="Family Two"'])
     _write(sync, raw_driver, [(moved, _event(52))])
     (edge,) = _edges(raw_driver, "Indicator", "value", v).values()
-    assert _keys(edge) == [(_uuid(1), "INDICATES", "Family Two", "amber")], "exactly the re-read's facts"
+    assert _keys(edge) == [(_uuid(1), "INDICATES", "family two", "amber")], "exactly the re-read's facts"
 
     untagged = _attr(1, "domain", v, tags=[_tag_of("misp"), "tlp:amber"])
     _write(sync, raw_driver, [(untagged, _event(52))])
@@ -199,7 +199,7 @@ def test_a_fact_follows_its_attribute_to_another_feed_and_the_old_edge_goes(clie
     assert _removed_at(raw_driver, "Indicator", "value", v) is not None, "the deletion stamps the node (S2c)"
     assert [(x[1], x[2]) for x in _keys(edges["threatfox"])] == [
         ("EXPLOITS", "CVE-2026-0101"),
-        ("INDICATES", "Family One"),
+        ("INDICATES", "family one"),
     ]
     assert {f["f"] for f in edges["threatfox"]["_facts"]} == {"threatfox"}
 
@@ -243,7 +243,7 @@ def test_the_single_write_and_the_cve_batch_carry_facts(client, raw_driver, sync
     actor = _edges(raw_driver, "ThreatActor", "name", ACTOR)["misp"]
     assert _keys(actor) == [(_uuid(7), "EMPLOYS_TECHNIQUE", "T1001", "green")]
     malware = _edges(raw_driver, "Malware", "name", "family-three")["misp"]
-    assert [(x[1], x[2]) for x in _keys(malware)] == [("ATTRIBUTED_TO", "Example Group 8")]
+    assert [(x[1], x[2]) for x in _keys(malware)] == [("ATTRIBUTED_TO", "example group 8")]
     cve = _edges(raw_driver, "CVE", "cve_id", "CVE-2026-0102")["nvd"]
     assert [(f["t"], f["to"], f["k"], f["e"]) for f in cve["_facts"]] == [("AFFECTS", "Sector", "healthcare", "81")]
     # a re-read of the CVE attribute without the tag removes its fact (the batch's prefix list)
@@ -278,9 +278,9 @@ def test_a_fact_whose_end_node_is_missing_stays(client, raw_driver, sync):
         [(_attr(10, "domain", v, tags=[_tag_of("misp"), 'misp-galaxy:malware="Family Absent"']), _event(90))],
     )
     with raw_driver.session() as session:
-        assert session.run("MATCH (m:Malware {name: 'Family Absent'}) RETURN count(m) AS c").single()["c"] == 0
+        assert session.run("MATCH (m:Malware {name: 'family absent'}) RETURN count(m) AS c").single()["c"] == 0
     (edge,) = _edges(raw_driver, "Indicator", "value", v).values()
-    assert [(x[1], x[2]) for x in _keys(edge)] == [("INDICATES", "Family Absent")]
+    assert [(x[1], x[2]) for x in _keys(edge)] == [("INDICATES", "family absent")]
 
 
 def test_a_tool_sector_tag_is_counted_not_stored(client, raw_driver, sync):
@@ -527,7 +527,7 @@ def test_a_fact_not_of_the_entry_form_reads_the_claim_edge_red_and_the_write_goe
     _write(sync, raw_driver, [(_package_attr(22, claims, tags=("tlp:amber",)), _package_event(tags=("tlp:amber",)))])
     (fact,) = _edges(raw_driver, "ThreatActor", "name", ACTOR)[CURATED]["link_facts"]
     bad = "{not json" if how == "{not json" else fact[:-1] + ',"l":"white"}'
-    assert not link_records.has_entry_form(bad)
+    assert not link_records.has_entry_form(bad, link_records.LINK_FACTS)
     edge = "MATCH (:ThreatActor {name: $n})-[sf:SOURCED_FROM]->(:Source {source_id: $s}) "
     with raw_driver.session() as session:
         session.run(edge + "SET sf.link_facts = [$x]", n=ACTOR, s=CURATED, x=bad).consume()

@@ -36,11 +36,10 @@ class _Client:
 
     def run_strict(self, query, params=None):
         if query == lk.FAMILY_LABELS_QUERY:
-            return [{"family": r.get("family"), "records": r.get("indicators")} for r in self.families]
+            rows = [{"family": r.get("family"), "records": r.get("indicators")} for r in self.families]
+            return [{**r, "malformed": 0} for r in rows or [{}]]
         if query == fr.CYPHER_MALWARE_NAMES_READ:
             return [dict(r) for r in self.malware]
-        if query.endswith("AS malformed"):
-            return [{"malformed": 0}]
         return []
 
 

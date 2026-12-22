@@ -483,10 +483,13 @@ SYNC_REPORT_MEMBERS_UNRESOLVED = Gauge(
 # and back to the open list; the refs on ``SOURCED_FROM`` edges without a report node, by report feed (they count as
 # amber); the visited links of a report-joined kind whose level failed closed; and the failed steps (the levels map
 # read, the settler's reads, visits and stamp), which fail the run.
+# 2026-12-21: ``kind`` is the link compiler's kind (``link_tlp.kind_label``) for the links the settle compiled (written,
+# deleted or closed), so the two kinds of ``INDICATES`` are told apart; "" for those the settler visited.
 SYNC_LINK_TLP_LINKS_SETTLED = Gauge(
     "edgeguard_sync_link_tlp_links_settled",
-    "Feed and campaign links the settler of the most recent MISP->Neo4j sync run visited, by relationship type",
-    ["rel_type"],
+    "Feed and campaign links the settle of the most recent MISP->Neo4j sync run visited, by relationship type, or "
+    "wrote, deleted or closed, by relationship type and compiled link kind (kind; empty for a visited link)",
+    ["rel_type", "kind"],
     multiprocess_mode="mostrecent",
 )
 
@@ -760,21 +763,25 @@ def record_link_inputs_oversize(list_name: str) -> None:
 # map (the refs of their edges then read red, owner decision 2026-12-19) and the per-pass reads of the kinds. Check 18f
 # names the edges. ``read``: one of ``_LINK_ENTRY_READS``. 2026-12-20 (S2c follow-up): a kind's batches count the
 # entries on their start nodes once per pass (``link_compiler._note_batch_malformed``); a count is per read and pass, not
-# of distinct entries.
+# of distinct entries. 2026-12-21: ``kind`` names the kind that read (``link_tlp.kind_label``; "" for the levels map).
 LINK_ENTRIES_MALFORMED = Counter(
     "edgeguard_link_entries_malformed_total",
     "Record or fact entries (SOURCED_FROM record_tlps, link_facts) a read of the link compiler skipped because they "
-    "are not of the entry form, whether or not they parse ([LINK-ENTRIES-MALFORMED]), by read.",
-    ["read"],
+    "are not of the entry form, whether or not they parse ([LINK-ENTRIES-MALFORMED]), by read and by link kind.",
+    ["read", "kind"],
 )
 
 _LINK_ENTRY_READS = frozenset({"levels map", "ATTRIBUTED_TO", "INDICATES"})
 
 
 def record_link_entries_malformed(read: str, count: int) -> None:
-    """Add *count* skipped entries of one read (``read`` one of ``levels map``, ``ATTRIBUTED_TO``, ``INDICATES``; any
-    other value counts as ``other``) — see LINK_ENTRIES_MALFORMED (2026-12-19, S2c)."""
-    LINK_ENTRIES_MALFORMED.labels(read=read if read in _LINK_ENTRY_READS else "other").inc(max(0, int(count)))
+    """Add *count* skipped entries of one read (*read*: ``levels map``, or the kind that read, ``link_tlp.kind_label``)
+    — see LINK_ENTRIES_MALFORMED (2026-12-19, S2c). The label ``read`` is ``levels map`` or the kind's type
+    (``ATTRIBUTED_TO``, ``INDICATES``; any other value counts as ``other``)."""
+    name = read.split(":")[0]
+    LINK_ENTRIES_MALFORMED.labels(
+        read=name if name in _LINK_ENTRY_READS else "other", kind=_kind_label(read) if ":" in read else ""
+    ).inc(max(0, int(count)))
 
 
 def record_cve_batch_fallback(reason: str) -> None:
@@ -1521,10 +1528,13 @@ def record_sync_link_tlp(
     report_feed_rows_without_ref: int = 0,
 ) -> None:
     """Export the feed-link level counters of one MISP->Neo4j sync run (2026-11-29, ``link_tlp``): every type and
-    feed the mappings hold is set, 0 included, so a value of the previous run is reset. *report_feed_rows_without_ref*
-    is the sync's ``link_rows_report_feed_without_ref``."""
-    for rel_type, value in links_settled.items():
-        SYNC_LINK_TLP_LINKS_SETTLED.labels(rel_type=rel_type).set(max(int(value or 0), 0))
+    feed the mappings hold is set, 0 included, so a value of the previous run is reset. A key of *links_settled* is a
+    type (the links the settler visited) or a compiled kind (``link_tlp.kind_label``; 2026-12-21).
+    *report_feed_rows_without_ref* is the sync's ``link_rows_report_feed_without_ref``."""
+    for name, value in links_settled.items():
+        SYNC_LINK_TLP_LINKS_SETTLED.labels(
+            rel_type=name.split(":")[0], kind=_kind_label(name) if ":" in name else ""
+        ).set(max(int(value or 0), 0))
     SYNC_LINK_TLP_REFS.labels(outcome="restricted").set(max(int(refs_restricted or 0), 0))
     SYNC_LINK_TLP_REFS.labels(outcome="opened").set(max(int(refs_opened or 0), 0))
     for source, value in missing_refs.items():

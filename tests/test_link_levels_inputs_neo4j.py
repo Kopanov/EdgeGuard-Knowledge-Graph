@@ -27,6 +27,7 @@ for _p in (TESTS.parent / "src", TESTS):
         sys.path.insert(0, str(_p))
 
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
+from test_link_records import FORM_CASES, form_case_lists, random_entries  # noqa: E402
 
 import link_records  # noqa: E402
 import link_tlp  # noqa: E402
@@ -172,7 +173,7 @@ def test_a_malformed_entry_is_skipped_counted_and_its_refs_read_red(session, cap
 
     def counted() -> float:
         value = metrics_server.REGISTRY.get_sample_value(
-            "edgeguard_link_entries_malformed_total", {"read": "levels map"}
+            "edgeguard_link_entries_malformed_total", {"read": "levels map", "kind": ""}
         )
         return value or 0.0
 
@@ -212,81 +213,64 @@ def test_a_failure_that_is_not_an_entry_fails_the_read(session):
         link_tlp.load_link_levels(run)
 
 
-def test_cypher_keeps_the_entries_python_keeps(session):
+@pytest.mark.parametrize("name", link_records.LIST_NAMES)
+def test_cypher_keeps_the_entries_python_keeps(session, name):
     """2026-12-19 (S2c): ``link_records.cypher_entries_of_form`` on Neo4j keeps exactly the entries
     ``link_records.has_entry_form`` keeps, whatever else the list holds (the one match per list in the common case, the
-    match per entry otherwise), and a null list stays null; ``cypher_entry_of_form`` judges one entry alike. A
-    repeated key, a number or a key past APOC's parser limits, and a number that would read as infinity are left out
-    (APOC raises on the second and third, so the read would fail), and none stops the read. 2026-12-20 (S2c
-    follow-up): a key of 25,001 emoji (50,002 UTF-16 units, the parser's limit is 50,000) in an entry of about 25,000
-    characters is left out; one of 25,000 is kept; so is an entry holding the separator before an empty object, beside
-    entries of the form."""
-    import random
-
-    pieces = [
-        _record(["alienvault_otx:p"]),
-        _record([], a=OTHER_KEY),
-        '{"zz":{"q":1},"a":"9/3","e":"5","l":"white","r":[]}',
-        '{"a":"9/4","e":"5","l":"white","r":[]}{"a":"9/5"}',
-        '{"zz":1234567890123456789012,"a":"9/6"}',
-        "{not json",
-        "",
-        '{"a":"9/7"}\x1e{"a":"9/8"}',
-        "\x1e",
-        ' {"a" : [1, 2.5e3, true, null] } ',
-        '{"a":"9/10","e":"5","l":"red","l":"white","r":[]}',
-        '{"a":"9/11","e":"x:\\":y","r":["p:q"],"sa":["p"],"sa":[]}',
-        '{"a":"9/12","e":"x:\\":y","r":["p:q"],"z":null}',
-        '{"a":"9/13","c":0.' + "1" * 1100 + "}",
-        '{"a":"9/14","c":1e400}',
-        '{"a":"9/15","c":1.5e290}',
-        '{"' + "k" * 60_000 + '":1}',
-        '{"' + "\U0001f600" * 25_000 + '":1}',
-        '{"' + "\U0001f600" * 25_001 + '":1}',
-        _record([], a=SPLIT_KEY) + "\x1e{}",
-    ]
-    rng = random.Random(20261219)
-    lists = [[], *([p] for p in pieces)] + [[rng.choice(pieces) for _ in range(rng.randint(1, 5))] for _ in range(300)]
-    # 2026-12-20 (S2c follow-up): an entry holding the separator and an empty object after it passes the joined
-    # list's match and the count of its members (the empty object has none, and APOC reads the first object), so only
-    # the count of the separators leaves it out
-    lists += [[pieces[0], pieces[-1], pieces[1]], [pieces[-1], pieces[1]]]
-    statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t')} AS k"
+    match per entry otherwise), and a null list stays null; ``cypher_entry_of_form`` judges one entry alike and
+    ``cypher_skipped_entries`` counts the others. A repeated key, a number past APOC's parser limits and one that would
+    read as infinity are left out (APOC raises on the second, so the read would fail), and none stops the read.
+    2026-12-21 (owner decision): so are a value of another type than its key's, an absent required key and a key the
+    format does not name. The cases are ``test_link_records.FORM_CASES``; then entries the writers make from random
+    maps, every one kept, and a mutation of each."""
+    pieces = [text for _name, text, _form in FORM_CASES]
+    lists = form_case_lists(name, 300)
+    written = [(text, made) for of, text, made in random_entries(20261221, 1500) if of == name]
+    pieces += [text for text, _made in written]
+    lists += [[text for text, _made in written[i : i + 3]] for i in range(0, len(written), 3)]
+    statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t', name)} AS k"
     rows = [r["k"] for r in session.run(statement, lists=lists, **link_records.ENTRY_PARAMS)]
-    assert rows == [[x for x in entries if link_records.has_entry_form(x)] for entries in lists]
-    one = f"UNWIND $pieces AS x RETURN {link_records.cypher_entry_of_form('x', '_o')} AS ok"
+    kept = [[x for x in entries if link_records.has_entry_form(x, name)] for entries in lists]
+    assert rows == kept
+    one = f"UNWIND $pieces AS x RETURN {link_records.cypher_entry_of_form('x', '_o', name)} AS ok"
     verdicts = [r["ok"] for r in session.run(one, pieces=pieces, **link_records.ENTRY_PARAMS)]
-    assert verdicts == [link_records.has_entry_form(x) for x in pieces]
-    assert sum(verdicts) == 6, "two records, the spaced object, the text holding colons and quotes, 1.5e290, a key"
-    nulls = session.run(f"RETURN {link_records.cypher_entries_of_form('null', '_t')} AS k", **link_records.ENTRY_PARAMS)
-    assert nulls.single()["k"] is None
+    assert verdicts == [link_records.has_entry_form(x, name) for x in pieces]
+    made = [ok for ok, (_text, by_writer) in zip(verdicts[len(FORM_CASES) :], written, strict=True) if by_writer]
+    assert len(made) > 500 and all(made), "every entry a writer makes"
+    count = f"UNWIND $lists AS l WITH {{{name}: l}} AS sf RETURN {link_records.cypher_skipped_entries('sf', '_n')} AS n"
+    counts = [r["n"] for r in session.run(count, lists=lists, **link_records.ENTRY_PARAMS)]
+    assert (
+        counts == [len(entries) - len(of_form) for entries, of_form in zip(lists, kept, strict=True)]
+        and sum(counts) > 300
+    )
+    null = f"RETURN {link_records.cypher_entries_of_form('null', '_t', name)} AS k"
+    assert session.run(null, **link_records.ENTRY_PARAMS).single()["k"] is None
 
 
 _MB = 1_000_000
 
 
 def _long_entries() -> Dict[str, str]:
-    """2026-12-20 (S2c follow-up, owner decision): long entries by name, each of the entry form, and the near misses
-    of the same size that are not (no closing brace, a bad escape at the end, a repeated key at the end)."""
-    head = '{"a":"9/1","k":'
+    """2026-12-20 (S2c follow-up, owner decision): long record entries by name, each of the entry form, and the near
+    misses of the same size that are not (no closing brace, a bad escape at the end, a repeated key at the end)."""
+    head = '{"a":"9/1","e":"5","l":"white","r":[],'
     of_form: Dict[str, str] = {}
     for n in (49_999, 50_000, 50_001, 50_002):
-        of_form[f"{n:,} characters, one text"] = head + '"' + "v" * (n - 18) + '"}'
-        of_form[f"{n:,} characters, list items"] = head + "[" + ",".join(['"ab"'] * ((n - 20) // 5)) + "]}"
+        of_form[f"{n:,} characters, one text"] = head + '"mf":"' + "v" * (n - len(head) - 8) + '"}'
+        of_form[f"{n:,} characters, list items"] = head + '"pf":[' + ",".join(['"ab"'] * ((n - 46) // 5)) + "]}"
     families = [f"family-ascii-{i:05d}" for i in range(4000)]
     of_form["a record of 4,000 families"] = link_records.record_entry(
         {"a": KEY, "e": "52", "l": "white", "r": ["alienvault_otx:present"], "pf": families}
     )
-    of_form["5 MB of list items"] = head + "[" + ",".join(['"ab"'] * ((5 * _MB - 20) // 5)) + "]}"
-    of_form["1 MB of members"] = '{"a":"9/1",' + ",".join(f'"k{i:08d}":0' for i in range(_MB // 13)) + "}"
-    of_form["1 MB of numbers"] = head + "[" + ",".join(["1234567"] * (_MB // 8)) + "]}"
-    of_form["1 MB of escapes"] = head + '"' + "\\u00e9" * (_MB // 6) + '"}'
+    of_form["5 MB of list items"] = head + '"pf":[' + ",".join(['"ab"'] * (_MB)) + "]}"
+    of_form["1 MB of numbers"] = head + '"x":[' + ",".join(["1234567"] * (_MB // 8)) + "]}"
+    of_form["1 MB of escapes"] = head + '"mf":"' + "\\u00e9" * (_MB // 6) + '"}'
     out = dict(of_form)
     for name, text in of_form.items():
         if name.startswith(("49,999", "50,002")):
             continue
         out[f"{name}: no closing brace"] = text[:-1]
-        out[f"{name}: a bad escape at the end"] = text[:-1] + ',"zz":"\\q"}'
+        out[f"{name}: a bad escape at the end"] = text[:-1] + ',"ls":"\\q"}'
         out[f"{name}: a repeated key at the end"] = text[:-1] + ',"a":"9/2"}'
     return out
 
@@ -295,30 +279,32 @@ def test_cypher_and_python_agree_on_long_entries_and_each_one_of_the_form_parses
     """2026-12-20 (S2c follow-up, owner decision): no length bounds an entry, so Cypher's entry form (the expressions
     every read uses, ``cypher_entry_of_form`` and ``cypher_entries_of_form``) and Python's ``has_entry_form`` agree
     on long entries: around the 50,000 characters that once bounded one, a record of 4,000 families (about 84,000
-    characters), 5 MB of list items and a megabyte of members, numbers or escapes, each beside its near misses of the
+    characters), 5 MB of list items and a megabyte of numbers or escapes, each beside its near misses of the
     same size that are not of the form; and at the parser's limit on a text (``MAX_ENTRY_TEXT_CHARS``: 10,000,000
     emoji are 20,000,000 UTF-16 units, APOC's most). APOC's ``fromJsonMap`` parses every entry of the form and no read
     fails on any entry. Before, an entry of more than 50,000 characters was not of the form."""
     n = link_records.MAX_ENTRY_TEXT_CHARS
     emoji = "\U0001f600"
+    name_of = link_records.RECORD_TLPS
     entries = _long_entries()
+    head = '{"a":"9/1","e":"5","l":"white","r":[],'
     limit = {
-        "a text of the limit": ('{"k":"' + "v" * n + '"}', True),
-        "a text past the limit": ('{"k":"' + "v" * (n + 1) + '"}', False),
-        "emoji of the limit": ('{"k":"' + emoji * n + '"}', True),
-        "a list item of emoji past it": ('{"k":["x","' + emoji * (n + 1) + '"]}', False),
+        "a text of the limit": (head + '"mf":"' + "v" * n + '"}', True),
+        "a text past the limit": (head + '"mf":"' + "v" * (n + 1) + '"}', False),
+        "emoji of the limit": (head + '"mf":"' + emoji * n + '"}', True),
+        "a list item of emoji past it": (head + '"pf":["x","' + emoji * (n + 1) + '"]}', False),
     }
     expected = {name: not name.endswith(("brace", "the end")) for name in entries}
     expected.update({name: form for name, (_text, form) in limit.items()})
     entries.update({name: text for name, (text, _form) in limit.items()})
     statement = (
-        f"WITH $x AS x WITH x, {link_records.cypher_entry_of_form('x', '_o')} AS one, "
-        f"{link_records.cypher_entries_of_form('[x]', '_t')} AS kept "
+        f"WITH $x AS x WITH x, {link_records.cypher_entry_of_form('x', '_o', name_of)} AS one, "
+        f"{link_records.cypher_entries_of_form('[x]', '_t', name_of)} AS kept "
         "RETURN one, size(kept) AS kept, CASE WHEN one THEN size(keys(apoc.convert.fromJsonMap(x))) END AS keys"
     )
     for name, text in entries.items():
         row = session.run(statement, x=text, **link_records.ENTRY_PARAMS).single()
-        form = link_records.has_entry_form(text)
+        form = link_records.has_entry_form(text, name_of)
         assert form is expected[name], name
         assert (row["one"], row["kept"]) == (form, 1 if form else 0), name
         if form:
@@ -326,6 +312,6 @@ def test_cypher_and_python_agree_on_long_entries_and_each_one_of_the_form_parses
     short = [x for name, x in entries.items() if len(x) < 100_000]
     lists = [[_record(["alienvault_otx:p"]), x, _record([], a=OTHER_KEY)] for x in short]
     lists += [short[i : i + 3] for i in range(0, len(short), 3)]
-    statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t')} AS k"
+    statement = f"UNWIND $lists AS l RETURN {link_records.cypher_entries_of_form('l', '_t', name_of)} AS k"
     rows = [r["k"] for r in session.run(statement, lists=lists, **link_records.ENTRY_PARAMS)]
-    assert rows == [[x for x in each if link_records.has_entry_form(x)] for each in lists]
+    assert rows == [[x for x in each if link_records.has_entry_form(x, name_of)] for each in lists]

@@ -24,6 +24,7 @@ writes holds the test label, and it deletes them.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import random
@@ -505,6 +506,48 @@ def test_s2_t1_plan_shape_and_one_text_per_batch(client, raw_driver, conformance
                 assert _shape_problems(ops) == [], [op for op, _d in ops]
         finally:
             session.run(f"DROP INDEX {REF_INDEX} IF EXISTS").consume()
+
+
+def test_a_k5_batch_is_sent_its_own_pair_rows_and_the_links_are_those_of_the_whole_table(
+    client, raw_driver, conformance_world, monkeypatch
+):
+    """2026-12-21: the pair table is read once per pass and each batch (plan, compile, debug entry, check 18e) gets the
+    rows of its start malware only (``k5_batch_params``). The links are the ones a compile that sends the whole table
+    with every batch writes."""
+
+    def links() -> Dict[Tuple[str, str], Dict[str, Any]]:
+        stored = own(raw_driver, K5)
+        return {pair: {k: v for k, v in p.items() if not k.endswith("_at")} for pair, p in stored.items()}
+
+    spec = dataclasses.replace(lc.get_kind(K5), batch_size=2)
+    monkeypatch.setitem(lc._REGISTRY, K5, dataclasses.replace(spec, batch_params=None))
+    compile_(client, K5)
+    want = links()
+    with raw_driver.session() as session:
+        session.run(f"MATCH (:Malware:{LABEL})-[r:ATTRIBUTED_TO]->() DELETE r").consume()
+    monkeypatch.setitem(lc._REGISTRY, K5, spec)
+    table = link_kinds.read_k5_params(client)["k5_pairs"]
+    sent: List[Tuple[str, Dict[str, Any]]] = []
+    real = client.run_strict
+
+    def spy(query, p=None):
+        sent.append((query, dict(p or {})))
+        return real(query, p)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+    debug(client, K5)
+    compile_(client, K5)
+    lc.check_kind(client, K5, params(client))
+    batches: Dict[str, List[Dict[str, Any]]] = {}
+    for query, p in sent:
+        if "lc_ids" in p and "k5_pairs" in p:
+            batches.setdefault(query, []).append(p)
+    named = {lc.plan_statement(spec), lc.compile_statement(spec), lc.debug_statement(spec), lc.check_statement(spec)}
+    assert set(batches) == named and len(table) > 2
+    for ps in batches.values():
+        assert all(p["k5_pairs"] == {i: table[i] for i in p["lc_ids"] if i in table} for p in ps)
+        assert {i for p in ps for i in p["k5_pairs"]} == set(table), "every malware's rows reach its batch"
+    assert links() == want and len(want) > 2
 
 
 # --------------------------------------------------------------------------- #
@@ -1030,13 +1073,13 @@ BARE_PAIR_CASES = {
 def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(client, raw_driver, case):
     """2026-12-20 (owner decision): a pair without a pulse id is a key without a ref (F ``alienvault_otx``), so D3
     forces nothing for it. Indicator i1's OTX edge holds a kept record and a red one stating a pair; the red one is then
-    replaced by an entry not of the entry form. The pair table gives one more row for each pair without a pulse id
-    that a record of the entry form on that edge states: red, closed, no ref (one red F). *case*: ``a red record
+    replaced by an entry not of the entry form. Each pair without a pulse id that a record of the entry form on that edge
+    states is asserted once more, red. *case*: ``a red record
     lost`` (amber kept: the attribution stays red; before, it fell to amber); ``an open record keeps the pair open``
     (white kept: it still opens the key, 0.4.2.3); ``another pair`` (the lost record stated carbon::turla, no record of
-    the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). A pair with
-    a pulse id is a report ref (D3; the edge's pulses also count as naming several actors, so it gives no row). The
-    model gives the same assertions, 18e finds no defect and a second compile writes nothing."""
+    the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). For a pair with a
+    pulse id see the test below. The model gives the same assertions, 18e finds no defect and a second compile writes
+    nothing."""
     first, kept_pair, lost_pair, before, after = BARE_PAIR_CASES[case]
     world = pair_world()
     world.add("Malware", "m2", "carbon")
@@ -1080,13 +1123,48 @@ def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(cli
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 
 
+@pytest.mark.parametrize("reports", [True, False], ids=["report nodes", "no report node"])
+def test_a_skipped_entry_keeps_a_pair_of_a_pulse_outside_the_edge_s_refs_red(client, raw_driver, reports):
+    """2026-12-21 (owner decision): the writer keeps a pair whose pulse it cuts from the record's ids, so the edge does
+    not hold that pulse's ref and the levels map does not force it (D3). Indicator i1's white and red OTX record state
+    kazuar::turla in pulse A, which neither cites: the attribution is red. The red one is then replaced by an entry not
+    of the entry form: the pair is asserted once more, red, so the attribution stays red. While OTX has no report node
+    (*reports*) its refs stay at the record's level (owner decision 2026-12-20): the white record's, as a fresh build of
+    the kept record gives. The model gives the same assertions, and 18e finds no defect."""
+    pair = f"kazuar::turla::{mdl.pid(A)}"
+    kept, lost = record("503", "white", [W], pp=[pair]), record("504", "red", [W], pp=[pair])
+    for corrupt in (False, True):
+        world = pair_world()
+        entries = {"corrupt": [BAD_ENTRY]} if corrupt else {}
+        records = [kept] if corrupt else [kept, lost]
+        world.add("Indicator", "i1", edges=[Edge(OTX, records=records, refs=[W], **entries)])
+        if reports:
+            world.report(W, "white", ["509"])
+        _wipe(raw_driver)
+        build(raw_driver, world)
+        rows = debug(client, K5)
+        model = mdl.k5(world, levels(client), load_canonical_reference())
+        assert mdl.debug_bags(rows.values()) == mdl.model_bags(model)
+        got = sorted((a["key"], a["level"]) for a in rows[("m1", "a1")]["assertions"])
+        open_level = "amber" if reports else "white"
+        assert got == sorted([(A, open_level)] + [(A, "red")] * (reports or not corrupt)), got
+        compile_(client, K5)
+        link = own(raw_driver, K5)[("m1", "a1")]
+        stays = reports or not corrupt
+        assert (link.get("tlp"), link.get("restricted_refs")) == (("red", [f"red|{A}"]) if stays else (None, None)), (
+            link
+        )
+        check = lc.check_kind(client, K5, params(client))
+        assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
 @pytest.mark.parametrize("sibling", [False, True], ids=["no other record", "a record without the pair"])
 def test_a_pair_only_another_indicator_still_states_reads_at_its_level(client, raw_driver, sibling):
-    """A residual the owner decision accepts (2026-12-20), pinned: the red row of the rule above comes only for a pair
-    that a record of the entry form on the skipped entry's own edge states. Indicators i1 and i2 both state
+    """A residual the owner decision accepts (2026-12-20), pinned: the red assertion of the rule above comes only for a
+    pair that a record of the entry form on the skipped entry's own edge states. Indicators i1 and i2 both state
     kazuar::turla without a pulse id (one key, F ``alienvault_otx``): i1 in an amber record, i2 in a red one, alone
     on its OTX edge or beside a white record that states no pair. i2's red record is then replaced by an entry not of
-    the entry form. No record of the form on i2's edge states the pair, so no red row comes; the link stays, since
+    the entry form. No record of the form on i2's edge states the pair, so no red one comes; the link stays, since
     i1's record still states the pair, and reads at that record's level: amber, where it read red. The model gives
     the same rows."""
     world = pair_world()
@@ -1120,5 +1198,124 @@ def test_a_pair_only_another_indicator_still_states_reads_at_its_level(client, r
     compile_(client, K5)
     after = own(raw_driver, K5)[("m1", "a1")]
     assert after.get("tlp") == "amber" and after.get("restricted_refs") == ["amber|alienvault_otx"], after
+    check = lc.check_kind(client, K5, params(client))
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("where", ["m1", "m1, facts only", "i1"])
+def test_a_skipped_fact_raises_a_pair_without_a_pulse_id_as_a_skipped_record_does(client, raw_driver, where):
+    """2026-12-21 (owner decision): one rule for both lists. A pair without a pulse id (kazuar::turla in i1's amber OTX
+    record, F ``alienvault_otx``) reads the OTX edges of the malware, the actor and the indicator. A red fact on the OTX
+    edge of *where* (m1's states the same key, so the link was red) is replaced by an entry not of the entry form: the
+    edge reads red, whether it holds records beside its facts or not, and the link stays or gets red. Before, a skipped
+    fact changed nothing and the link read amber. The model gives the same assertions."""
+    world = pair_world()
+    world.nodes["m1"].edges.append(otx(record("501", "white")))
+    world.nodes["a1"].edges.append(otx(record("502", "white")))
+    world.add("Indicator", "i1", edges=[otx(record("503", "amber", pp=["kazuar::turla"]))])
+    node = where.split(",")[0]
+    edge = world.nodes[node].edges[0]
+    if node == "m1":
+        edge.facts = [fact("ATTRIBUTED_TO", "ThreatActor", "turla", OTX, "red", "52", m="misp_attribute_tag", c=0.5)]
+        if "facts only" in where:
+            edge.records = None
+    build(raw_driver, world)
+    compile_(client, K5)
+    assert own(raw_driver, K5)[("m1", "a1")].get("tlp") == ("red" if node == "m1" else "amber")
+    _wipe(raw_driver)
+    edge.facts, edge.corrupt_facts = None, [BAD_ENTRY]
+    build(raw_driver, world)
+    rows = debug(client, K5)
+    assert mdl.debug_bags(rows.values()) == mdl.model_bags(mdl.k5(world, levels(client), load_canonical_reference()))
+    assert "red" in {a["level"] for a in rows[("m1", "a1")]["assertions"]}
+    compile_(client, K5)
+    link = own(raw_driver, K5)[("m1", "a1")]
+    assert link.get("tlp") == "red" and link.get("restricted_refs") == ["red|alienvault_otx"], link
+
+
+# --------------------------------------------------------------------------- #
+# A pulse that may name several actors: an indicator's OTX edge citing it holds a skipped entry (2026-12-21, owner
+# decision)
+# --------------------------------------------------------------------------- #
+
+RED_BESIDE_W = ("red", [W], [f"red|{A2}"])
+RED_ALONE = ("red", [], [f"red|{A2}"])
+OPEN_W = (None, [W], None)
+# Per case, how pulse A2 states kazuar -> turla ("+ W": white pulse W states it too, in i1's white record) and the link
+# (tlp, source refs, restricted refs; None: no link) before and after i3's record of A2 is corrupted.
+DOUBTFUL_CASES: Dict[str, Tuple[Any, Any]] = {
+    "pair + W": (RED_BESIDE_W, RED_BESIDE_W),
+    "fact + W": (RED_BESIDE_W, RED_BESIDE_W),
+    "report join + W": (RED_BESIDE_W, RED_BESIDE_W),
+    "pair + W, no report node": (RED_BESIDE_W, RED_BESIDE_W),
+    "bare pair + W": ((None, [W], ["red|alienvault_otx"]), (None, [W], ["red|alienvault_otx"])),
+    "pair": (RED_ALONE, None),
+    "fact": (RED_ALONE, None),
+    "report join": (RED_ALONE, None),
+    "bare pair": (("red", [], ["red|alienvault_otx"]), None),
+    "marked pair + W": (OPEN_W, RED_BESIDE_W),
+    "marked pair + W, no report node": (OPEN_W, RED_BESIDE_W),
+    "marked bare pair + W": (OPEN_W, (None, [W], ["red|alienvault_otx"])),
+    "marked pair": (None, None),
+    "marked bare pair": (None, None),
+    "marked pair + W, a mark left": (OPEN_W, OPEN_W),
+}
+
+
+def _doubtful_world(case: str) -> World:
+    how, *more = case.split(" + W")
+    world = pair_world()
+    marked, bare = how.startswith("marked"), "bare pair" in how
+    level = "white" if marked else "red"
+    if more:
+        world.add("Indicator", "i1", edges=[otx(record("501", "white", [W], pp=[f"kazuar::turla::{pid(W)}"]))])
+    if "no report node" not in case:
+        world.report(W, "white", ["501"])
+        world.report(A2, level, ["502"], ["m1", "a1"] if how == "report join" else [])
+    if bare:
+        for node in ("m1", "a1"):
+            world.nodes[node].edges.append(otx(record("503", "white", [A2])))
+        world.add("Indicator", "i2", edges=[otx(record("504", level, pp=["kazuar::turla"]))])
+    elif how == "fact":
+        tag = fact("ATTRIBUTED_TO", "ThreatActor", "turla", OTX, "red", "504", [A2], q="R", m="misp_attribute_tag")
+        world.nodes["m1"].edges.append(Edge(OTX, facts=[tag]))
+    elif how != "report join":
+        world.add("Indicator", "i2", edges=[otx(record("504", level, [A2], pp=[f"kazuar::turla::{pid(A2)}"]))])
+    mark = {"sa": [pid(A2)]} if marked else {}
+    world.add("Indicator", "i3", edges=[otx(record("505", "red", [A2], **mark))])
+    if "a mark left" in case:
+        world.add("Indicator", "i4", edges=[otx(record("506", "white", [A2], **mark))])
+    return world
+
+
+@pytest.mark.parametrize("lost", ["record", "fact"])
+@pytest.mark.parametrize("case", DOUBTFUL_CASES)
+def test_a_pulse_that_may_name_several_actors_reads_red_and_attributes_nothing_alone(client, raw_driver, case, lost):
+    """The one several-actor mark of pulse A2, if any, is in indicator i3's OTX record, which is then corrupted (or a
+    corrupt fact joins it, and the record goes). Whether A2 names several actors is then unknown. Whatever states the
+    pair by A2 (a pair of the pair table with or without a pulse id, a tag fact, the report join, with or without report
+    nodes), the link that W states too never opens and keeps A2 red, and A2 alone gives no link: not one it gave before,
+    nor one its mark kept away. A mark a readable record holds still drops A2's statement. The model gives the same
+    assertions, 18e finds no defect and a second compile writes nothing."""
+    before, after = DOUBTFUL_CASES[case]
+    world = _doubtful_world(case)
+
+    def link() -> Any:
+        assert mdl.debug_bags(debug(client, K5).values()) == mdl.model_bags(
+            mdl.k5(world, levels(client), load_canonical_reference())
+        )
+        compile_(client, K5)
+        got = own(raw_driver, K5).get(("m1", "a1"))
+        return got and (got.get("tlp"), got["source_refs"], got.get("restricted_refs"))
+
+    build(raw_driver, world)
+    assert link() == before
+    _wipe(raw_driver)
+    edge = world.nodes["i3"].edges[0]
+    edge.refs, edge.records = mdl.edge_refs(edge), None
+    edge.corrupt, edge.corrupt_facts = ([BAD_ENTRY], []) if lost == "record" else ([], [BAD_ENTRY])
+    build(raw_driver, world)
+    assert link() == after
+    assert compile_(client, K5).stats["written"] == 0
     check = lc.check_kind(client, K5, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check

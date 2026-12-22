@@ -17,14 +17,17 @@ report and tag rows and build steps 2d, 9 and 9b are gone.
   pid has no report node); a pair without one gives F ``alienvault_otx`` at the strictest of the carrying record's
   level (its ``l``, the map level of its report refs, amber when closed) and the two nodes' OTX record levels (each
   record's ``l``, amber at least when it is closed; red when the edge holds an entry the read skipped, 2026-12-19,
-  S2c), with the events both nodes' OTX records share (GAP-8, GAP-9). An entry skipped on the carrying indicator's
-  OTX edge adds one red row for each pair without a pulse id the edge's records of the entry form state (2026-12-20,
-  owner decision). ``stated`` by the lazy join (0.5.6).
+  S2c), with the events both nodes' OTX records share (GAP-8, GAP-9). ``stated`` by the lazy join (0.5.6).
 * ``facts``: the malware's ``link_facts`` with ``t`` = ``ATTRIBUTED_TO`` and ``to`` = ``ThreatActor``, the actor
   matched by name or alias as the sync's tag row matched it. One assertion per ref (R for a report ref), else one
   keyed by the fact's feed; the fact's level, event, label, confidence and cited ids. A ref of a pulse that names
   several actors (``$k5_several_refs``) asserts nothing (2026-12-19, S2c, owner decision: such a pulse gives no
   attribution from any source, a hand-added tag included; an analyst states one with a curated claim).
+
+A pulse that may name several actors (``$k5_doubtful_refs``: an indicator's OTX edge citing it holds a corrupt entry,
+which may hide a mark, and nothing readable marks it; 2026-12-21, owner decision) makes its assertion, in each of the
+three generators, ``doubtful`` (``link_compiler.Generator``): red, and no attribution of its own. So a corrupt entry
+gives no attribution, and an attribution another pulse states never opens because a doubtful pulse stated it too.
 
 The settle visits the whole of K5 whenever its run touched an OTX input of the kind (an OTX indicator, actor or
 malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decision).
@@ -36,16 +39,11 @@ malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decis
 * ``g9``: per record entry of any feed with a family label ``mf``: the malware the label resolves to (step 9's name
   resolution, ``$family_targets``, read once per pass by ``read_k6_params``), one R assertion per report ref the
   record carries (``stated`` by the lazy join), one F assertion keyed by the record's feed when it carries none
-  (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10). An entry a read skips asserts
-  one red F keyed by its edge's feed for each family label of the edge's records of the entry form that carry no ref
-  (on a feed that is not a report feed, of every record of the form; 2026-12-20, owner decision; ``_records``
-  *lost*).
+  (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10).
 * ``g9b``: per OTX record entry with pulse families ``pf`` (the record's own list, never the node's): the malware named
   by any name variant of a family (``cypher_family_name_variants``, placeholders skipped), one R assertion per report
   ref of that record, F ``alienvault_otx`` when it has none (GAP-7) (``otx_pulse``, 0.6). A broad R ref takes the
-  report node's events (``$k6_report_events``), else the record's event (GAP-10). An entry a read skips on the OTX
-  edge asserts one red F ``alienvault_otx`` for each malware a pulse family of the edge's records of the entry form
-  that carry no ref names (2026-12-20, owner decision).
+  report node's events (``$k6_report_events``), else the record's event (GAP-10).
 * ``facts``: the indicator's ``link_facts`` with ``t`` = ``INDICATES`` and ``to`` = ``Malware``, the malware matched by
   name or alias as the sync's tag row matched it.
 
@@ -58,13 +56,14 @@ when that is stricter than the map level of every report ref it carries, and to 
 ``x`` present and not ``false``, ``link_records.is_closed_entry``; 2026-12-20); for a report join the records on either
 end that carry the joined ref raise it (O-C10). Records are the ``record_tlps`` entries of the node's item edges; an
 item edge without entries and without facts (a graph written before S1) is read as one record per ref at the edge's
-level, a null level as amber (0.2.4, GAP-17). A record entry a read skips (not of the entry form,
-``link_records.has_entry_form``) reads as a closed record at ``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its
-edge's refs and states no pair, no pulse family and no report ref (2026-12-19, S2c): a pair without a pulse id whose
-malware or actor holds one on its OTX edge, and a report join whose end holds one on an edge that carries the joined
-ref, read red. It also adds one red assertion for every key without a ref that a record of the entry form on its edge
-states (2026-12-20, owner decision; ``_LOST_KEYS``): g9's and g9b's family keys of the feed and K5's pairs without a
-pulse id; a key of a report ref reads red through D3.
+level, a null level as amber (0.2.4, GAP-17).
+
+An edge with an entry a read skips (a record or a fact not of the entry form, ``link_records.has_entry_form``;
+2026-12-19, S2c, one rule for both lists since 2026-12-21, owner decision): it gives one more record, closed, at
+``link_tlp.MALFORMED_REF_LEVEL`` (red), that carries the edge's refs and states no pair and no family, so a pair
+without a pulse id whose malware or actor holds such an OTX edge, and a report join whose end holds such an edge with
+the joined ref, read red; and every key a record or a fact of the form on the edge states is asserted once more, red
+and closed, but a report ref of the edge's feed while that feed has no report node (``_asserted``, ``_covered``).
 
 Start nodes by identity (S2-16): every generator reads the start node the compiler binds by element id, its own item
 edges and its own report links; no generator, fact match or lookup finds an Indicator by its value.
@@ -75,7 +74,7 @@ Every fragment uses double quotes only. Logs print counts only.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import link_compiler as lc
 import link_tlp
@@ -95,7 +94,17 @@ from canonical_threat_actors import (
     several_actor_reports,
 )
 from family_resolution import CYPHER_MALWARE_NAMES_READ, resolve_feed_families
-from link_records import ENTRY_PARAMS, cypher_entries_of_form, cypher_entry_closed, cypher_entry_of_form
+from link_records import (
+    ENTRY_PARAMS,
+    LINK_FACTS,
+    LIST_NAMES,
+    RECORD_TLPS,
+    cypher_entries_of_form,
+    cypher_entry_closed,
+    cypher_entry_of_form,
+    cypher_skipped_entries,
+    cypher_skipped_of,
+)
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import is_report_ref, level_ord, native_as_list
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
@@ -141,112 +150,94 @@ _WHITE_RANK = TLP_RANK["white"]
 
 
 # 2026-12-19 (S2c, follow-up b): the filter of a generator's ``record_tlps`` and ``link_facts`` entries: the entries of
-# ``link_records.ENTRY_FORM`` (``cypher_entries_of_form``; the statements take ``link_records.ENTRY_PARAMS``, set by
-# ``link_compiler._cypher_params``). An entry is corrupt exactly when it is not of that form, in every read and every
+# the entry form (``link_records.has_entry_form``, ``cypher_entries_of_form``; the statements take ``ENTRY_PARAMS``, set
+# by ``link_compiler._cypher_params``). An entry is corrupt exactly when it is not of that form, in every read and every
 # pass, so a result never depends on which other entries a batch holds (an entry APOC parses but the form leaves out,
-# such as a nested object, is skipped as one it cannot parse). A record entry a read skips reads as a closed record at
-# ``link_tlp.MALFORMED_REF_LEVEL`` (red) that carries its edge's refs (``_records``) and states no pair, no pulse family
-# and no report ref of its own. It raises to red the levels read from the records that carry a ref it carries (a
-# report join's carriers, on either end) and from a node's own OTX records (a pair without a pulse id: the malware's
-# and the actor's). A key of a report ref reads red through D3 as well: the levels map forces the edge's refs red.
+# such as a nested object, is skipped as one it cannot parse).
 #
-# 2026-12-20 (owner decision, fail closed): a key without a ref (0.4.2.3: open when one of its assertions is open, else
-# at the strictest) has no ref for D3 to force, so it would fall to the other records' level when the lost record was
-# the strictest. Wherever a link's level is read from a node's own records, the skipped entry therefore adds one red
-# assertion, with no event, for every key without a ref that a record of the entry form on the same edge states:
+# What a skipped entry stated is unknown, so the compiled links read its edge red (fail closed). 2026-12-21 (owner
+# decision): one rule, whichever list holds the entry:
 #
-# * g9 (any feed): one red F keyed by the edge's feed per family label (``mf``) of such a record (``_records``
-#   *lost* ``"mf"``, the skipped record's ``smf``);
-# * g9b (OTX): one red F ``alienvault_otx`` per malware a pulse family (``pf``) of such a record names (*lost*
-#   ``"pf"``, ``spf``);
-# * K5's pair table (``read_k5_params``): one red row per pair without a pulse id (malware, actor) a record of the
-#   entry form on an Indicator's OTX edge holding the skipped entry states (F ``alienvault_otx``).
+# * the levels read from the edge's records are red: the edge gives one more record, closed, at
+#   ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``_records``). It raises a report join's carriers, on either
+#   end, and a pair without a pulse id (the malware's and the actor's own OTX records);
+# * every key a record or a fact of the entry form on the edge states is asserted once more, red and closed
+#   (``_asserted``: g9 and g9b per record, the pair table per row, the facts per fact). A ref reads at the strictest of its
+#   assertions (0.4.2.3), so it reads red: a ref that is not a report ref (a ThreatFox id), a curated claim's, the pulse of
+#   a pair (``pp``) that is not among the edge's refs (the writer keeps a pair whose pulse it cuts from the ids). A report
+#   ref of the edge's own feed among them reads red graph-wide already (D3; ``link_tlp.missing_refs_query``), so the
+#   assertion adds nothing there. The key of a feed reads red unless an entry of the form asserts it open, as before the
+#   entry became corrupt. Left out (``_covered``): a report ref of the edge's own feed while that feed has no report node,
+#   which the levels map leaves at the record's level (owner decision 2026-12-20).
 #
-# On a report feed g9 and g9b count a record that carries no ref (a key of a report ref stays covered by D3 and is not
-# doubled); a pair without a pulse id is the feed's key whatever refs its record carries. On a feed that is not a
-# report feed (ThreatFox, MalwareBazaar, Feodo Tracker) g9 counts every record of the form, those with a ref too (the
-# owner's accepted reading: such a record asserts under its ref, and a red key of the feed beside it changes no
-# level). A key a red assertion keeps red still opens when a record of the form asserts it open (0.4.2.3, unchanged).
-# The report joins and every R key read from records are report refs, covered by D3. Not covered: a key no record of
-# the form on the skipped entry's edge states gets nothing, as a ref only the skipped entry names is not forced; it
-# reads at the level of its other statements (a pair without a pulse id another indicator's OTX record states, the F
-# ``misp`` key of a tag fact on the same edge), amber where the lost record was red, and has no link only when nothing
-# else states it; a key of a ref that is not a report ref (a ThreatFox id), which D3 does not force and which reads at
-# the strictest of the records of the form and the facts that carry it; and the keys of a skipped fact entry
-# (``link_facts``: no record; D3 forces its edge's report refs only).
-_LOST_KEYS = ("mf", "pf")
+# Not covered: a key that no entry of the form on that edge states, since only the skipped entry held it. It reads at the
+# level of its other statements (a pair without a pulse id another indicator's OTX record states), and has no link when
+# there are none.
+def _skips(rel: str, kept: str, name: str, var: str) -> str:
+    """Cypher boolean: whether the ``SOURCED_FROM`` edge *rel* holds an entry a read skips, in either list. *kept*: the
+    entries of its list *name* of the entry form (``cypher_entries_of_form``; null when it has no such list). *var*
+    prefixes the variables."""
+    others = tuple(x for x in LIST_NAMES if x != name)
+    return f"(coalesce(size({kept}) < size({rel}.{name}), false) OR {cypher_skipped_entries(rel, var, others)} > 0)"
 
 
-def _records(
-    node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None, lost: Optional[str] = None
-) -> str:
+def _asserted(entry: str, lost: str) -> str:
+    """Cypher list: the record, fact or pair row *entry*, and the same once more, red and closed, when *lost* (Cypher:
+    its edge holds an entry a read skips, and the key is ``_covered``; 2026-12-21, owner decision). The repeated one
+    keeps the entry's event, label and confidence, so it changes the level of the key only."""
+    return f'CASE WHEN {lost} THEN [{entry}, {entry} {{.*, l: "{link_tlp.MALFORMED_REF_LEVEL}", x: true}}] ELSE [{entry}] END'
+
+
+def _covered(isr: str, ref: str, feed: str) -> str:
+    """Cypher boolean: whether the key *ref* (null: the feed's key) of an edge to *feed*'s ``Source`` is asserted once
+    more, red, when the edge holds an entry a read skips: every key but a report ref (*isr*) of that feed while it has no
+    report node (``$link_bare_feeds``; owner decision 2026-12-20)."""
+    return f'NOT ({isr} AND split({ref}, ":")[0] = {feed} AND {feed} IN $link_bare_feeds)'
+
+
+def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
     """Cypher list: the records of *node*'s item edges (to *feed*'s ``Source`` only, when given) as maps ``{a, f, l,
-    r, x, es, mf, pf}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
+    r, x, es, mf, pf, b}``: per ``record_tlps`` entry its key, the edge's feed, its level, refs, whether it is closed
     (an ``x`` present and not ``false``, ``link_records.cypher_entry_closed``; 2026-12-20), its event as a list, its
-    family label (``mf``, or null) and its pulse families (``pf``, a list); an item edge with neither list (a graph
+    family label (``mf``, or null), its pulse families (``pf``, a list) and whether its edge holds an entry the read
+    skips (``b``, ``_skips``; 2026-12-21); an item edge with neither list (a graph
     written before S1, 0.2.4) as one record per ref, or one with no ref, at the edge's level (null as amber) with the
     edge's events and no family. A curated edge (facts only) gives none. *p*
     prefixes the variables. *contains* (2026-12-19, S2c, follow-up h): a Cypher text; only the entries whose text
     holds it are parsed (a filter before the parse: the caller still tests the parsed refs). S2c, follow-up b: only
-    the entries of ``link_records.ENTRY_FORM`` are parsed (``cypher_entries_of_form``, matched once per edge), and an
-    edge with an entry of another form gives one more record (2026-12-19, S2c): closed, at
+    the entries of the entry form are parsed (``cypher_entries_of_form``, matched once per edge), and an
+    edge with an entry of another form, in either list, gives one more record (2026-12-19, S2c): closed, at
     ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs, no event, no family and no pulse families. It raises every
     level the node's records raise (a pair without a pulse id, a report join's carriers); *contains* does not filter
-    it. *lost* (2026-12-20, owner decision; ``_LOST_KEYS``): ``"mf"`` (g9's read) or ``"pf"`` (g9b's): the skipped
-    record also holds ``smf`` or ``spf``, the distinct family labels (``mf``, as text) or pulse families (``pf``) of
-    the edge's records of the entry form that assert a key without a ref of the edge's feed: on a report feed
-    (``link_tlp.REPORT_FEEDS``) the records that carry no ref (a key of a report ref reads red through D3), on
-    another feed every record (the owner's accepted reading: a record with a ref of such a feed asserts under its ref,
-    and a red key of the feed beside it changes no level). The generator asserts them red, keyed by the feed."""
+    it."""
     where = f' WHERE {p}s.source_id = "{feed}"' if feed else ""
-    kept = f"{p}k"
+    kept, lost = f"{p}k", f"{p}b"
     entries = f"[{p}y IN {kept} WHERE {p}y CONTAINS {contains}]" if contains else kept
     entry = (
-        f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, "
-        f"r: {native_as_list(f'{p}m.r')}, x: {cypher_entry_closed(p + 'm')}, "
-        f"es: CASE WHEN {p}m.e IS NULL THEN [] ELSE [toString({p}m.e)] END, "
-        f"mf: {p}m.mf, pf: {native_as_list(f'{p}m.pf')}}}][0]"
+        f"[{p}m IN [apoc.convert.fromJsonMap({p}t)] | {{a: {p}m.a, f: {p}e.f, l: {p}m.l, r: {p}m.r, "
+        f"x: {cypher_entry_closed(p + 'm')}, es: [{p}m.e], mf: {p}m.mf, pf: coalesce({p}m.pf, []), b: {lost}}}][0]"
     )
     level = f'coalesce({p}e.sf.tlp, "{UNKNOWN_TLP_GATES_AS}")'
     events = f"[{p}v IN {native_as_list(f'{p}e.sf.misp_event_ids')} WHERE {p}v IS NOT NULL | toString({p}v)]"
     refs = f"[{p}v IN {native_as_list(f'{p}e.sf.source_refs')} WHERE {p}v IS NOT NULL | toString({p}v)]"
-    bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: []"
+    bare = f"f: {p}e.f, l: {level}, x: false, es: {events}, mf: null, pf: [], b: false"
     fallback = (
         f"CASE WHEN size({refs}) = 0 THEN [{{a: null, {bare}, r: []}}] "
         f"ELSE [{p}f IN {refs} | {{a: null, {bare}, r: [{p}f]}}] END"
     )
-    parsed = f"[{p}t IN {entries} | {entry}]"
-    named = ""
-    if lost is not None:
-        w, c, v, acc = f"{p}w", f"{p}c", f"{p}rv", f"{p}la"
-        report_feeds = "[" + ", ".join(f'"{f}"' for f in link_tlp.REPORT_FEEDS) + "]"
-        # The records counted: on a feed that is not a report feed every one; on a report feed those that assert the
-        # feed's key, an r that is empty or holds a null (_per_record_body keys a null ref by the feed).
-        keyed = f"(NOT {p}e.f IN {report_feeds} OR size({c}.r) = 0 OR any({v} IN {c}.r WHERE {v} IS NULL))"
-        if lost == "mf":
-            values = (
-                f'[{c} IN {w} WHERE {c}.mf IS NOT NULL AND trim(toString({c}.mf)) <> "" AND {keyed} | toString({c}.mf)]'
-            )
-        elif lost == "pf":
-            values = f"reduce({acc} = [], {c} IN {w} | {acc} + CASE WHEN {keyed} THEN {c}.pf ELSE [] END)"
-        else:
-            raise ValueError(f"_records: lost is one of {_LOST_KEYS}, not {lost!r}")
-        named = f", s{lost}: apoc.coll.toSet({values})"
     skipped = (
-        f"CASE WHEN size({kept}) < size({p}e.sf.record_tlps) "
-        f'THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, es: [], '
-        f"mf: null, pf: []{named}}}] ELSE [] END"
+        f'CASE WHEN {lost} THEN [{{a: null, f: {p}e.f, l: "{link_tlp.MALFORMED_REF_LEVEL}", r: {refs}, x: true, '
+        f"es: [], mf: null, pf: [], b: true}}] ELSE [] END"
     )
-    form = cypher_entries_of_form(p + "e.sf.record_tlps", p + "q")
-    if lost is not None:
-        records = f"[{kept} IN [{form}] | [{p}w IN [{parsed}] | {p}w + {skipped}][0]][0]"
-    else:
-        records = f"[{kept} IN [{form}] | {parsed} + {skipped}][0]"
+    records = (
+        f"CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN [{p}t IN {entries} | {entry}] "
+        f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END"
+    )
+    form = cypher_entries_of_form(p + "e.sf.record_tlps", p + "q", RECORD_TLPS)
     return (
         f"reduce({p}acc = [], {p}e IN [({node})-[{p}r:SOURCED_FROM]->({p}s:Source){where} "
-        f"| {{sf: {p}r, f: {p}s.source_id}}] | "
-        f"{p}acc + CASE WHEN {p}e.sf.record_tlps IS NOT NULL THEN {records} "
-        f"WHEN {p}e.sf.link_facts IS NULL THEN {fallback} ELSE [] END)"
+        f"| {{sf: {p}r, f: {p}s.source_id}}] | {p}acc + [{kept} IN [{form}] | "
+        f"[{lost} IN [{_skips(p + 'e.sf', kept, RECORD_TLPS, p + 'g')}] | {records} + {skipped}][0]][0])"
     )
 
 
@@ -295,19 +286,24 @@ def _events(expr: str, p: str) -> str:
     return f"[{p}v IN {native_as_list(expr)} WHERE {p}v IS NOT NULL | toString({p}v)]"
 
 
-def _assertion(g: str, kind: str, key: str, level_pos: str, events: str, stated: str, rec: str) -> str:
-    """Cypher map: one OTX-pulse assertion (0.3) at the level position *level_pos*."""
+def _assertion(
+    g: str, kind: str, key: str, level_pos: str, events: str, stated: str, rec: str, doubtful: Optional[str] = None
+) -> str:
+    """Cypher map: one OTX-pulse assertion (0.3) at the level position *level_pos*; *doubtful*: a Cypher boolean
+    (``link_compiler.Generator``)."""
+    doubt = f", doubtful: {doubtful}" if doubtful else ""
     return (
         f'{{g: "{g}", kind: {kind}, feed: "{OTX}", key: {key}, level: {_LEVELS}[{level_pos}], events: {events}, '
-        f'label: "{OTX_PULSE_LABEL}", conf: {OTX_PULSE_CONF}, cited: [], stated: {stated}, rec: {rec}}}'
+        f'label: "{OTX_PULSE_LABEL}", conf: {OTX_PULSE_CONF}, cited: [], stated: {stated}, rec: {rec}{doubt}}}'
     )
 
 
-def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> str:
+def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None, doubtful: Optional[str] = None) -> str:
     """The report join of *kind* (0.5.3, 0.5.4): one R assertion per OTX report that links both ends through
     EdgeGuard's report links, expanded from the bound start node (no ``record_ref`` seek, 0.6.2.4). Its level is the
     ref's map level raised by the records on either end that carry the ref; its events are the report node's.
-    *exclude*: a parameter list of refs left out (the several-actor set of K5).
+    *exclude*: a parameter list of refs left out (the several-actor set of K5); *doubtful*: one of refs whose assertion
+    is doubtful (2026-12-21).
 
     2026-12-19 (S2c, follow-up h): the start node's records that carry a ref are read once per start node that has a
     joined report (not once per joined row), and the end node's are parsed only for the entries whose text holds the
@@ -331,7 +327,16 @@ def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> 
         f"WITH n, e, {ns}, {rp}, toString({rp}.record_ref) AS {ref} {skip}"
         f"WITH n, e, {rp}, {ref}, {map_level} AS {m_ord}, {carriers} AS {p}cs "
         f"RETURN e, "
-        + _assertion("report_join", '"R"', ref, level, _events(f"{rp}.misp_event_ids", p + "ev"), "true", ref)
+        + _assertion(
+            "report_join",
+            '"R"',
+            ref,
+            level,
+            _events(f"{rp}.misp_event_ids", p + "ev"),
+            "true",
+            ref,
+            f"{ref} IN {doubtful}" if doubtful else None,
+        )
         + " AS a"
     )
 
@@ -340,13 +345,15 @@ def _report_join(kind: link_tlp.Kind, p: str, exclude: Optional[str] = None) -> 
 # K5 ATTRIBUTED_TO Malware -> ThreatActor
 # --------------------------------------------------------------------------- #
 
-K5_PARAMS = ("k5_pairs", "k5_several_refs")
+K5_PARAMS = ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
 
 
 def _g2d_body() -> str:
     """g2d (0.5.5): the pair table's rows of the start malware, each the actor's element id, the pid or null, and the
-    carrying record (``l``, ``r``, ``x``, ``e``, ``rec``), with whether the pid has a report node and its events."""
-    row, key, lo = "_k5p_row", "_k5p_key", "_k5p_lo"
+    carrying record (``l``, ``r``, ``x``, ``e``, ``rec``), with whether the pid has a report node and its events. A row
+    whose indicator's OTX edge holds an entry the read skips (``skipped``) is asserted once more, red (``_asserted``,
+    ``_covered``). A row of pulses that may name several actors (``doubtful``) makes its assertion doubtful."""
+    each, row, key, lo = "_k5p_each", "_k5p_row", "_k5p_key", "_k5p_lo"
     m_ord = (
         f"CASE WHEN $link_levels[{key}] IS NOT NULL THEN {level_ord(f'$link_levels[{key}]', '_k5p_ml')} "
         f'WHEN "{OTX}" IN $link_bare_feeds THEN {lo} WHEN {row}.has_report THEN 0 ELSE {_AMBER} END'
@@ -371,8 +378,10 @@ def _g2d_body() -> str:
     )
     events = f"CASE WHEN {row}.has_report THEN {row}.report_events ELSE [{row}.e] END"
     stated = f"({_RANKS}[_k5p_pos] > {_WHITE_RANK} AND {key} IN {stated_refs})"
+    covered = f'{each}.skipped AND ({each}.pid IS NULL OR NOT "{OTX}" IN $link_bare_feeds)'
     return (
-        f"UNWIND coalesce($k5_pairs[elementId(n)], []) AS {row} "
+        f"UNWIND coalesce($k5_pairs[elementId(n)], []) AS {each} "
+        f"UNWIND {_asserted(each, covered)} AS {row} "
         f"MATCH (e:ThreatActor) WHERE elementId(e) = {row}.a "
         f"WITH n, e, {row}, {level_ord(row + '.l', '_k5p_ll')} AS {lo}, "
         f'CASE WHEN {row}.pid IS NULL THEN null ELSE "{OTX_REPORT_REF_PREFIX}" + {row}.pid END AS {key} '
@@ -384,46 +393,55 @@ def _g2d_body() -> str:
         "RETURN e, CASE WHEN "
         + key
         + " IS NULL THEN "
-        + _assertion("g2d", '"F"', f'"{OTX}"', bare_level, shared, "false", f"{row}.rec")
+        + _assertion("g2d", '"F"', f'"{OTX}"', bare_level, shared, "false", f"{row}.rec", f"{row}.doubtful")
         + " ELSE "
-        + _assertion("g2d", '"R"', key, "_k5p_pos", events, stated, f"{row}.rec")
+        + _assertion("g2d", '"R"', key, "_k5p_pos", events, stated, f"{row}.rec", f"{row}.doubtful")
         + " END AS a"
     )
 
 
-def _facts_body(p: str, end_label: str, end_match: str, exclude: Optional[str] = None) -> str:
+def _facts_body(
+    p: str, end_label: str, end_match: str, exclude: Optional[str] = None, doubtful: Optional[str] = None
+) -> str:
     """The tag facts of the start node (0.5.3): its ``link_facts`` entries on every ``SOURCED_FROM`` edge whose
     ``t`` is the kind's type (``$link_type``) and ``to`` is *end_label*, the end node matched by *end_match* (the
     fact as ``{p}f``). One assertion per ref (R for a report ref, at the R level of 0.5.3 with the fact's level as
     the record's; C for a curated claim), else one keyed by the fact's feed, at the fact's level; the fact's event,
     label, confidence and cited ids; never ``stated``. *exclude* (a list parameter, K5's ``$k5_several_refs``;
-    2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing)."""
-    f, ref, fr = f"{p}f", f"{p}k", f"{p}fr"
+    2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing).
+    *doubtful* (K5's ``$k5_doubtful_refs``; 2026-12-21): the assertion of a ref in it is doubtful.
+    A key of a fact whose edge holds an entry the read skips, in either list, is asserted once more, red (``_asserted``,
+    ``_covered``)."""
+    f, ref, isr, feed, lost, each = f"{p}f", f"{p}k", f"{p}isr", f"{p}fd", f"{p}b", f"{p}each"
     drop = f"WITH * WHERE {ref} IS NULL OR NOT {ref} IN {exclude} " if exclude else ""
+    doubt = f", doubtful: {ref} IN {doubtful}" if doubtful else ""
     is_r = f'({ref} IS NOT NULL AND {f}.q <> "C" AND {is_report_ref(ref, p + "q")})'
-    r_level = _raised(fr, ref, _map_ord(ref, level_ord(f + ".l", p + "fo"), p + "mo"), p + "r")
+    r_level = _raised(f, ref, _map_ord(ref, level_ord(f + ".l", p + "fo"), p + "mo"), p + "r")
     return (
-        f"MATCH (n)-[{p}sf:SOURCED_FROM]->(:Source) WHERE {p}sf.link_facts IS NOT NULL "
-        f"UNWIND {cypher_entries_of_form(p + 'sf.link_facts', p + 'u')} AS {p}t "
-        f"WITH n, apoc.convert.fromJsonMap({p}t) AS {f} "
+        f"MATCH (n)-[{p}sf:SOURCED_FROM]->({p}s:Source) WHERE {p}sf.link_facts IS NOT NULL "
+        f"WITH n, {p}sf, {p}s.source_id AS {feed}, {cypher_entries_of_form(p + 'sf.link_facts', p + 'u', LINK_FACTS)} "
+        f"AS {p}kept "
+        f"WITH n, {feed}, {p}kept, {_skips(p + 'sf', p + 'kept', LINK_FACTS, p + 'v')} AS {lost} "
+        f"UNWIND {p}kept AS {p}t "
+        f"WITH n, {feed}, {lost}, apoc.convert.fromJsonMap({p}t) AS {f} "
         f'WHERE {f}.t = $link_type AND {f}.to = "{end_label}" '
         f"MATCH {end_match} "
-        f"UNWIND CASE WHEN size({native_as_list(f + '.r')}) = 0 THEN [null] ELSE {native_as_list(f + '.r')} END "
-        f"AS {ref} {drop}"
-        f"WITH n, e, {f}, {ref}, {is_r} AS {p}isr, {{l: {f}.l, r: {native_as_list(f + '.r')}, x: false}} AS {fr} "
+        f"UNWIND CASE WHEN size({f}.r) = 0 THEN [null] ELSE {f}.r END AS {ref} {drop}"
+        f"WITH n, e, {feed}, {lost}, {f}, {ref}, {is_r} AS {isr} "
+        f"UNWIND {_asserted(f, f'{lost} AND {_covered(isr, ref, feed)}')} AS {each} "
+        f"WITH n, e, {each} AS {f}, {ref}, {isr} "
         'RETURN e, {g: "facts", '
-        f'kind: CASE WHEN {f}.q = "C" THEN "C" WHEN {p}isr THEN "R" ELSE "F" END, feed: {f}.f, '
+        f'kind: CASE WHEN {f}.q = "C" THEN "C" WHEN {isr} THEN "R" ELSE "F" END, feed: {f}.f, '
         f"key: coalesce({ref}, {f}.f), "
-        f"level: {_LEVELS}[CASE WHEN {p}isr THEN {r_level} ELSE {level_ord(f + '.l', p + 'fl')} END], "
-        f"events: CASE WHEN {f}.e IS NULL THEN [] ELSE [toString({f}.e)] END, label: {f}.m, conf: {f}.c, "
-        f"cited: [{p}c IN {native_as_list(f + '.ci')} WHERE {p}c IS NOT NULL | toString({p}c)], stated: false, "
-        f"rec: {f}.a}} AS a"
+        f"level: {_LEVELS}[CASE WHEN {isr} THEN {r_level} ELSE {level_ord(f + '.l', p + 'fl')} END], "
+        f"events: [{f}.e], label: {f}.m, conf: {f}.c, cited: coalesce({f}.ci, []), stated: false, rec: {f}.a{doubt}}} "
+        "AS a"
     )
 
 
 K5_REPORT_JOIN = lc.Generator(
     gid="report_join",
-    body=_report_join(K5, "_k5j_", exclude="$k5_several_refs"),
+    body=_report_join(K5, "_k5j_", exclude="$k5_several_refs", doubtful="$k5_doubtful_refs"),
     starts=(
         "MATCH (n:Malware)<-[_k5js:REPORTS_MALWARE]-(:ThreatReport) WHERE _k5js.edgeguard_managed = true "
         "RETURN DISTINCT n"
@@ -442,7 +460,8 @@ K5_REPORT_JOIN = lc.Generator(
         ),
         lc.Reads(
             "Indicator",
-            "the sa marks of its OTX records (the several-actor set, 0.5.5)",
+            "the sa marks of its OTX records (the several-actor set, 0.5.5), and the pulses of its OTX edge when the "
+            "edge holds an entry a read skips (the doubtful set)",
             lookup="several-actor set: the REPORTS_MALWARE ends of the reports of the affected pids",
         ),
     ),
@@ -458,7 +477,7 @@ K5_G2D = lc.Generator(
         lc.Reads(
             "Indicator",
             "the pp and sa of its OTX records (the pair table, 0.5.5), and whether its OTX edge holds an entry a read "
-            "skips (a red row per pair without a pulse id beside it)",
+            "skips (its pairs are then asserted red too, and the edge's pulses are doubtful)",
             lookup="pair table: the malware of the indicator's rows",
         ),
         lc.Reads(
@@ -490,6 +509,7 @@ K5_FACTS = lc.Generator(
         "ThreatActor",
         "(e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])",
         exclude="$k5_several_refs",
+        doubtful="$k5_doubtful_refs",
     ),
     starts=("MATCH (n:Malware)-[_k5fs:SOURCED_FROM]->(:Source) WHERE _k5fs.link_facts IS NOT NULL RETURN DISTINCT n"),
     reads=(
@@ -502,7 +522,8 @@ K5_FACTS = lc.Generator(
         ),
         lc.Reads(
             "Indicator",
-            "the sa marks of its OTX records (the several-actor set, 0.5.5: a ref of such a pulse asserts nothing)",
+            "the sa marks of its OTX records (the several-actor set, 0.5.5: a ref of such a pulse asserts nothing), and "
+            "the pulses of its OTX edge when the edge holds an entry a read skips (a ref of one is doubtful)",
             lookup="several-actor set: the whole kind when the run touched an OTX input",
         ),
     ),
@@ -523,6 +544,8 @@ K5_FACTS = lc.Generator(
 # the owner's accepted follow-up e): the pulses both nodes cite are the refs of their OTX records (each OTX item edge's
 # ``source_refs``, the sync's fold of its entries' ``r``; the refs of an edge written before S1), no longer the node
 # lists ``pulse_ids`` the build's step 1c writes from the open reports, so the settle and the build read one input.
+# 2026-12-21 (owner decision): a pair whose pulses all name several actors or may (``$doubtful``), and do not all name
+# several, is kept as a ``doubtful`` row: its assertion reads red and states no attribution alone.
 # Per row: the malware's, the actor's and the carrying indicator's element ids, the pid, the carrying record, and
 # whether the pid has a report node with its events. Read once per pass (a read with a ``record_ref`` lookup per pid
 # row: it is not a batch statement).
@@ -536,21 +559,27 @@ def _otx_refs(node: str, p: str) -> str:
 
 
 def pair_table_query() -> str:
-    """``PAIR_TABLE_QUERY``: the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``; 2026-12-19, S2c), and per
-    row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form (2026-12-20, owner
-    decision; ``read_k5_params`` adds a red row for each pair without a pulse id such an edge's records state)."""
+    """``PAIR_TABLE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c), and per
+    row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form, in either list (``_skips``;
+    owner decision: g2d asserts the pairs of such an edge once more, red) and ``doubtful`` (every pulse
+    of the pair names several actors or is in ``$doubtful``; 2026-12-21). 2026-12-21: every row carries ``malformed``,
+    the ``record_tlps`` entries of another form the read skipped; one row without a pair when there is none."""
     return (
         "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
-        f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_pe')} AS kept "
-        "UNWIND kept AS t "
-        "WITH i, size(kept) < size(sf.record_tlps) AS skipped, apoc.convert.fromJsonMap(t) AS rec "
-        "UNWIND " + native_as_list("rec.pp") + " AS pair "
-        'WITH i, skipped, rec, split(toString(pair), "::") AS parts WHERE size(parts) IN [2, 3] '
+        f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_pe', RECORD_TLPS)} AS kept "
+        f"WITH {cypher_skipped_of('sf.record_tlps', 'kept')} AS bad, "
+        'CASE WHEN any(t IN kept WHERE t CONTAINS "pp") THEN {i: elementId(i), '
+        f"skipped: {_skips('sf', 'kept', RECORD_TLPS, '_ps')}, "
+        'recs: [t IN kept WHERE t CONTAINS "pp"]} END AS edge '
+        "WITH sum(bad) AS malformed, collect(edge) AS edges "
+        "OPTIONAL CALL (edges) { UNWIND edges AS edge UNWIND edge.recs AS t "
+        "WITH edge.i AS i, edge.skipped AS skipped, apoc.convert.fromJsonMap(t) AS rec "
+        "UNWIND coalesce(rec.pp, []) AS pair "
+        'WITH i, skipped, rec, split(pair, "::") AS parts WHERE size(parts) IN [2, 3] '
         "WITH i, skipped, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
         'CASE WHEN size(parts) = 3 AND trim(parts[2]) <> "" THEN trim(parts[2]) END AS pid '
         "UNWIND " + cypher_family_name_variants("family") + " AS fname WITH i, skipped, rec, fname, aname, pid "
         'WHERE fname <> "" AND aname <> "" AND NOT fname IN $placeholders AND NOT aname IN $placeholders '
-        "AND (pid IS NULL OR NOT pid IN $several) "
         "MATCH (m:Malware {name: fname}) "
         "OPTIONAL MATCH (named:ThreatActor {name: aname}) "
         "OPTIONAL MATCH (canonical:ThreatActor {name: coalesce($canonical_actor_names[aname], aname)}) "
@@ -559,16 +588,16 @@ def pair_table_query() -> str:
         + _otx_refs("m", "_ptm")
         + " WHERE p IN "
         + _otx_refs("a", "_pta")
-        + "] ELSE [] END AS shared "
-        "WHERE pid IS NOT NULL OR size(shared) = 0 OR any(p IN shared WHERE NOT p IN $several) "
+        + "] ELSE [pid] END AS pulses WHERE size(pulses) = 0 OR any(p IN pulses WHERE NOT p IN $several) "
         "OPTIONAL MATCH (rp:ThreatReport {record_ref: $prefix + pid}) "
-        "RETURN elementId(m) AS malware, elementId(a) AS actor, elementId(i) AS indicator, pid, toString(rec.a) AS rec, "
-        "toString(rec.e) AS e, "
-        "rec.l AS l, [x IN " + native_as_list("rec.r") + " WHERE x IS NOT NULL | toString(x)] AS r, "
+        "RETURN elementId(m) AS malware, elementId(a) AS actor, i AS indicator, pid, rec.a AS rec, "
+        "rec.e AS e, rec.l AS l, rec.r AS r, "
         f"{cypher_entry_closed('rec')} AS x, rp IS NOT NULL AS has_report, "
         "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
         + native_as_list("rp.misp_event_ids")
-        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped"
+        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped, "
+        "size(pulses) > 0 AND all(p IN pulses WHERE p IN $several OR p IN $doubtful) AS doubtful } "
+        "RETURN malware, actor, indicator, pid, rec, e, l, r, x, has_report, report_events, skipped, doubtful, malformed"
     )
 
 
@@ -590,31 +619,22 @@ def _one_row(client: Any, query: str, params: Dict[str, Any], what: str) -> Dict
     return dict(rows[0])
 
 
-def malformed_count_query(label: str, lists: Tuple[str, ...], feed: Optional[str] = None) -> str:
-    """The entries of *lists* (``record_tlps``, ``link_facts``) on the item edges of *label* (to *feed*'s ``Source``
-    only, when given) that are not of ``link_records.ENTRY_FORM`` (``$entry_re``): one row, ``malformed``."""
-    source = f'(:Source {{source_id: "{feed}"}})' if feed else "(:Source)"
-    entries = " + ".join(f"{native_as_list('sf.' + name)}" for name in lists)
-    present = " OR ".join(f"sf.{name} IS NOT NULL" for name in lists)
-    return (
-        f"MATCH (:{label})-[sf:SOURCED_FROM]->{source} WHERE {present} "
-        f"WITH {entries} AS x RETURN sum(size(x) - size({cypher_entries_of_form('x', '_mc')})) AS malformed"
-    )
-
-
-def entry_rows(client: Any, read: str, query: str, params: Dict[str, Any], count: str) -> List[Dict[str, Any]]:
-    """The rows of a whole-graph read of a kind's inputs (2026-12-19, S2c, follow-up b): *query* over the entries of
-    ``link_records.ENTRY_FORM`` only (``$entry_re``), and *count*, the entries of another form it skipped (when there
-    are any, a WARNING ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric, ``link_tlp.note_malformed_entries``). An
+def entry_rows(client: Any, kind: link_tlp.Kind, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The rows of a whole-graph read of *kind*'s inputs (2026-12-19, S2c, follow-up b): *query* over the entries of
+    the entry form only (``cypher_entries_of_form``). Every row's ``malformed`` is the entries of another form the read
+    skipped (2026-12-21: counted by the read itself, no longer by a second scan of the graph); when there are any, a
+    WARNING ``[LINK-ENTRIES-MALFORMED] <kind>`` and the metric (``link_tlp.note_malformed_entries``). An
     entry is corrupt exactly when it is not of that form, whether or not APOC could parse it, so the read never
-    depends on which entries are corrupt elsewhere. Any error is raised: the plan pass fails (0.8). The refs of the
+    depends on which entries are corrupt elsewhere. Any error is raised, an answer without a row included (a read that
+    finds nothing gives one row with its count): the plan pass fails (0.8). The refs of the
     skipped entries' edges read red (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels
     map, which skips them the same way."""
-    entry_params = {**params, **ENTRY_PARAMS}
-    rows = lc._run(client, query, entry_params)
-    skipped = int(_one_row(client, count, entry_params, f"{read}: malformed entries").get("malformed") or 0)
+    rows = lc._run(client, query, {**params, **ENTRY_PARAMS})
+    if not rows:
+        raise RuntimeError(f"{link_tlp.kind_label(kind)}: no row")
+    skipped = int(rows[0].get("malformed") or 0)
     if skipped:
-        link_tlp.note_malformed_entries(read, skipped)
+        link_tlp.note_malformed_entries(link_tlp.kind_label(kind), skipped)
     return rows
 
 
@@ -622,58 +642,43 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     """K5's per-run values (0.5.5), read once per pass: ``k5_several_refs``, the refs of the OTX pulses that name
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
     ``REPORT_ACTORS_QUERY``, and the ``sa`` marks of every Indicator OTX record entry at any level,
-    ``INDICATOR_MARKED_RECORDS_QUERY``; the pulses of an Indicator OTX edge that holds an entry not of the entry form
-    (``link_records.has_entry_form``, whether or not it parses) count as marked, 2026-12-19, S2c, owner decision),
-    and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a
-    map from the malware's element id to its rows. 2026-12-20 (owner decision): a pair without a pulse id that a record
-    of the entry form on an indicator's OTX edge holding a skipped entry states gets one more row, red and closed (once
-    per malware, actor and indicator). Raises when a read fails, the canonical reference's included (a plan-pass
-    failure, 0.8)."""
+    ``INDICATOR_MARKED_RECORDS_QUERY``), ``k5_doubtful_refs``, the refs of the other pulses of the Indicator OTX edges
+    that hold an entry not of the entry form (``link_records.has_entry_form``, whether or not it parses), which may hide
+    a mark (owner decision 2026-12-21: a doubtful pulse gives no attribution of its own and reads red in one another
+    pulse states), and ``k5_pairs``, the pair table (``PAIR_TABLE_QUERY``) as a map from the malware's element id to its
+    rows. Raises when a read fails, the canonical reference's included (a plan-pass failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
-    otx_entries = malformed_count_query("Indicator", ("record_tlps",), OTX)
-    # The marks read parses the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
-    # entry not of the entry form counts its pulses as naming several actors).
-    marked_rows = entry_rows(
-        client,
-        K5[0],
-        INDICATOR_MARKED_RECORDS_QUERY,
-        {},
-        malformed_count_query("Indicator", ("record_tlps", "link_facts"), OTX),
-    )
-    if len(marked_rows) != 1:
-        raise RuntimeError("the several-actor marks: no row")
-    marked = dict(marked_rows[0])
+    marked = dict(entry_rows(client, K5, INDICATOR_MARKED_RECORDS_QUERY, {})[0])
     several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
+    doubtful = sorted(set(marked.get("doubtful") or []) - set(several))
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
     )
     rows = entry_rows(
         client,
-        K5[0],
+        K5,
         PAIR_TABLE_QUERY,
         {
             "otx": OTX,
             "prefix": OTX_REPORT_REF_PREFIX,
             "several": several,
+            "doubtful": doubtful,
             "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
             "canonical_actor_names": canonical_actor_names(reference),
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": folded,
         },
-        otx_entries,
     )
     pairs: Dict[str, List[Dict[str, Any]]] = {}
-    lost: set = set()
     for row in rows:
         malware, actor = row.get("malware"), row.get("actor")
         if not malware or not actor:
             continue
-        indicator = str(row.get("indicator") or "")
         pairs.setdefault(str(malware), []).append(
             {
                 "a": str(actor),
-                "i": indicator,
+                "i": str(row.get("indicator") or ""),
                 "pid": row.get("pid"),
                 "rec": row.get("rec"),
                 "e": row.get("e"),
@@ -682,41 +687,25 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
                 "x": row.get("x") is True,
                 "has_report": row.get("has_report") is True,
                 "report_events": list(row.get("report_events") or []),
-            }
-        )
-        if row.get("pid") is None and row.get("skipped") is True:
-            lost.add((str(malware), str(actor), indicator))
-    # 2026-12-20 (owner decision, fail closed): a pair without a pulse id is a key without a ref (F alienvault_otx), so
-    # D3 forces nothing for it, and an entry skipped on the carrying indicator's OTX edge may have stated it at a
-    # stricter level. Each such pair a record of the entry form on that edge states gets one more row: the skipped
-    # entry as a closed record at MALFORMED_REF_LEVEL with no ref and no event (one red F assertion, the pair's shared
-    # events, as every row of the pair). A pair no record of the form on that edge states gets none: it reads at the
-    # level of the rows of other indicators that state it (an accepted residual), and has no link when there are none.
-    for malware, actor, indicator in sorted(lost):
-        pairs[malware].append(
-            {
-                "a": actor,
-                "i": indicator,
-                "pid": None,
-                "rec": None,
-                "e": None,
-                "l": link_tlp.MALFORMED_REF_LEVEL,
-                "r": [],
-                "x": True,
-                "has_report": False,
-                "report_events": [],
+                "skipped": row.get("skipped") is True,
+                "doubtful": row.get("doubtful") is True,
             }
         )
     logger.info(
-        "[LINK-COMPILE] ATTRIBUTED_TO: %d pulse(s) name several actors (%d marked on %d indicator(s)); "
-        "pair table %d row(s) over %d malware",
+        "[LINK-COMPILE] ATTRIBUTED_TO: %d pulse(s) name several actors (%d marked on %d indicator(s)), %d may "
+        "(a corrupt entry); pair table %d row(s) over %d malware",
         len(several),
         len(marked.get("pulses") or []),
         int(marked.get("indicators") or 0),
+        len(doubtful),
         sum(len(v) for v in pairs.values()),
         len(pairs),
     )
-    return {"k5_pairs": pairs, "k5_several_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several]}
+    return {
+        "k5_pairs": pairs,
+        "k5_several_refs": [OTX_REPORT_REF_PREFIX + pid for pid in several],
+        "k5_doubtful_refs": [OTX_REPORT_REF_PREFIX + pid for pid in doubtful],
+    }
 
 
 # The settle's lookups of K5 (0.5.10, 0.7.2; 2026-12-19, S2c). The pulse ids the touched actors' and the touched
@@ -739,9 +728,8 @@ K5_INDICATOR_PIDS_QUERY = _otx_pids_query("Indicator")
 K5_MARKED_PIDS_QUERY = (
     "UNWIND $lc_ids AS _id MATCH (t:Indicator) WHERE elementId(t) = _id "
     "MATCH (t)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
-    'UNWIND [x IN sf.record_tlps WHERE x CONTAINS "sa" AND ' + cypher_entry_of_form("x", "_mp") + "] AS x "
-    "UNWIND " + native_as_list("apoc.convert.fromJsonMap(x).sa") + " AS pid "
-    "RETURN collect(DISTINCT toString(pid)) AS pids"
+    'UNWIND [x IN sf.record_tlps WHERE x CONTAINS "sa" AND ' + cypher_entry_of_form("x", "_mp", RECORD_TLPS) + "] AS x "
+    "UNWIND coalesce(apoc.convert.fromJsonMap(x).sa, []) AS pid RETURN collect(DISTINCT pid) AS pids"
 )
 # The malware an affected pid may change: the ends of its report's ``REPORTS_MALWARE`` links, and the malware whose
 # OTX records cite it (a pair without a pulse id is judged by the pulses both nodes' OTX records cite; 2026-12-19,
@@ -767,9 +755,9 @@ END_NAMES_QUERY = (
 K5_FACT_MALWARE_QUERY = (
     "MATCH (n:Malware)-[sf:SOURCED_FROM]->(:Source) WHERE sf.link_facts IS NOT NULL "
     "AND any(x IN sf.link_facts WHERE "
-    + cypher_entry_of_form("x", "_mf")
+    + cypher_entry_of_form("x", "_mf", LINK_FACTS)
     + " AND any(f IN [apoc.convert.fromJsonMap(x)] "
-    'WHERE f.t = $link_type AND f.to = "ThreatActor" AND toString(f.k) IN $names)) '
+    'WHERE f.t = $link_type AND f.to = "ThreatActor" AND f.k IN $names)) '
     "RETURN DISTINCT elementId(n) AS id"
 )
 
@@ -868,6 +856,16 @@ def k5_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     return sorted(out)
 
 
+def k5_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """K5's per-batch value (``LinkKind.batch_params``; 2026-12-21): ``k5_pairs`` narrowed to the rows of the batch's
+    start malware, instead of the whole table with every batch. The table itself stays one whole-graph read per pass: a
+    pair is found in the indicators' records, which no path or index reaches from a malware, and the outer rows and the
+    settle's visit set (the whole kind when the run touched an OTX input, else the malware of the rows that name a
+    touched node or pulse, ``k5_visit_lookup``) need the pairs of every malware."""
+    pairs = params.get("k5_pairs") or {}
+    return {"k5_pairs": {i: pairs[i] for i in ids if i in pairs}}
+
+
 K5_SPEC = lc.LinkKind(
     rel_type=K5[0],
     start=K5[1],
@@ -876,6 +874,7 @@ K5_SPEC = lc.LinkKind(
     params=K5_PARAMS,
     read_params=read_k5_params,
     visit_lookup=k5_visit_lookup,
+    batch_params=k5_batch_params,
 )
 
 
@@ -895,8 +894,9 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
     ref (R, broad) at the R level of 0.5.3 (its map level raised by the record), with the report node's events
     (``$k6_report_events``; the record's event when the ref has no report node, GAP-10), ``stated`` by the lazy
     join (only above white: a report links both ends with the ref, 0.5.6); another ref, or the feed, F at the
-    record's level (at least amber when it is closed) with the record's event."""
-    rec, ref, lo, isr, pos = f"{p}rec", f"{p}ref", f"{p}lo", f"{p}isr", f"{p}pos"
+    record's level (at least amber when it is closed) with the record's event. A key of a record whose edge holds an
+    entry the read skips is asserted once more, red (``_asserted``, ``_covered``)."""
+    rec, ref, lo, isr, pos, each = f"{p}rec", f"{p}ref", f"{p}lo", f"{p}isr", f"{p}pos", f"{p}each"
     f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
     r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
     stated_refs = (
@@ -913,8 +913,9 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
         f"UNWIND {records} AS {rec} "
         f"{ends}"
         f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
-        f"WITH n, e, {rec}, {ref}, {level_ord(rec + '.l', p + 'll')} AS {lo}, "
-        f"({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"WITH n, e, {rec}, {ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
+        f"WITH n, e, {each} AS {rec}, {ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
         f"WITH n, e, {rec}, {ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
         f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '
         f"key: coalesce({ref}, {rec}.f), level: {_LEVELS}[{pos}], events: {events}, "
@@ -925,25 +926,11 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
 def _g9_body() -> str:
     """g9 (S2-4.2, O-D10): every record of the indicator with a family label (``mf``, any feed) asserts its refs, or
     its feed, to the Malware nodes the label names (``$family_targets``, keyed by the label as stored: the
-    resolution of ``family_resolution.resolve_feed_families``, read once per pass). ``malware_family`` 0.8.
-
-    2026-12-20 (owner decision): an entry a read skips reads, for each family label of the edge's records of the entry
-    form that assert a key without a ref (``smf``, ``_records`` *lost*: on a report feed those without a ref, on
-    another feed every one), as one more record: red, closed, no ref (one F assertion keyed by the feed), no event. So
-    a family whose red record was lost keeps the feed's key red; a record that asserts the key open still opens it
-    (0.4.2.3)."""
+    resolution of ``family_resolution.resolve_feed_families``, read once per pass). ``malware_family`` 0.8."""
     p = "_k6g_"
-    c, fm = f"{p}c", f"{p}fm"
-    named = f'{c}.mf IS NOT NULL AND trim(toString({c}.mf)) <> ""'
-    lost = (
-        f"[{fm} IN coalesce({c}.smf, []) | "
-        f"{{a: {c}.a, f: {c}.f, l: {c}.l, r: [], x: {c}.x, es: {c}.es, mf: {fm}, pf: []}}]"
-    )
-    records = (
-        f"reduce({p}acc = [], {c} IN {_records('n', p + 'n', lost='mf')} | "
-        f"{p}acc + CASE WHEN {named} THEN [{c}] ELSE [] END + {lost})"
-    )
-    ends = f"UNWIND coalesce($family_targets[toString({p}rec.mf)], []) AS {p}name MATCH (e:Malware {{name: {p}name}}) "
+    c = f"{p}c"
+    records = f'[{c} IN {_records("n", p + "n")} WHERE {c}.mf IS NOT NULL AND trim({c}.mf) <> ""]'
+    ends = f"UNWIND coalesce($family_targets[{p}rec.mf], []) AS {p}name MATCH (e:Malware {{name: {p}name}}) "
     return _per_record_body("g9", p, records, ends, MALWARE_FAMILY_LABEL, MALWARE_FAMILY_CONF)
 
 
@@ -952,26 +939,14 @@ def _g9b_body() -> str:
     family's Malware node, found by its name as step 9b finds it (lower-case and trimmed; as given and without an
     ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
     asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
-    ``otx_pulse`` 0.6.
-
-    2026-12-20 (owner decision): an entry a read skips on the indicator's OTX edge reads, with the pulse families of
-    the edge's records of the entry form that carry no ref (``spf``, ``_records`` *lost*), as one more record: red,
-    closed, no ref (one F ``alienvault_otx`` per malware they name), no event. A record with a report ref asserts
-    under its ref, which D3 reads red."""
+    ``otx_pulse`` 0.6."""
     p = "_k6b_"
     c = f"{p}c"
-    lost = (
-        f"CASE WHEN size(coalesce({c}.spf, [])) > 0 "
-        f"THEN [{{a: {c}.a, f: {c}.f, l: {c}.l, r: [], x: {c}.x, es: {c}.es, mf: null, pf: {c}.spf}}] ELSE [] END"
-    )
-    records = (
-        f"reduce({p}ra = [], {c} IN {_records('n', p + 'n', OTX, lost='pf')} | "
-        f"{p}ra + CASE WHEN size({c}.pf) > 0 THEN [{c}] ELSE [] END + {lost})"
-    )
+    records = f"[{c} IN {_records('n', p + 'n', OTX)} WHERE size({c}.pf) > 0]"
     fam = f"{p}fam"
     names = (
         f"apoc.coll.toSet(reduce({p}acc = [], {fam} IN {p}rec.pf | {p}acc + "
-        + cypher_family_name_variants(f"toLower(trim(toString({fam})))")
+        + cypher_family_name_variants(f"toLower(trim({fam}))")
         + "))"
     )
     ends = (
@@ -1024,8 +999,7 @@ K6_G9 = lc.Generator(
     reads=(
         lc.Reads(
             "Indicator",
-            "item-edge records with a family label (mf), and the entries a read skips beside them (a red F per "
-            "family of the feed's key)",
+            "item-edge records with a family label (mf), and whether a read skips an entry of their edge",
         ),
         lc.Reads(
             "Malware",
@@ -1050,8 +1024,7 @@ K6_G9B = lc.Generator(
     reads=(
         lc.Reads(
             "Indicator",
-            "OTX item-edge records with pulse families (pf), and the entries a read skips beside them (a red F "
-            "alienvault_otx per family of a record without a ref)",
+            "OTX item-edge records with pulse families (pf), and whether a read skips an entry of their edge",
         ),
         lc.Reads(
             "Malware",
@@ -1088,12 +1061,18 @@ K6_FACTS = lc.Generator(
 # broad R ref's events, 0.5.4). The labels are read from the entries that hold an ``mf`` key (a coarse text filter
 # first, then the parse).
 def family_labels_query() -> str:
-    """``FAMILY_LABELS_QUERY``: the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``; 2026-12-19, S2c)."""
+    """``FAMILY_LABELS_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c).
+    2026-12-21: every row carries ``malformed``, the entries of another form on the edges it read; one row without a
+    label when there is none."""
     return (
         "MATCH (:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL "
-        f'UNWIND [t IN sf.record_tlps WHERE t CONTAINS "mf" AND {cypher_entry_of_form("t", "_fl")}] AS t '
-        "WITH apoc.convert.fromJsonMap(t).mf AS family WHERE family IS NOT NULL "
-        "RETURN toString(family) AS family, count(*) AS records"
+        f"WITH sf, {cypher_entries_of_form('sf.record_tlps', '_fl', RECORD_TLPS)} AS kept "
+        f"WITH {cypher_skipped_of('sf.record_tlps', 'kept')} AS bad, "
+        '[t IN kept WHERE t CONTAINS "mf" | apoc.convert.fromJsonMap(t).mf] AS families '
+        "WITH sum(bad) AS malformed, collect(CASE WHEN size(families) > 0 THEN families END) AS edges "
+        "OPTIONAL CALL (edges) { UNWIND edges AS families UNWIND families AS family "
+        "WITH family WHERE family IS NOT NULL RETURN family, count(*) AS records } "
+        "RETURN family, records, malformed"
     )
 
 
@@ -1113,14 +1092,8 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
     ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
     plan-pass failure, 0.8)."""
-    rows = entry_rows(
-        client,
-        K6[0],
-        FAMILY_LABELS_QUERY,
-        {},
-        malformed_count_query("Indicator", ("record_tlps",)),
-    )
-    labels = {str(r.get("family")): r.get("records") for r in rows}
+    rows = entry_rows(client, K6, FAMILY_LABELS_QUERY, {})
+    labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
     folded = folded_family_names(
@@ -1154,22 +1127,24 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
 # to one of their names (``$labels``, from ``$family_targets``), a record whose pulse families (``pf``) name one by a
 # name variant, a fact that names one by its name or an alias.
 def k6_created_malware_query() -> str:
-    """``K6_CREATED_MALWARE_QUERY``: the entries of ``link_records.ENTRY_FORM`` only (``$entry_re``; 2026-12-19,
-    S2c)."""
-    guard = " AND " + cypher_entry_of_form("x", "_cm")
+    """``K6_CREATED_MALWARE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c).
+    2026-12-21: every row carries ``malformed``, the entries of another form on the edges it read, in both lists; one
+    row without an id when there is none."""
     return (
         "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL "
-        "WITH n, [x IN coalesce(sf.record_tlps, []) WHERE (x CONTAINS "
-        + f'"mf" OR x CONTAINS "pf"){guard} | apoc.convert.fromJsonMap(x)] AS recs, '
-        f"[x IN coalesce(sf.link_facts, []) WHERE true{guard} | apoc.convert.fromJsonMap(x)] AS facts "
-        "WHERE any(r IN recs WHERE (r.mf IS NOT NULL AND toString(r.mf) IN $labels) "
-        "OR any(fam IN "
-        + native_as_list("r.pf")
-        + " WHERE any(v IN "
-        + cypher_family_name_variants("toLower(trim(toString(fam)))")
+        f"WITH n, sf, {cypher_entries_of_form('sf.record_tlps', '_cm', RECORD_TLPS)} AS kept_recs, "
+        f"{cypher_entries_of_form('sf.link_facts', '_cf', LINK_FACTS)} AS kept_facts "
+        f"WITH n, {cypher_skipped_of('sf.record_tlps', 'kept_recs')} + "
+        f"{cypher_skipped_of('sf.link_facts', 'kept_facts')} AS bad, "
+        '[x IN coalesce(kept_recs, []) WHERE x CONTAINS "mf" OR x CONTAINS "pf" | apoc.convert.fromJsonMap(x)] '
+        "AS recs, [x IN coalesce(kept_facts, []) | apoc.convert.fromJsonMap(x)] AS facts "
+        "WITH bad, CASE WHEN any(r IN recs WHERE r.mf IN $labels OR any(fam IN coalesce(r.pf, []) WHERE any(v IN "
+        + cypher_family_name_variants("toLower(trim(fam))")
         + " WHERE v IN $names))) "
-        'OR any(f IN facts WHERE f.t = $link_type AND f.to = "Malware" AND toString(f.k) IN $fact_names) '
-        "RETURN DISTINCT elementId(n) AS id"
+        'OR any(f IN facts WHERE f.t = $link_type AND f.to = "Malware" AND f.k IN $fact_names) '
+        "THEN elementId(n) END AS id "
+        "WITH sum(bad) AS malformed, collect(DISTINCT id) AS ids "
+        "UNWIND CASE WHEN size(ids) = 0 THEN [null] ELSE ids END AS id RETURN id, malformed"
     )
 
 
@@ -1201,7 +1176,7 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
     labels = sorted(str(label) for label, ends in targets.items() if set(ends or []) & set(names))
     rows = entry_rows(
         client,
-        K6[0],
+        K6,
         K6_CREATED_MALWARE_QUERY,
         {
             "labels": labels,
@@ -1211,7 +1186,6 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
             "software_id_suffix": values.get("software_id_suffix", CYPHER_SOFTWARE_ID_SUFFIX),
             "folded_families": values.get("folded_families") or {},
         },
-        malformed_count_query("Indicator", ("record_tlps", "link_facts")),
     )
     return [str(r["id"]) for r in rows if r.get("id")]
 

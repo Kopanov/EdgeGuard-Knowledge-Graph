@@ -1061,10 +1061,13 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s == canonical_threat_actors.INDICATOR_MARKED_RECORDS_QUERY:
         # Shared with check 13b (2026-12-19, S2c review: it reads the records' marks too).
         return [{"pulses": list(_MARKED_PULSES), "indicators": 412}]
-    if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY, link_kinds.REPORT_EVENTS_QUERY):
+    if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY):
+        # Each gives a row with the count of the entries it skipped (none here), also when it finds nothing.
+        return [{"malware": None, "family": None, "malformed": 0}]
+    if s == link_kinds.REPORT_EVENTS_QUERY:
         return []
-    # 2026-12-19 (S2c): every whole-graph read counts the entries it skipped (none here).
-    if s.endswith("AS malformed"):
+    # 2026-12-19 (S2c): a check's batches count the entries they skipped (none here).
+    if s == link_compiler.BATCH_MALFORMED_STATEMENT:
         return [{"malformed": 0}]
     return None
 

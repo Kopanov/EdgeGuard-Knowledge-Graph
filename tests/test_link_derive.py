@@ -510,6 +510,8 @@ def golden_cases() -> List[Dict[str, Any]]:
 def golden_failures(derive: Derive) -> List[str]:
     out = []
     for case in golden_cases():
+        if case.get("live_only"):
+            continue  # judged on Neo4j only (``test_the_live_only_cases_are_the_two_id_twins``)
         if case["expected"] is None:
             if case["assertions"]:
                 out.append(f"{case['id']}: a no-link case with assertions")
@@ -523,6 +525,15 @@ def golden_failures(derive: Derive) -> List[str]:
 
 def test_s1_t2_the_golden_corpus():
     assert golden_failures(link_tlp.derive) == []
+
+
+def test_the_live_only_cases_are_the_two_id_twins():
+    """2026-12-21: GC-ID-TWIN says which of three nodes with one value a record names, so it has nothing for the derive
+    to judge: no assertion and no expected value. The compile-level tests on Neo4j judge both kinds, each beside a pair
+    of the same world that is linked (``test_link_kinds_neo4j``, ``test_link_kind_k6_neo4j``)."""
+    live = [c for c in golden_cases() if "live_only" in c]
+    assert {c["id"] for c in live} == {"GC-ID-TWIN (K6)", "GC-ID-TWIN (K7)"}
+    assert [(c["live_only"], c["assertions"], c["expected"]) for c in live] == [(True, [], None)] * 2
 
 
 def test_s1_t2_the_corpus_covers_the_golden_cases():
@@ -539,7 +550,7 @@ def test_s1_t2_the_corpus_covers_the_golden_cases():
     ):  # fmt: skip
         assert required in named, required
     assert {"GC-R3", "GC-F1", "GC-EV-TAG"} <= {k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]}
-    # 2026-12-19 (S2c, the owner's accepted follow-up i): GC-EV6004 (re-based) and GC-ID-TWIN are derive cases now.
+    # 2026-12-19 (S2c, the owner's accepted follow-up i): GC-EV6004 (re-based) is a derive case, GC-ID-TWIN a live one.
     assert "GC-EV6004" not in {k.split(" ")[0].rstrip(",") for k in doc["not_derive_level"]}
     assert {"GC-EV6004", "GC-ID-TWIN"} <= named
     # 2026-12-19 (S2c, owner decision): a tag fact citing a several-actor pulse states no K5 link.

@@ -1,5 +1,5 @@
 {
- "about": "The golden corpus of the link derive (build spec S1-12, 2026-12-11): every derive-level case of golden_cases.md 3.1-3.5, with the spec's gap decisions (O-D) and appendix G's frozen values (fixture rule G0). Each entry gives the derive input (the assertions of 0.3), the link kind and the expected public fields (A3) or null for no link; 'unjoined' (true or false) is given and compared for every case with a link. 'g_row' names the appendix G row that fixes or changes the value; 'decisions' the gap decisions it rests on; 'records' the golden case's record lines, the generator input S2 and S3 turn into their own fixtures. Refs: W, A, A2 (OTX pulses; report events 501, 506, 507), IW, IA (CISA ICS; 601, 602); events misp 52, threatfox 80, nvd 95, mitre_attck 21, coreideas 31, an OTX record without a ref 71, a report-feed row without a ref 70, a carrying record of G0 72.",
+ "about": "The golden corpus of the link derive (build spec S1-12, 2026-12-11): every derive-level case of golden_cases.md 3.1-3.5, with the spec's gap decisions (O-D) and appendix G's frozen values (fixture rule G0). An entry with 'live_only' true has no derive input: it says which node a record names, which only the live tests judge. Each other entry gives the derive input (the assertions of 0.3), the link kind and the expected public fields (A3) or null for no link; 'unjoined' (true or false) is given and compared for every case with a link. 'g_row' names the appendix G row that fixes or changes the value; 'decisions' the gap decisions it rests on; 'records' the golden case's record lines, the generator input S2 and S3 turn into their own fixtures. Refs: W, A, A2 (OTX pulses; report events 501, 506, 507), IW, IA (CISA ICS; 601, 602); events misp 52, threatfox 80, nvd 95, mitre_attck 21, coreideas 31, an OTX record without a ref 71, a report-feed row without a ref 70, a carrying record of G0 72.",
  "refs": {
   "W": "alienvault_otx:6759e5dfca3e1d4cf399f586",
   "A": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
@@ -6268,6 +6268,7 @@
   {
    "id": "GC-ID-TWIN (K6)",
    "case": "GC-ID-TWIN",
+   "live_only": true,
    "variant": "K6",
    "golden_section": "G",
    "kind": [
@@ -6285,6 +6286,7 @@
   {
    "id": "GC-ID-TWIN (K7)",
    "case": "GC-ID-TWIN",
+   "live_only": true,
    "variant": "K7",
    "golden_section": "G",
    "kind": [

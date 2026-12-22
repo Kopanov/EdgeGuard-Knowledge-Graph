@@ -383,15 +383,15 @@ class TestReportActorsQuery:
                         {"reports": [{"pid": "pid-amber-0d1e", "names": ["turla", "gamaredon group"]}], "pulses": 3}
                     ]
                 if query == lk.INDICATOR_MARKED_RECORDS_QUERY:
-                    return [{"pulses": [], "indicators": 0}]
-                if query.endswith("AS malformed"):
-                    return [{"malformed": 0}]
+                    return [{"pulses": [], "indicators": 0, "doubtful": ["pid-doubtful-0d1f"], "malformed": 1}]
+                if query == lk.PAIR_TABLE_QUERY:
+                    return [{"malware": None, "malformed": 0}]
                 return []
 
         with caplog.at_level(logging.DEBUG):
             values = lk.read_k5_params(_Several())
-        assert "ATTRIBUTED_TO: 1 pulse(s) name several actors" in caplog.text
-        assert "pid-amber-0d1e" not in caplog.text and "gamaredon" not in caplog.text
+        assert "ATTRIBUTED_TO: 1 pulse(s) name several actors (0 marked on 0 indicator(s)), 1 may" in caplog.text
+        assert not any(x in caplog.text for x in ("pid-amber-0d1e", "gamaredon", "pid-doubtful-0d1f"))
         assert values["k5_several_refs"] == ["alienvault_otx:pid-amber-0d1e"]
 
 

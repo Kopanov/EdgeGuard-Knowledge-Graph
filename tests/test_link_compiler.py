@@ -415,7 +415,7 @@ class FakeClient:
             return [{"own": self.own}]
         if query == lc.BATCH_MALFORMED_STATEMENT:
             # 2026-12-19 (S2c): the batches count the entries they skipped (2026-12-20: one pass of them, the plan's).
-            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
             self.calls.append(("count", tuple(params["lc_ids"])))
             return [{"malformed": self.malformed}]
         batch = tuple(params["lc_ids"])
@@ -502,7 +502,7 @@ def test_the_plan_pass_counts_the_skipped_entries_once_and_the_compile_not(kind,
 
     def counted() -> float:
         sample = metrics_server.REGISTRY.get_sample_value
-        return sample("edgeguard_link_entries_malformed_total", {"read": syn.KIND[0]}) or 0.0
+        return sample("edgeguard_link_entries_malformed_total", {"read": syn.KIND[0], "kind": LABEL}) or 0.0
 
     client = FakeClient([f"id{i}" for i in range(7)])
     client.malformed = 2
@@ -525,9 +525,9 @@ def test_the_plan_pass_counts_the_skipped_entries_once_and_the_compile_not(kind,
     counts = [c[1] for c in client.calls if c[0] == "count"]
     assert counts == ([batches[0]] if retried else []) + batches, "one count per plan batch attempt, none per compile"
     lines = [r.getMessage() for r in caplog.records if "[LINK-ENTRIES-MALFORMED]" in r.getMessage()]
-    assert lines == [
-        f"[LINK-ENTRIES-MALFORMED] {syn.KIND[0]}: 6 record or fact entries skipped (not of the entry form)"
-    ], lines
+    assert lines == [f"[LINK-ENTRIES-MALFORMED] {LABEL}: 6 record or fact entries skipped (not of the entry form)"], (
+        lines
+    )
     assert counted() - before == 6
 
 

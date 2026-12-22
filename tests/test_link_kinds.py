@@ -67,7 +67,7 @@ def test_s2b_registers_k5_k6_and_k7_with_their_generators():
     assert [g.gid for g in lc.get_kind(lk.K6).generators] == ["report_join", "g9", "g9b", "facts"]
     assert [g.gid for g in lc.get_kind(lk.K7).generators] == ["report_join"]
     assert {lc.get_kind(k).batch for k in KINDS} == {lc.REPORT_JOIN_BATCH_SIZE}
-    assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs")
+    assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
     assert lc.get_kind(lk.K6).params == lk.K6_PARAMS and lc.get_kind(lk.K6).read_params is lk.read_k6_params
     assert lc.get_kind(lk.K7).params == () and lc.get_kind(lk.K7).read_params is None
     assert all(k in link_tlp.STATING_JOIN for k in KINDS)
@@ -185,7 +185,7 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
     """S2-4.2, S2-4.3, O-D10: g9 reads each record's ``mf`` through ``$family_targets``; g9b each OTX record's ``pf``
     with that record's refs; neither reads the node's family fields, and step 9's "every feed" fallback is gone."""
     _rj, g9, g9b, _f = lc.get_kind(lk.K6).generators
-    assert "UNWIND coalesce($family_targets[toString(_k6g_rec.mf)], []) AS _k6g_name" in g9.body
+    assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name" in g9.body
     assert "MATCH (e:Malware {name: _k6g_name})" in g9.body
     assert 'WHERE _k6b_ns.source_id = "alienvault_otx"' in g9b.body and "_k6b_rec.pf" in g9b.body
     assert "$software_id_suffix" in g9b.body and "$folded_families" in g9b.body and "$placeholders" in g9b.body
@@ -199,51 +199,73 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
 
 def test_the_marks_query_reads_the_records_not_the_node_list():
     q = cta.INDICATOR_MARKED_RECORDS_QUERY
-    assert "sf.record_tlps" in q and "rec.sa" in q and "several_actor_pulses" not in q
+    assert "sf.record_tlps" in q and "fromJsonMap(t).sa" in q and "several_actor_pulses" not in q
     assert "'" not in q and "\\" not in q
     assert "several_actor_pulses" in cta.INDICATOR_MARKED_REPORTS_QUERY, "today's writers keep theirs until S2c"
 
 
-def test_the_marks_read_counts_a_corrupt_edge_s_pulses_as_marked():
-    """2026-12-19 (S2c, owner decision): the marks read parses the entries of the entry form only, in either list,
-    and adds the OTX pulses of every Indicator OTX edge holding an entry of another form (whether or not APOC could
-    parse it). One statement for both readers (K5 and check 13b); no plain read without the filter."""
+@pytest.mark.parametrize("gid", ["report_join", "g2d", "facts"])
+def test_every_k5_generator_says_which_of_its_assertions_are_doubtful(gid):
+    """2026-12-21 (owner decision): a pulse that may name several actors makes its assertion doubtful, in all three
+    generators; K6 and K7 know no such pulse."""
+    body = next(g.body for g in lc.get_kind(lk.K5).generators if g.gid == gid)
+    doubt = {"report_join": "_k5j_ref IN $k5_doubtful_refs", "facts": "_k5f_k IN $k5_doubtful_refs"}
+    assert body.count(f", doubtful: {doubt.get(gid, '_k5p_row.doubtful')}}}") == (2 if gid == "g2d" else 1)
+    assert not any("doubtful" in g.body for k in (lk.K6, lk.K7) for g in lc.get_kind(k).generators)
+
+
+@pytest.mark.parametrize("sector", [False, True], ids=["a node", "a sector"])
+def test_a_doubtful_assertion_reads_red_and_states_no_pair_alone(sector):
+    """2026-12-21 (owner decision): one rule for every kind, before a ``Sector`` end is merged, in the statement that
+    the compile, the plan, the debug entry and check 18e share."""
+    end = "Sector" if sector else "ThreatActor"
+    gen = lc.Generator("g", "MATCH (e) RETURN e, {} AS a", "MATCH (n) RETURN n", (lc.Reads("Malware", "x"),))
+    for write in (False, True):
+        text = lc._pair_rows(lc.LinkKind("TARGETS", "Malware", end, (gen,)), write=write)
+        read = text.index('collect(CASE WHEN a.doubtful THEN a {.*, level: "red"} ELSE a END) AS _lc_as ')
+        alone = text.index("WHERE any(_lc_a IN _lc_as WHERE NOT coalesce(_lc_a.doubtful, false)) ")
+        assert read < alone and (not (sector and write) or alone < text.index("MERGE (e:Sector"))
+
+
+def test_the_marks_read_gives_a_corrupt_edge_s_pulses_as_doubtful():
+    """2026-12-19 (S2c, owner decision): the marks read parses the record entries of the entry form only and gives the
+    OTX pulses of every Indicator OTX edge holding an entry of another form, in either list (whether or not APOC could
+    parse it), in a column of their own (2026-12-21: they are no marks). One statement for both readers (K5 and check
+    13b); no plain read without the filter."""
     q = cta.INDICATOR_MARKED_RECORDS_QUERY
-    assert "sf.link_facts" in q and not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
-    assert q.count("$entry_list_re") == 2 and " UNION " in q
-    assert (
-        link_records.cypher_entries_of_form(cta.as_list("sf.record_tlps") + " + " + cta.as_list("sf.link_facts"), "_ck")
-        in q
-    )
-    assert "sf.source_refs" in q
-    assert "(sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL)" in q
+    assert not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
+    assert link_records.cypher_entries_of_form("sf.record_tlps", "_ck", link_records.RECORD_TLPS) in q
+    facts = link_records.cypher_skipped_entries("sf", "_ce", (link_records.LINK_FACTS,))
+    skipped = f"{link_records.cypher_skipped_of('sf.record_tlps', 'kept')} + {facts} AS bad "
+    assert skipped in q, "record_tlps and link_facts"
+    assert "CASE WHEN bad > 0 THEN [ref IN " in q and "sf.source_refs" in q
     assert "'" not in q and "\\" not in q
-    assert q.endswith("RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators")
+    assert q.count("SOURCED_FROM") == 1, "one scan of the edges (2026-12-21)"
+    assert q.endswith("RETURN pulses, indicators, doubtful, malformed")
 
 
 class _Client:
-    """Answers the per-run reads of K5 from canned rows."""
+    """Answers the per-run reads of K5 from canned rows; the marks and the pair table skipped *malformed* entries."""
 
-    def __init__(self, fail: str = "") -> None:
-        self.fail = fail
+    def __init__(self, fail: str = "", malformed: int = 0) -> None:
+        self.fail, self.malformed = fail, malformed
         self.sent: List[str] = []
 
     def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
         self.sent.append(query)
         if self.fail and self.fail in query:
             raise RuntimeError("read failed")
-        if query.endswith("AS malformed"):
-            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
-            return [{"malformed": 0}]
         if query == cta.REPORT_ACTORS_QUERY:
             return [{"reports": [{"pid": "p1", "names": ["one", "two"]}], "pulses": 3}]
         if query == cta.INDICATOR_MARKED_RECORDS_QUERY:
-            assert params["entry_list_re"] == link_records.ENTRY_LIST_FORM
-            return [{"pulses": ["p2"], "indicators": 1}]
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
+            marks = {"pulses": ["p2"], "indicators": 1, "doubtful": ["p3", "p2", "p1"]}
+            return [{**marks, "malformed": self.malformed}]
         if query == lk.PAIR_TABLE_QUERY:
             assert params["several"] == ["p1", "p2"] and params["entry_sep"] == link_records.ENTRY_SEPARATOR
+            assert params["doubtful"] == ["p3"], "a pulse a readable record or the graph marks is no doubtful one"
             row = {"malware": "m", "actor": "a", "pid": None, "rec": "9/1", "e": "72", "l": "white", "r": []}
-            return [{**row, "x": False, "has_report": False, "report_events": []}]
+            return [{**row, "x": False, "has_report": False, "report_events": [], "malformed": self.malformed}]
         return []
 
 
@@ -252,9 +274,60 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
     client = _Client()
     out = lk.read_k5_params(client)
     assert out["k5_several_refs"] == ["alienvault_otx:p1", "alienvault_otx:p2"]
+    assert out["k5_doubtful_refs"] == ["alienvault_otx:p3"]
     assert list(out["k5_pairs"]) == ["m"] and out["k5_pairs"]["m"][0]["a"] == "a"
-    # 2026-12-19 (S2c): the marks and the pair table each count the entries they skipped.
-    assert len(client.sent) == 6 and lk.PAIR_TABLE_QUERY in client.sent
+    assert client.sent == [
+        cta.REPORT_ACTORS_QUERY,
+        cta.INDICATOR_MARKED_RECORDS_QUERY,
+        lk.CYPHER_FOLDED_FAMILIES_READ,
+        lk.PAIR_TABLE_QUERY,
+    ], "no statement only counts the skipped entries (2026-12-21)"
+
+
+def _counted(kind: link_tlp.Kind) -> float:
+    import metrics_server
+
+    labels = {"read": kind[0], "kind": link_tlp.kind_label(kind)}
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", labels) or 0.0
+
+
+def test_each_whole_graph_read_notes_the_entries_it_skipped_from_its_own_rows(monkeypatch, caplog):
+    """2026-12-21: a read's rows carry the count of the entries it skipped (``malformed``); the marks and the pair table
+    each note theirs, as when a statement of its own counted them: one line and the metric per read, under the kind.
+    The other kinds' series do not move."""
+    monkeypatch.setattr(lk, "_actor_reference", lambda: None)
+    before = {kind: _counted(kind) for kind in KINDS}
+    with caplog.at_level("WARNING", logger="link_tlp"):
+        lk.read_k5_params(_Client(malformed=3))
+        lk.read_k6_params(_K6Client(malformed=2))
+    assert {kind: _counted(kind) - before[kind] for kind in KINDS} == {lk.K5: 6, lk.K6: 2, lk.K7: 0}
+    assert [r.getMessage() for r in caplog.records if r.name == "link_tlp"] == [
+        f"[LINK-ENTRIES-MALFORMED] {link_tlp.kind_label(kind)}: {n} record or fact entries skipped (not of the entry form)"
+        for kind, n in ((lk.K5, 3), (lk.K5, 3), (lk.K6, 2))
+    ]
+
+
+@pytest.mark.parametrize("query", ["INDICATOR_MARKED_RECORDS_QUERY", "PAIR_TABLE_QUERY", "FAMILY_LABELS_QUERY"])
+def test_a_whole_graph_read_without_a_row_is_a_failed_read(monkeypatch, query):
+    """0.8: the read gives a row with its count whatever it finds, so an answer without one is no empty input."""
+    monkeypatch.setattr(lk, "_actor_reference", lambda: None)
+    client = _Client() if query != "FAMILY_LABELS_QUERY" else _K6Client()
+    real = client.run_strict
+    monkeypatch.setattr(client, "run_strict", lambda q, p=None: [] if q == getattr(lk, query) else real(q, p))
+    with pytest.raises(RuntimeError, match="no row"):
+        (lk.read_k5_params if query != "FAMILY_LABELS_QUERY" else lk.read_k6_params)(client)
+
+
+def test_a_k5_batch_gets_the_pair_rows_of_its_own_malware_only():
+    """2026-12-21: ``k5_pairs`` is read once per pass and sent narrowed to the batch's start nodes, by every statement
+    that takes a batch; the outer rows read the whole table."""
+    spec = lc.get_kind(lk.K5)
+    pairs = {f"m{i}": [{"a": "a1", "pid": None}] for i in range(4)}
+    base = {"lc_ids": ["m1", "m3", "m9"], "k5_pairs": pairs, "k5_several_refs": ["r"], "link_levels": {}}
+    got = lc._batch_params(None, spec, base)  # type: ignore[arg-type]
+    assert got == {**base, "k5_pairs": {"m1": pairs["m1"], "m3": pairs["m3"]}}
+    assert base["k5_pairs"] is pairs, "the pass's table is left as it is"
+    assert lc._batch_params(None, spec, {**base, "lc_ids": []})["k5_pairs"] == {}  # type: ignore[arg-type]
 
 
 class _SkippedClient(_Client):
@@ -265,42 +338,21 @@ class _SkippedClient(_Client):
         if query != lk.PAIR_TABLE_QUERY:
             return super().run_strict(query, params)
         self.sent.append(query)
-        base = {"rec": "9/1", "e": "72", "l": "amber", "r": [], "x": False, "has_report": False, "report_events": []}
-        return [
-            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True},
-            {**base, "malware": "m", "actor": "a", "indicator": "i1", "pid": None, "skipped": True, "rec": "9/2"},
-            {**base, "malware": "m", "actor": "a", "indicator": "i2", "pid": None, "skipped": False},
-            {**base, "malware": "m", "actor": "b", "indicator": "i1", "pid": "p9", "skipped": True, "r": ["x:p9"]},
-            {**base, "malware": "n", "actor": "a", "indicator": "i3", "pid": None},
-        ]
+        row = {"malware": "m", "actor": "a"}
+        return [{**row, "indicator": f"i{x}", "skipped": x, "doubtful": x} for x in (True, False, None)]
 
 
-def test_a_pair_without_a_pulse_id_beside_a_skipped_entry_gets_one_red_row(monkeypatch):
-    """2026-12-20 (owner decision): a pair without a pulse id that a record of the entry form states on an indicator's
-    OTX edge holding a skipped entry gets one more row, red and closed, with no ref and no event: once per malware,
-    actor and indicator (two records of one edge stating it give one), never for a pair with a pulse id (a report ref,
-    D3) or a pair from an edge without a skipped entry (``skipped`` false or absent)."""
+def test_the_pair_table_s_rows_say_whether_their_edge_holds_a_skipped_entry(monkeypatch):
+    """2026-12-21 (owner decision): g2d asserts a pair without a pulse id once more, red, when its row's indicator OTX
+    edge holds an entry the read skips, and doubtful when every pulse of the row may name several actors; the row
+    carries both (false when the read does not say so)."""
     monkeypatch.setattr(lk, "_actor_reference", lambda: None)
-    out = lk.read_k5_params(_SkippedClient())["k5_pairs"]
-    lost = [r for rows in out.values() for r in rows if r["rec"] is None]
-    assert [(r["a"], r["i"]) for r in out["m"] if r["rec"] is None] == [("a", "i1")]
-    (row,) = lost
-    assert row == {
-        "a": "a",
-        "i": "i1",
-        "pid": None,
-        "rec": None,
-        "e": None,
-        "l": link_tlp.MALFORMED_REF_LEVEL,
-        "r": [],
-        "x": True,
-        "has_report": False,
-        "report_events": [],
-    }
-    assert len(out["m"]) == 5 and len(out["n"]) == 1
+    rows = lk.read_k5_params(_SkippedClient())["k5_pairs"]["m"]
+    for flag in ("skipped", "doubtful"):
+        assert {r["i"]: r[flag] for r in rows} == {"iTrue": True, "iFalse": False, "iNone": False}
 
 
-@pytest.mark.parametrize("which", ["REPORTS_ACTOR", "rec.sa", "merged_from", "rec.pp"])
+@pytest.mark.parametrize("which", ["REPORTS_ACTOR", "fromJsonMap(t).sa", "merged_from", "rec.pp"])
 def test_a_failed_per_run_read_raises(monkeypatch, which):
     """0.5.5, 0.8: a failed read is a plan failure, the folded-families read included (step 2d took an empty map)."""
     monkeypatch.setattr(lk, "_actor_reference", lambda: None)
@@ -360,13 +412,14 @@ def test_the_compile_fills_the_per_run_values_and_a_failed_read_fails_the_plan(m
 
     def reader(_client: Any) -> Dict[str, Any]:
         calls.append(1)
-        return {"k5_pairs": {}, "k5_several_refs": []}
+        return {"k5_pairs": {}, "k5_several_refs": [], "k5_doubtful_refs": []}
 
     spec = lc.get_kind(lk.K5)
     spec2 = lc.LinkKind(spec.rel_type, spec.start, spec.end, spec.generators, params=spec.params, read_params=reader)
     out = lc._with_kind_params(object(), spec2, {"link_levels": {}})
     assert out["k5_pairs"] == {} and calls == [1]
-    given = lc._with_kind_params(object(), spec2, {"link_levels": {}, "k5_pairs": {"x": []}, "k5_several_refs": []})
+    values = {"k5_pairs": {"x": []}, "k5_several_refs": [], "k5_doubtful_refs": []}
+    given = lc._with_kind_params(object(), spec2, {"link_levels": {}, **values})
     assert given["k5_pairs"] == {"x": []} and calls == [1], "values the caller passed are not read again"
     with pytest.raises(ValueError, match="gave no"):
         empty = lc.LinkKind(
@@ -394,21 +447,20 @@ def test_the_compile_passes_the_type_and_the_feeds_without_report_nodes():
 
 
 class _K6Client:
-    """Answers the per-run reads of K6 from canned rows."""
+    """Answers the per-run reads of K6 from canned rows; the labels read skipped *malformed* entries."""
 
-    def __init__(self, fail: str = "") -> None:
-        self.fail = fail
+    def __init__(self, fail: str = "", malformed: int = 0) -> None:
+        self.fail, self.malformed = fail, malformed
         self.sent: List[str] = []
 
     def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
         self.sent.append(query)
         if self.fail and self.fail in query:
             raise RuntimeError("read failed")
-        if query.endswith("AS malformed"):
-            return [{"malformed": 0}]
         if query == lk.FAMILY_LABELS_QUERY:
-            assert params["entry_re"] == link_records.ENTRY_FORM
-            return [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
+            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
+            rows = [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
+            return [{**r, "malformed": self.malformed} for r in rows]
         if query == lk.CYPHER_MALWARE_NAMES_READ:
             return [{"name": "salat stealer", "aliases": [], "source": ["alienvault_otx"], "mitre_id": None}]
         if query == lk.REPORT_EVENTS_QUERY:
@@ -427,7 +479,12 @@ def test_read_k6_params_resolves_the_record_labels_once(monkeypatch):
     assert out["k6_report_events"] == {"alienvault_otx:p1": ["501"], "cisa_ics:ICSA-1": []}
     assert out["software_id_suffix"] and "unknown" in out["placeholders"] and out["folded_families"] == {}
     assert set(out) == set(lk.K6_PARAMS)
-    assert len(client.sent) == 5, "each read once per pass, and the labels' skipped entries counted"
+    assert client.sent == [
+        lk.FAMILY_LABELS_QUERY,
+        lk.CYPHER_MALWARE_NAMES_READ,
+        lk.CYPHER_FOLDED_FAMILIES_READ,
+        lk.REPORT_EVENTS_QUERY,
+    ], "each read once per pass, and none only counts the skipped entries (2026-12-21)"
     assert "record_tlps" in lk.FAMILY_LABELS_QUERY and "malware_family" not in lk.FAMILY_LABELS_QUERY
     assert "'" not in lk.FAMILY_LABELS_QUERY + lk.REPORT_EVENTS_QUERY
 
@@ -450,12 +507,16 @@ def test_the_18e_statement_is_read_only_and_reports_every_class():
     assert lc.LINK_CHECK_DEFECTS == ("differs", "missing", "stale", "beside_partner")
 
 
+_LIST_RE = re.compile(r"=~ \$entry_(?:record|fact)_list_re")
+_ONE_RE = re.compile(r"=~ \$entry_(?:record|fact)_re")
+
+
 def _parses_of_kept_entries(text: str) -> int:
     """The ``apoc.convert.fromJsonMap`` calls of *text* that parse an entry the form filter kept: every call but those
     of the filters themselves (2026-12-19, S2c: ``cypher_entries_of_form`` holds two, the keys of the whole list and
-    of one entry, ``cypher_entry_of_form`` one; each holds one ``=~ $entry_re``, the list filter also one
-    ``=~ $entry_list_re``)."""
-    return text.count("apoc.convert.fromJsonMap(") - text.count("=~ $entry_re") - text.count("=~ $entry_list_re")
+    of one entry, ``cypher_entry_of_form`` one; each holds one match of an entry's pattern, which stands twice in the
+    list filter, the list filter also one of a list's)."""
+    return text.count("apoc.convert.fromJsonMap(") - len(_ONE_RE.findall(text)) - len(_LIST_RE.findall(text))
 
 
 @pytest.mark.parametrize("kind", [lk.K5, lk.K6, lk.K7])
@@ -470,8 +531,8 @@ def test_the_report_join_reads_the_start_records_once_and_filters_the_end_entrie
     )
     assert collect < records < unwind
     assert _parses_of_kept_entries(text) == 2, "one parse for the start node, one for the end node"
-    kept = link_records.cypher_entries_of_form("_tee.sf.record_tlps", "_teq")
-    assert f"[_tek IN [{kept}] | [_tet IN [_tey IN _tek WHERE _tey CONTAINS _tref] | " in text
+    kept = link_records.cypher_entries_of_form("_tee.sf.record_tlps", "_teq", link_records.RECORD_TLPS)
+    assert f"[_tek IN [{kept}] | " in text and "[_tet IN [_tey IN _tek WHERE _tey CONTAINS _tref] | " in text
     assert "_tny CONTAINS" not in text, "the start node's entries are not filtered by the ref"
 
 
@@ -485,9 +546,8 @@ def test_the_generators_parse_only_the_entries_of_the_entry_form():
         for gen in spec.generators:
             text = gen.body
             parses = _parses_of_kept_entries(text)
-            assert parses and text.count("=~ $entry_list_re") >= parses, (spec.label, gen.gid)
-            assert "$entry_re IS NULL" not in text and "$entry_re IS NOT NULL" not in text
-    for given in ({}, {"entry_re": None, "entry_list_re": None}):
+            assert parses and len(_LIST_RE.findall(text)) >= parses, (spec.label, gen.gid)
+    for given in ({}, dict.fromkeys(link_records.ENTRY_PARAMS)):
         params = lc._cypher_params(lc.get_kind(lk.K7), {"link_levels": {}, **given})
         assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
 
@@ -504,9 +564,9 @@ def test_every_whole_graph_read_parses_the_entries_of_the_entry_form_only():
         cta.INDICATOR_MARKED_RECORDS_QUERY,
         *link_tlp.MISSING_REFS_QUERIES.values(),
     ):
-        assert "=~ $entry_re" in query and "$entry_re IS NULL" not in query, query[:60]
+        assert _ONE_RE.search(query), query[:60]
     for query in (lk.PAIR_TABLE_QUERY, cta.INDICATOR_MARKED_RECORDS_QUERY, *link_tlp.MISSING_REFS_QUERIES.values()):
-        assert "=~ $entry_list_re" in query, "a whole list is matched once in the common case"
+        assert _LIST_RE.search(query), "a whole list is matched once in the common case"
         assert "'" not in query
     for name in ("PAIR_TABLE_TOLERANT_QUERY", "FAMILY_LABELS_TOLERANT_QUERY", "K6_CREATED_MALWARE_TOLERANT_QUERY"):
         assert not hasattr(lk, name)

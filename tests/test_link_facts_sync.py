@@ -163,7 +163,7 @@ class TestTagFacts:
         facts = _facts(item)
         assert [(f["t"], f["to"], f["k"]) for f in facts] == [
             ("EXPLOITS", "Vulnerability", "CVE-2026-0001"),
-            ("INDICATES", "Malware", "Family One"),
+            ("INDICATES", "Malware", "family one"),
             ("TARGETS", "Sector", "energy"),
         ]
         for fact in facts:
@@ -216,7 +216,7 @@ class TestTagFacts:
             _event(),
         )
         assert [(f["t"], f["to"], f["k"]) for f in malware["facts"]] == [
-            ("ATTRIBUTED_TO", "ThreatActor", "Example Group 7")
+            ("ATTRIBUTED_TO", "ThreatActor", "example group 7")
         ]
         cve, _ = sync.parse_attribute(
             _attr(U2, "vulnerability", "CVE-2026-0002", tags=[_tag_of("nvd"), "tlp:white", "sector:healthcare"]),
@@ -237,6 +237,30 @@ class TestTagFacts:
         item, _rows = sync.parse_attribute(attr, _event())
         (fact,) = item["facts"]
         assert (fact["q"], fact["f"], fact["r"]) == ("R", "alienvault_otx", [f"alienvault_otx:{pulse}"])
+
+    @pytest.mark.parametrize(
+        "attr_type, tag, fact",
+        [
+            ("domain", 'misp-galaxy:malware="Cobalt Strike"', ("Malware", "cobalt strike")),
+            ("domain", 'misp-galaxy:mitre-malware="Cobalt Strike - S0154"', ("Malware", "cobalt strike")),
+            ("domain", "malware-type:Cobalt Strike", ("Malware", "cobalt strike")),
+            ("domain", 'misp-galaxy:malware="Cafe\u0301 Bot"', ("Malware", "caf\u00e9 bot")),
+            ("malware-type", 'misp-galaxy:threat-actor="Wizard Spider"', ("ThreatActor", "wizard spider")),
+            ("malware-type", "threat-actor:Wizard Spider", ("ThreatActor", "wizard spider")),
+            ("domain", "target-sector:Energy", ("Sector", "energy")),
+            ("domain", "exploits:cve-2026-0001", ("Vulnerability", "CVE-2026-0001")),
+            ("vulnerability", "sector:Healthcare", ("Sector", "healthcare")),
+            ("threat-actor", 'misp-galaxy:mitre-attack-pattern="PowerShell - T1059.001"', ("Technique", "T1059.001")),
+        ],
+    )
+    def test_a_fact_names_its_end_as_the_node_is_keyed(self, sync, attr_type, tag, fact):
+        """2026-12-21: the end key ``k`` in the form the node writer gives the end node's key, whatever the case of the
+        tag (the link compiler compares it with the node's name as it stands)."""
+        value = "CVE-2026-0002" if attr_type == "vulnerability" else "tagged.example"
+        item, _rows = sync.parse_attribute(_attr(U1, attr_type, value, tags=[_tag_of("misp"), tag]), _event())
+        assert [(f["to"], f["k"]) for f in item["facts"]] == [fact]
+        label, key = fact
+        assert nc.canonicalize_merge_key(label, {"name": key}) == {"name": key}, "the key of the node"
 
     def test_an_attribute_without_a_tag_row_has_no_fact(self, sync):
         item, _rows = sync.parse_attribute(_attr(U1, "domain", "plain.example", tags=[_tag_of("misp")]), _event())
@@ -306,7 +330,7 @@ class TestCuratedClaimFacts:
             ],
         )
         data = item["curated_facts"]
-        assert data["subject"] == ["ThreatActor", "name", "Example Group 7"] and data["unregistered"] == 0
+        assert data["subject"] == ["ThreatActor", "name", "example group 7"] and data["unregistered"] == 0
         assert sorted(
             (f["t"], f["to"], f["k"], f["q"], f["f"], tuple(f["r"]), f["e"]) for f in data["facts"]
         ) == sorted(
@@ -317,6 +341,10 @@ class TestCuratedClaimFacts:
         )
         assert "records" not in item and "facts" not in item, "a curated subject writes no node and no record"
         assert {r["source"] for r in rows if r.get("kind") == "C"} == {CURATED, CURATED_2}
+
+    def test_a_claim_s_object_is_named_as_its_node_is_keyed(self, sync):
+        item, _rows = self._item(sync, [{"p": "uses_malware", "o": "Family One", "id": "c1"}])
+        assert [f["k"] for f in item["curated_facts"]["facts"]] == ["family one"]
 
     def test_the_claim_level_is_the_strictest_tag_of_attribute_and_event(self, sync):
         # review finding 22: the first tag found (the attribute's white) used to be the level
@@ -346,10 +374,10 @@ class TestCuratedClaimFacts:
         assert sync.stats["curated_claims_unregistered_source"] == 1
         (line,) = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
         assert line.levelno == logging.WARNING and "other_intel" not in line.getMessage()
-        assert "Example Group 7" not in caplog.text, "the subject's name is never logged"
+        assert "example group 7" not in caplog.text.lower(), "the subject's name is never logged"
         (call,) = sync.neo4j.merge_curated_claim_facts.call_args_list
         (row,) = call.args[0]
-        assert row["a"] == U1 and row["subject"] == ["ThreatActor", "name", "Example Group 7"]
+        assert row["a"] == U1 and row["subject"] == ["ThreatActor", "name", "example group 7"]
 
     def test_a_missing_subject_is_counted_at_info(self, sync, caplog):
         item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])

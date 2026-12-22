@@ -1088,13 +1088,14 @@ def _from_entries(rel_var: str, body: str) -> str:
     """Cypher: ``body`` with ``_rm`` bound to the entries of ``<rel_var>.record_tlps`` read as maps
     (``apoc.convert.fromJsonMap``; 2026-12-19, S1b) and ``_rbad`` to whether the edge holds an entry the fold skips.
 
-    2026-12-20 (S2c follow-up): only the entries of ``link_records.ENTRY_FORM`` are parsed
+    2026-12-20 (S2c follow-up): only the entries of the entry form are parsed
     (``link_records.cypher_entries_of_form``; the statement takes ``link_records.ENTRY_PARAMS``): an entry is corrupt
     exactly when it is not of that form, as in every reader of the link compiler, so an entry APOC cannot parse no
     longer fails every write to its edge, and one APOC reads otherwise (a repeated ``l``) no longer folds into the
-    edge's values."""
+    edge's values. 2026-12-21: nor does one with a value of another type than its key's (a number among the refs, a
+    list as the event) fail the fold, and with it the batch."""
     entries = f"coalesce({rel_var}.record_tlps, [])"
-    kept = link_records.cypher_entries_of_form(entries, "_qe")
+    kept = link_records.cypher_entries_of_form(entries, "_qe", link_records.RECORD_TLPS)
     return (
         f"[_rk IN [{kept}] | [_rbad IN [size(_rk) < size({entries})] | "
         f"[_rm IN [[_re IN _rk | apoc.convert.fromJsonMap(_re)]] | {body}][0]][0]][0]"
@@ -1138,9 +1139,7 @@ def _sourced_entry_bodies(rel_var: str, row: Optional[Mapping[str, str]] = None)
         ev = row["e"]
         row_event = f' + CASE WHEN {ev} IS NULL OR toString({ev}) = "" THEN [] ELSE [toString({ev})] END'
     stored_events = f"CASE WHEN _rbad THEN coalesce({rel_var}.misp_event_ids, []){row_event} ELSE [] END"
-    events = _rel_prov.capped_event_ids(
-        f'[_m IN _rm WHERE _m.e IS NOT NULL AND toString(_m.e) <> "" | toString(_m.e)] + {stored_events}'
-    )
+    events = _rel_prov.capped_event_ids(f'[_m IN _rm WHERE _m.e <> "" | _m.e] + {stored_events}')
 
     def _sorted_or_null(key: str) -> str:
         union = _entry_union(key, rel_var, row.get(key))
@@ -1301,13 +1300,13 @@ def _facts_level(rel_var: str) -> str:
     """Cypher: the strictest level ``l`` of the facts of ``<rel_var>.link_facts`` (2026-12-19, S1b, build spec
     S1-4.3), by the rule an item edge's ``tlp`` takes from its record entries (``_sourced_entry_fold``: an unknown
     level read as amber); null for no fact. The ``tlp`` of a curated claim edge. 2026-12-20 (S2c follow-up): only the
-    facts of ``link_records.ENTRY_FORM`` are parsed (the statement takes ``link_records.ENTRY_PARAMS``); an edge that
+    facts of the entry form are parsed (the statement takes ``link_records.ENTRY_PARAMS``); an edge that
     holds a fact of another form reads ``link_tlp.MALFORMED_REF_LEVEL`` (red), as an item edge does
     (``_sourced_entry_fold``), and the write goes ahead."""
     _validate_prop_name(rel_var)
     levels = "[" + ", ".join(f'"{lvl}"' for lvl in _LEVELS_STRICTEST_FIRST) + "]"
     facts = f"coalesce({rel_var}.link_facts, [])"
-    kept = link_records.cypher_entries_of_form(facts, "_qf")
+    kept = link_records.cypher_entries_of_form(facts, "_qf", link_records.LINK_FACTS)
     fact_levels = f"[_fx IN _fk | {_rel_prov.level_of('apoc.convert.fromJsonMap(_fx).l')}]"
     return (
         f'[_fk IN [{kept}] | CASE WHEN size(_fk) < size({facts}) THEN "{link_tlp.MALFORMED_REF_LEVEL}" '

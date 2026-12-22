@@ -371,7 +371,9 @@ class TestEntryRules:
         ],
     )
     def test_each_key_and_value_defect(self, entry, name, defect):
-        assert lr.entry_defects(lr.encode(entry), name)[0] == {defect}
+        # 2026-12-21 (owner decision): an unknown key or a value of another type is not of the entry form either
+        corrupt = {"not_entry_form"} if defect in ("unknown_keys", "wrong_type") else set()
+        assert lr.entry_defects(lr.encode(entry), name)[0] == {defect} | corrupt
 
     def test_the_required_refs_may_be_empty_and_the_writers_pass(self):
         assert lr.entry_defects(lr.encode(dict(_record(UUID), r=[])), lr.RECORD_TLPS)[0] == set()
@@ -413,9 +415,9 @@ class TestEntryRules:
     def test_a_fact_lacking_a_required_key(self):
         fact = dict(TAG_FACT)
         del fact["q"]
-        assert lr.entry_defects(lr.encode(fact), lr.LINK_FACTS)[0] == {"missing_keys"}
+        assert lr.entry_defects(lr.encode(fact), lr.LINK_FACTS)[0] == {"missing_keys", "not_entry_form"}
         # a fact's keys are not a record's: a record entry in link_facts lacks t, to, k, q, f
-        assert lr.entry_defects(lr.encode(_record(UUID)), lr.LINK_FACTS)[0] == {"missing_keys"}
+        assert lr.entry_defects(lr.encode(_record(UUID)), lr.LINK_FACTS)[0] == {"missing_keys", "not_entry_form"}
 
     def test_list_rules(self):
         one, two = lr.encode(_record(UUID)), lr.encode(_record(UUID2))
@@ -453,7 +455,7 @@ class TestEntryRules:
     )
     def test_an_x_present_and_not_false_reads_closed(self, x, closed):
         text = lr.encode(_record(UUID, x=x))
-        assert lr.has_entry_form(text)
+        assert lr.has_entry_form(text, lr.RECORD_TLPS)
         obj = lr.decode(text)
         assert obj is not None and lr.is_closed_entry(obj) is closed
         out = lr.list_defects([text], lr.RECORD_TLPS)
@@ -507,128 +509,297 @@ class TestEntryRules:
         assert lr.records_on_several_edges([[UUID], [UUID2]]) == 0
 
 
-# 2026-12-19 (S2c): a list is matched once (``ENTRY_LIST_FORM`` over its entries joined, each followed by
-# ``ENTRY_SEPARATOR``, and one separator per entry); the verdict per entry is ``has_entry_form``'s.
-_LIST_PIECES = [
-    lr.encode({"a": "9/1", "e": "5", "l": "white", "r": []}),
-    lr.encode({"a": "9/2", "e": "5", "l": "amber", "r": ["alienvault_otx:p"], "sa": ["p"]}),
-    '{"zz":{"q":1},"a":"9/3","e":"5","l":"white","r":[]}',
-    '{"a":"9/4","e":"5","l":"white","r":[]}{"a":"9/5"}',
-    '{"zz":1234567890123456789012,"a":"9/6"}',
-    "{not json",
-    "",
-    "{}",
-    '{"a":"9/7"}\x1e{"a":"9/8"}',
-    '{"a":"9/9"}\x1e',
-    "\x1e",
-    ' {"a" : [1, 2.5e3, true, null] } ',
-    '{"a":"9/10","e":"5","l":"red","l":"white","r":[]}',
-    '{"a":"9/11","e":"x:\\":y","r":["p:q"],"sa":["p"],"sa":[]}',
-    '{"a":"9/12","e":"x:\\":y","r":["p:q"]}',
-    '{"a":"9/13","c":0.' + "1" * 33 + "}",
-    '{"a":"9/14","c":1e291}',
-    '{"a":"9/15","c":1.5e290}',
-    # 2026-12-20 (S2c follow-up, owner decision): entries of 50,000, 50,001 and about 84,000 characters, all of the form
-    '{"k":"' + "v" * 49_992 + '"}',
-    '{"k":"' + "v" * 49_993 + '"}',
-    lr.encode({"a": "9/17", "e": "5", "l": "white", "pf": [f"family-{i:05d}" for i in range(4000)], "r": []}),
-    '{"' + "k" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
-    '{"' + "\U0001f600" * lr.MAX_ENTRY_NAME_CHARS + '":1}',
-    '{"' + "\U0001f600" * (lr.MAX_ENTRY_NAME_CHARS + 1) + '":1}',
-    # 2026-12-20 (S2c follow-up): the separator before an empty object: only the count of the separators leaves it out
-    lr.encode({"a": "9/16", "e": "5", "l": "white", "r": []}) + "\x1e{}",
+# --------------------------------------------------------------------------- the entry form of each list
+# One entry per case: (the list it is judged for, its text, whether it is of the entry form). The live test runs the same
+# cases through the readers' Cypher (test_link_levels_inputs_neo4j).
+_REC = '"a":"9/1","e":"5","l":"white","r":[]'
+_FACT = '"a":"9/1","e":"5","f":"misp","k":"x","l":"white","q":"F","r":[],"t":"INDICATES","to":"Malware"'
+_R, _F = lr.RECORD_TLPS, lr.LINK_FACTS
+FORM_CASES = [
+    (_R, "{" + _REC + "}", True),
+    (_R, lr.encode({"a": "9/2", "e": "5", "l": "amber", "r": ["alienvault_otx:p"], "sa": ["p"]}), True),
+    (_F, "{" + _FACT + "}", True),
+    (_F, "{" + _REC + "}", False),
+    (_R, "{" + _FACT + "}", False),
+    # keys in another order, JSON white space, colons and quotes inside a text
+    (_R, ' { "r" : [ "p:q" , "s" ] , "l" : "red",\t"e":"x:\\":y" ,\n"a" : "9/12" } ', True),
+    # not one JSON object
+    (_R, "{not json", False),
+    (_R, "", False),
+    (_R, "\x1e", False),
+    (_R, "{" + _REC + "}{" + _REC + "}", False),
+    (_R, "{" + _REC + "}\x1e{" + _REC + "}", False),
+    (_R, "{" + _REC + "}\x1e", False),
+    (_R, "{" + _REC + "}\x1e{}", False),
+    # a repeated key (APOC reads its last value, ``decode`` refuses it)
+    (_R, "{" + _REC + ',"l":"red"}', False),
+    (_R, "{" + _REC + ',"sa":["p"],"sa":[]}', False),
+    # 2026-12-21: a required key absent, a key the format does not name (an escaped spelling included)
+    (_R, "{}", False),
+    (_R, '{"a":"9/1","e":"5","l":"white"}', False),
+    (_R, '{"a":"9/1","e":"5","r":[]}', False),
+    (_F, "{" + _FACT.replace('"q":"F",', "") + "}", False),
+    (_R, "{" + _REC + ',"zz":1}', False),
+    (_R, "{" + _REC + ',"X":true}', False),
+    (_R, "{" + _REC + ',"":""}', False),
+    (_R, "{" + _REC + ',"\\u006df":"emotet"}', False),
+    (_R, "{" + _REC + ',"' + "\U0001f600" * 25_001 + '":1}', False),
+    # 2026-12-21: a value of another type than its key's
+    (_R, "{" + _REC + ',"mf":["emotet"]}', False),
+    (_R, "{" + _REC + ',"mf":null}', False),
+    (_R, "{" + _REC + ',"pf":"emotet"}', False),
+    (_R, "{" + _REC + ',"pp":[1]}', False),
+    (_R, "{" + _REC + ',"sa":[true]}', False),
+    (_R, "{" + _REC + ',"z":[null]}', False),
+    (_R, "{" + _REC + ',"z":{"q":1}}', False),
+    (_R, "{" + _REC + ',"z":[["energy"]]}', False),
+    (_R, _REC.join("{}").replace('"r":[]', '"r":[7]'), False),
+    (_R, _REC.join("{}").replace('"r":[]', '"r":"p:q"'), False),
+    (_R, _REC.join("{}").replace('"e":"5"', '"e":["5"]'), False),
+    (_R, _REC.join("{}").replace('"e":"5"', '"e":5'), False),
+    (_R, _REC.join("{}").replace('"l":"white"', '"l":null'), False),
+    (_R, _REC.join("{}").replace('"a":"9/1"', '"a":9'), False),
+    (_F, _FACT.join("{}").replace('"f":"misp"', '"f":1'), False),
+    (_F, _FACT.join("{}").replace('"k":"x"', '"k":["x"]'), False),
+    (_F, _FACT.join("{}").replace('"r":[]', '"r":[true]'), False),
+    (_F, "{" + _FACT + ',"m":7}', False),
+    (_F, "{" + _FACT + ',"m":null}', False),
+    (_F, "{" + _FACT + ',"c":"0.5"}', False),
+    (_F, "{" + _FACT + ',"c":true}', False),
+    (_F, "{" + _FACT + ',"ci":[1]}', False),
+    # a list key may be empty, a text empty, the refs a text without a colon: no value is judged beyond its type
+    (_R, "{" + _REC + ',"mf":"","pf":[]}', True),
+    # x: any text, number, true, false, null or list of those (2026-12-20, owner decision: any but false closes)
+    *((_R, "{" + _REC + ',"x":' + x + "}", True) for x in ("true", "false", "null", '"no"', "0", "[]", '[1,"y",null]')),
+    (_R, "{" + _REC + ',"x":{"q":1}}', False),
+    # a fact has no x
+    (_F, "{" + _FACT + ',"x":true}', False),
+    # numbers: past the parser's 1,000 characters or past a finite value
+    *(
+        (_F, "{" + _FACT + ',"c":' + c + "}", form)
+        for c, form in (
+            ("0." + "1" * 32, True),
+            ("0." + "1" * 33, False),
+            ("0." + "1" * 1100, False),
+            ("1e290", True),
+            ("9.99E+290", True),
+            ("1.5e290", True),
+            ("1e291", False),
+            ("1e400", False),
+            ("1e" + "1" * 1100, False),
+            ("1e-999", True),
+            ("1e-1000", False),
+            ("1e05", True),
+            ("-0.5", True),
+            ("123456789012345678", True),
+            ("1234567890123456789012", False),
+            ("01", False),
+            ("NaN", False),
+        )
+    ),
+    # 2026-12-20 (S2c follow-up, owner decision): entries of 50,000, 50,001 and about 84,000 characters
+    (_R, "{" + _REC + ',"mf":"' + "v" * (50_000 - len(_REC) - 10) + '"}', True),
+    (_R, "{" + _REC + ',"mf":"' + "v" * (50_001 - len(_REC) - 10) + '"}', True),
+    (_R, lr.encode(dict(_record("9/17"), pf=[f"family-{i:05d}" for i in range(4000)])), True),
 ]
 
 
-def _list_verdict(entries: List[str]) -> List[str]:
-    """The Cypher of ``cypher_entries_of_form`` in Python: one match of the joined list, then its members (colons
-    outside text tokens) against the keys of its parsed entries (a repeated key reads once, as APOC reads it)."""
-    joined = "".join(x + lr.ENTRY_SEPARATOR for x in entries)
-    if re.fullmatch(lr.ENTRY_LIST_FORM, joined) and len(joined.split(lr.ENTRY_SEPARATOR)) == len(entries) + 1:
-        members = re.sub(lr.ENTRY_TEXT, "", joined).count(":")
-        if members == sum(len(json.loads(x)) for x in entries):
-            return list(entries)
-    return [x for x in entries if lr.has_entry_form(x)]
-
-
-def test_one_match_per_list_gives_each_entry_s_verdict():
-    rng = random.Random(20261219)
-    lists = [[], *([p] for p in _LIST_PIECES)]
-    lists += [[rng.choice(_LIST_PIECES) for _ in range(rng.randint(1, 6))] for _ in range(2000)]
-    lists += [[_LIST_PIECES[0], _LIST_PIECES[-1], _LIST_PIECES[1]], [_LIST_PIECES[-1], _LIST_PIECES[1]]]
-    for entries in lists:
-        assert _list_verdict(entries) == [x for x in entries if lr.has_entry_form(x)], entries
-    assert lr.ENTRY_SEPARATOR not in "".join(p for p in _LIST_PIECES if lr.has_entry_form(p))
-    assert set(lr.ENTRY_PARAMS) == {"entry_re", "entry_list_re", "entry_sep", "entry_text_re"}
-    text = lr.cypher_entries_of_form("sf.record_tlps", "_t")
-    assert "'" not in text and "=~ $entry_list_re" in text and "=~ $entry_re" in text
-    assert "apoc.text.replace(" in text and "$entry_text_re" in text, "a repeated key is counted, per list and entry"
-    one = lr.cypher_entry_of_form("x", "_o")
-    assert "'" not in one and one.startswith("CASE WHEN toString(x) =~ $entry_re THEN ") and "$entry_text_re" in one
-
-
-@pytest.mark.parametrize(
-    "text, form",
-    [
-        ('{"a":"9/1","l":"red","l":"white"}', False),
-        ('{"a":"9/1","sa":["p"],"sa":[]}', False),
-        ('{"a":"9/1"}\x1e{}', False),
-        ('{"a":"9/1","b":{"a":1}}', False),
-        ('{"a":"9/1","c":0.' + "1" * 32 + "}", True),
-        ('{"a":"9/1","c":0.' + "1" * 33 + "}", False),
-        ('{"a":"9/1","c":0.' + "1" * 1100 + "}", False),
-        ('{"a":"9/1","c":1e290}', True),
-        ('{"a":"9/1","c":9.99E+290}', True),
-        ('{"a":"9/1","c":1e291}', False),
-        ('{"a":"9/1","c":1e400}', False),
-        ('{"a":"9/1","c":1e' + "1" * 1100 + "}", False),
-        ('{"a":"9/1","c":1e-999}', True),
-        ('{"a":"9/1","c":1e-1000}', False),
-        ('{"a":"9/1","c":1e05}', True),
-        ('{"' + "k" * 25_000 + '":1}', True),
-        ('{"' + "k" * 25_001 + '":1}', False),
-        ('{"' + "\U0001f600" * 25_000 + '":1}', True),
-        ('{"' + "\U0001f600" * 25_001 + '":1}', False),
-        ('{"' + "\\u0041" * 8_000 + '":1}', True),
-        ('{"' + "k" * 60_000 + '":1}', False),
-    ],
-)
-def test_the_entry_form_leaves_out_what_apoc_reads_otherwise_or_not_at_all(text, form):
-    """2026-12-19 (S2c): a repeated key (APOC reads its last value, ``decode`` refuses it) and a number past the
-    parser's 1,000 characters or past a finite value are not of the entry form, so every reader skips them as corrupt;
-    18f's ``not_entry_form`` agrees. 2026-12-20 (S2c follow-up): nor is a key of more than ``MAX_ENTRY_NAME_CHARS``
-    characters or escapes: the parser's limit on a key is 50,000 UTF-16 units, and 25,001 emoji are 50,002 of them in
-    an entry of about 25,000 characters."""
-    assert lr.has_entry_form(text) is form
-    assert ("not_entry_form" in lr.entry_defects(text, lr.LINK_FACTS)[0]) is not form
+@pytest.mark.parametrize("i", range(len(FORM_CASES)))
+def test_the_entry_form_reads_the_keys_and_types_the_writers_write(i):
+    """2026-12-19 (S2c): an entry the readers' parser reads otherwise (a repeated key) or not at all (a number past its
+    1,000 characters) is not of the entry form, so every reader skips it as corrupt. 2026-12-21 (owner decision, fail
+    closed): nor is one with a value of another type than the writers give its key (before, it was parsed, and a
+    statement that read the value failed: a sync batch lost its writes, a kind's pass or a lookup stopped), with a
+    required key absent or with a key the format does not name. Check 18f's ``not_entry_form`` agrees, beside the
+    defect that names the key or the value."""
+    name, text, form = FORM_CASES[i]
+    assert lr.has_entry_form(text, name) is form
+    defects = lr.entry_defects(text, name)[0]
+    assert ("not_entry_form" in defects) is not form
     if form:
-        assert all(abs(v) < float("inf") for v in json.loads(text).values() if isinstance(v, float))
+        assert not defects & {"unparsable", "missing_keys", "unknown_keys", "wrong_type"}
+
+
+def test_no_value_but_a_text_is_of_the_entry_form():
+    for value in (None, 5, ["{" + _REC + "}"], {"a": "9/1"}, b"{}"):
+        assert lr.has_entry_form(value, _R) is False
+
+
+def _random_record(rng: random.Random) -> dict:
+    """A record map as the sync hands one to ``record_entry``, odd values included (None, numbers and repeats inside a
+    list, a text for a list, an empty text, no value)."""
+
+    def values():
+        pool = [_random_text(rng), rng.randint(0, 9), None, "alienvault_otx:p", ""]
+        return rng.choice([None, [], "one", [rng.choice(pool) for _ in range(rng.randint(1, 4))]])
+
+    record = {"a": rng.choice([UUID, "362/7"]), "e": rng.choice(["5", ""]), "l": rng.choice(["white", " AMBER ", "x"])}
+    record.update({key: values() for key in ("r", "z", "sz", "sr", "pf", "pp", "sa") if rng.random() < 0.6})
+    texts = [None, "", 7, _random_text(rng), "emotet"]
+    record.update({key: rng.choice(texts) for key in ("mf", "fs", "ls", "zz") if rng.random() < 0.6})
+    return record
+
+
+def _random_fact(rng: random.Random) -> dict:
+    """A fact map as the sync hands one to ``fact_entry``, odd optional values included."""
+    fact = {"a": UUID, "t": "INDICATES", "to": "Malware", "k": _random_text(rng) or "k", "f": "misp", "e": "5"}
+    fact.update(q=rng.choice("FRC"), l=rng.choice(["white", "TLP:Red"]), r=rng.choice([None, "misp:1", ["b", "a", 3]]))
+    fact["c"] = rng.choice(
+        [None, True, "0.5", 0, 1, 10**18 - 1, 0.1, 1e-05, 1e-300, rng.random(), rng.random() * 1e290]
+    )
+    fact.update(m=rng.choice([None, "", 5, _random_text(rng)]), ci=rng.choice([None, [], ["T2", "T1", None]]))
+    return fact
+
+
+# The values of every JSON type a hand edit may leave in an entry.
+_ANY_VALUES = [
+    None,
+    True,
+    False,
+    0,
+    7,
+    0.5,
+    "",
+    "white",
+    "p:q",
+    [],
+    ["p:q"],
+    [7],
+    [True],
+    [None],
+    ["p", 7],
+    {},
+    {"q": 1},
+]
+
+
+def _mutated(rng: random.Random, text: str) -> str:
+    """A written entry *text* with one change of its keys or values, still one JSON object."""
+    obj = json.loads(text)
+    how = rng.choice(["value", "value", "value", "add", "drop", "order"])
+    if how == "value":
+        obj[rng.choice(sorted(obj))] = rng.choice(_ANY_VALUES)
+    elif how == "add":
+        obj[rng.choice([*_OPTIONAL_VALUES, "c", "ci", "m", "q", "zz"])] = rng.choice(_ANY_VALUES)
+    elif how == "drop":
+        del obj[rng.choice(sorted(obj))]
+    items = list(obj.items())
+    rng.shuffle(items)
+    return json.dumps(dict(items), ensure_ascii=rng.random() < 0.5)
+
+
+def random_entries(seed: int, n: int):
+    """*n* pairs (list, text): entries the writers make from random maps, and one mutation of each."""
+    rng = random.Random(seed)
+    for _ in range(n):
+        name = rng.choice([_R, _F])
+        text = lr.record_entry(_random_record(rng)) if name == _R else lr.fact_entry(_random_fact(rng))
+        yield name, text, True
+        yield name, _mutated(rng, text), False
+
+
+def test_every_entry_a_writer_makes_is_of_the_entry_form_and_a_mutation_is_judged_by_its_types():
+    """2026-12-21 (owner decision): whatever ``record_entry`` and ``fact_entry`` write is of the entry form of its list
+    (their inputs' odd values never reach an entry), so no write makes an entry the readers skip; and an entry with one
+    key or value changed is of the form exactly when every key is the format's, every required key present and every
+    value of its key's type, as check 18f names them (``a`` a text, ``x`` any value but an object)."""
+    refused = {"unparsable", "missing_keys", "unknown_keys", "wrong_type"}
+    kept = {True: 0, False: 0}
+    for name, text, written in random_entries(SEED, 4000):
+        obj = json.loads(text)
+        form = lr.has_entry_form(text, name)
+        if written:
+            assert form, text
+            continue
+        typed = not lr.entry_defects(text, name)[0] & refused and isinstance(obj["a"], str)
+        assert form is (typed and not isinstance(obj.get("x"), dict)), (name, text)
+        kept[form] += 1
+    assert min(kept.values()) > 500, kept
+
+
+# 2026-12-19 (S2c): a list is matched once (``ENTRY_LIST_FORMS`` over its entries joined, each followed by
+# ``ENTRY_SEPARATOR``, and one separator per entry); the verdict per entry is ``has_entry_form``'s.
+def _list_verdict(entries: List[str], name: str) -> List[str]:
+    """The Cypher of ``cypher_entries_of_form`` in Python: one match of the joined list, then its members (colons
+    outside text tokens) against the keys of its parsed entries (a repeated key reads once, as APOC reads it; an entry
+    without a required key counts -1)."""
+    joined = "".join(x + lr.ENTRY_SEPARATOR for x in entries)
+    if re.fullmatch(lr.ENTRY_LIST_FORMS[name], joined) and len(joined.split(lr.ENTRY_SEPARATOR)) == len(entries) + 1:
+        members = re.sub(lr.ENTRY_TEXT, "", joined).count(":")
+        objs = [json.loads(x) for x in entries]
+        required = lr.RECORD_REQUIRED_KEYS if name == _R else lr.FACT_REQUIRED_KEYS
+        if members == sum(len(o) if set(required) <= set(o) else -1 for o in objs):
+            return list(entries)
+    return [x for x in entries if lr.has_entry_form(x, name)]
+
+
+def form_case_lists(name: str, n: int) -> List[List[str]]:
+    """Lists of the texts of ``FORM_CASES`` (every text judged for *name*): each alone, *n* random ones, and two that
+    hold the separator before an empty object beside entries of the form (only the count of the separators leaves it
+    out)."""
+    pieces = [text for _name, text, _form in FORM_CASES]
+    rng = random.Random(20261219)
+    lists = [[], *([p] for p in pieces)]
+    good = [text for of, text, form in FORM_CASES if form and of == name]
+    lists += [[rng.choice(good if rng.random() < 0.6 else pieces) for _ in range(rng.randint(1, 6))] for _ in range(n)]
+    split = "{" + (_REC if name == _R else _FACT) + "}\x1e{}"
+    return lists + [[good[0], split, good[1]], [split, good[1]]]
+
+
+@pytest.mark.parametrize("name", lr.LIST_NAMES)
+def test_one_match_per_list_gives_each_entry_s_verdict(name):
+    whole = 0
+    for entries in form_case_lists(name, 2000):
+        verdict = [x for x in entries if lr.has_entry_form(x, name)]
+        assert _list_verdict(entries, name) == verdict, entries
+        whole += verdict == entries
+    assert whole > 100, "lists of entries of the form alone"
+    assert lr.ENTRY_SEPARATOR not in "".join(text for _n, text, form in FORM_CASES if form)
+
+
+def test_the_cypher_of_the_entry_form():
+    assert set(lr.ENTRY_PARAMS) == {
+        "entry_record_re",
+        "entry_record_list_re",
+        "entry_fact_re",
+        "entry_fact_list_re",
+        "entry_sep",
+        "entry_text_re",
+    }
+    for name, param in ((_R, "entry_record"), (_F, "entry_fact")):
+        text = lr.cypher_entries_of_form("sf.x", "_t", name)
+        assert "'" not in text and f"=~ ${param}_list_re" in text and f"=~ ${param}_re" in text
+        assert "apoc.text.replace(" in text and "$entry_text_re" in text, (
+            "a repeated key is counted, per list and entry"
+        )
+        one = lr.cypher_entry_of_form("x", "_o", name)
+        assert "'" not in one and one.startswith(f"CASE WHEN toString(x) =~ ${param}_re THEN ")
+        assert "$entry_text_re" in one
+    both = lr.cypher_skipped_entries("sf", "_s")
+    assert "$entry_record_list_re" in both and "$entry_fact_list_re" in both and "'" not in both
+    assert "link_facts" not in lr.cypher_skipped_entries("sf", "_s", (_R,))
 
 
 _FAMILIES = [f"family-ascii-{i:05d}" for i in range(4000)]
+_MF = "{" + _REC + ',"mf":"'
+_PF = "{" + _REC + ',"pf":["x","'
 # 2026-12-20 (S2c follow-up, owner decision): long entries, built when a test runs (by name, not as test ids).
 _LONG_ENTRIES = {
-    "50,000 characters": lambda: '{"k":"' + "v" * 49_992 + '"}',
-    "50,001 characters": lambda: '{"k":"' + "v" * 49_993 + '"}',
     "a record of 4,000 families": lambda: lr.encode({"a": "9/1", "e": "5", "l": "white", "pf": _FAMILIES, "r": []}),
-    "200,000 list items": lambda: '{"k":[' + ",".join(['"ab"'] * 200_000) + "]}",
-    "100,000 members": lambda: "{" + ",".join(f'"k{i:06d}":{i}' for i in range(100_000)) + "}",
-    "a text of the limit": lambda: '{"k":"' + "v" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
-    "a text past the limit": lambda: '{"k":"' + "v" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"}',
-    "emoji of the limit": lambda: '{"k":"' + "\U0001f600" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
-    "a list item of emoji past it": lambda: '{"k":["x","' + "\U0001f600" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"]}',
-    "escapes and characters past it": lambda: '{"k":"' + "\\u0041" * 10 + "v" * (lr.MAX_ENTRY_TEXT_CHARS - 9) + '"}',
+    "200,000 list items": lambda: _PF + '","'.join(["ab"] * 200_000) + '"]}',
+    "a text of the limit": lambda: _MF + "v" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
+    "a text past the limit": lambda: _MF + "v" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"}',
+    "emoji of the limit": lambda: _MF + "\U0001f600" * lr.MAX_ENTRY_TEXT_CHARS + '"}',
+    "a list item of emoji past it": lambda: _PF + "\U0001f600" * (lr.MAX_ENTRY_TEXT_CHARS + 1) + '"]}',
+    "escapes and characters past it": lambda: _MF + "\\u0041" * 10 + "v" * (lr.MAX_ENTRY_TEXT_CHARS - 9) + '"}',
 }
 
 
 @pytest.mark.parametrize(
     "name, form",
     [
-        ("50,000 characters", True),
-        ("50,001 characters", True),
         ("a record of 4,000 families", True),
         ("200,000 list items", True),
-        ("100,000 members", True),
         ("a text of the limit", True),
         ("a text past the limit", False),
         ("emoji of the limit", True),
@@ -643,8 +814,8 @@ def test_an_entry_s_length_alone_never_leaves_it_out_of_the_form(name, form):
     characters or escapes does, as the parser's own limit (20,000,000 UTF-16 units, an emoji two of them, an escape
     one). Check 18f still counts a long entry as ``oversized``."""
     text = _LONG_ENTRIES[name]()
-    assert lr.has_entry_form(text) is form
-    defects = lr.entry_defects(text, lr.LINK_FACTS)[0]
+    assert lr.has_entry_form(text, _R) is form
+    defects = lr.entry_defects(text, _R)[0]
     assert ("not_entry_form" in defects) is not form and "oversized" in defects
 
 
@@ -652,13 +823,5 @@ def test_a_record_entry_of_4000_families_is_oversized_and_nothing_else():
     """2026-12-20 (S2c follow-up, owner decision): the entry ``encode`` writes for a white OTX record whose pulse
     names 4,000 families (about 84,000 characters) is of the entry form; check 18f names it ``oversized`` only."""
     text = lr.encode({"a": "9/1", "e": "5", "l": "white", "pf": _FAMILIES, "r": ["alienvault_otx:p"]})
-    assert len(text) > 80_000 and lr.has_entry_form(text)
-    assert lr.entry_defects(text, lr.RECORD_TLPS)[0] == {"oversized"}
-
-
-def test_encode_writes_entries_of_the_entry_form():
-    """The floats Python writes (``repr``: up to 17 significant digits, exponents to 3 digits) stay of the form up to
-    the exponent bound."""
-    for c in (0.1, 1e-05, 0.00012345678901234567, 1.2345678901234567e16, 1e-300, 1.7976931348623157e290, 10**18 - 1):
-        text = lr.encode({"a": "9/1", "c": c, "e": "5", "f": "x", "k": "y", "l": "white", "q": "F", "r": []})
-        assert lr.has_entry_form(text), c
+    assert len(text) > 80_000 and lr.has_entry_form(text, _R)
+    assert lr.entry_defects(text, _R)[0] == {"oversized"}
