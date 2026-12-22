@@ -65,7 +65,7 @@ deletion's stamp on the node (``sourced_removed_at``); a tag fact citing a pulse
 attribution; a corrupt entry reads its refs red, and one on the malware's or the actor's own OTX record reads a pair
 without a pulse id red (it never opens); a corrupt entry on an indicator's OTX edge keeps red the family without a
 pulse ref and the pair without a pulse id its edge's other records state (2026-12-20, owner decision), a white one
-still opening them; a record whose own entry is not of the entry form at its write keeps its
+still opening them, and a pair of a pulse the MISP writer cut from the record's ids; a record whose own entry is not of the entry form at its write keeps its
 refs, event and zones on its edge, and its refs read red; an entry the sync writes long (thousands of pulse families)
 is of the entry form and reads at its record's level.
 
@@ -103,6 +103,7 @@ import report_nodes as rn  # noqa: E402
 import report_records as rr  # noqa: E402
 import run_misp_to_neo4j as rm  # noqa: E402
 from canonical_threat_actors import load_canonical_reference  # noqa: E402
+from collectors.misp_writer import MISPWriter  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 from report_records import ReportRow  # noqa: E402
 
@@ -1835,6 +1836,53 @@ def test_a_corrupt_otx_entry_keeps_a_pair_without_a_pulse_id_red(client, raw_dri
     (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
     _open_or_red(link, sibling)
     assert hist.written(hist.build(client)) == 0
+    check = lc.check_kind(client, K5, {"link_levels": client.read_link_levels()})
+    assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("report", ["white", None], ids=["a white report", "no report node"])
+def test_a_corrupt_otx_entry_keeps_a_pair_of_a_pulse_the_writer_cut_red(client, raw_driver, monkeypatch, report):
+    """From the MISP writer to the link: an indicator of 130 pulses, whose pair fuzzfam-a::turla names the last one. The
+    writer cuts that pulse from the attribute's ids to fit the comment and keeps the pair, so no record cites it and its
+    ref is not among the edge's refs. A white and a red record state the pair: the attribution is red. The red entry is
+    then replaced by one not of the entry form: D3 does not force the pulse's ref, the repeated red statement of the pair
+    does, so the attribution stays red (2026-12-21); before, it took the white record's level."""
+    pids = [f"{i:024x}" for i in range(0x100, 0x100 + 130)]
+    writer = MISPWriter(url="http://127.0.0.1:9", api_key="dummy", verify_ssl=False)
+    attribute = writer.create_attribute(
+        {
+            "indicator_type": "domain",
+            "value": DOMAINS[0],
+            "zone": ["global"],
+            "tag": "alienvault_otx",
+            "pulse_id": pids[0],
+            "report_ids": pids[1:],
+            "pulse_tlp": "white",
+            "pulse_malware_actor_pairs": [f"{FAMILIES[0]}::{ACTORS[0]}::{pids[-1]}"],
+            "confidence_score": 0.5,
+        }
+    )
+    meta = json.loads(attribute["comment"][len("OTX_META:") :])
+    assert pids[-1] not in [meta["pulse_id"], *meta["report_ids"]] and pids[-1] in meta["pa"][0], "the pulse is cut"
+    inputs = Inputs()
+    _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": pids[0]})
+    _add(inputs, "otx_act", ACTORS[0], "white", {"pid": pids[0]})
+    _add(inputs, "otx_ind", DOMAINS[0], "white", meta)
+    _add(inputs, "otx_ind", DOMAINS[0], "red", meta)
+    inputs.pulses[pids[0]] = Pulse(pids[0], "white")
+    if report:
+        inputs.pulses[pids[-1]] = Pulse(pids[-1], report)
+    assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
+    ref = f"alienvault_otx:{pids[-1]}"
+    cited = _cypher(raw_driver, "MATCH (:Indicator)-[r:SOURCED_FROM]->(:Source) RETURN r.source_refs AS refs")
+    assert len(cited) == 1 and ref not in cited[0]["refs"]
+    for corrupt in (False, True):
+        if corrupt:
+            _corrupt_the_red_entry(raw_driver, DOMAINS[0], "repeated level")
+            assert ref not in client.read_link_levels().forced
+        assert all(r.ok for r in hist.build(client))
+        (link,) = _k5_equals_fresh(client, raw_driver)[K5].values()
+        assert (link.get("tlp"), link.get("source_refs"), link.get("restricted_refs")) == ("red", [], [f"red|{ref}"])
     check = lc.check_kind(client, K5, {"link_levels": client.read_link_levels()})
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 

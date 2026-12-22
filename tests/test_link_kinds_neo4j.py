@@ -1077,9 +1077,9 @@ def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(cli
     states is asserted once more, red. *case*: ``a red record
     lost`` (amber kept: the attribution stays red; before, it fell to amber); ``an open record keeps the pair open``
     (white kept: it still opens the key, 0.4.2.3); ``another pair`` (the lost record stated carbon::turla, no record of
-    the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). A pair with
-    a pulse id is a report ref (D3; the edge's pulses also count as naming several actors, so it gives no row). The
-    model gives the same assertions, 18e finds no defect and a second compile writes nothing."""
+    the form states it: that attribution goes, and kazuar::turla, which the kept record states, reads red). For a pair with a
+    pulse id see the test below. The model gives the same assertions, 18e finds no defect and a second compile writes
+    nothing."""
     first, kept_pair, lost_pair, before, after = BARE_PAIR_CASES[case]
     world = pair_world()
     world.add("Malware", "m2", "carbon")
@@ -1121,6 +1121,41 @@ def test_a_skipped_entry_keeps_a_pair_without_a_pulse_id_its_edge_states_red(cli
     assert compile_(client, K5).stats["written"] == 0
     check = lc.check_kind(client, K5, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+@pytest.mark.parametrize("reports", [True, False], ids=["report nodes", "no report node"])
+def test_a_skipped_entry_keeps_a_pair_of_a_pulse_outside_the_edge_s_refs_red(client, raw_driver, reports):
+    """2026-12-21 (owner decision): the writer keeps a pair whose pulse it cuts from the record's ids, so the edge does
+    not hold that pulse's ref and the levels map does not force it (D3). Indicator i1's white and red OTX record state
+    kazuar::turla in pulse A, which neither cites: the attribution is red. The red one is then replaced by an entry not
+    of the entry form: the pair is asserted once more, red, so the attribution stays red. While OTX has no report node
+    (*reports*) its refs stay at the record's level (owner decision 2026-12-20): the white record's, as a fresh build of
+    the kept record gives. The model gives the same assertions, and 18e finds no defect."""
+    pair = f"kazuar::turla::{mdl.pid(A)}"
+    kept, lost = record("503", "white", [W], pp=[pair]), record("504", "red", [W], pp=[pair])
+    for corrupt in (False, True):
+        world = pair_world()
+        entries = {"corrupt": [BAD_ENTRY]} if corrupt else {}
+        records = [kept] if corrupt else [kept, lost]
+        world.add("Indicator", "i1", edges=[Edge(OTX, records=records, refs=[W], **entries)])
+        if reports:
+            world.report(W, "white", ["509"])
+        _wipe(raw_driver)
+        build(raw_driver, world)
+        rows = debug(client, K5)
+        model = mdl.k5(world, levels(client), load_canonical_reference())
+        assert mdl.debug_bags(rows.values()) == mdl.model_bags(model)
+        got = sorted((a["key"], a["level"]) for a in rows[("m1", "a1")]["assertions"])
+        open_level = "amber" if reports else "white"
+        assert got == sorted([(A, open_level)] + [(A, "red")] * (reports or not corrupt)), got
+        compile_(client, K5)
+        link = own(raw_driver, K5)[("m1", "a1")]
+        stays = reports or not corrupt
+        assert (link.get("tlp"), link.get("restricted_refs")) == (("red", [f"red|{A}"]) if stays else (None, None)), (
+            link
+        )
+        check = lc.check_kind(client, K5, params(client))
+        assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
 
 
 @pytest.mark.parametrize("sibling", [False, True], ids=["no other record", "a record without the pair"])

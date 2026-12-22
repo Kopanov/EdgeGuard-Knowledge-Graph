@@ -265,15 +265,16 @@ class Levels:
 
 def asserted(entry: Mapping[str, Any], lost: bool) -> List[Dict[str, Any]]:
     """The record, fact or pair row *entry* as often as it asserts a key (2026-12-21, owner decision): once, and once
-    more, red and closed, when *lost* (its edge holds an entry the compiler skips and D3 does not force the key)."""
+    more, red and closed, when *lost* (its edge holds an entry the compiler skips and the key is ``covered``)."""
     again = {**entry, "l": link_tlp.MALFORMED_REF_LEVEL, "x": True}
     return [dict(entry), again] if lost else [dict(entry)]
 
 
-def forced_by_d3(ref: Optional[str], feed: str) -> bool:
-    """Whether the key *ref* (None: the feed's key) is a report ref of the edge's own feed, which the levels map forces
-    red when the edge holds an entry the compiler skips (D3)."""
-    return ref is not None and link_tlp.is_report_ref(ref) and ref.split(":")[0] == feed
+def covered(ref: Optional[str], feed: str, levels: Levels) -> bool:
+    """Whether the key *ref* (None: the feed's key) of an edge to *feed* that holds an entry the compiler skips is
+    asserted red: every key but a report ref of that feed while it has no report node (owner decision 2026-12-20)."""
+    own = ref is not None and link_tlp.is_report_ref(ref) and ref.split(":")[0] == feed
+    return not (own and feed in levels.bare_feeds)
 
 
 def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -465,17 +466,17 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
     """g2d (0.5.5, 0.5.6): a pid row is R at the R level (the pid among the carrying record's refs), the pid
     report's events or the record's, ``stated`` when above white and a report states the pair with the ref; a row
     without a pid is F at the strictest of the carrying record (``l``, its refs' map levels, amber when closed) and
-    the two nodes' OTX record levels (``l``, amber when closed), with the events both nodes' OTX records share; one whose
-    indicator's edge holds an entry the compiler skips is asserted once more, red (``asserted``). ``doubt`` as the row's
-    (``settled_doubt``)."""
+    the two nodes' OTX record levels (``l``, amber when closed), with the events both nodes' OTX records share. A row
+    whose indicator's edge holds an entry the compiler skips is asserted once more, red (``asserted``, ``covered``).
+    ``doubt`` as the row's (``settled_doubt``)."""
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for m_uuid, rows in pairs.items():
         m_node = world.nodes[m_uuid]
-        for row in [y for x in rows for y in asserted(x, x["skipped"] and x["pid"] is None)]:
+        keyed = [(OTX_REPORT_REF_PREFIX + x["pid"] if x["pid"] else None, x) for x in rows]
+        for key, row in [(k, y) for k, x in keyed for y in asserted(x, x["skipped"] and covered(k, OTX, levels))]:
             a_node = world.nodes[row["a"]]
             lo = ord_of(row["l"])
-            if row["pid"] is not None:
-                key = OTX_REPORT_REF_PREFIX + row["pid"]
+            if key is not None:
                 if key in levels.link_levels:
                     m = ord_of(levels.link_levels[key])
                 elif OTX in levels.bare_feeds:
@@ -507,7 +508,7 @@ def facts(
     """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
     alias; one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts nothing (K5's
     several-actor set; 2026-12-19, S2c, owner decision). A key of a fact whose edge holds an entry the compiler skips is
-    asserted once more, red, unless D3 forces it (``asserted``, ``forced_by_d3``)."""
+    asserted once more, red (``asserted``, ``covered``)."""
     skip = set(exclude)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for n in world.of(kind[1]):
@@ -522,7 +523,7 @@ def facts(
                         if ref is not None and ref in skip:
                             continue
                         is_r = ref is not None and f["q"] != "C" and link_tlp.is_report_ref(ref)
-                        for y in asserted(f, skips_entries(e) and not (is_r and forced_by_d3(ref, e.feed))):
+                        for y in asserted(f, skips_entries(e) and covered(ref if is_r else None, e.feed, levels)):
                             lo = ord_of(y["l"])
                             x = {
                                 "g": "facts",
@@ -594,11 +595,10 @@ def _per_record(
     the record, with the report's events (the record's when the ref has no report), ``stated`` only above white
     when a report links both ends with it; another ref, or the feed when it has none, F at the record's level
     (amber at least when closed) with the record's event. A key of a record whose edge holds an entry the compiler skips
-    is asserted once more, red, unless D3 forces it (``asserted``, ``forced_by_d3``)."""
+    is asserted once more, red (``asserted``, ``covered``)."""
     out: Dict[Pair, List[Dict[str, Any]]] = {}
-    keyed = [
-        (ref, y) for ref in rec["r"] or [None] for y in asserted(rec, rec["b"] and not forced_by_d3(ref, rec["f"]))
-    ]
+    lost = rec["b"]
+    keyed = [(ref, y) for ref in rec["r"] or [None] for y in asserted(rec, lost and covered(ref, rec["f"], levels))]
     for end in ends:
         for ref, rec in keyed:
             lo = ord_of(rec["l"])

@@ -63,7 +63,7 @@ An edge with an entry a read skips (a record or a fact not of the entry form, ``
 ``link_tlp.MALFORMED_REF_LEVEL`` (red), that carries the edge's refs and states no pair and no family, so a pair
 without a pulse id whose malware or actor holds such an OTX edge, and a report join whose end holds such an edge with
 the joined ref, read red; and every key a record or a fact of the form on the edge states is asserted once more, red
-and closed, unless D3 forces it (``_asserted``).
+and closed, but a report ref of the edge's feed while that feed has no report node (``_asserted``, ``_covered``).
 
 Start nodes by identity (S2-16): every generator reads the start node the compiler binds by element id, its own item
 edges and its own report links; no generator, fact match or lookup finds an Indicator by its value.
@@ -163,15 +163,16 @@ _WHITE_RANK = TLP_RANK["white"]
 #   end, and a pair without a pulse id (the malware's and the actor's own OTX records);
 # * every key a record or a fact of the entry form on the edge states is asserted once more, red and closed
 #   (``_asserted``: g9 and g9b per record, the pair table per row, the facts per fact). A ref reads at the strictest of its
-#   assertions (0.4.2.3), so it reads red: a ref that is not a report ref (a ThreatFox id), a curated claim's. The key of a
-#   feed reads red unless an entry of the form asserts it open, as before the entry became corrupt. Left out: a report ref
-#   of the edge's own feed, which the levels map forces red (D3; ``link_tlp.missing_refs_query``), or leaves at the
-#   record's level when the feed has no report node (owner decision 2026-12-20).
+#   assertions (0.4.2.3), so it reads red: a ref that is not a report ref (a ThreatFox id), a curated claim's, the pulse of
+#   a pair (``pp``) that is not among the edge's refs (the writer keeps a pair whose pulse it cuts from the ids). A report
+#   ref of the edge's own feed among them reads red graph-wide already (D3; ``link_tlp.missing_refs_query``), so the
+#   assertion adds nothing there. The key of a feed reads red unless an entry of the form asserts it open, as before the
+#   entry became corrupt. Left out (``_covered``): a report ref of the edge's own feed while that feed has no report node,
+#   which the levels map leaves at the record's level (owner decision 2026-12-20).
 #
 # Not covered: a key that no entry of the form on that edge states, since only the skipped entry held it. It reads at the
 # level of its other statements (a pair without a pulse id another indicator's OTX record states), and has no link when
-# there are none. Nor a report ref of the edge's own feed that the edge does not hold in ``source_refs`` (the pulse of a
-# pair, ``pp``, that is not among its record's refs).
+# there are none.
 def _skips(rel: str, kept: str, name: str, var: str) -> str:
     """Cypher boolean: whether the ``SOURCED_FROM`` edge *rel* holds an entry a read skips, in either list. *kept*: the
     entries of its list *name* of the entry form (``cypher_entries_of_form``; null when it has no such list). *var*
@@ -182,15 +183,16 @@ def _skips(rel: str, kept: str, name: str, var: str) -> str:
 
 def _asserted(entry: str, lost: str) -> str:
     """Cypher list: the record, fact or pair row *entry*, and the same once more, red and closed, when *lost* (Cypher:
-    its edge holds an entry a read skips, and D3 does not force the key; 2026-12-21, owner decision). The repeated one
+    its edge holds an entry a read skips, and the key is ``_covered``; 2026-12-21, owner decision). The repeated one
     keeps the entry's event, label and confidence, so it changes the level of the key only."""
     return f'CASE WHEN {lost} THEN [{entry}, {entry} {{.*, l: "{link_tlp.MALFORMED_REF_LEVEL}", x: true}}] ELSE [{entry}] END'
 
 
-def _not_forced(isr: str, ref: str, feed: str) -> str:
-    """Cypher boolean: whether D3 leaves the key *ref* (null: the feed's key) of an edge to *feed*'s ``Source`` alone when
-    the edge holds an entry a read skips: every key but a report ref (*isr*) of that feed."""
-    return f'NOT ({isr} AND split({ref}, ":")[0] = {feed})'
+def _covered(isr: str, ref: str, feed: str) -> str:
+    """Cypher boolean: whether the key *ref* (null: the feed's key) of an edge to *feed*'s ``Source`` is asserted once
+    more, red, when the edge holds an entry a read skips: every key but a report ref (*isr*) of that feed while it has no
+    report node (``$link_bare_feeds``; owner decision 2026-12-20)."""
+    return f'NOT ({isr} AND split({ref}, ":")[0] = {feed} AND {feed} IN $link_bare_feeds)'
 
 
 def _records(node: str, p: str, feed: Optional[str] = None, contains: Optional[str] = None) -> str:
@@ -349,9 +351,8 @@ K5_PARAMS = ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
 def _g2d_body() -> str:
     """g2d (0.5.5): the pair table's rows of the start malware, each the actor's element id, the pid or null, and the
     carrying record (``l``, ``r``, ``x``, ``e``, ``rec``), with whether the pid has a report node and its events. A row
-    without a pid whose indicator's OTX edge holds an entry the read skips (``skipped``) is asserted once more, red
-    (``_asserted``; a pid is a report ref, D3). A row of pulses that may name several actors (``doubtful``) makes its
-    assertion doubtful."""
+    whose indicator's OTX edge holds an entry the read skips (``skipped``) is asserted once more, red (``_asserted``,
+    ``_covered``). A row of pulses that may name several actors (``doubtful``) makes its assertion doubtful."""
     each, row, key, lo = "_k5p_each", "_k5p_row", "_k5p_key", "_k5p_lo"
     m_ord = (
         f"CASE WHEN $link_levels[{key}] IS NOT NULL THEN {level_ord(f'$link_levels[{key}]', '_k5p_ml')} "
@@ -377,9 +378,10 @@ def _g2d_body() -> str:
     )
     events = f"CASE WHEN {row}.has_report THEN {row}.report_events ELSE [{row}.e] END"
     stated = f"({_RANKS}[_k5p_pos] > {_WHITE_RANK} AND {key} IN {stated_refs})"
+    covered = f'{each}.skipped AND ({each}.pid IS NULL OR NOT "{OTX}" IN $link_bare_feeds)'
     return (
         f"UNWIND coalesce($k5_pairs[elementId(n)], []) AS {each} "
-        f"UNWIND {_asserted(each, f'{each}.skipped AND {each}.pid IS NULL')} AS {row} "
+        f"UNWIND {_asserted(each, covered)} AS {row} "
         f"MATCH (e:ThreatActor) WHERE elementId(e) = {row}.a "
         f"WITH n, e, {row}, {level_ord(row + '.l', '_k5p_ll')} AS {lo}, "
         f'CASE WHEN {row}.pid IS NULL THEN null ELSE "{OTX_REPORT_REF_PREFIX}" + {row}.pid END AS {key} '
@@ -408,8 +410,8 @@ def _facts_body(
     label, confidence and cited ids; never ``stated``. *exclude* (a list parameter, K5's ``$k5_several_refs``;
     2026-12-19, S2c, owner decision): a ref in it asserts nothing (a fact whose every ref is in it asserts nothing).
     *doubtful* (K5's ``$k5_doubtful_refs``; 2026-12-21): the assertion of a ref in it is doubtful.
-    A key of a fact whose edge holds an entry the read skips, in either list, is asserted once more, red, unless it is a
-    report ref of the edge's own feed (``_asserted``, D3)."""
+    A key of a fact whose edge holds an entry the read skips, in either list, is asserted once more, red (``_asserted``,
+    ``_covered``)."""
     f, ref, isr, feed, lost, each = f"{p}f", f"{p}k", f"{p}isr", f"{p}fd", f"{p}b", f"{p}each"
     drop = f"WITH * WHERE {ref} IS NULL OR NOT {ref} IN {exclude} " if exclude else ""
     doubt = f", doubtful: {ref} IN {doubtful}" if doubtful else ""
@@ -426,7 +428,7 @@ def _facts_body(
         f"MATCH {end_match} "
         f"UNWIND CASE WHEN size({f}.r) = 0 THEN [null] ELSE {f}.r END AS {ref} {drop}"
         f"WITH n, e, {feed}, {lost}, {f}, {ref}, {is_r} AS {isr} "
-        f"UNWIND {_asserted(f, f'{lost} AND {_not_forced(isr, ref, feed)}')} AS {each} "
+        f"UNWIND {_asserted(f, f'{lost} AND {_covered(isr, ref, feed)}')} AS {each} "
         f"WITH n, e, {each} AS {f}, {ref}, {isr} "
         'RETURN e, {g: "facts", '
         f'kind: CASE WHEN {f}.q = "C" THEN "C" WHEN {isr} THEN "R" ELSE "F" END, feed: {f}.f, '
@@ -475,7 +477,7 @@ K5_G2D = lc.Generator(
         lc.Reads(
             "Indicator",
             "the pp and sa of its OTX records (the pair table, 0.5.5), and whether its OTX edge holds an entry a read "
-            "skips (a pair without a pulse id is then asserted red too, and the edge's pulses are doubtful)",
+            "skips (its pairs are then asserted red too, and the edge's pulses are doubtful)",
             lookup="pair table: the malware of the indicator's rows",
         ),
         lc.Reads(
@@ -559,7 +561,7 @@ def _otx_refs(node: str, p: str) -> str:
 def pair_table_query() -> str:
     """``PAIR_TABLE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c), and per
     row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form, in either list (``_skips``;
-    owner decision: g2d asserts a pair without a pulse id of such an edge once more, red) and ``doubtful`` (every pulse
+    owner decision: g2d asserts the pairs of such an edge once more, red) and ``doubtful`` (every pulse
     of the pair names several actors or is in ``$doubtful``; 2026-12-21). 2026-12-21: every row carries ``malformed``,
     the ``record_tlps`` entries of another form the read skipped; one row without a pair when there is none."""
     return (
@@ -893,8 +895,7 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
     (``$k6_report_events``; the record's event when the ref has no report node, GAP-10), ``stated`` by the lazy
     join (only above white: a report links both ends with the ref, 0.5.6); another ref, or the feed, F at the
     record's level (at least amber when it is closed) with the record's event. A key of a record whose edge holds an
-    entry the read skips is asserted once more, red, unless it is a report ref of the edge's own feed (``_asserted``,
-    D3)."""
+    entry the read skips is asserted once more, red (``_asserted``, ``_covered``)."""
     rec, ref, lo, isr, pos, each = f"{p}rec", f"{p}ref", f"{p}lo", f"{p}isr", f"{p}pos", f"{p}each"
     f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
     r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
@@ -913,7 +914,7 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
         f"{ends}"
         f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
         f"WITH n, e, {rec}, {ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
-        f"UNWIND {_asserted(rec, f'{rec}.b AND {_not_forced(isr, ref, rec + ".f")}')} AS {each} "
+        f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
         f"WITH n, e, {each} AS {rec}, {ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
         f"WITH n, e, {rec}, {ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
         f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '

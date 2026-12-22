@@ -13,8 +13,8 @@ before slice S2c):
 * S2-T14 (K6): no report cap; S2-T18 (c); S2-T20 (a), (c), (d), (f); GC-DEL-SYNCROW (the K6 half);
 * S2-T7 (K6): g9b asserting a family with another record's refs fails an assertion;
 * 2026-12-20, every key since 2026-12-21 (owner decision): an entry a read skips, a record or a fact, keeps red every key
-  its edge's other records and facts state (g9, g9b, and the facts of K5 too) unless D3 forces it, in the compiler and
-  in the Python model alike.
+  its edge's other records and facts state (g9, g9b, and the facts of K5 too), in the compiler and in the Python model
+  alike.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
 """
@@ -734,7 +734,7 @@ def test_a_skipped_entry_keeps_the_families_its_edge_s_records_name_red(client, 
     white); ``an id of its own`` (the lost record carried another id: unknown once corrupt, so the kept record's id
     reads red, where the link was amber); ``another family`` (the lost record named Qakbot: its family is unknown once
     corrupt, so Qakbot's link goes, and Emotet, which the kept record names, reads red); ``a report feed`` (an OTX edge
-    whose records carry a report ref: D3 forces it red and the key is not doubled; for OTX records without one see
+    whose records carry a report ref: D3 forces it red; for OTX records without one see
     ``test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red``); ``a repeated level`` (the lost
     entry with ``"l":"white"`` appended, which APOC would read white: corrupt too). Stored equals fresh, 18e finds no
     defect, and the model gives the same assertions."""
@@ -804,8 +804,8 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     Emotet (*case*: as ``mf``, read by g9, or as ``pf``, read by g9b); the red one is then replaced by an entry not of
     the entry form. The skipped entry adds one red F ``alienvault_otx`` for the family the kept record names, so the
     link stays red (``a red record lost``; before, it fell to amber); a white kept record still opens the key
-    (0.4.2.3). ``records with a report ref``: the records carry W, which D3 forces red, and no red F is added (a key of
-    a report ref is not doubled). The model gives the same assertions and 18e finds no defect."""
+    (0.4.2.3). ``records with a report ref``: the records carry W, which D3 forces red, so both assertions of W read red
+    and no red F is added. The model gives the same assertions and 18e finds no defect."""
     gen, first, refs_of, before, after = OTX_FAMILY_CASES[case]
     with_ref = W in refs_of
     world = World()
@@ -838,7 +838,7 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     link = own(raw_driver, K6)[I1M1]
     assert link.get("tlp") == after, link
     if with_ref:
-        assert got == [(gen, W, "red")], got
+        assert got == [(gen, W, "red")] * 2, got
         assert link.get("restricted_refs") == [f"red|{W}"], link
     else:
         assert got == sorted([(gen, OTX, first), (gen, OTX, "red")]), got
@@ -895,6 +895,13 @@ FACT_CASES: Dict[str, Any] = {
         W,
         "red",
     ),
+    "a fact lost beside a fact of its pulse (no report node)": lambda k: (
+        OTX,
+        _stated(k, "amber", OTX, (W,), "R"),
+        _stated(k, "red", OTX, (W,), "R"),
+        W,
+        "amber",
+    ),
 }
 RECORD_CASES: Dict[str, Any] = {
     "a record lost beside a fact": lambda k: ("misp", _stated(k, "amber"), LOST_FAMILY_RECORD, "misp", "red"),
@@ -907,12 +914,11 @@ RECORD_CASES: Dict[str, Any] = {
 )
 def test_a_skipped_entry_keeps_every_key_a_sibling_states_red(client, raw_driver, kind, case):
     """2026-12-21 (owner decision): whichever list holds the entry a read skips, every key a record or a fact of the
-    entry form on its edge states is asserted once more, red, unless it is a report ref of the edge's own feed (D3).
-    The start node's edge holds two entries that state one key of one pair; the red one is replaced by an entry not of
-    the entry form (*case*). Before, a skipped fact added nothing and a skipped record nothing for a fact's key, so the
-    link fell to the kept entry's level: amber, or open for a claim or a ThreatFox id at white. The feed's key a white
-    fact states stays open, as it was (0.4.2.3). No link is more open than it was; the model gives the same assertions,
-    and 18e finds no defect."""
+    entry form on its edge states is asserted once more, red. The start node's edge holds two entries that state one key
+    of one pair; the red one is replaced by an entry not of the entry form (*case*; ``D3``: the levels map forces the key
+    red too; ``no report node``: the feed's refs stay at the record's level, owner decision 2026-12-20). Before, a skipped fact added nothing and a skipped record nothing for a fact's key, so the link fell to the
+    kept entry's level: amber, or open for a claim or a ThreatFox id at white. The feed's key a white fact states stays
+    open, as it was (0.4.2.3). The model gives the same assertions, and 18e finds no defect."""
     feed, kept, lost, key, after = {**FACT_CASES, **RECORD_CASES}[case](kind)
     lists = ("facts", "corrupt_facts"), ("records", "corrupt")
 
@@ -925,7 +931,9 @@ def test_a_skipped_entry_keeps_every_key_a_sibling_states_red(client, raw_driver
     world = k6_world(edge_of(kept, lost)) if kind == K6 else lkn.pair_world("emotet", "turla")
     if kind != K6:
         world.nodes["m1"].edges.append(edge_of(kept, lost))
-    world.report(W, "white", ["501"], [])
+    bare = "no report node" in case
+    if not bare:
+        world.report(W, "white", ["501"], [])
     build(raw_driver, world)
     compile_(client, kind)
     pair = (start, "m1" if kind == K6 else "a1")
@@ -939,10 +947,10 @@ def test_a_skipped_entry_keeps_every_key_a_sibling_states_red(client, raw_driver
     model = mdl.k6(world, levels(client), _targets(world)) if kind == K6 else mdl.k5(world, levels(client), None)
     assert mdl.debug_bags(rows.values()) == mdl.model_bags(model)
     asserted = sorted(a["level"] for a in rows[pair]["assertions"] if a["key"] == key)
-    assert len(rows[pair]["assertions"]) == len(asserted) == (1 if "(D3)" in case else 2) and "red" in asserted
+    assert len(rows[pair]["assertions"]) == len(asserted) == (1 if bare else 2) and ("red" in asserted) is not bare
     compile_(client, kind)
     link = own(raw_driver, kind)[pair]
     assert link.get("tlp") == after, link
-    assert link.get("restricted_refs") == ([f"red|{key}"] if after else None), link
+    assert link.get("restricted_refs") == ([f"{after}|{key}"] if after else None), link
     check = lc.check_kind(client, kind, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
