@@ -303,6 +303,14 @@ def cypher_skipped_entries(rel: str, var: str, lists: Sequence[str] = LIST_NAMES
     return f"({' + '.join(counts)})"
 
 
+def cypher_skipped_of(prop: str, kept: str) -> str:
+    """Cypher integer (2026-12-21): how many entries of the stored list *prop* (a ``SOURCED_FROM`` edge's) are not among
+    *kept*, its entries of the entry form (``cypher_entries_of_form``): the count of ``cypher_skipped_entries`` for that
+    list, without a second match."""
+    size = f'CASE WHEN {prop} IS NULL THEN 0 WHEN valueType({prop}) STARTS WITH "LIST" THEN size({prop}) ELSE 1 END'
+    return f"({size} - size(coalesce({kept}, [])))"
+
+
 def encode(obj: Mapping[str, Any]) -> str:
     """The one text form of an entry (and of a prefix's object): sorted keys, compact separators, ASCII only. JSON
     escaping encodes every character (``|``, ``:``, quotes, backslashes, control and non-ASCII characters), so nothing

@@ -162,6 +162,53 @@ def test_k6_per_pass_reads_skip_a_malformed_entry(client, raw_driver):
     assert _counted(K6[0]) == before + 1
 
 
+def test_a_whole_graph_read_that_finds_nothing_still_counts_what_it_skipped(client, raw_driver, monkeypatch):
+    """2026-12-21: a read's rows carry the count of the entries it skipped, and a read without a result gives one row
+    with the count alone. On an empty graph the reads complete and count nothing. An indicator whose OTX edge states no
+    pair, no mark and no family holds one corrupt record and one corrupt fact: the marks and K6's read for a created
+    malware count both lists, the pair table and the family labels the records; no other statement of the pass counts
+    entries over the whole graph."""
+    sent: List[str] = []
+    real = client.run_strict
+
+    def spy(query, params=None, **kw):
+        sent.append(query)
+        return real(query, params, **kw)
+
+    monkeypatch.setattr(client, "run_strict", spy)
+
+    def reads(malware: str) -> Tuple[Dict[str, Any], List[str], float, float]:
+        before = _counted(K5[0]), _counted(K6[0])
+        k5, k6 = link_kinds.read_k5_params(client), link_kinds.read_k6_params(client)
+        k6_labels = _counted(K6[0]) - before[1]
+        assert k6["family_targets"] == {}
+        created = lc.Touched(created={"Malware": frozenset({malware})})
+        ids = link_kinds.k6_visit_lookup(client, created, k6)
+        assert _counted(K6[0]) - before[1] - k6_labels == 2 * k6_labels, "both lists"
+        return k5, ids, _counted(K5[0]) - before[0], k6_labels
+
+    k5, ids, k5_skipped, k6_skipped = reads("none")
+    assert (k5["k5_pairs"], k5["k5_several_refs"], ids, k5_skipped, k6_skipped) == ({}, [], [], 0, 0)
+    world = k57t.pair_world()
+    world.add("Indicator", "i1", edges=[k57t.otx(record("72", "white"))])
+    build(raw_driver, world)
+    _run(
+        raw_driver,
+        f"MATCH (n:{LABEL} {{uuid: 'i1'}})-[sf:SOURCED_FROM]->(:Source) "
+        "SET sf.record_tlps = sf.record_tlps + ['{bad'], sf.link_facts = ['{bad']",
+    )
+    (m1,) = _run(raw_driver, f"MATCH (m:Malware:{LABEL}) RETURN elementId(m) AS id")
+    k5, ids, k5_skipped, k6_skipped = reads(m1["id"])
+    assert (k5["k5_pairs"], k5["k5_several_refs"], ids, k5_skipped, k6_skipped) == ({}, [], [], 3, 1)
+    texts = {
+        link_kinds.INDICATOR_MARKED_RECORDS_QUERY,
+        link_kinds.PAIR_TABLE_QUERY,
+        link_kinds.FAMILY_LABELS_QUERY,
+        link_kinds.K6_CREATED_MALWARE_QUERY,
+    }
+    assert {q for q in sent if "malformed" in q} == texts, "the reads themselves count"
+
+
 @pytest.mark.parametrize("kind", ["K7", "K6"])
 def test_a_malformed_entry_of_a_start_node_is_skipped_by_the_compile_and_the_checks(client, raw_driver, kind, caplog):
     """Follow-up (b) in the batch statements: the generators parse the entries of the entry form only (the plan, the

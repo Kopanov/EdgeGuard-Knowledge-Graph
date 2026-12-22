@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from link_records import RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries
+from link_records import LINK_FACTS, RECORD_TLPS, cypher_entries_of_form, cypher_skipped_entries, cypher_skipped_of
 from link_tlp import OTX_FEED, cited_refs
 from node_identity import canonicalize_merge_key, is_placeholder_name
 from relationship_provenance import as_list, entry_key, ref_feed
@@ -176,23 +176,28 @@ def indicator_marked_records_query() -> str:
     """``INDICATOR_MARKED_RECORDS_QUERY`` (2026-12-19, S2c): the marks of the record entries of the entry form only
     (``link_records.cypher_entries_of_form``) and (owner decision) the OTX pulses of every Indicator OTX edge that holds
     an entry of another form, in either list, as marked. Both readers (the compiler's K5 and check 13b) read this one
-    statement."""
-    edge = f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
-    marks = "UNWIND coalesce(apoc.convert.fromJsonMap(t).sa, []) AS pid RETURN i, pid"
-    tail = (
-        'WITH i, trim(pid) AS pid WHERE pid <> "" '
-        "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators"
+    statement. 2026-12-21: one scan of the edges, each list matched once, with a third column: ``malformed``, the
+    entries of another form it skipped."""
+    marks = (
+        'reduce(_cm = [], t IN [t IN coalesce(kept, []) WHERE t CONTAINS "sa"] '
+        "| _cm + coalesce(apoc.convert.fromJsonMap(t).sa, []))"
     )
-    corrupt = (
-        f"{edge}WHERE {cypher_skipped_entries('sf', '_ce')} > 0 "
-        f"UNWIND {as_list('sf.source_refs')} AS ref WITH i, toString(ref) AS ref "
-        f'WHERE ref STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
-        f'RETURN i, substring(ref, size("{OTX_REPORT_REF_PREFIX}")) AS pid'
+    listed = as_list("sf.source_refs")
+    refs = (
+        f'[ref IN {listed} WHERE toString(ref) STARTS WITH "{OTX_REPORT_REF_PREFIX}" '
+        f'| substring(toString(ref), size("{OTX_REPORT_REF_PREFIX}"))]'
     )
     return (
-        f"CALL () {{ {edge}WHERE sf.record_tlps IS NOT NULL "
-        f"UNWIND {cypher_entries_of_form('sf.record_tlps', '_ck', RECORD_TLPS)} AS t {marks} "
-        f"UNION {corrupt} }} {tail}"
+        f'MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {{source_id: "{OTX_FEED}"}}) '
+        f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_ck', RECORD_TLPS)} AS kept "
+        f"WITH i, sf, kept, {cypher_skipped_of('sf.record_tlps', 'kept')} + "
+        f"{cypher_skipped_entries('sf', '_ce', (LINK_FACTS,))} AS bad "
+        f"WITH i, bad, {marks} + CASE WHEN bad > 0 THEN {refs} ELSE [] END AS pids "
+        "WITH sum(bad) AS malformed, collect(CASE WHEN size(pids) > 0 THEN {i: elementId(i), pids: pids} END) AS edges "
+        "CALL (edges) { UNWIND edges AS edge UNWIND edge.pids AS pid "
+        'WITH edge.i AS i, trim(pid) AS pid WHERE pid <> "" '
+        "RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators } "
+        "RETURN pulses, indicators, malformed"
     )
 
 

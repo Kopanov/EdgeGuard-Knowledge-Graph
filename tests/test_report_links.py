@@ -464,8 +464,8 @@ def test_t5_8_the_mirror_uses_step_9b_s_pattern_names_and_placeholders():
     assert 'WHERE _k6b_name <> "" AND NOT _k6b_name IN $placeholders ' in body
     assert "MATCH (e:Malware {name: _k6b_name}) " in body
     assert "aliases" not in body.split("MATCH (e:Malware {name: _k6b_name})")[1]
-    # No rows, but the count of the entries not of the entry form (an aggregate: one row on Neo4j, whatever it reads;
-    # a read without its row fails the plan pass, 0.8).
+    # No label: one row with the count of the entries not of the entry form (a read of the entries gives a row on Neo4j,
+    # whatever it finds; without one it fails the plan pass, 0.8).
     reads = MagicMock(side_effect=lambda query, params=None: [{"malformed": 0}] if " AS malformed" in query else [])
     values = lk.read_k6_params(MagicMock(run_strict=reads))
     assert values["placeholders"] == sorted(_REJECTED_PLACEHOLDER_NAMES)

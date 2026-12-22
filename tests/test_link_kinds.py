@@ -209,37 +209,37 @@ def test_the_marks_read_counts_a_corrupt_edge_s_pulses_as_marked():
     OTX pulses of every Indicator OTX edge holding an entry of another form, in either list (whether or not APOC could
     parse it). One statement for both readers (K5 and check 13b); no plain read without the filter."""
     q = cta.INDICATOR_MARKED_RECORDS_QUERY
-    assert " UNION " in q and not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
+    assert not hasattr(cta, "INDICATOR_MARKED_RECORDS_TOLERANT_QUERY")
     assert link_records.cypher_entries_of_form("sf.record_tlps", "_ck", link_records.RECORD_TLPS) in q
-    assert f"WHERE {link_records.cypher_skipped_entries('sf', '_ce')} > 0 " in q, "record_tlps and link_facts"
+    facts = link_records.cypher_skipped_entries("sf", "_ce", (link_records.LINK_FACTS,))
+    skipped = f"{link_records.cypher_skipped_of('sf.record_tlps', 'kept')} + {facts} AS bad "
+    assert skipped in q, "record_tlps and link_facts"
     assert "sf.source_refs" in q
     assert "'" not in q and "\\" not in q
-    assert q.endswith("RETURN collect(DISTINCT pid) AS pulses, count(DISTINCT i) AS indicators")
+    assert q.count("SOURCED_FROM") == 1, "one scan of the edges (2026-12-21)"
+    assert q.endswith("RETURN pulses, indicators, malformed")
 
 
 class _Client:
-    """Answers the per-run reads of K5 from canned rows."""
+    """Answers the per-run reads of K5 from canned rows; the marks and the pair table skipped *malformed* entries."""
 
-    def __init__(self, fail: str = "") -> None:
-        self.fail = fail
+    def __init__(self, fail: str = "", malformed: int = 0) -> None:
+        self.fail, self.malformed = fail, malformed
         self.sent: List[str] = []
 
     def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
         self.sent.append(query)
         if self.fail and self.fail in query:
             raise RuntimeError("read failed")
-        if query.endswith("AS malformed"):
-            assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
-            return [{"malformed": 0}]
         if query == cta.REPORT_ACTORS_QUERY:
             return [{"reports": [{"pid": "p1", "names": ["one", "two"]}], "pulses": 3}]
         if query == cta.INDICATOR_MARKED_RECORDS_QUERY:
             assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
-            return [{"pulses": ["p2"], "indicators": 1}]
+            return [{"pulses": ["p2"], "indicators": 1, "malformed": self.malformed}]
         if query == lk.PAIR_TABLE_QUERY:
             assert params["several"] == ["p1", "p2"] and params["entry_sep"] == link_records.ENTRY_SEPARATOR
             row = {"malware": "m", "actor": "a", "pid": None, "rec": "9/1", "e": "72", "l": "white", "r": []}
-            return [{**row, "x": False, "has_report": False, "report_events": []}]
+            return [{**row, "x": False, "has_report": False, "report_events": [], "malformed": self.malformed}]
         return []
 
 
@@ -249,8 +249,44 @@ def test_read_k5_params_reads_once_and_maps_the_pair_table(monkeypatch):
     out = lk.read_k5_params(client)
     assert out["k5_several_refs"] == ["alienvault_otx:p1", "alienvault_otx:p2"]
     assert list(out["k5_pairs"]) == ["m"] and out["k5_pairs"]["m"][0]["a"] == "a"
-    # 2026-12-19 (S2c): the marks and the pair table each count the entries they skipped.
-    assert len(client.sent) == 6 and lk.PAIR_TABLE_QUERY in client.sent
+    assert client.sent == [
+        cta.REPORT_ACTORS_QUERY,
+        cta.INDICATOR_MARKED_RECORDS_QUERY,
+        lk.CYPHER_FOLDED_FAMILIES_READ,
+        lk.PAIR_TABLE_QUERY,
+    ], "no statement only counts the skipped entries (2026-12-21)"
+
+
+def _counted(read: str) -> float:
+    import metrics_server
+
+    return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", {"read": read}) or 0.0
+
+
+def test_each_whole_graph_read_notes_the_entries_it_skipped_from_its_own_rows(monkeypatch, caplog):
+    """2026-12-21: a read's rows carry the count of the entries it skipped (``malformed``); the marks and the pair table
+    each note theirs, as when a statement of its own counted them: one line and the metric per read."""
+    monkeypatch.setattr(lk, "_actor_reference", lambda: None)
+    before = {read: _counted(read) for read in (lk.K5[0], lk.K6[0])}
+    with caplog.at_level("WARNING", logger="link_tlp"):
+        lk.read_k5_params(_Client(malformed=3))
+        lk.read_k6_params(_K6Client(malformed=2))
+    assert {read: _counted(read) - n for read, n in before.items()} == {lk.K5[0]: 6, lk.K6[0]: 2}
+    assert [r.getMessage() for r in caplog.records if r.name == "link_tlp"] == [
+        f"[LINK-ENTRIES-MALFORMED] {kind[0]}: {n} record or fact entries skipped (not of the entry form)"
+        for kind, n in ((lk.K5, 3), (lk.K5, 3), (lk.K6, 2))
+    ]
+
+
+@pytest.mark.parametrize("query", ["INDICATOR_MARKED_RECORDS_QUERY", "PAIR_TABLE_QUERY", "FAMILY_LABELS_QUERY"])
+def test_a_whole_graph_read_without_a_row_is_a_failed_read(monkeypatch, query):
+    """0.8: the read gives a row with its count whatever it finds, so an answer without one is no empty input."""
+    monkeypatch.setattr(lk, "_actor_reference", lambda: None)
+    client = _Client() if query != "FAMILY_LABELS_QUERY" else _K6Client()
+    real = client.run_strict
+    monkeypatch.setattr(client, "run_strict", lambda q, p=None: [] if q == getattr(lk, query) else real(q, p))
+    with pytest.raises(RuntimeError, match="no row"):
+        (lk.read_k5_params if query != "FAMILY_LABELS_QUERY" else lk.read_k6_params)(client)
 
 
 def test_a_k5_batch_gets_the_pair_rows_of_its_own_malware_only():
@@ -378,21 +414,20 @@ def test_the_compile_passes_the_type_and_the_feeds_without_report_nodes():
 
 
 class _K6Client:
-    """Answers the per-run reads of K6 from canned rows."""
+    """Answers the per-run reads of K6 from canned rows; the labels read skipped *malformed* entries."""
 
-    def __init__(self, fail: str = "") -> None:
-        self.fail = fail
+    def __init__(self, fail: str = "", malformed: int = 0) -> None:
+        self.fail, self.malformed = fail, malformed
         self.sent: List[str] = []
 
     def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
         self.sent.append(query)
         if self.fail and self.fail in query:
             raise RuntimeError("read failed")
-        if query.endswith("AS malformed"):
-            return [{"malformed": 0}]
         if query == lk.FAMILY_LABELS_QUERY:
             assert {k: params[k] for k in link_records.ENTRY_PARAMS} == link_records.ENTRY_PARAMS
-            return [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
+            rows = [{"family": "SalatStealer", "records": 2}, {"family": "Unknown malware", "records": 1}]
+            return [{**r, "malformed": self.malformed} for r in rows]
         if query == lk.CYPHER_MALWARE_NAMES_READ:
             return [{"name": "salat stealer", "aliases": [], "source": ["alienvault_otx"], "mitre_id": None}]
         if query == lk.REPORT_EVENTS_QUERY:
@@ -411,7 +446,12 @@ def test_read_k6_params_resolves_the_record_labels_once(monkeypatch):
     assert out["k6_report_events"] == {"alienvault_otx:p1": ["501"], "cisa_ics:ICSA-1": []}
     assert out["software_id_suffix"] and "unknown" in out["placeholders"] and out["folded_families"] == {}
     assert set(out) == set(lk.K6_PARAMS)
-    assert len(client.sent) == 5, "each read once per pass, and the labels' skipped entries counted"
+    assert client.sent == [
+        lk.FAMILY_LABELS_QUERY,
+        lk.CYPHER_MALWARE_NAMES_READ,
+        lk.CYPHER_FOLDED_FAMILIES_READ,
+        lk.REPORT_EVENTS_QUERY,
+    ], "each read once per pass, and none only counts the skipped entries (2026-12-21)"
     assert "record_tlps" in lk.FAMILY_LABELS_QUERY and "malware_family" not in lk.FAMILY_LABELS_QUERY
     assert "'" not in lk.FAMILY_LABELS_QUERY + lk.REPORT_EVENTS_QUERY
 

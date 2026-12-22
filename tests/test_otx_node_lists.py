@@ -383,9 +383,9 @@ class TestReportActorsQuery:
                         {"reports": [{"pid": "pid-amber-0d1e", "names": ["turla", "gamaredon group"]}], "pulses": 3}
                     ]
                 if query == lk.INDICATOR_MARKED_RECORDS_QUERY:
-                    return [{"pulses": [], "indicators": 0}]
-                if query.endswith("AS malformed"):
-                    return [{"malformed": 0}]
+                    return [{"pulses": [], "indicators": 0, "malformed": 0}]
+                if query == lk.PAIR_TABLE_QUERY:
+                    return [{"malware": None, "malformed": 0}]
                 return []
 
         with caplog.at_level(logging.DEBUG):

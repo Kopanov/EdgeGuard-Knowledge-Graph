@@ -69,7 +69,7 @@ Every fragment uses double quotes only. Logs print counts only.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import link_compiler as lc
 import link_tlp
@@ -98,6 +98,7 @@ from link_records import (
     cypher_entry_closed,
     cypher_entry_of_form,
     cypher_skipped_entries,
+    cypher_skipped_of,
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import is_report_ref, level_ord, native_as_list
@@ -528,12 +529,19 @@ def _otx_refs(node: str, p: str) -> str:
 def pair_table_query() -> str:
     """``PAIR_TABLE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c), and per
     row ``skipped``: whether the carrying indicator's OTX edge holds an entry of another form, in either list (``_skips``;
-    owner decision: g2d asserts a pair without a pulse id of such an edge once more, red)."""
+    owner decision: g2d asserts a pair without a pulse id of such an edge once more, red). 2026-12-21: every row carries
+    ``malformed``, the ``record_tlps`` entries of another form the read skipped; one row without a pair when there is
+    none."""
     return (
         "MATCH (i:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.record_tlps IS NOT NULL "
         f"WITH i, sf, {cypher_entries_of_form('sf.record_tlps', '_pe', RECORD_TLPS)} AS kept "
-        f"WITH i, kept, {_skips('sf', 'kept', RECORD_TLPS, '_ps')} AS skipped "
-        "UNWIND kept AS t WITH i, skipped, apoc.convert.fromJsonMap(t) AS rec "
+        f"WITH {cypher_skipped_of('sf.record_tlps', 'kept')} AS bad, "
+        'CASE WHEN any(t IN kept WHERE t CONTAINS "pp") THEN {i: elementId(i), '
+        f"skipped: {_skips('sf', 'kept', RECORD_TLPS, '_ps')}, "
+        'recs: [t IN kept WHERE t CONTAINS "pp"]} END AS edge '
+        "WITH sum(bad) AS malformed, collect(edge) AS edges "
+        "OPTIONAL CALL (edges) { UNWIND edges AS edge UNWIND edge.recs AS t "
+        "WITH edge.i AS i, edge.skipped AS skipped, apoc.convert.fromJsonMap(t) AS rec "
         "UNWIND coalesce(rec.pp, []) AS pair "
         'WITH i, skipped, rec, split(pair, "::") AS parts WHERE size(parts) IN [2, 3] '
         "WITH i, skipped, rec, toLower(trim(parts[0])) AS family, toLower(trim(parts[1])) AS aname, "
@@ -552,12 +560,13 @@ def pair_table_query() -> str:
         + "] ELSE [] END AS shared "
         "WHERE pid IS NOT NULL OR size(shared) = 0 OR any(p IN shared WHERE NOT p IN $several) "
         "OPTIONAL MATCH (rp:ThreatReport {record_ref: $prefix + pid}) "
-        "RETURN elementId(m) AS malware, elementId(a) AS actor, elementId(i) AS indicator, pid, rec.a AS rec, "
+        "RETURN elementId(m) AS malware, elementId(a) AS actor, i AS indicator, pid, rec.a AS rec, "
         "rec.e AS e, rec.l AS l, rec.r AS r, "
         f"{cypher_entry_closed('rec')} AS x, rp IS NOT NULL AS has_report, "
         "CASE WHEN rp IS NULL THEN [] ELSE [v IN "
         + native_as_list("rp.misp_event_ids")
-        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped"
+        + " WHERE v IS NOT NULL | toString(v)] END AS report_events, skipped } "
+        "RETURN malware, actor, indicator, pid, rec, e, l, r, x, has_report, report_events, skipped, malformed"
     )
 
 
@@ -579,24 +588,20 @@ def _one_row(client: Any, query: str, params: Dict[str, Any], what: str) -> Dict
     return dict(rows[0])
 
 
-def malformed_count_query(label: str, lists: Tuple[str, ...], feed: Optional[str] = None) -> str:
-    """The entries of *lists* (``record_tlps``, ``link_facts``) on the item edges of *label* (to *feed*'s ``Source``
-    only, when given) that are not of the entry form (``cypher_skipped_entries``): one row, ``malformed``."""
-    source = f'(:Source {{source_id: "{feed}"}})' if feed else "(:Source)"
-    return f"MATCH (:{label})-[sf:SOURCED_FROM]->{source} RETURN sum({cypher_skipped_entries('sf', '_mc', lists)}) AS malformed"
-
-
-def entry_rows(client: Any, read: str, query: str, params: Dict[str, Any], count: str) -> List[Dict[str, Any]]:
+def entry_rows(client: Any, read: str, query: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The rows of a whole-graph read of a kind's inputs (2026-12-19, S2c, follow-up b): *query* over the entries of
-    the entry form only (``cypher_entries_of_form``), and *count*, the entries of another form it skipped (when there
-    are any, a WARNING ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric, ``link_tlp.note_malformed_entries``). An
+    the entry form only (``cypher_entries_of_form``). Every row's ``malformed`` is the entries of another form the read
+    skipped (2026-12-21: counted by the read itself, no longer by a second scan of the graph); when there are any, a
+    WARNING ``[LINK-ENTRIES-MALFORMED] <read>`` and the metric (``link_tlp.note_malformed_entries``). An
     entry is corrupt exactly when it is not of that form, whether or not APOC could parse it, so the read never
-    depends on which entries are corrupt elsewhere. Any error is raised: the plan pass fails (0.8). The refs of the
+    depends on which entries are corrupt elsewhere. Any error is raised, an answer without a row included (a read that
+    finds nothing gives one row with its count): the plan pass fails (0.8). The refs of the
     skipped entries' edges read red (``link_tlp.MALFORMED_REF_LEVEL``, owner decision 2026-12-19) through the levels
     map, which skips them the same way."""
-    entry_params = {**params, **ENTRY_PARAMS}
-    rows = lc._run(client, query, entry_params)
-    skipped = int(_one_row(client, count, entry_params, f"{read}: malformed entries").get("malformed") or 0)
+    rows = lc._run(client, query, {**params, **ENTRY_PARAMS})
+    if not rows:
+        raise RuntimeError(f"{read}: no row")
+    skipped = int(rows[0].get("malformed") or 0)
     if skipped:
         link_tlp.note_malformed_entries(read, skipped)
     return rows
@@ -613,19 +618,9 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
     plan-pass failure, 0.8)."""
     reference = _actor_reference()
     reports = _one_row(client, REPORT_ACTORS_QUERY, {}, "the actors' pulses")
-    otx_entries = malformed_count_query("Indicator", (RECORD_TLPS,), OTX)
-    # The marks read parses the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
+    # The marks read reads the edges' link_facts too (2026-12-19, S2c, owner decision: an Indicator OTX edge with an
     # entry not of the entry form counts its pulses as naming several actors).
-    marked_rows = entry_rows(
-        client,
-        K5[0],
-        INDICATOR_MARKED_RECORDS_QUERY,
-        {},
-        malformed_count_query("Indicator", LIST_NAMES, OTX),
-    )
-    if len(marked_rows) != 1:
-        raise RuntimeError("the several-actor marks: no row")
-    marked = dict(marked_rows[0])
+    marked = dict(entry_rows(client, K5[0], INDICATOR_MARKED_RECORDS_QUERY, {})[0])
     several = several_actor_reports(reports.get("reports") or [], marked.get("pulses") or [], reference)
     folded = folded_family_names(
         dict(r) for r in lc._run(client, CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": _MITRE_SOURCE_ID})
@@ -643,7 +638,6 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": folded,
         },
-        otx_entries,
     )
     pairs: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
@@ -1031,12 +1025,18 @@ K6_FACTS = lc.Generator(
 # broad R ref's events, 0.5.4). The labels are read from the entries that hold an ``mf`` key (a coarse text filter
 # first, then the parse).
 def family_labels_query() -> str:
-    """``FAMILY_LABELS_QUERY``: the entries of the entry form only (``cypher_entry_of_form``; 2026-12-19, S2c)."""
+    """``FAMILY_LABELS_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c).
+    2026-12-21: every row carries ``malformed``, the entries of another form on the edges it read; one row without a
+    label when there is none."""
     return (
         "MATCH (:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL "
-        f'UNWIND [t IN sf.record_tlps WHERE t CONTAINS "mf" AND {cypher_entry_of_form("t", "_fl", RECORD_TLPS)}] AS t '
-        "WITH apoc.convert.fromJsonMap(t).mf AS family WHERE family IS NOT NULL "
-        "RETURN family, count(*) AS records"
+        f"WITH sf, {cypher_entries_of_form('sf.record_tlps', '_fl', RECORD_TLPS)} AS kept "
+        f"WITH {cypher_skipped_of('sf.record_tlps', 'kept')} AS bad, "
+        '[t IN kept WHERE t CONTAINS "mf" | apoc.convert.fromJsonMap(t).mf] AS families '
+        "WITH sum(bad) AS malformed, collect(CASE WHEN size(families) > 0 THEN families END) AS edges "
+        "OPTIONAL CALL (edges) { UNWIND edges AS families UNWIND families AS family "
+        "WITH family WHERE family IS NOT NULL RETURN family, count(*) AS records } "
+        "RETURN family, records, malformed"
     )
 
 
@@ -1056,14 +1056,8 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
     ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
     plan-pass failure, 0.8)."""
-    rows = entry_rows(
-        client,
-        K6[0],
-        FAMILY_LABELS_QUERY,
-        {},
-        malformed_count_query("Indicator", (RECORD_TLPS,)),
-    )
-    labels = {str(r.get("family")): r.get("records") for r in rows}
+    rows = entry_rows(client, K6[0], FAMILY_LABELS_QUERY, {})
+    labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
     resolution = resolve_feed_families(list(labels), nodes)
     folded = folded_family_names(
@@ -1097,19 +1091,24 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
 # to one of their names (``$labels``, from ``$family_targets``), a record whose pulse families (``pf``) name one by a
 # name variant, a fact that names one by its name or an alias.
 def k6_created_malware_query() -> str:
-    """``K6_CREATED_MALWARE_QUERY``: the entries of the entry form only (``cypher_entry_of_form``; 2026-12-19, S2c)."""
+    """``K6_CREATED_MALWARE_QUERY``: the entries of the entry form only (``cypher_entries_of_form``; 2026-12-19, S2c).
+    2026-12-21: every row carries ``malformed``, the entries of another form on the edges it read, in both lists; one
+    row without an id when there is none."""
     return (
         "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source) WHERE sf.record_tlps IS NOT NULL OR sf.link_facts IS NOT NULL "
-        'WITH n, [x IN coalesce(sf.record_tlps, []) WHERE (x CONTAINS "mf" OR x CONTAINS "pf") AND '
-        + cypher_entry_of_form("x", "_cm", RECORD_TLPS)
-        + " | apoc.convert.fromJsonMap(x)] AS recs, [x IN coalesce(sf.link_facts, []) WHERE "
-        + cypher_entry_of_form("x", "_cm", LINK_FACTS)
-        + " | apoc.convert.fromJsonMap(x)] AS facts "
-        "WHERE any(r IN recs WHERE r.mf IN $labels OR any(fam IN coalesce(r.pf, []) WHERE any(v IN "
+        f"WITH n, sf, {cypher_entries_of_form('sf.record_tlps', '_cm', RECORD_TLPS)} AS kept_recs, "
+        f"{cypher_entries_of_form('sf.link_facts', '_cf', LINK_FACTS)} AS kept_facts "
+        f"WITH n, {cypher_skipped_of('sf.record_tlps', 'kept_recs')} + "
+        f"{cypher_skipped_of('sf.link_facts', 'kept_facts')} AS bad, "
+        '[x IN coalesce(kept_recs, []) WHERE x CONTAINS "mf" OR x CONTAINS "pf" | apoc.convert.fromJsonMap(x)] '
+        "AS recs, [x IN coalesce(kept_facts, []) | apoc.convert.fromJsonMap(x)] AS facts "
+        "WITH bad, CASE WHEN any(r IN recs WHERE r.mf IN $labels OR any(fam IN coalesce(r.pf, []) WHERE any(v IN "
         + cypher_family_name_variants("toLower(trim(fam))")
         + " WHERE v IN $names))) "
         'OR any(f IN facts WHERE f.t = $link_type AND f.to = "Malware" AND f.k IN $fact_names) '
-        "RETURN DISTINCT elementId(n) AS id"
+        "THEN elementId(n) END AS id "
+        "WITH sum(bad) AS malformed, collect(DISTINCT id) AS ids "
+        "UNWIND CASE WHEN size(ids) = 0 THEN [null] ELSE ids END AS id RETURN id, malformed"
     )
 
 
@@ -1151,7 +1150,6 @@ def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[s
             "software_id_suffix": values.get("software_id_suffix", CYPHER_SOFTWARE_ID_SUFFIX),
             "folded_families": values.get("folded_families") or {},
         },
-        malformed_count_query("Indicator", LIST_NAMES),
     )
     return [str(r["id"]) for r in rows if r.get("id")]
 
