@@ -23,7 +23,9 @@ S2c review). The snapshots of every pass hold I-snap-1 (a link is its pre-pass v
 form of its pre-pass value), I-snap-2 after a failure (no link more open than fresh) and I-snap-3 in the sync window (a
 link more open than fresh starts at a node of the settle's visit set, and the visit set holds every start node whose
 item edge the run wrote: golden case GC-OB-window). After a clean settle the links of the visited nodes are the fresh
-value, and no link anywhere is more open than fresh (the pairs a partner link holds left out).
+value, and no link anywhere is more open than fresh (the pairs a partner link holds left out). 2026-12-22: while no pass
+has failed since the last build, every K7 link is fresh after a clean settle, visited or not, and most scenarios draw an
+indicator that cites a report which names a CVE and does not list it (``cited_report``).
 The scenario ends with a clean build (share 1, no fault). Then: every own link equals the fresh value (hard, every
 field but times); the fresh value equals the Python model (``link_kinds_model`` and ``link_tlp.derive``: Cypher equals
 Python); a second build writes nothing; and a fresh graph of the final world, built once, equals the incremental one
@@ -333,8 +335,8 @@ def _write_step(driver, world: World, step: Step) -> None:
             if rp is None:
                 continue
             session.run(
-                f"MERGE (r:ThreatReport:{LABEL} {{record_ref: $ref}}) SET r.tlp = $tlp, r.misp_event_ids = $ev "
-                'WITH r OPTIONAL MATCH (r)-[x]->() WHERE type(x) STARTS WITH "REPORTS_" DELETE x',
+                f"MERGE (r:ThreatReport:{LABEL} {{record_ref: $ref}}) SET r.tlp = $tlp, r.misp_event_ids = $ev, "
+                'r.edgeguard_managed = true WITH r OPTIONAL MATCH (r)-[x]->() WHERE type(x) STARTS WITH "REPORTS_" DELETE x',
                 ref=ref,
                 tlp=rp.tlp,
                 ev=rp.events,
@@ -440,6 +442,15 @@ def _fault(rng: random.Random, names: Tuple[str, ...], counts: Dict[str, int]) -
 # S2-T5
 # --------------------------------------------------------------------------- #
 
+# Per scenario, the levels the pairs of an indicator its report let go of read at (``cited_report``, 2026-12-22).
+LET_GO: Dict[int, Set[str]] = {}
+
+
+def _note_let_go(n: int, world: World, client) -> None:
+    levels = mdl.Levels.of(client.read_link_levels())
+    held = {x["level"] for xs in mdl.k7(world, levels).values() for x in xs if x["g"] == "cited_report"}
+    LET_GO.setdefault(n, set()).update(held)
+
 
 @pytest.mark.parametrize("n", range(SCENARIOS))
 def test_s2_t5_model(client, raw_driver, monkeypatch, n):
@@ -449,6 +460,7 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     mdl.write_world(raw_driver, world, LABEL)
     assert all(r.ok for r in hist.build(client)), "the first build"
     counts: Dict[str, int] = {}
+    exact = True  # every pass since the last whole build succeeded, and no partner link waits for a build
     for _ in range(rng.randint(3, 6)):
         step = Step()
         run_start = lc.read_run_start(client)
@@ -484,6 +496,11 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
             assert hist.settled(after, fresh, starts) == [], "the settle gives the build's values"
             # Anywhere, not only on the visit set (2026-12-19, S2c review): a start node the visit set misses fails.
             assert hist.snap2(after, fresh, held) == [], "no link more open than fresh after a clean settle"
+            if exact:
+                # 2026-12-22: K7 has no change the settle misses: every link of the kind is fresh, visited or not.
+                assert hist.differing({K7: after[K7]}, {K7: fresh[K7]}) == {}, "the settle gives the build's K7"
+        exact = exact and result.ok
+        _note_let_go(n, world, client)
         if rng.random() < 0.5:
             continue
         # A build, with a partner link added before it at random. A raising generator only after a clean settle with
@@ -504,6 +521,7 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
             expected = fault is not None or _refused_without_reports(world, results)
             assert expected, "only an injected fault or a feed without a report node fails the build"
             assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
+        exact = all(r.ok for r in results)
     # The clean pass: share 1, no fault. Hard equality with fresh; Cypher equals Python; a second build writes 0. A
     # history that ends without a report node gets one back first: until then the build keeps the lost links, closed.
     if not world.reports:
@@ -530,6 +548,17 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     assert all(r.ok for r in hist.build(client)), "the fresh build"
     assert hist.differing(hist.own_links(raw_driver), incremental) == {}, "incremental equals fresh"
     assert sum(len(v) for v in incremental.values()) > 0, "the scenario links something"
+
+
+def test_the_model_scenarios_drew_indicators_their_report_let_go_of():
+    """After the scenarios (file order): the K7 rule of 2026-12-22 was exercised in at least half of them; in enough
+    scenarios (the random entries not of the form close most of these links) both open and closed."""
+    if not LET_GO:
+        pytest.skip("no scenario ran")
+    assert sum(1 for levels in LET_GO.values() if levels) * 2 >= len(LET_GO), LET_GO
+    drawn = set().union(*LET_GO.values())
+    print(f"K7: {len(LET_GO)} scenarios, levels of the links of an indicator its report let go of: {sorted(drawn)}")
+    assert len(LET_GO) < 40 or (drawn & link_tlp.PUBLIC_TLP and drawn - link_tlp.PUBLIC_TLP), drawn
 
 
 # --------------------------------------------------------------------------- #

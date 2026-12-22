@@ -199,7 +199,8 @@ def write_world(driver, world: World, label: str) -> None:
                 ).consume()
         for rp in world.reports.values():
             session.run(
-                f"CREATE (r:ThreatReport:{label}) SET r.record_ref = $ref, r.tlp = $tlp, r.misp_event_ids = $ev",
+                f"CREATE (r:ThreatReport:{label}) SET r.record_ref = $ref, r.tlp = $tlp, r.misp_event_ids = $ev, "
+                "r.edgeguard_managed = true",
                 ref=rp.ref,
                 tlp=rp.tlp,
                 ev=rp.events,
@@ -281,7 +282,8 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
     """The records of *node*'s item edges (0.2.4: a pre-S1 edge as one record per ref at its level, null as amber).
     2026-12-19 (S2c): an edge with an entry the compiler skips (``skips_entries``) gives one more record, closed, at
     ``link_tlp.MALFORMED_REF_LEVEL``, with the edge's refs (``edge_refs``), no event and no family. 2026-12-21 (owner
-    decision): ``b`` says of each of its records that their edge holds one (``asserted``)."""
+    decision): ``b`` says of each of its records that their edge holds one (``asserted``). 2026-12-22: ``states`` is
+    false on that one more record only (it states no pair: ``cited_report``)."""
     out: List[Dict[str, Any]] = []
     for e in node.edges:
         if feed is not None and e.feed != feed:
@@ -292,14 +294,15 @@ def records_of(node: Node, feed: Optional[str] = None) -> List[Dict[str, Any]]:
                 closed = link_records.is_closed_entry(x)
                 out.append({"l": x["l"].strip().lower(), "r": sorted(set(x.get("r") or [])), "x": closed})
                 out[-1].update(es=[str(x["e"])], f=e.feed, mf=x.get("mf"), pf=sorted(set(x.get("pf") or [])), b=lost)
+                out[-1]["states"] = True
         elif e.facts is None and not e.corrupt_facts:
             level = e.tlp if e.tlp is not None else link_tlp.UNKNOWN_TLP_GATES_AS
             for ref in e.refs or [None]:
                 out.append({"l": level, "r": [ref] if ref else [], "x": False, "es": list(e.events)})
-                out[-1].update(f=e.feed, mf=None, pf=[], b=False)
+                out[-1].update(f=e.feed, mf=None, pf=[], b=False, states=True)
         if lost:
             out.append({"l": link_tlp.MALFORMED_REF_LEVEL, "r": sorted(set(edge_refs(e))), "x": True, "es": []})
-            out[-1].update(f=e.feed, mf=None, pf=[], b=True)
+            out[-1].update(f=e.feed, mf=None, pf=[], b=True, states=False)
     return out
 
 
@@ -565,8 +568,39 @@ def k5(world: World, levels: Levels, reference: Any) -> Dict[Pair, List[Dict[str
     return {pair: kept for pair, xs in out.items() if (kept := settled_doubt(xs, doubtful))}
 
 
+# --------------------------------------------------------------------------- #
+# K7: the report join and the reports that no longer list the indicator
+# --------------------------------------------------------------------------- #
+
+K7 = ("INDICATES", "Indicator", "CVE")
+
+
+def cited_report(world: World, levels: Levels, joined: Iterable[Pair]) -> Dict[Pair, List[Dict[str, Any]]]:
+    """cited_report (2026-12-22, owner decision): per OTX report that names a CVE and does not list the indicator while a
+    record of the indicator's OTX edge cites it, one R assertion of the pair, unless a report joins it (*joined*): the
+    level and the events are the report join's, ``stated`` false."""
+    skip = set(joined)
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for rp in world.reports.values():
+        if not rp.ref.startswith(link_tlp.OTX_REF_PREFIX):
+            continue
+        for ind in world.of("Indicator"):
+            if ind.uuid in rp.links or not any(c["states"] and rp.ref in c["r"] for c in records_of(ind, OTX)):
+                continue
+            for cve in (world.nodes[u] for u in rp.links if world.nodes[u].label == "CVE"):
+                if (ind.uuid, cve.uuid) in skip:
+                    continue
+                m = ord_of(levels.link_levels.get(rp.ref, "white"))
+                carriers = [c for c in records_of(ind) + records_of(cve) if rp.ref in c["r"]]
+                level = max([m] + [levels.raised(c, rp.ref, m) for c in carriers])
+                _add(out, ind.uuid, cve.uuid, _a("cited_report", "R", rp.ref, level, map(str, rp.events), False))
+    return out
+
+
 def k7(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
-    return report_join(world, ("INDICATES", "Indicator", "CVE"), levels)
+    """The two generators never state one pair: a pair a report joins gets nothing from ``cited_report``."""
+    joined = report_join(world, K7, levels)
+    return {**joined, **cited_report(world, levels, joined)}
 
 
 # --------------------------------------------------------------------------- #

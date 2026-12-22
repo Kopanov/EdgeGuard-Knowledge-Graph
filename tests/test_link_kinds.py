@@ -65,11 +65,11 @@ def test_s2b_registers_k5_k6_and_k7_with_their_generators():
     assert [k.kind for k in lc.registered_kinds()] == KINDS, "in the build's kind order (0.10)"
     assert [g.gid for g in lc.get_kind(lk.K5).generators] == ["report_join", "g2d", "facts"]
     assert [g.gid for g in lc.get_kind(lk.K6).generators] == ["report_join", "g9", "g9b", "facts"]
-    assert [g.gid for g in lc.get_kind(lk.K7).generators] == ["report_join"]
+    assert [g.gid for g in lc.get_kind(lk.K7).generators] == ["report_join", "cited_report"]
     assert {lc.get_kind(k).batch for k in KINDS} == {lc.REPORT_JOIN_BATCH_SIZE}
     assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
     assert lc.get_kind(lk.K6).params == lk.K6_PARAMS and lc.get_kind(lk.K6).read_params is lk.read_k6_params
-    assert lc.get_kind(lk.K7).params == () and lc.get_kind(lk.K7).read_params is None
+    assert lc.get_kind(lk.K7).params == lk.K7_PARAMS and lc.get_kind(lk.K7).read_params is lk.read_k7_params
     assert all(k in link_tlp.STATING_JOIN for k in KINDS)
 
 
@@ -154,6 +154,32 @@ def test_the_reader_declarations_of_0_5_10():
     k7 = decl(lk.K7, "report_join")
     assert k7["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)" and k7["Indicator"].path == ""
     assert k7["CVE"].path == "(t)<-[:REPORTS_CVE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)"
+    cited = decl(lk.K7, "cited_report")
+    assert cited["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)" and cited["ThreatReport"].lookup
+    assert cited["Indicator"].path == "" and cited["CVE"].path == "(t)<-[:INDICATES {edgeguard_managed: true}]-(n)"
+
+
+def test_cited_report_reads_the_reports_of_the_per_run_value_and_leaves_a_joined_pair_to_the_join():
+    """2026-12-22 (owner decision): the reports come by element id from ``$k7_cited_reports``; a record of the
+    indicator's OTX edge states the pair (never the red record of a skipped entry alone); a pair the report join's
+    pattern joins is left out; the level is the join's formula over the records of both ends."""
+    joined, cited = lc.get_kind(lk.K7).generators
+    body = cited.body
+    assert body.startswith(
+        "UNWIND coalesce($k7_cited_reports[elementId(n)], []) AS _k7c_row MATCH (_k7c_rp:ThreatReport) "
+    )
+    assert 'WHERE any(_k7c_c IN _k7c_ns WHERE _k7c_c.f = "alienvault_otx" AND (_k7c_c.a IS NOT NULL OR NOT' in body
+    pattern = link_tlp.stated_pair_match(
+        lk.K7, "n", "e", report="_k7c_jr", start_link="_k7c_ja", end_link="_k7c_jb", ref_prefix=link_tlp.OTX_REF_PREFIX
+    )
+    assert f"WHERE _k7c_l.edgeguard_managed = true AND NOT EXISTS {{ MATCH {pattern} }} " in body
+    assert "stated: false" in body and "stated: true" in joined.body and "stated: true" not in body
+    for g, p in ((joined, "_k7j_"), (cited, "_k7c_")):
+        assert lk._report_ord(p + "ref", p) in g.body, g.gid
+        assert lk._carried_level(p + "ref", p + "m", p + "cs", p) in g.body, g.gid
+    assert cited.report_feeds == joined.report_feeds == ("alienvault_otx",)
+    assert _parses_of_kept_entries(body) == 2, "one parse for the start node, one for the end node"
+    assert "_k7c_ny CONTAINS _k7c_ref" in body, "only the entries whose text holds the ref"
 
 
 def test_k5_s_facts_drop_the_refs_of_several_actor_pulses_and_k6_s_do_not():
@@ -494,6 +520,46 @@ def test_a_failed_k6_read_raises(which):
     """0.5.5, 0.8: a failed per-run read of K6 is a plan failure."""
     with pytest.raises(RuntimeError):
         lk.read_k6_params(_K6Client(fail=which))
+
+
+class _K7Client:
+    """Answers K7's per-run read from canned rows."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.sent: List[str] = []
+
+    def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
+        self.sent.append(query)
+        assert query == lk.K7_CITED_REPORTS_QUERY and params == {"otx": "alienvault_otx", "prefix": "alienvault_otx:"}
+        if self.fail:
+            raise RuntimeError("read failed")
+        rows = [("i2", "p1", "r1"), ("i1", "p2", "r2"), ("i1", "p1", "r1")]
+        return [{"indicator": i, "ref": f"alienvault_otx:{p}", "report": r} for i, p, r in rows]
+
+
+def test_read_k7_params_reads_the_reports_that_let_go_once():
+    """2026-12-22 (owner decision): one read per pass, of EdgeGuard's own report nodes and report links, and no entry
+    parsed; a failed read is a plan failure."""
+    client = _K7Client()
+    p1, p2 = ({"ref": f"alienvault_otx:p{n}", "report": f"r{n}"} for n in (1, 2))
+    assert lk.read_k7_params(client) == {"k7_cited_reports": {"i1": [p1, p2], "i2": [p1]}}
+    q = lk.K7_CITED_REPORTS_QUERY
+    assert client.sent == [q] and "'" not in q and "record_tlps" not in q and "fromJsonMap" not in q
+    assert q.count("edgeguard_managed = true") == 3, "the report node and both of its links are EdgeGuard's"
+    with pytest.raises(RuntimeError):
+        lk.read_k7_params(_K7Client(fail=True))
+
+
+def test_k7_s_lookup_and_batch_value_read_nothing():
+    """The settle finds an indicator a report let go of by the ref it cites, in the per-run value; without that value
+    there is nothing to find (a link the generator stated cites its report). A batch gets its own indicators' rows."""
+    p1, p2 = ({"ref": f"alienvault_otx:p{n}", "report": f"r{n}"} for n in (1, 2))
+    values = {"k7_cited_reports": {"i1": [p1, p2], "i2": [p1], "i3": [p2]}}
+    touched = lc.Touched(report_refs=frozenset({"alienvault_otx:p1", "cisa_ics:x"}))
+    assert lk.k7_visit_lookup(None, touched, values) == ["i1", "i2"]
+    assert lk.k7_visit_lookup(None, touched, None) == [] and lk.k7_visit_lookup(None, lc.Touched(), values) == []
+    assert lk.k7_batch_params(None, ["i3", "i9"], values) == {"k7_cited_reports": {"i3": [p2]}}
 
 
 def test_the_18e_statement_is_read_only_and_reports_every_class():

@@ -1064,7 +1064,7 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY):
         # Each gives a row with the count of the entries it skipped (none here), also when it finds nothing.
         return [{"malware": None, "family": None, "malformed": 0}]
-    if s == link_kinds.REPORT_EVENTS_QUERY:
+    if s in (link_kinds.REPORT_EVENTS_QUERY, link_kinds.K7_CITED_REPORTS_QUERY):
         return []
     # 2026-12-19 (S2c): a check's batches count the entries they skipped (none here).
     if s == link_compiler.BATCH_MALFORMED_STATEMENT:

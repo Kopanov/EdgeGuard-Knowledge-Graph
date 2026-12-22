@@ -41,6 +41,11 @@ already reach most of these changes, so at the per-PR size (20 scenarios) the fu
 no longer visits the whole kind (the nightly 200 does): the deterministic tests below (B4, B5, the whole-kind-only
 test, the source-tag edits) guard that class on every PR.
 
+K7 draws one more change (2026-12-22): a pulse's list drops an indicator whose record still cites it, as OTX drops an
+IPv4 address about 30 days after publication; the link to the pulse's CVEs stays (``cited_report``). While no pass has
+failed since the last build, every K7 link is fresh after a clean settle, visited or not. The test after the scenarios
+requires that they drew such indicators.
+
 ``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
 
 The round 4, 5 and 6 replays of the L3 fuzz on steps 2d, 9 and 9b are compile-level golden cases (GC-T6, GC-H1,
@@ -118,6 +123,10 @@ G1_SCENARIOS, G1_PER_CLASS = 200, 20  # the gate's G1: 200 scenarios per kind, e
 # job keeps it).
 OCCURRED: Dict[str, Dict[str, Set[int]]] = {}
 GAP13: Dict[str, Dict[str, Set[int]]] = {}
+# Per K7 scenario (2026-12-22), the changes that took an indicator off a pulse its record cites, and the levels its links
+# to that pulse's CVEs read at (``cited_report``).
+LET_GO: Dict[int, List[str]] = {}
+LET_GO_LEVELS: Dict[int, Set[str]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
 K5, K6, K7 = hist.KINDS
 SOURCES = ("alienvault_otx", "threatfox", "misp", "nvd", "cisa_ics", "mitre_attck")
@@ -323,6 +332,7 @@ class Change:
     pulses: Set[str] = field(default_factory=set)
     deleted: Set[str] = field(default_factory=set)
     gap13: Set[str] = field(default_factory=set)  # the GAP-13 input classes of this change
+    let_go: List[str] = field(default_factory=list)  # K7: the pulses that dropped an indicator citing them
 
 
 def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
@@ -393,6 +403,24 @@ def _move_actor(rng: random.Random, inputs: Inputs, change: Change) -> bool:
     return True
 
 
+def _let_go(rng: random.Random, inputs: Inputs, change: Change) -> bool:
+    """K7 (2026-12-22): a pulse that names a CVE drops from its list an indicator whose own OTX record cites it. False
+    when no pulse lists such an indicator."""
+    held = [
+        (pid, attr.value)
+        for pid, pulse in sorted(inputs.pulses.items())
+        for attr in inputs.attrs.values()
+        if attr.kind == "otx_ind" and pulse.cves and attr.value in pulse.indicators and pid in _pids_of(attr)
+    ]
+    if not held:
+        return False
+    pid, value = rng.choice(held)
+    inputs.pulses[pid].indicators.remove(value)
+    change.pulses.add(pid)
+    change.let_go.append(f"{pid} {value}")
+    return True
+
+
 def _mutate(rng: random.Random, inputs: Inputs, kind: link_tlp.Kind, change: Change) -> None:
     if rng.random() < 0.08 and len(inputs.attrs) > 1:
         # GAP-13: an attribute deleted in MISP. The sync does not retract its record before S4, so the graph keeps
@@ -415,12 +443,16 @@ def _mutate(rng: random.Random, inputs: Inputs, kind: link_tlp.Kind, change: Cha
     ops = ["retag", "retag", "meta", "tags", "pulse_level", "pulse_members", "pulse"]
     if kind == K5:
         ops += ["drop_pairs", "move_actor"]  # 2026-12-19 (S2c): the inputs of K5's whole-kind settle
+    if kind == K7:
+        ops += ["let_go", "let_go"]  # 2026-12-22: a report whose list drops an indicator that cites it
     op = rng.choice(ops)
+    if op == "let_go" and _let_go(rng, inputs, change):
+        return
     if op == "drop_pairs" and _drop_pairs(rng, inputs, change):
         return
     if op == "move_actor" and _move_actor(rng, inputs, change):
         return
-    if op in ("drop_pairs", "move_actor"):
+    if op in ("drop_pairs", "move_actor", "let_go"):
         op = "retag"
     if op.startswith("pulse"):
         pid = rng.choice(PIDS)
@@ -700,6 +732,12 @@ def _k5_starts(post: hist.Links, fresh: hist.Links) -> Set[str]:
     return {s for s, _e in set(post.get(K5, {})) | set(fresh.get(K5, {}))}
 
 
+def _let_go_levels(client) -> Set[str]:
+    """The levels of the assertions ``cited_report`` gives on the current graph."""
+    rows = lc.debug_kind(client, K7, {"link_levels": client.read_link_levels()})
+    return {a["level"] for row in rows for a in row["assertions"] if a["g"] == "cited_report"}
+
+
 # --------------------------------------------------------------------------- #
 # S2-T6
 # --------------------------------------------------------------------------- #
@@ -717,6 +755,7 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
     assert _settle(sync, client, monkeypatch, None)[0], "the first settle"
     assert all(r.ok for r in hist.build(client)), "the first build"
     gap13: Set[str] = set()
+    exact = True  # every pass since the last whole build succeeded, and no partner link waits for a build
     for _ in range(rng.randint(2, 5)):
         change = Change()
         for _ in range(rng.randint(1, 3)):
@@ -725,6 +764,7 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
             for _ in range(2):
                 _lose(rng, inputs, change)
         gap13 |= change.gap13
+        LET_GO.setdefault(n, []).extend(change.let_go)
         sync = _sync(client)
         _write(sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted))
         pre, fresh = hist.own_links(raw_driver), hist.fresh_links(client)
@@ -749,11 +789,18 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
                 starts[K5] = every
             assert hist.settled(post, fresh, starts) == [], "the settle gives the build's values"
             assert hist.snap2(post, fresh, held) == [], ("no link more open than fresh after a clean settle", fault)
+            if exact:
+                # 2026-12-22: K7 has no change the settle misses: every link of the kind is fresh, visited or not.
+                assert hist.differing({K7: post[K7]}, {K7: fresh[K7]}) == {}, "the settle gives the build's K7"
         else:
             assert fault is not None, "only an injected fault fails the settle"
             assert hist.snap2(post, fresh, held) == [], ("I-snap-2 settle", fault)
+        if kind == K7:
+            LET_GO_LEVELS.setdefault(n, set()).update(_let_go_levels(client))
+        exact = exact and ok
         if rng.random() < 0.25:
             _partner(rng, raw_driver, inputs, kind)
+            exact = False
             ok = False  # a build that cannot plan keeps the settle's values; a new partner link is a build input
         if rng.random() < 0.5:
             names = tuple(f for f in ("batch", "refused", "generator", "params") if f in ("batch", "refused") or ok)
@@ -768,6 +815,7 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
             if not built:
                 assert fault is not None, "only an injected fault fails the build"
                 assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
+            exact = built
     for name in gap13:
         GAP13.setdefault(label, {}).setdefault(name, set()).add(n)
     # One clean pass (share 1, no fault): hard equality with fresh; a second build writes nothing; 18e = 0.
@@ -805,6 +853,20 @@ def _scenario(client, raw_driver, monkeypatch, kind: link_tlp.Kind, n: int) -> N
 @pytest.mark.parametrize("kind", hist.KINDS, ids=["K5", "K6", "K7"])
 def test_s2_t6_fuzz_one_kind_at_a_time(client, raw_driver, monkeypatch, kind, n):
     _scenario(client, raw_driver, monkeypatch, kind, n)
+
+
+def test_s2_t6_the_k7_scenarios_drew_indicators_their_report_let_go_of():
+    """After the scenarios (file order; 2026-12-22): pulses dropped indicators that still cite them in at least a quarter
+    of K7's scenarios, and links that rest on such a record were read open and closed."""
+    ran = sorted(LET_GO_LEVELS)
+    if not ran:
+        pytest.skip("no K7 scenario ran")
+    dropped = [n for n in ran if LET_GO.get(n)]
+    levels = set().union(*LET_GO_LEVELS.values())
+    print(f"K7: {len(ran)} scenarios, {len(dropped)} with a pulse that let go of a citing indicator, levels {levels}")
+    if len(ran) >= 10:
+        assert len(dropped) * 4 >= len(ran), dropped
+        assert levels & link_tlp.PUBLIC_TLP and levels - link_tlp.PUBLIC_TLP, levels
 
 
 def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
