@@ -581,7 +581,9 @@ class TestRunNeo4jSyncWindowAndStamp:
                 return None
 
         monkeypatch.setitem(
-            sys.modules, "enrichment_jobs", SimpleNamespace(run_all_enrichment_jobs=run_all_enrichment_jobs)
+            sys.modules,
+            "enrichment_jobs",
+            SimpleNamespace(run_all_enrichment_jobs=run_all_enrichment_jobs, LinkCompileFailed=LookupError),
         )
         monkeypatch.setitem(sys.modules, "neo4j_client", SimpleNamespace(Neo4jClient=_Client))
 

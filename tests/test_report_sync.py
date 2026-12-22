@@ -1207,6 +1207,39 @@ class TestRuleTables:
         assert "country_codes.json" in sync._last_sync_failure_reason
         assert sync.stats["report_errors"] == 1
 
+    @pytest.mark.parametrize("content", [None, "{not json"], ids=["missing", "unreadable"])
+    @pytest.mark.parametrize("incremental", [True, False], ids=["daily", "baseline"])
+    def test_an_unavailable_actor_reference_fails_the_run_before_any_read_or_write(
+        self, monkeypatch, caplog, tmp_path, content, incremental
+    ):
+        """2026-12-21: without the reference the settle would close the ATTRIBUTED_TO links of the nodes the run wrote
+        and fail it at its end; the run now ends at its start, before it connects."""
+        path = tmp_path / "reference.json"
+        if content is not None:
+            path.write_text(content)
+        monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(path))
+        graph = ReportGraph()
+        misp = ReportMisp(_events(201, 302))
+        sync = _runner(monkeypatch, misp, graph, [index_row(201), index_row(302)])
+        reached: List[str] = []
+        monkeypatch.setattr(sync, "connect", lambda: reached.append("connect") or True)
+        monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: reached.append("list"))
+        with caplog.at_level(logging.ERROR):
+            assert sync.run(incremental=incremental) is False
+        assert reached == [] and misp.calls == [], "no schema setup and no MISP read"
+        assert sync.written == [] and graph.calls == [], "no item or report write"
+        lines = [r.getMessage() for r in caplog.records if "[REPORT-SYNC-FAILED]" in r.getMessage()]
+        assert len(lines) == 1 and "stage=actor_reference" in lines[0] and str(path) in lines[0]
+        assert "nothing was read or written" in sync._last_sync_failure_reason
+
+    def test_the_next_run_of_the_instance_reads_the_restored_reference(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("EDGEGUARD_CANONICAL_THREAT_ACTORS", str(tmp_path / "missing.json"))
+        sync = _runner(monkeypatch, ReportMisp(_events(201)), ReportGraph(), [index_row(201)])
+        assert sync.run(incremental=False) is False
+        monkeypatch.delenv("EDGEGUARD_CANONICAL_THREAT_ACTORS")
+        assert sync.run(incremental=False) is True, sync._last_sync_failure_reason
+        assert sync._report_actor_reference().is_not_actor("ClickFix")
+
 
 # --------------------------------------------------------------------------- 2026-11-28 review: reconcile guards
 

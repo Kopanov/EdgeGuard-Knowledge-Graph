@@ -105,37 +105,10 @@ class TestPRN29H1CriticalChainRetriesZero:
     """PR-N29 Holistic H1: the three baseline critical-chain tasks
     (full_neo4j_sync, build_relationships, run_enrichment_jobs) MUST
     have ``retries=0`` so a single retry on any 5-6h task doesn't blow
-    through the 32h dagrun_timeout mid-enrichment."""
+    through the 32h dagrun_timeout mid-enrichment. The value itself is read from
+    the loaded DAG in ``tests/test_neo4j_full_sync_request.py``."""
 
     DAG_FILE = DAGS / "edgeguard_pipeline.py"
-
-    def _find_task_block(self, task_id: str) -> str:
-        """Return the PythonOperator(...) block for ``task_id``, approximately
-        2500 chars of surrounding context."""
-        text = self.DAG_FILE.read_text()
-        anchor = f'task_id="{task_id}"'
-        idx = text.find(anchor)
-        assert idx != -1, f"{task_id!r} not found in DAG file"
-        # Scan back a few lines to find the PythonOperator( opening
-        start = text.rfind("PythonOperator(", 0, idx)
-        return text[start : idx + 2500]
-
-    def test_full_neo4j_sync_has_retries_zero(self):
-        block = self._find_task_block("full_neo4j_sync")
-        assert "retries=0" in block, (
-            "PR-N29 H1: full_neo4j_sync must override retries=0 so a retry "
-            "on this 6h task doesn't burn 12h of the 32h dagrun_timeout cap"
-        )
-
-    def test_build_relationships_has_retries_zero(self):
-        block = self._find_task_block("build_relationships")
-        assert "retries=0" in block, (
-            "PR-N29 H1: build_relationships must override retries=0 (5h task, same reasoning as full_neo4j_sync)"
-        )
-
-    def test_run_enrichment_jobs_has_retries_zero(self):
-        block = self._find_task_block("run_enrichment_jobs")
-        assert "retries=0" in block, "PR-N29 H1: run_enrichment_jobs must override retries=0 (5h task)"
 
     def test_baseline_dag_comment_explains_n29_change(self):
         """The baseline_dag declaration comment should explain WHY

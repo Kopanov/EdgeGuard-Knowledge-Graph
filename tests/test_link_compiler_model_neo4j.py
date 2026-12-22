@@ -32,7 +32,7 @@ Python); a second build writes nothing; and a fresh graph of the final world, bu
 This is the one history test with an oracle independent of the generators (``link_kinds_model`` and
 ``link_tlp.derive``); the fuzz and the slice goal's check 18e compare the graph with the compiler's own debug entry
 (self-consistency). ``EDGEGUARD_LINK_MODEL_SCENARIOS`` sets the number of scenarios (per PR: 6; the nightly job:
-200). Same guards as
+600). Same guards as
 ``tests/test_actor_alias_merge_neo4j.py``.
 """
 
@@ -42,7 +42,7 @@ import os
 import random
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import pytest
 
@@ -388,6 +388,14 @@ def _settle(client, run_start: Any, step: Step, fault: Optional[hist.Fault], mon
         )
 
 
+def _refused_without_reports(world: World, results: Sequence[lc.CompileResult]) -> bool:
+    """Whether the passes failed as they must (2026-12-21) once the history deleted the last OTX report: the feed has
+    refs and no report node (``no_report_nodes``, build spec 0.6.1), so its lost links are closed, not deleted, and
+    each such kind fails as ``refused``. Any other stage, or a report node left, is a defect."""
+    failed = [r.failed for r in results if not r.ok]
+    return not world.reports and bool(failed) and all(stages == ["refused"] for stages in failed)
+
+
 class _nothing:
     def __enter__(self) -> None:
         return None
@@ -448,7 +456,8 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         if fault is not None and hist.fired(fault, result.results):
             assert not result.ok, ("a fault that fired fails the settle", fault)
         if not result.ok:
-            assert fault is not None, "only an injected fault fails the settle"
+            expected = fault is not None or _refused_without_reports(world, result.results)
+            assert expected, "only an injected fault or a feed without a report node fails the settle"
             assert hist.snap2(after, fresh, held) == [], ("I-snap-2 settle", fault)
         else:
             starts = {k: visit[k] | written[k] for k in hist.KINDS}
@@ -472,9 +481,17 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         post = hist.own_links(raw_driver)
         assert hist.snap1(pre, post, fresh) == [], ("I-snap-1 build", fault)
         if not all(r.ok for r in results):
-            assert fault is not None, "only an injected fault fails the build"
+            expected = fault is not None or _refused_without_reports(world, results)
+            assert expected, "only an injected fault or a feed without a report node fails the build"
             assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
-    # The clean pass: share 1, no fault. Hard equality with fresh; Cypher equals Python; a second build writes 0.
+    # The clean pass: share 1, no fault. Hard equality with fresh; Cypher equals Python; a second build writes 0. A
+    # history that ends without a report node gets one back first: until then the build keeps the lost links, closed.
+    if not world.reports:
+        step = Step()
+        _report(rng, world, REFS[0])
+        step.levels.add(REFS[0])
+        step.links.add(REFS[0])
+        _write_step(raw_driver, world, step)
     hist.clean_settings(monkeypatch)
     assert all(r.ok for r in hist.build(client)), "the clean build"
     incremental = hist.own_links(raw_driver)

@@ -2441,27 +2441,17 @@ class MISPToNeo4jSync:
         self._consecutive_conn_failures: int = 0
         # Incremental window for the per-attribute filter (``_attribute_filter_since``); set by ``run()``.
         self._attr_since: Optional[datetime] = None
-        # The canonical threat-actor reference, loaded on first use (``_report_actor_reference``).
+        # The canonical threat-actor reference; ``run()`` loads it first (``_report_actor_reference``).
         self._actor_reference: Optional[CanonicalReference] = None
-        self._actor_reference_loaded = False
 
-    def _report_actor_reference(self) -> Optional[CanonicalReference]:
+    def _report_actor_reference(self) -> CanonicalReference:
         """The canonical threat-actor reference that tells how many actors a report names and which
-        threat-actor names were reviewed as no actors, or ``None`` when it is unavailable (logged once):
-        the actors are then told apart by name, so the aliases of one actor count as several and their
-        report attributes nothing, and no threat-actor attribute is skipped as no actor."""
-        if not getattr(self, "_actor_reference_loaded", False):
-            self._actor_reference_loaded = True
-            self._actor_reference = None
-            try:
-                self._actor_reference = load_canonical_reference()
-            except ReferenceUnavailable as exc:
-                logger.warning(
-                    "[ATTRIBUTION] canonical reference unavailable (%s): a report's actors are told apart by name, "
-                    "and no threat-actor attribute is skipped as a name the reference lists as no actor",
-                    exc,
-                )
-        return getattr(self, "_actor_reference", None)
+        threat-actor names were reviewed as no actors. ``run()`` loads it before it reads or writes anything
+        and refuses to start without it (2026-12-21); raises ``ReferenceUnavailable``."""
+        reference = getattr(self, "_actor_reference", None)
+        if reference is None:
+            reference = self._actor_reference = load_canonical_reference()
+        return reference
 
     def health_check_misp(self) -> Dict[str, Any]:
         """
@@ -4378,10 +4368,9 @@ class MISPToNeo4jSync:
             # ``not_actors``: a technique, malware, a kit, a hosting network, a forum, a company or a campaign
             # that a report gave as its adversary). The OTX collector drops such a name before MISP; an
             # attribute MISP already holds (pushed before the name was listed) or that another source wrote is
-            # skipped here, whatever its source. Without the reference nothing is skipped (logged once).
-            _actor_reference = self._report_actor_reference()
+            # skipped here, whatever its source.
             # Compared as the hygiene compares (the cleaned, whitespace-collapsed name), as the OTX collector does.
-            if _actor_reference is not None and _actor_reference.is_not_actor(_cleaned_names[0]):
+            if self._report_actor_reference().is_not_actor(_cleaned_names[0]):
                 logger.info(
                     "Skipping threat-actor attribute %r: the canonical threat-actor reference lists it as no actor",
                     actor_name[:80],
@@ -6737,6 +6726,14 @@ class MISPToNeo4jSync:
         self.stats["report_errors"] = int(self.stats.get("report_errors", 0) or 0) + 1
         logger.error("[REPORT-SYNC-FAILED] stage=%s %s", stage, detail)
 
+    def _refuse_run(self, stage: str, reason: str) -> bool:
+        """End ``run`` before any MISP read or Neo4j write (``[REPORT-SYNC-FAILED] stage=<stage>``): False."""
+        self._report_error(stage, reason)
+        self._last_sync_failure_reason = reason
+        self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
+        record_collection_failure("misp_to_neo4j", reason)
+        return False
+
     def _report_link_rules(self) -> Dict[str, str]:
         """The current ``link_rules`` of each report label (``report_links.link_rules_string`` of the rule versions of
         this run's actor reference, revoked ATT&CK id map and industry table)."""
@@ -8588,11 +8585,20 @@ class MISPToNeo4jSync:
                 "the country table (src/reference/country_codes.json) or another report node rule table could not "
                 f"be loaded ({type(exc).__name__}): nothing was read or written"
             )
-            self._report_error("country_table", reason)
-            self._last_sync_failure_reason = reason
-            self.stats["end_time"] = datetime.now(timezone.utc).isoformat()
-            record_collection_failure("misp_to_neo4j", reason)
-            return False
+            return self._refuse_run("country_table", reason)
+
+        # 2026-12-21: the canonical threat-actor reference too. Without it the link compiler cannot plan ATTRIBUTED_TO
+        # Malware->ThreatActor, so the settle of a run that wrote nodes would close those links and fail the run.
+        self._actor_reference = None
+        try:
+            self._report_actor_reference()
+        except ReferenceUnavailable as exc:
+            return self._refuse_run(
+                "actor_reference",
+                f"the canonical threat-actor reference is unavailable ({exc}): nothing was read or written. Restore "
+                "the file (EDGEGUARD_CANONICAL_THREAT_ACTORS; unset or empty: the shipped "
+                "src/reference/canonical_threat_actors.json)",
+            )
 
         # Determine sync window
         self._attr_since = None

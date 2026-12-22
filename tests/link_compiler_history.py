@@ -51,7 +51,7 @@ _FLOOR_ENV = "EDGEGUARD_LINK_REMOVAL_MIN_LINKS"
 
 
 def scenarios(env: str, default: int) -> int:
-    """The scenario count of a history test: *env* when set (the nightly job sets 200), else *default* (per PR)."""
+    """The scenario count of a history test: *env* when set (by the nightly job), else *default* (per PR)."""
     raw = os.getenv(env, "").strip()
     return int(raw) if raw.isdigit() and int(raw) > 0 else default
 
