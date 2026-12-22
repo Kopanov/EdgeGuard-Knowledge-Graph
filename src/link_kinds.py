@@ -1420,8 +1420,11 @@ K7_SPEC = lc.LinkKind(
 )
 
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
-# the compiler).
-assert (K5, K6, K7) == link_tlp.COMPILED_KINDS, "the kinds link_kinds registers are link_tlp.COMPILED_KINDS"
-for _spec in (K5_SPEC, K6_SPEC, K7_SPEC):
+# the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
+# the sync would drop its rows and nothing would compile it, or the reverse.
+_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC)
+if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
+    raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")
+for _spec in _SPECS:
     if _spec.kind not in [k.kind for k in lc.registered_kinds()]:
         lc.register(_spec)

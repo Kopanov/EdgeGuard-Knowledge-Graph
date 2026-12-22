@@ -53,6 +53,7 @@ from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import link_tlp
+from graph_shape_checks import SECTOR_ZONES
 from link_records import ENTRY_PARAMS, SOURCED_REMOVED_AT, cypher_skipped_entries
 from node_identity import compute_node_uuid
 from relationship_provenance import closed_form, derive_with, native_as_list
@@ -118,21 +119,17 @@ _STARTS_RETURN = re.compile(r"\bRETURN\s+(DISTINCT\s+)?n\s*$")
 def _config() -> Any:
     """The services' settings module, imported when first used (2026-12-19, S2b): ``config`` requires the services'
     secrets (``NEO4J_PASSWORD``, ``MISP_API_KEY``) at import, and check 18e (``check_kind``, read only, run by the
-    acceptance script on an operator's machine) needs none of them. Only a compile pass (the removal settings) and a
-    kind that ends at a ``Sector`` (the zones) read it."""
+    acceptance script on an operator's machine) needs none of them. Only a compile pass (the removal settings) reads
+    it; the sectors come from ``graph_shape_checks.SECTOR_ZONES`` (2026-12-22)."""
     import config
 
     return config
 
 
-def _sector_zones() -> Tuple[str, ...]:
-    """The sectors a link may name (``global`` is the "no sector" marker, never linked)."""
-    return tuple(sorted(z for z in _config().VALID_ZONES if z != "global"))
-
-
 def _sector_uuids() -> Dict[str, str]:
-    """The node uuid of each sector of ``_sector_zones``."""
-    return {z: compute_node_uuid("Sector", {"name": z}) for z in _sector_zones()}
+    """The node uuid of each sector a link may name (``SECTOR_ZONES``: ``config.VALID_ZONES`` without ``global``, the
+    "no sector" marker, which is never linked; pinned by a test)."""
+    return {z: compute_node_uuid("Sector", {"name": z}) for z in SECTOR_ZONES}
 
 
 # --------------------------------------------------------------------------- #
@@ -388,7 +385,7 @@ def _pair_rows(spec: LinkKind, *, write: bool) -> str:
         "WHERE any(_lc_a IN _lc_as WHERE NOT coalesce(_lc_a.doubtful, false)) "
     )
     if spec.sector:
-        group = f"AND e IN {_cy_list(_sector_zones())} WITH n, e AS _lc_z, {stated}"
+        group = f"AND e IN {_cy_list(SECTOR_ZONES)} WITH n, e AS _lc_z, {stated}"
         end = _sector_merge("_lc_z") if write else "OPTIONAL MATCH (e:Sector {name: _lc_z}) "
         group += end + "WITH n, e, _lc_z AS _lc_end, _lc_as "
     else:
@@ -1733,8 +1730,7 @@ def debug_kind(
 # Check 18e links_match_their_records (S2-10; 2026-12-19, S2b)
 # --------------------------------------------------------------------------- #
 
-# The defect classes of 18e, in report order. ``unowned_kind`` (an own feed link of a kind not compiled) comes with S3.
-LINK_CHECK_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
+LINK_CHECK_DEFECTS: Tuple[str, ...] = link_tlp.LINK_CHECK_DEFECTS
 LINK_CHECK_EXAMPLES = 5
 
 

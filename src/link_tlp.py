@@ -59,6 +59,7 @@ __all__ = [
     "FEEDS_WITH_NODES_QUERY",
     "FEED_REFS_EXIST_QUERIES",
     "LEVELS_QUERY",
+    "LINK_CHECK_DEFECTS",
     "LINK_INPUTS_COUNT_QUERY",
     "LINK_INPUTS_PAGE_QUERY",
     "LINK_INPUTS_PAGE_SIZE",
@@ -195,6 +196,11 @@ COMPILED_KINDS: Tuple[Kind, ...] = (
     ("INDICATES", "Indicator", "Malware"),
     ("INDICATES", "Indicator", "CVE"),
 )
+
+# The defect classes of check 18e, in report order (2026-12-22: the one list, read by ``link_compiler.check_kind`` and
+# by the acceptance script, which loads the compiler only while the check runs). ``unowned_kind`` (an own feed link of a
+# kind not compiled) comes with S3.
+LINK_CHECK_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
 
 OTX_FEED = "alienvault_otx"
 OTX_REF_PREFIX = f"{OTX_FEED}:"

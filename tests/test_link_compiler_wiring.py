@@ -7,7 +7,8 @@ Static and with doubles (the Neo4j parts are in ``tests/test_link_compiler_wirin
 * S2-T13, the settle's failure semantics: a failed per-run value read is a plan failure of its kind (its visit set
   closes, the next kind still runs); a failed touched read is retried once, then fails the run and closes nothing; a
   failed kind fails the run and writes no stamp; the stamp follows every kind;
-* S2-6: the sync's writer sends no row of a compiled kind and has no template for one.
+* S2-6: the sync's writer sends no row of a compiled kind and has no template for one; 2026-12-22: the sync leaves such
+  rows out at the one entry of its link writer, zone rows and technique rows included.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -122,6 +124,95 @@ class TestS26TheSyncWritesNoCompiledKind:
             client.create_misp_relationships_batch([row], source_id="misp")
         assert sent == []
         assert f"[REL-UNKNOWN-TYPE] {rel}/{end}: 1 rows dropped" in caplog.text
+
+
+ZONE_KIND = ("TARGETS", "Indicator", "Sector")
+TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique")
+
+
+class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
+    """2026-12-22: whatever kind the compiler takes next, the sync stops writing it at the entry of
+    ``_create_relationships``, before any branch. The rows are the sync's own: the zone rows of an event's items
+    (``_build_cross_item_relationships``, which no per-attribute filter sees) and an actor's technique tag row (which
+    the writer's own guard does not see: its technique branch comes first)."""
+
+    @pytest.fixture
+    def sync(self, monkeypatch):
+        import run_misp_to_neo4j
+
+        client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
+        self.sent: List[str] = []
+
+        class _Session:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def run(_self, query, *a, **k):
+                self.sent.append(query)
+                result = MagicMock()
+                result.consume.return_value.counters.relationships_created = 1
+                return result
+
+        client.driver = MagicMock()
+        client.driver.session.return_value = _Session()
+        for module in (neo4j_client, run_misp_to_neo4j):
+            monkeypatch.setattr(module, "query_pause", lambda *a, **k: None)
+        return MISPToNeo4jSync(neo4j_client=client)
+
+    @staticmethod
+    def _rows(sync) -> Dict[str, List[Dict[str, Any]]]:
+        event = {"id": "71", "info": "EdgeGuard-test", "Tag": [{"name": "tlp:white"}]}
+        items = [
+            {"indicator_type": "ipv4", "value": "198.51.100.7", "tag": "misp", "zone": ["energy", "finance", "global"]},
+            {"type": "vulnerability", "cve_id": "CVE-2026-7001", "tag": "cisa_ics", "zone": ["energy"]},
+        ]
+        zone = sync._build_cross_item_relationships([{**i, "misp_event_id": "71"} for i in items])
+        actor = {
+            "type": "threat-actor",
+            "value": "turla",
+            "uuid": "77777777-7777-4777-8777-000000000001",
+            "id": "1",
+            "Tag": [{"name": "tlp:white"}, {"name": 'misp-galaxy:mitre-attack-pattern="Phishing - T1566"'}],
+        }
+        _item, technique = sync.parse_attribute(actor, event)
+        assert [r["rel_type"] for r in zone] == ["TARGETS", "TARGETS", "AFFECTS"]
+        assert [(r["rel_type"], r["from_type"], r["to_type"]) for r in technique] == [TECHNIQUE_KIND]
+        return {"zone": zone, "technique": technique}
+
+    def test_with_todays_kinds_every_row_is_sent_and_nothing_is_said(self, sync, caplog):
+        rows = self._rows(sync)
+        with caplog.at_level("INFO"):
+            assert sync._write_cross_item_relationships(rows["zone"]) == 3
+            assert sync._create_relationships(rows["technique"], "misp") == 1
+        assert len(self.sent) == 4, "TARGETS, AFFECTS on its two labels, EMPLOYS_TECHNIQUE"
+        assert "[REL-COMPILED-KIND]" not in caplog.text
+
+    def test_the_rows_of_a_kind_the_compiler_takes_are_counted_and_not_sent(self, sync, caplog, monkeypatch):
+        rows = self._rows(sync)
+        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, ZONE_KIND, TECHNIQUE_KIND))
+        with caplog.at_level("INFO"):
+            written = sync._write_cross_item_relationships(rows["zone"])
+            none = sync._create_relationships(rows["technique"], "misp")
+        assert (int(written), int(none)) == (1, 0) and isinstance(none, neo4j_client.RelationshipBatchResult)
+        assert len(self.sent) == 2 and all("[r:AFFECTS]" in q for q in self.sent), "only the AFFECTS row is sent"
+        assert [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR", "CRITICAL")] == []
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[REL-COMPILED-KIND]")]
+        assert lines == [
+            "[REL-COMPILED-KIND] TARGETS:Indicator->Sector: 2 rows not sent (the link compiler writes this kind)",
+            "[REL-COMPILED-KIND] EMPLOYS_TECHNIQUE:ThreatActor->Technique: 1 rows not sent (the link compiler writes "
+            "this kind)",
+        ]
+
+    def test_the_entry_is_the_only_way_to_the_writer(self):
+        """The event rows, the pages of a large event, the zone rows and the single item all go through it."""
+        text = (ROOT / "src" / "run_misp_to_neo4j.py").read_text(encoding="utf-8")
+        assert text.count(".create_misp_relationships_batch(") == 1
+        entry = text[text.index("    def _create_relationships(self") :]
+        assert entry.index("_without_compiled_rows(relationships)") < entry.index("if not relationships:")
+        assert ".create_misp_relationships_batch(" in entry
 
 
 # --------------------------------------------------------------------------- #

@@ -50,8 +50,12 @@ def judge(vfb, *rows: Optional[Dict[str, Any]]):
     return vfb.links_match_records_verdict({(r or {}).get("kind", f"k{i}"): r for i, r in enumerate(rows)})
 
 
-def test_the_defect_classes_match_the_compiler_s():
-    assert tuple(lc.LINK_CHECK_DEFECTS) == DEFECTS
+def test_the_defect_classes_are_one_list(vfb):
+    """2026-12-22: the compiler and the acceptance script read ``link_tlp.LINK_CHECK_DEFECTS``; neither keeps a copy."""
+    assert link_tlp.LINK_CHECK_DEFECTS == DEFECTS
+    assert lc.LINK_CHECK_DEFECTS is link_tlp.LINK_CHECK_DEFECTS
+    for path in ("src/link_compiler.py", "scripts/verify_fresh_baseline.py"):
+        assert '("differs", ' not in (ROOT / path).read_text(encoding="utf-8"), path
 
 
 def test_a_graph_that_equals_its_records_passes(vfb):
@@ -120,6 +124,22 @@ def test_no_kind_fails(vfb):
 def test_the_runtime_budget_is_reported_not_failed(vfb):
     ok, detail = judge(vfb, row(seconds=400.0), row("INDICATES:Indicator->CVE", seconds=300.0))
     assert ok is True and detail["seconds"] == 700.0 and "runtime_note" in detail
+
+
+def test_the_statement_timeout_and_the_budget_are_two_settings(vfb, monkeypatch):
+    """2026-12-22: the time one statement may take and the runtime budget over all kinds, each used in its own place;
+    both 600 s."""
+    assert (vfb.LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS, vfb.LINKS_MATCH_BUDGET_SECONDS) == (600, 600)
+    timeouts: List[int] = []
+    monkeypatch.setattr(vfb, "_post", lambda statement, params=None, timeout=180: timeouts.append(timeout) or [])
+    monkeypatch.setattr(vfb, "LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS", 7)
+    monkeypatch.setattr(vfb, "LINKS_MATCH_BUDGET_SECONDS", 1000)
+    vfb._HttpLinkClient().run_strict("RETURN 1")
+    assert timeouts == [7]
+    _ok, detail = judge(vfb, row(seconds=999.0))
+    assert "runtime_note" not in detail
+    _ok, detail = judge(vfb, row(seconds=1001.0))
+    assert "of 1000 s" in detail["runtime_note"]
 
 
 class _Client:
