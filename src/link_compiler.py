@@ -1208,7 +1208,8 @@ class Touched:
     after the run start, a ``SOURCED_FROM`` edge a write deleted since then (``removed``), refs that include a changed
     or missing report ref, an end of a report link of ``reports``), ``created`` per label (``first_imported_at`` at or
     after the run start), ``reports`` (the report nodes whose level changed or whose links the run wrote or deleted)
-    and ``report_refs`` (their refs, those of deleted reports included: the own links that cite one are visited).
+    and ``report_refs`` (their refs, those of deleted reports included; in the compile after a merge, the forced refs:
+    the own links that cite one are visited).
 
     ``removed`` per label (2026-12-19, S2c; 0.7.2 "nodes whose edge the run deleted"): the nodes whose
     ``SOURCED_FROM`` edge a write deleted at or after the run start (``SOURCED_REMOVED_AT``: a record moved to another
@@ -1659,10 +1660,13 @@ def compile_after_merge(
     the whole kind of the sync's settle: 2026-12-19, S2c) and the start nodes of their former own links (*starts*, per
     kind label). The levels map and the kind's per-run values are read first; a kind that cannot start closes the own
     links of what it has (``fail_kind``). The pass is named ``settle`` (a pass over a visit set). Never raises for a
-    failure of the graph: each result says it (``ok``)."""
-    specs = merged_kinds(label)
+    failure of the graph: each result says it (``ok``).
+
+    2026-12-21: when the map holds forced refs (``LinkLevels.forced``), every registered kind is compiled, *label* an
+    end of it or not, and visits the own links that cite one too (``Touched.report_refs``). A merged edge carries the
+    refs of all its nodes' edges, so a corrupt entry one of them held reads more refs red in the whole graph than
+    before the merge."""
     nodes = frozenset(str(x) for x in canonicals if x)
-    touched = Touched(nodes={label: nodes})
     out: List[CompileResult] = []
     levels: Optional[link_tlp.LinkLevels] = None
     levels_error: Optional[BaseException] = None
@@ -1670,7 +1674,9 @@ def compile_after_merge(
         levels = client.read_link_levels()
     except Exception as e:  # noqa: BLE001 - every kind fails its plan (0.8)
         levels_error = e
-    for spec in specs:
+    forced = frozenset(levels.forced) if levels is not None else frozenset()
+    touched = Touched(nodes={label: nodes}, report_refs=forced)
+    for spec in registered_kinds() if forced else merged_kinds(label):
         former = {str(x) for x in starts.get(spec.label, ()) if x}
         error: Optional[BaseException] = levels_error
         values: Optional[Dict[str, Any]] = None

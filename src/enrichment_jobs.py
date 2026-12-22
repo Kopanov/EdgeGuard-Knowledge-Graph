@@ -2120,11 +2120,12 @@ def _add_compiled_close(into: Dict[str, Any], batch: Mapping[str, Any]) -> None:
 
 def _compile_after_merge(neo4j_client, label: str, compiled: Mapping[str, Any], results: Dict, log_tag: str) -> None:
     """After a merge job's last batch (2026-12-19, S2c, build spec S2-14, 0.8): the compiled kinds that start or end at
-    *label* over the merged nodes and the start nodes of their former own links (``link_compiler.compile_after_merge``;
-    each kind logs its ``[LINK-COMPILE]`` line). A kind that fails leaves the links its close closed; the merged
-    nodes compile at the next build. Counted in ``results["link_compile_failed"]`` (set once a batch committed) and in
-    ``errors``, with one ERROR line (counts and kinds only). Nothing runs when no batch committed; a client without the
-    compiler's reads counts as a failure."""
+    *label* over the merged nodes and the start nodes of their former own links and, while a corrupt entry forces refs
+    red, every kind over the own links citing one too (``link_compiler.compile_after_merge``; each kind logs its
+    ``[LINK-COMPILE]`` line). A kind that fails leaves the links its close closed; the merged nodes compile at the next
+    build. Counted in ``results["link_compile_failed"]`` (set once a batch committed) and in ``errors``, with one ERROR
+    line (counts and kinds only). Nothing runs when no batch committed; a client without the compiler's reads counts as
+    a failure."""
     canonicals = sorted(compiled.get("canonicals") or ())
     if not canonicals:
         return
