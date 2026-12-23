@@ -1,8 +1,8 @@
 """Completeness of the graph's shape: the links the baseline writers must build from what the nodes claim.
 
 ``build_relationships`` derives links from properties the collectors store on the nodes: a technique's
-kill-chain phases (``tactic_phases``, step 1 ``IN_TACTIC``), the techniques MITRE says a group or a piece of
-software uses (``uses_techniques``, steps 5, 6 and 10, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
+kill-chain phases (``tactic_phases``, ``IN_TACTIC``, the link compiler), the techniques MITRE says a group or a piece of
+software uses (``uses_techniques``, steps 5 and 6 and the link compiler for a Tool, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
 ``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``, step 8
 ``USES_TECHNIQUE``), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
 family label a feed gave an indicator (``malware_family``, step 9 ``INDICATES`` labelled ``malware_family``, to the

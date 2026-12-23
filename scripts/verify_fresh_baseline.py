@@ -2949,7 +2949,7 @@ def run_checks(
     r = _one("MATCH (t:Technique {attack_domain: 'ics'}) RETURN count(t) AS c")
     rep.add("ics_techniques_present", (r.get("c") or 0) > 0 if require_ics else None, r, mandatory=require_ics)
 
-    # 9c. IN_TACTIC complete (2026-11-02, build_relationships step 1): every kill-chain phase of a technique
+    # 9c. IN_TACTIC complete (2026-11-02, the link compiler): every kill-chain phase of a technique
     #     whose Tactic exists in the technique's ATT&CK domain has its IN_TACTIC, and a technique with phases
     #     reaches a Tactic (``graph_shape_checks``). Informational without a Technique.
     r = _one(IN_TACTIC_COMPLETE_QUERY)
