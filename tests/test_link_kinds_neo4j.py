@@ -2,7 +2,7 @@
 
 K5 ``ATTRIBUTED_TO`` Malware->ThreatActor (generators ``report_join``, ``g2d``, ``facts``) and K7 ``INDICATES``
 Indicator->CVE (``report_join``; ``cited_report``, 2026-12-22, whose own cases are in
-``test_expired_indicator_cve_links_neo4j.py``), compiled with ``link_compiler.compile_kind`` directly (nothing else
+``test_expired_indicator_links_neo4j.py``), compiled with ``link_compiler.compile_kind`` directly (nothing else
 calls it for them before slice S2c):
 
 * S2-T1: the batch statement's plan (``EXPLAIN`` and ``PROFILE`` with the pass's parameters) binds the start nodes by
