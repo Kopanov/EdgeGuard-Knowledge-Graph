@@ -98,6 +98,7 @@ class TestS26TheSyncWritesNoCompiledKind:
         text = (ROOT / "src" / "neo4j_client.py").read_text(encoding="utf-8")
         assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" not in text
         assert "MERGE (i)-[r:INDICATES]->(m)" not in text and "MERGE (i)-[r:INDICATES]->(c)" not in text
+        assert "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)" not in text
 
     @pytest.mark.parametrize("kind", link_tlp.COMPILED_KINDS, ids=lambda k: f"{k[0]}-{k[2]}")
     def test_a_row_of_a_compiled_kind_is_dropped_as_unknown(self, kind, caplog):
@@ -119,6 +120,8 @@ class TestS26TheSyncWritesNoCompiledKind:
         client.driver = type("D", (), {"session": lambda self, **k: _Session()})()
         keys = {"Malware": {"name": "emotet"}, "ThreatActor": {"name": "turla"}, "Indicator": {"value": "1.2.3.4"}}
         keys["CVE"] = {"cve_id": "CVE-2024-0001"}
+        keys["Technique"], keys["Tactic"] = {"mitre_id": "T1059.001"}, {"mitre_id": "TA0002"}
+        keys["Tool"] = {"mitre_id": "S0002"}
         row = {"rel_type": rel, "from_type": start, "to_type": end, "from_key": keys[start], "to_key": keys[end]}
         with caplog.at_level("WARNING"):
             client.create_misp_relationships_batch([row], source_id="misp")
@@ -343,7 +346,8 @@ class TestS2T13SettleFailures:
         otx, ics = "alienvault_otx:", "cisa_ics:"
         levels = link_tlp.LinkLevels({f"{otx}red": "red"}, {"alienvault_otx": [f"{otx}f"]}, ("cisa_ics",), (f"{otx}f",))
         statement = lc.red_entries_statement(COMPILED)
-        assert statement.startswith("MATCH ()-[_lc_r:ATTRIBUTED_TO|INDICATES]->() ")
+        types = "|".join(sorted({spec.rel_type for spec in COMPILED}))
+        assert statement.startswith(f"MATCH ()-[_lc_r:{types}]->() ")
         sent: List[Any] = []
 
         class Reads(_Client):
@@ -400,7 +404,7 @@ class TestS2T13SettleFailures:
         sync._settle_link_tlp()
         want = {label: sum(c.values()) for label, c in counts.items()}
         settled = sync.stats["link_tlp_links_settled"]
-        assert {k: n for k, n in settled.items() if ":" in k} == want and len(set(want.values())) == 3
+        assert {k: n for k, n in settled.items() if ":" in k} == want and len(set(want.values())) == len(COMPILED)
 
         def exported():
             sample = metrics_server.REGISTRY.get_sample_value

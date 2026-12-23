@@ -234,7 +234,7 @@ def _summary(caplog) -> str:
 
 
 class TestTheStep:
-    def test_it_runs_after_1b_and_before_2b_and_2d(self, monkeypatch, caplog):
+    def test_it_runs_before_2b_and_2d(self, monkeypatch, caplog):
         # 2026-12-19 (S2c): step 2d is the link compiler's (``_compile_kinds_step``, after 2b and 2c); this client
         # has no strict reads, so the build leaves it out and reads no pair table.
         client = _Client({"Malware": {"nodes": 4, "stale": 2}, "ThreatActor": {"nodes": 3, "stale": 1}})
@@ -242,13 +242,13 @@ class TestTheStep:
             ok, sent = _run_build(monkeypatch, client)
         assert ok is True
         events = client.events
-        at_1b = events.index(("step", "Technique → Technique (SUBTECHNIQUE_OF)"))
         counts = [events.index(("run", br._node_list_count_query(label))) for label in LABELS]
         writes = [events.index(("step", br._NODE_LIST_STEP[label])) for label in LABELS]
         at_2b = events.index(("step", "ThreatActor → Malware (USES_MALWARE)"))
         assert ("run", cta.REPORT_ACTORS_QUERY) not in events
         assert ("step", "Malware → ThreatActor (same pulse)") not in events
-        assert at_1b < counts[0] < writes[0] < counts[1] < writes[1] < at_2b
+        assert [e for e in events if e[0] == "step"][0] == events[writes[0]], "the first batched step"
+        assert counts[0] < writes[0] < counts[1] < writes[1] < at_2b
         for label in LABELS:
             (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP[label]]
             assert step["outer"] == br._node_list_outer(label) and step["inner"] == br._node_list_inner()
@@ -332,7 +332,7 @@ class TestTheStep:
         assert "must not be logged" not in caplog.text
         summary = _summary(caplog)
         assert " node_lists=failed " in summary and " failures=0/20 " in summary, "every link step still ran"
-        assert ("step", "Tool → Technique (MITRE explicit)") in client.events
+        assert ("step", "Indicator → Technique (attack_ids)") in client.events, "the last batched step"
 
     def test_a_failed_write_fails_the_run(self, monkeypatch, caplog):
         client = _Client({"ThreatActor": {"nodes": 3, "stale": 3}})

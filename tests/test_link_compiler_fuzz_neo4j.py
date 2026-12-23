@@ -140,8 +140,12 @@ GAP13: Dict[str, Dict[str, Set[int]]] = {}
 LET_GO: Dict[int, List[str]] = {}
 LET_GO_LEVELS: Dict[int, Set[str]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
+WITHDRAWN = (
+    "node list claim withdrawn"  # the third class, of the kinds that read a node list (``hist.NODE_LIST_KINDS``)
+)
 KINDS = hist.named("K5", "K6", "K7")  # the kinds of the tests with a world of their own (below the scenarios)
 K5, K6, K7 = KINDS
+K1, K2, K16 = ATTACK_KINDS = hist.named("K1", "K2", "K16")  # stated by ATT&CK's own records alone
 # The mixed scenarios (2026-12-22): the inputs of every kind in one graph, every kind built, settled as the sync calls
 # the settle and judged. ``EDGEGUARD_LINK_FUZZ_SETS`` selects scenario sets by name (a shard of the nightly job): the
 # kinds of ``hist.NAMES`` and ``mixed``; all of them by default.
@@ -160,6 +164,15 @@ FAMILIES = ["fuzzfam-a", "fuzzfam-b", "fuzzfam-c"]
 ACTORS = ["turla", "kimsuky", "fin7"]  # canonical names of the reference
 DOMAINS = [f"d{i}.fuzz.example" for i in range(4)]
 CVES = ["CVE-2026-7001", "CVE-2026-7002"]
+# ATT&CK objects. T1086 is an id ATT&CK revoked in favour of T1059.001; T9999 is no node.
+PHASED = ["T9001", "T9002", "T9003"]
+TACTICS = ["TA9001", "TA9002", "TA9003"]
+PHASES = ["fuzz-execution", "fuzz-impact", "fuzz-discovery"]
+PARENTS = ["T9201", "T9202"]
+SUBS = ["T9201.001", "T9201.002", "T9202.001"]
+TOOLS = ["S9001", "S9002", "S9003"]
+IMPLEMENTED = ["T9301", "T9302", "T1059.001"]
+CITED = [*IMPLEMENTED, "T1086", "T9999"]
 
 
 def _tag(source_id: str) -> str:
@@ -173,8 +186,9 @@ def _tag(source_id: str) -> str:
 
 @dataclass
 class Attr:
-    """One MISP attribute: *kind* is ``otx_ind``, ``tf_ind``, ``misp_ind``, ``otx_mal``, ``misp_mal``, ``otx_act`` or
-    ``otx_cve``."""
+    """One MISP attribute: *kind* is ``otx_ind``, ``tf_ind``, ``misp_ind``, ``otx_mal``, ``misp_mal``, ``otx_act``,
+    ``otx_cve``, or an ATT&CK object, ``mit_tec`` (a technique), ``mit_tac`` (a tactic) or ``mit_too`` (a tool);
+    ``mis_tec``, ``mis_tac`` and ``mis_too`` are the same objects with ATT&CK's source tag taken off."""
 
     uuid: str
     kind: str
@@ -185,11 +199,16 @@ class Attr:
     tags: List[str] = field(default_factory=list)
     event_tags: List[str] = field(default_factory=list)  # the event's own tags (an edited event tlp tag, GAP-13)
 
+    @property
+    def of_attack(self) -> bool:
+        return self.kind[-3:] in ("tec", "tac", "too")
+
     def misp(self) -> Dict[str, Any]:
-        source = {"otx": "alienvault_otx", "tf_": "threatfox", "mis": None}[self.kind[:3]]
+        source = {"otx": "alienvault_otx", "tf_": "threatfox", "mis": None, "mit": "mitre_attck"}[self.kind[:3]]
         own_level = [f"tlp:{self.level}"] if self.level else []
         tags = ([_tag(source)] if source else []) + own_level + list(self.tags)
-        mtype = {"ind": "domain", "mal": "malware-type", "act": "threat-actor", "cve": "vulnerability"}[self.kind[-3:]]
+        types = {"ind": "domain", "mal": "malware-type", "act": "threat-actor", "cve": "vulnerability"}
+        mtype = types.get(self.kind[-3:], "text")
         comment = ""
         if self.kind in ("otx_ind", "otx_cve"):
             comment = "OTX_META:" + json.dumps(self.meta, sort_keys=True)
@@ -197,9 +216,13 @@ class Attr:
             comment = "TF_META:" + json.dumps(self.meta, sort_keys=True)
         elif self.kind in ("otx_mal", "otx_act"):
             comment = "MITRE_USES_TECHNIQUES:" + json.dumps({"t": [], **self.meta}, sort_keys=True)
+        elif self.kind.endswith("_too"):
+            comment = "MITRE_USES_TECHNIQUES:" + json.dumps(self.meta, sort_keys=True)
+        elif self.kind.endswith("_tec"):
+            comment = "MITRE_TACTIC_PHASES:" + json.dumps(self.meta, sort_keys=True)
         return {
             "type": mtype,
-            "value": self.value,
+            "value": f"{self.value} - Fuzz {self.value}" if self.of_attack else self.value,
             "uuid": self.uuid,
             "id": str(int(self.uuid[-6:], 16)),
             "category": "Network activity" if mtype == "domain" else "Other",
@@ -285,7 +308,23 @@ def _node_meta(rng: random.Random) -> Dict[str, Any]:
     return {"pid": pid, "rids": sorted({pid, rng.choice(PIDS)})} if rng.random() < 0.3 else {"pid": pid}
 
 
+def _attack_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, value: str) -> Attr:
+    """An ATT&CK object: one attribute per object, as the collector writes it; a few are of the ICS domain."""
+    meta: Dict[str, Any] = {}
+    tags = [f"attack-domain:{'ics' if rng.random() < 0.15 else 'enterprise'}"]
+    if what.endswith("_tac"):
+        tags.append(f"mitre-tactic:{PHASES[TACTICS.index(value)] if rng.random() < 0.8 else rng.choice(PHASES)}")
+    elif what.endswith("_too"):
+        named = [*CITED, *(PHASED if K1 in kinds else []), *(SUBS if K2 in kinds else [])]
+        meta = {"t": rng.sample(named, rng.randint(1, 3))}
+    elif value in PHASED or K1 in kinds:
+        meta = {"p": [p.title() if rng.random() < 0.2 else p for p in rng.sample(PHASES, rng.randint(1, 2))]}
+    return Attr(inputs.uuid(), what, value, str(300 + inputs.serial + 1), rng.choice(LEVELS), meta, tags)
+
+
 def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, value: str) -> Attr:
+    if what[-3:] in ("tec", "tac", "too"):
+        return _attack_attr(rng, inputs, kinds, what, value)
     level = rng.choice(LEVELS)
     # One event per attribute: the sync dedupes the items of one event by node key, and a history that rewrites one
     # attribute of an event (where the real sync rewrites the whole event) would then differ from a fresh write.
@@ -306,7 +345,7 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
 def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = None) -> Inputs:
     """The MISP inputs of *kinds*: the attributes each of them reads, and pulses that name the ends of all of them."""
     inputs = inputs if inputs is not None else Inputs()
-    assert kinds and set(kinds) <= {K5, K6, K7}, "a kind without inputs of its own here has no scenario"
+    assert kinds and set(kinds) <= {*KINDS, *ATTACK_KINDS}, "a kind without inputs of its own here has no scenario"
 
     def add(what: str, value: str) -> None:
         attr = _new_attr(rng, inputs, kinds, what, value)
@@ -333,8 +372,23 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
             add("otx_act", name)
         for v in DOMAINS:
             add("otx_ind", v)
-    for pid in PIDS[:3]:
-        inputs.pulses[pid] = _pulse(rng, kinds, pid)
+    if K1 in kinds:
+        for v in PHASED:
+            add("mit_tec", v)
+        for v in TACTICS:
+            add("mit_tac", v)
+    if K2 in kinds:
+        for i, v in enumerate([*SUBS, *PARENTS]):
+            if i == 0 or v == PARENTS[0] or rng.random() < 0.8:
+                add("mit_tec", v)
+    if K16 in kinds:
+        for v in IMPLEMENTED:
+            add("mit_tec", v)
+        for v in TOOLS:
+            add("mit_too", v)
+    if set(kinds) & set(KINDS):
+        for pid in PIDS[:3]:
+            inputs.pulses[pid] = _pulse(rng, kinds, pid)
     return inputs
 
 
@@ -362,7 +416,8 @@ class Change:
 
 def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
     """A change that takes inputs away (so that a pass has lost links for the share guard to judge): a pulse's
-    members emptied, or an attribute's link inputs (pairs, families, tags) dropped, its pulse kept."""
+    members emptied, or an attribute's link inputs (pairs, families, tags) dropped, its pulse kept; an ATT&CK object
+    loses ATT&CK's source tag (its list would stay on the node)."""
     if rng.random() < 0.5 and inputs.pulses:
         pid = rng.choice(sorted(inputs.pulses))
         pulse = inputs.pulses[pid]
@@ -370,9 +425,12 @@ def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
         change.pulses.add(pid)
         return
     attr = inputs.attrs[rng.choice(sorted(inputs.attrs))]
+    change.attrs.add(attr.uuid)
+    if attr.of_attack:
+        attr.kind = "mis" + attr.kind[3:]
+        return
     attr.meta = {k: v for k, v in attr.meta.items() if k in ("pulse_id", "pid")}
     attr.tags = []
-    change.attrs.add(attr.uuid)
 
 
 def _pids_of(attr: Attr) -> Set[str]:
@@ -465,7 +523,21 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         change.attrs.add(attr.uuid)
         change.gap13.add("event tag edited")
         return
-    ops = ["retag", "retag", "meta", "tags", "pulse_level", "pulse_members", "pulse"]
+    if set(kinds) & set(ATTACK_KINDS) and rng.random() < 0.08:
+        # GAP-13: a claim ATT&CK no longer makes. The sync only adds to the node's list, so the graph keeps it.
+        listed = [a for _, a in sorted(inputs.attrs.items()) if a.of_attack and a.kind.startswith("mit") and a.meta]
+        if listed:
+            attr = rng.choice(listed)
+            (key, claims) = next(iter(attr.meta.items()))
+            attr.meta = {key: claims[1:]} if len(claims) > 1 else {}
+            change.attrs.add(attr.uuid)
+            change.gap13.add(WITHDRAWN)
+            return
+    ops = ["retag", "retag", "meta", "tags"]
+    if set(kinds) & set(KINDS):
+        ops += ["pulse_level", "pulse_members", "pulse"]
+    if set(kinds) & set(ATTACK_KINDS):
+        ops += ["source"]
     if K5 in kinds:
         ops += ["drop_pairs", "move_actor"]  # 2026-12-19 (S2c): the inputs of K5's whole-kind settle
     if K7 in kinds:
@@ -506,8 +578,14 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
     if op == "retag":
         attr.level = rng.choice(LEVELS)
         return
+    if op == "source" and attr.of_attack:
+        attr.kind = ("mis" if attr.kind.startswith("mit") else "mit") + attr.kind[3:]
+        return
     fresh = _new_attr(rng, inputs, kinds, attr.kind, attr.value)
-    if op == "meta":
+    if op in ("meta", "source") and attr.of_attack:
+        # A list only grows (a claim taken back is GAP-13, above).
+        attr.meta = {k: list(dict.fromkeys([*attr.meta.get(k, []), *v])) for k, v in fresh.meta.items()} or attr.meta
+    elif op in ("meta", "source"):
         attr.meta = fresh.meta
     else:
         attr.tags = fresh.tags
@@ -660,10 +738,14 @@ def _node_uuid(driver, label: str, key: str, value: str) -> Optional[str]:
 
 
 _KEYS = {"Malware": "name", "ThreatActor": "name", "Indicator": "value", "CVE": "cve_id"}
+_KEYS.update(dict.fromkeys(("Technique", "Tactic", "Tool"), "mitre_id"))
 _VALUES = {
     K5: (FAMILIES, ACTORS),
     K6: (DOMAINS, FAMILIES),
     K7: (DOMAINS, CVES),
+    K1: (PHASED, TACTICS),
+    K2: (SUBS, PARENTS),
+    K16: (TOOLS, IMPLEMENTED),
 }
 
 
@@ -904,9 +986,10 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     held = hist.partner_pairs(raw_driver, kinds)
     for k, s, e in inputs.partners:
         assert (s, e) in held[k] and (s, e) not in incremental[k], "the pair holds the partner link only"
-    if "attribute deleted" in gap13:
-        # GAP-13: the graph keeps a deleted attribute's record (no retraction before S4), so a rewrite of the final
-        # MISP inputs differs by design; 18e = 0 above is the class's assertion.
+    if gap13 & {"attribute deleted", WITHDRAWN}:
+        # GAP-13: the graph keeps a deleted attribute's record, and on a node's list a claim its attribute no longer
+        # makes (no retraction before S4), so a rewrite of the final MISP inputs differs by design; 18e = 0 above is
+        # the class's assertion.
         return
     # Incremental equals fresh: the final inputs written once (attributes in a shuffled order), the kinds built once
     # in a shuffled order.
@@ -988,7 +1071,8 @@ def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
         label[name]: {f: len(OCCURRED.get(name, {}).get(f, ())) for f in hist.faults_for(hist.NAMES[name])}
         for name in FUZZED
     }
-    gap13 = {label[name]: {c: len(GAP13.get(name, {}).get(c, ())) for c in GAP13_CLASSES} for name in FUZZED}
+    classes = {name: (*GAP13_CLASSES, *((WITHDRAWN,) if name in hist.NODE_LIST_KINDS else ())) for name in FUZZED}
+    gap13 = {label[name]: {c: len(GAP13.get(name, {}).get(c, ())) for c in classes[name]} for name in FUZZED}
     path = os.getenv("EDGEGUARD_LINK_FUZZ_REPORT")
     if path:
         report: Dict[str, Any] = {"scenarios_per_kind": SCENARIOS, "occurred": counts, "gap13": gap13}

@@ -1280,6 +1280,9 @@ class TestHealthyBaselinePasses:
             "ATTRIBUTED_TO:Malware->ThreatActor",
             "INDICATES:Indicator->Malware",
             "INDICATES:Indicator->CVE",
+            "IN_TACTIC:Technique->Tactic",
+            "SUBTECHNIQUE_OF:Technique->Technique",
+            "IMPLEMENTS_TECHNIQUE:Tool->Technique",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -1828,7 +1831,6 @@ _SYNC_ROWS = [
         ("EMPLOYS_TECHNIQUE", _ACTOR, _TECH, True),
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, False),
         ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, True),
-        ("IMPLEMENTS_TECHNIQUE", _TOOL, _TECH, False),
         ("TARGETS", _IND, ("Sector", {"name": "energy"}), False),
         ("AFFECTS", _CVE, ("Sector", {"name": "energy"}), False),
         ("EXPLOITS", _IND, _CVE, False),
@@ -2126,10 +2128,11 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 16 statements: step 2 runs none (no writer produces Malware.attributed_to); 2026-12-19 (S2c) steps 2d, 9 and
-        # 9b are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 16
-        assert merged["build_relationships"] >= {"IN_TACTIC", "SUBTECHNIQUE_OF", "USES_TECHNIQUE", "TARGETS"}
+        # 13 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 9, 9b and 10
+        # are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 13
+        assert merged["build_relationships"] >= {"USES_TECHNIQUE", "TARGETS"}
+        assert not merged["build_relationships"] & {"IN_TACTIC", "SUBTECHNIQUE_OF"}
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
@@ -2155,11 +2158,13 @@ class TestContractIsWhatTheWritersWrite:
     def test_contract_equals_what_every_writer_assigns(self, vfb, monkeypatch):
         per_type = self._assignments([q for queries in self._writer_queries(monkeypatch).values() for q in queries])
         guaranteed = {t: frozenset.intersection(*sets) for t, sets in per_type.items()}
-        # 2026-12-19 (S2c): the types only the link compiler writes are checked apart
-        # (``test_the_compiled_kinds_write_the_contract``)
+        # 2026-12-19 (S2c): the types the link compiler alone writes are checked apart
+        # (``test_the_compiled_kinds_write_the_contract``); a type another writer has too stays here
+        # (IMPLEMENTS_TECHNIQUE from a Malware).
         import link_tlp
 
-        compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS}
+        compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS} - set(guaranteed)
+        assert "IMPLEMENTS_TECHNIQUE" not in compiled and "IN_TACTIC" in compiled
         contract = {t: frozenset(p) for t, p in vfb.REL_PROVENANCE_CONTRACT.items() if t not in compiled}
         assert set(contract) <= set(guaranteed), f"no writer found for {set(contract) - set(guaranteed)}"
         assert {t: guaranteed[t] for t in contract} == contract
@@ -2169,8 +2174,7 @@ class TestContractIsWhatTheWritersWrite:
         }
 
     def test_the_compiled_kinds_write_the_contract(self, vfb):
-        """2026-12-19 (S2c): the link compiler writes ATTRIBUTED_TO Malware -> ThreatActor and INDICATES Indicator ->
-        Malware / CVE (K5-K7) as one map of derived fields (``SET _lc_r += _lc_w``), which carries every property the
+        """2026-12-19 (S2c): the link compiler writes its kinds as one map of derived fields (``SET _lc_r += _lc_w``), which carries every property the
         contract names for the type."""
         import link_compiler
         import link_tlp

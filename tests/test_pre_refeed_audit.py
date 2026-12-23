@@ -320,23 +320,21 @@ class TestBuildRelationshipsWiring:
     def test_twenty_distinct_steps_in_order_with_skip_queries_where_designed(self):
         # 2026-11-02: step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no
         # query, so 19 of the 20 numbered steps call the batch runner.
-        # 2026-12-19 (S2c): 16 batched steps and the link compiler's step (K5, K6, K7 at step 2d's slot).
+        # 13 batched steps and the link compiler's step at step 2d's slot (2026-12-23: with steps 1, 1b and 10).
         ok, calls = self._run()
         assert ok is not False
         keys = [k for _, k, _ in calls]
-        assert len(calls) == 17 and len(set(keys)) == 17, keys
+        assert len(calls) == 14 and len(set(keys)) == 14, keys
         assert "attributed_to" not in keys
-        assert keys[:5] == [
-            "in_tactic",
-            "subtechnique_of",
+        assert keys[:3] == [
             "uses_malware",
             "uses_tool",
             "link_compiler",
-        ], keys[:5]
+        ], keys[:3]
         assert not {"indicates_family", "indicates_pulse", "attributed_to_pulse"} & set(keys)
+        assert not {"in_tactic", "subtechnique_of", "tool_implements_technique"} & set(keys)
         skip = {k: s for _, k, s in calls}
         assert skip["uses_malware"] and skip["uses_tool"], "R6 steps skip when no claim is pending"
-        assert not skip["in_tactic"] and not skip["subtechnique_of"], "cheap full passes have no skip query"
         # 2026-10-16: the sector steps count the node sectors no feed gave
         for key in (
             "indicator_targets_sector",

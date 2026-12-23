@@ -395,16 +395,11 @@ class TestBuildSteps:
         mitre = [
             k
             for k in steps
-            if "MITRE explicit" in k
-            or "ATT&CK explicit" in k
-            or "USES_MALWARE" in k
-            or "USES_TOOL" in k
-            or "SUBTECHNIQUE_OF" in k
-            or k == "Technique → Tactic"
+            if "MITRE explicit" in k or "ATT&CK explicit" in k or "USES_MALWARE" in k or "USES_TOOL" in k
         ]
         otx = [k for k in steps if "reported" in k or "attack_ids" in k or "same pulse" in k]
-        # 2026-12-19 (S2c): the same-pulse steps 2d and 9b and the family step 9 are the link compiler's.
-        assert len(mitre) == 7 and len(otx) == 3, (mitre, otx)
+        # The same-pulse steps 2d and 9b, the family step 9 and ATT&CK's steps 1, 1b and 10 are the link compiler's.
+        assert len(mitre) == 4 and len(otx) == 3, (mitre, otx)
         for k in mitre:
             assert '["mitre_attck"] AS _feeds' in steps[k], k
         for k in otx:
