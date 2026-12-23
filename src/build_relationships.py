@@ -1617,7 +1617,9 @@ def build_relationships():
         # 1 / 1b. Technique → Tactic (IN_TACTIC) and Technique → Technique (SUBTECHNIQUE_OF): 2026-12-23 (slice S3),
         # compiled in step 2d (``link_kinds``, from the technique's own ATT&CK records). The slots keep their numbers so
         # the other steps and the /20 count stay as they are.
-        logger.info("[LINK] 1/20 and 1b/20 Technique → Tactic, Technique → Technique: compiled in step 2d (link compiler)")
+        logger.info(
+            "[LINK] 1/20 and 1b/20 Technique → Tactic, Technique → Technique: compiled in step 2d (link compiler)"
+        )
 
         # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
         # Malware and ThreatActor node it judges (held ones too) from the report links, before step 2d reads

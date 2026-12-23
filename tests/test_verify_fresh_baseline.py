@@ -1205,8 +1205,8 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [{"claims": 300, "target_missing": 20, "edge_missing": 0}]
     if "USES_MALWARE" in s or "USES_TOOL" in s:
         return [{"claims": 120, "target_missing": 3, "edge_missing": 0}]
-    if "SUBTECHNIQUE_OF" in s:
-        return [{"subs": 493, "parent_missing": 0, "edge_missing": 0}]
+    if "[:SUBTECHNIQUE_OF]->(p)" in s:
+        return [{"subs": 493, "parent_missing": 0, "edge_missing": 0, "without_attack_record": 0}]
     if "[r:TARGETS|AFFECTS]->(s:Sector)" in s:
         return [
             {"sector": "energy", "label": "CVE", "nodes": 5},
@@ -1537,7 +1537,11 @@ class TestRealBreakageStillFails:
             ("n.tlp IS NULL", [{"total": 500, "missing": 9}], "tlp_on_every_node"),
             ("coalesce(t.attack_domain, 'enterprise') <>", [{"c": 3}], "in_tactic_same_domain"),
             # 2026-10 audit: negative rows for the R6 / sector checks (they only had happy-path coverage)
-            ("SUBTECHNIQUE_OF", [{"subs": 493, "parent_missing": 0, "edge_missing": 7}], "subtechnique_of_complete"),
+            (
+                "[:SUBTECHNIQUE_OF]->(p)",
+                [{"subs": 493, "parent_missing": 0, "edge_missing": 7}],
+                "subtechnique_of_complete",
+            ),
             ("USES_MALWARE", [{"claims": 120, "target_missing": 3, "edge_missing": 2}], "uses_malware_complete"),
             ("USES_TOOL", [{"claims": 40, "target_missing": 0, "edge_missing": 1}], "uses_tool_complete"),
             ("(g:Sector {name: 'global'})", [{"c": 137948}], "no_global_sector_edges"),

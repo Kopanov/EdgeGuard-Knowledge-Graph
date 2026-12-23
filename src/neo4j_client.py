@@ -6469,7 +6469,7 @@ class Neo4jClient:
             "attack_domain": str(data.get("attack_domain") or "enterprise"),
         }
         # 2026-11-28: no ``detection``: ATT&CK 20.1 gives no detection text and MISP holds none.
-        # 2026-10: from the ATT&CK id, as build_relationships step 1b reads it: ATT&CK identifies a
+        # 2026-10: from the ATT&CK id, as the SUBTECHNIQUE_OF link reads it: ATT&CK identifies a
         # sub-technique by its parent's id and a dotted suffix (T1059.001 under T1059). The MISP round
         # trip carries no flag, so reading it from the record wrote the default False onto every
         # sub-technique on each sync.
