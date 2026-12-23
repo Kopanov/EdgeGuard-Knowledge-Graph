@@ -421,16 +421,21 @@ def _conformance_world(rng: random.Random) -> World:
                 )
             )
     # Fixed parts, so every rule is exercised whatever the seed draws: report refs[3] (amber) and refs[4] (white)
-    # link i9 and m0; i9's OTX record carries both with pf naming m0 (stated above white, never at white), another
-    # names m0 by the label "Emotet" with refs[3], its ThreatFox record too; m0 carries refs[4] at red (the raise from
-    # the end node).
+    # link i9 and m0; i9's OTX record carries both with pf naming m0 (left to the reports), another names m0 by the
+    # label "Emotet" with both (stated above white, never at white), its ThreatFox record too; m0 carries refs[4] at red
+    # (the raise from the end node). i8's OTX record cites refs[3], which does not list it, and a pulse without a report
+    # node, both with pf naming m0.
     for ref, tlp in ((refs[3], "amber"), (refs[4], "white")):
         world.reports[ref].tlp = tlp
-        world.reports[ref].links = sorted(set(world.reports[ref].links) | {"i9", "m0"})
+        world.reports[ref].links = sorted((set(world.reports[ref].links) | {"i9", "m0"}) - {"i8"})
     world.nodes["i9"].edges = [
-        otx(record("83", "white", [refs[3], refs[4]], pf=["Emotet"]), record("86", "white", [refs[3]], mf="Emotet")),
+        otx(
+            record("83", "white", [refs[3], refs[4]], pf=["Emotet"]),
+            record("86", "white", [refs[3], refs[4]], mf="Emotet"),
+        ),
         tf(record("84", "white", [TF1], mf="Emotet")),
     ]
+    world.nodes["i8"].edges = [otx(record("87", "white", [refs[3], OTX + ":no-report"], pf=["Emotet"]))]
     world.nodes["m0"].edges.append(Edge("misp", records=[record("85", "red", [refs[4]])]))
     return world
 
@@ -461,9 +466,11 @@ def test_s2_t4_k6_generators_equal_their_python_models(client, raw_driver, confo
     flat = [x for xs in want.values() for x in xs]
     kinds = {(x[0], x[1]) for x in flat}
     assert {("report_join", "R"), ("g9", "R"), ("g9", "F"), ("g9b", "R"), ("g9b", "F")} <= kinds
+    assert ("cited_report", "R") in kinds
     assert {("facts", "R"), ("facts", "F"), ("facts", "C")} <= kinds
-    assert any(x[0] in ("g9", "g9b") and x[9] for x in flat), "a stated broad R assertion"
-    assert any(x[0] == "g9b" and x[1] == "R" and x[4] == "white" and not x[9] for x in flat), "white: not joined"
+    assert any(x[0] == "g9" and x[9] for x in flat), "a stated broad R assertion"
+    assert any(x[0] == "g9" and x[1] == "R" and x[4] == "white" and not x[9] for x in flat), "white: not joined"
+    assert {x[3] for x in flat if x[0] == "g9b" and x[1] == "R"} == {OTX + ":no-report"}, "a report says it itself"
     assert len({x[4] for x in flat}) >= 4, "several levels"
     for pair, row in rows.items():
         assert fields(row["derived"]) == fields(link_tlp.derive(row["assertions"], K6)), pair
@@ -631,26 +638,28 @@ def test_s2_t20_f_a_closed_entry_raises_every_ref_to_amber(client, raw_driver, g
 
 def _assert_the_family_carries_its_record_s_ref_only(driver) -> None:
     link = own(driver, K6)[I1M1]
-    assert link["source_refs"] == [W] and link.get("restricted_refs") is None, link
+    assert link["sources"] == [OTX] and link.get("restricted_refs") is None, link
 
 
 @pytest.mark.parametrize("mutant", [False, True], ids=["as-built", "another-record-s-refs-mutant"])
 def test_s2_t7_g9b_asserts_a_family_with_its_record_s_refs_only(client, raw_driver, monkeypatch, mutant):
-    """The indicator's OTX record W names the family; its record A (amber) names none. g9b asserts W only; the
-    mutant takes the refs of every OTX record of the indicator and asserts A too."""
-    world = k6_world(otx(record("501", "white", [W], pf=["emotet"]), record("506", "amber", [A])))
-    world.report(W, "white", ["501"])
-    world.report(A, "amber", ["506"])
+    """The indicator's OTX record without a ref names the family; its record A (amber, no report node) names none.
+    g9b asserts the feed only; the mutant takes the refs of every OTX record of the indicator and asserts A instead."""
+    world = k6_world(otx(record("501", "white", pf=["emotet"]), record("506", "amber", [A])))
+    world.report(A2, "white", ["507"])
     build(raw_driver, world)
     spec = lc.get_kind(K6)
     if mutant:
-        gen = spec.generators[2]
+        gen = spec.generators[3]
         assert gen.gid == "g9b"
         union = f"apoc.coll.toSet(reduce(_k6b_u = [], _k6b_z IN {link_kinds._records('n', '_k6z', OTX)} | _k6b_u + _k6b_z.r))"
-        body = gen.body.replace("ELSE _k6b_rec.r END AS _k6b_ref", f"ELSE {union} END AS _k6b_ref")
+        body = gen.body.replace(
+            "UNWIND CASE WHEN size(_k6b_rec.r) = 0 THEN [null] ELSE _k6b_rec.r END AS _k6b_ref",
+            f"UNWIND {union} AS _k6b_ref",
+        )
         assert body != gen.body
         mutated = lc.Generator(gen.gid, body, gen.starts, gen.reads, gen.report_feeds, gen.report_join)
-        gens = spec.generators[:2] + (mutated,) + spec.generators[3:]
+        gens = spec.generators[:3] + (mutated,) + spec.generators[4:]
         mutated_spec = lc.LinkKind(
             spec.rel_type, spec.start, spec.end, gens, spec.batch_size, spec.params, spec.read_params
         )
@@ -804,8 +813,8 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     Emotet (*case*: as ``mf``, read by g9, or as ``pf``, read by g9b); the red one is then replaced by an entry not of
     the entry form. The skipped entry adds one red F ``alienvault_otx`` for the family the kept record names, so the
     link stays red (``a red record lost``; before, it fell to amber); a white kept record still opens the key
-    (0.4.2.3). ``records with a report ref``: the records carry W, which D3 forces red, so both assertions of W read red
-    and no red F is added. The model gives the same assertions and 18e finds no defect."""
+    (0.4.2.3). ``records with a report ref``: the records carry W, whose report names Emotet and does not list i1: the
+    report states the pair itself (``cited_report``), D3 forces W red, and no red F is added. The model gives the same assertions and 18e finds no defect."""
     gen, first, refs_of, before, after = OTX_FAMILY_CASES[case]
     with_ref = W in refs_of
     world = World()
@@ -815,7 +824,7 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     kept = record("80", first, refs, **family)
     lost = record("82", "red", refs, **family)
     world.add("Indicator", "i1", "198.51.100.7", edges=[otx(kept, lost)])
-    world.report(W, "white", ["501"], [])
+    world.report(W, "white", ["501"], ["m1"] if with_ref else [])
     build(raw_driver, world)
     compile_(client, K6)
     assert own(raw_driver, K6)[I1M1].get("tlp") == before
@@ -838,7 +847,7 @@ def test_a_skipped_entry_on_an_otx_edge_keeps_a_family_without_a_pulse_ref_red(c
     link = own(raw_driver, K6)[I1M1]
     assert link.get("tlp") == after, link
     if with_ref:
-        assert got == [(gen, W, "red")] * 2, got
+        assert got == [("cited_report", W, "red")], got
         assert link.get("restricted_refs") == [f"red|{W}"], link
     else:
         assert got == sorted([(gen, OTX, first), (gen, OTX, "red")]), got
@@ -954,3 +963,134 @@ def test_a_skipped_entry_keeps_every_key_a_sibling_states_red(client, raw_driver
     assert link.get("restricted_refs") == ([f"{after}|{key}"] if after else None), link
     check = lc.check_kind(client, kind, params(client))
     assert all(check[d] == 0 for d in lc.LINK_CHECK_DEFECTS), check
+
+
+# --------------------------------------------------------------------------- #
+# A report that has a node says itself which malware it names (2026-12-23)
+# --------------------------------------------------------------------------- #
+
+
+def _two_reports(**links: List[str]) -> World:
+    """One OTX record of i1 cites W and A2 and holds the families of both (emotet, qakbot), as the collector folds the
+    pulses of one indicator; W names m1, A2 names m2, and each lists i1 unless *links* says otherwise."""
+    world = k6_world(otx(record("501", "white", [W, A2], pf=["emotet", "qakbot"])))
+    world.add("Malware", "m2", "qakbot")
+    world.report(W, "white", ["501"], links.get("w", ["i1", "m1"]))
+    world.report(A2, "white", ["507"], links.get("a2", ["i1", "m2"]))
+    world.report(A, "amber", ["506"])
+    return world
+
+
+def _settled(client, start: Any, refs: Tuple[str, ...]) -> None:
+    result = lc.settle_kinds(
+        client,
+        client.read_link_levels(),
+        run_start=start,
+        refs=refs,
+        report_refs=refs,
+        report_phase_failed={},
+        kinds=[K6],
+    )
+    assert result.ok and result.results[0].ok
+
+
+def _refs(driver) -> Dict[Tuple[str, str], Tuple[Any, Any]]:
+    return {pair: (x["source_refs"], x.get("restricted_refs")) for pair, x in own(driver, K6).items()}
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "no longer listed"])
+def test_a_link_cites_only_the_reports_that_name_the_malware(client, raw_driver, listed):
+    """The record's families are those of W and A2 together: the link to emotet cites W, the one to qakbot A2, whether
+    the reports still list the indicator or its record alone cites them."""
+    lists = ["i1"] if listed else []
+    build(raw_driver, _two_reports(w=[*lists, "m1"], a2=[*lists, "m2"]))
+    compile_(client, K6)
+    assert _refs(raw_driver) == {I1M1: ([W], None), I1M2: ([A2], None)}
+    gen = "report_join" if listed else "cited_report"
+    rows = debug(client, K6)
+    assert {pair: [(a["g"], a["key"]) for a in row["assertions"]] for pair, row in rows.items()} == {
+        I1M1: [(gen, W)],
+        I1M2: [(gen, A2)],
+    }
+
+
+def test_a_family_no_report_of_the_record_names_has_no_link(client, raw_driver):
+    """W and A2 have report nodes and neither names qakbot: the record's family list alone states nothing."""
+    build(raw_driver, _two_reports(a2=["i1"]))
+    compile_(client, K6)
+    assert _refs(raw_driver) == {I1M1: ([W], None)}
+
+
+def test_a_partner_s_report_node_does_not_take_the_ref_from_the_record(client, raw_driver):
+    """A2's node is a partner's (no ``edgeguard_managed``), so no link of it counts: the record states its families
+    with A2, as with no node."""
+    build(raw_driver, _two_reports())
+    with raw_driver.session() as session:
+        session.run(f"MATCH (r:ThreatReport:{LABEL} {{record_ref: $r}}) REMOVE r.edgeguard_managed", r=A2).consume()
+        session.run(f"MATCH (:ThreatReport:{LABEL} {{record_ref: $r}})-[l]->() DELETE l", r=A2).consume()
+    assert set(link_kinds.read_k6_params(client)["k6_report_events"]) == {W, A}
+    compile_(client, K6)
+    gens = {pair: sorted((a["g"], a["key"]) for a in row["assertions"]) for pair, row in debug(client, K6).items()}
+    assert gens == {I1M1: [("g9b", A2), ("report_join", W)], I1M2: [("g9b", A2)]}
+
+
+def test_the_settle_after_a_report_went_gives_the_build_s_graph(client, raw_driver):
+    """A2's node goes: its ref is the record's to state again, for both families, also for emotet, whose link never
+    cited A2 (only the touched refs find i1). i2, which cites W only, is not visited."""
+    world = _two_reports(a2=["m2"])
+    world.add("Indicator", "i2", "198.51.100.8", edges=[otx(record("502", "white", [W], pf=["emotet"]))])
+    world.reports[W].links.append("i2")
+    world.reports[A2].links = []  # it names nothing: no link cites it
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert _refs(raw_driver) == {I1M1: ([W], None), ("i2", "m1"): ([W], None)}
+    start = lc.read_run_start(client)
+    _delete_report(raw_driver, A2)
+    _settled(client, start, (A2,))
+    assert _refs(raw_driver) == {
+        I1M1: ([W], [f"amber|{A2}"]),
+        I1M2: ([], [f"amber|{A2}"]),
+        ("i2", "m1"): ([W], None),
+    }
+    assert compile_(client, K6).stats["written"] == 0, "the settle's graph is the build's"
+
+
+def test_the_settle_after_a_report_node_appears_gives_the_build_s_graph(client, raw_driver):
+    """A2 had no report node and i1's record stated both families with it; its node comes with a link to qakbot: the
+    link to emotet no longer cites A2."""
+    world = _two_reports()
+    del world.reports[A2]
+    build(raw_driver, world)
+    compile_(client, K6)
+    assert _refs(raw_driver) == {I1M1: ([W], [f"amber|{A2}"]), I1M2: ([], [f"amber|{A2}"])}
+    start = lc.read_run_start(client)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (i:Indicator:{LABEL} {{uuid: 'i1'}}), (m:Malware:{LABEL} {{uuid: 'm2'}}) "
+            f"CREATE (r:ThreatReport:{LABEL} {{record_ref: $r, tlp: 'white', misp_event_ids: ['507'], "
+            "edgeguard_managed: true}) CREATE (r)-[:REPORTS_INDICATOR {edgeguard_managed: true}]->(i) "
+            "CREATE (r)-[:REPORTS_MALWARE {edgeguard_managed: true}]->(m)",
+            r=A2,
+        ).consume()
+    _settled(client, start, (A2,))
+    assert _refs(raw_driver) == {I1M1: ([W], None), I1M2: ([A2], None)}
+    assert compile_(client, K6).stats["written"] == 0, "the settle's graph is the build's"
+
+
+def test_a_batch_whose_reports_let_go_of_its_nodes_gets_their_rows_only(client, raw_driver):
+    """``k6_batch_params`` narrows ``$cited_reports`` as well, and gives it when the pass has no report event."""
+    world = _two_reports(w=["m1"], a2=["m2"])
+    world.add("Indicator", "i2", "198.51.100.8", edges=[otx(record("502", "white", [W]))])
+    build(raw_driver, world)
+    given = link_kinds.read_k6_params(client)
+    with raw_driver.session() as session:
+        rows = session.run(f"MATCH (n:Indicator:{LABEL}) RETURN n.uuid AS u, elementId(n) AS id")
+        ids = {r["u"]: r["id"] for r in rows}
+    assert {i: [x["ref"] for x in rows] for i, rows in given["cited_reports"].items()} == {
+        ids["i1"]: sorted([W, A2]),
+        ids["i2"]: [W],
+    }
+    got = link_kinds.k6_batch_params(client, [ids["i2"]], given)
+    assert got == {"k6_report_events": {W: ["501"]}, "cited_reports": {ids["i2"]: given["cited_reports"][ids["i2"]]}}
+    bare = link_kinds.k6_batch_params(client, [ids["i2"]], {**given, "k6_report_events": {}})
+    assert bare == {"k6_report_events": {}, "cited_reports": got["cited_reports"]}

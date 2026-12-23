@@ -1,14 +1,15 @@
-"""K7 ``INDICATES`` Indicator -> CVE of an indicator its OTX report no longer lists (2026-12-22, owner decision), on a
-real Neo4j.
+"""The links of an indicator its OTX report no longer lists (2026-12-22, owner decision), on a real Neo4j: K7
+``INDICATES`` Indicator -> CVE and, since 2026-12-23, K6 ``INDICATES`` Indicator -> Malware and K12 ``USES_TECHNIQUE``
+Indicator -> Technique. Every test runs for each of them (``KIND``).
 
 OTX takes an IPv4 address off a report's list about 30 days after publication, so the report node loses its
-``REPORTS_INDICATOR`` link to it, while the indicator's own MISP record still cites the report. The link to the CVEs
-the report names stays while that record cites it (generator ``cited_report``), never more open than the report join
-gave it. The cases:
+``REPORTS_INDICATOR`` link to it, while the indicator's own MISP record still cites the report. The link to the CVEs,
+malware and techniques the report names stays while that record cites it (generator ``cited_report``), never more open
+than the report join gave it. The cases:
 
 * the link stays, with the values the report join gave it; check 18e passes and a second build writes nothing;
-* its level, per input that raises it: the report, the indicator's record, the CVE's record, a closed record, an entry a
-  read skips on either end or on another indicator's edge that cites the report;
+* its level, per input that raises it: the report, the indicator's record, the CVE's record (a technique's
+  records are ATT&CK's and are not read), a closed record, an entry a read skips on either end or on another indicator's edge that cites the report;
 * what states no link: an entry a read skips alone, another feed's record, a report node or a report link that is not
   EdgeGuard's;
 * a pair a report joins gets nothing from the new generator, whatever the indicator's expired reports say;
@@ -41,19 +42,42 @@ from test_link_kinds_neo4j import BAD_ENTRY, build, compile_, debug, fields, lev
 
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
+import link_tlp  # noqa: E402
 
 raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-K7 = link_kinds.K7
+KIND: link_tlp.Kind = link_kinds.K7  # the kind of the running test (the fixture ``every_kind``)
+MODEL = {link_kinds.K6: lambda world, lvl: mdl.k6(world, lvl, {}), link_kinds.K7: mdl.k7, link_kinds.K12: mdl.k12}
+LABELS = {link_kinds.K6: "otx_pulse", link_kinds.K7: "otx_pulse", link_kinds.K12: "otx_attack_ids"}
 PAIR = ("i1", "c1")
 REPORT = "(r:ThreatReport:" + LABEL + " {record_ref: $ref})"
+
+
+@pytest.fixture(autouse=True, params=list(MODEL), ids=["K6", "K7", "K12"])
+def every_kind(request, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "KIND", request.param)
 
 
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+
+
+def names() -> str:
+    """The report link to the kind's end nodes."""
+    return link_tlp.STATING_JOIN[KIND][1]
+
+
+def add_end(world: World, i: int, **kw: Any) -> None:
+    """End node ``c<i>`` of the kind: a CVE, a malware or a technique."""
+    if KIND[2] == "Malware":
+        world.add("Malware", f"c{i}", f"fuzz {i}", **kw)
+    elif KIND[2] == "CVE":
+        world.add("CVE", f"c{i}", f"CVE-2024-000{i}", **kw)
+    else:
+        world.add(KIND[2], f"c{i}", f"Fuzz {i}", props={"mitre_id": f"T930{i}"}, **kw)
 
 
 def run(driver, statement: str, **values: Any) -> List[Dict[str, Any]]:
@@ -68,16 +92,16 @@ def otx(*records: Dict[str, Any], **kw: Any) -> Edge:
 def expired_world(
     level: Optional[str] = "white",
     ind: Optional[List[Edge]] = None,
-    cve: Optional[List[Edge]] = None,
+    end: Optional[List[Edge]] = None,
     listed: bool = False,
 ) -> World:
-    """Report W (*level*) names CVE c1 and still lists i2; i1's record cites W, and W lists i1 only when *listed*.
-    *ind*, *cve*: the item edges of i1 and c1 (default: one white OTX record citing W on i1, none on c1)."""
+    """Report W (*level*) names c1 (a CVE, a malware or a technique) and still lists i2; i1's record cites W, and W lists i1 only when *listed*.
+    *ind*, *end*: the item edges of i1 and c1 (default: one white OTX record citing W on i1, none on c1)."""
     world = World()
     world.add("Indicator", "i1", "198.51.100.7", edges=[otx(record("501", "white", [W]))] if ind is None else ind)
     world.add("Indicator", "i2", "198.51.100.8", edges=[otx(record("502", "white", [W]))])
-    world.add("CVE", "c1", "CVE-2024-0001", edges=cve or [])
-    world.add("CVE", "c2", "CVE-2024-0002")
+    add_end(world, 1, edges=end or [])
+    add_end(world, 2)
     world.report(W, level, ["501"], ["i2", "c1"] + (["i1"] if listed else []))
     world.report(A2, "white", ["507"])
     return world
@@ -121,7 +145,7 @@ def set_records(driver, uuid: str, *records: Dict[str, Any]) -> None:
 
 
 def settle(client, start: Any, report_refs: Tuple[str, ...] = (), **kw: Any) -> lc.CompileResult:
-    """The sync's settle of K7 (``MISPToNeo4jSync._settle_compiled_kinds``) after a healthy report phase."""
+    """The sync's settle of the kind (``MISPToNeo4jSync._settle_compiled_kinds``) after a healthy report phase."""
     result = lc.settle_kinds(
         client,
         client.read_link_levels(),
@@ -129,20 +153,20 @@ def settle(client, start: Any, report_refs: Tuple[str, ...] = (), **kw: Any) -> 
         refs=kw.pop("refs", ()),
         report_refs=report_refs,
         report_phase_failed={},
-        kinds=[K7],
+        kinds=[KIND],
     )
     assert not result.touched_failed
     return result.results[0]
 
 
 def generators(client) -> Dict[Tuple[str, str], List[Tuple[str, str]]]:
-    return {pair: sorted((x["g"], x["key"]) for x in row["assertions"]) for pair, row in debug(client, K7).items()}
+    return {pair: sorted((x["g"], x["key"]) for x in row["assertions"]) for pair, row in debug(client, KIND).items()}
 
 
 def assert_model(client, world: World) -> None:
-    """The compiler's assertions are the Python model's (``link_kinds_model.k7``)."""
-    want = mdl.model_bags(mdl.k7(world, levels(client)))
-    assert mdl.debug_bags(debug(client, K7).values()) == want
+    """The compiler's assertions are the Python model's (``link_kinds_model.k6``, ``k7``, ``k12``)."""
+    want = mdl.model_bags(MODEL[KIND](world, levels(client)))
+    assert mdl.debug_bags(debug(client, KIND).values()) == want
 
 
 # --------------------------------------------------------------------------- #
@@ -150,25 +174,25 @@ def assert_model(client, world: World) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_an_indicator_its_report_no_longer_lists_keeps_its_cve_link(client, raw_driver):
+def test_an_indicator_its_report_no_longer_lists_keeps_its_link(client, raw_driver):
     """W listed i1 and took it off its list; i1's own record still cites W. The link the report join gave stays with
     the same values (18e finds no defect), and nothing is written for it, now or in the next build."""
     build(raw_driver, expired_world(listed=True))
-    compile_(client, K7)
-    before = own(raw_driver, K7)
+    compile_(client, KIND)
+    before = own(raw_driver, KIND)
     assert set(before) == {PAIR, ("i2", "c1")}
     expire(raw_driver)
-    result = compile_(client, K7)
+    result = compile_(client, KIND)
     assert (result.stats["lost"], result.stats["deleted"], result.stats["written"]) == (0, 0, 0)
-    assert own(raw_driver, K7) == before
+    assert own(raw_driver, KIND) == before
     link = before[PAIR]
     assert (link["source_refs"], link["sources"], link["misp_event_ids"]) == ([W], [OTX], ["501"])
-    assert (link["match_type"], link["confidence_score"]) == ("otx_pulse", 0.6)
+    assert (link["match_type"], link["confidence_score"]) == (LABELS[KIND], 0.6)
     assert generators(client) == {PAIR: [("cited_report", W)], ("i2", "c1"): [("report_join", W)]}
-    (x,) = debug(client, K7)[PAIR]["assertions"]
+    (x,) = debug(client, KIND)[PAIR]["assertions"]
     assert x["stated"] is False and x["events"] == ["501"], "no report links both ends; the report node's events"
     assert_model(client, expired_world())
-    check = lc.check_kind(client, K7, params(client))
+    check = lc.check_kind(client, KIND, params(client))
     assert {d: check[d] for d in lc.LINK_CHECK_DEFECTS} == dict.fromkeys(lc.LINK_CHECK_DEFECTS, 0)
     assert check["own"] == 2
 
@@ -183,15 +207,23 @@ def test_a_fresh_graph_links_every_type_of_indicator_a_report_no_longer_lists(cl
     build(raw_driver, world)
     for i, kind in enumerate(types):
         run(raw_driver, f"MATCH (n:Indicator:{LABEL} {{uuid: $u}}) SET n.indicator_type = $t", u=f"t{i}", t=kind)
-    assert compile_(client, K7).stats["created"] == 6
-    assert set(own(raw_driver, K7)) == {(u, "c1") for u in ("i1", "i2", "t0", "t1", "t2", "t3")}
-    assert compile_(client, K7).stats["written"] == 0
+    assert compile_(client, KIND).stats["created"] == 6
+    assert set(own(raw_driver, KIND)) == {(u, "c1") for u in ("i1", "i2", "t0", "t1", "t2", "t3")}
+    assert compile_(client, KIND).stats["written"] == 0
 
 
 # --------------------------------------------------------------------------- #
 # Its level: never more open than the report join
 # --------------------------------------------------------------------------- #
 
+# The level a case reads at where a technique's own records do not count (K12): a skipped entry on an OTX edge still reads
+# its refs red graph-wide (D3).
+END_CASES_K12 = {
+    "the end's amber record": "white",
+    "the end's closed record": "white",
+    "a skipped entry on the end's edge": "red",
+    "a skipped entry on the end's edge of another feed": "white",
+}
 # Per case: the report's level, i1's item edges, c1's item edges and the level the link's ref reads at.
 LEVEL_CASES: Dict[str, Tuple[str, Callable[[], Dict[str, Any]], str]] = {
     "white report": ("white", lambda: {}, "white"),
@@ -210,8 +242,8 @@ LEVEL_CASES: Dict[str, Tuple[str, Callable[[], Dict[str, Any]], str]] = {
         lambda: {"ind": [otx(record("501", "white", [W])), Edge("misp", records=[record("51", "amber", [W])])]},
         "amber",
     ),
-    "the cve's amber record": ("white", lambda: {"cve": [otx(record("501", "amber", [W]))]}, "amber"),
-    "the cve's closed record": ("white", lambda: {"cve": [otx(record("501", "white", [W], x=True))]}, "amber"),
+    "the end's amber record": ("white", lambda: {"end": [otx(record("501", "amber", [W]))]}, "amber"),
+    "the end's closed record": ("white", lambda: {"end": [otx(record("501", "white", [W], x=True))]}, "amber"),
     "a skipped entry beside the record": (
         "white",
         lambda: {"ind": [otx(record("501", "white", [W]), corrupt=[BAD_ENTRY])]},
@@ -222,9 +254,9 @@ LEVEL_CASES: Dict[str, Tuple[str, Callable[[], Dict[str, Any]], str]] = {
         lambda: {"ind": [otx(record("501", "white", [W]), corrupt_facts=[BAD_ENTRY])]},
         "red",
     ),
-    "a skipped entry on the cve's edge": (
+    "a skipped entry on the end's edge": (
         "white",
-        lambda: {"cve": [otx(record("501", "white", [W]), corrupt=[BAD_ENTRY])]},
+        lambda: {"end": [otx(record("501", "white", [W]), corrupt=[BAD_ENTRY])]},
         "red",
     ),
     # An edge of a feed without report nodes forces no ref red graph-wide: the generator's own raise decides.
@@ -238,9 +270,9 @@ LEVEL_CASES: Dict[str, Tuple[str, Callable[[], Dict[str, Any]], str]] = {
         },
         "red",
     ),
-    "a skipped entry on the cve's edge of another feed": (
+    "a skipped entry on the end's edge of another feed": (
         "white",
-        lambda: {"cve": [Edge("misp", records=[record("51", "white", [W])], corrupt=[BAD_ENTRY])]},
+        lambda: {"end": [Edge("misp", records=[record("51", "white", [W])], corrupt=[BAD_ENTRY])]},
         "red",
     ),
     "an edge without entries": ("white", lambda: {"ind": [Edge(OTX, tlp="amber", refs=[W], events=["501"])]}, "amber"),
@@ -252,15 +284,17 @@ def test_the_link_reads_at_the_level_the_report_join_gave_it(client, raw_driver,
     """The ref's map level raised by the records of both ends that carry it, as the report join reads it: the build
     after the report let go of the indicator keeps every derived field, and opens nothing."""
     level, edges, want = LEVEL_CASES[case]
+    if KIND == link_kinds.K12:
+        want = END_CASES_K12.get(case, want)
     build(raw_driver, expired_world(level, listed=True, **edges()))
-    compile_(client, K7)
-    joined = own(raw_driver, K7)[PAIR]
+    compile_(client, KIND)
+    joined = own(raw_driver, KIND)[PAIR]
     expire(raw_driver)
-    result = compile_(client, K7)
+    result = compile_(client, KIND)
     assert (result.stats["deleted"], result.stats["written"]) == (0, 0)
-    link = own(raw_driver, K7)[PAIR]
+    link = own(raw_driver, KIND)[PAIR]
     assert link == joined
-    (x,) = debug(client, K7)[PAIR]["assertions"]
+    (x,) = debug(client, KIND)[PAIR]["assertions"]
     assert (x["g"], x["level"]) == ("cited_report", want)
     if want in ("white", "green"):
         assert (link["source_refs"], link.get("restricted_refs")) == ([W], None)
@@ -270,8 +304,8 @@ def test_the_link_reads_at_the_level_the_report_join_gave_it(client, raw_driver,
         assert (link["restricted_refs"], link["restricted_event_ids"]) == ([f"{want}|{W}"], ["501"])
         assert link["tlp"] == want
     fresh = expired_world(level, **edges())
-    mdl_rows = mdl.model_bags(mdl.k7(fresh, levels(client)))
-    assert mdl.debug_bags(debug(client, K7).values()) == mdl_rows
+    mdl_rows = mdl.model_bags(MODEL[KIND](fresh, levels(client)))
+    assert mdl.debug_bags(debug(client, KIND).values()) == mdl_rows
 
 
 def test_a_ref_an_entry_elsewhere_forces_red_closes_the_link(client, raw_driver):
@@ -280,8 +314,8 @@ def test_a_ref_an_entry_elsewhere_forces_red_closes_the_link(client, raw_driver)
     world.nodes["i2"].edges[0].corrupt = [BAD_ENTRY]
     build(raw_driver, world)
     assert client.read_link_levels().forced == (W,)
-    compile_(client, K7)
-    link = own(raw_driver, K7)[PAIR]
+    compile_(client, KIND)
+    link = own(raw_driver, KIND)[PAIR]
     assert (link["source_refs"], link["restricted_refs"], link["tlp"]) == ([], [f"red|{W}"], "red")
     assert_model(client, world)
 
@@ -298,13 +332,13 @@ def test_two_reports_that_let_go_read_at_the_strictest_level(client, raw_driver)
         return out
 
     build(raw_driver, world(True))
-    compile_(client, K7)
-    joined = own(raw_driver, K7)[PAIR]
+    compile_(client, KIND)
+    joined = own(raw_driver, KIND)[PAIR]
     expire(raw_driver)
     expire(raw_driver, ref=A2)
-    result = compile_(client, K7)
+    result = compile_(client, KIND)
     assert (result.stats["deleted"], result.stats["written"], result.stats["unjoined"]) == (0, 1, 1)
-    link = own(raw_driver, K7)[PAIR]
+    link = own(raw_driver, KIND)[PAIR]
     assert (joined.get("tlp"), link["tlp"]) == (None, "amber")
     for f in ("source_refs", "restricted_refs", "misp_event_ids", "restricted_event_ids", "match_type"):
         assert link[f] == joined[f], f
@@ -334,23 +368,23 @@ def test_an_indicator_no_otx_record_of_which_cites_the_report_gets_no_link(clien
     }[how]
     world = expired_world(ind=edges)
     build(raw_driver, world)
-    compile_(client, K7)
-    assert set(own(raw_driver, K7)) == {("i2", "c1")}
+    compile_(client, KIND)
+    assert set(own(raw_driver, KIND)) == {("i2", "c1")}
     assert_model(client, world)
 
 
-@pytest.mark.parametrize("what", ["report node", "REPORTS_CVE link"])
+@pytest.mark.parametrize("what", ["report node", "report link"])
 def test_a_partner_s_report_or_report_link_states_nothing(client, raw_driver, what):
-    """Without EdgeGuard's mark a report node, or its link to the CVE, gives the indicator no link."""
+    """Without EdgeGuard's mark a report node, or its link to the end node, gives the indicator no link."""
     build(raw_driver, expired_world())
-    compile_(client, K7)
-    assert PAIR in own(raw_driver, K7)
+    compile_(client, KIND)
+    assert PAIR in own(raw_driver, KIND)
     if what == "report node":
         run(raw_driver, f"MATCH {REPORT} REMOVE r.edgeguard_managed", ref=W)
     else:
-        run(raw_driver, f"MATCH {REPORT}-[l:REPORTS_CVE]->() REMOVE l.edgeguard_managed", ref=W)
-    compile_(client, K7)
-    assert PAIR not in own(raw_driver, K7)
+        run(raw_driver, f"MATCH {REPORT}-[l:{names()}]->() REMOVE l.edgeguard_managed", ref=W)
+    compile_(client, KIND)
+    assert PAIR not in own(raw_driver, KIND)
 
 
 def test_a_partner_s_list_link_does_not_make_the_report_list_the_indicator(client, raw_driver):
@@ -358,17 +392,17 @@ def test_a_partner_s_list_link_does_not_make_the_report_list_the_indicator(clien
     record that cites W states the link."""
     build(raw_driver, expired_world())
     link_report(raw_driver, W, "i1", "REPORTS_INDICATOR", managed=False)
-    compile_(client, K7)
+    compile_(client, KIND)
     assert generators(client)[PAIR] == [("cited_report", W)]
-    assert own(raw_driver, K7)[PAIR]["source_refs"] == [W]
+    assert own(raw_driver, KIND)[PAIR]["source_refs"] == [W]
 
 
 def test_a_partner_s_link_from_a_report_that_let_go_states_nothing(client, raw_driver):
     """W names c1 through EdgeGuard's link and c2 through a partner's: i1 keeps its link to c1 and gets none to c2."""
     build(raw_driver, expired_world())
-    link_report(raw_driver, W, "c2", "REPORTS_CVE", managed=False)
-    compile_(client, K7)
-    assert set(own(raw_driver, K7)) == {PAIR, ("i2", "c1")}
+    link_report(raw_driver, W, "c2", names(), managed=False)
+    compile_(client, KIND)
+    assert set(own(raw_driver, KIND)) == {PAIR, ("i2", "c1")}
 
 
 @pytest.mark.parametrize("level", ["white", "red"])
@@ -379,14 +413,14 @@ def test_a_pair_a_report_joins_gets_nothing_from_a_report_that_let_go(client, ra
     world.reports[A2].links = ["i1", "c1"]
     build(raw_driver, world)
     unlink_report(raw_driver, W, "c1")
-    compile_(client, K7)
-    alone = own(raw_driver, K7)[PAIR]
+    compile_(client, KIND)
+    alone = own(raw_driver, KIND)[PAIR]
     assert (alone["source_refs"], alone.get("restricted_refs")) == ([A2], None)
-    link_report(raw_driver, W, "c1", "REPORTS_CVE")
-    link_report(raw_driver, W, "c2", "REPORTS_CVE")
+    link_report(raw_driver, W, "c1", names())
+    link_report(raw_driver, W, "c2", names())
     world.reports[W].links.append("c2")
-    compile_(client, K7)
-    assert own(raw_driver, K7)[PAIR] == alone, "not even written"
+    compile_(client, KIND)
+    assert own(raw_driver, KIND)[PAIR] == alone, "not even written"
     named = generators(client)
     assert named[PAIR] == [("report_join", A2)] and named[("i1", "c2")] == [("cited_report", W)]
     assert_model(client, world)
@@ -397,11 +431,11 @@ def test_a_pair_a_report_joins_gets_nothing_from_a_report_that_let_go(client, ra
 # --------------------------------------------------------------------------- #
 
 
-def _cve_created(driver, ref: str = W) -> None:
+def _end_created(driver, ref: str = W) -> None:
     run(
         driver,
-        f"MATCH {REPORT} CREATE (c:CVE:{LABEL} {{uuid: 'c3', name: 'CVE-2024-0003', first_imported_at: datetime()}}) "
-        "CREATE (r)-[:REPORTS_CVE {edgeguard_managed: true}]->(c)",
+        f"MATCH {REPORT} CREATE (c:{KIND[2]}:{LABEL} {{uuid: 'c3', name: 'new', first_imported_at: datetime()}}) "
+        f"CREATE (r)-[:{names()} {{edgeguard_managed: true}}]->(c)",
         ref=ref,
     )
 
@@ -409,8 +443,8 @@ def _cve_created(driver, ref: str = W) -> None:
 def _report_appears(driver) -> None:
     run(
         driver,
-        f"MATCH (c:CVE:{LABEL} {{uuid: 'c2'}}) CREATE (r:ThreatReport:{LABEL} {{record_ref: $ref, tlp: 'white', "
-        "misp_event_ids: ['506'], edgeguard_managed: true}) CREATE (r)-[:REPORTS_CVE {edgeguard_managed: true}]->(c)",
+        f"MATCH (c:{KIND[2]}:{LABEL} {{uuid: 'c2'}}) CREATE (r:ThreatReport:{LABEL} {{record_ref: $ref, tlp: 'white', "
+        f"misp_event_ids: ['506'], edgeguard_managed: true}}) CREATE (r)-[:{names()} {{edgeguard_managed: true}}]->(c)",
         ref=A,
     )
 
@@ -461,20 +495,20 @@ SETTLE_CASES: Dict[str, Tuple[Callable[[], World], Callable[[Any], None], Tuple[
         (W,),
         {"c1": W_OPEN},
     ),
-    "the report names another cve": (
+    "the report names another end": (
         expired_world,
-        lambda d: link_report(d, W, "c2", "REPORTS_CVE"),
+        lambda d: link_report(d, W, "c2", names()),
         (W,),
         {"c1": W_OPEN, "c2": W_OPEN},
     ),
-    "the report no longer names the cve": (expired_world, lambda d: unlink_report(d, W, "c1"), (W,), {}),
+    "the report no longer names the end": (expired_world, lambda d: unlink_report(d, W, "c1"), (W,), {}),
     "the report's level changes": (expired_world, lambda d: _set_tlp(d, "amber"), (W,), {"c1": W_AMBER}),
     "the report is deleted": (expired_world, lambda d: _delete_report(d, W), (W,), {}),
     "a report node appears": (_citing_a, _report_appears, (A,), {"c1": W_OPEN, "c2": ([A], None)}),
-    "a cve node is created": (expired_world, _cve_created, (W,), {"c1": W_OPEN, "c3": W_OPEN}),
-    "the first cve node of a report is created": (  # no own link cites A2 yet: only the lookup finds i1
+    "an end node is created": (expired_world, _end_created, (W,), {"c1": W_OPEN, "c3": W_OPEN}),
+    "the first end node of a report is created": (  # no own link cites A2 yet: only the lookup finds i1
         lambda: expired_world(ind=[otx(record("501", "white", [W]), record("507", "white", [A2]))]),
-        lambda d: _cve_created(d, A2),
+        lambda d: _end_created(d, A2),
         (A2,),
         {"c1": W_OPEN, "c3": ([A2], None)},
     ),
@@ -497,8 +531,8 @@ SETTLE_CASES: Dict[str, Tuple[Callable[[], World], Callable[[Any], None], Tuple[
         {"c1": W_OPEN},
     ),
     "the indicator's otx edge goes": (expired_world, _edge_moved, (), {}),
-    "the cve's record is re-tagged": (
-        lambda: expired_world(cve=[otx(record("501", "white", [W]))]),
+    "the end's record is re-tagged": (
+        lambda: expired_world(end=[otx(record("501", "white", [W]))]),
         lambda d: set_records(d, "c1", record("501", "amber", [W])),
         (),
         {"c1": W_AMBER},
@@ -517,7 +551,7 @@ SETTLE_CASES: Dict[str, Tuple[Callable[[], World], Callable[[Any], None], Tuple[
     ),
     "another report joins the pair": (
         lambda: expired_world(ind=[otx(record("501", "white", [W]), record("507", "white", [A2]))]),
-        lambda d: (link_report(d, A2, "c1", "REPORTS_CVE"), link_report(d, A2, "i1", "REPORTS_INDICATOR")),
+        lambda d: (link_report(d, A2, "c1", names()), link_report(d, A2, "i1", "REPORTS_INDICATOR")),
         (A2,),
         {"c1": ([A2], None)},
     ),
@@ -527,19 +561,21 @@ SETTLE_CASES: Dict[str, Tuple[Callable[[], World], Callable[[Any], None], Tuple[
 @pytest.mark.parametrize("case", list(SETTLE_CASES))
 def test_the_settle_gives_the_build_s_graph_whatever_input_changed(client, raw_driver, case):
     make, change, report_refs, want = SETTLE_CASES[case]
+    if KIND == link_kinds.K12 and case == "the end's record is re-tagged":
+        want = {"c1": W_OPEN}  # a technique's own record raises no level
     build(raw_driver, make())
-    compile_(client, K7)
-    assert (PAIR in own(raw_driver, K7)) is (case != "the indicator's record cites the report")
+    compile_(client, KIND)
+    assert (PAIR in own(raw_driver, KIND)) is (case != "the indicator's record cites the report")
     start = lc.read_run_start(client)
     change(raw_driver)
     result = settle(client, start, report_refs)
     assert result.ok, result
-    links = own(raw_driver, K7)
+    links = own(raw_driver, KIND)
     got = {e: (x["source_refs"], x.get("restricted_refs")) for (s, e), x in links.items() if s == "i1"}
     assert got == want
-    second = compile_(client, K7)
+    second = compile_(client, KIND)
     assert (second.stats["written"], second.stats["deleted"]) == (0, 0), "the settle's graph is the build's"
-    assert own(raw_driver, K7) == links
+    assert own(raw_driver, KIND) == links
 
 
 def test_the_settle_visits_the_indicators_that_cite_a_changed_report_and_no_other(client, raw_driver):
@@ -547,13 +583,13 @@ def test_the_settle_visits_the_indicators_that_cite_a_changed_report_and_no_othe
     lets go of it too, and names another CVE). A run that touched nothing visits nothing."""
     world = expired_world()
     world.add("Indicator", "i3", "198.51.100.9", edges=[otx(record("503", "white", [A2]))])
-    world.add("CVE", "c3", "CVE-2024-0003")
+    add_end(world, 3)
     world.reports[A2].links = ["c3"]
     build(raw_driver, world)
-    compile_(client, K7)
-    assert set(own(raw_driver, K7)) == {PAIR, ("i2", "c1"), ("i3", "c3")}
+    compile_(client, KIND)
+    assert set(own(raw_driver, KIND)) == {PAIR, ("i2", "c1"), ("i3", "c3")}
     start = lc.read_run_start(client)
-    link_report(raw_driver, W, "c2", "REPORTS_CVE")
+    link_report(raw_driver, W, "c2", names())
     result = settle(client, start, (W,))
     assert (result.stats["nodes"], result.stats["written"]) == (2, 2)
     quiet = settle(client, lc.read_run_start(client))
@@ -566,14 +602,14 @@ def test_the_settle_visits_the_indicators_that_cite_a_changed_report_and_no_othe
 
 
 def test_the_reports_that_let_go_are_read_once_per_pass_and_a_batch_gets_its_own_rows(client, raw_driver, monkeypatch):
-    """One read per pass (``K7_CITED_REPORTS_QUERY``), whatever the number of batches; a batch is sent the rows of its own
+    """One read per pass (``cited_reports_query``), whatever the number of batches; a batch is sent the rows of its own
     start nodes only, and nothing is read per batch for them (a plan batch counts the skipped entries of its nodes, as
     for every kind). The text of each statement is one for every batch."""
     world = expired_world()
     for i in range(3, 8):
         world.add("Indicator", f"i{i}", f"198.51.100.{i}", edges=[otx(record("503", "white", [W]))])
     build(raw_driver, world)
-    spec = lc.get_kind(K7)
+    spec = lc.get_kind(KIND)
     small = dataclasses.replace(spec, batch_size=2)
     sent: List[Tuple[str, Dict[str, Any]]] = []
     real = client.run_strict
@@ -587,15 +623,16 @@ def test_the_reports_that_let_go_are_read_once_per_pass_and_a_batch_gets_its_own
     result = lc.compile_kind(client, small, given, report_phase_failed={})
     assert result.ok and result.stats["written"] == 7 and result.stats["batches"] == 4
     texts = [q for q, _p in sent]
-    assert texts.count(link_kinds.K7_CITED_REPORTS_QUERY) == 1
-    per_batch = [(q, p) for q, p in sent if "lc_ids" in p]
+    assert texts.count(link_kinds.cited_reports_query(KIND)) == 1
+    per_batch = [(q, p) for q, p in sent if "lc_ids" in p and q != link_kinds.K6_BATCH_REFS_QUERY]
     plans = [lc.plan_statement(small), lc.BATCH_MALFORMED_STATEMENT] * 4
     assert [q for q, _p in per_batch] == plans + [lc.compile_statement(small)] * 4
-    assert len(texts) == 3 + 12, "the per-run read, the outer rows and the own count, once each; then the batches"
-    whole = link_kinds.read_k7_params(client)["k7_cited_reports"]
+    if KIND != link_kinds.K6:  # K6 reads its family names and the reports' events too (tests/test_link_kinds.py)
+        assert len(texts) == 3 + 12, "the per-run read, the outer rows and the own count, once each; then the batches"
+    whole = lc.get_kind(KIND).read_params(client)["cited_reports"]
     assert len(whole) == 6, "i2 is listed"
     for _q, p in (x for x in per_batch if x[0] != lc.BATCH_MALFORMED_STATEMENT):
-        assert p["k7_cited_reports"] == {i: whole[i] for i in p["lc_ids"] if i in whole}
+        assert p["cited_reports"] == {i: whole[i] for i in p["lc_ids"] if i in whole}
 
 
 def test_a_failed_per_run_read_closes_every_link_the_run_s_changes_reach(client, raw_driver, monkeypatch):
@@ -603,13 +640,13 @@ def test_a_failed_per_run_read_closes_every_link_the_run_s_changes_reach(client,
     links of its visit set; i1's link, which cites W, is among them, so nothing stays open. The next settle opens or
     restricts them again as the build does."""
     build(raw_driver, expired_world())
-    compile_(client, K7)
+    compile_(client, KIND)
     start = lc.read_run_start(client)
     _set_tlp(raw_driver, "amber")
     real = client.run_strict
 
     def failing(query, p=None):
-        if query == link_kinds.K7_CITED_REPORTS_QUERY:
+        if query == link_kinds.cited_reports_query(KIND):
             raise RuntimeError("injected")
         return real(query, p)
 
@@ -618,8 +655,8 @@ def test_a_failed_per_run_read_closes_every_link_the_run_s_changes_reach(client,
         result = settle(client, start, (W,))
     assert not result.ok
     for pair in (PAIR, ("i2", "c1")):
-        link = own(raw_driver, K7)[pair]
+        link = own(raw_driver, KIND)[pair]
         assert (link["source_refs"], link["restricted_refs"]) == W_AMBER, pair
     assert settle(client, start, (W,)).ok
-    assert fields(own(raw_driver, K7)[PAIR]) == fields(debug(client, K7)[PAIR]["derived"])
-    assert compile_(client, K7).stats["written"] == 0
+    assert fields(own(raw_driver, KIND)[PAIR]) == fields(debug(client, KIND)[PAIR]["derived"])
+    assert compile_(client, KIND).stats["written"] == 0

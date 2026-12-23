@@ -36,14 +36,16 @@ malware, or an OTX report ref; ``k5_visit_lookup``; 2026-12-19, S2c, owner decis
 
 * ``report_join``: an OTX report that links the indicator with ``REPORTS_INDICATOR`` and the malware with
   ``REPORTS_MALWARE``. One R assertion per report, as for K5.
+* ``cited_report`` (2026-12-23): as K7's, over ``REPORTS_MALWARE``.
 * ``g9``: per record entry of any feed with a family label ``mf``: the malware the label resolves to (step 9's name
   resolution, ``$family_targets``, read once per pass by ``read_k6_params``), one R assertion per report ref the
   record carries (``stated`` by the lazy join), one F assertion keyed by the record's feed when it carries none
   (``malware_family``, 0.8). No fallback to the feed families of the node (O-D10).
 * ``g9b``: per OTX record entry with pulse families ``pf`` (the record's own list, never the node's): the malware named
-  by any name variant of a family (``cypher_family_name_variants``, placeholders skipped), one R assertion per report
-  ref of that record, F ``alienvault_otx`` when it has none (GAP-7) (``otx_pulse``, 0.6). A broad R ref takes the
-  report node's events (``$k6_report_events``), else the record's event (GAP-10).
+  by any name variant of a family (``cypher_family_name_variants``, placeholders skipped), one R assertion per ref of
+  that record that has no EdgeGuard report node (2026-12-23; ``$k6_report_events`` holds those that have one: such a
+  report says itself which malware it names), with the record's event, F ``alienvault_otx`` when the record has no ref
+  (GAP-7) (``otx_pulse``, 0.6).
 * ``facts``: the indicator's ``link_facts`` with ``t`` = ``INDICATES`` and ``to`` = ``Malware``, the malware matched by
   name or alias as the sync's tag row matched it.
 
@@ -56,7 +58,11 @@ caps go, Q5):
   publication; the indicator's MISP record still says the report named it. One R assertion per report, at the level the
   report join would give it (the records of both ends that carry the ref raise it), with the report node's events,
   ``stated`` false (no report links both ends, 0.5.6). A pair any OTX report joins gets nothing here. The reports each
-  indicator cites so are read once per pass (``$k7_cited_reports``, ``read_k7_params``).
+  indicator cites so are read once per pass (``$cited_reports``, ``read_cited_reports``).
+
+**K12** ``USES_TECHNIQUE`` Indicator -> Technique (start node: the indicator; 2026-12-23): ``report_join`` over
+``REPORTS_INDICATOR`` and ``REPORTS_TECHNIQUE``, and ``cited_report``, both as K7's, with the ids the report stated when it
+named the technique by another one (``cited_ids``). No other input: the node's ``attack_ids`` state no link.
 
 **K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
 ``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
@@ -145,6 +151,7 @@ __all__ = [
     "K5",
     "K6",
     "K7",
+    "K12",
     "K13",
     "K15",
     "K16",
@@ -153,23 +160,27 @@ __all__ = [
     "K5_SPEC",
     "K6_SPEC",
     "K7_SPEC",
+    "K12_SPEC",
     "K13_SPEC",
     "K15_SPEC",
     "K16_SPEC",
     "K5_PARAMS",
     "K6_PARAMS",
-    "K7_PARAMS",
     "TECHNIQUE_PARAMS",
+    "CITED_REPORTS_PARAM",
     "FAMILY_LABELS_QUERY",
-    "K7_CITED_REPORTS_QUERY",
     "PAIR_TABLE_QUERY",
     "REPORT_EVENTS_QUERY",
+    "cited_batch_params",
+    "cited_reports_query",
+    "cited_visit_lookup",
     "k5_visit_lookup",
     "k6_visit_lookup",
-    "k7_visit_lookup",
     "read_k5_params",
     "read_k6_params",
+    "read_cited_reports",
     "read_k7_params",
+    "read_k12_params",
 ]
 
 K1: link_tlp.Kind = ("IN_TACTIC", "Technique", "Tactic")
@@ -180,6 +191,7 @@ K15: link_tlp.Kind = ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique")
 K5: link_tlp.Kind = ("ATTRIBUTED_TO", "Malware", "ThreatActor")
 K6: link_tlp.Kind = ("INDICATES", "Indicator", "Malware")
 K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
+K12: link_tlp.Kind = ("USES_TECHNIQUE", "Indicator", "Technique")
 OTX = link_tlp.OTX_FEED
 # The labels and confidences of the generators (build spec 0.5.7, golden D10).
 OTX_PULSE_LABEL = "otx_pulse"
@@ -344,13 +356,15 @@ def _assertion(
     rec: str,
     doubtful: Optional[str] = None,
     cited: str = "[]",
+    label: str = OTX_PULSE_LABEL,
 ) -> str:
     """Cypher map: one OTX-pulse assertion (0.3) at the level position *level_pos*; *doubtful*: a Cypher boolean
-    (``link_compiler.Generator``); *cited*: a Cypher list, the ids the report named the end by."""
+    (``link_compiler.Generator``); *cited*: a Cypher list, the ids the report named the end by; *label*: the evidence
+    label (0.6 whichever it is: one report's association)."""
     doubt = f", doubtful: {doubtful}" if doubtful else ""
     return (
         f'{{g: "{g}", kind: {kind}, feed: "{OTX}", key: {key}, level: {_LEVELS}[{level_pos}], events: {events}, '
-        f'label: "{OTX_PULSE_LABEL}", conf: {OTX_PULSE_CONF}, cited: {cited}, stated: {stated}, rec: {rec}{doubt}}}'
+        f'label: "{label}", conf: {OTX_PULSE_CONF}, cited: {cited}, stated: {stated}, rec: {rec}{doubt}}}'
     )
 
 
@@ -365,20 +379,30 @@ def _carried_level(ref: str, m_ord: str, carriers: str, p: str) -> str:
     return f"apoc.coll.max([{m_ord}] + [{p}x IN {carriers} | {_raised(p + 'x', ref, m_ord, p + 'r')}])"
 
 
+def _cited_by_link(link: str, end_key: str, p: str) -> str:
+    """Cypher list: the ids the report named the end ``e`` by, from its report link *link* (``cited_ids``: the revoked
+    ids), without the end's own id (the property *end_key*), which the link holds too when the report states both a
+    revoked id and its successor."""
+    return f"[{p}y IN {native_as_list(f'{link}.cited_ids')} WHERE toString({p}y) <> e.{end_key} | toString({p}y)]"
+
+
 def _report_join(
     kind: link_tlp.Kind,
     p: str,
     exclude: Optional[str] = None,
     doubtful: Optional[str] = None,
     cited_key: Optional[str] = None,
+    label: str = OTX_PULSE_LABEL,
+    end_records: bool = True,
 ) -> str:
     """The report join of *kind* (0.5.3, 0.5.4): one R assertion per OTX report that links both ends through
     EdgeGuard's report links, expanded from the bound start node (no ``record_ref`` seek, 0.6.2.4). Its level is the
     ref's map level raised by the records on either end that carry the ref; its events are the report node's.
     *exclude*: a parameter list of refs left out (the several-actor set of K5); *doubtful*: one of refs whose assertion
     is doubtful (2026-12-21). *cited_key* (2026-12-23, the technique kinds): the end node's id property; the assertion's
-    ``cited`` are the ``cited_ids`` of the report's link to the end (the revoked ids the report named it by) without the
-    end's own id, which that link holds too when the report states both a revoked id and its successor.
+    ``cited`` are the ids the report named the end by (``_cited_by_link``). *label*: the assertion's evidence label.
+    *end_records* False: the end node's records do not raise the level, so none are parsed (K12: a technique's records
+    are ATT&CK's and carry no report ref).
 
     2026-12-19 (S2c, follow-up h): the start node's records that carry a ref are read once per start node that has a
     joined report (not once per joined row), and the end node's are parsed only for the entries whose text holds the
@@ -389,15 +413,16 @@ def _report_join(
     )
     skip = f"WHERE NOT {ref} IN {exclude} " if exclude else ""
     m_ord = f"{p}m"
-    carriers = f"[{p}c IN {ns} + {_records('e', p + 'e', contains=ref)} WHERE {ref} IN {p}c.r]"
+    of_end = f" + {_records('e', p + 'e', contains=ref)}" if end_records else ""
+    carriers = f"[{p}c IN {ns}{of_end} WHERE {ref} IN {p}c.r]"
     level = _carried_level(ref, m_ord, f"{p}cs", p)
     map_level = _report_ord(ref, p)
     rows = f"{p}rows"
     cited = kept = item = bound = ""
     if cited_key is not None:
         cited = f"{p}ci"
-        own = f"[{p}y IN {native_as_list(f'{p}b.cited_ids')} WHERE toString({p}y) <> e.{cited_key} | toString({p}y)]"
-        kept, item, bound = f"{cited}, ", f", ci: {own}", f", {p}row.ci AS {cited}"
+        kept, item = f"{cited}, ", f", ci: {_cited_by_link(f'{p}b', cited_key, p)}"
+        bound = f", {p}row.ci AS {cited}"
     return (
         f"MATCH {match} "
         f"WITH n, collect({{e: e, rp: {rp}{item}}}) AS {rows} "
@@ -417,8 +442,177 @@ def _report_join(
             ref,
             f"{ref} IN {doubtful}" if doubtful else None,
             cited or "[]",
+            label,
         )
         + " AS a"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# cited_report: the pairs of a report that no longer lists the indicator (K6, K7, K12)
+# --------------------------------------------------------------------------- #
+# 2026-12-22 (owner decision; 2026-12-23 for K6 and K12 too): a source drops an indicator from its report when the
+# indicator expires, while the indicator's own OTX record in MISP still cites the report. Such a record keeps stating what
+# the report names. One read per pass and kind gives the reports each indicator cites and is not listed by.
+CITED_REPORTS_PARAM = "cited_reports"
+
+
+def cited_reports_query(kind: link_tlp.Kind) -> str:
+    """The per-run read of ``$cited_reports`` for *kind* (an Indicator kind of ``link_tlp.STATING_JOIN``): EdgeGuard's
+    OTX report nodes that name an end of the kind (as a map from the ref to the node), then the Indicator item edges to
+    the OTX source whose ``source_refs`` (the sync's fold of their entries' ``r``) name one of them that has no
+    ``REPORTS_INDICATOR`` link of EdgeGuard's to the indicator. No entry is parsed: the generator reads the records of
+    the indicators found here. One row per indicator and report."""
+    named = link_tlp.STATING_JOIN[kind][1]
+    return (
+        "MATCH (rp:ThreatReport) WHERE rp.edgeguard_managed = true AND toString(rp.record_ref) STARTS WITH $prefix "
+        f"AND EXISTS {{ MATCH (rp)-[named:{named}]->(:{kind[2]}) WHERE named.edgeguard_managed = true }} "
+        "WITH apoc.map.fromPairs(collect([toString(rp.record_ref), elementId(rp)])) AS reports "
+        "WHERE size(keys(reports)) > 0 "
+        "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.source_refs IS NOT NULL "
+        "UNWIND [x IN "
+        + native_as_list("sf.source_refs")
+        + " WHERE x IS NOT NULL AND reports[toString(x)] IS NOT NULL | toString(x)] AS ref "
+        "WITH DISTINCT n, ref, reports[ref] AS report "
+        "MATCH (rp:ThreatReport) WHERE elementId(rp) = report "
+        "AND NOT EXISTS { MATCH (rp)-[lists:REPORTS_INDICATOR]->(n) WHERE lists.edgeguard_managed = true } "
+        "RETURN elementId(n) AS indicator, ref, report"
+    )
+
+
+def read_cited_reports(client: Any, kind: link_tlp.Kind) -> Dict[str, List[Dict[str, str]]]:
+    """The value of ``$cited_reports`` for *kind* (``cited_reports_query``): the element id of each indicator that cites
+    an OTX report which names an end of the kind and does not list it, to those reports (``ref`` and ``report``, the
+    node's element id). Raises when the read fails (a plan-pass failure, 0.8)."""
+    cited: Dict[str, List[Dict[str, str]]] = {}
+    for row in lc._run(client, cited_reports_query(kind), {"otx": OTX, "prefix": OTX_REPORT_REF_PREFIX}):
+        cited.setdefault(str(row["indicator"]), []).append({"ref": str(row["ref"]), "report": str(row["report"])})
+    logger.info(
+        "[LINK-COMPILE] %s: %d indicator(s) cite %d OTX report(s) that name a %s and do not list them",
+        link_tlp.kind_label(kind),
+        len(cited),
+        len({row["report"] for rows in cited.values() for row in rows}),
+        kind[2],
+    )
+    return {i: sorted(rows, key=lambda r: r["ref"]) for i, rows in sorted(cited.items())}
+
+
+def cited_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+    """The start nodes the settle reaches through no report link (0.5.10): the indicators that cite a report of
+    ``touched.report_refs`` which does not list them, found by the ref their OTX edge carries (``$cited_reports``, read
+    after the report phase). The refs are those of the reports whose level changed or whose links the run wrote or
+    deleted, so a report that appears, names another end (one created in the run included) or lets go of an indicator
+    is among them. What such a report no longer states has a link that cites its ref, which ``visit_set`` visits itself
+    (``visit_cited_statement``), as it does the touched indicators and, over their own links, the touched ends.
+
+    *values* None (the per-run value could not be read, 0.8): nothing more. Every link this generator stated cites its
+    report, so the links of a changed report, of a touched indicator and of a touched end are in the visit set without
+    the lookup, and the kind closes them. Reads nothing."""
+    refs = touched.report_refs
+    if values is None or not refs:
+        return []
+    cited = values.get(CITED_REPORTS_PARAM) or {}
+    return sorted(str(i) for i, rows in cited.items() if any(row.get("ref") in refs for row in rows))
+
+
+def cited_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
+    """The per-batch value (``LinkKind.batch_params``): ``$cited_reports`` narrowed to the batch's start nodes. Reads
+    nothing."""
+    cited = params.get(CITED_REPORTS_PARAM) or {}
+    return {CITED_REPORTS_PARAM: {i: cited[i] for i in ids if i in cited}}
+
+
+def _cited_report_body(
+    kind: link_tlp.Kind,
+    p: str,
+    cited_key: Optional[str] = None,
+    label: str = OTX_PULSE_LABEL,
+    end_records: bool = True,
+) -> str:
+    """cited_report of *kind*: the ends named by an OTX report that no longer lists the start indicator while its own
+    OTX record cites the report. ``$cited_reports`` gives the reports by element id (no ``record_ref`` seek, 0.6.2.4);
+    the records decide: a record of the indicator's OTX edge that carries the ref states the pair, the closed red record
+    of an edge with an entry a read skips (``_records``: no key, ``b``) states none and only raises. A pair any OTX
+    report joins (``link_tlp.stated_pair_match``) is left to ``report_join``. The level and the events are the report
+    join's (``_carried_level``). A skipped entry beside the stating record is in that level: its edge's red record
+    carries every ref of the edge. The start node's records that carry a ref are read once per start node, not once per
+    report, as in ``_report_join``. *cited_key*, *label*, *end_records*: as the report join's."""
+    rp, ref, ns, c, m_ord, ln = f"{p}rp", f"{p}ref", f"{p}ns", f"{p}c", f"{p}m", f"{p}l"
+    named = link_tlp.STATING_JOIN[kind][1]
+    joined = link_tlp.stated_pair_match(
+        kind, "n", "e", report=f"{p}jr", start_link=f"{p}ja", end_link=f"{p}jb", ref_prefix=link_tlp.OTX_REF_PREFIX
+    )
+    of_end = f" + [{c} IN {_records('e', p + 'e', contains=ref)} WHERE {ref} IN {c}.r]" if end_records else ""
+    bound = kept = ""
+    if cited_key is not None:
+        kept, bound = f", {p}ci", f", {_cited_by_link(ln, cited_key, p)} AS {p}ci"
+    return (
+        f"WITH n, coalesce(${CITED_REPORTS_PARAM}[elementId(n)], []) AS {p}rows WHERE size({p}rows) > 0 "
+        f"WITH n, {p}rows, [{c} IN {_records('n', p + 'n')} WHERE size({c}.r) > 0] AS {p}all "
+        f"UNWIND {p}rows AS {p}row "
+        f"MATCH ({rp}:ThreatReport) WHERE elementId({rp}) = {p}row.report "
+        f"WITH n, {rp}, {p}all, toString({rp}.record_ref) AS {ref} "
+        f"WITH n, {rp}, {ref}, [{c} IN {p}all WHERE {ref} IN {c}.r] AS {ns} "
+        f'WHERE any({c} IN {ns} WHERE {c}.f = "{OTX}" AND ({c}.a IS NOT NULL OR NOT {c}.b)) '
+        f"MATCH ({rp})-[{ln}:{named}]->(e:{kind[2]}) "
+        f"WHERE {ln}.edgeguard_managed = true AND NOT EXISTS {{ MATCH {joined} }} "
+        f"WITH DISTINCT n, e, {rp}, {ref}, {ns}{bound} "
+        f"WITH n, e, {rp}, {ref}{kept}, {_report_ord(ref, p)} AS {m_ord}, {ns}{of_end} AS {p}cs "
+        "RETURN e, "
+        + _assertion(
+            "cited_report",
+            '"R"',
+            ref,
+            _carried_level(ref, m_ord, f"{p}cs", p),
+            _events(f"{rp}.misp_event_ids", p + "ev"),
+            "false",
+            ref,
+            cited=f"{p}ci" if cited_key is not None else "[]",
+            label=label,
+        )
+        + " AS a"
+    )
+
+
+def _cited_report(
+    kind: link_tlp.Kind,
+    p: str,
+    cited_key: Optional[str] = None,
+    label: str = OTX_PULSE_LABEL,
+    end_records: bool = True,
+) -> lc.Generator:
+    """The ``cited_report`` generator of *kind* (``_cited_report_body``)."""
+    named, end = link_tlp.STATING_JOIN[kind][1], kind[2]
+    reads = [
+        lc.Reads(
+            "Indicator",
+            "its OTX records that cite a report which does not list it, and every item-edge record that carries the "
+            "ref (the raise of 0.5.3)",
+        ),
+        lc.Reads(
+            "ThreatReport",
+            f"{named} links, and REPORTS_INDICATOR links (a report that lists the indicator is left to the report join)",
+            "(t)-[:REPORTS_INDICATOR]->(n)",
+            lookup="cited reports: the indicators whose OTX edge cites the report while it does not list them",
+        ),
+    ]
+    if end_records:
+        reads.append(
+            lc.Reads(
+                end,
+                "item-edge records that carry the report ref (the raise of 0.5.3)",
+                f"(t)<-[:{kind[0]} {{edgeguard_managed: true}}]-(n)",
+            )
+        )
+    return lc.Generator(
+        gid="cited_report",
+        body=_cited_report_body(kind, p, cited_key, label, end_records),
+        starts=(
+            f"UNWIND keys(coalesce(${CITED_REPORTS_PARAM}, {{}})) AS {p}s "
+            f"MATCH (n:Indicator) WHERE elementId(n) = {p}s RETURN n"
+        ),
+        reads=tuple(reads),
+        report_feeds=(OTX,),
     )
 
 
@@ -972,7 +1166,14 @@ K5_SPEC = lc.LinkKind(
 # K6 INDICATES Indicator -> Malware
 # --------------------------------------------------------------------------- #
 
-K6_PARAMS = ("family_targets", "folded_families", "software_id_suffix", "placeholders", "k6_report_events")
+K6_PARAMS = (
+    "family_targets",
+    "folded_families",
+    "software_id_suffix",
+    "placeholders",
+    "k6_report_events",
+    CITED_REPORTS_PARAM,
+)
 MALWARE_FAMILY_LABEL = "malware_family"
 MALWARE_FAMILY_CONF = 0.8
 
@@ -986,10 +1187,13 @@ def _per_record_body(
     conf: float,
     joined: Optional[link_tlp.Kind] = K6,
     cited: Optional[str] = None,
+    without_node: bool = False,
 ) -> str:
     """A per-record generator (K6's g9 and g9b, the ATT&CK kinds; 0.5.3, 0.5.4, 0.5.6). *joined*: the kind whose report
-    join says whether a ref is ``stated``, with the report events in ``$k6_report_events`` (K6; the ATT&CK kinds have
-    no report join: None, never ``stated``, the record's own event). *cited*: a variable *ends* binds, the assertion's
+    join says whether a ref is ``stated``, with the report events in ``$k6_report_events`` (g9; None for the ATT&CK
+    kinds, which have no report join, and for g9b, whose report refs have no report node: never ``stated``, the
+    record's own event). *without_node*: a report ref asserts only while it has no report node
+    (``$k6_report_events``; g9b). *cited*: a variable *ends* binds, the assertion's
     ``cited`` (the ids a record named the end by; ``[]`` when None). *records*: a Cypher list of the start node's
     records that name a family; *ends*: clauses that, with the record bound as ``{p}rec``, bind each end node ``e``
     the record's family names. Per end node, the record asserts each of its refs, or, with none, its feed: a report
@@ -1014,11 +1218,12 @@ def _per_record_body(
         )
         stated = f"CASE WHEN {isr} AND {_RANKS}[{pos}] > {_WHITE_RANK} THEN {ref} IN {stated_refs} ELSE false END"
     kept = f"{cited}, " if cited else ""
+    left = f"WHERE NOT ({isr} AND $k6_report_events[{ref}] IS NOT NULL) " if without_node else ""
     return (
         f"UNWIND {records} AS {rec} "
         f"{ends}"
         f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
-        f"WITH n, e, {rec}, {kept}{ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"WITH n, e, {rec}, {kept}{ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} {left}"
         f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
         f"WITH n, e, {each} AS {rec}, {kept}{ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
         f"WITH n, e, {rec}, {kept}{ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
@@ -1040,8 +1245,9 @@ def _g9_body() -> str:
 
 
 def _g9b_body() -> str:
-    """g9b (S2-4.3, GAP-7): every OTX record of the indicator with pulse families (``pf``) asserts its refs to each
-    family's Malware node, found by its name as step 9b finds it (lower-case and trimmed; as given and without an
+    """g9b (S2-4.3, GAP-7): every OTX record of the indicator with pulse families (``pf``) asserts its refs that have no
+    report node to each family's Malware node (2026-12-23: a report that has a node says itself which malware it names,
+    ``report_join`` and ``cited_report``; the record's families are those of all its reports together), found by its name as step 9b finds it (lower-case and trimmed; as given and without an
     ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
     asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
     ``otx_pulse`` 0.6."""
@@ -1060,7 +1266,7 @@ def _g9b_body() -> str:
         f"MATCH (e:Malware {{name: {p}name}}) "
         f"WITH DISTINCT n, e, {p}rec "
     )
-    return _per_record_body("g9b", p, records, ends, OTX_PULSE_LABEL, OTX_PULSE_CONF)
+    return _per_record_body("g9b", p, records, ends, OTX_PULSE_LABEL, OTX_PULSE_CONF, joined=None, without_node=True)
 
 
 _K6_STATED_READ = lc.Reads(
@@ -1093,6 +1299,8 @@ K6_REPORT_JOIN = lc.Generator(
     report_feeds=(OTX,),
     report_join=True,
 )
+
+K6_CITED_REPORT = _cited_report(K6, "_k6c_")
 
 K6_G9 = lc.Generator(
     gid="g9",
@@ -1138,7 +1346,12 @@ K6_G9B = lc.Generator(
             lookup="the element ids of the indicators with an OTX record whose pf names the malware "
             "(one scan of Indicator item edges with record_tlps)",
         ),
-        _K6_STATED_READ,
+        lc.Reads(
+            "ThreatReport",
+            "whether a ref of the record has a report node ($k6_report_events)",
+            lookup="the indicators whose OTX edge cites a report whose node the run created or deleted (the touched "
+            "refs)",
+        ),
     ),
     report_feeds=(OTX,),
 )
@@ -1182,10 +1395,12 @@ def family_labels_query() -> str:
 
 
 FAMILY_LABELS_QUERY = family_labels_query()
+# EdgeGuard's own report nodes only (2026-12-23), as the report links the joins read: a partner's node of a ref states
+# nothing, so it must not take the ref from g9b either.
 REPORT_EVENTS_QUERY = (
     "MATCH (r) WHERE ("
     + " OR ".join(f"r:{label}" for label in sorted(set(link_tlp.REPORT_LABELS.values())))
-    + ") AND r.record_ref IS NOT NULL "
+    + ") AND r.record_ref IS NOT NULL AND r.edgeguard_managed = true "
     "RETURN toString(r.record_ref) AS ref, [v IN "
     + native_as_list("r.misp_event_ids")
     + " WHERE v IS NOT NULL | toString(v)] AS events"
@@ -1195,8 +1410,8 @@ REPORT_EVENTS_QUERY = (
 def read_k6_params(client: Any) -> Dict[str, Any]:
     """K6's per-run values, read once per pass: ``family_targets`` (each record family label, as stored, to the
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
-    ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
-    plan-pass failure, 0.8)."""
+    ``placeholders``, ``k6_report_events`` (report ref -> the report node's events) and ``$cited_reports``
+    (``read_cited_reports``). Raises when a read fails (a plan-pass failure, 0.8)."""
     rows = entry_rows(client, K6, FAMILY_LABELS_QUERY, {})
     labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
@@ -1224,6 +1439,7 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
         "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
         "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
         "k6_report_events": events,
+        CITED_REPORTS_PARAM: read_cited_reports(client, K6),
     }
 
 
@@ -1265,6 +1481,13 @@ K6_CREATED_MALWARE_LINKS_VISIT = (
 
 
 def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+    """K6's start nodes the settle reaches through no path: those of the malware created in the run
+    (``k6_created_lookup``) and of the reports that no longer list the indicator (``cited_visit_lookup``). Raises on a
+    failed read."""
+    return sorted({*k6_created_lookup(client, touched, values), *cited_visit_lookup(client, touched, values)})
+
+
+def k6_created_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
     """K6's start nodes for the Malware nodes created in the run (0.5.10): ``K6_CREATED_MALWARE_QUERY``, run only when
     the run created one. *values* None (the per-run values could not be read, 0.8): the start nodes of the own links
     that end at a created malware (no link the run's records could have stated is older than its end node). Raises on
@@ -1307,21 +1530,23 @@ K6_BATCH_REFS_QUERY = (
 
 
 def k6_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
-    """K6's per-batch value (``LinkKind.batch_params``): ``k6_report_events`` narrowed to the refs the batch's start
-    nodes cite (``K6_BATCH_REFS_QUERY``), instead of every report's events with every batch. Raises on a failed read."""
+    """K6's per-batch values (``LinkKind.batch_params``): ``k6_report_events`` narrowed to the refs the batch's start
+    nodes cite (``K6_BATCH_REFS_QUERY``), instead of every report's events with every batch, and ``$cited_reports``
+    narrowed to the batch (``cited_batch_params``). Raises on a failed read."""
+    cited = cited_batch_params(client, ids, params)
     events = params.get("k6_report_events") or {}
     if not ids or not events:
-        return {"k6_report_events": {}}
+        return {"k6_report_events": {}, **cited}
     rows = lc._run(client, K6_BATCH_REFS_QUERY, {"lc_ids": list(ids)})
     refs = {str(x) for row in rows for x in (row.get("refs") or []) if x}
-    return {"k6_report_events": {ref: events[ref] for ref in sorted(refs) if ref in events}}
+    return {"k6_report_events": {ref: events[ref] for ref in sorted(refs) if ref in events}, **cited}
 
 
 K6_SPEC = lc.LinkKind(
     rel_type=K6[0],
     start=K6[1],
     end=K6[2],
-    generators=(K6_REPORT_JOIN, K6_G9, K6_G9B, K6_FACTS),
+    generators=(K6_REPORT_JOIN, K6_CITED_REPORT, K6_G9, K6_G9B, K6_FACTS),
     params=K6_PARAMS,
     read_params=read_k6_params,
     visit_lookup=k6_visit_lookup,
@@ -1357,148 +1582,21 @@ K7_REPORT_JOIN = lc.Generator(
     report_join=True,
 )
 
-K7_PARAMS = ("k7_cited_reports",)
-
-
-def _cited_report_body() -> str:
-    """cited_report (2026-12-22, owner decision): the CVEs named by an OTX report that no longer lists the start
-    indicator while its own OTX record cites the report. ``$k7_cited_reports`` gives the reports by element id (no
-    ``record_ref`` seek, 0.6.2.4); the records decide: a record of the indicator's OTX edge that carries the ref states
-    the pair, the closed red record of an edge with an entry a read skips (``_records``: no key, ``b``) states none and
-    only raises. A pair any OTX report joins (``link_tlp.stated_pair_match``) is left to ``report_join``. The level and
-    the events are the report join's (``_carried_level``). A skipped entry beside the stating record is in that level:
-    its edge's red record carries every ref of the edge. The start node's records that carry a ref are read once per
-    start node, not once per report, as in ``_report_join``."""
-    p = "_k7c_"
-    rp, ref, ns, c, m_ord = f"{p}rp", f"{p}ref", f"{p}ns", f"{p}c", f"{p}m"
-    joined = link_tlp.stated_pair_match(
-        K7, "n", "e", report=f"{p}jr", start_link=f"{p}ja", end_link=f"{p}jb", ref_prefix=link_tlp.OTX_REF_PREFIX
-    )
-    carriers = f"{ns} + [{c} IN {_records('e', p + 'e', contains=ref)} WHERE {ref} IN {c}.r]"
-    return (
-        f"WITH n, coalesce($k7_cited_reports[elementId(n)], []) AS {p}rows WHERE size({p}rows) > 0 "
-        f"WITH n, {p}rows, [{c} IN {_records('n', p + 'n')} WHERE size({c}.r) > 0] AS {p}all "
-        f"UNWIND {p}rows AS {p}row "
-        f"MATCH ({rp}:ThreatReport) WHERE elementId({rp}) = {p}row.report "
-        f"WITH n, {rp}, {p}all, toString({rp}.record_ref) AS {ref} "
-        f"WITH n, {rp}, {ref}, [{c} IN {p}all WHERE {ref} IN {c}.r] AS {ns} "
-        f'WHERE any({c} IN {ns} WHERE {c}.f = "{OTX}" AND ({c}.a IS NOT NULL OR NOT {c}.b)) '
-        f"MATCH ({rp})-[{p}l:REPORTS_CVE]->(e:CVE) "
-        f"WHERE {p}l.edgeguard_managed = true AND NOT EXISTS {{ MATCH {joined} }} "
-        f"WITH DISTINCT n, e, {rp}, {ref}, {ns} "
-        f"WITH n, e, {rp}, {ref}, {_report_ord(ref, p)} AS {m_ord}, {carriers} AS {p}cs "
-        "RETURN e, "
-        + _assertion(
-            "cited_report",
-            '"R"',
-            ref,
-            _carried_level(ref, m_ord, f"{p}cs", p),
-            _events(f"{rp}.misp_event_ids", p + "ev"),
-            "false",
-            ref,
-        )
-        + " AS a"
-    )
-
-
-K7_CITED_REPORT = lc.Generator(
-    gid="cited_report",
-    body=_cited_report_body(),
-    starts=(
-        "UNWIND keys(coalesce($k7_cited_reports, {})) AS _k7cs MATCH (n:Indicator) WHERE elementId(n) = _k7cs RETURN n"
-    ),
-    reads=(
-        lc.Reads(
-            "Indicator",
-            "its OTX records that cite a report which does not list it, and every item-edge record that carries the "
-            "ref (the raise of 0.5.3)",
-        ),
-        lc.Reads(
-            "ThreatReport",
-            "REPORTS_CVE links, and REPORTS_INDICATOR links (a report that lists the indicator is left to the report "
-            "join)",
-            "(t)-[:REPORTS_INDICATOR]->(n)",
-            lookup="cited reports: the indicators whose OTX edge cites the report while it does not list them",
-        ),
-        lc.Reads(
-            "CVE",
-            "item-edge records that carry the report ref (the raise of 0.5.3)",
-            "(t)<-[:INDICATES {edgeguard_managed: true}]-(n)",
-        ),
-    ),
-    report_feeds=(OTX,),
-)
-
-
-# K7's per-run value (2026-12-22, owner decision): the reports each indicator cites and is not listed by. One read per
-# pass: EdgeGuard's OTX report nodes that name a CVE (as a map from the ref to the node), then the Indicator item edges
-# to the OTX source, whose ``source_refs`` (the sync's fold of their entries' ``r``) name one of them that has no
-# ``REPORTS_INDICATOR`` link of EdgeGuard's to the indicator. No entry is parsed: the generator reads the records of the
-# indicators found here. One row per indicator and report.
-K7_CITED_REPORTS_QUERY = (
-    "MATCH (rp:ThreatReport) WHERE rp.edgeguard_managed = true AND toString(rp.record_ref) STARTS WITH $prefix "
-    "AND EXISTS { MATCH (rp)-[named:REPORTS_CVE]->(:CVE) WHERE named.edgeguard_managed = true } "
-    "WITH apoc.map.fromPairs(collect([toString(rp.record_ref), elementId(rp)])) AS reports WHERE size(keys(reports)) > 0 "
-    "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) WHERE sf.source_refs IS NOT NULL "
-    "UNWIND [x IN " + native_as_list("sf.source_refs") + " WHERE x IS NOT NULL AND reports[toString(x)] IS NOT NULL "
-    "| toString(x)] AS ref "
-    "WITH DISTINCT n, ref, reports[ref] AS report "
-    "MATCH (rp:ThreatReport) WHERE elementId(rp) = report "
-    "AND NOT EXISTS { MATCH (rp)-[lists:REPORTS_INDICATOR]->(n) WHERE lists.edgeguard_managed = true } "
-    "RETURN elementId(n) AS indicator, ref, report"
-)
-
 
 def read_k7_params(client: Any) -> Dict[str, Any]:
-    """K7's per-run value, read once per pass (``K7_CITED_REPORTS_QUERY``): ``k7_cited_reports``, the element id of each
-    indicator that cites an OTX report which names a CVE and does not list it, to those reports (``ref`` and ``report``,
-    the node's element id). Raises when the read fails (a plan-pass failure, 0.8)."""
-    cited: Dict[str, List[Dict[str, str]]] = {}
-    for row in lc._run(client, K7_CITED_REPORTS_QUERY, {"otx": OTX, "prefix": OTX_REPORT_REF_PREFIX}):
-        cited.setdefault(str(row["indicator"]), []).append({"ref": str(row["ref"]), "report": str(row["report"])})
-    logger.info(
-        "[LINK-COMPILE] INDICATES Indicator->CVE: %d indicator(s) cite %d OTX report(s) that name a CVE and do not list "
-        "them",
-        len(cited),
-        len({row["report"] for rows in cited.values() for row in rows}),
-    )
-    return {"k7_cited_reports": {i: sorted(rows, key=lambda r: r["ref"]) for i, rows in sorted(cited.items())}}
-
-
-def k7_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
-    """K7's start nodes the settle reaches through no report link (0.5.10; 2026-12-22): the indicators that cite a report
-    of ``touched.report_refs`` which does not list them, found by the ref their OTX edge carries (``k7_cited_reports``,
-    read after the report phase). The refs are those of the reports whose level changed or whose links the run wrote or
-    deleted, so a report that appears, names another CVE (one created in the run included) or lets go of an indicator
-    is among them. What such a report no longer states has a link that cites its ref, which ``visit_set`` visits itself
-    (``visit_cited_statement``), as it does the touched indicators and, over their own links, the touched CVEs.
-
-    *values* None (the per-run value could not be read, 0.8): nothing more. Every link this generator stated cites its
-    report, so the links of a changed report, of a touched indicator and of a touched CVE are in the visit set without
-    the lookup, and the kind closes them. Reads nothing."""
-    refs = touched.report_refs
-    if values is None or not refs:
-        return []
-    cited = values.get("k7_cited_reports") or {}
-    return sorted(str(i) for i, rows in cited.items() if any(row.get("ref") in refs for row in rows))
-
-
-def k7_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
-    """K7's per-batch value (``LinkKind.batch_params``; 2026-12-22): ``k7_cited_reports`` narrowed to the batch's start
-    nodes. Reads nothing."""
-    cited = params.get("k7_cited_reports") or {}
-    return {"k7_cited_reports": {i: cited[i] for i in ids if i in cited}}
+    """K7's per-run value, read once per pass: ``$cited_reports`` (``read_cited_reports``)."""
+    return {CITED_REPORTS_PARAM: read_cited_reports(client, K7)}
 
 
 K7_SPEC = lc.LinkKind(
     rel_type=K7[0],
     start=K7[1],
     end=K7[2],
-    generators=(K7_REPORT_JOIN, K7_CITED_REPORT),
-    params=K7_PARAMS,
+    generators=(K7_REPORT_JOIN, _cited_report(K7, "_k7c_")),
+    params=(CITED_REPORTS_PARAM,),
     read_params=read_k7_params,
-    visit_lookup=k7_visit_lookup,
-    batch_params=k7_batch_params,
+    visit_lookup=cited_visit_lookup,
+    batch_params=cited_batch_params,
 )
 
 # --------------------------------------------------------------------------- #
@@ -1777,10 +1875,57 @@ K13_SPEC = _technique_spec(K13, "g5", "_k13")
 K15_SPEC = _technique_spec(K15, "g6", "_k15")
 
 
+# --------------------------------------------------------------------------- #
+# K12 USES_TECHNIQUE Indicator -> Technique
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3, S3-3.1): the techniques of the OTX reports that list the indicator, exact per report (the report
+# join), and of those its own OTX record still cites after they let go of it (``cited_report``). One report's association
+# with each of its indicators, so 0.6, with the kind's own label ``otx_attack_ids``. The indicator's ``attack_ids`` list
+# is not read. The technique's records do not raise the level and are not parsed (a deviation from 0.5.3): they are
+# ATT&CK's and carry no report ref, and one parse per joined pair was half of the kind's read time.
+OTX_ATTACK_IDS_LABEL = "otx_attack_ids"
+
+
+def read_k12_params(client: Any) -> Dict[str, Any]:
+    """K12's per-run value, read once per pass: ``$cited_reports`` (``read_cited_reports``)."""
+    return {CITED_REPORTS_PARAM: read_cited_reports(client, K12)}
+
+
+K12_SPEC = lc.LinkKind(
+    *K12,
+    generators=(
+        lc.Generator(
+            gid="report_join",
+            body=_report_join(K12, "_k12j_", cited_key="mitre_id", label=OTX_ATTACK_IDS_LABEL, end_records=False),
+            starts=(
+                "MATCH (n:Indicator)<-[_k12js:REPORTS_INDICATOR]-(_k12jr:ThreatReport) "
+                "WHERE _k12js.edgeguard_managed = true AND EXISTS { MATCH (_k12jr)-[_k12jt:REPORTS_TECHNIQUE]->(:Technique) "
+                "WHERE _k12jt.edgeguard_managed = true } RETURN DISTINCT n"
+            ),
+            reads=(
+                lc.Reads(
+                    "ThreatReport",
+                    "REPORTS_INDICATOR and REPORTS_TECHNIQUE links of the OTX reports, the latter's cited_ids",
+                    "(t)-[:REPORTS_INDICATOR]->(n)",
+                ),
+                lc.Reads("Indicator", "item-edge records that carry the report ref (the raise of 0.5.3)"),
+            ),
+            report_feeds=(OTX,),
+            report_join=True,
+        ),
+        _cited_report(K12, "_k12c_", "mitre_id", OTX_ATTACK_IDS_LABEL, end_records=False),
+    ),
+    params=(CITED_REPORTS_PARAM,),
+    read_params=read_k12_params,
+    visit_lookup=cited_visit_lookup,
+    batch_params=cited_batch_params,
+)
+
+
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
 # the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
 # the sync would drop its rows and nothing would compile it, or the reverse.
-_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC, K1_SPEC, K2_SPEC, K16_SPEC, K13_SPEC, K15_SPEC)
+_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC, K1_SPEC, K2_SPEC, K16_SPEC, K13_SPEC, K15_SPEC, K12_SPEC)
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")
 for _spec in _SPECS:

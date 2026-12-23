@@ -54,6 +54,7 @@ REAL_KINDS = [
     ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
     ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
     ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+    ("USES_TECHNIQUE", "Indicator", "Technique"),
 ]
 
 

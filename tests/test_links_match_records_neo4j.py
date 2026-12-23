@@ -348,7 +348,7 @@ def test_s2_t21_three_indicators_share_one_value(client, raw_driver, monkeypatch
     _twin_world(raw_driver)
     if mutant:
         spec = lc.get_kind(K6)
-        gen = spec.generators[2]
+        gen = spec.generators[3]
         assert gen.gid == "g9b"
         body = "MATCH (_k6v:Indicator) WHERE _k6v.value = n.value " + gen.body.replace(
             "(n)-[_k6b_nr:SOURCED_FROM]", "(_k6v)-[_k6b_nr:SOURCED_FROM]"
@@ -357,7 +357,7 @@ def test_s2_t21_three_indicators_share_one_value(client, raw_driver, monkeypatch
         assert "_k6v)-[_k6b_nr" in body
         starts = "MATCH (n:Indicator) RETURN n"
         mutated = lc.Generator(gen.gid, body, starts, gen.reads, gen.report_feeds, gen.report_join)
-        gens = spec.generators[:2] + (mutated,) + spec.generators[3:]
+        gens = spec.generators[:3] + (mutated,) + spec.generators[4:]
         mutated_spec = lc.LinkKind(
             spec.rel_type, spec.start, spec.end, gens, spec.batch_size, spec.params, spec.read_params
         )

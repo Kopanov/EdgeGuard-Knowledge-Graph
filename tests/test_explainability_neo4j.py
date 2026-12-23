@@ -1,11 +1,10 @@
 """Explainability on a real Neo4j (2026-10): ``r.cited_ids`` on links a revoked ATT&CK id led to.
 
 A link that reaches a technique through the revoked-id map records the id the source cited
-(``r.cited_ids``); a link every source made to the technique's own id carries none. Two writers
-are run as production runs them: ``build_relationships`` step 8 (OTX ``attack_ids``) through
-``_safe_run_batched`` and ``apoc.periodic.iterate``, and the sync's
-``create_misp_relationships_batch``, whose shared ``SET`` clause now handles ``cited_ids`` for every
-relationship type. Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
+(``r.cited_ids``); a link every source made to the technique's own id carries none. Here the sync's
+``create_misp_relationships_batch``, whose shared ``SET`` clause handles ``cited_ids`` for every
+relationship type; the link compiler's kinds are in ``tests/test_link_kinds_techniques_neo4j.py`` and
+``tests/test_link_kinds_indicator_techniques_neo4j.py``. Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
 ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
 
 Campaign links (2026-10-15, 2026-10-16) state their evidence: ``campaign_grouping``, the confidence of
@@ -30,13 +29,10 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from build_rel_queries import assigned_queries  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
-import build_relationships  # noqa: E402
 import campaign_evidence  # noqa: E402
 import neo4j_client  # noqa: E402
-from attack_revoked import technique_successors  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
@@ -75,35 +71,6 @@ def client(raw_driver):
 def _cited(raw_driver, query):
     with raw_driver.session() as session:
         return {r["target"]: r["cited"] for r in session.run(query)}
-
-
-def test_build_relationships_records_the_cited_id_on_a_translated_link(client, raw_driver):
-    assert technique_successors()["T1086"] == "T1059.001"
-    (outer,) = assigned_queries("_q8_outer")
-    (inner,) = assigned_queries("_q8_inner")
-    query = (
-        "MATCH (:Indicator {value: 'it.example'})-[r:USES_TECHNIQUE]->(t:Technique) "
-        "RETURN t.mitre_id AS target, r.cited_ids AS cited"
-    )
-    for _ in range(2):  # a second run adds nothing twice
-        ok = build_relationships._safe_run_batched(
-            client, "it", outer, inner, {}, "indicator_uses_technique", params={"revoked": technique_successors()}
-        )
-        assert ok
-        # T1086 (revoked into T1059.001) and T1059.001 itself make one link, which names T1086;
-        # the link to T1566 was cited as itself and carries no property.
-        assert _cited(raw_driver, query) == {"T1059.001": ["T1086"], "T1566": None}
-    # The pulse's ATT&CK ids are one report's association: 0.6, as every other link from them, with
-    # the step's own evidence label.
-    with raw_driver.session() as session:
-        evidence = {
-            (r["label"], r["confidence"])
-            for r in session.run(
-                "MATCH (:Indicator {value: 'it.example'})-[r:USES_TECHNIQUE]->(:Technique) "
-                "RETURN r.match_type AS label, r.confidence_score AS confidence"
-            )
-        }
-    assert evidence == {("otx_attack_ids", 0.6)}
 
 
 def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_driver):

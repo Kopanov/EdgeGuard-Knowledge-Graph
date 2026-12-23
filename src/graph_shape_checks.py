@@ -3,8 +3,8 @@
 ``build_relationships`` derives links from properties the collectors store on the nodes: a technique's
 kill-chain phases (``tactic_phases``, ``IN_TACTIC``, the link compiler), the techniques MITRE says a group or a piece of
 software uses (``uses_techniques``, the link compiler, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
-``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``, step 8
-``USES_TECHNIQUE``), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
+``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``; the link compiler
+builds ``USES_TECHNIQUE`` from the report itself, so such a claim is judged by the reports), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
 family label a feed gave an indicator (``malware_family``, step 9 ``INDICATES`` labelled ``malware_family``, to the
 nodes ``family_resolution.resolve_feed_families`` finds for the label).
 A step that matches nothing still reports success, so a graph that lost a whole family of links looks like
@@ -44,7 +44,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from link_tlp import COMPILED_KINDS
+from attack_software_names import cypher_family_name_variants
+from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
+from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
 from relationship_provenance import as_list, zone_prov_with
 
 # The relationship types of a CVE's CVSS sub-nodes (``cvss_selection.CVSS_VERSIONS``; pinned by a test).
@@ -64,9 +66,9 @@ SECTOR_LINK_TYPES: Dict[str, str] = {
     "Malware": "TARGETS",
 }
 
-# The link compiler (ThreatActor, Malware, Tool) and step 8 (Indicator): (node label, claims property, relationship type
-# to the Technique, the match_type of a link that ATT&CK's list states, or ``None`` when the step keeps the label of an
-# existing link). The compiler gives an actor's or a malware's link that another input states that input's label.
+# (node label, claims property, relationship type to the Technique, the match_type of a link that ATT&CK's list states, or
+# ``None`` for an indicator, whose claims are its OTX reports'). The link compiler writes all four; it gives an actor's
+# or a malware's link that another input states that input's label.
 TECHNIQUE_CLAIM_LINKS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("ThreatActor", "uses_techniques", "EMPLOYS_TECHNIQUE", "mitre_explicit"),
     ("Malware", "uses_techniques", "IMPLEMENTS_TECHNIQUE", "mitre_explicit"),
@@ -181,9 +183,46 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     )
 
 
+def _indicator_technique_claims_query() -> str:
+    """Cypher: the claims ``attack_ids`` of the indicators, as ``_technique_claims_query`` counts them (2026-12-23). The
+    links come from the OTX reports, exact per report, and the list only grows: it keeps an id a report no longer
+    states, and one of a report whose links still wait for a technique that came later. So a claim without a link is
+    judged by the reports the indicator's own OTX record cites: ``edge_missing`` when one of them links the technique,
+    ``not_stated_by_a_report`` (not judged) when none does. A partner's link counts as linked (``partner_link``)."""
+    label, claims, rel_type = "Indicator", "attack_ids", "USES_TECHNIQUE"
+    stated = (
+        f"EXISTS {{ MATCH (n)-[sf:SOURCED_FROM]->(:Source {{source_id: '{OTX_FEED}'}}) "
+        f"UNWIND {as_list('sf.source_refs')} AS ref MATCH (rp:{STATING_REPORT_LABEL} {{record_ref: toString(ref)}}) "
+        "WHERE rp.edgeguard_managed = true "
+        "MATCH (rp)-[named:REPORTS_TECHNIQUE]->(t) WHERE named.edgeguard_managed = true }"
+    )
+    return (
+        f"MATCH (n:{label}) WHERE size(coalesce(n.{claims}, [])) > 0 "
+        f"UNWIND {as_list('n.' + claims)} AS cited WITH n, coalesce($revoked[toString(cited)], cited) AS tid "
+        "OPTIONAL MATCH (t:Technique {mitre_id: tid}) "
+        f"WITH n, tid, t, t IS NOT NULL AND NOT EXISTS {{ (n)-[:{rel_type}]->(t) }} AS unlinked "
+        f"WITH n, tid, t, unlinked, CASE WHEN unlinked THEN {stated} ELSE false END AS lost "
+        f"WITH count(*) AS claims, count(DISTINCT n) AS {_CLAIMANTS[label]}, "
+        "sum(CASE WHEN t IS NULL THEN 1 ELSE 0 END) AS target_missing, "
+        "sum(CASE WHEN lost THEN 1 ELSE 0 END) AS edge_missing, "
+        "sum(CASE WHEN unlinked AND NOT lost THEN 1 ELSE 0 END) AS not_stated_by_a_report, "
+        f"sum(CASE WHEN t IS NOT NULL AND EXISTS {{ (n)-[r:{rel_type}]->(t) WHERE {partner_link('r')} }} "
+        "THEN 1 ELSE 0 END) AS with_partner_link, "
+        "collect(CASE WHEN lost THEN toString(coalesce(n.name, n.value, '?')) + ' -> ' + toString(tid) END)[..10] "
+        "AS examples "
+        f"RETURN claims, {_CLAIMANTS[label]}, target_missing, "
+        "claims - target_missing - not_stated_by_a_report AS claims_with_target, edge_missing, examples, "
+        "with_partner_link, not_stated_by_a_report"
+    )
+
+
 # One statement per label: one over Malware and Tool together took 54 s on the 730-day graph, these 0.3 s.
 TECHNIQUE_CLAIMS_QUERIES: Dict[Tuple[str, str], str] = {
-    (label, rel_type): _technique_claims_query(label, claims, rel_type, match_type)
+    (label, rel_type): (
+        _technique_claims_query(label, claims, rel_type, match_type)
+        if match_type
+        else _indicator_technique_claims_query()
+    )
     for label, claims, rel_type, match_type in TECHNIQUE_CLAIM_LINKS
 }
 EMPLOYS_TECHNIQUE_COMPLETE_QUERY = TECHNIQUE_CLAIMS_QUERIES[("ThreatActor", "EMPLOYS_TECHNIQUE")]
@@ -191,6 +230,21 @@ IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES: Dict[str, str] = {
     label: TECHNIQUE_CLAIMS_QUERIES[(label, "IMPLEMENTS_TECHNIQUE")] for label in ("Malware", "Tool")
 }
 USES_TECHNIQUE_COMPLETE_QUERY = TECHNIQUE_CLAIMS_QUERIES[("Indicator", "USES_TECHNIQUE")]
+
+# Explainability (2026-12-23, moved here from the acceptance script): an indicator's link to a technique an OTX report
+# named by an id ATT&CK has since revoked names that id (``r.cited_ids``), once per (report, indicator, id); a report that
+# gave the current id beside it lists both, and a link names only the replaced one. ``linked``: the
+# rows whose link cites the report openly: a restricted report's ids stay off a link an open one states.
+TRANSLATED_INDICATOR_LINKS_QUERY = (
+    f"MATCH (rp:{STATING_REPORT_LABEL})-[named:REPORTS_TECHNIQUE]->(t:Technique) "
+    "WHERE rp.edgeguard_managed = true AND named.edgeguard_managed = true AND size(coalesce(named.cited_ids, [])) > 0 "
+    "MATCH (rp)-[lists:REPORTS_INDICATOR]->(i:Indicator) WHERE lists.edgeguard_managed = true "
+    "UNWIND named.cited_ids AS cited WITH rp, t, i, cited WHERE cited <> t.mitre_id "
+    "OPTIONAL MATCH (i)-[r:USES_TECHNIQUE]->(t) WHERE r.edgeguard_managed = true "
+    "AND rp.record_ref IN coalesce(r.source_refs, []) "
+    "RETURN count(*) AS cited_revoked_ids, count(r) AS linked, "
+    "sum(CASE WHEN r IS NOT NULL AND cited IN coalesce(r.cited_ids, []) THEN 1 ELSE 0 END) AS recorded"
+)
 
 _SECTOR_LINKED = " OR ".join(f"n:{label}" for label in SECTOR_LINK_TYPES)
 _SECTOR_LINK_TYPE = "CASE " + " ".join(f"WHEN n:{label} THEN '{t}'" for label, t in SECTOR_LINK_TYPES.items()) + " END"
@@ -210,6 +264,58 @@ SECTOR_LINKS_COMPLETE_QUERY = (
     f"collect(CASE WHEN NOT linked THEN {_SECTOR_LINKED_LABEL} + ' ' "
     "+ toString(coalesce(n.name, n.value, n.cve_id, '?')) + ' -> ' + zone_name END)[..10] AS examples"
 )
+
+# The pulse families of an indicator (2026-12-23, moved here from the acceptance script): every family an OTX pulse named
+# on it (``pulse_malware_families``) whose Malware node exists has its INDICATES. A family is looked up as the link
+# compiler looks it up: by its name as given and without an ATT&CK software id suffix ("Cobalt Strike - S0154"), each
+# through the names the twin merge folded into a node. The compiler takes the malware from the reports themselves, and
+# from a record's own family list only for a ref of that record that has no report node. The node's list only grows, and a
+# report waits for its next relink for a malware that came later, so a claim without a link is a defect
+# (``edge_missing``) when a report the indicator's OTX records cite links the malware, or when one of those records lists
+# the family and cites no report or one without a node. Any other is counted in ``not_stated_by_a_report`` (not judged).
+# Takes ``pulse_params``.
+PULSE_INDICATES_COMPLETE_QUERY = (
+    "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 "
+    f"UNWIND {as_list('i.pulse_malware_families')} AS fam WITH i, toLower(trim(fam)) AS f "
+    "OPTIONAL MATCH (m:Malware) WHERE m.name IN " + cypher_family_name_variants("f") + " "
+    "WITH i, f, collect(m) AS ms "
+    "WITH i, f, ms, size(ms) > 0 AND none(m IN ms WHERE EXISTS { (i)-[:INDICATES]->(m) }) AS unlinked "
+    "WITH i, f, ms, unlinked, CASE WHEN unlinked THEN "
+    f"EXISTS {{ MATCH (i)-[sf:SOURCED_FROM]->(:Source {{source_id: '{OTX_FEED}'}}) "
+    f"UNWIND {as_list('sf.source_refs')} AS ref "
+    f"MATCH (rp:{STATING_REPORT_LABEL} {{record_ref: toString(ref)}})-[named:REPORTS_MALWARE]->(x:Malware) "
+    "WHERE rp.edgeguard_managed = true AND named.edgeguard_managed = true AND x IN ms RETURN 1 } "
+    f"OR EXISTS {{ MATCH (i)-[sf:SOURCED_FROM]->(:Source {{source_id: '{OTX_FEED}'}}) "
+    f"WHERE sf.{RECORD_TLPS} IS NOT NULL "
+    f"UNWIND {cypher_entries_of_form('sf.' + RECORD_TLPS, '_pf', RECORD_TLPS)} AS entry "
+    "WITH apoc.convert.fromJsonMap(entry) AS rec "
+    "WHERE any(x IN coalesce(rec.pf, []) WHERE toLower(trim(x)) = f) AND (size(coalesce(rec.r, [])) = 0 "
+    f"OR any(ref IN rec.r WHERE NOT EXISTS {{ (rp:{STATING_REPORT_LABEL} {{record_ref: ref}}) "
+    "WHERE rp.edgeguard_managed = true })) RETURN 1 } "
+    "ELSE false END AS lost "
+    "RETURN count(*) AS claims, sum(CASE WHEN size(ms) = 0 THEN 1 ELSE 0 END) AS target_missing, "
+    "sum(CASE WHEN lost THEN 1 ELSE 0 END) AS edge_missing, "
+    "sum(CASE WHEN unlinked AND NOT lost THEN 1 ELSE 0 END) AS not_stated_by_a_report, "
+    "sum(CASE WHEN size(ms) > 0 AND NOT unlinked THEN 1 ELSE 0 END) AS linked, "
+    "collect(CASE WHEN lost THEN toString(coalesce(i.value, '?')) + ' -> ' + f END)[..10] AS examples"
+)
+
+
+def pulse_params(software_id_suffix: str, folded_families: Mapping[str, str]) -> Dict[str, Any]:
+    """The parameters of ``PULSE_INDICATES_COMPLETE_QUERY``: those of the family lookup, and the entry forms."""
+    return {"software_id_suffix": software_id_suffix, "folded_families": dict(folded_families), **ENTRY_PARAMS}
+
+
+def pulse_indicates_verdict(row: Dict[str, Any]) -> Optional[bool]:
+    """The verdict of ``PULSE_INDICATES_COMPLETE_QUERY``: None while no indicator carries a pulse family that has a
+    node; False when a claim lost its link, or when claims exist and none is linked (the reports lost their links to
+    the malware, and the compiler took the indicators' links with them)."""
+    if row.get("edge_missing"):
+        return False
+    if not row.get("linked"):
+        return False if row.get("not_stated_by_a_report") else None
+    return True
+
 
 # Step 9: every indicator whose family label names Malware nodes (``$family_targets``: label as stored → node
 # names, ``family_resolution.resolve_feed_families``, the map step 9 runs with) has its INDICATES to each of them
@@ -288,13 +394,14 @@ def technique_claims_verdict(row: Mapping[str, Any]) -> Optional[bool]:
     """Without a claim: fails when MITRE nodes of the label exist (``mitre_nodes``: their claims were lost),
     else informational. With claims of which none reaches an existing Technique (``claims_with_target`` 0: a
     limited collection, or no Technique node, which ``mangled_attack_entries_present`` fails): informational,
-    no link is judged. Claims of a compiled kind that all sit on nodes without an ATT&CK record
+    no link is judged; but fails when no report states any of them (``not_stated_by_a_report``: the reports' links to
+    their techniques were lost). Claims of a compiled kind that all sit on nodes without an ATT&CK record
     (``without_attack_record``) count as no claim: fails when MITRE nodes of the label exist. Else passes when no claim
     whose Technique exists lacks its link (a missing count fails)."""
     if not (row.get("claims") or 0) - (row.get("without_attack_record") or 0):
         return False if row.get("mitre_nodes") else None
     if row.get("claims_with_target") == 0:
-        return None
+        return False if row.get("not_stated_by_a_report") else None
     return row.get("edge_missing") == 0 and (row.get("claims_with_target") or 0) > 0
 
 
