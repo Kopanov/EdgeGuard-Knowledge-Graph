@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from link_tlp import COMPILED_KINDS
+from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
 from relationship_provenance import as_list, zone_prov_with
 
 # The relationship types of a CVE's CVSS sub-nodes (``cvss_selection.CVSS_VERSIONS``; pinned by a test).
@@ -64,9 +64,9 @@ SECTOR_LINK_TYPES: Dict[str, str] = {
     "Malware": "TARGETS",
 }
 
-# The link compiler (ThreatActor, Malware, Tool) and step 8 (Indicator): (node label, claims property, relationship type
-# to the Technique, the match_type of a link that ATT&CK's list states, or ``None`` when the step keeps the label of an
-# existing link). The compiler gives an actor's or a malware's link that another input states that input's label.
+# (node label, claims property, relationship type to the Technique, the match_type of a link that ATT&CK's list states, or
+# ``None`` for an indicator, whose claims are its OTX reports'). The link compiler writes all four; it gives an actor's
+# or a malware's link that another input states that input's label.
 TECHNIQUE_CLAIM_LINKS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("ThreatActor", "uses_techniques", "EMPLOYS_TECHNIQUE", "mitre_explicit"),
     ("Malware", "uses_techniques", "IMPLEMENTS_TECHNIQUE", "mitre_explicit"),
@@ -181,9 +181,46 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     )
 
 
+def _indicator_technique_claims_query() -> str:
+    """Cypher: the claims ``attack_ids`` of the indicators, as ``_technique_claims_query`` counts them (2026-12-23). The
+    links come from the OTX reports, exact per report, and the list only grows: it keeps an id a report no longer
+    states, and one of a report whose links still wait for a technique that came later. So a claim without a link is
+    judged by the reports the indicator's own OTX record cites: ``edge_missing`` when one of them links the technique,
+    ``not_stated_by_a_report`` (not judged) when none does. A partner's link counts as linked (``partner_link``)."""
+    label, claims, rel_type = "Indicator", "attack_ids", "USES_TECHNIQUE"
+    stated = (
+        f"EXISTS {{ MATCH (n)-[sf:SOURCED_FROM]->(:Source {{source_id: '{OTX_FEED}'}}) "
+        f"UNWIND {as_list('sf.source_refs')} AS ref MATCH (rp:{STATING_REPORT_LABEL} {{record_ref: toString(ref)}}) "
+        "WHERE rp.edgeguard_managed = true "
+        "MATCH (rp)-[named:REPORTS_TECHNIQUE]->(t) WHERE named.edgeguard_managed = true }"
+    )
+    return (
+        f"MATCH (n:{label}) WHERE size(coalesce(n.{claims}, [])) > 0 "
+        f"UNWIND {as_list('n.' + claims)} AS cited WITH n, coalesce($revoked[toString(cited)], cited) AS tid "
+        "OPTIONAL MATCH (t:Technique {mitre_id: tid}) "
+        f"WITH n, tid, t, t IS NOT NULL AND NOT EXISTS {{ (n)-[:{rel_type}]->(t) }} AS unlinked "
+        f"WITH n, tid, t, unlinked, CASE WHEN unlinked THEN {stated} ELSE false END AS lost "
+        f"WITH count(*) AS claims, count(DISTINCT n) AS {_CLAIMANTS[label]}, "
+        "sum(CASE WHEN t IS NULL THEN 1 ELSE 0 END) AS target_missing, "
+        "sum(CASE WHEN lost THEN 1 ELSE 0 END) AS edge_missing, "
+        "sum(CASE WHEN unlinked AND NOT lost THEN 1 ELSE 0 END) AS not_stated_by_a_report, "
+        f"sum(CASE WHEN t IS NOT NULL AND EXISTS {{ (n)-[r:{rel_type}]->(t) WHERE {partner_link('r')} }} "
+        "THEN 1 ELSE 0 END) AS with_partner_link, "
+        "collect(CASE WHEN lost THEN toString(coalesce(n.name, n.value, '?')) + ' -> ' + toString(tid) END)[..10] "
+        "AS examples "
+        f"RETURN claims, {_CLAIMANTS[label]}, target_missing, "
+        "claims - target_missing - not_stated_by_a_report AS claims_with_target, edge_missing, examples, "
+        "with_partner_link, not_stated_by_a_report"
+    )
+
+
 # One statement per label: one over Malware and Tool together took 54 s on the 730-day graph, these 0.3 s.
 TECHNIQUE_CLAIMS_QUERIES: Dict[Tuple[str, str], str] = {
-    (label, rel_type): _technique_claims_query(label, claims, rel_type, match_type)
+    (label, rel_type): (
+        _technique_claims_query(label, claims, rel_type, match_type)
+        if match_type
+        else _indicator_technique_claims_query()
+    )
     for label, claims, rel_type, match_type in TECHNIQUE_CLAIM_LINKS
 }
 EMPLOYS_TECHNIQUE_COMPLETE_QUERY = TECHNIQUE_CLAIMS_QUERIES[("ThreatActor", "EMPLOYS_TECHNIQUE")]
