@@ -42,6 +42,8 @@ from build_rel_queries import assigned_queries  # noqa: E402
 
 import attack_revoked  # noqa: E402
 import build_relationships  # noqa: E402
+import link_tlp  # noqa: E402
+import run_misp_to_neo4j  # noqa: E402
 import sector_evidence  # noqa: E402
 import stix_exporter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
@@ -364,6 +366,21 @@ class TestRevokedTechniqueNodesAreNotRebuilt:
         assert item is None and rels == []
         item, _rels = _syncer().parse_attribute(_technique_attribute("T1059.001: PowerShell"), _EVENT)
         assert item is not None and item["mitre_id"] == "T1059.001"
+
+    @pytest.mark.parametrize("source", ["MITRE", "AlienVault-OTX"])
+    def test_a_technique_attribute_names_no_report(self, source):
+        """The link compiler reads no record of the technique for an indicator's USES_TECHNIQUE link (``link_kinds.K12``,
+        ``end_records=False``): a technique's record cites its ATT&CK id at most, never an OTX report, whatever feed
+        its tag names and whatever its comment carries."""
+        attribute = _technique_attribute("T1059.001: PowerShell")
+        attribute["Tag"] = [{"name": f"source:{source}"}, {"name": "tlp:red"}]
+        attribute["comment"] = (
+            'OTX_META:{"pulse_id": "0123456789abcdef01234567", "report_ids": ["76543210fedcba9876543210"]}'
+        )
+        item, _rels = _syncer().parse_attribute(attribute, _EVENT)
+        assert item is not None and item["type"] == "technique"
+        refs = [ref for feed in item["source"] for ref in run_misp_to_neo4j._item_source_refs(item, feed)]
+        assert not [ref for ref in refs if link_tlp.is_report_ref(ref)], refs
 
     def test_without_the_map_the_sync_keeps_it(self, no_map):
         item, _rels = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)

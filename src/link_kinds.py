@@ -443,9 +443,9 @@ def _report_join(
 
 
 # --------------------------------------------------------------------------- #
-# cited_report: the pairs of a report that no longer lists the indicator (K6, K7, K12)
+# cited_report: the pairs of a report that no longer lists the indicator (K7, K12)
 # --------------------------------------------------------------------------- #
-# 2026-12-22 (owner decision; 2026-12-23 for K6 and K12 too): a source drops an indicator from its report when the
+# 2026-12-22 (owner decision; 2026-12-23 for K12 too): a source drops an indicator from its report when the
 # indicator expires, while the indicator's own OTX record in MISP still cites the report. Such a record keeps stating what
 # the report names. One read per pass and kind gives the reports each indicator cites and is not listed by.
 CITED_REPORTS_PARAM = "cited_reports"
