@@ -3629,8 +3629,8 @@ class MISPToNeo4jSync:
         ThreatActor`` are written by the link compiler only (``link_kinds``: from the report links, the items'
         records and facts), in the sync's settle and in the relationship build; with them went the per-report caps
         and the unchanged attributes an incremental run parsed as report context. ThreatActor ->
-        EMPLOYS_TECHNIQUE comes from the node's ``uses_techniques`` and the report links in
-        ``build_relationships``; Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
+        EMPLOYS_TECHNIQUE is compiled from the node's ``uses_techniques``, its facts and the report links;
+        Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
 
         Args:
             items: Parsed items for **one** event only.

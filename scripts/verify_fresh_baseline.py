@@ -132,11 +132,9 @@ judges the new lists as lists. A node's ``SOURCED_FROM`` and a report's own link
 Since 2026-11-30 the OTX technique links (``EMPLOYS_TECHNIQUE`` from a ThreatActor, ``IMPLEMENTS_TECHNIQUE`` from a
 Malware) follow the report links: it fails when an OTX report states a pair and the link is missing or does not name
 the report in its open or restricted list (19a, ``otx_technique_links_complete``; a pair a partner's link joins is
-shown apart), when on a covered node a link with an
-OTX part or the ``otx_pulse`` label has no stating report, cites a report that does not state it, or names
-``alienvault_otx`` in ``sources`` without an open stating report or the other way round (19b,
-``otx_technique_links_supported``; the links of held nodes are a warning, ``otx_technique_links_on_held_nodes``), and
-when such a link's ``tlp`` is not the level its lists give (18c, ``feed_link_levels_follow_records``, for these two
+shown apart), when a link with an OTX part or the ``otx_pulse`` label has no stating report or fact, cites a report that
+does not state it, or names ``alienvault_otx`` in ``sources`` without an open record of it or the other way round (19b,
+``otx_technique_links_supported``; every link is judged since 2026-12-23), and when such a link's ``tlp`` is not the level its lists give (18c, ``feed_link_levels_follow_records``, for these two
 kinds). With ``--misp``, 17o also fails when a report event holds an Event Report newer than the event's own timestamp
 (``report_event_timestamps``, judged against a second event listing read after the rows): an incremental sync would
 miss that edit.
@@ -144,9 +142,8 @@ Since 2026-11-30 a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techn
 (build step 1c): it fails when a node's lists name other ids than step 1c's recompute, the ids of the open OTX reports
 that link the node with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` and the technique ids those reports
 state, no tactic id (19c, ``otx_node_report_lists``, the statement step 1c counts with; a list in another order only is
-shown apart). The nodes the report layer does not cover (a pulse of the node without a written report that links it)
-are judged too and counted apart (``otx_node_lists_on_held_nodes``, informational). While the OTX feed has no report
-node, step 1c keeps every node's lists and 19c judges none; ``otx_node_lists_on_held_nodes`` then warns.
+shown apart). While the OTX feed has no report node, step 1c keeps every node's lists and 19c judges none;
+``otx_node_lists_kept`` then warns.
 Since 2026-12-11 18c reads the stating reports when a cited report level is above white (the link derive's
 condition, ``link_tlp.r_join_applies``; it read them only for a link citing a ref of the levels map), and 18f
 (``link_inputs_well_formed``) judges the record inputs of the links, ``SOURCED_FROM.record_tlps`` and
@@ -2070,8 +2067,8 @@ def link_level_verdicts(
     }
 
 
-# Checks 19a, 19b and 18c for the two kinds (2026-11-30, build spec L2): the OTX technique links of steps 5b and 6b
-# follow the report links. The statements are ``link_tlp``'s, one per start label (``OTX_TECHNIQUE_KINDS``).
+# Checks 19a, 19b and 18c for the two kinds (2026-11-30, build spec L2): the OTX technique links follow the
+# report links. The statements are ``link_tlp``'s, one per start label (``OTX_TECHNIQUE_KINDS``).
 OTX_TECHNIQUE_LABELS: Tuple[str, ...] = tuple(link_tlp.OTX_TECHNIQUE_KINDS)
 
 
@@ -2122,47 +2119,28 @@ def otx_technique_complete_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tup
     return rgc.set_verdict(defects, detail["pairs"]), detail
 
 
-def otx_technique_supported_verdicts(
-    rows: Mapping[str, Mapping[str, Any]],
-) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
-    """19b ``otx_technique_links_supported`` (links -> reports) and its warning ``otx_technique_links_on_held_nodes``.
-    *rows*: ``link_tlp.otx_technique_supported_query``'s row per start label. 19b judges the links with an OTX part or
-    the ``otx_pulse`` label on covered nodes and fails on ``unsupported``, ``cites_a_non_stating_record`` or
-    ``sources_disagree`` (informational when it judges nothing; a missing count fails). The warning counts the links
-    of held nodes that would fail (a record deleted in MISP, a report whose links are pending, a report that does not
-    link the node): a warning when one would fail, informational when no link is on a held node."""
+def otx_technique_supported_verdict(rows: Mapping[str, Mapping[str, Any]]) -> Tuple[Optional[bool], Dict[str, Any]]:
+    """19b ``otx_technique_links_supported`` (links -> reports and facts). *rows*:
+    ``link_tlp.otx_technique_supported_query``'s row per start label. It judges every link with an OTX part or the
+    ``otx_pulse`` label and fails on ``unsupported``, ``cites_a_non_stating_record`` or ``sources_disagree``
+    (informational when it judges nothing; a missing count fails)."""
     keys = ("unsupported", "cites_a_non_stating_record", "sources_disagree")
-    by_type = {
-        link_tlp.OTX_TECHNIQUE_KINDS[label][0]: {
-            k: v for k, v in (rows.get(label) or {}).items() if not k.endswith("examples")
-        }
-        for label in OTX_TECHNIQUE_LABELS
-    }
     judged, defects = _label_sum(rows, "judged"), _label_sum(rows, "defects")
-    main: Dict[str, Any] = {
+    detail: Dict[str, Any] = {
         "judged_links": judged,
         "defects": defects,
         **{k: _label_sum(rows, k) for k in keys},
         "examples": _label_examples(rows, "examples"),
-        "by_type": by_type,
+        "by_type": {
+            link_tlp.OTX_TECHNIQUE_KINDS[label][0]: {
+                k: v for k, v in (rows.get(label) or {}).items() if not k.endswith("examples")
+            }
+            for label in OTX_TECHNIQUE_LABELS
+        },
     }
     if judged == 0:
-        main["note"] = "not exercised: no link with an OTX part on a covered node"
-    held_links, held_defects = _label_sum(rows, "held_links"), _label_sum(rows, "held_defects")
-    held: Dict[str, Any] = {
-        "links_on_held_nodes": held_links,
-        "would_fail": held_defects,
-        "examples": _label_examples(rows, "held_examples"),
-    }
-    if held_links is None or held_defects is None:
-        held_ok: Optional[bool] = False
-    elif held_defects:
-        held_ok = False
-    else:
-        held_ok = True if held_links else None
-    if held_links == 0:
-        held["note"] = "not exercised: no node is held"
-    return (rgc.set_verdict(defects, judged), main), (held_ok, held)
+        detail["note"] = "not exercised: no technique link with an OTX part"
+    return rgc.set_verdict(defects, judged), detail
 
 
 def _stored_link_level(value: Any) -> Optional[str]:
@@ -2179,7 +2157,7 @@ def _stored_link_level(value: Any) -> Optional[str]:
 def feed_link_levels_verdict(
     levels: "link_tlp.LinkLevels", rows: Mapping[str, Sequence[Mapping[str, Any]]]
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
-    """18c ``feed_link_levels_follow_records`` for the two kinds of steps 5b and 6b (L3 widens it to every kind).
+    """18c ``feed_link_levels_follow_records`` for the two technique kinds the OTX reports state.
     *rows*: ``link_tlp.feed_link_level_rows_query``'s rows per start label (missing label: a missing count). A judged
     link's stored ``tlp`` must be ``link_tlp.expected_level`` of its lists (the join of the stating reports for a link
     with a cited report level above white, ``link_tlp.r_join_applies``, the derive's condition since 2026-12-11; with
@@ -2245,16 +2223,14 @@ def feed_link_levels_verdict(
 
 
 def _otx_technique_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
-    """Checks 19a, 19b (with the warning ``otx_technique_links_on_held_nodes``) and 18c for the two kinds (2026-11-30,
-    build spec L2), with the levels map *levels* read once for the link-level checks."""
+    """Checks 19a, 19b and 18c for the two kinds (2026-11-30, build spec L2), with the levels map *levels* read once for
+    the link-level checks."""
     params = link_tlp.otx_technique_check_params(levels)
     complete = {label: _one(link_tlp.otx_technique_complete_query(label), params) for label in OTX_TECHNIQUE_LABELS}
     supported = {label: _one(link_tlp.otx_technique_supported_query(label), params) for label in OTX_TECHNIQUE_LABELS}
     level_rows = {label: _post(link_tlp.feed_link_level_rows_query(label), params) for label in OTX_TECHNIQUE_LABELS}
     rep.add("otx_technique_links_complete", *otx_technique_complete_verdict(complete))
-    (ok, detail), (held_ok, held_detail) = otx_technique_supported_verdicts(supported)
-    rep.add("otx_technique_links_supported", ok, detail)
-    rep.add("otx_technique_links_on_held_nodes", held_ok, held_detail, mandatory=False)
+    rep.add("otx_technique_links_supported", *otx_technique_supported_verdict(supported))
     rep.add("feed_link_levels_follow_records", *feed_link_levels_verdict(levels, level_rows))
 
 
@@ -2267,18 +2243,16 @@ OTX_NODE_LIST_LABELS: Tuple[str, ...] = tuple(link_tlp.OTX_NODE_LIST_LABELS)
 def otx_node_lists_verdicts(
     rows: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
-    """19c ``otx_node_report_lists`` and its warning ``otx_node_lists_on_held_nodes``. *rows*:
-    ``link_tlp.otx_node_lists_query``'s row per label. 19c judges every node step 1c judges and writes, covered or not:
-    each one's ``pulse_ids`` and ``reported_techniques`` name the ids of step 1c's recompute (open ``alienvault_otx``
+    """19c ``otx_node_report_lists`` and its warning ``otx_node_lists_kept``. *rows*:
+    ``link_tlp.otx_node_lists_query``'s row per label. 19c judges every node step 1c judges and writes: each one's ``pulse_ids`` and ``reported_techniques`` name the ids of step 1c's recompute (open ``alienvault_otx``
     reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node; their stated technique ids, no
     tactic id). It fails on a node whose stored list names another id (``pulse_ids_differ``,
     ``reported_techniques_differ``) or on a missing count, and is informational when it judges no node. A list that
     names the same ids in another form (``order_only``: another order, repeats, ``[]`` for none; an alias merge's union
     until the next build sorts it) is shown, no defect. While the OTX feed has no report node step 1c keeps every
-    node's lists (``kept``, build spec O-7), so 19c judges none of them. The warning check counts the nodes the report
-    layer does not cover (a pulse of the node whose report is missing, pending or does not link it; their technique
-    links are held, their lists are judged by 19c), informational, and the kept nodes (``lists_kept``): a warning when
-    a node's lists are kept or a count is missing. Node uuids only."""
+    node's lists (``kept``, build spec O-7), so 19c judges none of them. The warning check counts the kept nodes
+    (``lists_kept``): a warning when a node's lists are kept or the count is missing, informational otherwise. Node uuids
+    only."""
 
     def total(key: str) -> Optional[int]:
         values = [_count(rows.get(label), key) for label in OTX_NODE_LIST_LABELS]
@@ -2310,17 +2284,10 @@ def otx_node_lists_verdicts(
             if kept
             else "not exercised: no Malware or ThreatActor node with OTX reports or lists"
         )
-    held = total("held")
-    held_detail: Dict[str, Any] = {
-        "nodes_held": held,
-        "examples": examples("held_examples"),
-        "lists_kept": kept,
-        "kept_examples": examples("kept_examples"),
-    }
-    held_ok: Optional[bool] = False if held is None or kept is None or kept > 0 else None
-    if held == 0 and kept == 0:
-        held_detail["note"] = "not exercised: no node is held"
-    return (rgc.set_verdict(defects, judged), main), (held_ok, held_detail)
+    kept_detail: Dict[str, Any] = {"lists_kept": kept, "examples": examples("kept_examples")}
+    if kept == 0:
+        kept_detail["note"] = "not exercised: the OTX feed has report nodes, no node's lists are kept"
+    return (rgc.set_verdict(defects, judged), main), (None if kept == 0 else False, kept_detail)
 
 
 def _otx_node_list_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
@@ -2328,9 +2295,9 @@ def _otx_node_list_checks(rep: Report, levels: "link_tlp.LinkLevels") -> None:
     link-level checks: step 1c's count statement per label."""
     params = link_tlp.otx_technique_check_params(levels)
     rows = {label: _one(link_tlp.otx_node_lists_query(label), params) for label in OTX_NODE_LIST_LABELS}
-    (ok, detail), (held_ok, held_detail) = otx_node_lists_verdicts(rows)
+    (ok, detail), (kept_ok, kept_detail) = otx_node_lists_verdicts(rows)
     rep.add("otx_node_report_lists", ok, detail)
-    rep.add("otx_node_lists_on_held_nodes", held_ok, held_detail, mandatory=False)
+    rep.add("otx_node_lists_kept", kept_ok, kept_detail, mandatory=False)
 
 
 # Check 18f (2026-12-11, build spec S1-10): the record inputs of the links, ``SOURCED_FROM.record_tlps`` and
@@ -3115,7 +3082,7 @@ def run_checks(
     r["mitre_actors"] = mitre_actors
     rep.add("uses_tool_complete", _uses_ok(r), r)
 
-    # 10a7-10a9. Group / software / indicator → technique (2026-11-02, build_relationships steps 5, 6, 8 and the link compiler):
+    # 10a7-10a9. Group / software / indicator → technique (2026-11-02; the link compiler, and build step 8 for an indicator):
     #       every technique a node claims (``uses_techniques`` of an actor, a malware or a tool; ``attack_ids``
     #       of an indicator), translated through the revoked-id map as the writer translates it, has its link
     #       to the Technique once the Technique exists: EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE labelled

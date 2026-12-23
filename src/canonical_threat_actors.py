@@ -127,9 +127,8 @@ OTX_REPORT_REF_PREFIX = "alienvault_otx:"
 # check log counts only), and (b) the pulses on the actors' ``alienvault_otx`` ``SOURCED_FROM`` edges (``source_refs``,
 # the pulse id and the run's other pulses of each actor attribute MISP stored), at every level. (b) supplies a pulse
 # the report layer does not link to the actor (its record has no report node, or its report no longer names the
-# actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. For a
-# covered actor (``link_tlp.otx_node_covered``) every such pulse is a row of (a) already. The refs are read through
-# ``as_list`` (a scalar from an older writer is one ref).
+# actor): since step 1c writes ``pulse_ids`` from the open report links only, no node list holds such a pulse. The refs
+# are read through ``as_list`` (a scalar from an older writer is one ref).
 REPORT_ACTORS_QUERY = (
     "CALL () { "
     "MATCH (rp:ThreatReport)-[ra:REPORTS_ACTOR]->(a:ThreatActor) WHERE ra.edgeguard_managed = true "

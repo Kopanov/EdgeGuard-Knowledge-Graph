@@ -2,7 +2,7 @@
 
 ``build_relationships`` derives links from properties the collectors store on the nodes: a technique's
 kill-chain phases (``tactic_phases``, ``IN_TACTIC``, the link compiler), the techniques MITRE says a group or a piece of
-software uses (``uses_techniques``, steps 5 and 6 and the link compiler for a Tool, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
+software uses (``uses_techniques``, the link compiler, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
 ``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``, step 8
 ``USES_TECHNIQUE``), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
 family label a feed gave an indicator (``malware_family``, step 9 ``INDICATES`` labelled ``malware_family``, to the
@@ -88,8 +88,8 @@ def partner_link(rel_var: str) -> str:
     return f"coalesce({rel_var}.edgeguard_managed, false) <> true"
 
 
-# The link compiler's kinds from ATT&CK's records (2026-12-23: IN_TACTIC, SUBTECHNIQUE_OF, IMPLEMENTS_TECHNIQUE from a
-# Tool) state a link for a node with a ``mitre_attck`` item edge only. A node that lost its ATT&CK record keeps its lists
+# The link compiler's kinds from ATT&CK's records (2026-12-23: IN_TACTIC, SUBTECHNIQUE_OF and the technique links of
+# actors, malware and tools) state a link for a node with a ``mitre_attck`` item edge only. A node that lost its ATT&CK record keeps its lists
 # (the sync only adds to them) and has no link, by rule: its claims are not judged, and ``without_attack_record`` counts
 # them.
 _FROM_ATTACK = "EXISTS { (%s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) }"

@@ -890,13 +890,14 @@ APOC_BATCH_PARTIAL = Counter(
     ["step"],
 )
 
-# 2026-11-30 (build spec L2-5): build_relationships runs of steps 5b / 6b that did not remove the technique links no
-# OTX report states any more, because they were more than EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE of the type's links
-# with an OTX part. The step fails too, so the run's failed state is the alert; the counter says why.
+# 2026-11-30 (build spec L2-5): refused removals of an actor's or a malware's technique links. Since 2026-12-23 the link
+# compiler writes those links and counts every refused removal in ``edgeguard_link_removal_refused_total``; this name
+# counts its refusals for the two technique kinds too, for one release, so an existing alert keeps working.
 OTX_TECHNIQUE_LINK_REMOVAL_REFUSED = Counter(
     "edgeguard_otx_technique_link_removal_refused_total",
-    "build_relationships runs whose removal of OTX technique links no report states any more was refused by the "
-    "share guard (EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE), by relationship type.",
+    "Compile passes whose removal of an actor's or a malware's technique links nothing states any more was refused "
+    "by the removal guard (EDGEGUARD_LINK_REMOVAL_MAX_SHARE), by relationship type. Former name of "
+    "edgeguard_link_removal_refused_total for these two types, kept for one release.",
     ["rel_type"],
 )
 
@@ -1642,8 +1643,8 @@ def record_build_relationships_completion() -> None:
 
 
 def record_otx_technique_link_removal_refused(rel_type: str) -> None:
-    """2026-11-30 (build spec L2-5): one refused removal of OTX technique links (``EMPLOYS_TECHNIQUE`` or
-    ``IMPLEMENTS_TECHNIQUE``) by the share guard of ``build_relationships`` steps 5b and 6b."""
+    """2026-11-30 (build spec L2-5): one refused removal of an actor's or a malware's technique links
+    (``EMPLOYS_TECHNIQUE`` or ``IMPLEMENTS_TECHNIQUE``) by the link compiler's removal guard."""
     safe = str(rel_type).strip()[:40] if rel_type else "<unknown>"
     OTX_TECHNIQUE_LINK_REMOVAL_REFUSED.labels(rel_type=safe).inc()
 

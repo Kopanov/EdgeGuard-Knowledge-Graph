@@ -3526,9 +3526,8 @@ def _otx_technique_pair_rows(session) -> dict:
 
 
 def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> list[str]:
-    """INV-4 (2026-11-02): the ATT&CK links ``build_relationships`` derives from the claims on the nodes (its own steps, and
-    for ``IN_TACTIC`` and a Tool's ``IMPLEMENTS_TECHNIQUE`` the link compiler in step 2d, on the nodes with an ATT&CK
-    record).
+    """INV-4 (2026-11-02): the ATT&CK links ``build_relationships`` derives from the claims on the nodes (the link
+    compiler in step 2d, on the nodes with an ATT&CK record).
 
     The statements of ``graph_shape_checks``, as the acceptance script runs them. A claim whose target exists
     and has no link (``edge_missing``: a kill-chain phase without its ``IN_TACTIC``, a ``uses_techniques``

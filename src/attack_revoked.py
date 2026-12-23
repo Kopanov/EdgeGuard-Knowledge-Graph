@@ -24,9 +24,9 @@ The map is ``src/reference/attack_revoked_ids.json``, built from the MITRE galax
 ``scripts/build_attack_revoked_ids.py`` (rebuild it at every ATT&CK release; ``docs/RUNBOOK.md``).
 It is read once per process. When the file is missing or invalid, one warning is logged and
 nothing is translated. The steps that only add links go on with the ids as given. The link compiler
-does not (2026-12-23, ``link_kinds.read_k16_params``): it also deletes the links nothing states any
-more, and without the map every link that rests on a revoked id would look unstated. The Tool →
-Technique links then fail and say why; none is deleted, and the build and the sync report the failure.
+does not (2026-12-23, ``link_kinds``): it also deletes the links nothing states any more, and without
+the map every link that rests on a revoked id would look unstated. The technique links of actors,
+malware and tools then fail and say why; none is deleted, and the build and the sync report the failure.
 
 Standard library only: ``scripts/verify_fresh_baseline.py`` imports this module outside the
 pipeline's environment.

@@ -63,7 +63,19 @@ caps go, Q5):
 says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
 node's ``mitre_attck`` edge states it, one F assertion per ref the record carries, or one keyed by the feed. No report
 join and no facts: OTX reports state no such link and the sync writes no fact for them. A node without a ``mitre_attck``
-edge states nothing. K16 needs the revoked-id map (``read_k16_params``: without it the kind fails, none is deleted).
+edge states nothing. K16 needs the revoked-id map (``_revoked_reader``: without it the kind fails, none is deleted).
+
+**K13** ``EMPLOYS_TECHNIQUE`` ThreatActor -> Technique (who uses the technique), **K15** ``IMPLEMENTS_TECHNIQUE`` Malware
+-> Technique (what the code can do) (2026-12-23, slice S3, S3-2). Three generators each:
+
+* the ATT&CK list, as K16's (``mitre_explicit``, 0.95), an id ATT&CK revoked read as its successor (``cited_ids``);
+* ``report_join``: an OTX report that links the node with ``REPORTS_ACTOR`` or ``REPORTS_MALWARE`` and the technique with
+  ``REPORTS_TECHNIQUE`` (``otx_pulse``, 0.6), one R assertion per report, with the ids the report stated when it named
+  the technique by another one (the report link's ``cited_ids``). The several-actor rule is about attributions only;
+* ``facts``: the node's ``link_facts`` of the kind (a technique tag on the node's own attribute, 0.3; a curated claim,
+  0.85), the technique matched by its id.
+
+They need the revoked-id map as K16 does.
 
 Levels (0.5.3): an R ref takes its map level (``$link_levels``; white for a report node at white; the record's level
 for a feed without report nodes, ``$link_bare_feeds``). A record or fact raises a ref it carries to its own level
