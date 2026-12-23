@@ -443,9 +443,9 @@ def _report_join(
 
 
 # --------------------------------------------------------------------------- #
-# cited_report: the pairs of a report that no longer lists the indicator (K7, K12)
+# cited_report: the pairs of a report that no longer lists the indicator (K6, K7, K12)
 # --------------------------------------------------------------------------- #
-# 2026-12-22 (owner decision; 2026-12-23 for K12 too): a source drops an indicator from its report when the
+# 2026-12-22 (owner decision; 2026-12-23 for K6 and K12 too): a source drops an indicator from its report when the
 # indicator expires, while the indicator's own OTX record in MISP still cites the report. Such a record keeps stating what
 # the report names. One read per pass and kind gives the reports each indicator cites and is not listed by.
 CITED_REPORTS_PARAM = "cited_reports"
@@ -1160,7 +1160,14 @@ K5_SPEC = lc.LinkKind(
 # K6 INDICATES Indicator -> Malware
 # --------------------------------------------------------------------------- #
 
-K6_PARAMS = ("family_targets", "folded_families", "software_id_suffix", "placeholders", "k6_report_events")
+K6_PARAMS = (
+    "family_targets",
+    "folded_families",
+    "software_id_suffix",
+    "placeholders",
+    "k6_report_events",
+    CITED_REPORTS_PARAM,
+)
 MALWARE_FAMILY_LABEL = "malware_family"
 MALWARE_FAMILY_CONF = 0.8
 
@@ -1174,10 +1181,13 @@ def _per_record_body(
     conf: float,
     joined: Optional[link_tlp.Kind] = K6,
     cited: Optional[str] = None,
+    without_node: bool = False,
 ) -> str:
     """A per-record generator (K6's g9 and g9b, the ATT&CK kinds; 0.5.3, 0.5.4, 0.5.6). *joined*: the kind whose report
-    join says whether a ref is ``stated``, with the report events in ``$k6_report_events`` (K6; the ATT&CK kinds have
-    no report join: None, never ``stated``, the record's own event). *cited*: a variable *ends* binds, the assertion's
+    join says whether a ref is ``stated``, with the report events in ``$k6_report_events`` (g9; None for the ATT&CK
+    kinds, which have no report join, and for g9b, whose report refs have no report node: never ``stated``, the
+    record's own event). *without_node*: a report ref asserts only while it has no report node
+    (``$k6_report_events``; g9b). *cited*: a variable *ends* binds, the assertion's
     ``cited`` (the ids a record named the end by; ``[]`` when None). *records*: a Cypher list of the start node's
     records that name a family; *ends*: clauses that, with the record bound as ``{p}rec``, bind each end node ``e``
     the record's family names. Per end node, the record asserts each of its refs, or, with none, its feed: a report
@@ -1202,11 +1212,12 @@ def _per_record_body(
         )
         stated = f"CASE WHEN {isr} AND {_RANKS}[{pos}] > {_WHITE_RANK} THEN {ref} IN {stated_refs} ELSE false END"
     kept = f"{cited}, " if cited else ""
+    left = f"WHERE NOT ({isr} AND $k6_report_events[{ref}] IS NOT NULL) " if without_node else ""
     return (
         f"UNWIND {records} AS {rec} "
         f"{ends}"
         f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
-        f"WITH n, e, {rec}, {kept}{ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"WITH n, e, {rec}, {kept}{ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} {left}"
         f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
         f"WITH n, e, {each} AS {rec}, {kept}{ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
         f"WITH n, e, {rec}, {kept}{ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
@@ -1228,8 +1239,9 @@ def _g9_body() -> str:
 
 
 def _g9b_body() -> str:
-    """g9b (S2-4.3, GAP-7): every OTX record of the indicator with pulse families (``pf``) asserts its refs to each
-    family's Malware node, found by its name as step 9b finds it (lower-case and trimmed; as given and without an
+    """g9b (S2-4.3, GAP-7): every OTX record of the indicator with pulse families (``pf``) asserts its refs that have no
+    report node to each family's Malware node (2026-12-23: a report that has a node says itself which malware it names,
+    ``report_join`` and ``cited_report``; the record's families are those of all its reports together), found by its name as step 9b finds it (lower-case and trimmed; as given and without an
     ATT&CK software id, each through the names the twin merge folded; placeholders never); a record without a ref
     asserts F ``alienvault_otx``. It reads the record's ``pf``, so a family is asserted with that record's refs only.
     ``otx_pulse`` 0.6."""
@@ -1248,7 +1260,7 @@ def _g9b_body() -> str:
         f"MATCH (e:Malware {{name: {p}name}}) "
         f"WITH DISTINCT n, e, {p}rec "
     )
-    return _per_record_body("g9b", p, records, ends, OTX_PULSE_LABEL, OTX_PULSE_CONF)
+    return _per_record_body("g9b", p, records, ends, OTX_PULSE_LABEL, OTX_PULSE_CONF, joined=None, without_node=True)
 
 
 _K6_STATED_READ = lc.Reads(
@@ -1281,6 +1293,8 @@ K6_REPORT_JOIN = lc.Generator(
     report_feeds=(OTX,),
     report_join=True,
 )
+
+K6_CITED_REPORT = _cited_report(K6, "_k6c_")
 
 K6_G9 = lc.Generator(
     gid="g9",
@@ -1326,7 +1340,11 @@ K6_G9B = lc.Generator(
             lookup="the element ids of the indicators with an OTX record whose pf names the malware "
             "(one scan of Indicator item edges with record_tlps)",
         ),
-        _K6_STATED_READ,
+        lc.Reads(
+            "ThreatReport",
+            "whether a ref of the record has a report node ($k6_report_events)",
+            lookup="the indicators whose OTX edge cites a changed ref that has no report node",
+        ),
     ),
     report_feeds=(OTX,),
 )
@@ -1370,10 +1388,12 @@ def family_labels_query() -> str:
 
 
 FAMILY_LABELS_QUERY = family_labels_query()
+# EdgeGuard's own report nodes only (2026-12-23), as the report links the joins read: a partner's node of a ref states
+# nothing, so it must not take the ref from g9b either.
 REPORT_EVENTS_QUERY = (
     "MATCH (r) WHERE ("
     + " OR ".join(f"r:{label}" for label in sorted(set(link_tlp.REPORT_LABELS.values())))
-    + ") AND r.record_ref IS NOT NULL "
+    + ") AND r.record_ref IS NOT NULL AND r.edgeguard_managed = true "
     "RETURN toString(r.record_ref) AS ref, [v IN "
     + native_as_list("r.misp_event_ids")
     + " WHERE v IS NOT NULL | toString(v)] AS events"
@@ -1383,8 +1403,8 @@ REPORT_EVENTS_QUERY = (
 def read_k6_params(client: Any) -> Dict[str, Any]:
     """K6's per-run values, read once per pass: ``family_targets`` (each record family label, as stored, to the
     Malware names it names), ``folded_families`` and ``software_id_suffix`` (g9b's name lookup, as step 9b's),
-    ``placeholders`` and ``k6_report_events`` (report ref -> the report node's events). Raises when a read fails (a
-    plan-pass failure, 0.8)."""
+    ``placeholders``, ``k6_report_events`` (report ref -> the report node's events) and ``$cited_reports``
+    (``read_cited_reports``). Raises when a read fails (a plan-pass failure, 0.8)."""
     rows = entry_rows(client, K6, FAMILY_LABELS_QUERY, {})
     labels = {str(r["family"]): r.get("records") for r in rows if r.get("family") is not None}
     nodes = [dict(r) for r in lc._run(client, CYPHER_MALWARE_NAMES_READ, {})]
@@ -1412,6 +1432,7 @@ def read_k6_params(client: Any) -> Dict[str, Any]:
         "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
         "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
         "k6_report_events": events,
+        CITED_REPORTS_PARAM: read_cited_reports(client, K6),
     }
 
 
@@ -1452,7 +1473,31 @@ K6_CREATED_MALWARE_LINKS_VISIT = (
 )
 
 
+# The settle's lookup of K6 for a report whose node is gone (2026-12-23): its ref is g9b's again, for every family of the
+# records that cite it, also one the report never named, whose link cites another report. One scan of the OTX edges.
+K6_WITHOUT_NODE_VISIT = (
+    "MATCH (n:Indicator)-[sf:SOURCED_FROM]->(:Source {source_id: $otx}) "
+    f"WHERE any(x IN {native_as_list('sf.source_refs')} WHERE toString(x) IN $refs) "
+    "RETURN DISTINCT elementId(n) AS id"
+)
+
+
 def k6_visit_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+    """K6's start nodes the settle reaches through no path: those of the malware created in the run
+    (``k6_created_lookup``), of the reports that no longer list the indicator (``cited_visit_lookup``) and of the changed
+    refs without a report node (``K6_WITHOUT_NODE_VISIT``). *values* None: every link the last two stated cites its ref,
+    so the links that cite a changed ref (``visit_cited_statement``) are all there is to close. Raises on a failed
+    read."""
+    ids = {*k6_created_lookup(client, touched, values), *cited_visit_lookup(client, touched, values)}
+    if values is not None:
+        nodes = values.get("k6_report_events") or {}
+        gone = sorted(r for r in touched.report_refs if r.startswith(OTX_REPORT_REF_PREFIX) and r not in nodes)
+        if gone:
+            ids.update(_ids(client, K6_WITHOUT_NODE_VISIT, {"otx": OTX, "refs": gone}))
+    return sorted(ids)
+
+
+def k6_created_lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
     """K6's start nodes for the Malware nodes created in the run (0.5.10): ``K6_CREATED_MALWARE_QUERY``, run only when
     the run created one. *values* None (the per-run values could not be read, 0.8): the start nodes of the own links
     that end at a created malware (no link the run's records could have stated is older than its end node). Raises on
@@ -1495,21 +1540,23 @@ K6_BATCH_REFS_QUERY = (
 
 
 def k6_batch_params(client: Any, ids: Sequence[str], params: Mapping[str, Any]) -> Dict[str, Any]:
-    """K6's per-batch value (``LinkKind.batch_params``): ``k6_report_events`` narrowed to the refs the batch's start
-    nodes cite (``K6_BATCH_REFS_QUERY``), instead of every report's events with every batch. Raises on a failed read."""
+    """K6's per-batch values (``LinkKind.batch_params``): ``k6_report_events`` narrowed to the refs the batch's start
+    nodes cite (``K6_BATCH_REFS_QUERY``), instead of every report's events with every batch, and ``$cited_reports``
+    narrowed to the batch (``cited_batch_params``). Raises on a failed read."""
+    cited = cited_batch_params(client, ids, params)
     events = params.get("k6_report_events") or {}
     if not ids or not events:
-        return {"k6_report_events": {}}
+        return {"k6_report_events": {}, **cited}
     rows = lc._run(client, K6_BATCH_REFS_QUERY, {"lc_ids": list(ids)})
     refs = {str(x) for row in rows for x in (row.get("refs") or []) if x}
-    return {"k6_report_events": {ref: events[ref] for ref in sorted(refs) if ref in events}}
+    return {"k6_report_events": {ref: events[ref] for ref in sorted(refs) if ref in events}, **cited}
 
 
 K6_SPEC = lc.LinkKind(
     rel_type=K6[0],
     start=K6[1],
     end=K6[2],
-    generators=(K6_REPORT_JOIN, K6_G9, K6_G9B, K6_FACTS),
+    generators=(K6_REPORT_JOIN, K6_CITED_REPORT, K6_G9, K6_G9B, K6_FACTS),
     params=K6_PARAMS,
     read_params=read_k6_params,
     visit_lookup=k6_visit_lookup,

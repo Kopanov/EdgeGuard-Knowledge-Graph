@@ -363,9 +363,10 @@ def test_a_failure_that_is_not_an_entry_fails_the_per_pass_read(client, raw_driv
 
 
 def test_a_k6_batch_gets_only_the_report_events_of_the_refs_its_start_nodes_cite(client, raw_driver, monkeypatch):
-    """Follow-up (g): two OTX reports with events; the indicator's record cites W only. The compile and the plan
-    statements of the batch carry W's events and not A2's, and the link is the same as with the whole map."""
-    world = k6t.k6_world(k6t.otx(record("501", "white", [W], pf=["emotet"])))
+    """Follow-up (g): two OTX reports with events; the indicator's record cites W only and has a family label of its
+    own (g9). The compile and the plan statements of the batch carry W's events and not A2's, and the link is the same
+    as with the whole map."""
+    world = k6t.k6_world(k6t.otx(record("501", "white", [W], mf="Emotet")))
     world.report(W, "white", ["501"])
     world.report(A2, "white", ["507"])
     build(raw_driver, world)

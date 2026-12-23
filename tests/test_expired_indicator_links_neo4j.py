@@ -1,11 +1,11 @@
 """The links of an indicator its OTX report no longer lists (2026-12-22, owner decision), on a real Neo4j: K7
-``INDICATES`` Indicator -> CVE and, since 2026-12-23, K12 ``USES_TECHNIQUE`` Indicator -> Technique. Every test runs for
-each of them (``KIND``).
+``INDICATES`` Indicator -> CVE and, since 2026-12-23, K6 ``INDICATES`` Indicator -> Malware and K12 ``USES_TECHNIQUE``
+Indicator -> Technique. Every test runs for each of them (``KIND``).
 
 OTX takes an IPv4 address off a report's list about 30 days after publication, so the report node loses its
-``REPORTS_INDICATOR`` link to it, while the indicator's own MISP record still cites the report. The link to the CVEs
-and techniques the report names stays while that record cites it (generator ``cited_report``), never more open than the report join
-gave it. The cases:
+``REPORTS_INDICATOR`` link to it, while the indicator's own MISP record still cites the report. The link to the CVEs,
+malware and techniques the report names stays while that record cites it (generator ``cited_report``), never more open
+than the report join gave it. The cases:
 
 * the link stays, with the values the report join gave it; check 18e passes and a second build writes nothing;
 * its level, per input that raises it: the report, the indicator's record, the CVE's record (a technique's
@@ -49,13 +49,13 @@ raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
 KIND: link_tlp.Kind = link_kinds.K7  # the kind of the running test (the fixture ``every_kind``)
-MODEL = {link_kinds.K7: mdl.k7, link_kinds.K12: mdl.k12}
-LABELS = {link_kinds.K7: "otx_pulse", link_kinds.K12: "otx_attack_ids"}
+MODEL = {link_kinds.K6: lambda world, lvl: mdl.k6(world, lvl, {}), link_kinds.K7: mdl.k7, link_kinds.K12: mdl.k12}
+LABELS = {link_kinds.K6: "otx_pulse", link_kinds.K7: "otx_pulse", link_kinds.K12: "otx_attack_ids"}
 PAIR = ("i1", "c1")
 REPORT = "(r:ThreatReport:" + LABEL + " {record_ref: $ref})"
 
 
-@pytest.fixture(autouse=True, params=list(MODEL), ids=["K7", "K12"])
+@pytest.fixture(autouse=True, params=list(MODEL), ids=["K6", "K7", "K12"])
 def every_kind(request, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "KIND", request.param)
 
@@ -71,8 +71,10 @@ def names() -> str:
 
 
 def add_end(world: World, i: int, **kw: Any) -> None:
-    """End node ``c<i>`` of the kind: a CVE or a technique."""
-    if KIND[2] == "CVE":
+    """End node ``c<i>`` of the kind: a CVE, a malware or a technique."""
+    if KIND[2] == "Malware":
+        world.add("Malware", f"c{i}", f"fuzz {i}", **kw)
+    elif KIND[2] == "CVE":
         world.add("CVE", f"c{i}", f"CVE-2024-000{i}", **kw)
     else:
         world.add(KIND[2], f"c{i}", f"Fuzz {i}", props={"mitre_id": f"T930{i}"}, **kw)
@@ -93,7 +95,7 @@ def expired_world(
     end: Optional[List[Edge]] = None,
     listed: bool = False,
 ) -> World:
-    """Report W (*level*) names c1 (a CVE, or a technique) and still lists i2; i1's record cites W, and W lists i1 only when *listed*.
+    """Report W (*level*) names c1 (a CVE, a malware or a technique) and still lists i2; i1's record cites W, and W lists i1 only when *listed*.
     *ind*, *end*: the item edges of i1 and c1 (default: one white OTX record citing W on i1, none on c1)."""
     world = World()
     world.add("Indicator", "i1", "198.51.100.7", edges=[otx(record("501", "white", [W]))] if ind is None else ind)
@@ -162,7 +164,7 @@ def generators(client) -> Dict[Tuple[str, str], List[Tuple[str, str]]]:
 
 
 def assert_model(client, world: World) -> None:
-    """The compiler's assertions are the Python model's (``link_kinds_model.k7``, ``k12``)."""
+    """The compiler's assertions are the Python model's (``link_kinds_model.k6``, ``k7``, ``k12``)."""
     want = mdl.model_bags(MODEL[KIND](world, levels(client)))
     assert mdl.debug_bags(debug(client, KIND).values()) == want
 
@@ -622,10 +624,11 @@ def test_the_reports_that_let_go_are_read_once_per_pass_and_a_batch_gets_its_own
     assert result.ok and result.stats["written"] == 7 and result.stats["batches"] == 4
     texts = [q for q, _p in sent]
     assert texts.count(link_kinds.cited_reports_query(KIND)) == 1
-    per_batch = [(q, p) for q, p in sent if "lc_ids" in p]
+    per_batch = [(q, p) for q, p in sent if "lc_ids" in p and q != link_kinds.K6_BATCH_REFS_QUERY]
     plans = [lc.plan_statement(small), lc.BATCH_MALFORMED_STATEMENT] * 4
     assert [q for q, _p in per_batch] == plans + [lc.compile_statement(small)] * 4
-    assert len(texts) == 3 + 12, "the per-run read, the outer rows and the own count, once each; then the batches"
+    if KIND != link_kinds.K6:  # K6 reads its family names and the reports' events too (tests/test_link_kinds.py)
+        assert len(texts) == 3 + 12, "the per-run read, the outer rows and the own count, once each; then the batches"
     whole = lc.get_kind(KIND).read_params(client)["cited_reports"]
     assert len(whole) == 6, "i2 is listed"
     for _q, p in (x for x in per_batch if x[0] != lc.BATCH_MALFORMED_STATEMENT):

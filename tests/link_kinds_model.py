@@ -595,7 +595,7 @@ K7 = ("INDICATES", "Indicator", "CVE")
 def cited_report(
     world: World, kind: link_tlp.Kind, levels: Levels, joined: Iterable[Pair]
 ) -> Dict[Pair, List[Dict[str, Any]]]:
-    """cited_report (2026-12-22, owner decision; 2026-12-23 for K12): per OTX report that names an end of *kind* and does
+    """cited_report (2026-12-22, owner decision; 2026-12-23 for K6 and K12): per OTX report that names an end of *kind* and does
     not list the indicator while a record of the indicator's OTX edge cites it, one R assertion of the pair, unless a
     report joins it (*joined*): the level and the events are the report join's, ``stated`` false."""
     skip = set(joined)
@@ -687,8 +687,8 @@ def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 
 def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
-    """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node
-    (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
+    """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node; a
+    report ref that has a report node is left to the report's own links (2026-12-23) (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
     by_name = {n.name: n for n in world.of("Malware")}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
@@ -697,14 +697,18 @@ def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
             names = sorted({f.strip().lower() for f in rec["pf"]} - placeholders - {""})
             ends = [by_name[x] for x in names if x in by_name]
             for pair, xs in _per_record(world, levels, "g9b", ind, rec, ends, "otx_pulse", 0.6).items():
-                out.setdefault(pair, []).extend(xs)
+                left = [x for x in xs if not (x["kind"] == "R" and x["key"] in world.reports)]
+                if left:
+                    out.setdefault(pair, []).extend(left)
     return out
 
 
 def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
     out: Dict[Pair, List[Dict[str, Any]]] = {}
+    joined = report_join(world, K6, levels)
     for part in (
-        report_join(world, K6, levels),
+        joined,
+        cited_report(world, K6, levels, joined),
         g9(world, levels, targets),
         g9b(world, levels),
         facts(world, K6, levels),

@@ -3286,21 +3286,6 @@
      "rec": ""
     },
     {
-     "g": "g9b",
-     "kind": "R",
-     "feed": "alienvault_otx",
-     "key": "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001",
-     "level": "green",
-     "events": [
-      "506"
-     ],
-     "label": "otx_pulse",
-     "conf": 0.6,
-     "cited": [],
-     "stated": true,
-     "rec": ""
-    },
-    {
      "g": "report_join",
      "kind": "R",
      "feed": "alienvault_otx",

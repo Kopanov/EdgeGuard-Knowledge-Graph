@@ -64,7 +64,13 @@ def feed_link_reads(spec: lc.LinkKind) -> List[str]:
 def test_s2b_registers_k5_k6_and_k7_with_their_generators():
     assert [k.kind for k in lc.registered_kinds()][:3] == KINDS, "in the build's kind order (0.10)"
     assert [g.gid for g in lc.get_kind(lk.K5).generators] == ["report_join", "g2d", "facts"]
-    assert [g.gid for g in lc.get_kind(lk.K6).generators] == ["report_join", "g9", "g9b", "facts"]
+    assert [g.gid for g in lc.get_kind(lk.K6).generators] == [
+        "report_join",
+        "cited_report",
+        "g9",
+        "g9b",
+        "facts",
+    ]
     assert [g.gid for g in lc.get_kind(lk.K7).generators] == ["report_join", "cited_report"]
     assert {lc.get_kind(k).batch for k in KINDS} == {lc.REPORT_JOIN_BATCH_SIZE}
     assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
@@ -151,8 +157,9 @@ def test_the_reader_declarations_of_0_5_10():
         g = decl(lk.K6, gid)
         assert g["Indicator"].path == "" and not g["Indicator"].lookup, gid
         assert g["Malware"].created and "element ids of the indicators" in g["Malware"].lookup, (gid, "S2-16.2")
-    for gid in ("g9", "g9b"):
-        assert decl(lk.K6, gid)["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)", "the lazy join (0.5.6)"
+    assert decl(lk.K6, "g9")["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)", "the lazy join (0.5.6)"
+    g9b = decl(lk.K6, "g9b")["ThreatReport"]
+    assert g9b.path == "" and "no report node" in g9b.lookup, "whether the ref has a report node"
     k7 = decl(lk.K7, "report_join")
     assert k7["ThreatReport"].path == "(t)-[:REPORTS_INDICATOR]->(n)" and k7["Indicator"].path == ""
     assert k7["CVE"].path == "(t)<-[:REPORTS_CVE]-(:ThreatReport)-[:REPORTS_INDICATOR]->(n)"
@@ -194,7 +201,7 @@ def test_k5_s_facts_drop_the_refs_of_several_actor_pulses_and_k6_s_do_not():
     assert k5.gid == "facts"
     assert "AS _k5f_k WITH * WHERE _k5f_k IS NULL OR NOT _k5f_k IN $k5_several_refs WITH n, e, " in k5.body
     assert "$k5_several_refs" in lc.get_kind(lk.K5).generators[0].body, "the report join's filter"
-    k6 = lc.get_kind(lk.K6).generators[3]
+    k6 = lc.get_kind(lk.K6).generators[-1]
     assert k6.gid == "facts" and "several" not in k6.body
     reads = {r.label: r for r in k5.reads}
     assert "several-actor" in reads["Indicator"].what and reads["Indicator"].lookup
@@ -205,7 +212,7 @@ def test_the_facts_generator_matches_the_tag_row_s_end():
     assert "WHERE _k5f_f.t = $link_type AND _k5f_f.to = " in body
     assert "MATCH (e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])" in body
     assert lc.get_kind(lk.K5).generators[2].report_feeds == link_tlp.REPORT_FEEDS
-    k6 = lc.get_kind(lk.K6).generators[3]
+    k6 = lc.get_kind(lk.K6).generators[-1]
     assert 'WHERE _k6f_f.t = $link_type AND _k6f_f.to = "Malware" ' in k6.body, "t = INDICATES, to = Malware"
     assert "MATCH (e:Malware) WHERE e.name = _k6f_f.k OR _k6f_f.k IN coalesce(e.aliases, [])" in k6.body, "q_ind_mal"
     assert k6.report_feeds == link_tlp.REPORT_FEEDS
@@ -214,7 +221,7 @@ def test_the_facts_generator_matches_the_tag_row_s_end():
 def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
     """S2-4.2, S2-4.3, O-D10: g9 reads each record's ``mf`` through ``$family_targets``; g9b each OTX record's ``pf``
     with that record's refs; neither reads the node's family fields, and step 9's "every feed" fallback is gone."""
-    _rj, g9, g9b, _f = lc.get_kind(lk.K6).generators
+    _rj, _cited, g9, g9b, _f = lc.get_kind(lk.K6).generators
     assert "UNWIND coalesce($family_targets[_k6g_rec.mf], []) AS _k6g_name" in g9.body
     assert "MATCH (e:Malware {name: _k6g_name})" in g9.body
     assert 'WHERE _k6b_ns.source_id = "alienvault_otx"' in g9b.body and "_k6b_rec.pf" in g9b.body
@@ -222,8 +229,13 @@ def test_g9_and_g9b_read_the_record_s_family_lists_never_the_node_s():
     for g in (g9, g9b):
         assert "malware_family" not in g.body.replace('"malware_family"', ""), "no node family field"
         assert "family_feeds" not in g.body and "n.source" not in g.body
-        assert "$k6_report_events[" in g.body, "a broad R ref's events are its report node's (0.5.4)"
-        assert "THEN false" not in g.body and "ELSE false END" in g.body, "stated by the lazy join (0.5.6)"
+    assert "events: CASE WHEN _k6g_isr AND $k6_report_events[_k6g_ref] IS NOT NULL THEN" in g9.body, "0.5.4"
+    assert "THEN false" not in g9.body and "ELSE false END" in g9.body, "stated by the lazy join (0.5.6)"
+    assert "WHERE NOT (_k6b_isr AND $k6_report_events[_k6b_ref] IS NOT NULL) UNWIND" in g9b.body, (
+        "2026-12-23: a report that has a node says itself which malware it names"
+    )
+    assert "events: _k6b_rec.es," in g9b.body and "stated: false" in g9b.body, "the ref has no report node"
+    assert "WHERE NOT (_k6g_isr" not in g9.body, "a feed's own family label is no report's"
     assert '"malware_family", conf: 0.8' in g9.body and '"otx_pulse", conf: 0.6' in g9b.body
 
 
@@ -584,6 +596,7 @@ def test_read_k6_params_resolves_the_record_labels_once(monkeypatch):
         lk.CYPHER_MALWARE_NAMES_READ,
         lk.CYPHER_FOLDED_FAMILIES_READ,
         lk.REPORT_EVENTS_QUERY,
+        lk.cited_reports_query(lk.K6),
     ], "each read once per pass, and none only counts the skipped entries (2026-12-21)"
     assert "record_tlps" in lk.FAMILY_LABELS_QUERY and "malware_family" not in lk.FAMILY_LABELS_QUERY
     assert "'" not in lk.FAMILY_LABELS_QUERY + lk.REPORT_EVENTS_QUERY
