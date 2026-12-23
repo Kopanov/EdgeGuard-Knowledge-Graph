@@ -84,7 +84,7 @@ MATCH (m:Malware {name: mname})
 | `advisory_sector` | 0.9 | CISA's ICS advisory states the sector (`AFFECTS`) |
 | `malware_family` | 0.8 | The family label a source gives the indicator (`INDICATES`) |
 | `otx_pulse` | 0.6 | Named in the same OTX pulse (`INDICATES` to Malware and to CVE, `ATTRIBUTED_TO`, and the techniques a pulse lists for its actors and malware); on Indicator → CVE it says "named in the same report", never that the indicator exploits the CVE (`cve_tag`) |
-| `otx_attack_ids` | 0.6 | An ATT&CK id the indicator's OTX pulse lists (`USES_TECHNIQUE`); a report-level association like `otx_pulse`, with a label of its own |
+| `otx_attack_ids` | 0.6 | A technique an OTX report lists that lists the indicator too, or that the indicator's own OTX record cites (`USES_TECHNIQUE`); a report-level association like `otx_pulse`, with a label of its own |
 | `otx_industries` | 0.6 | An OTX pulse's own industries state that its campaign targets the sector (`TARGETS` only; the pulse's keyword hits stay `zone_classification`) |
 | `zone_classification` | 0.5 | EdgeGuard's sector inference (`AFFECTS`, `TARGETS`) |
 
@@ -132,6 +132,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `otx_attack_ids`: the link compiler writes the links from the OTX report links.
 - 2026-12-23 — Malware ↔ Technique: the link compiler writes the links from ATT&CK's list, the OTX report links and the curated claims.
 - 2026-12-19 — Write paths: `merge_node_with_source` is the single-item path of the Malware, ThreatActor, Technique, Tactic, Tool and CVE helpers; Indicators are written by `merge_indicators_batch` and the sync's CVEs by `merge_cves_batch`. The statistics example prints an `ATTRIBUTED_TO` average a writer can give (no writer writes 1.0).
 - 2026-11-30 — The family of an OTX technique link: step 6b takes the pairs from the report links of one OTX report (it read `reported_techniques`), and a link no report states any more loses its OTX part.

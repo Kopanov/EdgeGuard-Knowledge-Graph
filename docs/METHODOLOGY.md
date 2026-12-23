@@ -334,7 +334,7 @@ sources assert it), not folded into a single multiplier.
 |-------------|--------|-------|
 | `EMPLOYS_TECHNIQUE` | MITRE; OTX report links; curated packages | ThreatActor employs Technique (attribution — from STIX `uses`, or one OTX report that states both) |
 | `IMPLEMENTS_TECHNIQUE` | MITRE; OTX report links; curated packages | Malware / Tool implements Technique (capability — from STIX `uses`, or for a Malware one OTX report that states both) |
-| `USES_TECHNIQUE` | OTX | The indicator's OTX report lists the technique (from `attack_ids`; not that the indicator executed it) |
+| `USES_TECHNIQUE` | OTX | The indicator's OTX report lists the technique (from the report's own links; not that the indicator executed it) |
 | `ATTRIBUTED_TO` | OTX | Malware attributed to ThreatActor: named in the same OTX pulse when the pulse's actors are one actor (`otx_pulse`, 0.6). The exact match of a malware's own `attributed_to` claim (`exact`, 1.0) writes nothing: no writer produces that claim |
 | `INDICATOR_RESOLVES_TO` (planned) | DNS | Indicator → IP; not written |
 | `EXPLOITS` | CVEs | Indicator exploits Vulnerability (exact CVE ID match) |
@@ -502,6 +502,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `USES_TECHNIQUE` from an Indicator: written by the link compiler from the OTX report links.
 - 2026-12-23 — Technique links of actors and malware: written by the link compiler (no step numbers).
 - 2026-12-19 — §5.1 and §5.2: `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` also come from one OTX report that states the pair (steps 5b / 6b, `otx_pulse` 0.6) and from curated claims (0.85), besides MITRE.
 - 2026-11-28 — §4.1: the table of deduplication keys has no `Vulnerability`; EdgeGuard declares no constraint on ResilMesh's finding.

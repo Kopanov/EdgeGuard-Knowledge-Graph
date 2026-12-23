@@ -1057,7 +1057,8 @@ class TestSettlerStatements:
         assert "(s:Indicator AND t:Malware)" in rp.settle_skips_compiled("INDICATES")
         assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
         assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "NOT ((s:ThreatActor AND t:Technique))"
-        assert rp.settle_skips_compiled("USES_TECHNIQUE") == "true"
+        assert rp.settle_skips_compiled("USES_TECHNIQUE") == "NOT ((s:Indicator AND t:Technique))"
+        assert rp.settle_skips_compiled("TARGETS") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
     def test_a_type_must_be_a_plain_identifier(self, bad):

@@ -295,7 +295,7 @@ This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tr
 
 After every MISP→Neo4j sync (`edgeguard_neo4j_sync`) the following jobs run automatically in sequence.
 
-**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor), `INDICATES` (Indicator → Malware, Indicator → CVE), `IN_TACTIC`, `SUBTECHNIQUE_OF`, `IMPLEMENTS_TECHNIQUE` (Tool and Malware → Technique) and `EMPLOYS_TECHNIQUE` (ThreatActor → Technique) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
+**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor), `INDICATES` (Indicator → Malware, Indicator → CVE), `IN_TACTIC`, `SUBTECHNIQUE_OF`, `IMPLEMENTS_TECHNIQUE` (Tool and Malware → Technique), `EMPLOYS_TECHNIQUE` (ThreatActor → Technique) and `USES_TECHNIQUE` (Indicator → Technique) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
 
 **Worker memory:** The sync task calls `run_misp_to_neo4j.sync_to_neo4j()`, which chunks merges by **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**). **`0`** or **`all`** = single Python-side pass (**OOM risk** on huge backfills). See [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) and [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync).
 
@@ -312,6 +312,7 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 | `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)` | `t.mitre_id IN a.uses_techniques` — **explicit STIX from MITRE bundle**; also one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and `REPORTS_TECHNIQUE`); the link compiler, step 2d | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
 | `(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN m.uses_techniques` — **same STIX `uses` rows** (malware → attack-pattern); also one OTX report that states both (`REPORTS_MALWARE` and `REPORTS_TECHNIQUE`); the link compiler, step 2d | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
 | `(Tool)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN tool.uses_techniques` — **same STIX `uses` rows** (tool → attack-pattern); step 2d, the link compiler (also at the sync's settle), from the tool's ATT&CK records | **0.95** (`match_type='mitre_explicit'`) |
+| `(Indicator)-[:USES_TECHNIQUE]->(Technique)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links the indicator and the technique, or that links the technique while the indicator's own OTX record cites it, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_attack_ids'` |
 | `(Technique)-[:IN_TACTIC]->(Tactic)` | Step 2d, the link compiler (also at the sync's settle): the technique's kill-chain phases, from its ATT&CK records | **1.0** (`match_type='kill_chain_phase'`) |
 | `(Technique)-[:SUBTECHNIQUE_OF]->(Technique)` | Step 2d, the link compiler (also at the sync's settle): MITRE's dotted id `T1021.006` → `T1021`, from the sub-technique's ATT&CK records | **1.0** (`match_type='mitre_explicit'`) |
 | `(ThreatActor)-[:USES_MALWARE]->(Malware)` | `m.name IN a.uses_malware` (MITRE STIX `uses` group → malware; Q2b) | **0.95** (`mitre_explicit`) |
@@ -521,6 +522,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: `USES_TECHNIQUE` from an Indicator is compiled at the sync's settle and in step 2d (new row in the relationship table).
 - 2026-12-23 — Link compiler: `EMPLOYS_TECHNIQUE` from a ThreatActor and `IMPLEMENTS_TECHNIQUE` from a Malware are compiled at the sync's settle and in step 2d.
 - 2026-12-23 — Link compiler: the settle and step 2d also compile `IN_TACTIC`, `SUBTECHNIQUE_OF` and `IMPLEMENTS_TECHNIQUE` from a Tool (the relationship table and the technique note name them).
 - 2026-12-22 — The relationship table: `(Indicator)-[:INDICATES]->(CVE)` also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.

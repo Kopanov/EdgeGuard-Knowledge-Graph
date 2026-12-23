@@ -319,6 +319,7 @@ from graph_shape_checks import (  # noqa: E402
     SOURCE_SOURCED_FROM_QUERY,
     SUBTECHNIQUE_OF_COMPLETE_QUERY,
     TOOL_NAMES_READ,
+    TRANSLATED_INDICATOR_LINKS_QUERY,
     USES_TECHNIQUE_COMPLETE_QUERY,
     combined_verdict,
     cvss_coverage_verdict,
@@ -2938,7 +2939,6 @@ def run_checks(
         rep.add("no_revoked_attack_techniques", False, detail)
         rep.add("no_revoked_attack_groups", False, detail)
         rep.add("no_revoked_attack_software", False, detail)
-        rep.add("translated_links_record_cited_ids", False, detail)
     else:
         r = _one(
             "MATCH (t:Technique) WITH t, t.mitre_id IN $ids AS is_revoked "
@@ -2988,24 +2988,14 @@ def run_checks(
             None if not r.get("mitre_software") else r.get("revoked_software") == 0,
             r,
         )
-        # Explainability (2026-10): a link a revoked id led to records the id the source cited
-        # (``r.cited_ids``). Judged on the OTX indicator path, which carries most of these links:
-        # every link to the successor of a revoked id in ``attack_ids`` names that id.
-        r = _one(
-            "MATCH (i:Indicator) WHERE size(coalesce(i.attack_ids, [])) > 0 "
-            "UNWIND i.attack_ids AS cited "
-            "WITH i, cited, $revoked[toString(cited)] AS successor WHERE successor IS NOT NULL "
-            "OPTIONAL MATCH (i)-[r:USES_TECHNIQUE]->(:Technique {mitre_id: successor}) "
-            "RETURN count(*) AS cited_revoked_ids, count(r) AS linked, "
-            "sum(CASE WHEN r IS NOT NULL AND cited IN coalesce(r.cited_ids, []) THEN 1 ELSE 0 END) AS recorded",
-            {"revoked": dict(revoked.techniques)},
-        )
-        r["map_version"] = revoked.version
-        rep.add(
-            "translated_links_record_cited_ids",
-            None if not r.get("linked") else r.get("recorded") == r.get("linked"),
-            r,
-        )
+    # Explainability (2026-10; 2026-12-23: judged by the OTX reports, which state the link): a link a revoked id led to
+    # names the id the report gave (``r.cited_ids``). The indicators' links are most of these; 18e judges every kind.
+    r = _one(TRANSLATED_INDICATOR_LINKS_QUERY)
+    rep.add(
+        "translated_links_record_cited_ids",
+        None if not r.get("linked") else r.get("recorded") == r.get("linked"),
+        r,
+    )
     # Actors the alias merge folded others into (``n.merged_from``): reported, not judged.
     r = _one(
         "MATCH (a:ThreatActor) WHERE a.merged_from IS NOT NULL "
@@ -3082,11 +3072,13 @@ def run_checks(
     r["mitre_actors"] = mitre_actors
     rep.add("uses_tool_complete", _uses_ok(r), r)
 
-    # 10a7-10a9. Group / software / indicator → technique (2026-11-02; the link compiler, and build step 8 for an indicator):
+    # 10a7-10a9. Group / software / indicator → technique (2026-11-02; the link compiler):
     #       every technique a node claims (``uses_techniques`` of an actor, a malware or a tool; ``attack_ids``
     #       of an indicator), translated through the revoked-id map as the writer translates it, has its link
     #       to the Technique once the Technique exists: EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE labelled
-    #       ``mitre_explicit``, USES_TECHNIQUE. A claim without its Technique (a limited collection, an id the
+    #       ``mitre_explicit``, USES_TECHNIQUE (built from the OTX reports, so an indicator's claim is judged when a
+    #       report its own OTX record cites states it: ``not_stated_by_a_report`` counts the others, and claims none
+    #       of which a report states fail). A claim without its Technique (a limited collection, an id the
     #       map does not translate) is counted, not failed. MITRE nodes of a label without a single claim fail
     #       (the claims were lost on the way to the node); informational without MITRE nodes and claims of the
     #       label, USES_TECHNIQUE without an indicator claim, and claims none of which reaches an existing

@@ -6795,8 +6795,8 @@ class Neo4jClient:
                     # Pre-fix the batch path (the baseline + scheduled-sync path) dropped
                     # these — they survived only inside the SOURCED_FROM edge's raw_data
                     # JSON, never as queryable node properties. That silently zeroed
-                    # ``Indicator.attack_ids`` (so build_relationships step 8 USES_TECHNIQUE
-                    # built 0 edges) and ``Indicator.malware_family`` (so step 9 INDICATES
+                    # ``Indicator.attack_ids`` (from which the USES_TECHNIQUE links were
+                    # built then) and ``Indicator.malware_family`` (so step 9 INDICATES
                     # family-match matched nothing) for every batch-ingested Indicator.
                     # Confirmed against the 2026-05 baseline: attack_ids / malware_family /
                     # targeted_countries = 0/146,185, while indicator_role (which IS in the
@@ -7381,10 +7381,10 @@ class Neo4jClient:
         # emits the legacy value):
         # EMPLOYS_TECHNIQUE = attribution  (ThreatActor/Campaign → Technique)
         # IMPLEMENTS_TECHNIQUE = capability (Malware/Tool → Technique)
-        # USES_TECHNIQUE already existed for Indicator → Technique (OTX attack_ids)
+        # USES_TECHNIQUE = report (Indicator → Technique)
         #
-        # 2026-12-23 (S3): only the Campaign's EMPLOYS_TECHNIQUE is written here; the technique links of actors, malware
-        # and tools are the link compiler's (``link_tlp.COMPILED_KINDS``), from the node's facts and the report links.
+        # 2026-12-23 (S3): only the Campaign's EMPLOYS_TECHNIQUE is written here; the technique links of actors, malware,
+        # tools and indicators are the link compiler's (``link_tlp.COMPILED_KINDS``), from the node's facts and the report links.
         campaign_employs_rows: List[Dict[str, Any]] = []
         tgt_ind_rows: List[Dict[str, Any]] = []
         tgt_vuln_rows: List[Dict[str, Any]] = []

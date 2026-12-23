@@ -229,6 +229,20 @@ IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES: Dict[str, str] = {
 }
 USES_TECHNIQUE_COMPLETE_QUERY = TECHNIQUE_CLAIMS_QUERIES[("Indicator", "USES_TECHNIQUE")]
 
+# Explainability (2026-12-23, moved here from the acceptance script): an indicator's link to a technique an OTX report
+# named by an id ATT&CK has since revoked names that id (``r.cited_ids``), once per (report, indicator, id). ``linked``: the
+# rows whose link cites the report openly: a restricted report's ids stay off a link an open one states.
+TRANSLATED_INDICATOR_LINKS_QUERY = (
+    f"MATCH (rp:{STATING_REPORT_LABEL})-[named:REPORTS_TECHNIQUE]->(t:Technique) "
+    "WHERE rp.edgeguard_managed = true AND named.edgeguard_managed = true AND size(coalesce(named.cited_ids, [])) > 0 "
+    "MATCH (rp)-[lists:REPORTS_INDICATOR]->(i:Indicator) WHERE lists.edgeguard_managed = true "
+    "UNWIND named.cited_ids AS cited "
+    "OPTIONAL MATCH (i)-[r:USES_TECHNIQUE]->(t) WHERE r.edgeguard_managed = true "
+    "AND rp.record_ref IN coalesce(r.source_refs, []) "
+    "RETURN count(*) AS cited_revoked_ids, count(r) AS linked, "
+    "sum(CASE WHEN r IS NOT NULL AND cited IN coalesce(r.cited_ids, []) THEN 1 ELSE 0 END) AS recorded"
+)
+
 _SECTOR_LINKED = " OR ".join(f"n:{label}" for label in SECTOR_LINK_TYPES)
 _SECTOR_LINK_TYPE = "CASE " + " ".join(f"WHEN n:{label} THEN '{t}'" for label, t in SECTOR_LINK_TYPES.items()) + " END"
 _SECTOR_LINKED_LABEL = "head([l IN labels(n) WHERE l IN [" + ", ".join(f"'{x}'" for x in SECTOR_LINK_TYPES) + "]])"

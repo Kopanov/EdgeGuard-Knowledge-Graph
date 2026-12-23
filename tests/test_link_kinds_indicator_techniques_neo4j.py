@@ -31,7 +31,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 import link_kinds_model as mdl  # noqa: E402
 import test_link_kinds_neo4j as lkn  # noqa: E402  (fixtures and helpers; no test is imported)
-from link_kinds_model import MITRE, OTX, A, Edge, W, World, record  # noqa: E402
+from link_kinds_model import A2, MITRE, OTX, A, Edge, W, World, record  # noqa: E402
 from test_actor_alias_merge_neo4j import URI  # noqa: E402  (same guards)
 from test_link_kinds_neo4j import (  # noqa: E402
     CASES,
@@ -47,6 +47,7 @@ from test_link_kinds_neo4j import (  # noqa: E402
     params,
 )
 
+import graph_shape_checks as gsc  # noqa: E402
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
 import link_tlp  # noqa: E402
@@ -176,6 +177,34 @@ def test_the_node_s_list_states_nothing(client, raw_driver):
     build(raw_driver, world)
     compile_(client, K12)
     assert set(own(raw_driver, K12)) == {PAIR}
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-an-open-report"])
+@pytest.mark.parametrize("level", ["white", "amber"])
+def test_a_link_names_the_replaced_id_an_open_report_gave(client, raw_driver, level, beside):
+    """W (at *level*) names the technique by an id ATT&CK revoked; *beside*, A2 (white) names it by its own. The link
+    names the replaced id unless only a restricted report beside an open one gave it. The acceptance check
+    (``graph_shape_checks.TRANSLATED_INDICATOR_LINKS_QUERY``) judges the links that cite W openly and passes on them; a
+    link that lost the id fails it."""
+    reports = ((W, level, "501", True),) + (((A2, "white", "507", True),) if beside else ())
+    world = _world([record("501", "white", [W, A2])], reports)
+    world.reports[W].cited["e1"] = ["T1086"]
+    build(raw_driver, world)
+    compile_(client, K12)
+    named = None if level == "amber" and beside else ["T1086"]
+    assert own(raw_driver, K12)[PAIR].get("cited_ids") == named
+
+    def check() -> Tuple[int, int, int]:
+        with raw_driver.session() as session:
+            row = session.run(gsc.TRANSLATED_INDICATOR_LINKS_QUERY).single()
+        return row["cited_revoked_ids"], row["linked"], row["recorded"]
+
+    judged = int(level == "white")
+    assert check() == (1, judged, judged)
+    if judged:
+        with raw_driver.session() as session:
+            session.run("MATCH ()-[r:USES_TECHNIQUE]->() REMOVE r.cited_ids").consume()
+        assert check() == (1, 1, 0)
 
 
 # --------------------------------------------------------------------------- #

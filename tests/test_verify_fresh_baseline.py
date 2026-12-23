@@ -3154,14 +3154,13 @@ class TestRevokedAttackObjects:
         rep = _run_with_graph(vfb, monkeypatch, cited=(0, 0, 0))
         assert _check(rep, "translated_links_record_cited_ids")["ok"] is None
 
-    def test_the_cited_ids_check_receives_the_map(self, vfb, monkeypatch):
-        import attack_revoked
-
+    def test_the_cited_ids_check_reads_the_open_reports_a_link_cites(self, vfb, monkeypatch):
         seen: List[Any] = []
         _run_with_graph(vfb, monkeypatch, seen=seen)
         ((statement, params),) = [(s, p) for s, p in seen if "AS recorded" in s]
-        assert params["revoked"] == dict(attack_revoked.load_revoked_ids().techniques)
-        assert "$revoked[toString(cited)]" in statement and "cited IN coalesce(r.cited_ids, [])" in statement
+        assert not params, "the reports hold the ids they gave: no map is needed"
+        assert "rp.record_ref IN coalesce(r.source_refs, [])" in statement and "attack_ids" not in statement
+        assert "cited IN coalesce(r.cited_ids, [])" in statement
 
     def test_revoked_software_from_mitre_fails(self, vfb, monkeypatch):
         """The hosted graph of 2026-10-15: ``darkmoon`` from MITRE (revoked into PoisonIvy)."""
@@ -3249,7 +3248,6 @@ class TestRevokedAttackObjects:
             "no_revoked_attack_techniques",
             "no_revoked_attack_groups",
             "no_revoked_attack_software",
-            "translated_links_record_cited_ids",
             # 2026-11-28 (17w7): the nodes' revoked_ids have no map to be judged by either
             "attack_revoked_ids_match_map",
         }
