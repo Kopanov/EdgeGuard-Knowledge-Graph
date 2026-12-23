@@ -266,8 +266,11 @@ def _sync(client):
     return sync
 
 
-def _settle(client):
+def _settle(client, deleted: Sequence[str] = ()):
+    """The sync's settle. *deleted*: the refs of the report nodes this run's reconcile deleted, which the run keeps in
+    memory (``_note_report_refs_relinked``), so that the settle visits the links that cite them."""
     sync = _sync(client)
+    sync._note_report_refs_relinked(deleted)
     sync._settle_link_tlp()
     assert sync.stats["link_tlp_errors"] == 0
     return sync.stats

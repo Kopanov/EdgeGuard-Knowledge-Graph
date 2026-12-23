@@ -951,9 +951,8 @@ class LinkLevels(NamedTuple):
 
     ``levels``: report ref -> level, for every report node whose level is not white (an unknown level as amber).
     ``missing``: per report feed that has report nodes, the refs without a node that the items' ``SOURCED_FROM`` edges
-    carry (in ``source_refs``, in the record entries' ``r`` and in the R facts' ``r``) and, for the OTX feed, that the
-    technique links of steps 5b and 6b cite (``missing_refs_query``); the refs of ``forced`` too (the settle visits
-    the links that cite a ref of this list).
+    carry (in ``source_refs``, in the record entries' ``r`` and in the R facts' ``r``: ``missing_refs_query``); the refs
+    of ``forced`` too (the settle visits the links that cite a ref of this list).
     ``feeds_without_nodes``: the report feeds with no report node; their refs keep their write level.
     ``forced`` (2026-12-19, S2c, owner decision): the refs of the item edges that hold an entry not of the entry form
     (``link_records.has_entry_form``; ``missing_refs_query``); they read at ``MALFORMED_REF_LEVEL`` on every link of

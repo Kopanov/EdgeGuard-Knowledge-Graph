@@ -1,7 +1,7 @@
 """The OTX node lists without a database (2026-11-30, build spec L4).
 
 A Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` come from the report links: step 1c of
-``build_relationships`` recomputes them on every node it judges (covered by the report layer or not) from the open
+``build_relationships`` recomputes them on every node it judges from the open
 ``alienvault_otx`` reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node, and is their only
 writer (the sync no longer writes them). ``canonical_threat_actors.REPORT_ACTORS_QUERY`` reads the report layer at
 every level and the pulses on the actors' OTX ``SOURCED_FROM`` edges.
@@ -91,10 +91,9 @@ class TestTheStatements:
             assert not re.fullmatch(link_tlp.TECHNIQUE_ID_PATTERN, bad), bad
 
     @pytest.mark.parametrize("label", LABELS)
-    def test_edgeguard_nodes_covered_or_not(self, label):
-        """Review findings 1, 3 and 4 (2026-11-30): step 1c writes every node it judges. The coverage holds a node's
-        technique links; a held node's stored lists could name a pulse that is no longer open, and steps 5b and 6b of
-        the same build change the coverage. It is counted only (``held``)."""
+    def test_every_edgeguard_node_with_otx_reports_or_lists(self, label):
+        """Review findings 1, 3 and 4 (2026-11-30): step 1c writes every node it judges, whatever the state of the
+        reports its OTX edge names; a kept stored list could name a pulse that is no longer open."""
         candidate = link_tlp.otx_node_list_candidate("n")
         assert candidate.startswith("((n.edgeguard_managed = true OR n.edgeguard_enriched = true) AND (")
         for part in (
@@ -105,15 +104,8 @@ class TestTheStatements:
             assert part in candidate
         outer = br._node_list_outer(label)
         assert outer == f"MATCH (n:{label}) WHERE {link_tlp.OTX_NODE_LISTS_JUDGED} AND {candidate} RETURN n"
-        assert link_tlp.otx_node_covered("n") not in outer and "_cv_" not in outer
         count = br._node_list_count_query(label)
         assert f"MATCH (n:{label}) WHERE {candidate} " in count
-        # the coverage is counted (a null coverage counts as held) and judges nothing else
-        assert f"coalesce({link_tlp.otx_node_covered('n')}, false) AS _nl_covered" in count
-        returned = count.partition(" RETURN ")[2]
-        assert returned.count("_nl_covered") == 2, "only held and held_examples read the coverage"
-        assert "sum(CASE WHEN _nl_covered THEN 0 ELSE 1 END) AS held" in returned
-        assert "collect(CASE WHEN NOT _nl_covered THEN n.uuid END)[..5] AS held_examples" in returned
         assert "n.name" not in count, "examples are uuids, never names"
 
     @pytest.mark.parametrize("label", LABELS)
@@ -159,7 +151,7 @@ class TestTheStatements:
 
     def test_the_count_and_the_write_compute_the_same_lists(self):
         count = br._node_list_count_query("Malware")
-        assert br._node_list_values("_nl_covered, _nl_judged") in count
+        assert br._node_list_values("_nl_judged") in count
         assert br._node_list_values("") in br._node_list_inner()
 
 
@@ -196,21 +188,10 @@ class _Client:
                     if isinstance(answer, Exception):
                         raise answer
                     return answer if answer is not None else []
-                row = {"nodes": 0, "held": 0, "kept": 0, "stale": 0, "held_examples": [], "kept_examples": []}
+                row = {"nodes": 0, "kept": 0, "stale": 0, "kept_examples": []}
                 row.update(self.counts.get(label) or {})
                 return [row]
-        return [
-            {
-                "count": 0,
-                "c": 0,
-                "reports": [],
-                "pulses": 0,
-                "indicators": 0,
-                "pairs": 0,
-                "restricted": 0,
-                **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
-            }
-        ]
+        return [{"count": 0, "c": 0, "reports": [], "pulses": 0, "indicators": 0, "pairs": 0, "restricted": 0}]
 
 
 def _run_build(monkeypatch, client: _Client, failing: Tuple[str, ...] = ()) -> Tuple[Any, List[Dict[str, Any]]]:
@@ -260,9 +241,7 @@ class TestTheStep:
         summary = _summary(caplog)
         assert " node_lists=ok revoked_ids=" in summary and " failures=0/20 " in summary
         assert "malware_node_lists" not in summary and "threatactor_node_lists" not in summary
-        assert "[OTX-NODE-LISTS] Malware: 4 node(s) judged; 2 take new lists from the report links; 0 held" in (
-            caplog.text
-        )
+        assert "[OTX-NODE-LISTS] Malware: 4 node(s) judged; 2 take new lists from the report links" in caplog.text
 
     def test_nothing_stale_sends_no_write(self, monkeypatch):
         client = _Client({"Malware": {"nodes": 9}, "ThreatActor": {"nodes": 2}})
@@ -270,28 +249,12 @@ class TestTheStep:
         assert ok is True
         assert not [s for s in sent if s["label"] in br._NODE_LIST_STEP.values()]
 
-    def test_held_nodes_are_counted_and_written_like_any_other(self, monkeypatch, caplog):
-        """A held node is no failure and keeps no list: the write runs over every node judged (review findings 3, 4)."""
-        uuids = [f"u-{i}" for i in range(7)]
-        client = _Client({"ThreatActor": {"nodes": 9, "held": 7, "stale": 7, "held_examples": uuids}})
-        with caplog.at_level(logging.INFO):
-            ok, sent = _run_build(monkeypatch, client)
-        assert ok is True
-        (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP["ThreatActor"]]
-        assert step["outer"] == br._node_list_outer("ThreatActor")
-        assert (
-            "[OTX-NODE-LISTS] ThreatActor: 9 node(s) judged; 7 take new lists from the report links; 7 held (written "
-            "too)"
-        ) in caplog.text
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "[OTX-NODE-LISTS]" in r.getMessage()]
-        assert "u-0" not in caplog.text, "counts only"
-
     def test_without_an_otx_report_node_every_list_is_kept_and_a_warning_names_the_nodes(self, monkeypatch, caplog):
         """Fix review, finding 2 (O-7): while the OTX feed has no report node step 1c writes no list; a WARNING per
         label counts the kept nodes with up to 5 uuids (no INFO line claims a node was judged), and the run passes."""
         uuids = [f"u-{i}" for i in range(5)]
         counts = {
-            "ThreatActor": {"nodes": 7, "held": 7, "kept": 7, "kept_examples": uuids},
+            "ThreatActor": {"nodes": 7, "kept": 7, "kept_examples": uuids},
             "Malware": {"nodes": 2, "kept": 2, "kept_examples": ["u-m1", "u-m2"]},
         }
         with caplog.at_level(logging.INFO):
@@ -310,7 +273,7 @@ class TestTheStep:
     @pytest.mark.parametrize("label", LABELS)
     @pytest.mark.parametrize(
         "answer",
-        [None, RuntimeError("database unavailable: text that must not be logged"), [{"nodes": 1, "held": 0}]],
+        [None, RuntimeError("database unavailable: text that must not be logged"), [{"nodes": 1, "kept": 0}]],
         ids=["no row", "raises", "a count missing"],
     )
     def test_a_count_that_cannot_be_read_writes_nothing_and_fails_the_run(self, monkeypatch, caplog, answer, label):
@@ -361,7 +324,6 @@ class TestReportActorsQuery:
         assert "UNWIND CASE WHEN sf.source_refs IS NULL THEN [] " in b
         assert 'WHERE ref STARTS WITH "alienvault_otx:" RETURN substring(ref, size("alienvault_otx:")) AS pid, ' in b
         assert "pulse_ids" not in q, "no node list: step 1c writes it from the open report links only"
-        assert "_cv_" not in q, "no coverage fragment: a covered actor's edge refs are rows of (a) already"
 
     def test_the_row_shape_is_unchanged(self):
         q = _squash(cta.REPORT_ACTORS_QUERY)
@@ -412,9 +374,8 @@ def _vfb():
 
 def _row(judged: int = 4, **changes: Any) -> Dict[str, Any]:
     """A row of ``link_tlp.otx_node_lists_query`` for one label."""
-    row: Dict[str, Any] = {"nodes": judged, "held": 0, "kept": 0, "stale": 0, "pulse_ids_differ": 0,
-                           "reported_techniques_differ": 0, "differ": 0, "examples": [], "held_examples": [],
-                           "kept_examples": []}  # fmt: skip
+    row: Dict[str, Any] = {"nodes": judged, "kept": 0, "stale": 0, "pulse_ids_differ": 0,
+                           "reported_techniques_differ": 0, "differ": 0, "examples": [], "kept_examples": []}  # fmt: skip
     row.update(changes)
     return row
 
@@ -427,7 +388,7 @@ class TestCheck19c:
         assert vfb.OTX_NODE_LIST_LABELS == br._NODE_LIST_LABELS == link_tlp.OTX_NODE_LIST_LABELS == LABELS
         query = link_tlp.otx_node_lists_query(label)
         assert br._node_list_count_query(label) == query
-        assert link_tlp.otx_node_list_values("n", "_nl_covered, _nl_judged") in query
+        assert link_tlp.otx_node_list_values("n", "_nl_judged") in query
         assert link_tlp.otx_node_list_values("n", "") in br._node_list_inner()
         assert br._node_list_values("") == link_tlp.otx_node_list_values("n", "")
         source = inspect.getsource(vfb._otx_node_list_checks)
@@ -446,8 +407,8 @@ class TestCheck19c:
             'WHEN valueType(n.pulse_ids) STARTS WITH "LIST" THEN n.pulse_ids ELSE [n.pulse_ids] END | '
             "toString(_nl_sp)])) = coalesce(_nl_pids, []), false) AS _nl_set_p",
             "= coalesce(_nl_tids, []), false) AS _nl_set_t",
-            # every node step 1c judges, covered or not (review findings 1, 3, 4)
-            "RETURN count(n) AS nodes, sum(CASE WHEN _nl_covered THEN 0 ELSE 1 END) AS held",
+            # every node step 1c judges (review findings 1, 3, 4)
+            "RETURN count(n) AS nodes, ",
             # the nodes whose lists step 1c keeps (no OTX report node) are judged by no count below
             "sum(CASE WHEN _nl_judged THEN 0 ELSE 1 END) AS kept",
             "sum(CASE WHEN _nl_judged AND NOT _nl_same THEN 1 ELSE 0 END) AS stale",
@@ -455,61 +416,47 @@ class TestCheck19c:
             "sum(CASE WHEN _nl_judged AND NOT _nl_set_t THEN 1 ELSE 0 END) AS reported_techniques_differ",
             "sum(CASE WHEN _nl_judged AND NOT (_nl_set_p AND _nl_set_t) THEN 1 ELSE 0 END) AS differ",
             "collect(CASE WHEN _nl_judged AND NOT (_nl_set_p AND _nl_set_t) THEN n.uuid END)[..5] AS examples",
-            "collect(CASE WHEN NOT _nl_covered THEN n.uuid END)[..5] AS held_examples",
             "collect(CASE WHEN NOT _nl_judged THEN n.uuid END)[..5] AS kept_examples",
         ):
             assert part in query, part
-        assert "AS judged" not in query and "held_differ" not in query
+        assert "AS judged" not in query and "held" not in query
 
     def test_the_verdict(self):
         vfb = _vfb()
-        (ok, detail), (held_ok, held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(2), "Malware": _row(3)})
-        assert (ok, held_ok) == (True, None) and detail["judged_nodes"] == 5 and detail["defects"] == 0
-        assert set(detail["by_label"]) == set(LABELS) and held["note"].startswith("not exercised")
-        (ok, detail), _held = vfb.otx_node_lists_verdicts({"ThreatActor": _row(0), "Malware": _row(0)})
+        (ok, detail), (kept_ok, kept) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(2), "Malware": _row(3)})
+        assert (ok, kept_ok) == (True, None) and detail["judged_nodes"] == 5 and detail["defects"] == 0
+        assert set(detail["by_label"]) == set(LABELS)
+        assert (kept["lists_kept"], kept["examples"]) == (0, []) and kept["note"].startswith("not exercised")
+        (ok, detail), _kept = vfb.otx_node_lists_verdicts({"ThreatActor": _row(0), "Malware": _row(0)})
         assert ok is None and detail["note"].startswith("not exercised")
         for key in ("pulse_ids_differ", "reported_techniques_differ"):
             bad = _row(differ=1, stale=1, examples=["u-m"], **{key: 1})
-            (ok, detail), _held = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": bad})
+            (ok, detail), _kept = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": bad})
             assert ok is False and detail[key] == 1 and detail["defects"] == 1 and detail["examples"] == ["u-m"], key
         # the same ids in another order (an alias merge's union): shown, no defect
-        (ok, detail), _held = vfb.otx_node_lists_verdicts({"ThreatActor": _row(stale=3), "Malware": _row(stale=1)})
+        (ok, detail), _kept = vfb.otx_node_lists_verdicts({"ThreatActor": _row(stale=3), "Malware": _row(stale=1)})
         assert ok is True and detail["order_only"] == 4 and detail["defects"] == 0
-
-    def test_held_nodes_are_judged_by_19c_and_counted_apart(self):
-        """Review findings 3 and 4: step 1c writes a held node's lists too, so 19c judges it (``nodes`` holds it) and
-        the warning check only counts the held nodes, by uuid (informational)."""
-        vfb = _vfb()
-        held_row = _row(held=2, held_examples=["u-h1", "u-h2"])
-        (ok, detail), (held_ok, held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": held_row})
-        assert ok is True and held_ok is None and detail["judged_nodes"] == 8
-        assert (held["nodes_held"], held["examples"]) == (2, ["u-h1", "u-h2"]) and "would_differ" not in held
-        # a held node whose lists differ fails 19c like any other node
-        bad = _row(held=1, differ=1, stale=1, pulse_ids_differ=1, examples=["u-h1"], held_examples=["u-h1"])
-        (ok, detail), (held_ok, _held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": bad})
-        assert ok is False and detail["examples"] == ["u-h1"] and held_ok is None
 
     def test_kept_nodes_are_not_judged_and_the_warning_names_them(self):
         """Fix review, finding 2 (O-7): while the OTX feed has no report node step 1c keeps every node's lists, so 19c
         judges none of them (informational, as when nothing is judged) and the warning check warns with their count
         and up to 5 uuids. A missing ``kept`` count fails both."""
         vfb = _vfb()
-        kept = {
-            "ThreatActor": _row(1, held=1, kept=1, held_examples=["u-a"], kept_examples=["u-a"]),
-            "Malware": _row(2, held=1, kept=2, held_examples=["u-m1"], kept_examples=["u-m1", "u-m2"]),
+        rows = {
+            "ThreatActor": _row(1, kept=1, kept_examples=["u-a"]),
+            "Malware": _row(2, kept=2, kept_examples=["u-m1", "u-m2"]),
         }
-        (ok, detail), (held_ok, held) = vfb.otx_node_lists_verdicts(kept)
+        (ok, detail), (kept_ok, kept) = vfb.otx_node_lists_verdicts(rows)
         assert ok is None and detail["judged_nodes"] == 0 and detail["defects"] == 0
         assert detail["note"] == "not exercised: the OTX feed has no report node, so step 1c keeps every node's lists"
-        assert held_ok is False and held["lists_kept"] == 3 and held["kept_examples"] == ["u-a", "u-m1", "u-m2"]
-        assert held["nodes_held"] == 2 and "note" not in held
+        assert kept_ok is False and kept == {"lists_kept": 3, "examples": ["u-a", "u-m1", "u-m2"]}
         # the reports are back: nothing is kept, the warning is informational again
-        (ok, detail), (held_ok, held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(1), "Malware": _row(2)})
-        assert (ok, held_ok) == (True, None) and detail["judged_nodes"] == 3 and held["lists_kept"] == 0
+        (ok, detail), (kept_ok, kept) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(1), "Malware": _row(2)})
+        assert (ok, kept_ok) == (True, None) and detail["judged_nodes"] == 3 and kept["lists_kept"] == 0
         missing = _row()
         del missing["kept"]
-        (ok, _detail), (held_ok, _held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": missing})
-        assert ok is False and held_ok is False
+        (ok, _detail), (kept_ok, _kept) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": missing})
+        assert ok is False and kept_ok is False
 
     @pytest.mark.parametrize(
         "rows",
@@ -524,28 +471,18 @@ class TestCheck19c:
     )
     def test_a_missing_count_fails(self, rows):
         vfb = _vfb()
-        (ok, _detail), _held = vfb.otx_node_lists_verdicts(rows)
+        (ok, _detail), _kept = vfb.otx_node_lists_verdicts(rows)
         assert ok is False
-
-    def test_a_missing_held_count_fails_the_warning(self):
-        vfb = _vfb()
-        bad = _row()
-        del bad["held"]
-        (ok, _detail), (held_ok, _held) = vfb.otx_node_lists_verdicts({"ThreatActor": _row(), "Malware": bad})
-        assert ok is True and held_ok is False
 
     def test_at_most_five_examples_over_both_labels(self):
         vfb = _vfb()
         many = [f"u-{i}" for i in range(5)]
-        rows = {
-            label: _row(
-                differ=5, stale=5, pulse_ids_differ=5, examples=list(many) + [None], held=5, held_examples=list(many)
-            )  # fmt: skip
-            for label in LABELS
-        }
-        (ok, detail), (held_ok, held) = vfb.otx_node_lists_verdicts(rows)
-        assert (ok, held_ok) == (False, None) and detail["defects"] == 10
-        assert detail["examples"] == many and held["examples"] == many
+        rows = {label: _row(differ=5, stale=5, pulse_ids_differ=5, examples=list(many) + [None]) for label in LABELS}
+        (ok, detail), _kept = vfb.otx_node_lists_verdicts(rows)
+        assert ok is False and detail["defects"] == 10 and detail["examples"] == many
+        rows = {label: _row(5, kept=5, kept_examples=list(many)) for label in LABELS}
+        _main, (kept_ok, kept) = vfb.otx_node_lists_verdicts(rows)
+        assert kept_ok is False and (kept["lists_kept"], kept["examples"]) == (10, many)
 
     def test_the_acceptance_script_wires_19c_beside_19a_and_19b(self, monkeypatch):
         vfb = _vfb()
@@ -554,7 +491,7 @@ class TestCheck19c:
 
         def one(statement, params=None):
             sent.append((statement, params))
-            return _row(differ=1, stale=1, pulse_ids_differ=1, examples=["u-x"], held=1, held_examples=["u-h"])
+            return _row(differ=1, stale=1, pulse_ids_differ=1, examples=["u-x"])
 
         monkeypatch.setattr(vfb, "_one", one)
         rep = vfb.Report()
@@ -562,10 +499,10 @@ class TestCheck19c:
         assert [s for s, _p in sent] == [link_tlp.otx_node_lists_query(label) for label in LABELS]
         assert all(p["link_levels"] == {"alienvault_otx:a1": "amber"} for _s, p in sent)
         by_name = {c["check"]: c for c in rep.checks}
-        assert set(by_name) == {"otx_node_report_lists", "otx_node_lists_on_held_nodes"}
+        assert set(by_name) == {"otx_node_report_lists", "otx_node_lists_kept"}
         assert by_name["otx_node_report_lists"]["mandatory"] is True and by_name["otx_node_report_lists"]["ok"] is False
-        assert by_name["otx_node_lists_on_held_nodes"]["mandatory"] is False
-        assert by_name["otx_node_lists_on_held_nodes"]["ok"] is None, "held nodes are counted, no warning"
+        assert by_name["otx_node_lists_kept"]["mandatory"] is False
+        assert by_name["otx_node_lists_kept"]["ok"] is None, "no list is kept, no warning"
         assert [c["check"] for c in rep.failed] == ["otx_node_report_lists"]
         assert [c["check"] for c in rep.warnings] == []
         # the link-level checks run it with the levels map they read once
@@ -700,8 +637,8 @@ class TestTheDocs:
              "A pair without a pulse id is dropped only when every pulse both nodes' OTX records cite names several "
              "actors",
              "the open pulses whose reports name it are in `n.pulse_ids[]` (build step 1c, from the report links)",
-             # review findings 3 and 4: a held node's lists follow the report links too
-             "Step 1c writes every such node, also one the report layer does not cover",
+             # review findings 3 and 4: every node's lists follow the report links
+             "Step 1c writes every such node, also one whose OTX edge names a pulse without a report node",
              "So a pulse whose record was deleted in MISP, or that turned amber, leaves the lists in the next build",
              # review finding 5: step 2d reads a pulse's actors from their OTX edges too
              "and the pulses on the actor's OTX `SOURCED_FROM` edge",
@@ -732,10 +669,10 @@ class TestTheDocs:
             "OTX node lists: a node's `reported_techniques` and `pulse_ids`",
         ),
         "docs/BASELINE_LAUNCH_CHECKLIST.md": (
-            ("| OTX node lists (`otx_node_report_lists`; `otx_node_lists_on_held_nodes` is **informational**) |",
+            ("| OTX node lists (`otx_node_report_lists`; `otx_node_lists_kept` is **informational**) |",
              "19c judges every node step 1c judges and writes",
              "While the OTX feed has no report node, step 1c keeps every node's lists",
-             "`otx_node_lists_on_held_nodes` warns with their count (`lists_kept`)",
+             "`otx_node_lists_kept` warns with their count (`lists_kept`)",
              "those on the OTX `SOURCED_FROM` edges of two or more such actors",
              "It reads the statement step 1c counts with, so the check and the writer judge the same lists",
              "is shown as `order_only`, no defect",
@@ -745,9 +682,7 @@ class TestTheDocs:
         ),
         "docs/RUNBOOK.md": (
             ("## OTX node lists (build step 1c)",
-             "INFO `[OTX-NODE-LISTS] <label>: <n> node(s) judged; <s> take new lists from the report links; <h> held "
-             "(written too)`",
-             "Its lists still follow the report links",
+             "INFO `[OTX-NODE-LISTS] <label>: <n> node(s) judged; <s> take new lists from the report links`",
              "and from the actors' OTX `SOURCED_FROM` edges (the pulses MISP stored each actor from)",
              "`[OTX-NODE-LISTS] <label>: lists not judged (<error type>): the stored lists stay`",
              "`[OTX-NODE-LISTS] <label>: <k> node(s) keep their lists: the OTX feed has no report node: <uuids>`",
@@ -761,7 +696,7 @@ class TestTheDocs:
         ),
         ".cursor/BUGBOT.md": (
             ("### OTX node lists have one writer", "`link_tlp.otx_node_lists_query`",
-             "keeps the stored lists of a node `link_tlp.otx_node_covered` does not cover",
+             "keeps a node's stored lists while the OTX feed has a report node",
              "flag a step 1c that writes lists then"),
             "New rule \"OTX node lists have one writer\"",
         ),
@@ -784,6 +719,10 @@ class TestTheDocs:
         "cannot recompute",
         "whose stored lists step 1c keeps",
         "uncovered",
+        # 2026-12-23 (S3-11): no node is held apart
+        "otx_node_covered",
+        "otx_node_lists_on_held_nodes",
+        "held (written too)",
     )
 
     @pytest.mark.parametrize("path", sorted(L4_DOCS))
@@ -805,21 +744,17 @@ class TestTheDocs:
 
     def test_the_build_comment_of_step_1c_states_its_rule(self):
         """Fix review, findings 1 and 3: the comment at step 1c's call in ``build_relationships()`` states the current
-        rule (every node it judges, held ones too; none while the OTX feed has no report node), not the first one
-        (covered nodes only)."""
+        rule (every node it judges; none while the OTX feed has no report node)."""
         source = inspect.getsource(br.build_relationships)
         start = source.index("# 1c. The OTX node lists")
         end = source.index("node_lists_status = _otx_node_lists_step(", start)
         comment = " ".join(line.strip().lstrip("#").strip() for line in source[start:end].splitlines())
-        assert "of every Malware and ThreatActor node it judges (held ones too)" in comment
+        assert "of every Malware and ThreatActor node it judges, from the report links" in comment
         assert "none while the OTX feed has no report node" in comment
-        assert "covered Malware" not in comment and "covered nodes only" not in comment
+        assert "covered" not in comment and "held" not in comment
 
     def test_the_runbook_names_the_lines_the_step_logs(self):
         source = inspect.getsource(br._otx_node_lists_step)
-        assert (
-            '"[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links; %d held (written too)"'
-            in (source)
-        )
+        assert '"[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links"' in source
         assert '"[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay"' in source
         assert '"[OTX-NODE-LISTS] %s: %d node(s) keep their lists: the OTX feed has no report node: %s"' in source

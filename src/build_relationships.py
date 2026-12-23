@@ -870,8 +870,8 @@ def build_relationships():
         )
 
         # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
-        # Malware and ThreatActor node it judges from the report links, before step 2d reads
-        # ``pulse_ids``; none while the OTX feed has no report node (O-7: every node keeps its lists). Not a numbered
+        # Malware and ThreatActor node it judges, from the report links; none while the OTX feed has no report node
+        # (O-7: every node keeps its lists). No link writer reads the lists. Not a numbered
         # link step (it writes node lists, not links): a failure fails the run, the link steps run.
         node_lists_status = _otx_node_lists_step(client, link_params)
         query_pause()

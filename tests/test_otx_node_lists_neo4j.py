@@ -4,7 +4,7 @@ export of ``scripts/build_canonical_threat_actors.py``), and one strict xfail ou
 remove an attribution the sync wrote from an amber pulse that names two actors.
 
 Step 1c of ``build_relationships`` sets a Malware's or ThreatActor's ``pulse_ids`` and ``reported_techniques`` from the
-report links, on every node it judges, covered by the report layer or not (none while the OTX feed has no report
+report links, on every node it judges (none while the OTX feed has no report
 node): the open ``alienvault_otx`` reports with an
 EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node (open by the levels map), their stated technique ids (a
 link's ``cited_ids``, else its technique's id; plus the ``technique_ids`` no link reaches), tactic and invalid ids left
@@ -354,7 +354,7 @@ def test_open_reports_give_the_lists_and_an_amber_report_adds_nothing(client, ra
         assert techniques == expected_techniques, label
         assert updated is not None
     assert _lists(raw_driver, "Malware", "partner-node")[:2] == (None, None)
-    assert "[OTX-NODE-LISTS] Malware: 1 node(s) judged; 1 take new lists from the report links; 0 held" in caplog.text
+    assert "[OTX-NODE-LISTS] Malware: 1 node(s) judged; 1 take new lists from the report links" in caplog.text
     assert _pid(amber["record_ref"]) not in caplog.text
 
 
@@ -400,51 +400,47 @@ def test_a_later_amber_pulse_changes_no_list(client, raw_driver, monkeypatch):
 
 
 @pytest.mark.parametrize("cause", ["no_report_node", "links_pending", "report_does_not_link"])
-def test_an_uncovered_node_takes_its_lists_from_the_report_links_and_is_counted(
+def test_a_node_with_a_pulse_not_in_the_graph_takes_its_lists_from_the_report_links(
     client, raw_driver, monkeypatch, caplog, cause
 ):
-    """L4-T6, as changed by the review of 2026-11-30 (findings 3 and 4): a node with a pulse on its OTX edge whose
-    report is missing, pending or does not link it is held (counted), and its lists follow the report links like a
-    covered node's: its stored lists (here a pulse and a technique no report states) go. 19c judges it."""
+    """L4-T6, as changed by the review of 2026-11-30 (findings 3 and 4): the lists of a node with a pulse on its OTX
+    edge whose report is missing, pending or does not link it follow the report links like any other node's: its stored
+    lists (here a pulse and a technique no report states) go. 19c judges it."""
     _reports(client, raw_driver, [W, W2])
     _done(raw_driver, [W, W2])
     _techniques(raw_driver, ["T1566"])
     _states(raw_driver, W, "T1566")
     stale = {"pulse_ids": ["stale-pulse"], "reported_techniques": ["T9999"]}
-    for label, held, covered in (("Malware", "held-m", "covered-m"), ("ThreatActor", "held-a", "covered-a")):
-        _node(raw_driver, label, held, **stale)
-        _node(raw_driver, label, covered, **stale)
-        for name in (held, covered):
+    for label, partial, full in (("Malware", "open-m", "all-m"), ("ThreatActor", "open-a", "all-a")):
+        _node(raw_driver, label, partial, **stale)
+        _node(raw_driver, label, full, **stale)
+        for name in (partial, full):
             _names(raw_driver, W, label, name)
-        _otx_edge(raw_driver, label, covered, [W])
+        _otx_edge(raw_driver, label, full, [W])
         if cause == "no_report_node":
-            _otx_edge(raw_driver, label, held, [W, "alienvault_otx:ffffffffffffffffffff0001"])
+            _otx_edge(raw_driver, label, partial, [W, "alienvault_otx:ffffffffffffffffffff0001"])
         elif cause == "links_pending":
-            _otx_edge(raw_driver, label, held, [W, W2])
-            _names(raw_driver, W2, label, held)
+            _otx_edge(raw_driver, label, partial, [W, W2])
+            _names(raw_driver, W2, label, partial)
             _done(raw_driver, [W2], pending=True)
         else:
-            _otx_edge(raw_driver, label, held, [W, W2])  # W2 exists, links nothing of the node
-    # the held node's reports: W (white, links it); with links pending, W2 (white, its last links name the node)
-    expected_held = ([_pid(W), _pid(W2)] if cause == "links_pending" else [_pid(W)], ["T1566"])
+            _otx_edge(raw_driver, label, partial, [W, W2])  # W2 exists, links nothing of the node
+    # that node's reports: W (white, links it); with links pending, W2 (white, its last links name the node)
+    expected = ([_pid(W), _pid(W2)] if cause == "links_pending" else [_pid(W)], ["T1566"])
     with caplog.at_level(logging.INFO):
         _build(monkeypatch)
-    for label, held, covered in (("Malware", "held-m", "covered-m"), ("ThreatActor", "held-a", "covered-a")):
-        assert _lists(raw_driver, label, held)[:2] == (sorted(expected_held[0]), expected_held[1]), (label, cause)
-        assert _lists(raw_driver, label, covered)[:2] == ([_pid(W)], ["T1566"]), (label, cause)
-        line = f"[OTX-NODE-LISTS] {label}: 2 node(s) judged; 2 take new lists from the report links; 1 held"
+    for label, partial, full in (("Malware", "open-m", "all-m"), ("ThreatActor", "open-a", "all-a")):
+        assert _lists(raw_driver, label, partial)[:2] == (sorted(expected[0]), expected[1]), (label, cause)
+        assert _lists(raw_driver, label, full)[:2] == ([_pid(W)], ["T1566"]), (label, cause)
+        line = f"[OTX-NODE-LISTS] {label}: 2 node(s) judged; 2 take new lists from the report links"
         assert line in caplog.text, (label, cause)
-        assert held not in caplog.text, "counts only, never names"
+        assert partial not in caplog.text, "counts only, never names"
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING and "[OTX-NODE-LISTS]" in r.getMessage()]
-    # L4-T3 on a graph: 19c judges every node and passes; its warning check counts the held ones, by uuid
+    # L4-T3 on a graph: 19c judges every node and passes; no list is kept
     checks = _check_19c(raw_driver, monkeypatch)
-    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_on_held_nodes"]
+    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_kept"]
     assert main["ok"] is True and main["detail"]["judged_nodes"] == 4 and main["detail"]["defects"] == 0
-    assert warning["ok"] is None and warning["mandatory"] is False
-    held_uuids = sorted(compute_node_uuid(label, {"name": name}) for label, name in (("Malware", "held-m"),
-                                                                                    ("ThreatActor", "held-a")))  # fmt: skip
-    assert warning["detail"]["nodes_held"] == 2 and "would_differ" not in warning["detail"]
-    assert sorted(warning["detail"]["examples"]) == held_uuids
+    assert warning["ok"] is None and warning["mandatory"] is False and warning["detail"]["lists_kept"] == 0
     assert "stale-pulse" not in json.dumps(checks, default=str), "uuids and counts only"
 
 
@@ -464,15 +460,15 @@ def test_report_actors_query_reads_the_report_layer_and_the_actors_edges(client,
         "CREATE (rp)-[:REPORTS_ACTOR {source_refs: [$ref]}]->(a)",
         ref=W,
     )
-    for name in ("held-1", "held-2"):  # uncovered: a pulse on the edge without a report node, no list
+    for name in ("edge-1", "edge-2"):  # a pulse on the edge without a report node, no list
         _node(raw_driver, "ThreatActor", name)
-        _otx_edge(raw_driver, "ThreatActor", name, ["alienvault_otx:p-held"])
+        _otx_edge(raw_driver, "ThreatActor", name, ["alienvault_otx:p-edge"])
     for name in ("cov-1", "cov-2"):  # no OTX edge, with a list a pre-L4 sync could have left: not read
         _node(raw_driver, "ThreatActor", name, pulse_ids=["p-cov"])
     (row,) = _run(raw_driver, cta.REPORT_ACTORS_QUERY)
     reports = {r["pid"]: sorted(r["names"]) for r in row["reports"]}
-    assert reports == {_pid(A): ["act-1", "act-2"], "p-held": ["held-1", "held-2"]}
-    assert row["pulses"] == 3, "W, A and p-held"
+    assert reports == {_pid(A): ["act-1", "act-2"], "p-edge": ["edge-1", "edge-2"]}
+    assert row["pulses"] == 3, "W, A and p-edge"
 
 
 # --------------------------------------------------------------------------- L4-T7
@@ -837,7 +833,7 @@ def _caller_report_actors_query(client, raw_driver, monkeypatch, caplog) -> None
 
 
 def _caller_19c(client, raw_driver, monkeypatch, caplog) -> None:
-    """19c fails while a covered node's list names the amber pulse (the stored lists of a sync before 2026-11-30), by
+    """19c fails while a node's list names the amber pulse (the stored lists of a sync before 2026-11-30), by
     node uuid only; step 1c then gives the open lists."""
     checks = _check_19c(raw_driver, monkeypatch)
     main = checks["otx_node_report_lists"]
@@ -861,26 +857,23 @@ L4_T10_CALLERS = {
 
 @pytest.mark.parametrize("caller", sorted(L4_T10_CALLERS))
 def test_every_caller_keeps_the_amber_pulse_out_of_the_node_lists(client, raw_driver, monkeypatch, caplog, caller):
-    """L4-T10: every caller of the coverage fragment and the node lists (step 1c, step 2d's ``_shared``,
+    """L4-T10: every caller of the node lists (step 1c, step 2d's ``_shared``,
     ``REPORT_ACTORS_QUERY``, check 19c) runs on a graph where an amber report names the nodes. Afterwards no node list
     names the amber pulse or a technique only it states, no link but its report's own names it in ``source_refs``,
-    and check 19c passes on every node (all covered), with nothing held."""
+    and check 19c passes on every node, with no list kept."""
     _amber_graph(client, raw_driver)
     assert _amber_in_node_lists(raw_driver) == 3, "the fixture starts with the amber pulse on three nodes"
     L4_T10_CALLERS[caller](client, raw_driver, monkeypatch, caplog)
     assert _amber_in_node_lists(raw_driver) == 0
     assert _amber_in_open_lists(raw_driver) == 0
     checks = _check_19c(raw_driver, monkeypatch)
-    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_on_held_nodes"]
+    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_kept"]
     assert main["ok"] is True and main["detail"]["judged_nodes"] == 4 and main["detail"]["defects"] == 0, main
     assert main["detail"]["order_only"] == 0
-    assert warning["ok"] is None and warning["detail"]["nodes_held"] == 0
+    assert warning["ok"] is None and warning["detail"]["lists_kept"] == 0
 
 
 # --------------------------------------------------------------------------- review findings (2026-11-30)
-
-# Step 5b with its removal: the build steps that narrow a malware's OTX technique link to its stating reports.
-STEP_5B = ("Malware → Technique (reported)",) + tuple(br._REMOVAL_LABELS["Malware"])
 
 
 def _delete_record(client, ref: str) -> None:
@@ -890,12 +883,11 @@ def _delete_record(client, ref: str) -> None:
     assert result.ok and list(result.deleted) == [ref], result
 
 
-def test_19c_passes_right_after_a_build_that_narrows_a_link_away_from_a_deleted_record(client, raw_driver, monkeypatch):
-    """Review finding 1: the coverage of a node includes the OTX refs its technique links cite, and steps 5b and 6b
-    of the same build change those refs. W stored the malware in MISP (its OTX edge cites W only); W2, a later pulse
-    MISP skipped, reaches it through its report links. Both state T1059. W2's record is then deleted. In the next
-    build step 1c runs while the link still cites W2 (no report node: the node is held), and 5b then narrows the link
-    to W. Step 1c writes the lists whatever the coverage, so check 19c passes right after that build."""
+def test_19c_passes_right_after_the_build_that_follows_a_deleted_record(client, raw_driver, monkeypatch):
+    """Review finding 1: W stored the malware in MISP (its OTX edge cites W only); W2, a later pulse MISP skipped, reaches
+    it through its report links only. Both state T1059. W2's record is then deleted: the same run's settle and the next build
+    write the link with W alone, and step 1c (which runs before the compile) the lists of W, so check 19c passes right
+    after that build."""
     _reports(client, raw_driver, [W, W2])
     _done(raw_driver, [W, W2])
     _techniques(raw_driver, ["T1059"])
@@ -908,7 +900,7 @@ def test_19c_passes_right_after_a_build_that_narrows_a_link_away_from_a_deleted_
         f"MATCH (:Malware:{LABEL} {{name: 'm-del'}})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL} {{mitre_id: 'T1059'}}) "
         "RETURN r.source_refs AS refs, r.restricted_refs AS restricted"
     )
-    steps = NODE_LIST_STEPS + STEP_5B
+    steps = NODE_LIST_STEPS + STEP_2D
     _build(monkeypatch, steps)
     assert _lists(raw_driver, "Malware", "m-del")[:2] == (sorted([_pid(W), _pid(W2)]), ["T1059"])
     assert _run(raw_driver, link) == [{"refs": sorted([W, W2]), "restricted": None}]
@@ -916,32 +908,32 @@ def test_19c_passes_right_after_a_build_that_narrows_a_link_away_from_a_deleted_
     _delete_record(client, W2)
     from test_otx_technique_links_neo4j import _settle
 
-    _settle(client)  # the same sync's settler: the deleted record counts as amber
-    assert _run(raw_driver, link) == [{"refs": [W], "restricted": [f"amber|{W2}"]}]
+    _settle(client, deleted=[W2])  # the same sync's settle: the deleted record states nothing any more
+    assert _run(raw_driver, link) == [{"refs": [W], "restricted": None}]
     _build(monkeypatch, steps)
-    assert _run(raw_driver, link) == [{"refs": [W], "restricted": None}], "5b narrowed the link to its stating report"
+    assert _run(raw_driver, link) == [{"refs": [W], "restricted": None}]
     main = _check_19c(raw_driver, monkeypatch)["otx_node_report_lists"]
     assert main["ok"] is True and main["detail"]["defects"] == 0 and main["detail"]["judged_nodes"] == 1, main
     assert _lists(raw_driver, "Malware", "m-del")[:2] == ([_pid(W)], ["T1059"]), "no deleted (amber) pulse listed"
 
 
-HELD_CAUSES = ("record_deleted", "revised_then_amber", "relink_pending_amber")
+NOT_OPEN_CAUSES = ("record_deleted", "revised_then_amber", "relink_pending_amber")
 
 
-@pytest.mark.parametrize("cause", HELD_CAUSES)
-def test_a_held_node_names_no_pulse_that_is_not_open(client, raw_driver, monkeypatch, cause):
-    """Review findings 3 and 4 (build spec L4-1, O-22: a white node never names an amber pulse or its techniques). A
-    node is held when a pulse on its OTX edge has no written report that links it. Its lists still follow the report
-    links: a record deleted in MISP (missing counts as amber), a pulse revised away from the node and another one
-    turned amber, or a pulse re-written amber whose relink is pending leave the lists, and a new open pulse joins them.
-    The lists equal those of a fresh build of the same graph, and 19c judges the held node."""
+@pytest.mark.parametrize("cause", NOT_OPEN_CAUSES)
+def test_a_node_names_no_pulse_that_is_not_open(client, raw_driver, monkeypatch, cause):
+    """Review findings 3 and 4 (build spec L4-1, O-22: a white node never names an amber pulse or its techniques). The
+    lists of a node with a pulse on its OTX edge that has no written report linking it follow the report links: a record
+    deleted in MISP (missing counts as amber), a pulse revised away from the node and another one turned amber, or a
+    pulse re-written amber whose relink is pending leave the lists, and a new open pulse joins them. The lists equal
+    those of a fresh build of the same graph, and 19c judges the node."""
     _reports(client, raw_driver, [W, W2, W3])
     _done(raw_driver, [W, W2, W3])
     _techniques(raw_driver, ["T1566", "T1059", "T1218"])
     _states(raw_driver, W, "T1566")
     _states(raw_driver, W2, "T1059")
     _states(raw_driver, W3, "T1218")
-    nodes = (("Malware", "held-m"), ("ThreatActor", "held-a"))
+    nodes = (("Malware", "no-m"), ("ThreatActor", "no-a"))
     for label, name in nodes:
         _node(raw_driver, label, name)
         _otx_edge(raw_driver, label, name, [W, W2])
@@ -969,17 +961,17 @@ def test_a_held_node_names_no_pulse_that_is_not_open(client, raw_driver, monkeyp
         _reports(client, raw_driver, [W2], tlp={W2: "amber"})  # the node writer re-writes it; its relink is pending
         expected = ([_pid(W)], ["T1566"])
     uuids = sorted(compute_node_uuid(label, {"name": name}) for label, name in nodes)
-    # before the build 19c judges the held nodes and finds their stale lists
+    # before the build 19c judges the nodes and finds their stale lists
     main = _check_19c(raw_driver, monkeypatch)["otx_node_report_lists"]
     assert main["ok"] is False and main["detail"]["defects"] == 2 and sorted(main["detail"]["examples"]) == uuids
     _build(monkeypatch)
     for label, name in nodes:
         assert _lists(raw_driver, label, name)[:2] == expected, (label, cause)
     checks = _check_19c(raw_driver, monkeypatch)
-    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_on_held_nodes"]
+    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_kept"]
     assert main["ok"] is True and main["detail"]["judged_nodes"] == 2 and main["detail"]["defects"] == 0, main
     assert warning["ok"] is None and warning["mandatory"] is False, warning
-    assert warning["detail"]["nodes_held"] == 2 and sorted(warning["detail"]["examples"]) == uuids, warning
+    assert warning["detail"]["lists_kept"] == 0, warning
     # the same graph built fresh (no stored list) gives the same lists
     _run(raw_driver, f"MATCH (n:{LABEL}) WHERE n:Malware OR n:ThreatActor REMOVE n.pulse_ids, n.reported_techniques")
     _build(monkeypatch)
@@ -1052,11 +1044,11 @@ def test_no_list_changes_while_the_otx_feed_has_no_report_node(client, raw_drive
         assert [r.levelno for r in caplog.records if r.getMessage() == line] == [logging.WARNING], (label, case)
     assert "node(s) judged" not in caplog.text
     checks = _check_19c(raw_driver, monkeypatch)
-    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_on_held_nodes"]
+    main, warning = checks["otx_node_report_lists"], checks["otx_node_lists_kept"]
     assert main["ok"] is None and main["detail"]["judged_nodes"] == 0 and main["detail"]["defects"] == 0, main
     assert warning["ok"] is False and warning["mandatory"] is False and warning["detail"]["lists_kept"] == 2, warning
     uuids = sorted(compute_node_uuid(label, {"name": name}) for label, name in KEPT_NODES)
-    assert sorted(warning["detail"]["kept_examples"]) == uuids
+    assert sorted(warning["detail"]["examples"]) == uuids
     # an OTX report node again: W3 names both nodes, and the next build takes the lists from the report links
     _reports(client, raw_driver, [W3])
     _done(raw_driver, [W3])
@@ -1067,7 +1059,7 @@ def test_no_list_changes_while_the_otx_feed_has_no_report_node(client, raw_drive
     for label, name in KEPT_NODES:
         assert _lists(raw_driver, label, name)[:2] == ([_pid(W3)], ["T1566"]), (label, case)
     checks = _check_19c(raw_driver, monkeypatch)
-    assert checks["otx_node_report_lists"]["ok"] is True and checks["otx_node_lists_on_held_nodes"]["ok"] is None
+    assert checks["otx_node_report_lists"]["ok"] is True and checks["otx_node_lists_kept"]["ok"] is None
 
 
 # --------------------------------------------------------------------------- completeness (2026-12-01)
