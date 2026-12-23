@@ -275,7 +275,14 @@ jobs:
           # are found — the artifact upload below then warned "No files were
           # found"). The json format always writes the file, including the
           # full dependency listing on a clean run.
-          pip-audit -r requirements.txt --format json --output pip-audit.json
+          #
+          # The one exception (2026-12-23), until the stack moves to Airflow 3.4: GHSA-59x3-x3hh-x23q
+          # (CVE-2026-107474, moderate), in apache-airflow-core below 3.4.0. The connections API does not
+          # mask the `config` extra of an "apprise" connection. EdgeGuard does not use the apprise provider
+          # and defines no such connection, and no 3.3.x release has the fix. The upgrade changes the image
+          # and the packages that come with it, so it is a change of its own; it removes this exception.
+          pip-audit -r requirements.txt --format json --output pip-audit.json \
+            --ignore-vuln GHSA-59x3-x3hh-x23q
 
       - name: Upload audit results
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1 (node24)
