@@ -223,21 +223,37 @@ def _claims(
     assert (out["attributes_written"], out["claims_subject_missing"]) == (1, 0), out
 
 
-def _tag(
-    raw_driver, name: str, tid: str, *, feed: str = "misp", tlp: str = "white", event: str = "61", refs=()
-) -> None:
-    """The malware's own attribute of *feed* carries a technique tag: the fact the sync writes on its item edge."""
-    import link_records
+def _tag(raw_driver, tid: str, *, feed: str = "misp", tlp: str = "white", event: str = "61", ref: str = "") -> None:
+    """The actor's own attribute of *feed* (of the pulse *ref*, when one is given) carries a technique tag: the fact the
+    sync parses from it, on the actor's edge to the feed, without the attribute's record. The sync parses no such fact
+    from a malware's attribute, so a tag states ``EMPLOYS_TECHNIQUE`` links only."""
+    from unittest.mock import MagicMock
 
-    fact = {"a": f"66666666-6666-4666-8666-{int(event):012d}", "t": "IMPLEMENTS_TECHNIQUE", "to": "Technique", "k": tid}
-    fact.update(q=link_tlp.row_kind(feed, list(refs)), f=feed, r=list(refs), l=tlp, e=event)
-    fact.update(m="misp_attribute_tag", c=0.3, ci=[])
+    import link_records
+    import run_misp_to_neo4j
+    from source_registry import get_source
+
+    pulse = ref.partition(":")[2]
+    tags = [get_source(feed).misp_tag, f"tlp:{tlp}", "confidence:low"]
+    tags.append(f'misp-galaxy:mitre-attack-pattern="Tagged technique - {tid}"')
+    attribute = {
+        "type": "threat-actor",
+        "value": "itactor",
+        "uuid": f"66666666-6666-4666-8666-{int(event):012d}",
+        "category": "Attribution",
+        "comment": f'MITRE_USES_TECHNIQUES:{{"pid": "{pulse}"}}' if pulse else "",
+        "Tag": [{"name": name} for name in tags],
+    }
+    sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
+    item, _rows = sync.parse_attribute(attribute, {"id": event, "info": "EdgeGuard-it-2026-11-30", "Tag": []})
+    (fact,) = item["facts"]
+    assert (fact["t"], fact["k"], fact["f"], fact["l"], fact["e"]) == ("EMPLOYS_TECHNIQUE", tid, feed, tlp, event)
+    assert (fact["r"], fact["m"], fact["c"]) == ([ref] if ref else [], "misp_attribute_tag", 0.3)
     with raw_driver.session() as session:
         session.run(
-            f"MATCH (x:Malware:{LABEL} {{name: $name}}), (s:Source:{LABEL} {{source_id: $feed}}) "
+            f"MATCH (x:ThreatActor:{LABEL} {{name: 'itactor'}}), (s:Source:{LABEL} {{source_id: $feed}}) "
             "MERGE (x)-[e:SOURCED_FROM]->(s) SET e.edgeguard_managed = true, e.source_refs = coalesce(e.source_refs, []), "
             "e.misp_event_ids = coalesce(e.misp_event_ids, []), e.link_facts = coalesce(e.link_facts, []) + [$fact]",
-            name=name,
             feed=feed,
             fact=link_records.fact_entry(fact),
         ).consume()

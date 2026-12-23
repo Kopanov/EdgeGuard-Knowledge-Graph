@@ -298,12 +298,13 @@ def _one_claim_of_each_kind():
 
 
 class TestCuratedClaimsNeverRelabel:
-    """Label takeover fix (2026-10): a curated claim writes its label and 0.85 only on a link it
-    creates; on an existing link (an OTX ``otx_pulse`` 0.6 link, say) it adds its provenance and
-    leaves ``match_type`` and ``confidence_score`` as they are. 2026-11-29: the rule is the open-view rule in mode
-    ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that has no open
-    assertion when it is the first open one. The behaviour is run on a real Neo4j in
-    ``tests/test_link_tlp_sync_neo4j.py``."""
+    """A curated claim the sync writes itself (every kind but the technique links, which the link compiler writes) sets
+    its label and 0.85 only on a link it creates; on a link another source states openly (ATT&CK's ``mitre_explicit``
+    one, say) it adds its provenance and leaves ``match_type`` and ``confidence_score`` as they are. The rule is the
+    open-view rule in mode ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that
+    has no open assertion when it is the first open one. The behaviour is run on a real Neo4j in
+    ``tests/test_link_tlp_sync_neo4j.py``
+    (``test_a_curated_claim_never_relabels_a_link_with_an_open_assertion``)."""
 
     CREATE = rp.open_view_set(
         "r", "row.match_type", "row.confidence", "create", cited="row.cited_ids", times=("imported_at",)

@@ -371,36 +371,41 @@ def test_a_link_takes_the_label_of_the_strongest_statement_left(client, raw_driv
     """0.5.7: the label and confidence are the open assertion's with the highest confidence, the restricted ones' when
     none is open. So each statement that goes leaves the link the label of what remains."""
     _reports(client, raw_driver, [W, W2])
-    names = ("itmalware", "itmalware2", "itmalware3")
-    for name in names:
+    links = {
+        "claim": (MAL_TECH, {"name": "itmalware", "tid": "T1566"}),
+        "tag": (ACT_TECH, {"tid": "T1566"}),
+        "attack": (MAL_TECH, {"name": "itmalware2", "tid": "T1566"}),
+    }
+    for name in ("itmalware", "itmalware2"):
         _state(raw_driver, W, "T1566", malware=name)
+    _state(raw_driver, W, "T1566", actor=True)
     _done(raw_driver, [W, W2])
     from source_registry import curated_label_for
 
     claim = {"p": "implements_technique", "o": "T1566", "id": "c1"}
     _claims(client, "Malware", "itmalware", [claim])
-    _tag(raw_driver, "itmalware2", "T1566")
+    _tag(raw_driver, "T1566")
     # An ATT&CK assertion that is not open beside the open report.
-    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware3'}})", ["T1566"], "mitre_attck:S0004", "24", "amber")
+    _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware2'}})", ["T1566"], "mitre_attck:S0004", "24", "amber")
 
     def labels() -> Dict[str, Tuple[Any, ...]]:
-        rows = {name: _one(raw_driver, MAL_TECH, name=name, tid="T1566") for name in names}
+        rows = {name: _one(raw_driver, pattern, **params) for name, (pattern, params) in links.items()}
         return {n: (r["match_type"], r["confidence_score"], r["sources"], r.get("tlp")) for n, r in rows.items()}
 
     package = curated_label_for("coreideas")
     _build(monkeypatch)
     assert labels() == {
-        "itmalware": (package, 0.85, ["alienvault_otx", "coreideas"], None),
-        "itmalware2": ("otx_pulse", 0.6, ["alienvault_otx", "misp"], None),
-        "itmalware3": ("otx_pulse", 0.6, ["alienvault_otx"], None),
+        "claim": (package, 0.85, ["alienvault_otx", "coreideas"], None),
+        "tag": ("otx_pulse", 0.6, ["alienvault_otx", "misp"], None),
+        "attack": ("otx_pulse", 0.6, ["alienvault_otx"], None),
     }
     _assert_checks_pass(raw_driver, judged=("19a", "19b"))
     _drop_technique(raw_driver, W, "T1566")
     _build(monkeypatch)
     assert labels() == {
-        "itmalware": (package, 0.85, ["coreideas"], None),
-        "itmalware2": ("misp_attribute_tag", 0.3, ["misp"], None),
-        "itmalware3": ("mitre_explicit", 0.95, [], "amber"),
+        "claim": (package, 0.85, ["coreideas"], None),
+        "tag": ("misp_attribute_tag", 0.3, ["misp"], None),
+        "attack": ("mitre_explicit", 0.95, [], "amber"),
     }
 
 
@@ -720,16 +725,16 @@ def test_a_galaxy_claim_takes_its_packages_label(client, raw_driver, monkeypatch
 
 @pytest.mark.parametrize("tlp", ["white", "amber"])
 def test_a_tag_of_an_otx_attribute_without_a_pulse_id(client, raw_driver, monkeypatch, tlp):
-    """An OTX attribute without a pulse id carries a technique tag: the link rests on the feed, not on a record. Alone and
-    beside a report, open or restricted, the checks accept it: 19b judges an open one, whose ``alienvault_otx`` in
-    ``sources`` no ref explains, by the fact."""
+    """An actor's OTX attribute without a pulse id carries a technique tag: the link rests on the feed, not on a record.
+    Alone and beside a report, open or restricted, the checks accept it: 19b judges an open one, whose
+    ``alienvault_otx`` in ``sources`` no ref explains, by the fact."""
     _reports(client, raw_driver, [W])
     _done(raw_driver, [W])
-    _state(raw_driver, W, "T1566")
-    _tag(raw_driver, "itmalware", "T1566", feed="alienvault_otx", tlp=tlp, event="77")
-    _tag(raw_driver, "itmalware2", "T1566", feed="alienvault_otx", tlp=tlp, event="78")
+    _state(raw_driver, W, "T1566", actor=True)
+    _tag(raw_driver, "T1566", feed="alienvault_otx", tlp=tlp, event="77")
+    _tag(raw_driver, "T1059", feed="alienvault_otx", tlp=tlp, event="78")
     _build(monkeypatch)
-    beside, alone = (_one(raw_driver, MAL_TECH, name=n, tid="T1566") for n in ("itmalware", "itmalware2"))
+    beside, alone = (_one(raw_driver, ACT_TECH, tid=tid) for tid in ("T1566", "T1059"))
     closed = tlp == "amber"
     assert (beside["sources"], beside["source_refs"]) == (["alienvault_otx"], [W])
     assert beside.get("restricted_refs") == (["amber|alienvault_otx"] if closed else None)
@@ -748,13 +753,14 @@ def test_a_report_raised_by_a_record_that_carries_its_ref_passes_the_checks(clie
     (``test_the_checks_find_each_defect_of_a_restricted_record``)."""
     _reports(client, raw_driver, [W])
     _done(raw_driver, [W])
+    link = (MAL_TECH, {"name": "itmalware", "tid": "T1566"}) if where == "malware" else (ACT_TECH, {"tid": "T1566"})
     if where == "malware":  # the malware's own OTX record of the pulse is amber
         _state(raw_driver, W, "T1566")
         _sourced_from(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", "alienvault_otx", [W], ["31"], "amber")
-    else:  # an amber tag of the pulse's attribute, no report link
-        _tag(raw_driver, "itmalware", "T1566", feed="alienvault_otx", tlp="amber", event="79", refs=[W])
+    else:  # an amber tag of the pulse's actor attribute, no report link
+        _tag(raw_driver, "T1566", feed="alienvault_otx", tlp="amber", event="79", ref=W)
     _build(monkeypatch)
-    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    r = _one(raw_driver, link[0], **link[1])
     assert (r["sources"], r["source_refs"], r["restricted_refs"]) == ([], [], [f"amber|{W}"])
     checks = _otx_checks(raw_driver)
     assert checks["19a"][0] is (True if where == "malware" else None), checks["19a"][1]
@@ -926,17 +932,17 @@ def test_18c_joins_a_restricted_ref_the_levels_map_does_not_hold(client, raw_dri
 
 def test_a_link_holds_every_statement_apart(client, raw_driver, monkeypatch):
     """A partner's open tag (no ref: its feed in ``sources``, its level in ``attribute_tlp``), an amber curated claim, a
-    white and an amber report state one pair: each is on the link at its own level, with its own event. A second build
-    writes nothing."""
+    white and an amber report state one pair of an actor: each is on the link at its own level, with its own event. A
+    second build writes nothing."""
     _reports(client, raw_driver, [W, A])
     _done(raw_driver, [W, A])
-    _tag(raw_driver, "itmalware", "T1566", event="61")
-    claim = {"p": "implements_technique", "o": "T1566", "id": "claim-1"}
-    _claims(client, "Malware", "itmalware", [claim], tlp="amber")
-    _state(raw_driver, W, "T1566", cited=["T1001"])
-    _state(raw_driver, A, "T1566", cited=["T1002"])
+    _tag(raw_driver, "T1566", event="61")
+    claim = {"p": "uses_technique", "o": "T1566", "id": "claim-1"}
+    _claims(client, "ThreatActor", "itactor", [claim], tlp="amber")
+    _state(raw_driver, W, "T1566", actor=True, cited=["T1001"])
+    _state(raw_driver, A, "T1566", actor=True, cited=["T1002"])
     _build(monkeypatch)
-    r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
+    r = _one(raw_driver, ACT_TECH, tid="T1566")
     assert (r["sources"], r["source_refs"]) == (["alienvault_otx", "misp"], [W])
     assert r["restricted_refs"] == sorted([f"amber|{A}", "amber|coreideas:claim-1"])
     assert (r["claim_tlps"], r["attribute_tlp"], r.get("tlp")) == (["amber|coreideas:claim-1"], "white", None)

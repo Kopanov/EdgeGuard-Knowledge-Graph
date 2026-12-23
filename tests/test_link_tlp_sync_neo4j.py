@@ -24,6 +24,7 @@ for _p in (TESTS.parent / "src", TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from build_rel_queries import assigned_queries  # noqa: E402
 from link_tlp_fixtures import (  # noqa: E402
     GREEN_OTX,
     WHITE_ICS,
@@ -40,6 +41,7 @@ from link_tlp_fixtures import (  # noqa: E402
 )
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
+import build_relationships  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
@@ -336,6 +338,47 @@ def test_a_white_galaxy_claim_and_an_amber_curated_claim_give_an_open_link(clien
     assert r.get("tlp") is None
     assert (r["match_type"], r["confidence_score"]) == ("coreideas_curated", 0.85)
     assert r["misp_event_ids"] == ["31"] and r["restricted_event_ids"] == ["31"]
+
+
+@pytest.mark.parametrize("stated_by", ["attack_step", "weaker_label"])
+def test_a_curated_claim_never_relabels_a_link_with_an_open_assertion(client, raw_driver, reports, stated_by):
+    """A link another source states openly keeps its label and confidence when a white or an amber curated claim reaches
+    it; the claim adds its provenance. The two open assertions: ATT&CK's, written by the build's own step
+    (``mitre_explicit`` 0.95), and one written by hand with a confidence below the claim's 0.85. No writer gives this
+    kind the second one; it tells the rule from the feed templates' rule (the stronger evidence sets the label)."""
+    if stated_by == "attack_step":
+        with raw_driver.session() as session:
+            session.run(
+                f"MATCH (a:ThreatActor:{LABEL} {{name: 'itactor'}}), (s:Source:{LABEL} {{source_id: 'mitre_attck'}}) "
+                "SET a.uses_malware = ['itmalware'] CREATE (a)-[:SOURCED_FROM {source: 'mitre_attck', tlp: 'white', "
+                "source_refs: ['mitre_attck:G0001'], misp_event_ids: ['21'], edgeguard_managed: true}]->(s)"
+            ).consume()
+        (outer,), (inner,) = assigned_queries("_q2b_outer"), assigned_queries("_q2b_inner")
+        levels = {"link_levels": reports.as_param()}
+        assert build_relationships._safe_run_batched(client, "it", outer, inner, {}, "uses_malware", params=levels)
+        feed, ref, event, label = "mitre_attck", "mitre_attck:G0001", "21", ("mitre_explicit", 0.95)
+    else:
+        feed, ref, event, label = "alienvault_otx", W, "11", ("otx_pulse", 0.6)
+        with raw_driver.session() as session:
+            session.run(
+                f"MATCH (a:ThreatActor:{LABEL} {{name: 'itactor'}}), (m:Malware:{LABEL} {{name: 'itmalware'}}) "
+                "CREATE (a)-[:USES_MALWARE {edgeguard_managed: true, match_type: $label, confidence_score: $confidence, "
+                "sources: [$feed], source_refs: [$ref], misp_event_ids: [$event]}]->(m)",
+                feed=feed,
+                ref=ref,
+                event=event,
+                label=label[0],
+                confidence=label[1],
+            ).consume()
+    before = _one(raw_driver, ACTOR_MALWARE)
+    assert ((before["match_type"], before["confidence_score"]), before["sources"]) == (label, [feed])
+    _write(client, [_claim("coreideas", "c5", "white"), _claim("coreideas", "c6", "amber")], reports)
+    r = _one(raw_driver, ACTOR_MALWARE)
+    assert (r["match_type"], r["confidence_score"]) == label
+    assert r["sources"] == sorted([feed, "coreideas"])
+    assert r["source_refs"] == sorted([ref, "coreideas:c5"]) and r["restricted_refs"] == ["amber|coreideas:c6"]
+    assert r["claim_tlps"] == sorted(["white|coreideas:c5", "amber|coreideas:c6"]) and r.get("tlp") is None
+    assert sorted(r["misp_event_ids"]) == sorted([event, "31"])
 
 
 def test_a_reimport_at_white_moves_the_claim_ref(client, raw_driver, reports):
