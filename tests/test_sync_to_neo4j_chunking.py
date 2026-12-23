@@ -121,8 +121,8 @@ def test_create_relationships_respects_rel_batch_size(monkeypatch):
     rels = [
         {
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": f"A{i}"},
+            "from_type": "Campaign",
+            "from_key": {"name": f"C{i}"},
             "to_type": "Technique",
             "to_key": {"mitre_id": f"T{i}"},
         }

@@ -80,24 +80,30 @@ def test_a_skipped_entry_is_counted_under_the_kind_s_type(spec):
     assert counted("other", "other") == other + 1
 
 
+REVOKED_SPECS = [lk.K13_SPEC, lk.K15_SPEC, lk.K16_SPEC]
+
+
+@pytest.mark.parametrize("spec", REVOKED_SPECS, ids=["K13", "K15", "K16"])
 class TestRevokedMap:
-    def test_the_params_are_the_map_s_technique_ids(self):
+    def test_the_params_are_the_map_s_technique_ids(self, spec):
         attack_revoked.reset_cache()
-        got = lk.read_k16_params(MagicMock())
-        assert set(got) == set(lk.K16_PARAMS) == {"revoked"}
+        got = spec.read_params(MagicMock())
+        assert set(got) == set(spec.params) == {"revoked"}
         assert got["revoked"] == dict(attack_revoked.load_revoked_ids().techniques) and got["revoked"]
 
     @pytest.mark.parametrize("text", [None, "{", "[]"], ids=["missing", "not-json", "not-a-map"])
-    def test_an_unreadable_map_fails_the_kind_and_says_so(self, map_file, caplog, text):
+    def test_an_unreadable_map_fails_the_kind_and_says_so(self, map_file, caplog, text, spec):
         if text is not None:
             map_file.write_text(text, encoding="utf-8")
         with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
-            lk.read_k16_params(MagicMock())
+            spec.read_params(MagicMock())
         (line,) = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
         assert line.startswith("[ATTACK-REVOKED-MAP]") and str(map_file) in line and "none is deleted" in line
+        assert f"the {spec.start} -> Technique links" in line
 
-    def test_the_other_two_kinds_need_no_map(self):
-        assert lk.K1_SPEC.read_params is None and lk.K2_SPEC.read_params is None
+
+def test_the_other_two_kinds_need_no_map():
+    assert lk.K1_SPEC.read_params is None and lk.K2_SPEC.read_params is None
 
 
 class TestSettleLookup:

@@ -340,7 +340,8 @@ class TestCuratedClaimFacts:
             ]
         )
         assert "records" not in item and "facts" not in item, "a curated subject writes no node and no record"
-        assert {r["source"] for r in rows if r.get("kind") == "C"} == {CURATED, CURATED_2}
+        # 2026-12-23: a technique claim is a fact only (the link compiler writes its link); the other claims keep a row
+        assert [(r["rel_type"], r["source"]) for r in rows if r.get("kind") == "C"] == [("USES_MALWARE", CURATED_2)]
 
     def test_a_claim_s_object_is_named_as_its_node_is_keyed(self, sync):
         item, _rows = self._item(sync, [{"p": "uses_malware", "o": "Family One", "id": "c1"}])
@@ -348,11 +349,9 @@ class TestCuratedClaimFacts:
 
     def test_the_claim_level_is_the_strictest_tag_of_attribute_and_event(self, sync):
         # review finding 22: the first tag found (the attribute's white) used to be the level
-        item, rows = self._item(
-            sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}], ("tlp:white",), ("tlp:amber",)
-        )
-        (fact,) = item["curated_facts"]["facts"]
-        assert fact["l"] == "amber"
+        claims = [{"p": "uses_technique", "o": "T1001", "id": "c1"}, {"p": "uses_malware", "o": "m", "id": "c2"}]
+        item, rows = self._item(sync, claims, ("tlp:white",), ("tlp:amber",))
+        assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber", "amber"]
         assert [r["tlp"] for r in rows if r.get("kind") == "C"] == ["amber"], "the L1 curated link row takes it too"
         assert rm._curated_claims_tlp([{"name": "tlp:amber"}], {"Tag": [{"name": "tlp:green"}]}) == "amber"
         assert rm._curated_claims_tlp([], {"Tag": []}) == rm._extract_tlp_tag([])
@@ -361,7 +360,7 @@ class TestCuratedClaimFacts:
         item, rows = self._item(
             sync,
             [
-                {"p": "uses_technique", "o": "T1595", "src": "other_intel", "id": "o1"},
+                {"p": "uses_malware", "o": "family-one", "src": "other_intel", "id": "o1"},
                 {"p": "uses_technique", "o": "T1001"},
             ],
         )

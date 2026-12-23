@@ -99,25 +99,23 @@ def _rel_client(fail_when: str):
     return client, calls
 
 
-def _actor_employs(i: int) -> dict:
+def _campaign_employs(i: int) -> dict:
     return {
         "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "ThreatActor",
-        "from_key": {"name": f"APT-{i}"},
+        "from_type": "Campaign",
+        "from_key": {"name": f"Operation-{i}"},
         "to_type": "Technique",
         "to_key": {"mitre_id": f"T{1000 + i}"},
     }
 
 
-def _implements(i: int) -> dict:
-    """2026-12-19 (S2c): a malware technique row (the batch writer has no ATTRIBUTED_TO group any more; the link
-    compiler writes that link)."""
+def _targets(i: int) -> dict:
     return {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Malware",
-        "from_key": {"name": f"Family-{i}"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": f"T{2000 + i}"},
+        "rel_type": "TARGETS",
+        "from_type": "Indicator",
+        "from_key": {"value": f"203.0.113.{i}", "indicator_type": "ipv4"},
+        "to_type": "Sector",
+        "to_key": {"name": "energy"},
     }
 
 
@@ -259,8 +257,8 @@ def test_single_item_merge_exception_returns_false_and_counts_one_error():
 
 
 def test_permanently_failed_relationship_rows_are_returned_as_failed():
-    client, calls = _rel_client("IMPLEMENTS_TECHNIQUE")
-    rels = [_actor_employs(1), _actor_employs(2), _implements(1), _implements(2), _implements(3)]
+    client, calls = _rel_client("[r:TARGETS]")
+    rels = [_campaign_employs(1), _campaign_employs(2), _targets(1), _targets(2), _targets(3)]
     result = client.create_misp_relationships_batch(rels, source_id="misp")
     assert isinstance(result, RelationshipBatchResult)
     assert result == 2, "written rows keep the int semantics"
@@ -271,7 +269,7 @@ def test_permanently_failed_relationship_rows_are_returned_as_failed():
 
 def test_fully_successful_relationship_batch_reports_zero_failed():
     client, _calls = _rel_client("no-query-matches-this")
-    rels = [_actor_employs(1), _implements(1)]
+    rels = [_campaign_employs(1), _targets(1)]
     result = client.create_misp_relationships_batch(rels, source_id="misp")
     assert result == 2
     assert result.failed == 0
@@ -285,7 +283,7 @@ def test_sync_records_relationships_failed_with_a_warning(monkeypatch, caplog):
     )
     sync = rm.MISPToNeo4jSync(neo4j_client=neo)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
-        created = sync._create_relationships([_actor_employs(i) for i in range(5)], "misp")
+        created = sync._create_relationships([_campaign_employs(i) for i in range(5)], "misp")
     assert created == 3, "two chunks (3 + 2 rows), one failed row each"
     assert sync.stats["relationships_failed"] == 2
     assert any(
@@ -301,7 +299,7 @@ def test_plain_int_batch_results_record_no_relationship_failures(monkeypatch, ca
     neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: len(chunk)
     sync = rm.MISPToNeo4jSync(neo4j_client=neo)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
-        assert sync._create_relationships([_actor_employs(i) for i in range(5)], "misp") == 5
+        assert sync._create_relationships([_campaign_employs(i) for i in range(5)], "misp") == 5
     assert sync.stats["relationships_failed"] == 0
     assert not any("[REL-ROWS-FAILED]" in r.getMessage() for r in caplog.records)
 

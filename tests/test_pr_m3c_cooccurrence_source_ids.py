@@ -88,7 +88,7 @@ class TestBuildRelationshipsAccumulatesProvenance:
         pre-overwrite site no longer exists, so nothing in this file may
         MERGE an INDICATES edge stamped ``misp_cooccurrence``. Report-scoped
         INDICATES edges now come from the MISP→Neo4j sync (``otx_pulse``);
-        the reported-technique queries 5b / 6b took Q4's place."""
+        the technique ids of a report reach its actors and families through the link compiler."""
         assert "_q4_inner" not in source, "Q4 co-occurrence inner query must stay removed"
         assert "_q4_outer" not in source, "Q4 co-occurrence outer query must stay removed"
         # Scan the executable Cypher (string constants assigned to ``*_inner``
@@ -107,8 +107,7 @@ class TestBuildRelationshipsAccumulatesProvenance:
                     c.value for c in ast.walk(node.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)
                 )
                 assert "misp_cooccurrence" not in body, f"{tgt.id} must not stamp misp_cooccurrence"
-        assert '"employs_technique_reported"' in source, "5b (ThreatActor reported_techniques) must exist"
-        assert '"malware_implements_technique_reported"' in source, "6b (Malware reported_techniques) must exist"
+        assert "_compile_kinds_step(client, link_levels, stats)" in source, "the link compiler's step must exist"
 
     def test_q9_malware_family_accumulates_provenance(self, source: str) -> None:
         """Q9 (the overwrite site this file was written for) can no longer erase anything:

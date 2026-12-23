@@ -944,82 +944,41 @@ class TestBuildRelationshipsSource:
         text = _BUILD_REL.read_text()
         assert "_compile_kinds_step(client, link_levels, stats)" in text
 
-    def test_5b_actor_techniques_from_the_report_links(self):
-        """2026-11-30 (build spec L2-3): 5b links an actor and a technique one OTX report names, from the report
-        links; ``otx_pulse`` 0.6 under the open-view rule (the full contract: ``tests/test_otx_technique_links.py``)."""
-        bodies = [body for name, _, body in _inner_queries() if name == "_q5b_inner"]
-        assert len(bodies) == 1
-        body = bodies[0]
-        assert "MATCH (n)<-[_rs:REPORTS_ACTOR]-(rp:ThreatReport)-[rt:REPORTS_TECHNIQUE]->(t)" in body
-        assert "MERGE (n)-[r:EMPLOYS_TECHNIQUE]->(t)" in body
-        assert "reported_techniques" not in body
-        assert 'coalesce("otx_pulse", _old_match_type)' in body and "coalesce(0.6, _old_confidence)" in body
-        assert "r.edgeguard_managed = true" in body
-        assert "r.updated_at = datetime()" in body
-        text = _BUILD_REL.read_text()
-        assert '"employs_technique_reported"' in text
-        assert re.search(r"\[LINK\] 5b/\d+", text)
-
-    def test_6b_malware_techniques_from_the_report_links(self):
-        bodies = [body for name, _, body in _inner_queries() if name == "_q6b_inner"]
-        assert len(bodies) == 1
-        body = bodies[0]
-        assert "MATCH (n)<-[_rs:REPORTS_MALWARE]-(rp:ThreatReport)-[rt:REPORTS_TECHNIQUE]->(t)" in body
-        assert "MERGE (n)-[r:IMPLEMENTS_TECHNIQUE]->(t)" in body
-        assert "reported_techniques" not in body
-        assert 'coalesce("otx_pulse", _old_match_type)' in body and "coalesce(0.6, _old_confidence)" in body
-        assert "r.edgeguard_managed = true" in body
-        text = _BUILD_REL.read_text()
-        assert '"malware_implements_technique_reported"' in text
-        assert re.search(r"\[LINK\] 6b/\d+", text)
+    def test_no_build_statement_merges_a_technique_link_of_an_actor_or_malware(self):
+        """2026-12-23: steps 5, 5b, 6 and 6b are gone; the link compiler writes these links (step 2d)."""
+        for rel_type in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
+            assert [name for name, _, body in _inner_queries() if f"[r:{rel_type}]" in body] == []
 
     def test_8_indicator_attack_ids_has_the_confidence_of_the_other_pulse_level_links(self):
         """The ATT&CK ids an OTX pulse lists are one report's association, whichever node they reach:
-        ``USES_TECHNIQUE`` from the pulse's indicators (step 8) is created at 0.6, as are 5b / 6b from
-        the same ids on the pulse's actors and families, and keeps its own evidence label."""
+        ``USES_TECHNIQUE`` from the pulse's indicators (step 8) is created at 0.6, as are the compiled links of
+        the pulse's actors and families to them, and keeps its own evidence label."""
         from build_rel_queries import assigned_query
 
         q8 = assigned_query("_q8_inner")
         assert "MERGE (i)-[r:USES_TECHNIQUE]->(t)" in q8
         assert 'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_attack_ids"' in q8
         assert "0.85" not in q8
-        reported = [body for name, _, body in _inner_queries() if name in ("_q5b_inner", "_q6b_inner")]
-        assert len(reported) == 2 and all("coalesce(0.6, _old_confidence)" in body for body in reported)
+        import link_kinds
 
-    def test_reported_queries_run_after_their_mitre_explicit_sibling(self):
-        """ON CREATE semantics: a pair MITRE also asserts must keep the
-        ``mitre_explicit`` / 0.95 stamp, so Q5 must run before 5b and Q6 before 6b."""
-        text = _BUILD_REL.read_text()
-        order = [re.search(rf"\[LINK\] {re.escape(step)}/\d+ ", text) for step in ("5", "5b", "6", "6b", "7a")]
-        assert all(order), order
-        order = [m.start() for m in order]
-        assert order == sorted(order)
-
-    def test_5b_6b_skip_queries_count_the_reports_unresolved_techniques(self):
-        """2026-11-30: the report links already end at the successor of a revoked id; the ``[SKIP]`` count of 5b and
-        6b is the technique ids their OTX reports name that resolve to no Technique node (informational)."""
-        from build_rel_queries import assigned_query
-
-        for var, label in (("_q5b_skip", "ThreatActor"), ("_q6b_skip", "Malware")):
-            block = assigned_query(var)
-            assert f"MATCH (:{label})<-[_sr:" in block
-            assert "sum(coalesce(rp.unresolved_techniques, 0)) AS c" in block
-            assert "reported_techniques" not in block and "$revoked" not in block
+        for spec in (link_kinds.K13_SPEC, link_kinds.K15_SPEC):
+            (join,) = [g for g in spec.generators if g.gid == "report_join"]
+            assert 'label: "otx_pulse", conf: 0.6' in join.body
 
     def test_every_link_inner_query_sets_edgeguard_managed(self):
         text = _BUILD_REL.read_text()
         steps = re.findall(r"\[LINK\] (\w+)/\d+", text)
         assert steps, "no [LINK] step banners found"
-        assert "4" not in steps and {"5b", "6b"} <= set(steps)
+        assert "4" not in steps
         # 2026-11-02: step 2 keeps its banner and runs no query (no writer produces Malware.attributed_to)
         steps.remove("2")
         # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
         # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
         steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
-        # 2026-12-23: so do the one of steps 1 and 1b and that of step 10.
-        for step in ("9", "1", "10"):
+        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 5, 5b, 6 and 6b and that of step 10.
+        for step in ("9", "1", "5", "10"):
             steps.remove(step)
-        assert not {"9b", "1b"} & set(steps)
+        assert not {"9b", "1b", "5b", "6", "6b"} & set(steps)
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]
         assert len(merges) == len(steps), (
             f"{len(steps)} [LINK] steps but {len(merges)} MERGE inner queries — "
@@ -1034,16 +993,14 @@ class TestBuildRelationshipsSource:
 # ===========================================================================
 
 
-# 2026-12-19 (S2c): the sync's writer has no template for INDICATES Indicator->Malware or ATTRIBUTED_TO
-# Malware->ThreatActor any more (the link compiler writes them); the set clause is pinned on two report-scoped kinds it
-# still writes.
-def _implements_rel(**overrides):
+# The set clause is pinned on two kinds the sync's writer still writes (the link compiler writes the report-scoped ones).
+def _targets_rel(**overrides):
     rel = {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Malware",
-        "from_key": {"name": "emotet"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1059"},
+        "rel_type": "TARGETS",
+        "from_type": "Indicator",
+        "from_key": {"value": "203.0.113.9", "indicator_type": "ipv4"},
+        "to_type": "Sector",
+        "to_key": {"name": "energy"},
         "confidence": 0.6,
         "match_type": "otx_pulse",
         "report_id": "pulse-1",
@@ -1058,8 +1015,8 @@ def _implements_rel(**overrides):
 def _employs_rel(**overrides):
     rel = {
         "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "ta542"},
+        "from_type": "Campaign",
+        "from_key": {"name": "operation one"},
         "to_type": "Technique",
         "to_key": {"mitre_id": "T1059"},
         "confidence": 0.6,
@@ -1083,7 +1040,7 @@ class TestBatchRelationshipSetClause:
     def test_set_clause_writes_ownership_match_type_and_provenance(self):
         import relationship_provenance as rp
 
-        for query, _rows in self._run([_implements_rel(), _employs_rel()]):
+        for query, _rows in self._run([_targets_rel(), _employs_rel()]):
             assert "r.edgeguard_managed = true" in query
             # 2026-11-29 (``link_tlp``): the label follows the stronger evidence under the open-view rule.
             assert (
@@ -1099,11 +1056,11 @@ class TestBatchRelationshipSetClause:
             assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
             assert "r.source_id" not in query and "r.report_ids" not in query
 
-    def test_implements_rows_carry_match_type_and_report_id(self):
-        rows = [r for q, rows in self._run([_implements_rel()]) if "[r:IMPLEMENTS_TECHNIQUE]" in q for r in rows]
+    def test_targets_rows_carry_match_type_and_report_id(self):
+        rows = [r for q, rows in self._run([_targets_rel()]) if "[r:TARGETS]" in q for r in rows]
         assert len(rows) == 1
         row = rows[0]
-        assert row["entity"] == "emotet" and row["mitre_id"] == "T1059"
+        assert row["value"] == "203.0.113.9" and row["sector"] == "energy"
         assert row["source"] == "alienvault_otx"
         assert row["source_refs"] == ["alienvault_otx:pulse-1"]
         assert row["confidence"] == 0.6
@@ -1115,16 +1072,16 @@ class TestBatchRelationshipSetClause:
         rows = [r for q, rows in self._run([_employs_rel()]) if "[r:EMPLOYS_TECHNIQUE]" in q for r in rows]
         assert len(rows) == 1
         row = rows[0]
-        assert row["actor"] == "ta542" and row["mitre_id"] == "T1059"
+        assert row["campaign"] == "operation one" and row["mitre_id"] == "T1059"
         assert row["match_type"] == "otx_pulse"
         assert row["source"] == "alienvault_otx" and row["source_refs"] == ["alienvault_otx:pulse-1"]
 
     def test_missing_match_type_and_blank_refs_are_dropped(self):
-        rel = _implements_rel()
+        rel = _targets_rel()
         del rel["match_type"]
         del rel["source"]
         rel["source_refs"] = ["   ", None]
-        rows = [r for q, rows in self._run([rel], source_id="misp") if "[r:IMPLEMENTS_TECHNIQUE]" in q for r in rows]
+        rows = [r for q, rows in self._run([rel], source_id="misp") if "[r:TARGETS]" in q for r in rows]
         assert rows[0]["match_type"] is None, "coalesce(row.match_type, r.match_type) must then keep the old value"
         assert rows[0]["source_refs"] == [], "blank record ids must not be appended to r.source_refs"
         assert rows[0]["source"] == "misp", "a row without a feed falls back to the batch's source id"

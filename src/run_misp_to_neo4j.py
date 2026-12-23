@@ -1134,8 +1134,6 @@ def _curated_claim_rows(
                 "source": source,
                 "source_refs": [ref] if ref else [],
                 "misp_event_id": evt_id,
-                # exact canonical names on both ends — never alias matching (see the writer)
-                "exact_names": True,
                 "tlp": tlp or None,
                 # 2026-11-29: a curated claim (``link_tlp``): its level goes to the link's ``claim_tlps``
                 "kind": "C",

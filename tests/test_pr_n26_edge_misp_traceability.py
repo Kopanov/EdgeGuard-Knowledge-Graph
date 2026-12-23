@@ -152,8 +152,8 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
         INDICATES query whose ``[eid]`` wire-up PR-N26 pinned — was removed
         (ResilMesh conformance finding F1). There is no ``_q4_inner`` to
         wire any more, and no inner query may iterate ``eid IN
-        m.misp_event_ids`` to MERGE INDICATES. The reported-technique
-        queries 5b / 6b took its slot."""
+        m.misp_event_ids`` to MERGE INDICATES. The link compiler writes INDICATES
+        and the technique links a report states."""
         tree = ast.parse(_BUILD_RELATIONSHIPS.read_text())
         assigned = {
             tgt.id
@@ -166,7 +166,7 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
         assert "_q4_outer" not in assigned, "Q4 outer query must stay removed"
         text = _BUILD_RELATIONSHIPS.read_text()
         assert "eid IN i.misp_event_ids" not in text, "no event-id co-occurrence join may remain"
-        assert _link(text, "5b") >= 0 and _link(text, "6b") >= 0, "5b / 6b must have replaced Q4"
+        assert "_compile_kinds_step(client, link_levels, stats)" in text, "the link compiler's step must exist"
 
     def test_q7a_targets_propagates_indicator_events(self):
         body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q7a_inner")

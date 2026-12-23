@@ -52,7 +52,9 @@ class TestBuildSteps:
     def test_the_step_total_is_twenty(self):
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 19, "one line for 1 and 1b, one for 9 and 9b"
+        assert {t for _, t in banners} == {"20"} and len(banners) == 15, (
+            "one line for 1 and 1b, one for 5, 5b, 6 and 6b, one for 9 and 9b"
+        )
         assert "failures=%d/20" in text
 
 

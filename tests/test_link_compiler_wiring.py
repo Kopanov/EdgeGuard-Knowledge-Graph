@@ -130,15 +130,14 @@ class TestS26TheSyncWritesNoCompiledKind:
 
 
 ZONE_KIND = ("TARGETS", "Indicator", "Sector")
-TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique")
+TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "Campaign", "Technique")
 
 
 class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
     """2026-12-22: the sync stops writing a kind the compiler takes at the entry of ``_create_relationships``, before
     any branch, when its rows carry the kind's own labels (all but the two kinds of the last test). The rows are the
-    sync's own: the zone rows of an event's items
-    (``_build_cross_item_relationships``, which no per-attribute filter sees) and an actor's technique tag row (which
-    the writer's own guard does not see: its technique branch comes first)."""
+    sync's own: the zone rows of an event's items (``_build_cross_item_relationships``, which no per-attribute filter
+    sees) and a campaign's technique row. An actor's technique tag is a fact since 2026-12-23 and gives no row."""
 
     @pytest.fixture
     def sync(self, monkeypatch):
@@ -181,10 +180,21 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
             "id": "1",
             "Tag": [{"name": "tlp:white"}, {"name": 'misp-galaxy:mitre-attack-pattern="Phishing - T1566"'}],
         }
-        _item, technique = sync.parse_attribute(actor, event)
+        item, rows = sync.parse_attribute(actor, event)
         assert [r["rel_type"] for r in zone] == ["TARGETS", "TARGETS", "AFFECTS"]
-        assert [(r["rel_type"], r["from_type"], r["to_type"]) for r in technique] == [TECHNIQUE_KIND]
-        return {"zone": zone, "technique": technique}
+        assert rows == [] and [(f["t"], f["to"], f["k"]) for f in item["facts"]] == [
+            ("EMPLOYS_TECHNIQUE", "Technique", "T1566")
+        ]
+        technique = {
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "Campaign",
+            "from_key": {"name": "operation one"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1566"},
+            "confidence": 0.3,
+            "match_type": "misp_attribute_tag",
+        }
+        return {"zone": zone, "technique": [technique]}
 
     def test_with_todays_kinds_every_row_is_sent_and_nothing_is_said(self, sync, caplog):
         rows = self._rows(sync)
@@ -206,7 +216,7 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
         lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[REL-COMPILED-KIND]")]
         assert lines == [
             "[REL-COMPILED-KIND] TARGETS:Indicator->Sector: 2 rows not sent (the link compiler writes this kind)",
-            "[REL-COMPILED-KIND] EMPLOYS_TECHNIQUE:ThreatActor->Technique: 1 rows not sent (the link compiler writes "
+            "[REL-COMPILED-KIND] EMPLOYS_TECHNIQUE:Campaign->Technique: 1 rows not sent (the link compiler writes "
             "this kind)",
         ]
 

@@ -274,8 +274,8 @@ class TestWriters:
         rows = [
             {
                 "rel_type": "EMPLOYS_TECHNIQUE",
-                "from_type": "ThreatActor",
-                "from_key": {"name": "apt28"},
+                "from_type": "Campaign",
+                "from_key": {"name": "operation one"},
                 "to_type": "Technique",
                 "to_key": {"mitre_id": "T1059"},
                 "source": "otx",
@@ -367,47 +367,26 @@ class TestWriters:
 class TestBuildSteps:
     def test_every_step_writes_all_three_lists(self, monkeypatch):
         steps = _render_build_steps(monkeypatch)
-        # 19: step 2 (Malware.attributed_to, which no writer produces) runs no query (2026-11-02); 16 since
-        # 2026-12-19 (S2c): steps 2d, 9 and 9b are compiled by the link compiler (no APOC statement); 13 since
-        # 2026-12-23: so are steps 1, 1b and 10.
-        assert len(steps) == 13
-        # 2026-11-30 (build spec L2): steps 5, 5b, 6 and 6b keep their open and restricted assertions apart
-        # (``split_prov_set``); the other steps still accumulate (``prov_set``) until L3.
-        split = {
-            "ThreatActor → Technique (ATT&CK explicit)",
-            "ThreatActor → Technique (reported)",
-            "Malware → Technique (MITRE explicit)",
-            "Malware → Technique (reported)",
-        }
-        assert split <= {label for label, _o, _i in steps}
+        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b
+        # and 10 are compiled by the link compiler (no APOC statement).
+        assert len(steps) == 9
         for label, _outer, inner in steps:
-            if label in split:
-                assert rp.split_prov_set("r") in inner, label
-                assert ".sources = apoc.coll.toSet(" not in inner, label
-            else:
-                assert ".sources = apoc.coll.toSet(" in inner, label
-                assert ".source_refs = apoc.coll.toSet(" in inner, label
-                assert ".misp_event_ids = apoc.coll.toSet(" in inner, label
+            assert ".sources = apoc.coll.toSet(" in inner, label
+            assert ".source_refs = apoc.coll.toSet(" in inner, label
+            assert ".misp_event_ids = apoc.coll.toSet(" in inner, label
             assert "source_id =" not in inner and "source_ids" not in inner, label
             assert "'" not in inner, f"{label}: inner queries run inside single quotes in apoc.periodic.iterate"
 
     def test_steps_name_the_feed_that_asserts_them(self, monkeypatch):
         steps = {label: inner for label, _o, inner in _render_build_steps(monkeypatch)}
-        mitre = [
-            k
-            for k in steps
-            if "MITRE explicit" in k or "ATT&CK explicit" in k or "USES_MALWARE" in k or "USES_TOOL" in k
-        ]
-        otx = [k for k in steps if "reported" in k or "attack_ids" in k or "same pulse" in k]
-        # The same-pulse steps 2d and 9b, the family step 9 and ATT&CK's steps 1, 1b and 10 are the link compiler's.
-        assert len(mitre) == 4 and len(otx) == 3, (mitre, otx)
+        mitre = [k for k in steps if "USES_MALWARE" in k or "USES_TOOL" in k]
+        otx = [k for k in steps if "attack_ids" in k]
+        # The same-pulse, family, reported and ATT&CK technique links are the link compiler's.
+        assert len(mitre) == 2 and len(otx) == 1, (mitre, otx)
+        assert not [k for k in steps if "reported" in k or "explicit" in k or "same pulse" in k]
         for k in mitre:
             assert '["mitre_attck"] AS _feeds' in steps[k], k
         for k in otx:
-            if "reported" in k:
-                # 2026-11-30: 5b and 6b name OTX through their stating reports, one R assertion per report
-                assert '{feed: "alienvault_otx", refs: [_c.ref]' in steps[k], k
-                continue
             assert '["alienvault_otx"]' in steps[k] and "AS _feeds" in steps[k], k
         for k in ("Indicator → Vulnerability (EXPLOITS)", "Indicator → CVE (EXPLOITS)"):
             assert "i.source" in steps[k], k

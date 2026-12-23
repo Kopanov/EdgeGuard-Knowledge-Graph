@@ -69,8 +69,6 @@ CREATE (i)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_
 
 # The edge each technique step writes, from the node the fixture gives it.
 LINKS = {
-    "ThreatActor → Technique (ATT&CK explicit)": ("ThreatActor", "EMPLOYS_TECHNIQUE"),
-    "Malware → Technique (MITRE explicit)": ("Malware", "IMPLEMENTS_TECHNIQUE"),
     "Indicator → Technique (attack_ids)": ("Indicator", "USES_TECHNIQUE"),
 }
 

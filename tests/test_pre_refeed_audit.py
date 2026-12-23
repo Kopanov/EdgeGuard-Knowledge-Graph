@@ -310,21 +310,17 @@ class TestBuildRelationshipsWiring:
             patch.object(br, "query_pause", lambda: None),
         ):
             nc.return_value.connect.return_value = True
-            # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-            nc.return_value.run.return_value = [
-                {"c": 0, **dict.fromkeys(br._REMOVAL_COUNT_KEYS + br._NODE_LIST_COUNT_KEYS, 0)}
-            ]
+            nc.return_value.run.return_value = [{"c": 0, **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0)}]
             ok = br.build_relationships()
         return ok, calls
 
     def test_twenty_distinct_steps_in_order_with_skip_queries_where_designed(self):
-        # 2026-11-02: step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no
-        # query, so 19 of the 20 numbered steps call the batch runner.
-        # 13 batched steps and the link compiler's step at step 2d's slot (2026-12-23: with steps 1, 1b and 10).
+        # Step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no query; 9 batched steps and
+        # the link compiler's step at step 2d's slot, which stands for steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b and 10.
         ok, calls = self._run()
         assert ok is not False
         keys = [k for _, k, _ in calls]
-        assert len(calls) == 14 and len(set(keys)) == 14, keys
+        assert len(calls) == 10 and len(set(keys)) == 10, keys
         assert "attributed_to" not in keys
         assert keys[:3] == [
             "uses_malware",
@@ -333,6 +329,7 @@ class TestBuildRelationshipsWiring:
         ], keys[:3]
         assert not {"indicates_family", "indicates_pulse", "attributed_to_pulse"} & set(keys)
         assert not {"in_tactic", "subtechnique_of", "tool_implements_technique"} & set(keys)
+        assert not [k for k in keys if "employs_technique" in k or "implements_technique" in k]
         skip = {k: s for _, k, s in calls}
         assert skip["uses_malware"] and skip["uses_tool"], "R6 steps skip when no claim is pending"
         # 2026-10-16: the sector steps count the node sectors no feed gave

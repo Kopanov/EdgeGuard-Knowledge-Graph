@@ -11,8 +11,8 @@
 * The sector-label count is logged once, by ``apply_sector_labels``, under what it counts.
 
 The AFFECTS rows are three CISA ICS links of the 730-day graph (event 69, ``advisory_sector``); the
-EMPLOYS_TECHNIQUE rows (2026-12-19, S2c: in place of the OTX same-pulse INDICATES rows, which the link compiler
-writes now) two actor-technique links and one to a technique the graph lacks; their values are illustrative. The
+EMPLOYS_TECHNIQUE rows (the links the batch writer still writes from a Campaign) two technique links and one to a
+technique the graph lacks; their values are illustrative. The
 EXPLOITS row is an indicator's own CVE tag (``cve_tag``) in the shape ``_build_cross_item_relationships``
 builds it; its values are illustrative (the count does not depend on them).
 """
@@ -42,12 +42,12 @@ _AFFECTS = [
     ("CVE-2026-8479", "energy", "cisa_ics:ICSA-26-155-04"),
     ("CVE-2026-53148", "energy", "cisa_ics:ICSA-26-295-16"),
 ]
-# (actor, technique, pulse ref) of two EMPLOYS_TECHNIQUE rows (OTX event 55), and one row whose technique is not in
+# (campaign, technique, pulse ref) of two EMPLOYS_TECHNIQUE rows (OTX event 55), and one row whose technique is not in
 # the graph.
 _EMPLOYS = [
-    ("wizard spider", "T1059", "alienvault_otx:67502c40a650db434a39ed47"),
-    ("wizard spider", "T1566", "alienvault_otx:6a6120390f602b6ee56739c3"),
-    ("wizard spider", "T9999", "alienvault_otx:6a6120390f602b6ee56739c3"),
+    ("operation one", "T1059", "alienvault_otx:67502c40a650db434a39ed47"),
+    ("operation one", "T1566", "alienvault_otx:6a6120390f602b6ee56739c3"),
+    ("operation one", "T9999", "alienvault_otx:6a6120390f602b6ee56739c3"),
 ]
 
 
@@ -70,7 +70,7 @@ def _definitions() -> List[Dict]:
     employs = [
         {
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
+            "from_type": "Campaign",
             "from_key": {"name": value},
             "to_type": "Technique",
             "to_key": {"mitre_id": family},
@@ -108,8 +108,8 @@ def _group(query: str) -> str:
         return "AFFECTS_vulnerability" if "MATCH (v:Vulnerability" in query else "AFFECTS_cve"
     if "MATCH (i:Indicator" in query and "[r:EXPLOITS]" in query:
         return "EXPLOITS_vulnerability" if "MATCH (v:Vulnerability" in query else "EXPLOITS_cve"
-    if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (a:ThreatActor)" in query:
-        return "EMPLOYS_actor"
+    if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (c:Campaign)" in query:
+        return "EMPLOYS_campaign"
     return "other"
 
 
@@ -118,7 +118,7 @@ def _group(query: str) -> str:
 _CREATED = {
     "AFFECTS_vulnerability": 0,
     "AFFECTS_cve": 3,
-    "EMPLOYS_actor": 2,
+    "EMPLOYS_campaign": 2,
     "EXPLOITS_vulnerability": 0,
     "EXPLOITS_cve": 1,
 }
@@ -161,7 +161,7 @@ def _no_pause(monkeypatch):
 def test_replayed_rows_count_once_and_created_comes_from_the_counters():
     session = _Session()
     result = _client(session).create_misp_relationships_batch(_definitions(), source_id="misp")
-    assert session.groups == ["EMPLOYS_actor", "AFFECTS_vulnerability", "AFFECTS_cve"]
+    assert session.groups == ["EMPLOYS_campaign", "AFFECTS_vulnerability", "AFFECTS_cve"]
     # 3 AFFECTS rows once (they counted 6) and 3 EMPLOYS_TECHNIQUE rows; 5 relationships created.
     assert (int(result), result.failed, result.created) == (6, 0, 5)
 
@@ -187,7 +187,7 @@ def test_an_indicator_exploits_row_counts_once():
     session = _Session()
     result = _client(session).create_misp_relationships_batch(_with_exploits(), source_id="misp")
     assert session.groups == [
-        "EMPLOYS_actor",
+        "EMPLOYS_campaign",
         "AFFECTS_vulnerability",
         "AFFECTS_cve",
         "EXPLOITS_vulnerability",

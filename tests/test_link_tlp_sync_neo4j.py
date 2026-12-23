@@ -358,7 +358,6 @@ def _claim(ref_source, claim_id, tlp, package="coreideas", rel_type="EMPLOYS_TEC
         "source": ref_source,
         "source_refs": [ref] if ref else [],
         "misp_event_id": event,
-        "exact_names": True,
         "tlp": tlp,
         "kind": "C",
         "cited_ids": [],

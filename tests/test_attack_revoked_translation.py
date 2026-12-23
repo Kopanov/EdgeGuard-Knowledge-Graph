@@ -44,7 +44,6 @@ import attack_revoked  # noqa: E402
 import build_relationships  # noqa: E402
 import sector_evidence  # noqa: E402
 import stix_exporter  # noqa: E402
-from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
 
 # Revoked in ATT&CK, with the successor the committed map names.
@@ -121,11 +120,10 @@ def _full_technique_queries() -> List[Tuple[str, str, str]]:
 
 class TestBuildRelationships:
     def test_every_technique_match_translates_its_id_first(self):
-        # 2026-11-30 (build spec L2-3): steps 5b and 6b read the report links, which already end at the successor
-        # (``report_links._techniques``); they match no Technique by an id. Steps 5, 6 and 8 and their counts do;
-        # 2026-12-23: steps 1b and 10 are the link compiler's (``test_link_kinds_attack.py``).
+        # Step 8 and its count; 2026-12-23: the technique links of an actor, a malware and a tool are the link
+        # compiler's (``test_link_kinds_attack.py``).
         sites = _technique_sites()
-        assert len(sites) == 6, [(n, v) for n, v, _ in sites]
+        assert len(sites) == 2, [(n, v) for n, v, _ in sites]
         for name, var, before in sites:
             # toString: a map lookup by a number raises and would fail the whole batch. 2026-11-02: the
             # UNWIND variable is ``_cited`` and the translated id gets its own name, so a subquery in the
@@ -138,11 +136,7 @@ class TestBuildRelationships:
                 assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}" in before, (
                     f"{name}: the cited id is not kept"
                 )
-        assert sorted(n for n, _v, _b in sites if n.endswith("_skip")) == [
-            "_q5_skip",
-            "_q6_skip",
-            "_q8_skip",
-        ], "the three orphan counts are among the 6"
+        assert [n for n, _v, _b in sites if n.endswith("_skip")] == ["_q8_skip"], "the orphan count is one of the two"
 
     @staticmethod
     def _run_build(monkeypatch) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
@@ -176,9 +170,7 @@ class TestBuildRelationships:
                 calls.append((query, parameters))
                 if "apoc.periodic.iterate" in query:
                     return [dict(apoc_row)]
-                # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-                keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
-                return [{"c": 0, "count": 0, **dict.fromkeys(keys, 0)}]
+                return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._NODE_LIST_COUNT_KEYS, 0)}]
 
         monkeypatch.setattr(build_relationships, "Neo4jClient", _Client)
         monkeypatch.setattr(build_relationships, "query_pause", lambda: None)
@@ -193,50 +185,36 @@ class TestBuildRelationships:
         assert expected["revoked"]["T1086"] == "T1059.001"
         iterate = [(q, p) for q, p in calls if "apoc.periodic.iterate" in q]
         technique_steps = [(q, p) for q, p in iterate if ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 3
+        assert len(technique_steps) == 1
         assert all(p == {"iterate_params": expected} for _q, p in technique_steps)
         # Other steps take no map. Steps 9, 9b and 2d took the family and attribution parameters until 2026-12-19;
         # since S2c they are the link compiler's K5 and K6, which read those values themselves (not run here: the
         # fake client has no strict reads).
-        from build_rel_queries import assigned_query
-
         others = [(q, p) for q, p in iterate if ":Technique {mitre_id:" not in q]
         assert all(p is not None and p["iterate_params"]["link_levels"] == {} for _q, p in others)
         others = [
             (q, {"iterate_params": {k: v for k, v in p["iterate_params"].items() if k != "link_levels"}})
             for q, p in others
         ]
-        reported = [assigned_query(n) for n in ("_q5b_inner", "_q6b_inner")]
-        seen = {"sector": 0, "reported": 0, "plain": 0}
+        seen = {"sector": 0, "plain": 0}
         sector_params = [{"iterate_params": sector_evidence.cypher_params(t)} for t in ("AFFECTS", "TARGETS")]
-        for q, p in others:
-            if any(r in q for r in reported):
-                # 2026-11-30: steps 5b and 6b take the levels map only
-                seen["reported"] += 1
-                assert p == {"iterate_params": {}}, "steps 5b and 6b"
-            elif p["iterate_params"] == {}:
+        for _q, p in others:
+            if p["iterate_params"] == {}:
                 seen["plain"] += 1
             else:
                 # 2026-10-16: steps 7a-7d take the sector evidence table, not the map
                 seen["sector"] += 1
                 assert p in sector_params, "sector step"
-        assert seen == {"sector": 4, "reported": 2, "plain": 4}, seen
+        assert seen == {"sector": 4, "plain": 4}, seen
         counts = [(q, p) for q, p in calls if "apoc.periodic.iterate" not in q and "$revoked" in q]
-        assert len(counts) == 3 and all(p == expected for _q, p in counts)
+        assert len(counts) == 1 and all(p == expected for _q, p in counts)
 
     def test_every_translating_link_step_records_the_cited_id(self):
-        """Explainability (2026-10): the link steps that translate write ``r.cited_ids`` with the id the source
-        cited, and only when the map changed it. 2026-11-30: steps 5 and 6 add it under the open-view rule (an open
-        write, or a write on a link with no open assertion); steps 5b and 6b take the report links' ``cited_ids``."""
+        """Explainability (2026-10): the link step that translates (step 8) writes ``r.cited_ids`` with the id the
+        source cited, and only when the map changed it; the link compiler's kinds do so in their generators."""
         inner = [(n, q) for n, _v, q in _full_technique_queries() if not n.endswith("_skip")]
-        assert len(inner) == 3, [n for n, _q in inner]
-        for name, query in inner:
-            var = "tech_id" if "tech_id" in query else "tid"
-            if "_split_with" in name or "_n_refs" in query:
-                assert "cited_ids = CASE WHEN (_write_open AND NOT _was_open)" in query, f"{name}: no r.cited_ids"
-                assert "CASE WHEN tid = _cited THEN [] ELSE [toString(_cited)] END" in query, f"{name}: no cited id"
-            else:
-                assert build_relationships._cited_set(var) in query, f"{name}: no r.cited_ids"
+        assert [n for n, _q in inner] == ["_q8_inner"]
+        assert build_relationships._cited_set("tech_id") in inner[0][1]
         fragment = build_relationships._cited_set("tid")
         assert "CASE WHEN tid = _cited THEN r.cited_ids" in fragment, "an untranslated id leaves the property"
         assert "[toString(_cited)]" in fragment and '"' not in fragment and "'" not in fragment
@@ -245,7 +223,7 @@ class TestBuildRelationships:
         with caplog.at_level(logging.WARNING, logger="attack_revoked"):
             calls = self._run_build(monkeypatch)
         technique_steps = [p for q, p in calls if "apoc.periodic.iterate" in q and ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 3 and all(
+        assert len(technique_steps) == 1 and all(
             p == {"iterate_params": {"link_levels": {}, "revoked": {}}} for p in technique_steps
         )
         assert sum(1 for r in caplog.records if "not translated" in r.getMessage()) == 1
@@ -274,34 +252,23 @@ _EVENT = {"id": "41", "info": "EdgeGuard-alienvault_otx-2026-10-15", "Tag": []}
 _TAGS = ("PowerShell - T1086", "PowerShell - T1059.001", "Phishing - T1566")
 
 
-def _employs(rels):
-    return [r["to_key"]["mitre_id"] for r in rels if r["rel_type"] == "EMPLOYS_TECHNIQUE"]
+class TestSyncTagFacts:
+    """2026-12-23: an actor's technique tag gives a fact, no link row (the link compiler writes the link)."""
 
-
-class TestSyncTagRows:
     def test_a_revoked_tag_id_becomes_its_successor(self):
-        _item, rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
-        assert _employs(rels) == ["T1059.001", "T1566"], "T1086 -> T1059.001, which the tags also name: one row"
-        cited = {r["to_key"]["mitre_id"]: r["cited_ids"] for r in rels if r["rel_type"] == "EMPLOYS_TECHNIQUE"}
-        assert cited == {"T1059.001": ["T1086"], "T1566": []}, "the row keeps the revoked id its tag named"
-
-    def test_the_translated_row_reaches_the_writer(self):
-        _item, rels = _syncer().parse_attribute(_actor_attribute("PowerShell - T1086"), _EVENT)
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        client._connection_healthy = True
-        sent: List[Dict[str, Any]] = []
-        session = MagicMock()
-        session.run.side_effect = lambda query, **kw: sent.extend(kw.get("rows") or []) or MagicMock()
-        client.driver.session.return_value.__enter__.return_value = session
-        client.create_misp_relationships_batch(rels, source_id="alienvault_otx")
-        assert [r["mitre_id"] for r in sent if "mitre_id" in r] == ["T1059.001"]
-        assert [r["cited_ids"] for r in sent if "mitre_id" in r] == [["T1086"]]
+        item, rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
+        assert rels == []
+        facts = [f for f in item["facts"] if f["t"] == "EMPLOYS_TECHNIQUE"]
+        assert [f["k"] for f in facts] == ["T1059.001", "T1566"], "T1086 -> T1059.001, which the tags also name: one"
+        assert {f["k"]: f["ci"] for f in facts} == {"T1059.001": ["T1086"], "T1566": []}, (
+            "the fact keeps the revoked id its tag named"
+        )
 
     def test_a_missing_map_keeps_the_id(self, no_map):
-        _item, rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
-        assert _employs(rels) == ["T1086", "T1059.001", "T1566"]
-        assert all(r["cited_ids"] == [] for r in rels if r["rel_type"] == "EMPLOYS_TECHNIQUE")
+        item, _rels = _syncer().parse_attribute(_actor_attribute(*_TAGS), _EVENT)
+        facts = [f for f in item["facts"] if f["t"] == "EMPLOYS_TECHNIQUE"]
+        assert [f["k"] for f in facts] == ["T1086", "T1059.001", "T1566"]
+        assert all(f["ci"] == [] for f in facts)
 
 
 # --------------------------------------------------------------------------- curated claims

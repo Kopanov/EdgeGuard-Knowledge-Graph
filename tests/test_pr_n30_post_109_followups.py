@@ -130,22 +130,13 @@ class TestPRN30CrossCheckerH2EventIdCap:
         # ``zone_prov_with`` (one builder: its inner statement and its count), cut by the same constant.
         zone_sites = text.count("_zone_prov_with(")
         assert zone_sites == 2, "the sector step builder: inner statement and skip count"
-        # 14 steps: step 2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to). 2026-11-30: steps 5
-        # and 6 share one builder (``_attack_technique_inner``), and so do 5b and 6b (``_reported_technique_inner``):
-        # 12 sites in the text. The strip of the removal of 5b and 6b (``_strip_inner``) recomputes the ATT&CK part
-        # through it too: 13. 2026-12-19 (S2c): steps 9 and 9b are the link compiler's (its derive caps the events with
-        # ``link_tlp.cap_event_ids``' rule and the same constant): 11. 2026-12-23: so are steps 1, 1b and 10: 8.
-        assert text.count("_prov_with(") - zone_sites == 8, "every other step binds its events via prov_with"
+        # Steps 2b, 2c, 3a, 3b and 8. Step 2 runs no query (no writer produces Malware.attributed_to), and steps 1, 1b,
+        # 2d, 5, 5b, 6, 6b, 9, 9b and 10 are the link compiler's: its derive caps the events with
+        # ``link_tlp.cap_event_ids``' rule and the same constant.
+        assert text.count("_prov_with(") - zone_sites == 5, "every other step binds its events via prov_with"
         import link_tlp
 
         assert link_tlp.MAX_RESTRICTED_EVENT_IDS == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
-        for builder in (
-            build_relationships._attack_technique_inner,
-            build_relationships._reported_technique_inner,
-            build_relationships._strip_inner,
-        ):
-            for label in ("ThreatActor", "Malware"):
-                assert f"[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in builder(label)
         assert f")[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
             relationship_provenance.zone_prov_with("v", '["energy"]')
         )

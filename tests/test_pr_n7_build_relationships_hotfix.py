@@ -271,22 +271,17 @@ class TestFix2Step4Removed:
                     assert "eid IN i.misp_event_ids" not in value, f"{target.id} re-introduces the co-occurrence join"
                     assert "misp_cooccurrence" not in value, f"{target.id} re-introduces misp_cooccurrence"
 
-    def test_reported_technique_queries_took_step4_slot(self):
-        """5b (ThreatActor → EMPLOYS_TECHNIQUE) and 6b (Malware → IMPLEMENTS_TECHNIQUE) exist with the ``otx_pulse``
-        evidence label at confidence 0.6. 2026-11-30 (build spec L2-3): their pairs come from the OTX report links,
-        and their label follows the open-view rule (``tests/test_otx_technique_links.py``)."""
-        src = self._src()
-        assert _link(src, "5b") >= 0 and _link(src, "6b") >= 0
-        assert '"employs_technique_reported"' in src
-        assert '"malware_implements_technique_reported"' in src
-        from build_rel_queries import assigned_query
+    def test_the_technique_links_of_a_report_are_the_link_compilers(self):
+        """The technique ids an OTX report lists reach its actors (``EMPLOYS_TECHNIQUE``) and malware families
+        (``IMPLEMENTS_TECHNIQUE``) with the ``otx_pulse`` evidence label at confidence 0.6, from the report links
+        (2026-12-23: the link compiler's K13 and K15; ``tests/test_otx_technique_links.py``)."""
+        import link_kinds
 
-        for name, rel in (("_q5b_inner", "REPORTS_ACTOR"), ("_q6b_inner", "REPORTS_MALWARE")):
-            inner = assigned_query(name)
-            assert f"MATCH (n)<-[_rs:{rel}]-(rp:ThreatReport)" in inner, name
-            assert 'coalesce("otx_pulse", _old_match_type)' in inner, f"{name} must stamp otx_pulse"
-            assert "coalesce(0.6, _old_confidence)" in inner, f"{name} must use confidence 0.6"
-            assert '{feed: "alienvault_otx", refs: [_c.ref]' in inner, f"{name} must name OTX as the source"
+        assert "_compile_kinds_step(client, link_levels, stats)" in self._src()
+        for spec, rel in ((link_kinds.K13_SPEC, "REPORTS_ACTOR"), (link_kinds.K15_SPEC, "REPORTS_MALWARE")):
+            (join,) = [g for g in spec.generators if g.gid == "report_join"]
+            assert f":{rel}" in join.body and ":REPORTS_TECHNIQUE" in join.body, spec.kind
+            assert 'label: "otx_pulse", conf: 0.6' in join.body and 'feed: "alienvault_otx"' in join.body, spec.kind
 
     @staticmethod
     def _extract_string_constant(tree, var_name: str):
