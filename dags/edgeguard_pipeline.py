@@ -3514,8 +3514,8 @@ def _otx_technique_pair_rows(session) -> dict:
     """INV-4's clause (2026-11-30, build spec L2-11): check 19a's row per start label
     (``link_tlp.otx_technique_complete_query``, the statement the acceptance script runs), read with an empty levels
     map: the clause reads the OTX report nodes, the stated pairs and the pairs without their link, not the levels.
-    Its examples are ``unlinked_examples``: under the empty map every record reads as white, so ``examples`` would
-    also name existing restricted links as missing a stating record."""
+    Its examples are ``unlinked_examples``: ``examples`` also names links that miss a stating record, which this clause
+    does not count."""
     import link_tlp
 
     params = link_tlp.otx_technique_check_params(link_tlp.EMPTY_LINK_LEVELS)
