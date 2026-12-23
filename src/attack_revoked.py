@@ -7,8 +7,8 @@ for PowerShell, which ATT&CK moved to ``T1059.001``. Wherever a feed names a tec
 EdgeGuard translates a revoked id to its successor first, so the link lands on the technique that
 exists:
 
-* ``build_relationships`` — every ``MATCH (t:Technique {mitre_id: …})`` on an id a feed names and
-  its orphan count, via the Cypher map parameter ``$revoked``
+* ``build_relationships`` and ``link_kinds`` — every ``MATCH (t:Technique {mitre_id: …})`` on an id a
+  feed names and its orphan count, via the Cypher map parameter ``$revoked``
   (``coalesce($revoked[toString(tid)], tid)``); the sub-technique step is not translated (a live
   sub-technique's parent is never revoked);
 * the MISP→Neo4j sync — technique ids of ``misp-galaxy:mitre-attack-pattern`` tags and of curated
@@ -23,7 +23,10 @@ and the sync and the command-line readers skip a technique id the map lists.
 The map is ``src/reference/attack_revoked_ids.json``, built from the MITRE galaxies of MISP by
 ``scripts/build_attack_revoked_ids.py`` (rebuild it at every ATT&CK release; ``docs/RUNBOOK.md``).
 It is read once per process. When the file is missing or invalid, one warning is logged and
-nothing is translated: a run never fails because of the map.
+nothing is translated. The steps that only add links go on with the ids as given. The link compiler
+does not (2026-12-23, ``link_kinds.read_k16_params``): it also deletes the links nothing states any
+more, and without the map every link that rests on a revoked id would look unstated. The Tool →
+Technique links then fail and say why; none is deleted, and the build and the sync report the failure.
 
 Standard library only: ``scripts/verify_fresh_baseline.py`` imports this module outside the
 pipeline's environment.
@@ -167,7 +170,7 @@ def load_revoked_ids(path: Optional[Path] = None) -> RevokedAttackIds:
         sections, names, successor_names, version = _parse(document)
     except FileNotFoundError:
         result = RevokedAttackIds(path=key, problem="file not found")
-    except Exception as e:  # never fail a run because of the map: unreadable is the same as absent
+    except Exception as e:  # unreadable is the same as absent (``problem`` says why)
         result = RevokedAttackIds(path=key, problem=f"{type(e).__name__}: {e}")
     else:
         result = RevokedAttackIds(

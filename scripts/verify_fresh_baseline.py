@@ -320,6 +320,7 @@ from graph_shape_checks import (  # noqa: E402
     MALWARE_INDICATES_COUNTS_QUERY,
     SECTOR_LINKS_COMPLETE_QUERY,
     SOURCE_SOURCED_FROM_QUERY,
+    SUBTECHNIQUE_OF_COMPLETE_QUERY,
     TOOL_NAMES_READ,
     USES_TECHNIQUE_COMPLETE_QUERY,
     combined_verdict,
@@ -3077,13 +3078,7 @@ def run_checks(
 
     # 10a. Sub-technique hierarchy complete (2026-10 R6): every dotted-id technique whose parent
     #      exists links to it with SUBTECHNIQUE_OF.
-    r = _one(
-        "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
-        "WITH s, split(s.mitre_id, '.')[0] AS pid "
-        "OPTIONAL MATCH (p:Technique {mitre_id: pid}) "
-        "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
-        "sum(CASE WHEN p IS NOT NULL AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } THEN 1 ELSE 0 END) AS edge_missing"
-    )
+    r = _one(SUBTECHNIQUE_OF_COMPLETE_QUERY)
     rep.add("subtechnique_of_complete", (r.get("subs") or 0) > 0 and r.get("edge_missing") == 0, r)
 
     # 10a2. Group → software (2026-10 R6): every MITRE ``uses_malware`` / ``uses_tools`` claim whose

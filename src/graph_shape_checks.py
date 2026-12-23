@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from link_tlp import COMPILED_KINDS
 from relationship_provenance import as_list, zone_prov_with
 
 # The relationship types of a CVE's CVSS sub-nodes (``cvss_selection.CVSS_VERSIONS``; pinned by a test).
@@ -79,7 +80,15 @@ _CLAIMANTS = {
     "Indicator": "claiming_indicators",
 }
 
-# Step 1: every kill-chain phase of a technique whose Tactic exists in the technique's ATT&CK domain (by
+
+def partner_link(rel_var: str) -> str:
+    """Cypher: *rel_var* is a partner's link (no ``edgeguard_managed``). The link compiler leaves a pair a partner's
+    link of the type joins to the partner and writes no link of its own there, so a completeness check of a compiled
+    kind counts that pair as linked, and counts it apart."""
+    return f"coalesce({rel_var}.edgeguard_managed, false) <> true"
+
+
+# IN_TACTIC: every kill-chain phase of a technique whose Tactic exists in the technique's ATT&CK domain (by
 # ``shortname``, case-insensitive) has its IN_TACTIC. ``tactic_missing`` counts the techniques with phases
 # and no such Tactic at all (the tactics are lost: a limited collection keeps every tactic).
 IN_TACTIC_COMPLETE_QUERY = (
@@ -97,12 +106,39 @@ IN_TACTIC_COMPLETE_QUERY = (
 )
 
 
+# SUBTECHNIQUE_OF (2026-12-23, moved here from the acceptance script): every sub-technique (a dotted id) ATT&CK delivered
+# whose parent exists links to it. The link rests on the technique's own ATT&CK record, so a sub-technique only another
+# source named has none; ``without_attack_record`` counts those.
+SUBTECHNIQUE_OF_COMPLETE_QUERY = (
+    "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
+    "WITH s, EXISTS { (s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) } AS from_attack "
+    "OPTIONAL MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]}) "
+    "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
+    "sum(CASE WHEN p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } THEN 1 ELSE 0 END) "
+    "AS edge_missing, "
+    "sum(CASE WHEN from_attack THEN 0 ELSE 1 END) AS without_attack_record"
+)
+
+
 def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: Optional[str]) -> str:
     """Cypher: the claims ``claims`` of the ``label`` nodes, each translated through ``$revoked`` as the writer
     translates it, how many reach an existing Technique (``claims_with_target``) and how many of those lack
     their ``rel_type`` link (of ``match_type``, when given). With a ``match_type`` the statement also counts the
-    MITRE nodes of the label (``mitre_nodes``), which must carry the claims."""
-    edge = f"(n)-[r:{rel_type}]->(t)" + (f" WHERE r.match_type = '{match_type}'" if match_type else "")
+    MITRE nodes of the label (``mitre_nodes``), which must carry the claims. 2026-12-23: a kind the link compiler
+    writes (``link_tlp.COMPILED_KINDS``) leaves a partner's pair to the partner, so a partner's link counts as linked
+    (``partner_link``) and the statement counts those claims apart (``with_partner_link``)."""
+    compiled = (rel_type, label, "Technique") in COMPILED_KINDS
+    wanted = [f"r.match_type = '{match_type}'"] if match_type else []
+    if compiled:
+        wanted.append(partner_link("r"))
+    edge = f"(n)-[r:{rel_type}]->(t)" + (f" WHERE {' OR '.join(wanted)}" if wanted else "")
+    partner_count = (
+        f"sum(CASE WHEN t IS NOT NULL AND EXISTS {{ (n)-[r:{rel_type}]->(t) WHERE {partner_link('r')} }} "
+        "THEN 1 ELSE 0 END) AS with_partner_link, "
+        if compiled
+        else ""
+    )
+    partner_col = ", with_partner_link" if compiled else ""
     mitre_nodes = (
         f", COUNT {{ MATCH (x:{label}) WHERE 'mitre_attck' IN {as_list('x.source')} }} AS mitre_nodes"
         if match_type
@@ -117,10 +153,11 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
         f"WITH count(*) AS claims, count(DISTINCT n) AS {_CLAIMANTS[label]}, "
         "sum(CASE WHEN t IS NULL THEN 1 ELSE 0 END) AS target_missing, "
         "sum(CASE WHEN unlinked THEN 1 ELSE 0 END) AS edge_missing, "
-        "collect(CASE WHEN unlinked THEN toString(coalesce(n.name, n.value, '?')) + ' -> ' + toString(tid) END)[..10] "
-        "AS examples "
+        + partner_count
+        + "collect(CASE WHEN unlinked THEN toString(coalesce(n.name, n.value, '?')) + ' -> ' + toString(tid) END)"
+        "[..10] AS examples "
         f"RETURN claims, {_CLAIMANTS[label]}, target_missing, claims - target_missing AS claims_with_target, "
-        "edge_missing, examples" + mitre_nodes
+        "edge_missing, examples" + partner_col + mitre_nodes
     )
 
 

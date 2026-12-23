@@ -7325,8 +7325,7 @@ class Neo4jClient:
 
         Null or blank endpoints are skipped. 2026-12-19 (S1b): this is the one link writer of the sync; the
         single-item link writers are gone. 2026-12-19 (S2c, build spec S2-6): it writes no link of a kind the link
-        compiler writes (``link_tlp.COMPILED_KINDS``: ``ATTRIBUTED_TO`` Malware->ThreatActor, ``INDICATES``
-        Indicator->Malware and Indicator->CVE); such a row is dropped and counted as a type no group writes.
+        compiler writes (``link_tlp.COMPILED_KINDS``); such a row is dropped and counted as a type no group writes.
 
         Unknown ``rel_type`` / shape combinations are skipped during row collection: a row of a type, or a type
         and end, that no group writes is counted (``RelationshipBatchResult.unknown_type``) and logged ERROR
@@ -7358,7 +7357,7 @@ class Neo4jClient:
         # routing shim was removed in PR-N1 once verified that no caller
         # emits the legacy value):
         # EMPLOYS_TECHNIQUE = attribution  (ThreatActor/Campaign → Technique)
-        # IMPLEMENTS_TECHNIQUE = capability (Malware/Tool → Technique)
+        # IMPLEMENTS_TECHNIQUE = capability (Malware → Technique; the Tool's is compiled, ``link_tlp.COMPILED_KINDS``)
         # USES_TECHNIQUE already existed for Indicator → Technique (OTX attack_ids)
         #
         # EMPLOYS_TECHNIQUE rows are further split by from_type so each
@@ -7446,7 +7445,12 @@ class Neo4jClient:
             # masked schema-drift regressions. The legacy ``USES`` edge
             # type was retired in 2026-04 (PR #41) and fresh-start
             # writes only the specialized rel_types below.
-            if rt in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
+            if (rt, from_type, to_type) in link_tlp.COMPILED_KINDS:
+                # 2026-12-19 (S2c, build spec S2-6): the link compiler writes these kinds (``link_kinds``); the sync
+                # sends no row of them, so a row that arrives is counted and dropped as a type no group writes.
+                unknown_key = f"{rt}/{to_type}"
+                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
+            elif rt in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
                 # Require an explicit from_type. The previous default of
                 # "ThreatActor" silently misrouted any IMPLEMENTS_TECHNIQUE
                 # caller that forgot to set it — their row went to the
@@ -7459,7 +7463,7 @@ class Neo4jClient:
                     logger.warning(
                         "Dropping %s row with no from_type — specialized technique "
                         "rel_types must set from_type explicitly (ThreatActor, "
-                        "Campaign, Malware, or Tool)",
+                        "Campaign or Malware)",
                         rt,
                     )
                     _dropped_rels += 1
@@ -7511,33 +7515,6 @@ class Neo4jClient:
                         (malware_implements_exact_rows if rel.get("exact_names") else implements_rows).append(
                             {
                                 "entity": nm,
-                                "entity_label": "Malware",
-                                "mitre_id": mid,
-                                "source": row_source,
-                                "source_refs": row_refs,
-                                "confidence": conf,
-                                "misp_event_id": mev,
-                                "tlp": row_tlp,
-                                "kind": row_kind,
-                                "match_type": rel.get("match_type"),
-                                "cited_ids": row_cited,
-                            }
-                        )
-                    else:
-                        _dropped_rels += 1
-                elif from_type == "Tool":
-                    # Tool's natural key is `mitre_id` (UNIQUE constraint on Tool.mitre_id —
-                    # see Neo4jClient.create_constraints). Producers send from_key as
-                    # ``{"mitre_id": ...}`` — earlier shared-with-Malware code read
-                    # fk.get("name") and silently dropped Tool rows. Now Tool routes
-                    # through its own branch with the correct key, and the q_tool_implements
-                    # Cypher MATCHes on tool.mitre_id (not tool.name) to match.
-                    tool_mid = nonempty_graph_string(fk.get("mitre_id"))
-                    if tool_mid and mid:
-                        implements_rows.append(
-                            {
-                                "entity": tool_mid,
-                                "entity_label": "Tool",
                                 "mitre_id": mid,
                                 "source": row_source,
                                 "source_refs": row_refs,
@@ -7553,11 +7530,6 @@ class Neo4jClient:
                         _dropped_rels += 1
                 else:
                     _dropped_rels += 1
-            elif (rt, from_type, to_type) in link_tlp.COMPILED_KINDS:
-                # 2026-12-19 (S2c, build spec S2-6): the link compiler writes these kinds (``link_kinds``); the sync
-                # sends no row of them, so a row that arrives is counted and dropped as a type no group writes.
-                unknown_key = f"{rt}/{to_type}"
-                unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
             elif rt == "TARGETS":
                 # Canonical: Indicator → Sector. PR #33 round 12 split the
                 # Vulnerability→Sector path off into a separate ``AFFECTS``
@@ -7791,28 +7763,13 @@ class Neo4jClient:
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
         {_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)")}
         """
-        # Capability edge: Malware or Tool → Technique. Single query handles
-        # both labels via CALL ... apoc.do.case-style branching; we run one
-        # UNWIND per from_type inside the caller so planner can use label
-        # lookups efficiently (see _run_rows calls below).
+        # Capability edge: Malware → Technique. The Tool's is the link compiler's (``link_kinds``, 2026-12-23).
         q_malware_implements = f"""
         UNWIND $rows AS row
         MATCH (m:Malware)
         WHERE (m.name = row.entity OR row.entity IN coalesce(m.aliases, []))
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
         {_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)", kind=("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"))}
-        """
-        # Tool's natural key (and UNIQUE constraint) is mitre_id, NOT name —
-        # the dispatch loop above puts the Tool's mitre_id into row.entity for
-        # this query. Aliases-based matching wouldn't apply here (Tool's
-        # canonical id is the MITRE id). Pre-2026-04 this query MATCHed by
-        # tool.name, which silently dropped every Tool row sent through this
-        # path because parse_attribute correctly sends from_key={"mitre_id": …}.
-        q_tool_implements = f"""
-        UNWIND $rows AS row
-        MATCH (tool:Tool {{mitre_id: row.entity}})
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)")}
         """
         q_tgt_ind = f"""
         UNWIND $rows AS row
@@ -8065,15 +8022,8 @@ class Neo4jClient:
             _run_rows(session, "EMPLOYS_TECHNIQUE_campaign", q_campaign_employs, campaign_employs_rows)
             if campaign_employs_rows:
                 query_pause()
-            # Split IMPLEMENTS_TECHNIQUE rows by entity_label so each UNWIND
-            # hits a single label index instead of a union scan.
-            mal_impl_rows = [r for r in implements_rows if r.get("entity_label") == "Malware"]
-            tool_impl_rows = [r for r in implements_rows if r.get("entity_label") == "Tool"]
-            _run_rows(session, "IMPLEMENTS_TECHNIQUE_malware", q_malware_implements, mal_impl_rows)
-            if mal_impl_rows:
-                query_pause()
-            _run_rows(session, "IMPLEMENTS_TECHNIQUE_tool", q_tool_implements, tool_impl_rows)
-            if tool_impl_rows:
+            _run_rows(session, "IMPLEMENTS_TECHNIQUE_malware", q_malware_implements, implements_rows)
+            if implements_rows:
                 query_pause()
             _run_rows(session, "TARGETS_indicator", q_tgt_ind, tgt_ind_rows)
             if tgt_vuln_rows:

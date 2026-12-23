@@ -4406,8 +4406,12 @@ class MISPToNeo4jSync:
                 )
                 return None, []
 
-            # Parse uses_techniques from MITRE_USES_TECHNIQUES: comment prefix (same as malware/tool)
+            # Parse uses_techniques from MITRE_USES_TECHNIQUES: comment prefix (same as malware/tool). 2026-12-23: what
+            # ATT&CK says of an object ("t", "m", "s", a technique's phases) is taken from an ATT&CK attribute only: the
+            # links are stated at the level of the node's own ATT&CK records, so an id another source's attribute put on
+            # the list would read as ATT&CK's.
             raw_comment = attr.get("comment", "") or ""
+            from_attack = canonical_source_id(source_id) == "mitre_attck"
             uses_techniques = []
             actor_pulse_id = ""
             actor_report_ids: List[str] = []
@@ -4429,7 +4433,7 @@ class MISPToNeo4jSync:
                     parsed = json.loads(json_part)
                     if isinstance(parsed, dict):
                         # 2026-10: list-valued keys accept only lists (``_meta_list``).
-                        uses_techniques = _meta_list(parsed, "t")
+                        uses_techniques = _meta_list(parsed, "t") if from_attack else []
                         # 2026-10: the pulse id ("pid") and the pulses de-duplication folded ("rids"), written by
                         # MISPWriter._technique_meta, for the same-run pairing. 2026-11-30 (build spec L4-2): the
                         # pulse-level technique ids ("rt") stay in MISP and are not read: build_relationships step 1c
@@ -4440,16 +4444,17 @@ class MISPToNeo4jSync:
                             str(x).strip() for x in _meta_list(parsed, "sap") if str(x).strip()
                         ]
                         actor_several_by_name = [str(x).strip() for x in _meta_list(parsed, "sapn") if str(x).strip()]
-                        actor_uses_malware = [str(x).strip() for x in _meta_list(parsed, "m") if str(x).strip()]
-                        actor_uses_tools = [str(x).strip() for x in _meta_list(parsed, "s") if str(x).strip()]
+                        if from_attack:
+                            actor_uses_malware = [str(x).strip() for x in _meta_list(parsed, "m") if str(x).strip()]
+                            actor_uses_tools = [str(x).strip() for x in _meta_list(parsed, "s") if str(x).strip()]
                         # 2026-10-18: the OTX pulse's own industries ("ind"), its sector statement
                         # (``sector_evidence.stated_zones``, in ``_with_provenance``).
                         actor_otx_industries = [str(x).strip() for x in _meta_list(parsed, "ind") if str(x).strip()]
                         actor_report_stated_zones = _meta_report_stated_zones(parsed, "rsz", actor_report_ids)
                         # 2026-11: the group's ATT&CK id ("aid"), taken from an ATT&CK attribute only.
-                        if canonical_source_id(source_id) == "mitre_attck":
+                        if from_attack:
                             actor_mitre_id = attack_object_id("actor", parsed.get("aid"))
-                    elif isinstance(parsed, list):
+                    elif isinstance(parsed, list) and from_attack:
                         uses_techniques = _scalar_strings(parsed)
                 except (ValueError, IndexError):
                     logger.warning(
@@ -4585,7 +4590,9 @@ class MISPToNeo4jSync:
                     # 2026-10: a value other than a JSON object counts as no metadata, and list-valued
                     # keys accept only lists (``{"t": "T1059"}`` gave ['T', '1', '0', '5', '9']).
                     meta = _meta_object(json.loads(json_part), "MITRE_USES_TECHNIQUES", attr_misp_uuid)
-                    uses_techniques = [str(x) for x in _meta_list(meta, "t")]
+                    # 2026-12-23: ATT&CK's list, from an ATT&CK attribute only (see the actor's above).
+                    from_attack = canonical_source_id(source_id) == "mitre_attck"
+                    uses_techniques = [str(x) for x in _meta_list(meta, "t")] if from_attack else []
                     # 2026-10: the pulse id ("pid") and the folded pulses ("rids"), see MISPWriter._technique_meta,
                     # for the same-run pairing. 2026-11-30 (build spec L4-2): "rt" stays in MISP and is not read.
                     malware_pulse_id = str(meta.get("pid") or "").strip()
@@ -4596,7 +4603,7 @@ class MISPToNeo4jSync:
                     malware_otx_industries = [str(x).strip() for x in _meta_list(meta, "ind") if str(x).strip()]
                     malware_report_stated_zones = _meta_report_stated_zones(meta, "rsz", malware_report_ids)
                     # 2026-11: the software's ATT&CK id ("aid"), taken from an ATT&CK attribute only.
-                    if canonical_source_id(source_id) == "mitre_attck":
+                    if from_attack:
                         malware_mitre_id = attack_object_id("malware", meta.get("aid"))
                 except (ValueError, TypeError, json.JSONDecodeError):
                     logger.warning(
@@ -4719,7 +4726,8 @@ class MISPToNeo4jSync:
             # 2026-10: never the block's raw text or a placeholder (``_entity_comment_description``); the
             # comment used to become the description when the block did not parse.
             technique_description = _entity_comment_description(raw_comment, source_id) or ""
-            if "MITRE_TACTIC_PHASES:" in raw_comment:
+            # 2026-12-23: from an ATT&CK attribute only (see the actor's lists above).
+            if "MITRE_TACTIC_PHASES:" in raw_comment and canonical_source_id(source_id) == "mitre_attck":
                 try:
                     phases_json = raw_comment.split("MITRE_TACTIC_PHASES:", 1)[1].strip()
                     json_part = phases_json.split("\n", 1)[0]
@@ -4820,7 +4828,8 @@ class MISPToNeo4jSync:
             # ``_entity_comment_description``); the comment used to become the description when the block
             # did not parse, and the placeholder whenever the tool had no techniques.
             description = _entity_comment_description(raw_comment, source_id) or ""
-            if "MITRE_USES_TECHNIQUES:" in raw_comment:
+            # 2026-12-23: from an ATT&CK attribute only (see the actor's lists above).
+            if "MITRE_USES_TECHNIQUES:" in raw_comment and canonical_source_id(source_id) == "mitre_attck":
                 try:
                     uses_json = raw_comment.split("MITRE_USES_TECHNIQUES:", 1)[1].strip()
                     json_part = uses_json.split("\n", 1)[0]
