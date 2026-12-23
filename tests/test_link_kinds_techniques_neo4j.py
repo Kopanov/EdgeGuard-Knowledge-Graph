@@ -1,18 +1,18 @@
 """The technique kinds of actors and malware on a real Neo4j (2026-12-23, slice S3, S3-2): K13 ``EMPLOYS_TECHNIQUE``
-ThreatActor -> Technique and K15 ``IMPLEMENTS_TECHNIQUE`` Malware -> Technique, three generators each (ATT&CK's list, the
-OTX reports that link both ends, the node's facts).
+ThreatActor -> Technique and K15 ``IMPLEMENTS_TECHNIQUE`` Malware -> Technique, three generators each (ATT&CK's list,
+the OTX reports that link both ends, the node's facts).
 
 * the golden cases of the two kinds at compile level, each world made from the case's own assertions;
 * conformance: the generators equal their Python models (``link_kinds_model.techniques``) on a seeded fixture that holds
-  every generator, level, closed and unreadable records, reports that name a technique by a revoked id, facts of the
-  three kinds and a report no node of ours links; the compile stores the debug entry's derive, a second compile writes
-  nothing, and the batch plan has no scan it must not have;
-* what the generators match by: a technique by its id, never by its name; a report's own id of the technique is not cited;
+  every generator, every level, closed and unreadable records, reports that name a technique by a revoked id (and by its
+  own, which is not cited), facts of the three kinds, techniques named like another one's id, and a report of another
+  feed; the compile stores the debug entry's derive, a second compile writes nothing, and the batch plan has no scan it
+  must not have;
 * the settle finds a pair whose technique the run created, by each of the two inputs that can name it before it exists.
 
-``tests/test_otx_technique_links_neo4j.py`` holds the links' life through the build, ``tests/test_link_kinds_attack_neo4j.py``
-the forms of an ATT&CK record. Same guards as ``tests/test_actor_alias_merge_neo4j.py`` (through
-``test_link_kinds_neo4j``'s fixtures).
+``tests/test_otx_technique_links_neo4j.py`` holds the links' life through the build and
+``tests/test_link_kinds_attack_neo4j.py`` the forms of an ATT&CK record. Same guards as
+``tests/test_actor_alias_merge_neo4j.py`` (through ``test_link_kinds_neo4j``'s fixtures).
 """
 
 from __future__ import annotations
@@ -92,8 +92,8 @@ GOLDEN = {cid: c for cid, c in CASES.items() if tuple(c["kind"]) in KINDS}
 
 
 def golden_world(kind: link_tlp.Kind, assertions: List[Dict[str, Any]]) -> World:
-    """The inputs that state *assertions* of the pair ``n1`` -> ``e1``: ATT&CK's as records of its edge, a report's as the
-    report's links, a tag's and a claim's as facts."""
+    """The inputs that state *assertions* of the pair ``n1`` -> ``e1``: ATT&CK's as records of its edge, a report's as
+    the report's links, a tag's and a claim's as facts."""
     world = World()
     listed = [a for a in assertions if a["g"] in ("g5", "g6")]
     refs = {a["g"]: a["key"] for a in assertions if a["g"] == "report_join"}

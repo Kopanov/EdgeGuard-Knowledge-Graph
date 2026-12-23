@@ -56,14 +56,17 @@ NAMES: Dict[str, link_tlp.Kind] = {
     "K1": ("IN_TACTIC", "Technique", "Tactic"),
     "K2": ("SUBTECHNIQUE_OF", "Technique", "Technique"),
     "K16": ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
+    "K13": ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
+    "K15": ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
 }
 # The kinds whose pairs come from a list the node keeps (``tactic_phases``, ``uses_techniques``): the sync only adds to
 # it, so a claim MISP no longer holds stays (GAP-13, before S4).
-NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16")
+NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16", "K13", "K15")
 # The kinds that share a kind's inputs: those whose generators state a pair in the worlds the fuzz draws for it alone. A
 # one-kind scenario builds, settles, reads and checks them too. None today: a K5 world has no family record on an
-# indicator and no indicator on a report, a K6 world no actor and no CVE, a K7 world no malware, a K1 world no
-# sub-technique, a K2 world no kill-chain phase, a K16 world neither (measured on drawn worlds by
+# indicator, no indicator on a report and no technique, a K6 world no actor and no CVE, a K7 world no malware, a K1
+# world no sub-technique, a K2 world no kill-chain phase, a K16 world neither, a K13 world no malware and no tool, a K15
+# world no actor and no tool (measured on drawn worlds by
 # ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
 SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {name: () for name in NAMES}
 MODEL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
@@ -72,10 +75,12 @@ _ATTACK_KIND = (
     "no report join, no fact and no pulse: one record of the node states the pair; the fuzz draws its histories and "
     "tests/test_link_kinds_attack_neo4j.py compares its generators with their Python models"
 )
-OUTSIDE: Dict[str, Dict[str, str]] = {
-    "model": dict.fromkeys(("K1", "K2", "K16"), _ATTACK_KIND),
-    "real kinds": dict.fromkeys(("K1", "K2", "K16"), _ATTACK_KIND),
-}
+_TECHNIQUE_KIND = (
+    "the generators of K16 (ATT&CK's list), K7 (the report join) and K5 (the facts) together; the fuzz draws its "
+    "histories and tests/test_link_kinds_techniques_neo4j.py compares its generators with their Python models"
+)
+_OUTSIDE = {**dict.fromkeys(("K1", "K2", "K16"), _ATTACK_KIND), **dict.fromkeys(("K13", "K15"), _TECHNIQUE_KIND)}
+OUTSIDE: Dict[str, Dict[str, str]] = {"model": dict(_OUTSIDE), "real kinds": dict(_OUTSIDE)}
 Kinds = Sequence[link_tlp.Kind]
 Pair = Tuple[str, str]
 Links = Dict[link_tlp.Kind, Dict[Pair, Dict[str, Any]]]
