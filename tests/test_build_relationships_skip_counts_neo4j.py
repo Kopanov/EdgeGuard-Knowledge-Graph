@@ -1,19 +1,20 @@
-"""The technique steps' ``[SKIP]`` counts on a real Neo4j with APOC (2026-11-02).
+"""The technique step's ``[SKIP]`` count on a real Neo4j with APOC (2026-11-02).
 
-Each technique step translates a revoked ATT&CK id to its successor before it matches a ``Technique``
-(``$revoked``, ``attack_revoked.technique_successors``). The six counts of rows without a technique
-re-bound the UNWIND variable to the translated id: ``UNWIND x AS tid WITH coalesce($revoked[...], tid)
-AS tid WHERE NOT EXISTS { MATCH (t:Technique {mitre_id: tid}) }``. On Neo4j 2026.03.1 (the image of
-``docker-compose.yml`` and of the CI job) the subquery in that ``WHERE`` reads the UNWIND binding, the
-id before the translation, so a revoked id whose successor exists counted as a skip: the 730-day
-baseline of 2026-11-01 logged 44,268 for step 8, 1,945 for 6b and 399 for 5b. On the finished graph the
-old statements count 44,268, 1,945 and 381, where 21,207, 148 and 27 rows lack a technique. Neo4j 2026.10.1 reads the projected value; the renamed statements count the
-same on both.
+Step 8 (Indicator, ``attack_ids``) translates a revoked ATT&CK id to its successor before it matches a
+``Technique`` (``$revoked``, ``attack_revoked.technique_successors``). It is the only build step that does:
+the technique links of actors, malware and tools are the link compiler's.
 
-2026-11-30: steps 5b and 6b read the report links (which already end at the successor), so four steps remain here.
+Before 2026-11-02 six steps had a count of rows without a technique, and each re-bound the UNWIND variable
+to the translated id: ``UNWIND x AS tid WITH coalesce($revoked[...], tid) AS tid WHERE NOT EXISTS { MATCH
+(t:Technique {mitre_id: tid}) }``. On Neo4j 2026.03.1 (the image of ``docker-compose.yml`` and of the CI
+job) the subquery in that ``WHERE`` reads the UNWIND binding, the id before the translation, so a revoked
+id whose successor exists counted as a skip: the 730-day baseline of 2026-11-01 logged 44,268 for step 8,
+1,945 for 6b and 399 for 5b. On the finished graph the old statements count 44,268, 1,945 and 381, where
+21,207, 148 and 27 rows lack a technique. Neo4j 2026.10.1 reads the projected value; the renamed statements
+count the same on both.
 
-Each node of the fixture cites ``T1002`` (revoked into ``T1560``, which exists) and the tactic id
-``TA0003`` (no technique): one row without a technique per step. The database holds the uniqueness
+The fixture's indicator cites ``T1002`` (revoked into ``T1560``, which exists) and the tactic id
+``TA0003`` (no technique): one row without a technique. The database holds the uniqueness
 constraint on ``Technique.mitre_id`` the live graph has (``Neo4jClient.create_constraints``), so the
 subquery is planned on its index as it is there; the module drops it when it created it. The statements
 are the ones ``build_relationships`` sends, run through ``_safe_run_batched`` as production runs them.
@@ -48,32 +49,20 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 CITED = "['T1002', 'TA0003']"
 
 FIXTURE = f"""
-CREATE (mitre:Source:{LABEL} {{source_id: 'mitre_attck'}})
 CREATE (otx:Source:{LABEL} {{source_id: 'alienvault_otx'}})
 CREATE (:Technique:{LABEL} {{mitre_id: 'T1560', uuid: 'u-t1560'}})
-CREATE (a:ThreatActor:{LABEL} {{name: 'it actor', uuid: 'u-a', source: ['mitre_attck', 'alienvault_otx'],
-        uses_techniques: {CITED}}})
-CREATE (m:Malware:{LABEL} {{name: 'it malware', uuid: 'u-m', source: ['mitre_attck', 'alienvault_otx'],
-        uses_techniques: {CITED}}})
-CREATE (tool:Tool:{LABEL} {{mitre_id: 'S9999', name: 'it tool', uuid: 'u-tool', source: ['mitre_attck'],
-        uses_techniques: {CITED}}})
 CREATE (i:Indicator:{LABEL} {{indicator_type: 'domain', value: 'it-skip.example', uuid: 'u-i',
         source: ['alienvault_otx'], attack_ids: {CITED}}})
-CREATE (a)-[:SOURCED_FROM {{source: 'mitre_attck', source_refs: ['mitre_attck:G9999'], misp_event_ids: ['1']}}]->(mitre)
-CREATE (a)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'], misp_event_ids: ['2']}}]->(otx)
-CREATE (m)-[:SOURCED_FROM {{source: 'mitre_attck', source_refs: ['mitre_attck:S9998'], misp_event_ids: ['1']}}]->(mitre)
-CREATE (m)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'], misp_event_ids: ['2']}}]->(otx)
-CREATE (tool)-[:SOURCED_FROM {{source: 'mitre_attck', source_refs: ['mitre_attck:S9999'], misp_event_ids: ['1']}}]->(mitre)
 CREATE (i)-[:SOURCED_FROM {{source: 'alienvault_otx', source_refs: ['alienvault_otx:p1'], misp_event_ids: ['2']}}]->(otx)
 """
 
-# The edge each technique step writes, from the node the fixture gives it.
+# The edge the technique step writes, from the fixture's node.
 LINKS = {
     "Indicator → Technique (attack_ids)": ("Indicator", "USES_TECHNIQUE"),
 }
 
 
-# The live graph's constraint on the property the technique steps match (``Neo4jClient.create_constraints``).
+# The live graph's constraint on the property the technique step matches (``Neo4jClient.create_constraints``).
 TECHNIQUE_KEY = "CREATE CONSTRAINT technique_key IF NOT EXISTS FOR (t:Technique) REQUIRE (t.mitre_id) IS UNIQUE"
 
 
@@ -111,7 +100,7 @@ def client(raw_driver, technique_key, monkeypatch):
 
 @pytest.fixture
 def steps(monkeypatch):
-    """The technique steps as ``build_relationships`` sends them: label -> (outer, inner, skip)."""
+    """The technique step as ``build_relationships`` sends it: label -> (outer, inner, skip)."""
     with monkeypatch.context() as m:
         sent = _sent_statements(m)
     return {label: (outer, inner, skip) for label, outer, inner, skip in sent if label in TECHNIQUE_SKIPS}
@@ -148,9 +137,9 @@ def test_the_constraint_is_the_live_graphs(client, raw_driver):
     ]
 
 
-def test_each_technique_step_counts_one_row_without_a_technique(client, raw_driver, steps, caplog):
+def test_the_technique_step_counts_one_row_without_a_technique(client, raw_driver, steps, caplog):
     """The tactic id is the one row without a technique; ``T1002`` reaches ``T1560`` and is linked."""
-    assert set(steps) == set(TECHNIQUE_SKIPS)
+    assert set(steps) == set(TECHNIQUE_SKIPS) == set(LINKS)
     for label, (outer, inner, skip) in steps.items():
         assert _count(raw_driver, skip) == 1, label
         caplog.clear()
@@ -163,7 +152,7 @@ def test_each_technique_step_counts_one_row_without_a_technique(client, raw_driv
                 {},
                 "it",
                 skip_query=skip,
-                # 2026-11-30: steps 5 and 6 read the levels map of feed links (none here)
+                # the parameters the build gives the step (no feed link has a level here)
                 params={"revoked": technique_successors(), "link_levels": {}},
             ), label
         skip_lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(f"  [SKIP] {label}: ")]
