@@ -881,6 +881,23 @@ def _rng(name: str, n: int) -> random.Random:
     return random.Random(SEED * 100 + (999_999 if name == MIXED else int(name[1:]) - 5) * 10_000 + n)
 
 
+def _first_world(client, raw_driver, rng: random.Random, drawn: hist.Kinds, mixed: bool) -> Tuple[Inputs, Any]:
+    """The inputs a scenario starts from, written, and their sync. A mixed scenario is about the effects between kinds,
+    so its world is drawn again until every kind states a pair (2026-12-23: a drawn world can miss one by chance, a
+    sub-technique whose parent is of the other ATT&CK domain for instance)."""
+    for _ in range(50):
+        inputs = _inputs(rng, drawn)
+        sync = _sync(client)
+        _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+        if not mixed:
+            return inputs, sync
+        levels = {"link_levels": client.read_link_levels()}
+        if all(lc.debug_kind(client, kind, levels) for kind in drawn):
+            return inputs, sync
+        _reset(raw_driver)
+    raise AssertionError("no world of 50 states a pair of every kind")
+
+
 def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     """Scenario *n* of the set *name*: *drawn*, the kinds whose inputs the world and its changes hold, and *kinds*, the
     kinds built, settled, read and judged. A kind's scenario draws its own inputs and covers ``hist.scenario_kinds``; a
@@ -893,11 +910,12 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
     # Each scenario aims at one failure class; a refusal needs lost links in the pass, so it is aimed at twice as often.
     classes = (hist.FAULTS if mixed else hist.faults_for(drawn[0])) + ("refused",)
     target = classes[n % len(classes)]
-    inputs = _inputs(rng, drawn)
-    sync = _sync(client)
-    _write(sync, raw_driver, inputs, sorted(inputs.attrs), sorted(inputs.pulses), [])
+    inputs, sync = _first_world(client, raw_driver, rng, drawn, mixed)
     assert _settle(sync, client, monkeypatch, None, settle_kinds)[0], "the first settle"
     assert all(r.ok for r in hist.build(client, kinds)), "the first build"
+    if mixed:
+        first = hist.own_links(raw_driver, kinds)
+        MIXED_LINKED.setdefault(n, set()).update(k for k, kind in hist.NAMES.items() if first[kind])
     gap13: Set[str] = set()
     exact = True  # every pass since the last whole build succeeded, and no partner link waits for a build
     for _ in range(rng.randint(2, 5)):
