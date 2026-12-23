@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from attack_software_names import cypher_family_name_variants
 from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
 from relationship_provenance import as_list, zone_prov_with
 
@@ -261,6 +262,46 @@ SECTOR_LINKS_COMPLETE_QUERY = (
     f"collect(CASE WHEN NOT linked THEN {_SECTOR_LINKED_LABEL} + ' ' "
     "+ toString(coalesce(n.name, n.value, n.cve_id, '?')) + ' -> ' + zone_name END)[..10] AS examples"
 )
+
+# The pulse families of an indicator (2026-12-23, moved here from the acceptance script): every family an OTX pulse named
+# on it (``pulse_malware_families``) whose Malware node exists has its INDICATES. A family is looked up as the link
+# compiler looks it up: by its name as given and without an ATT&CK software id suffix ("Cobalt Strike - S0154"), each
+# through the names the twin merge folded into a node. The compiler takes the malware from the reports themselves, and
+# from the record's family list only for a ref that has no report node. The list only grows, and a report waits for its
+# next relink for a malware that came later, so a claim without a link is a defect (``edge_missing``) when a report
+# the indicator's own OTX record cites links the malware or has no node, and is counted in
+# ``not_stated_by_a_report`` (not judged) when every cited report has one and none names it.
+PULSE_INDICATES_COMPLETE_QUERY = (
+    "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 "
+    f"UNWIND {as_list('i.pulse_malware_families')} AS fam WITH i, toLower(trim(fam)) AS f "
+    "OPTIONAL MATCH (m:Malware) WHERE m.name IN " + cypher_family_name_variants("f") + " "
+    "WITH i, f, collect(m) AS ms "
+    "WITH i, f, ms, size(ms) > 0 AND none(m IN ms WHERE EXISTS { (i)-[:INDICATES]->(m) }) AS unlinked "
+    "WITH i, f, ms, unlinked, CASE WHEN unlinked THEN "
+    f"EXISTS {{ MATCH (i)-[sf:SOURCED_FROM]->(:Source {{source_id: '{OTX_FEED}'}}) "
+    f"UNWIND CASE WHEN size({as_list('sf.source_refs')}) = 0 THEN [null] ELSE {as_list('sf.source_refs')} END AS ref "
+    f"OPTIONAL MATCH (rp:{STATING_REPORT_LABEL} {{record_ref: toString(ref)}}) WHERE rp.edgeguard_managed = true "
+    "WITH rp WHERE rp IS NULL OR EXISTS { MATCH (rp)-[named:REPORTS_MALWARE]->(x:Malware) "
+    "WHERE named.edgeguard_managed = true AND x IN ms } RETURN 1 } "
+    "ELSE false END AS lost "
+    "RETURN count(*) AS claims, sum(CASE WHEN size(ms) = 0 THEN 1 ELSE 0 END) AS target_missing, "
+    "sum(CASE WHEN lost THEN 1 ELSE 0 END) AS edge_missing, "
+    "sum(CASE WHEN unlinked AND NOT lost THEN 1 ELSE 0 END) AS not_stated_by_a_report, "
+    "sum(CASE WHEN size(ms) > 0 AND NOT unlinked THEN 1 ELSE 0 END) AS linked, "
+    "collect(CASE WHEN lost THEN toString(coalesce(i.value, '?')) + ' -> ' + f END)[..10] AS examples"
+)
+
+
+def pulse_indicates_verdict(row: Dict[str, Any]) -> Optional[bool]:
+    """The verdict of ``PULSE_INDICATES_COMPLETE_QUERY``: None while no indicator carries a pulse family that has a
+    node; False when a claim lost its link, or when claims exist and none is linked (the reports lost their links to
+    the malware, and the compiler took the indicators' links with them)."""
+    if row.get("edge_missing"):
+        return False
+    if not row.get("linked"):
+        return False if row.get("not_stated_by_a_report") else None
+    return True
+
 
 # Step 9: every indicator whose family label names Malware nodes (``$family_targets``: label as stored → node
 # names, ``family_resolution.resolve_feed_families``, the map step 9 runs with) has its INDICATES to each of them

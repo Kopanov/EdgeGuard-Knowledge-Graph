@@ -32,7 +32,9 @@ def test_standard_library_only():
     imported = {
         alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
     } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= {"__future__", "typing", "link_tlp", "relationship_provenance"}, imported
+    assert imported <= {"__future__", "typing", "attack_software_names", "link_tlp", "relationship_provenance"}, (
+        imported
+    )
 
 
 def test_the_sector_zones_are_the_valid_zones():
@@ -388,6 +390,23 @@ def test_family_statement_judges_the_links_step_9_writes(writer_steps):
 )
 def test_family_indicates_verdict(row, verdict):
     assert gsc.family_indicates_verdict(row) is verdict
+
+
+@pytest.mark.parametrize(
+    "row,verdict",
+    [
+        ({}, None),
+        ({"claims": 14, "target_missing": 14, "edge_missing": 0, "not_stated_by_a_report": 0, "linked": 0}, None),
+        ({"claims": 300, "edge_missing": 0, "not_stated_by_a_report": 0, "linked": 300}, True),
+        ({"claims": 300, "edge_missing": 0, "not_stated_by_a_report": 9, "linked": 291}, True),
+        ({"claims": 300, "edge_missing": 1, "not_stated_by_a_report": 0, "linked": 299}, False),
+        ({"claims": 300, "edge_missing": 0, "not_stated_by_a_report": 300, "linked": 0}, False),
+    ],
+)
+def test_pulse_indicates_verdict(row, verdict):
+    """2026-12-23: a pulse family no cited report names is counted, not judged; with no link at all the reports lost
+    their links to the malware."""
+    assert gsc.pulse_indicates_verdict(row) is verdict
 
 
 @pytest.mark.parametrize(

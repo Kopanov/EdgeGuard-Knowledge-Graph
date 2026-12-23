@@ -28,6 +28,7 @@ from build_rel_queries import assigned_query  # noqa: E402
 
 from collectors import otx_collector as oc  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
+from graph_shape_checks import PULSE_INDICATES_COMPLETE_QUERY  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
@@ -292,4 +293,5 @@ class TestPulseScopedSteps:
 
     def test_acceptance_check_present(self):
         script = (_SRC.parent / "scripts" / "verify_fresh_baseline.py").read_text()
-        assert 'rep.add("pulse_indicates_complete"' in script and "i.pulse_malware_families" in script
+        assert 'rep.add("pulse_indicates_complete", pulse_indicates_verdict(r), r)' in script
+        assert "i.pulse_malware_families" in PULSE_INDICATES_COMPLETE_QUERY

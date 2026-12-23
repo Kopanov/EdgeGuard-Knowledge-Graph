@@ -257,7 +257,6 @@ from attack_software_names import (  # noqa: E402
     CYPHER_SOFTWARE_ID_SUFFIX,
     CYPHER_SUFFIXED_NAME,
     attack_software_id,
-    cypher_family_name_variants,
     folded_family_names,
     plan_twin_folds,
     twin_base_names,
@@ -315,6 +314,7 @@ from graph_shape_checks import (  # noqa: E402
     IMPLEMENTS_TECHNIQUE_COMPLETE_QUERIES,
     IN_TACTIC_COMPLETE_QUERY,
     MALWARE_INDICATES_COUNTS_QUERY,
+    PULSE_INDICATES_COMPLETE_QUERY,
     SECTOR_LINKS_COMPLETE_QUERY,
     SOURCE_SOURCED_FROM_QUERY,
     SUBTECHNIQUE_OF_COMPLETE_QUERY,
@@ -325,6 +325,7 @@ from graph_shape_checks import (  # noqa: E402
     cvss_coverage_verdict,
     family_indicates_verdict,
     in_tactic_verdict,
+    pulse_indicates_verdict,
     sector_links_verdict,
     sector_params,
     subtechnique_of_verdict,
@@ -3098,23 +3099,15 @@ def run_checks(
     r = _one(USES_TECHNIQUE_COMPLETE_QUERY, technique_map)
     rep.add("uses_technique_complete", technique_claims_verdict(r), {**r, "revoked_map": map_version})
 
-    # 10a4. Pulse-scoped INDICATES (2026-10, regular-update linking): every family a pulse named on an
-    #       indicator, whose Malware node exists, has its INDICATES edge (Q9b). Informational only
-    #       while no indicator carries pulse families (pre-change data). A family is looked up as Q9b
-    #       looks it up (2026-10): by its name as given and without an ATT&CK software id suffix
-    #       ("Cobalt Strike - S0154" → "cobalt strike"), each through the names the twin merge folded
-    #       into a node ("agenttesla" → "agent tesla", from ``merged_from``; same expression and map).
+    # 10a4. Pulse-scoped INDICATES (2026-10, regular-update linking): every family a pulse named on an indicator, whose
+    #       Malware node exists, has its INDICATES edge (``graph_shape_checks.PULSE_INDICATES_COMPLETE_QUERY``: which
+    #       claims without one are judged). Informational only while no indicator carries pulse families with a node.
     folded_families = folded_family_names(_post(CYPHER_FOLDED_FAMILIES_READ, {"mitre_source": "mitre_attck"}))
     r = _one(
-        "MATCH (i:Indicator) WHERE size(coalesce(i.pulse_malware_families, [])) > 0 "
-        "UNWIND i.pulse_malware_families AS fam WITH i, toLower(trim(fam)) AS f "
-        "OPTIONAL MATCH (m:Malware) WHERE m.name IN " + cypher_family_name_variants("f") + " "
-        "WITH i, f, collect(m) AS ms "
-        "RETURN count(*) AS claims, sum(CASE WHEN size(ms) = 0 THEN 1 ELSE 0 END) AS target_missing, "
-        "sum(CASE WHEN size(ms) > 0 AND none(m IN ms WHERE EXISTS { (i)-[:INDICATES]->(m) }) THEN 1 ELSE 0 END) AS edge_missing",
+        PULSE_INDICATES_COMPLETE_QUERY,
         {"software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX, "folded_families": folded_families},
     )
-    rep.add("pulse_indicates_complete", None if (r.get("claims") or 0) == 0 else r.get("edge_missing") == 0, r)
+    rep.add("pulse_indicates_complete", pulse_indicates_verdict(r), r)
 
     # 10a10. Feed-family INDICATES (2026-11-02, build_relationships step 9): every indicator whose family label
     #        (``malware_family``: ThreatFox, MalwareBazaar, Feodo Tracker) names Malware nodes has its INDICATES

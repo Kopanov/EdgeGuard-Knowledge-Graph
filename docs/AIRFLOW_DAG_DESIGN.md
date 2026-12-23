@@ -306,7 +306,7 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 | Relationship | Method | Confidence / properties |
 |-------------|--------|-------------------------|
 | `(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both, the pulse pairs the indicators' OTX records carry (only from a pulse whose actors are one actor), and the malware's threat-actor tag facts | **0.6** (`otx_pulse`) / the attribute's confidence (`misp_attribute_tag`) |
-| `(Indicator)-[:INDICATES]->(Malware)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both and the pulse families of the indicator's OTX records (`otx_pulse`), the family label of each of its records (`malware_family`, Q9), its malware tag facts; there is no whole-event `misp_event_ids[]` co-occurrence query | **0.6** (`otx_pulse`) / **0.8** (`malware_family`) |
+| `(Indicator)-[:INDICATES]->(Malware)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links both, or that links the malware while the indicator's own OTX record cites it, and the record's pulse families for a report without a node (`otx_pulse`), the family label of each of its records (`malware_family`, Q9), its malware tag facts; there is no whole-event `misp_event_ids[]` co-occurrence query | **0.6** (`otx_pulse`) / **0.8** (`malware_family`) |
 | `(Indicator)-[:INDICATES]->(CVE)` | Step 2d, the link compiler (also at the sync's settle): an OTX report that links the indicator and the CVE, or that links the CVE while the indicator's own OTX record cites it, the pulse in `r.source_refs[]` | **0.6**, `match_type='otx_pulse'` |
 | `(Indicator)-[:EXPLOITS]->(CVE\|Vulnerability)` | Indicator `cve_id` matches node `cve_id` | **1.0**, `match_type='cve_tag'` |
 | `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)` | `t.mitre_id IN a.uses_techniques` — **explicit STIX from MITRE bundle**; also one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and `REPORTS_TECHNIQUE`); the link compiler, step 2d | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
@@ -522,6 +522,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The relationship table: `(Indicator)-[:INDICATES]->(Malware)` also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.
 - 2026-12-23 — Link compiler: `USES_TECHNIQUE` from an Indicator is compiled at the sync's settle and in step 2d (new row in the relationship table).
 - 2026-12-23 — Link compiler: `EMPLOYS_TECHNIQUE` from a ThreatActor and `IMPLEMENTS_TECHNIQUE` from a Malware are compiled at the sync's settle and in step 2d.
 - 2026-12-23 — Link compiler: the settle and step 2d also compile `IN_TACTIC`, `SUBTECHNIQUE_OF` and `IMPLEMENTS_TECHNIQUE` from a Tool (the relationship table and the technique note name them).

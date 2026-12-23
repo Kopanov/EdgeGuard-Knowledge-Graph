@@ -1064,7 +1064,10 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY):
         # Each gives a row with the count of the entries it skipped (none here), also when it finds nothing.
         return [{"malware": None, "family": None, "malformed": 0}]
-    if s in (link_kinds.REPORT_EVENTS_QUERY, *map(link_kinds.cited_reports_query, (link_kinds.K7, link_kinds.K12))):
+    if s in (
+        link_kinds.REPORT_EVENTS_QUERY,
+        *map(link_kinds.cited_reports_query, (link_kinds.K6, link_kinds.K7, link_kinds.K12)),
+    ):
         return []
     # 2026-12-19 (S2c): a check's batches count the entries they skipped (none here).
     if s == link_compiler.BATCH_MALFORMED_STATEMENT:
@@ -1202,7 +1205,7 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     if "(g:Sector {name: 'global'})" in s:
         return [{"c": 0}]
     if "pulse_malware_families" in s:
-        return [{"claims": 300, "target_missing": 20, "edge_missing": 0}]
+        return [{"claims": 300, "target_missing": 20, "edge_missing": 0, "not_stated_by_a_report": 2, "linked": 278}]
     if "USES_MALWARE" in s or "USES_TOOL" in s:
         return [{"claims": 120, "target_missing": 3, "edge_missing": 0}]
     if "[:SUBTECHNIQUE_OF]->(p)" in s:

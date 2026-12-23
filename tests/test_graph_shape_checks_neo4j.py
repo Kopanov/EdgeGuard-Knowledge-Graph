@@ -47,6 +47,7 @@ for _p in (TESTS.parent / "src", TESTS):
 from neo4j import READ_ACCESS  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 
+import attack_software_names  # noqa: E402
 import build_relationships  # noqa: E402
 import graph_shape_checks as gsc  # noqa: E402
 import link_compiler  # noqa: E402
@@ -637,6 +638,67 @@ def test_an_indicator_s_claim_is_judged_by_the_reports_its_record_cites(graph):
         4,
     )
     assert gsc.technique_claims_verdict(row) is False
+
+
+def _pulse_row(driver) -> Dict[str, Any]:
+    folded = {"agenttesla": "agent tesla"}
+    with driver.session() as session:
+        return dict(
+            session.run(
+                gsc.PULSE_INDICATES_COMPLETE_QUERY,
+                software_id_suffix=attack_software_names.CYPHER_SOFTWARE_ID_SUFFIX,
+                folded_families=folded,
+            ).single()
+        )
+
+
+def test_a_pulse_family_is_judged_by_the_reports_the_indicator_s_record_cites(graph):
+    """``PULSE_INDICATES_COMPLETE_QUERY``. One indicator per case: linked (by a name with an ATT&CK software id), a
+    cited report names the malware, the cited report has no node, a record without a ref, every cited report has a
+    node and none names it (another report's or a partner's link does not count), a family without a node, a family by
+    a folded name."""
+    _write(graph, "MATCH (i:Indicator) REMOVE i.pulse_malware_families")
+    _write(
+        graph,
+        f"""
+        MERGE (otx:Source {{source_id: 'alienvault_otx'}})
+        CREATE (a:Malware:{LABEL} {{name: 'cobalt strike'}}), (b:Malware:{LABEL} {{name: 'agent tesla'}})
+        CREATE (p1:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:p1', edgeguard_managed: true}}),
+               (p2:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:p2', edgeguard_managed: true}}),
+               (p3:ThreatReport:{LABEL} {{record_ref: 'alienvault_otx:p3'}})
+        CREATE (p1)-[:REPORTS_MALWARE {{edgeguard_managed: true}}]->(a), (p2)-[:REPORTS_MALWARE]->(a),
+               (p3)-[:REPORTS_MALWARE]->(a)
+        WITH otx, a
+        UNWIND [['linked', 'Cobalt Strike - S0154', ['alienvault_otx:p1']], ['named', 'cobalt strike', ['alienvault_otx:p1']],
+                ['no node', 'cobalt strike', ['alienvault_otx:p2', 'alienvault_otx:p9']],
+                ['partner node', 'cobalt strike', ['alienvault_otx:p3']], ['no ref', 'cobalt strike', null],
+                ['unnamed', 'cobalt strike', ['alienvault_otx:p2']], ['no malware', 'nobody', ['alienvault_otx:p1']],
+                ['folded', 'AgentTesla', ['alienvault_otx:p2']]] AS row
+        CREATE (i:Indicator:{LABEL} {{value: row[0], pulse_malware_families: [row[1]]}})
+        CREATE (i)-[:SOURCED_FROM {{source_refs: row[2]}}]->(otx)
+        FOREACH (_ IN CASE WHEN row[0] = 'linked' THEN [1] ELSE [] END | CREATE (i)-[:INDICATES]->(a))
+        """,
+    )
+    row = _pulse_row(graph)
+    assert sorted(row.pop("examples")) == [
+        f"{who} -> cobalt strike" for who in ("named", "no node", "no ref", "partner node")
+    ]
+    assert row == {
+        "claims": 8,
+        "target_missing": 1,
+        "edge_missing": 4,
+        "not_stated_by_a_report": 2,  # unnamed, folded
+        "linked": 1,
+    }
+    assert gsc.pulse_indicates_verdict(row) is False
+    _write(
+        graph,
+        "MATCH (i:Indicator), (m:Malware {name: 'cobalt strike'}) WHERE i.value IN ['named', 'no node', 'no ref', "
+        "'partner node'] CREATE (i)-[:INDICATES]->(m)",
+    )
+    row = _pulse_row(graph)
+    assert (row["edge_missing"], row["linked"], row["examples"]) == (0, 5, [])
+    assert gsc.pulse_indicates_verdict(row) is True
 
 
 def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(graph):
