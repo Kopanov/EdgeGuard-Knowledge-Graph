@@ -51,7 +51,7 @@ To keep dependencies clean and reproducible, use a dedicated environment per pro
 | PyMISP | `requirements.txt`, `requirements-airflow-docker.txt` | `~=2.4` | `edgeguard doctor` |
 | MISP server | (operator-controlled deploy) | `2.4.x` | `edgeguard doctor` |
 | CA bundle `certifi` | `requirements.txt`, `requirements-airflow-docker.txt`, `pyproject.toml`, `Dockerfile.airflow` | `>=2026.10.19` (earlier releases bundle emSign roots whose intermediate CA keys were compromised, GHSA-6q48-6c7w-9gw2) | `tests/test_pre_refeed_audit.py::test_every_dependency_list_sets_the_certifi_floor`; CI image scan (Trivy) |
-| `pip`, `uv`, `Authlib` in the Airflow image | `Dockerfile.airflow` (upgraded on top of the base; the base's `prek` hook runner is removed) | `pip>=26.2.2` (it vendors certifi 2026.10.19, GHSA-6q48-6c7w-9gw2), `uv>=0.13.4` (its bundled CA store, GHSA-hq85-5cpj-mr62), `Authlib>=1.9.0,<2` (CVE-2026-96760; `flask-appbuilder` requires below 2.0) | CI image scan (Trivy) |
+| `pip`, `uv`, `Authlib` and the `ssh` and `sftp` providers in the Airflow image | `Dockerfile.airflow` (upgraded on top of the base; the base's `prek` hook runner is removed) | `pip>=26.2.2` (it vendors certifi 2026.10.19, GHSA-6q48-6c7w-9gw2), `uv>=0.13.4` (its bundled CA store, GHSA-hq85-5cpj-mr62), `Authlib>=1.9.0,<2` (CVE-2026-96760; `flask-appbuilder` requires below 2.0), `apache-airflow-providers-ssh>=7.0.0,<7.0.3` and `apache-airflow-providers-sftp>=7.0.0,<7.1` (CVE-2026-94134; `ssh` 7.0.3 requires a newer `common-compat` provider than the base has) | CI image scan (Trivy) |
 
 The single source of truth for the comparison logic is `src/version_compatibility.py::RECOMMENDED_VERSIONS`. `edgeguard doctor` and `edgeguard validate` capture the actual running versions and warn on drift. A regression test (`tests/test_version_compatibility.py::test_recommended_*_matches_*_pin`) fails CI when a pin file and the recommended-versions table disagree. The last two rows are not in `RECOMMENDED_VERSIONS`: their test and the CI image scan check them.
 
@@ -206,10 +206,11 @@ references the baseline lock.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Pinned versions list the Airflow image's `ssh` and `sftp` providers, upgraded past CVE-2026-94134.
 - 2026-12-19 — MISP→Neo4j sync RAM: `EDGEGUARD_QUERY_PAUSE_SECONDS` adds a pause between Neo4j chunks and pages (the text said there was no inter-chunk pause on the Neo4j side).
 - 2026-11-08 — MISP→Neo4j sync RAM: an event fetched whole is read as `/events/view/<id>/excludeGalaxy:1`, without the galaxy clusters (the text named PyMISP `get_event` with a REST fallback).
 - 2026-11-02 — `EDGEGUARD_BASELINE_LOCK_MAX_AGE_SEC`: the holder's liveness is the `edgeguard_baseline` run state read through the Airflow REST API, and the age applies to a failed run or an unreadable state (the row described the PID check of the retired process holder); the section no longer names parallel baselines, which the baseline DAG does not run.
