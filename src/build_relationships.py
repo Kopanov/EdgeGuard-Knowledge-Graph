@@ -1723,14 +1723,15 @@ def build_relationships():
             failures += 1
         query_pause()
 
-        # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9): Malware → ThreatActor
-        # (ATTRIBUTED_TO), Indicator → Malware (INDICATES) and Indicator → CVE (INDICATES), in that order, after
-        # step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
+        # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
+        # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
+        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF) and Tool → Technique
+        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
         # links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the levels
         # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
-        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label) and
-        # step 9b (the pulse's families). Each kind that fails counts once in ``failures``.
+        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
+        # step 9b (the pulse's families) and ATT&CK's steps 1, 1b and 10. Each kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 

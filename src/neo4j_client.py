@@ -940,6 +940,20 @@ def _mark_attack_properties(
         extra_props["attack_url"] = url
 
 
+def _attack_object_props(
+    source_id: str, extra_props: Dict[str, Any], values: Mapping[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """What places an ATT&CK object (2026-12-23): ``attack_domain`` of a Technique or a Tactic, ``shortname`` of a
+    Tactic. The link compiler matches a technique's phases to the tactics by both, on ATT&CK's own records, so they are
+    ATT&CK's to state: a ``mitre_attck`` record sets them (*extra_props*), any other source's record fills them only
+    where the node has none (the returned ``fill_props``). A second attribute of a technique without the
+    ``attack-domain:`` tag, which reads as Enterprise, used to move an ICS technique to the Enterprise tactics."""
+    if source_registry.canonical_source_id(source_id) == "mitre_attck":
+        extra_props.update(values)
+        return None
+    return dict(values)
+
+
 def _validate_prop_name(name: str) -> str:
     """Raise ValueError if *name* is not a safe Cypher property identifier."""
     if not _PROP_NAME_RE.match(name):
@@ -6465,9 +6479,11 @@ class Neo4jClient:
         key_props = {"mitre_id": mitre_id}
         extra_props: Dict[str, Any] = {
             "tactic_phases": data.get("tactic_phases", []),
-            # 2026-10: ATT&CK domain so ICS techniques link only to ICS tactics.
-            "attack_domain": str(data.get("attack_domain") or "enterprise"),
         }
+        # 2026-10: ATT&CK domain so ICS techniques link only to ICS tactics.
+        fill_props = _attack_object_props(
+            source_id, extra_props, {"attack_domain": str(data.get("attack_domain") or "enterprise")}
+        )
         # 2026-11-28: no ``detection``: ATT&CK 20.1 gives no detection text and MISP holds none.
         # 2026-10: from the ATT&CK id, as the SUBTECHNIQUE_OF link reads it: ATT&CK identifies a
         # sub-technique by its parent's id and a dotted suffix (T1059.001 under T1059). The MISP round
@@ -6485,6 +6501,7 @@ class Neo4jClient:
             data,
             source_id,
             extra_props=extra_props,
+            fill_props=fill_props,
             description=ENTITY_DESCRIPTIONS.record(data.get("description"), source_id),
         )
 
@@ -6499,10 +6516,15 @@ class Neo4jClient:
         if mitre_id is None:
             return False
         key_props = {"mitre_id": mitre_id}
-        extra_props: Dict[str, Any] = {
-            "shortname": data.get("shortname", ""),
-            "attack_domain": str(data.get("attack_domain") or "enterprise"),  # 2026-10
-        }
+        extra_props: Dict[str, Any] = {}
+        fill_props = _attack_object_props(
+            source_id,
+            extra_props,
+            {
+                "shortname": data.get("shortname", ""),
+                "attack_domain": str(data.get("attack_domain") or "enterprise"),  # 2026-10
+            },
+        )
         if data.get("name"):
             extra_props["name"] = data["name"]
         # 2026-10-16: the source ranking decides the description (any record used to set it).
@@ -6514,6 +6536,7 @@ class Neo4jClient:
             data,
             source_id,
             extra_props=extra_props,
+            fill_props=fill_props,
             description=ENTITY_DESCRIPTIONS.record(data.get("description"), source_id),
         )
 

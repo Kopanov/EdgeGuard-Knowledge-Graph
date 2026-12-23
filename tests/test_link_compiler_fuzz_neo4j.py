@@ -21,8 +21,8 @@ that its passes have lost links to refuse). A drawn fault counts for G1 only whe
 reach K5-K7 (an attribute deleted in MISP, which the sync does not retract before S4, and an event tag edited) are
 drawn too and counted; a scenario with a deleted attribute asserts 18e = 0 and incremental equals the fresh value of
 the graph's records, not hard equality with a rewrite of the final MISP inputs (GAP-13; S4 moves it to hard
-equality). The node-list class of GAP-13 does not reach K5-K7 (the compiler reads no node list). Then, after one
-clean pass (share 1, no fault):
+equality). The node-list class of GAP-13 reaches the kinds that read one (``hist.NODE_LIST_KINDS``: a claim ATT&CK
+withdrew stays on the node), is drawn for them and judged the same way. Then, after one clean pass (share 1, no fault):
 
 * incremental equals fresh on every field but times (hard): the final inputs written once and built once, the kinds
   in a shuffled order (a shuffled kind order gives the same graph: GC-P-ORDER);
@@ -140,9 +140,7 @@ GAP13: Dict[str, Dict[str, Set[int]]] = {}
 LET_GO: Dict[int, List[str]] = {}
 LET_GO_LEVELS: Dict[int, Set[str]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
-WITHDRAWN = (
-    "node list claim withdrawn"  # the third class, of the kinds that read a node list (``hist.NODE_LIST_KINDS``)
-)
+WITHDRAWN = "node list claim withdrawn"  # the third class: the kinds that read a node list (``hist.NODE_LIST_KINDS``)
 KINDS = hist.named("K5", "K6", "K7")  # the kinds of the tests with a world of their own (below the scenarios)
 K5, K6, K7 = KINDS
 K1, K2, K16 = ATTACK_KINDS = hist.named("K1", "K2", "K16")  # stated by ATT&CK's own records alone
@@ -580,6 +578,11 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         return
     if op == "source" and attr.of_attack:
         attr.kind = ("mis" if attr.kind.startswith("mit") else "mit") + attr.kind[3:]
+        return
+    if op == "tags" and attr.of_attack and not attr.kind.startswith("mit"):
+        # The node keeps the domain and the short name ATT&CK gave it (another source only fills them): a history that
+        # edits the tags of an object without ATT&CK's source tag differs from a fresh write by design.
+        attr.level = rng.choice(LEVELS)
         return
     fresh = _new_attr(rng, inputs, kinds, attr.kind, attr.value)
     if op in ("meta", "source") and attr.of_attack:

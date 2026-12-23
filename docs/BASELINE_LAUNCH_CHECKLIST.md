@@ -701,7 +701,7 @@ and never fails; the others (`claims_with_target`) are the claims judged.
 | MalwareBazaar (`malwarebazaar_source_present`, with `--require-malwarebazaar`) | `Source {source_id: 'malwarebazaar'}` present with at least one sha256 hash indicator sourced from it. Pass the flag after a baseline with `EDGEGUARD_ENABLE_MALWAREBAZAAR=true`; without it the check is informational |
 | Revoked ATT&CK objects (`no_revoked_attack_techniques`, `no_revoked_attack_groups`, `no_revoked_attack_software`; `revoked_group_names_folded` is a **warning**) | no `Technique` carries an id `src/reference/attack_revoked_ids.json` lists, no `ThreatActor` from MITRE is a revoked group and no `Malware` / `Tool` from MITRE is revoked software (by name); a warning when an actor from another source bears a revoked group's name (the alias merge folds it into the successor). Informational without Technique nodes / MITRE actors / MITRE software; all three fail when the map cannot be read |
 | Explainability (`translated_links_record_cited_ids`; `actor_merges_recorded` is informational) | every `USES_TECHNIQUE` link from an indicator to the successor of a revoked id in its `attack_ids` names that id in `r.cited_ids`; the count of actors with `merged_from` and of the names folded into them. Informational without such links; fails when the map cannot be read |
-| Sub-technique hierarchy (`subtechnique_of_complete`) | every dotted-id `Technique` that ATT&CK delivered (a `mitre_attck` item edge) and whose parent exists has a `SUBTECHNIQUE_OF` edge to it; `without_attack_record` counts the others |
+| Sub-technique hierarchy (`subtechnique_of_complete`) | every dotted-id `Technique` that ATT&CK delivered (a `mitre_attck` item edge) and whose parent exists has a `SUBTECHNIQUE_OF` edge to it; `without_attack_record` counts the others, and at least one must be judged |
 | Group → software (`uses_malware_complete`, `uses_tool_complete`) | every MITRE `uses_malware` / `uses_tools` claim whose target node exists has its edge. Informational only while the graph has no MITRE actor; once one exists, zero claims fails the check (the `m` / `s` lists were lost in transit) |
 | Pulse-scoped INDICATES (`pulse_indicates_complete`) | every family an indicator's OTX pulse named (`pulse_malware_families`) whose Malware node exists (by name, without the ATT&CK id suffix, through folded names) has its `INDICATES` edge. Informational while no indicator carries pulse families |
 | Feed-family INDICATES (`family_indicates_complete`) | every indicator whose family label (`malware_family`: ThreatFox, MalwareBazaar, Feodo Tracker) names `Malware` nodes has its `INDICATES` labelled `malware_family` to each of them (`build_relationships` step 9). The labels are resolved as step 9 resolves them, by the same function (`src/family_resolution.py`: the name or an alias, stripped and case-insensitive; only when none matches, the one node whose name is the label without whitespace, hyphens, underscores and dots, or of several such nodes the one ATT&CK node when every other is OTX-only). The detail reports what is not judged: the labels that name no node with their indicators (`unresolved`, `target_missing`), the labels several nodes carry without separators and no ATT&CK node decides (`ambiguous`) and the placeholder labels (`placeholder_indicators`); `separator_free_matches` lists the labels found without separators, and `attack_preferred` those of them linked to the ATT&CK node, with the OTX-only nodes passed over (`RedLineStealer` → `redline stealer`, not `red line stealer`). Informational while no label names a node |
@@ -771,12 +771,13 @@ sync. Verify in this order (all read-only; Neo4j Browser or the HTTP runner):
    ```cypher
    MATCH (c:CVE) WHERE c.cisa_exploit_add IS NOT NULL RETURN count(c)
    ```
-3. **`build_relationships.py` ran** — `IMPLEMENTS_TECHNIQUE`,
-   `USES_TECHNIQUE`, and `IN_TACTIC` edges come ONLY from this job
-   (deliberately kept out of the sync):
+3. **`build_relationships.py` ran** — `USES_TECHNIQUE` and `USES_TOOL`
+   edges come ONLY from this job (the links of the link compiler's kinds,
+   `IN_TACTIC` among them, are also written at the end of the sync, so
+   they do not tell):
    ```cypher
-   MATCH ()-[r:IMPLEMENTS_TECHNIQUE|USES_TECHNIQUE|IN_TACTIC]->()
-   RETURN type(r) AS rel, count(r)  // all three must be non-zero
+   MATCH ()-[r:USES_TECHNIQUE|USES_TOOL]->()
+   RETURN type(r) AS rel, count(r)  // both must be non-zero
    ```
 4. **Expected-empty is not a bug** — `Campaign` nodes are materialized
    by `enrichment_jobs.py`, not the sync; campaign queries return 0 rows

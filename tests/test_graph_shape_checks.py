@@ -160,7 +160,8 @@ def test_the_tool_claims_statement_reads_the_claims_as_the_link_compiler():
     assert f"NOT EXISTS {{ {edge} WHERE r.match_type = 'mitre_explicit' OR {partner} }}" in statement
     assert "AS with_partner_link" in statement and "AS mitre_nodes" in statement
     for pair, other in gsc.TECHNIQUE_CLAIMS_QUERIES.items():
-        assert (partner in other) == ((pair[1], pair[0], "Technique") in link_tlp.COMPILED_KINDS), pair
+        compiled = (pair[1], pair[0], "Technique") in link_tlp.COMPILED_KINDS
+        assert (partner in other, "judged" in other, "without_attack_record" in other) == (compiled,) * 3, pair
 
 
 def test_in_tactic_statement_matches_tactics_as_the_link_compiler():
@@ -170,7 +171,9 @@ def test_in_tactic_statement_matches_tactics_as_the_link_compiler():
     assert "toLower(toString(_k1_ph)) = toLower(e.shortname)" in g.body
 
     statement = gsc.IN_TACTIC_COMPLETE_QUERY
-    assert f"[p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS phases" in statement
+    assert f"[p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS stored" in statement
+    assert "(t)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'})" in statement
+    assert "CASE WHEN from_attack THEN stored ELSE [] END AS phases" in statement
     assert "tc.shortname IS NOT NULL AND toLower(tc.shortname) IN phases" in statement
     assert "coalesce(tc.attack_domain, 'enterprise') = coalesce(t.attack_domain, 'enterprise')" in statement
     assert "NOT EXISTS { (t)-[:IN_TACTIC]->(tc) }" in statement
@@ -267,12 +270,32 @@ def test_in_tactic_verdict(row, verdict):
         (dict(_EMPLOYS, target_missing=4854, claims_with_target=0), None),
         (dict(_USES, target_missing=1587886, claims_with_target=0), None),
         (dict(_USES, target_missing=1587885, claims_with_target=1), True),
+        # a tool's claims (2026-12-23): those of tools without an ATT&CK record are not judged
+        (dict(_EMPLOYS, claims=9, without_attack_record=4, claims_with_target=5, edge_missing=0), True),
+        (dict(_EMPLOYS, claims=9, without_attack_record=9, claims_with_target=0), False),  # all of them: lost
+        (dict(_EMPLOYS, claims=9, without_attack_record=9, claims_with_target=0, mitre_nodes=0), None),
         ({"claims": 12}, False),  # a missing count of missing links fails
         ({"claims": 12, "target_missing": 0, "edge_missing": 0}, False),  # and a missing count of judged claims
     ],
 )
 def test_technique_claims_verdict(row, verdict):
     assert gsc.technique_claims_verdict(row) is verdict
+
+
+@pytest.mark.parametrize(
+    "row, verdict",
+    [
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 0}, True),
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 505}, True),
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 506}, False),  # nothing was judged
+        ({"subs": 506, "edge_missing": 1, "without_attack_record": 0}, False),
+        ({"subs": 506}, False),
+        ({"subs": 0, "edge_missing": 0, "without_attack_record": 0}, False),
+        ({}, False),
+    ],
+)
+def test_subtechnique_of_verdict(row, verdict):
+    assert gsc.subtechnique_of_verdict(row) is verdict
 
 
 @pytest.mark.parametrize(

@@ -464,16 +464,6 @@ _TEMPLATES = {
         },
         f"(:Malware:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})",
     ),
-    "tool_implements": (
-        {
-            "rel_type": "IMPLEMENTS_TECHNIQUE",
-            "from_type": "Tool",
-            "from_key": {"mitre_id": "S0002"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-        },
-        f"(:Tool:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})",
-    ),
     "targets_indicator": (
         {
             "rel_type": "TARGETS",

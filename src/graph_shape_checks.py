@@ -64,8 +64,8 @@ SECTOR_LINK_TYPES: Dict[str, str] = {
     "Malware": "TARGETS",
 }
 
-# Steps 5, 6, 10 and 8: (node label, claims property, relationship type to the Technique, the match_type the
-# step stamps on every link it writes or ``None`` when the step keeps the label of an existing link).
+# Steps 5, 6 and 8 and the link compiler (a Tool): (node label, claims property, relationship type to the Technique, the
+# match_type the writer stamps on every link it writes or ``None`` when the step keeps the label of an existing link).
 TECHNIQUE_CLAIM_LINKS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("ThreatActor", "uses_techniques", "EMPLOYS_TECHNIQUE", "mitre_explicit"),
     ("Malware", "uses_techniques", "IMPLEMENTS_TECHNIQUE", "mitre_explicit"),
@@ -88,17 +88,30 @@ def partner_link(rel_var: str) -> str:
     return f"coalesce({rel_var}.edgeguard_managed, false) <> true"
 
 
-# IN_TACTIC: every kill-chain phase of a technique whose Tactic exists in the technique's ATT&CK domain (by
-# ``shortname``, case-insensitive) has its IN_TACTIC. ``tactic_missing`` counts the techniques with phases
+# The link compiler's kinds from ATT&CK's records (2026-12-23: IN_TACTIC, SUBTECHNIQUE_OF, IMPLEMENTS_TECHNIQUE from a
+# Tool) state a link for a node with a ``mitre_attck`` item edge only. A node that lost its ATT&CK record keeps its lists
+# (the sync only adds to them) and has no link, by rule: its claims are not judged, and ``without_attack_record`` counts
+# them.
+_FROM_ATTACK = "EXISTS { (%s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) }"
+
+# IN_TACTIC: every kill-chain phase of a technique ATT&CK delivered whose Tactic exists in the technique's ATT&CK domain
+# (by ``shortname``, case-insensitive) has its IN_TACTIC. ``tactic_missing`` counts the techniques with phases
 # and no such Tactic at all (the tactics are lost: a limited collection keeps every tactic).
+# ``without_attack_record``: the techniques with phases and no ATT&CK record, not judged.
 IN_TACTIC_COMPLETE_QUERY = (
     "MATCH (t:Technique) "
-    f"WITH t, [p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS phases "
+    f"WITH t, [p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS stored, "
+    + _FROM_ATTACK
+    % "t"
+    + " AS from_attack "
+    "WITH t, stored, from_attack, CASE WHEN from_attack THEN stored ELSE [] END AS phases "
     "OPTIONAL MATCH (tc:Tactic) WHERE tc.shortname IS NOT NULL AND toLower(tc.shortname) IN phases "
     "AND coalesce(tc.attack_domain, 'enterprise') = coalesce(t.attack_domain, 'enterprise') "
-    "WITH t, phases, tc, tc IS NOT NULL AND NOT EXISTS { (t)-[:IN_TACTIC]->(tc) } AS unlinked "
-    "WITH t, phases, count(tc) AS tactics, sum(CASE WHEN unlinked THEN 1 ELSE 0 END) AS unlinked_tactics "
-    "RETURN count(t) AS techniques, sum(CASE WHEN size(phases) > 0 THEN 1 ELSE 0 END) AS with_phases, "
+    "WITH t, stored, from_attack, phases, tc, tc IS NOT NULL AND NOT EXISTS { (t)-[:IN_TACTIC]->(tc) } AS unlinked "
+    "WITH t, stored, from_attack, phases, count(tc) AS tactics, "
+    "sum(CASE WHEN unlinked THEN 1 ELSE 0 END) AS unlinked_tactics "
+    "RETURN count(t) AS techniques, sum(CASE WHEN size(stored) > 0 THEN 1 ELSE 0 END) AS with_phases, "
+    "sum(CASE WHEN size(stored) > 0 AND NOT from_attack THEN 1 ELSE 0 END) AS without_attack_record, "
     "sum(tactics) AS claims_with_target, sum(unlinked_tactics) AS edge_missing, "
     "sum(CASE WHEN size(phases) > 0 AND tactics = 0 THEN 1 ELSE 0 END) AS tactic_missing, "
     "collect(CASE WHEN unlinked_tactics > 0 OR (size(phases) > 0 AND tactics = 0) THEN t.mitre_id END)[..10] "
@@ -111,7 +124,7 @@ IN_TACTIC_COMPLETE_QUERY = (
 # source named has none; ``without_attack_record`` counts those.
 SUBTECHNIQUE_OF_COMPLETE_QUERY = (
     "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
-    "WITH s, EXISTS { (s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) } AS from_attack "
+    "WITH s, " + _FROM_ATTACK % "s" + " AS from_attack "
     "OPTIONAL MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]}) "
     "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
     "sum(CASE WHEN p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } THEN 1 ELSE 0 END) "
@@ -126,19 +139,25 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     their ``rel_type`` link (of ``match_type``, when given). With a ``match_type`` the statement also counts the
     MITRE nodes of the label (``mitre_nodes``), which must carry the claims. 2026-12-23: a kind the link compiler
     writes (``link_tlp.COMPILED_KINDS``) leaves a partner's pair to the partner, so a partner's link counts as linked
-    (``partner_link``) and the statement counts those claims apart (``with_partner_link``)."""
+    (``partner_link``) and the statement counts those claims apart (``with_partner_link``); it judges the claims of the
+    nodes with an ATT&CK record only (``_FROM_ATTACK``) and counts the others in ``without_attack_record``."""
     compiled = (rel_type, label, "Technique") in COMPILED_KINDS
     wanted = [f"r.match_type = '{match_type}'"] if match_type else []
     if compiled:
         wanted.append(partner_link("r"))
     edge = f"(n)-[r:{rel_type}]->(t)" + (f" WHERE {' OR '.join(wanted)}" if wanted else "")
-    partner_count = (
-        f"sum(CASE WHEN t IS NOT NULL AND EXISTS {{ (n)-[r:{rel_type}]->(t) WHERE {partner_link('r')} }} "
-        "THEN 1 ELSE 0 END) AS with_partner_link, "
+    # The parts only a compiled kind's statement has.
+    judge = f"WITH n, {_FROM_ATTACK % 'n'} AS judged " if compiled else ""
+    row = "n, judged, " if compiled else "n, "
+    of_judged = "judged AND " if compiled else ""
+    counts = (
+        f"sum(CASE WHEN judged AND t IS NOT NULL AND EXISTS {{ (n)-[r:{rel_type}]->(t) WHERE {partner_link('r')} }} "
+        "THEN 1 ELSE 0 END) AS with_partner_link, sum(CASE WHEN judged THEN 0 ELSE 1 END) AS without_attack_record, "
         if compiled
         else ""
     )
-    partner_col = ", with_partner_link" if compiled else ""
+    columns = ", with_partner_link, without_attack_record" if compiled else ""
+    not_judged = " - without_attack_record" if compiled else ""
     mitre_nodes = (
         f", COUNT {{ MATCH (x:{label}) WHERE 'mitre_attck' IN {as_list('x.source')} }} AS mitre_nodes"
         if match_type
@@ -146,18 +165,18 @@ def _technique_claims_query(label: str, claims: str, rel_type: str, match_type: 
     )
     return (
         f"MATCH (n:{label}) WHERE size(coalesce(n.{claims}, [])) > 0 "
-        f"UNWIND {as_list('n.' + claims)} AS cited "
-        "WITH n, coalesce($revoked[toString(cited)], cited) AS tid "
+        f"{judge}UNWIND {as_list('n.' + claims)} AS cited "
+        f"WITH {row}coalesce($revoked[toString(cited)], cited) AS tid "
         "OPTIONAL MATCH (t:Technique {mitre_id: tid}) "
-        f"WITH n, tid, t, t IS NOT NULL AND NOT EXISTS {{ {edge} }} AS unlinked "
+        f"WITH {row}tid, t, {of_judged}t IS NOT NULL AND NOT EXISTS {{ {edge} }} AS unlinked "
         f"WITH count(*) AS claims, count(DISTINCT n) AS {_CLAIMANTS[label]}, "
-        "sum(CASE WHEN t IS NULL THEN 1 ELSE 0 END) AS target_missing, "
+        f"sum(CASE WHEN {of_judged}t IS NULL THEN 1 ELSE 0 END) AS target_missing, "
         "sum(CASE WHEN unlinked THEN 1 ELSE 0 END) AS edge_missing, "
-        + partner_count
+        + counts
         + "collect(CASE WHEN unlinked THEN toString(coalesce(n.name, n.value, '?')) + ' -> ' + toString(tid) END)"
         "[..10] AS examples "
-        f"RETURN claims, {_CLAIMANTS[label]}, target_missing, claims - target_missing AS claims_with_target, "
-        "edge_missing, examples" + partner_col + mitre_nodes
+        f"RETURN claims, {_CLAIMANTS[label]}, target_missing, claims - target_missing{not_judged} AS claims_with_target, "
+        "edge_missing, examples" + columns + mitre_nodes
     )
 
 
@@ -268,13 +287,21 @@ def technique_claims_verdict(row: Mapping[str, Any]) -> Optional[bool]:
     """Without a claim: fails when MITRE nodes of the label exist (``mitre_nodes``: their claims were lost),
     else informational. With claims of which none reaches an existing Technique (``claims_with_target`` 0: a
     limited collection, or no Technique node, which ``mangled_attack_entries_present`` fails): informational,
-    no link is judged. Else passes when no claim whose Technique exists lacks its link (a missing count
-    fails)."""
-    if not row.get("claims"):
+    no link is judged. Claims of a compiled kind that all sit on nodes without an ATT&CK record
+    (``without_attack_record``) count as no claim: fails when MITRE nodes of the label exist. Else passes when no claim
+    whose Technique exists lacks its link (a missing count fails)."""
+    if not (row.get("claims") or 0) - (row.get("without_attack_record") or 0):
         return False if row.get("mitre_nodes") else None
     if row.get("claims_with_target") == 0:
         return None
     return row.get("edge_missing") == 0 and (row.get("claims_with_target") or 0) > 0
+
+
+def subtechnique_of_verdict(row: Mapping[str, Any]) -> bool:
+    """Passes when ATT&CK delivered a sub-technique and none it delivered lacks the link to its existing parent (the
+    others, ``without_attack_record``, are not judged)."""
+    judged = (row.get("subs") or 0) - (row.get("without_attack_record") or 0)
+    return judged > 0 and row.get("edge_missing") == 0
 
 
 def combined_verdict(verdicts: Tuple[Optional[bool], ...]) -> Optional[bool]:

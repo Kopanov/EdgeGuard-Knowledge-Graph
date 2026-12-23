@@ -16,8 +16,8 @@ amber+strict and RED ones (a technique an open partner edge also joins stays lis
 ``USES_MALWARE``, an open and an amber ``ATTRIBUTED_TO``, an open and a white campaign beside an amber campaign
 (amber ``RUNS`` and ``PART_OF_CAMPAIGN``), an amber campaign behind open links and an open campaign behind red links,
 an open and an amber ``INDICATES`` (the amber one leads on to an actor through an open ``ATTRIBUTED_TO``), an open and
-a red ``EXPLOITS``, an amber report that lists the indicator, and an amber ``IN_TACTIC`` beside the open one (no writer
-gives one today; the actors view must neither draw nor count it). Every campaign is in the zone ``energy``.
+a red ``EXPLOITS``, an amber report that lists the indicator, and an amber ``IN_TACTIC`` beside the open one (as the
+link compiler writes one from an amber ATT&CK record; the actors view must neither draw nor count it). Every campaign is in the zone ``energy``.
 
 The acceptance checks 17z1, 17z2, 18a and 18b run on their own fixtures in ``tests/test_link_tlp_settler_neo4j.py``.
 

@@ -63,6 +63,23 @@ class TestContracts:
         assert ends and all(r.lookup for r in ends) and spec.visit_lookup is not None
 
 
+@pytest.mark.parametrize("spec", SPECS, ids=IDS)
+def test_a_skipped_entry_is_counted_under_the_kind_s_type(spec):
+    """2026-12-23: ``read`` names the relationship type of every kind; only an unknown text is ``other``."""
+    import metrics_server
+
+    def counted(read: str, kind: str) -> float:
+        labels = {"read": read, "kind": kind}
+        return metrics_server.REGISTRY.get_sample_value("edgeguard_link_entries_malformed_total", labels) or 0.0
+
+    label = link_tlp.kind_label(spec.kind)
+    before, other = counted(spec.kind[0], label), counted("other", "other")
+    metrics_server.record_link_entries_malformed(label, 3)
+    assert counted(spec.kind[0], label) == before + 3 and counted("other", "other") == other
+    metrics_server.record_link_entries_malformed("no kind", 1)
+    assert counted("other", "other") == other + 1
+
+
 class TestRevokedMap:
     def test_the_params_are_the_map_s_technique_ids(self):
         attack_revoked.reset_cache()

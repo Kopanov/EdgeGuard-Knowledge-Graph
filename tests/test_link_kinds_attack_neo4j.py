@@ -392,6 +392,43 @@ def test_the_settle_links_a_pair_whose_end_this_run_created(client, raw_driver, 
     assert result.ok and result.visited == 1 and set(own(raw_driver, kind)) == {PAIR}
 
 
+def test_another_source_s_attribute_moves_no_technique_and_no_tactic(client, raw_driver):
+    """An attribute without ATT&CK's source tag names the same technique and tactic, with no domain tag (read as
+    Enterprise) and another short name. It is a record of the nodes, and says nothing of where ATT&CK puts them."""
+    world = World()
+    _technique(
+        world, "n1", "T9001", mitre(record("21", "white", [X1])), tactic_phases=["fuzz-impact"], attack_domain="ics"
+    )
+    _tactic(world, "e1", "TA9001", shortname="fuzz-impact", attack_domain="ics")
+    _tactic(world, "e2", "TA9002", shortname="fuzz-impact", attack_domain="enterprise")
+    build(raw_driver, world)
+    compile_(client, K1)
+    before = own(raw_driver, K1)
+    assert set(before) == {PAIR}
+    _cypher(raw_driver, f"MERGE (:Source:{LABEL} {{source_id: 'misp'}})")
+
+    run_start = lc.read_run_start(client)
+    common = {"tag": "misp", "attack_domain": "enterprise", "tlp": "white", "misp_event_id": "77"}
+    technique = {**common, "mitre_id": "T9001", "name": "Fuzz", "tactic_phases": [], "misp_attribute_id": "a-77"}
+    tactic = {**common, "mitre_id": "TA9001", "name": "Fuzz", "shortname": "other", "misp_attribute_id": "a-78"}
+    assert client.merge_technique(technique, source_id="misp") and client.merge_tactic(tactic, source_id="misp")
+    (n1,) = _cypher(raw_driver, f"MATCH (n:Technique:{LABEL} {{uuid: 'n1'}}) RETURN n.attack_domain AS domain")
+    (e1,) = _cypher(
+        raw_driver, f"MATCH (e:Tactic:{LABEL} {{uuid: 'e1'}}) RETURN e.attack_domain AS domain, e.shortname AS short"
+    )
+    assert n1 == {"domain": "ics"} and e1 == {"domain": "ics", "short": "fuzz-impact"}
+    assert len(_cypher(raw_driver, f"MATCH (:{LABEL})-[r:SOURCED_FROM]->(:Source {{source_id: 'misp'}}) RETURN r")) == 2
+    settled = _settle(client, run_start, K1)
+    assert settled.ok and settled.visited == 1, "the technique is visited"
+    assert set(own(raw_driver, K1)) == {PAIR} and fields(own(raw_driver, K1)[PAIR]) == fields(before[PAIR])
+
+    # ATT&CK itself moves them: its record replaces the values.
+    moved = {**technique, "tag": "mitre_attck", "tactic_phases": ["fuzz-impact"]}
+    assert client.merge_technique(moved, source_id="mitre_attck")
+    compile_(client, K1)
+    assert set(own(raw_driver, K1)) == {("n1", "e2")}
+
+
 def test_the_settle_links_a_tool_that_names_a_new_technique_by_a_revoked_id(client, raw_driver):
     world = World()
     _tool(world, "n1", "S9001", mitre(record("21", "white")), uses_techniques=["T1086"])

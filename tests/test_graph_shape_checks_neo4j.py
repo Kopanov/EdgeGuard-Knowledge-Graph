@@ -6,7 +6,8 @@ a database shows what the counters count, and a counter that always returns 0 pa
 runs every statement on a small graph with stored nodes and edges and asserts each counter exactly:
 
 * a Technique with and without its ``IN_TACTIC``, an ATT&CK for ICS Technique next to a Tactic of the same
-  short name in the other domain, a Technique whose Tactic does not exist;
+  short name in the other domain, a Technique whose Tactic does not exist, sub-techniques; a Technique and a Tool
+  without an ATT&CK record, whose claims are not judged;
 * MITRE actors, malware and tools with ``uses_techniques`` claims with and without their ``mitre_explicit``
   link (one only labelled ``otx_pulse``), a revoked id translated through the committed revoked-id map to a
   successor that exists, a claim whose Technique does not exist, MITRE nodes without a claim;
@@ -16,9 +17,9 @@ runs every statement on a small graph with stored nodes and edges and asserts ea
 * NVD CVEs with and without a CVSS sub-node of each version, REJECTED ones (``status`` as a list and as a
   single value), CVEs only another feed delivered and CVEs EdgeGuard did not create.
 
-Then the writers' own steps (``build_relationships`` steps 1, 5, 6, 8, 10 and 7a-7d, through
-``_safe_run_batched`` as production runs them) build the links from the claims, and every statement passes on
-what they wrote. Last, the acceptance script itself (``run_checks``) runs on the graph, its statements sent to
+Then the writers (``build_relationships`` steps 5, 6, 8 and 7a-7d, through ``_safe_run_batched`` as production runs
+them, and the link compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and a Tool) build the links from the claims, and
+every statement passes on what they wrote. Last, the acceptance script itself (``run_checks``) runs on the graph, its statements sent to
 this database, and reports these counters and the sizes of the sets its own statements judge.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes
@@ -47,6 +48,8 @@ from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa:
 
 import build_relationships  # noqa: E402
 import graph_shape_checks as gsc  # noqa: E402
+import link_compiler  # noqa: E402
+import link_kinds  # noqa: E402
 import neo4j_client  # noqa: E402
 from attack_revoked import technique_successors  # noqa: E402
 
@@ -76,13 +79,19 @@ CREATE (iexe:Tactic:{LABEL} {{mitre_id: 'TA0104', shortname: 'execution', attack
 // two phases whose Tactics exist, one linked
 CREATE (t1059:Technique:{LABEL} {{mitre_id: 'T1059', attack_domain: 'enterprise',
         tactic_phases: ['execution', 'persistence']}})
+CREATE (t1059)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 CREATE (t1059)-[:IN_TACTIC {{edgeguard_managed: true}}]->(exe)
 // ICS: its Tactic is the ICS 'execution', not the Enterprise one (also linked, across domains)
 CREATE (t0807:Technique:{LABEL} {{mitre_id: 'T0807', attack_domain: 'ics', tactic_phases: ['Execution']}})
+CREATE (t0807)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 CREATE (t0807)-[:IN_TACTIC {{edgeguard_managed: true}}]->(iexe)
 CREATE (t0807)-[:IN_TACTIC {{edgeguard_managed: true}}]->(exe)
 // a phase without a Tactic in the graph (no attack_domain: Enterprise)
-CREATE (:Technique:{LABEL} {{mitre_id: 'T1001', tactic_phases: ['command-and-control']}})
+CREATE (t1001:Technique:{LABEL} {{mitre_id: 'T1001', tactic_phases: ['command-and-control']}})
+CREATE (t1001)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
+// its ATT&CK record is gone, its phase is not: the link compiler states no link for it, and none is demanded
+CREATE (lost:Technique:{LABEL} {{mitre_id: 'T1003', tactic_phases: ['execution']}})
+CREATE (lost)-[:SOURCED_FROM {{source: 'alienvault_otx', edgeguard_managed: true}}]->(otx)
 CREATE (ps:Technique:{LABEL} {{mitre_id: '{SUCCESSOR_ID}'}})
 CREATE (t1486:Technique:{LABEL} {{mitre_id: 'T1486'}})
 CREATE (t1055:Technique:{LABEL} {{mitre_id: 'T1055'}})
@@ -114,7 +123,10 @@ CREATE (m3:Malware:{LABEL} {{name: 'malware-three', source: ['mitre_attck', 'ali
 CREATE (m3)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(ps)
 CREATE (tool1:Tool:{LABEL} {{name: 'tool-one', source: ['mitre_attck'], uses_techniques: ['T1059']}})
 CREATE (tool1)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1059)
+CREATE (tool1)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 CREATE (:Tool:{LABEL} {{name: 'tool-two', source: ['mitre_attck']}})
+// no ATT&CK record: not judged
+CREATE (tool3:Tool:{LABEL} {{name: 'tool-three', source: ['misp'], uses_techniques: ['T1055', 'T9998']}})
 
 // OTX: T1486 without its link, T9997 not in the graph; energy linked, finance only by AFFECTS (wrong type)
 CREATE (i1:Indicator:{LABEL} {{value: '203.0.113.10', source: ['alienvault_otx'], zone: ['energy', 'finance'],
@@ -169,8 +181,9 @@ CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2026-5' + right('000' + toString(i), 3), so
 
 # What each statement returns on that graph (``examples`` sorted).
 IN_TACTIC_ROW = {
-    "techniques": 6,
-    "with_phases": 3,
+    "techniques": 7,
+    "with_phases": 4,
+    "without_attack_record": 1,  # T1003
     "claims_with_target": 3,  # T1059: execution, persistence; T0807: the ICS execution only
     "edge_missing": 1,  # T1059 -> persistence
     "tactic_missing": 1,  # T1001
@@ -196,12 +209,14 @@ IMPLEMENTS_ROWS = {
         "mitre_nodes": 2,
     },
     "Tool": {
-        "claims": 1,
-        "claiming_tools": 1,
+        "claims": 3,
+        "claiming_tools": 2,
         "target_missing": 0,
         "claims_with_target": 1,
         "edge_missing": 0,
         "examples": [],
+        "with_partner_link": 0,
+        "without_attack_record": 2,  # tool-three
         "mitre_nodes": 2,
     },
 }
@@ -366,8 +381,8 @@ def test_each_counter_follows_its_defect(graph):
 
 
 def test_the_writers_links_pass_every_statement(graph):
-    """``build_relationships`` steps 1, 5, 6, 10, 8 and 7a-7d on the claims: every link a statement looks for is
-    one the writer builds, so a graph the writers completed passes every statement."""
+    """``build_relationships`` steps 5, 6, 8 and 7a-7d and the link compiler on the claims: every link a statement
+    looks for is one the writer builds, so a graph the writers completed passes every statement."""
     _write(graph, f"CREATE (:Tactic:{LABEL} {{shortname: 'command-and-control', attack_domain: 'enterprise'}})")
     client = neo4j_client.Neo4jClient(
         URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
@@ -387,6 +402,11 @@ def test_the_writers_links_pass_every_statement(graph):
                 params=step["params"],
             )
             assert ok, step["label"]
+        for kind in (link_kinds.K1, link_kinds.K16):
+            compiled = link_compiler.compile_kind(
+                client, link_compiler.get_kind(kind), {"link_levels": client.read_link_levels()}
+            )
+            assert compiled.ok, (kind, compiled)
     finally:
         client.close()
 
@@ -419,6 +439,73 @@ def test_the_coverage_fails_under_half_and_judges_nothing_under_100_cves(graph):
     assert gsc.cvss_coverage_verdict(row) is None
 
 
+def test_a_node_without_an_attack_record_is_counted_not_judged(graph):
+    """2026-12-23: the link compiler states these links from ATT&CK's record of the node. A technique and a tool that
+    lost it keep their lists and have no link: counted apart, no defect; the same nodes with the record are judged."""
+    _write(graph, "MATCH (:Technique {mitre_id: 'T1059'})-[r:SOURCED_FROM]->() DELETE r")
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert row == dict(IN_TACTIC_ROW, without_attack_record=2, claims_with_target=1, edge_missing=0, examples=["T1001"])
+    record = "MATCH (n {%s}), (s:Source {source_id: 'mitre_attck'}) CREATE (n)-[:SOURCED_FROM]->(s)"
+    _write(graph, record % "mitre_id: 'T1003'")
+    row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
+    assert (row["without_attack_record"], row["edge_missing"], row["examples"]) == (1, 1, ["T1001", "T1003"])
+
+    _write(graph, record % "name: 'tool-three'")
+    tool = _technique_rows(graph, technique_successors())["Tool"]
+    assert tool == dict(
+        IMPLEMENTS_ROWS["Tool"],
+        without_attack_record=0,
+        target_missing=1,
+        claims_with_target=2,
+        edge_missing=1,
+        examples=["tool-three -> T1055"],
+    )
+    assert gsc.technique_claims_verdict(tool) is False
+    # a partner's link holds the pair, and is counted only on a judged claim
+    _write(
+        graph,
+        "MATCH (n:Tool {name: 'tool-three'}), (t:Technique {mitre_id: 'T1055'}) CREATE (n)-[:IMPLEMENTS_TECHNIQUE]->(t)",
+    )
+    tool = _technique_rows(graph, technique_successors())["Tool"]
+    assert (tool["edge_missing"], tool["with_partner_link"]) == (0, 1) and gsc.technique_claims_verdict(tool) is True
+    # every claiming tool without its record: the claims were lost, whatever the lists still hold
+    _write(graph, "MATCH (:Tool)-[r:SOURCED_FROM]->() DELETE r")
+    tool = _technique_rows(graph, technique_successors())["Tool"]
+    assert (tool["without_attack_record"], tool["claims_with_target"], tool["with_partner_link"]) == (3, 0, 0)
+    assert gsc.technique_claims_verdict(tool) is False
+
+
+def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(graph):
+    """``SUBTECHNIQUE_OF_COMPLETE_QUERY``: linked, unlinked, without a parent, without an ATT&CK record."""
+    _write(
+        graph,
+        f"""
+        MATCH (mitre:Source {{source_id: 'mitre_attck'}}), (p:Technique {{mitre_id: 'T1055'}})
+        UNWIND [['T1055.001', true, true], ['T1055.002', true, false], ['T8888.001', true, false],
+                ['T1055.003', false, false]] AS row
+        CREATE (s:Technique:{LABEL} {{mitre_id: row[0]}})
+        FOREACH (_ IN CASE WHEN row[1] THEN [1] ELSE [] END | CREATE (s)-[:SOURCED_FROM]->(mitre))
+        FOREACH (_ IN CASE WHEN row[2] THEN [1] ELSE [] END | CREATE (s)-[:SUBTECHNIQUE_OF]->(p))
+        """,
+    )
+    # the fixture's own ids: one of them, the successor of the revoked id, is dotted and has no record
+    dotted = 4 + ("." in SUCCESSOR_ID)
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["subs"], row["edge_missing"], row["without_attack_record"]) == (dotted, 1, dotted - 3)
+    assert gsc.subtechnique_of_verdict(row) is False
+    _write(
+        graph,
+        "MATCH (s:Technique {mitre_id: 'T1055.002'}), (p:Technique {mitre_id: 'T1055'}) "
+        "CREATE (s)-[:SUBTECHNIQUE_OF]->(p)",
+    )
+    assert gsc.subtechnique_of_verdict(_row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)) is True
+    # none of them with ATT&CK's record: nothing was judged, which is no pass
+    _write(graph, "MATCH (:Technique)-[r:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'}) DELETE r")
+    row = _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    assert (row["edge_missing"], row["without_attack_record"]) == (0, dotted)
+    assert gsc.subtechnique_of_verdict(row) is False
+
+
 def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
     # no Technique: IN_TACTIC judges nothing, and the actor's claims reach no Technique
     _write(graph, "MATCH (t:Technique) DETACH DELETE t")
@@ -426,6 +513,7 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
     assert rows["in_tactic"] == {
         "techniques": 0,
         "with_phases": 0,
+        "without_attack_record": 0,
         "claims_with_target": 0,
         "edge_missing": 0,
         "tactic_missing": 0,
@@ -453,6 +541,7 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
             "edge_missing": 0,
             "examples": [],
             "mitre_nodes": 2,
+            **({"with_partner_link": 0, "without_attack_record": 0} if label == "Tool" else {}),
         }, label
         assert gsc.technique_claims_verdict(rows[label]) is False, label
     # and without MITRE nodes of the label, nothing to judge
@@ -469,7 +558,8 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
 
 
 def _writer_steps() -> List[Dict[str, Any]]:
-    """The ``build_relationships`` steps that build the links the statements judge (1, 5, 6, 10, 8, 7a-7d),
+    """The ``build_relationships`` steps that build the links the statements judge (5, 6, 8, 7a-7d; step 2d, the link
+    compiler's, is not a batched step),
     rendered as the baseline renders them (``$revoked`` from the committed map)."""
     steps: List[Dict[str, Any]] = []
 
@@ -478,7 +568,7 @@ def _writer_steps() -> List[Dict[str, Any]]:
             return True
 
         def read_link_levels(self):
-            # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
+            # 2026-11-30: the build reads the levels map of feed links before its first link step (``link_tlp``).
             import link_tlp
 
             return link_tlp.EMPTY_LINK_LEVELS
@@ -511,7 +601,7 @@ def _writer_steps() -> List[Dict[str, Any]]:
             build_relationships._Q7D_STATEMENTS,
         )
     }
-    chosen = [s for s in steps if "MERGE (t)-[r:IN_TACTIC]->(tc)" in s["inner"] or s["inner"] in sector_inners]
+    chosen = [s for s in steps if s["inner"] in sector_inners]
     for label, claims, rel_type, _match_type in gsc.TECHNIQUE_CLAIM_LINKS:
         chosen += [
             s
@@ -521,7 +611,7 @@ def _writer_steps() -> List[Dict[str, Any]]:
             )
             and f":{rel_type}]->(t)" in s["inner"]
         ]
-    assert len(chosen) == 9, [s["label"] for s in chosen]
+    assert len(chosen) == 7, [s["label"] for s in chosen]
     return chosen
 
 

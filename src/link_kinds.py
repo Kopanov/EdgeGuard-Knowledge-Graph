@@ -2,9 +2,9 @@
 
 Each kind is registered in ``link_compiler``'s registry when that module is imported; ``link_compiler.compile_kind``
 compiles it and ``link_compiler.debug_kind`` returns its assertions. 2026-12-19 (S2c): the compiler is their only
-writer: the sync's settle compiles them over the nodes its run touched (``link_compiler.settle_kinds``, with the
-lookups ``k5_visit_lookup``, ``k6_visit_lookup`` and ``k7_visit_lookup``), and the relationship build compiles every
-start node; the sync's report and tag rows and build steps 2d, 9 and 9b are gone.
+writer: the sync's settle compiles them over the nodes its run touched (``link_compiler.settle_kinds``, with each
+kind's visit lookup), and the relationship build compiles every start node; the sync's report and tag rows of them and
+build steps 1, 1b, 9, 9b and 10 and the former step 2d are gone.
 
 **K5** ``ATTRIBUTED_TO`` Malware -> ThreatActor (start node: the malware):
 
@@ -57,6 +57,13 @@ caps go, Q5):
   report join would give it (the records of both ends that carry the ref raise it), with the report node's events,
   ``stated`` false (no report links both ends, 0.5.6). A pair any OTX report joins gets nothing here. The reports each
   indicator cites so are read once per pass (``$k7_cited_reports``, ``read_k7_params``).
+
+**K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
+``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
+says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
+node's ``mitre_attck`` edge states it, one F assertion per ref the record carries, or one keyed by the feed. No report
+join and no facts: OTX reports state no such link and the sync writes no fact for them. A node without a ``mitre_attck``
+edge states nothing. K16 needs the revoked-id map (``read_k16_params``: without it the kind fails, none is deleted).
 
 Levels (0.5.3): an R ref takes its map level (``$link_levels``; white for a report node at white; the record's level
 for a feed without report nodes, ``$link_bare_feeds``). A record or fact raises a ref it carries to its own level

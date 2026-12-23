@@ -3526,7 +3526,9 @@ def _otx_technique_pair_rows(session) -> dict:
 
 
 def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> list[str]:
-    """INV-4 (2026-11-02): the ATT&CK links ``build_relationships`` derives from the claims on the nodes.
+    """INV-4 (2026-11-02): the ATT&CK links ``build_relationships`` derives from the claims on the nodes (its own steps, and
+    for ``IN_TACTIC`` and a Tool's ``IMPLEMENTS_TECHNIQUE`` the link compiler in step 2d, on the nodes with an ATT&CK
+    record).
 
     The statements of ``graph_shape_checks``, as the acceptance script runs them. A claim whose target exists
     and has no link (``edge_missing``: a kill-chain phase without its ``IN_TACTIC``, a ``uses_techniques``
@@ -3591,6 +3593,7 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
         claim_rows[(label, "IMPLEMENTS_TECHNIQUE")] = _row(session, query, revoked)
     for (label, rel_type), row in claim_rows.items():
         claims, mitre_nodes = _num(row, "claims"), _num(row, "mitre_nodes")
+        unrecorded = _num(row, "without_attack_record")  # claims of nodes that lost their ATT&CK record: not judged
         with_target, edge_missing = _num(row, "claims_with_target"), _num(row, "edge_missing")
         summary.append(
             f"{rel_type} from {label} {claims:,} claims, {with_target:,} with a Technique, {edge_missing:,} "
@@ -3602,9 +3605,10 @@ def _attack_shape_violations(session, *, unlimited: bool, mitre_items: int) -> l
                 f"claims of {label} nodes whose Technique exists have no link (e.g. {_examples(row)}). "
                 f"{recovery_links}."
             )
-        if unlimited and not claims and mitre_nodes:
+        if unlimited and claims <= unrecorded and mitre_nodes:
             violations.append(
-                f"[INV-4] {label} claims: {mitre_nodes:,} MITRE {label} nodes and not one uses_techniques claim; "
+                f"[INV-4] {label} claims: {mitre_nodes:,} MITRE {label} nodes and not one uses_techniques claim"
+                f"{' on a node with an ATT&CK record' if claims else ''}; "
                 f"an unlimited run collects every claim. {recovery_claims}."
             )
     # 2026-11-30 (build spec L2-11): every technique pair an OTX report states through its report links has its

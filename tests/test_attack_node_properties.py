@@ -266,6 +266,30 @@ class TestMerges:
         query, _ = _node_write(server, label)
         assert all(f"n.{p} =" not in query for p in ("platforms", "attack_domains", "attack_url"))
 
+    @pytest.mark.parametrize(
+        "method, label, placed",
+        [
+            ("merge_technique", "Technique", {"attack_domain": "ics"}),
+            ("merge_tactic", "Tactic", {"attack_domain": "ics", "shortname": "collection"}),
+        ],
+    )
+    def test_what_places_an_attack_object_is_attacks_to_state(self, bolt, method, label, placed):
+        """2026-12-23: the link compiler matches a technique to its tactics by domain and short name on ATT&CK's records.
+        ATT&CK's record sets them; another source's fills them only where the node has none."""
+        data = dict(MERGES[label][1], **placed)
+        server, client = bolt()
+        assert getattr(client, method)(dict(data, tag="mitre_attck"), source_id="mitre_attck") is True
+        query, params = _node_write(server, label)
+        for prop, value in placed.items():
+            assert f"n.{prop} = ${prop}" in query and params[prop] == value and f"fill_{prop}" not in params
+        for source_id in ("misp", "alienvault_otx"):
+            server, client = bolt()
+            assert getattr(client, method)(dict(data, tag=source_id), source_id=source_id) is True
+            query, params = _node_write(server, label)
+            for prop, value in placed.items():
+                assert f"n.{prop} = CASE WHEN n.{prop} IS NULL OR n.{prop} = '' THEN $fill_{prop}" in query, source_id
+                assert f"n.{prop} = ${prop}" not in query and params[f"fill_{prop}"] == value
+
     def test_the_merge_drops_attacks_none_platform(self, bolt):
         """B57 at the input boundary: a MITRE record whose platforms hold ATT&CK's None (a MISP copy the sync did not
         clean) writes the other platforms only, and no list when None is the only one."""
