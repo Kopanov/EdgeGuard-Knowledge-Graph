@@ -2244,9 +2244,9 @@ def otx_node_lists_verdicts(
     rows: Mapping[str, Mapping[str, Any]],
 ) -> Tuple[Tuple[Optional[bool], Dict[str, Any]], Tuple[Optional[bool], Dict[str, Any]]]:
     """19c ``otx_node_report_lists`` and its warning ``otx_node_lists_kept``. *rows*:
-    ``link_tlp.otx_node_lists_query``'s row per label. 19c judges every node step 1c judges and writes: each one's ``pulse_ids`` and ``reported_techniques`` name the ids of step 1c's recompute (open ``alienvault_otx``
-    reports with an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node; their stated technique ids, no
-    tactic id). It fails on a node whose stored list names another id (``pulse_ids_differ``,
+    ``link_tlp.otx_node_lists_query``'s row per label. 19c judges every node step 1c judges and writes: each one's
+    ``pulse_ids`` and ``reported_techniques`` name the ids of step 1c's recompute (open ``alienvault_otx`` reports with
+    an EdgeGuard ``REPORTS_MALWARE`` or ``REPORTS_ACTOR`` to the node; their stated technique ids, no tactic id). It fails on a node whose stored list names another id (``pulse_ids_differ``,
     ``reported_techniques_differ``) or on a missing count, and is informational when it judges no node. A list that
     names the same ids in another form (``order_only``: another order, repeats, ``[]`` for none; an alias merge's union
     until the next build sorts it) is shown, no defect. While the OTX feed has no report node step 1c keeps every
