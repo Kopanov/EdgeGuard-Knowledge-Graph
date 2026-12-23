@@ -76,65 +76,17 @@ def test_create_misp_relationships_batch_still_uses_row_vars_for_other_fields():
 # ---------------------------------------------------------------------------
 
 
-def test_tool_branch_uses_mitre_id_not_name():
-    """Tool's natural key (UNIQUE constraint) is ``mitre_id``. The dispatch
-    must read it from ``fk.get("mitre_id")``, not ``fk.get("name")``, and
-    pass ``{"mitre_id": …}`` to edge_endpoint_uuids. Pre-fix: the
-    Malware/Tool branch used ``fk.get("name")`` for both, silently dropping
-    every Tool row (parse_attribute sends Tool from_key as {"mitre_id": …}).
-    """
+def test_a_tool_row_reaches_no_statement():
+    """2026-12-23: the Tool's IMPLEMENTS_TECHNIQUE is the link compiler's (``link_tlp.COMPILED_KINDS``), found by the
+    tool's own ``uses_techniques``; the writer has no Tool template left that could match a tool by its name."""
+    import link_tlp
     import neo4j_client
 
+    assert ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique") in link_tlp.COMPILED_KINDS
     with open(neo4j_client.__file__) as fh:
         source = fh.read()
-
-    batch_start = source.find("def create_misp_relationships_batch")
-    batch_end = source.find("def get_stats")
-    block = source[batch_start:batch_end]
-
-    # Must have a Tool-specific branch using mitre_id.
-    assert 'elif from_type == "Tool":' in block, "Tool branch must be split out from Malware"
-    # Must read the mitre_id from from_key.
-    assert 'fk.get("mitre_id")' in block, "Tool branch must read mitre_id from from_key"
-    # The Tool row must put mitre_id into row.entity (q_tool_implements MATCHes
-    # by tool.mitre_id = row.entity, not tool.name).
-    assert '"entity_label": "Tool"' in block, "Tool branch must tag rows with entity_label='Tool'"
-
-
-def test_q_tool_implements_matches_by_mitre_id():
-    """Pre-fix the q_tool_implements MATCH was ``tool.name = row.entity``.
-    Now Tool rows put mitre_id in ``row.entity``, so the MATCH must be by
-    ``mitre_id``.
-
-    PR (apoc.coll.toSet refactor): the batch-rel templates were converted
-    from plain triple-quoted strings to f-strings (so they can splice the
-    dedup helper), which means the single ``{mitre_id: row.entity}`` brace
-    pair becomes ``{{mitre_id: row.entity}}`` in the source. We accept
-    either form so this test is robust to that mechanical conversion.
-    """
-    import neo4j_client
-
-    with open(neo4j_client.__file__) as fh:
-        source = fh.read()
-
-    # Locate the q_tool_implements TEMPLATE ASSIGNMENT (not the comment
-    # mentioning it earlier in the dispatch loop). Accept either plain
-    # or f-string form.
-    idx = source.find('q_tool_implements = """')
-    if idx < 0:
-        idx = source.find('q_tool_implements = f"""')
-    assert idx > 0, "q_tool_implements template assignment not found"
-    # Look at the next ~800 chars (the query string)
-    chunk = source[idx : idx + 800]
-
-    # Accept either the plain ``{mitre_id: row.entity}`` form or the
-    # f-string-escaped ``{{mitre_id: row.entity}}`` form.
-    matches = (
-        "MATCH (tool:Tool {mitre_id: row.entity})" in chunk or "MATCH (tool:Tool {{mitre_id: row.entity}})" in chunk
-    )
-    assert matches, "q_tool_implements must MATCH by tool.mitre_id, not tool.name (Tool's natural key is mitre_id)"
-    # Negative: the legacy name-based MATCH must be gone.
-    assert "tool.name = row.entity" not in chunk, "legacy tool.name MATCH must be removed"
+    block = source[source.find("def create_misp_relationships_batch") : source.find("def get_stats")]
+    assert "q_tool_implements" not in block and 'from_type == "Tool"' not in block
 
 
 # ---------------------------------------------------------------------------
@@ -379,9 +331,6 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     )
     assert '_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
         "malware_implements template (m:Malware → t:Technique)"
-    )
-    assert '_set_clause("tool", "t", "MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
-        "tool_implements template (tool:Tool → t:Technique)"
     )
     # 2026-12-19 (S2c): the attr and ind_mal templates went; the link compiler writes ATTRIBUTED_TO and INDICATES and
     # stamps the uuids from its bound start and end nodes the same way.
@@ -1271,7 +1220,7 @@ def test_safe_run_batched_does_not_log_skip_when_skip_query_returns_zero(caplog,
 
 
 def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
-    """PR #34 round 20: link queries 3a, 3b, 5, 6, 8, 9, 10 in
+    """PR #34 round 20: link queries 3a, 3b, 5, 6, 8 in
     build_relationships() pass ``skip_query=`` (NOT the broken
     ``expected_query=`` from round 13). Each skip_query must use a
     ``NOT EXISTS`` subquery so it counts ORPHAN rows directly."""
@@ -1282,21 +1231,20 @@ def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    # All 6 skip_query labels — round 20 contract (2026-12-19, S2c: step 9 is the link compiler's, which counts its
-    # own pass).
+    # All 5 skip_query labels — round 20 contract (steps 9 and 10 are the link compiler's, which counts its own pass;
+    # a tool's techniques that are no node are ``target_missing`` of the completeness check).
     for var in (
         "_q3a_skip",
         "_q3b_skip",
         "_q5_skip",
         "_q6_skip",
         "_q8_skip",
-        "_q10_skip",
     ):
         assert var in src, f"build_relationships() should define {var} for orphan-count surfacing"
-    assert "_q9_skip" not in src
-    # And skip_query= keyword usage must appear at least 6 times.
-    assert src.count("skip_query=") >= 6, (
-        "skip_query= kwarg must be passed to _safe_run_batched for queries 3a/3b/5/6/8/10"
+    assert "_q9_skip" not in src and "_q10_skip" not in src
+    # And skip_query= keyword usage must appear at least 5 times.
+    assert src.count("skip_query=") >= 5, (
+        "skip_query= kwarg must be passed to _safe_run_batched for queries 3a/3b/5/6/8"
     )
     # Round-13's broken expected_query symbol must be gone.
     assert "expected_query=" not in src, (

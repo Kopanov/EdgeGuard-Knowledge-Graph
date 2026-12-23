@@ -153,7 +153,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 16  # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's
+    assert len(sent) == 13  # steps 1, 1b, 2d, 9, 9b and 10 are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -169,7 +169,6 @@ TECHNIQUE_SKIPS = {
     "ThreatActor → Technique (ATT&CK explicit)": ("a.uses_techniques", "tid"),
     "Malware → Technique (MITRE explicit)": ("m.uses_techniques", "tid"),
     "Indicator → Technique (attack_ids)": ("i.attack_ids", "tech_id"),
-    "Tool → Technique (MITRE explicit)": ("tool.uses_techniques", "tid"),
 }
 
 
@@ -190,7 +189,7 @@ def test_the_link_statements_record_the_cited_id(monkeypatch):
         assert f"UNWIND {prop} AS _cited WITH " in inners[label], label
         assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}, " in inners[label], label
         assert f"MATCH (t:Technique {{mitre_id: {var}}})" in inners[label], label
-        if label.endswith("explicit)") and "Tool" not in label:
+        if label.endswith("explicit)"):
             # 2026-11-30 (build spec L2-2): steps 5 and 6 keep the cited id under the open-view rule
             assert f"CASE WHEN {var} = _cited THEN [] ELSE [toString(_cited)] END" in inners[label], label
         else:
@@ -282,11 +281,11 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 # build_relationships.log): label, outer rows, relationships created. Left out: step 2 ("Malware →
 # ThreatActor", 0 rows, 0 created), which runs no query now, and step 2d's removal and trim (0 rows, 0
 # created each), which ran only when pulses named several actors and the reference was loaded. Since 2026-12-19
-# (S2c) steps 2d, 9 and 9b (the lines marked) are the link compiler's K5 and K6; the client here has no strict reads,
-# so the build leaves them out and the summary adds up the other steps.
+# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b and 10 (the lines marked), are the link compiler's; the
+# client here has no strict reads, so the build leaves them out and the summary adds up the other steps.
 OK_LINES_730_DAY = [
-    ("Technique → Tactic", 824, 1024),
-    ("Technique → Technique (SUBTECHNIQUE_OF)", 506, 506),
+    ("Technique → Tactic", 824, 1024),  # compiled
+    ("Technique → Technique (SUBTECHNIQUE_OF)", 506, 506),  # compiled
     ("ThreatActor → Malware (USES_MALWARE)", 151, 692),
     ("ThreatActor → Tool (USES_TOOL)", 105, 475),
     ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
@@ -303,7 +302,7 @@ OK_LINES_730_DAY = [
     ("Indicator → Technique (attack_ids)", 130419, 1565094),
     ("Indicator → Malware (family match)", 16886, 13201),  # compiled
     ("Indicator → Malware (same pulse)", 76406, 17184),  # compiled
-    ("Tool → Technique (MITRE explicit)", 95, 869),
+    ("Tool → Technique (MITRE explicit)", 95, 869),  # compiled
 ]
 
 
@@ -375,9 +374,9 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the three compiled steps (30,491 created, 96,314 rows) 1,663,159 and 568,373.
+    # total_edges=664687); without the six compiled steps (32,890 created, 97,739 rows) 1,660,760 and 566,948.
     assert line.startswith(
-        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1663159 outer_rows=568373 failures=0/20 "
+        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1660760 outer_rows=566948 failures=0/20 "
     )
     assert "total_edges" not in line
     assert "indicator_uses_technique=130419/1565094" in line

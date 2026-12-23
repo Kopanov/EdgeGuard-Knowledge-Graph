@@ -295,7 +295,7 @@ This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tr
 
 After every MISP→Neo4j sync (`edgeguard_neo4j_sync`) the following jobs run automatically in sequence.
 
-**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor) and `INDICATES` (Indicator → Malware, Indicator → CVE) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
+**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor), `INDICATES` (Indicator → Malware, Indicator → CVE), `IN_TACTIC`, `SUBTECHNIQUE_OF` and `IMPLEMENTS_TECHNIQUE` (Tool → Technique) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
 
 **Worker memory:** The sync task calls `run_misp_to_neo4j.sync_to_neo4j()`, which chunks merges by **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**). **`0`** or **`all`** = single Python-side pass (**OOM risk** on huge backfills). See [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) and [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync).
 
@@ -311,13 +311,13 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 | `(Indicator)-[:EXPLOITS]->(CVE\|Vulnerability)` | Indicator `cve_id` matches node `cve_id` | **1.0**, `match_type='cve_tag'` |
 | `(ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)` | `t.mitre_id IN a.uses_techniques` — **explicit STIX from MITRE bundle** (Q5); also one OTX report that states the actor and the technique through its report links (`REPORTS_ACTOR` and `REPORTS_TECHNIQUE`, Q5b) | **0.95** (`match_type='mitre_explicit'`) / **0.6** (`match_type='otx_pulse'`) |
 | `(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN m.uses_techniques` — **same STIX `uses` rows** (malware → attack-pattern) | **0.95** (`match_type='mitre_explicit'`) |
-| `(Tool)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN tool.uses_techniques` — **same STIX `uses` rows** (tool → attack-pattern) | **0.95** (`match_type='mitre_explicit'`) |
-| `(Technique)-[:IN_TACTIC]->(Tactic)` | MITRE ATT&CK taxonomy | **1.0** |
-| `(Technique)-[:SUBTECHNIQUE_OF]->(Technique)` | MITRE dotted id `T1021.006` → `T1021` (Q1b) | **1.0** (`match_type='mitre_explicit'`) |
+| `(Tool)-[:IMPLEMENTS_TECHNIQUE]->(Technique)` | `t.mitre_id IN tool.uses_techniques` — **same STIX `uses` rows** (tool → attack-pattern); step 2d, the link compiler (also at the sync's settle), from the tool's ATT&CK records | **0.95** (`match_type='mitre_explicit'`) |
+| `(Technique)-[:IN_TACTIC]->(Tactic)` | Step 2d, the link compiler (also at the sync's settle): the technique's kill-chain phases, from its ATT&CK records | **1.0** (`match_type='kill_chain_phase'`) |
+| `(Technique)-[:SUBTECHNIQUE_OF]->(Technique)` | Step 2d, the link compiler (also at the sync's settle): MITRE's dotted id `T1021.006` → `T1021`, from the sub-technique's ATT&CK records | **1.0** (`match_type='mitre_explicit'`) |
 | `(ThreatActor)-[:USES_MALWARE]->(Malware)` | `m.name IN a.uses_malware` (MITRE STIX `uses` group → malware; Q2b) | **0.95** (`mitre_explicit`) |
 | `(ThreatActor)-[:USES_TOOL]->(Tool)` | `t.mitre_id IN a.uses_tools` (MITRE STIX `uses` group → tool; Q2c) | **0.95** (`mitre_explicit`) |
 
-**Note on Actor/Malware/Tool → Technique:** All three are sourced from **explicit** STIX **`relationship_type: uses`** objects in the MITRE ATT&CK bundle — **not** from fuzzy text matching and **not** from actor/technique MISP co-occurrence (which is always empty). The MITRE collector populates **`uses_techniques`** on actors directly from the bundle; for **malware** and **tool**, the same list is embedded in MISP as **`MITRE_USES_TECHNIQUES:{...}`** on the attribute comment so `run_misp_to_neo4j` can restore **`uses_techniques`** on **`Malware`** / **`Tool`** nodes. `build_relationships.py` uses `WHERE t.mitre_id IN coalesce(node.uses_techniques, [])` per label and emits the specialized edge type matching the source label.
+**Note on Actor/Malware/Tool → Technique:** All three are sourced from **explicit** STIX **`relationship_type: uses`** objects in the MITRE ATT&CK bundle — **not** from fuzzy text matching and **not** from actor/technique MISP co-occurrence (which is always empty). The MITRE collector populates **`uses_techniques`** on actors directly from the bundle; for **malware** and **tool**, the same list is embedded in MISP as **`MITRE_USES_TECHNIQUES:{...}`** on the attribute comment so `run_misp_to_neo4j` can restore **`uses_techniques`** on **`Malware`** / **`Tool`** nodes. For actors and malware `build_relationships.py` uses `WHERE t.mitre_id IN coalesce(node.uses_techniques, [])` per label and emits the specialized edge type matching the source label; for a tool the link compiler (step 2d) reads the same list and the tool's ATT&CK records.
 
 > **Technique edge types:** attribution (actor/campaign → technique) is
 > `EMPLOYS_TECHNIQUE` and capability (malware/tool → technique) is
@@ -517,10 +517,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: the settle and step 2d also compile `IN_TACTIC`, `SUBTECHNIQUE_OF` and `IMPLEMENTS_TECHNIQUE` from a Tool (the relationship table and the technique note name them).
 - 2026-12-22 — The relationship table: `(Indicator)-[:INDICATES]->(CVE)` also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.
 - 2026-12-21 — The limit of the baseline's `full_neo4j_sync` is `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6 h by default, at most 12). `run_enrichment_jobs` fails without a retry when the link compile after a merge failed.
 - 2026-12-19 — Link compiler (S2c): the sync no longer writes report-scoped relationship rows; the settle inside the sync task and `build_relationships` step 2d compile `ATTRIBUTED_TO` and both `INDICATES` kinds from the records (the relationship table names step 2d for all three).

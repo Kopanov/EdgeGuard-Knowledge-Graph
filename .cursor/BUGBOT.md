@@ -419,7 +419,8 @@ Incorrect edge direction silently produces wrong graph traversals. The canonical
 (Malware)     -[:IMPLEMENTS_TECHNIQUE]->(Technique)         # capability: malware implements TTP
 (Tool)        -[:IMPLEMENTS_TECHNIQUE]->(Technique)         # capability: tool implements TTP
 (Indicator)   -[:USES_TECHNIQUE]->     (Technique)          # report: the IOC's OTX report lists the TTP (OTX attack_ids)
-(Technique)   -[:IN_TACTIC]->          (Tactic)
+(Technique)   -[:IN_TACTIC]->          (Tactic)             # kill-chain phase, within one ATT&CK domain (link compiler)
+(Technique)   -[:SUBTECHNIQUE_OF]->    (Technique)          # sub-technique to its parent, from the dotted id (link compiler)
 (ThreatActor) -[:RUNS]->               (Campaign)
 (Malware|Indicator)-[:PART_OF_CAMPAIGN]-> (Campaign)     # not PART_OF, which is ResilMesh's topology relationship (IP / Subnet / OrganizationUnit)
 (Indicator)   -[:TARGETS]->            (Sector)
@@ -431,6 +432,17 @@ Incorrect edge direction silently produces wrong graph traversals. The canonical
 > **Technique edges:** a Technique edge is `EMPLOYS_TECHNIQUE`, `IMPLEMENTS_TECHNIQUE` or `USES_TECHNIQUE`, never a generic `USES`. `create_misp_relationships_batch` has no `rel_type="USES"` route: `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` rows must name `from_type`, and a row without it is dropped with a warning. Flag any code that **emits** `USES` for a Technique edge.
 
 Flag **`(ThreatActor)-[:ATTRIBUTED_TO]->(Malware)`** (reversed). Flag any relationship creation that reverses the rows above. Wrong `ATTRIBUTED_TO` direction makes traversals return empty results silently.
+
+### The link compiler is the only writer of its kinds
+
+`src/link_compiler.py` writes every own link (`edgeguard_managed: true`) of the kinds in `link_tlp.COMPILED_KINDS` (`src/link_kinds.py`) from the records on `SOURCED_FROM`, the facts and the report links: at the end of the sync (the settle) and in `build_relationships` step 2d. Flag:
+
+- a write (`MERGE`, `SET`, `DELETE`) of a link of a compiled kind outside the link compiler and the merges that close, delete and recompile it, and a sync row of such a kind: the sync stores the record or the fact only;
+- a generator that reads a link another step or the compiler wrote, instead of the records, facts and report links;
+- a `MERGE` of a compiled kind without `edgeguard_managed: true` in its pattern (it would take over a partner's link);
+- a TLP order or level table of its own, instead of `link_tlp` / `report_records.TLP_LEVELS`;
+- a log line that holds a title, a description, an entry or the name of a node, instead of counts, kinds and error types;
+- a per-run input whose failed read gives an empty value, so that links which rest on it read as lost (the kind must fail: `read_params` raises).
 
 ### Circular enrichment — a node must not be used to enrich itself
 

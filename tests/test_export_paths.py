@@ -1255,14 +1255,16 @@ class TestDocumentation:
         build = (ROOT / "src" / "build_relationships.py").read_text()
         assert "MATCH (v:Vulnerability {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(v)" in build
         assert "MATCH (c:CVE {cve_id: i.cve_id}) MERGE (i)-[r:EXPLOITS]->(c)" in build
-        # 2026-12-19 (S2c): ATTRIBUTED_TO Malware -> ThreatActor and INDICATES Indicator -> Malware / CVE are the link
-        # compiler's kinds, in these directions.
+        # 2026-12-19 (S2c): the link compiler's kinds, in these directions (2026-12-23: with ATT&CK's own three).
         import link_tlp
 
         assert link_tlp.COMPILED_KINDS == (
             ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
             ("INDICATES", "Indicator", "Malware"),
             ("INDICATES", "Indicator", "CVE"),
+            ("IN_TACTIC", "Technique", "Tactic"),
+            ("SUBTECHNIQUE_OF", "Technique", "Technique"),
+            ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
         )
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):

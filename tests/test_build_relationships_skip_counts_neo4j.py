@@ -72,7 +72,6 @@ LINKS = {
     "ThreatActor → Technique (ATT&CK explicit)": ("ThreatActor", "EMPLOYS_TECHNIQUE"),
     "Malware → Technique (MITRE explicit)": ("Malware", "IMPLEMENTS_TECHNIQUE"),
     "Indicator → Technique (attack_ids)": ("Indicator", "USES_TECHNIQUE"),
-    "Tool → Technique (MITRE explicit)": ("Tool", "IMPLEMENTS_TECHNIQUE"),
 }
 
 

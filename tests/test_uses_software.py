@@ -23,7 +23,10 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from collectors import mitre_collector as mc  # noqa: E402
-from collectors.misp_writer import _technique_meta  # noqa: E402
+from collectors.misp_writer import (
+    MISPWriter,  # noqa: E402
+    _technique_meta,  # noqa: E402
+)
 from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
@@ -171,7 +174,7 @@ class TestRoundTripThroughMisp:
             "value": "APT28",
             "uuid": "10000000-0000-0000-0000-00000000abcd",
             "comment": comment,
-            "Tag": [],
+            "Tag": [{"name": MISPWriter.SOURCE_TAGS["mitre_attck"]}],
         }
         item, _ = syncer.parse_attribute(attr, _EVENT)
         assert item["uses_techniques"] == ["T1059"]
@@ -256,7 +259,7 @@ class TestBuildRelationshipsSteps:
     def test_step_count_is_twenty(self):
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 20
+        assert {t for _, t in banners} == {"20"} and len(banners) == 19  # 1 and 1b share a line, 9 and 9b too
         assert "failures=%d/20" in text
 
 

@@ -1,9 +1,9 @@
-"""Pins for the 2026-10 R6 build: ``(Technique)-[:SUBTECHNIQUE_OF]->(Technique)``.
+"""Pins of ``(Technique)-[:SUBTECHNIQUE_OF]->(Technique)``.
 
-MITRE encodes the sub-technique hierarchy in the dotted id (``T1021.006`` → ``T1021``) — the same
-claim as its STIX ``subtechnique-of`` relationship — so ``build_relationships`` Q1b derives the edge
-from the id with ``match_type='mitre_explicit'`` at 1.0, within one ``attack_domain``. 493
-sub-techniques on the September graph, every parent present, zero edges before this build.
+MITRE writes the sub-technique hierarchy into the dotted id (``T1021.006`` under ``T1021``), the same claim as its STIX
+``subtechnique-of`` relationship, so the link is derived from the id with ``match_type='mitre_explicit'`` at 1.0, within
+one ``attack_domain``. 2026-12-23: written by the link compiler (kind K2, ``link_kinds.K2_SPEC``) from the
+sub-technique's own ``mitre_attck`` records; the live half is in ``test_link_kinds_attack_neo4j.py``.
 """
 
 from __future__ import annotations
@@ -16,55 +16,43 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from build_rel_queries import assigned_query  # noqa: E402
+import graph_shape_checks  # noqa: E402
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
 
 _BUILD_REL = _SRC / "build_relationships.py"
 _ACCEPT = _SRC.parent / "scripts" / "verify_fresh_baseline.py"
+GENERATOR = link_kinds.K2_SUBTECHNIQUE
 
 
-def _assigned_string(name: str) -> str:
-    # 2026-10 (relationship provenance): the queries are assembled from shared fragments, so the
-    # helper evaluates the assignment (the text that runs) instead of joining its literals.
-    return assigned_query(name)
+class TestSubtechniqueOfGenerator:
+    def test_it_starts_at_dotted_ids_only(self):
+        assert GENERATOR.starts == 'MATCH (n:Technique) WHERE n.mitre_id CONTAINS "." RETURN n'
+        assert 'n.mitre_id CONTAINS "."' in GENERATOR.body, "a visited technique without a dot states nothing either"
+
+    def test_it_derives_the_parent_from_the_id_within_one_domain(self):
+        assert 'MATCH (e:Technique {mitre_id: split(n.mitre_id, ".")[0]})' in GENERATOR.body
+        assert 'coalesce(e.attack_domain, "enterprise") = coalesce(n.attack_domain, "enterprise")' in GENERATOR.body
+
+    def test_the_parent_id_is_not_translated(self):
+        """The successor of a revoked parent is not the parent of its revoked sub-technique."""
+        assert "$revoked" not in lc.compile_statement(link_kinds.K2_SPEC)
+        assert link_kinds.K2_SPEC.params == () and link_kinds.K2_SPEC.read_params is None
+
+    def test_it_is_explicit_at_full_confidence(self):
+        assert 'label: "mitre_explicit", conf: 1.0' in GENERATOR.body
 
 
-class TestSubtechniqueOfStep:
-    def test_outer_selects_dotted_ids_only(self):
-        assert _assigned_string("_q1b_outer") == 'MATCH (s:Technique) WHERE s.mitre_id CONTAINS "." RETURN s'
-
-    def test_inner_derives_parent_from_the_id_within_one_domain(self):
-        body = _assigned_string("_q1b_inner")
-        assert 'split(s.mitre_id, ".")[0] AS parent_id' in body
-        assert "MATCH (p:Technique {mitre_id: parent_id})" in body
-        assert 'coalesce(p.attack_domain, "enterprise") = coalesce(s.attack_domain, "enterprise")' in body
-        assert "MERGE (s)-[r:SUBTECHNIQUE_OF]->(p)" in body
-
-    def test_inner_stamps_evidence_marker_and_uuids_unconditionally(self):
-        body = _assigned_string("_q1b_inner")
-        _, _, rest = body.partition("ON CREATE SET ")
-        on_create, _, after = rest.partition(" SET ")
-        assert "match_type" not in on_create
-        assert 'r.match_type = "mitre_explicit"' in after and "r.confidence_score = 1.0" in after
-        assert "r.edgeguard_managed = true" in after
-        assert (
-            "r.src_uuid = coalesce(r.src_uuid, s.uuid)" in after
-            and "r.trg_uuid = coalesce(r.trg_uuid, p.uuid)" in after
-        )
-
-    def test_inner_uses_only_double_quoted_literals(self):
-        # _safe_run_batched wraps the inner query in single quotes for apoc.periodic.iterate
-        assert "'" not in _assigned_string("_q1b_inner")
-
-    def test_step_is_wired_right_after_q1(self):
+class TestBuildSteps:
+    def test_the_build_writes_no_such_link_of_its_own(self):
         text = _BUILD_REL.read_text()
-        pos = [re.search(rf"\[LINK\] {s}/\d+ ", text).start() for s in ("1", "1b", "2")]
-        assert pos == sorted(pos)
-        assert '"subtechnique_of"' in text, "its own stats key"
+        assert "SUBTECHNIQUE_OF]" not in text and "_q1b_" not in text
+        assert re.search(r"\[LINK\] 1/20 and 1b/20 .*link compiler", text), "the banner says who writes it"
 
-    def test_step_count_is_twenty(self):
+    def test_the_step_total_is_twenty(self):
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 20
+        assert {t for _, t in banners} == {"20"} and len(banners) == 19, "one line for 1 and 1b, one for 9 and 9b"
         assert "failures=%d/20" in text
 
 
@@ -73,4 +61,9 @@ class TestAcceptanceScript:
         script = _ACCEPT.read_text()
         assert '    "SUBTECHNIQUE_OF",\n' in script
         assert 'rep.add("subtechnique_of_complete"' in script
-        assert "NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) }" in script
+        assert "SUBTECHNIQUE_OF_COMPLETE_QUERY" in script
+
+    def test_the_check_judges_what_the_generator_links(self):
+        query = graph_shape_checks.SUBTECHNIQUE_OF_COMPLETE_QUERY
+        assert "NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) }" in query
+        assert "source_id: 'mitre_attck'" in query, "a sub-technique ATT&CK did not deliver states no parent"

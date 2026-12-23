@@ -761,7 +761,7 @@ def record_link_inputs_oversize(list_name: str) -> None:
 # 2026-12-19 (S2c, the owner's accepted follow-up b): record or fact entries a whole-graph read of the link compiler
 # skipped because they are not of the entry form (``link_records.has_entry_form``; [LINK-ENTRIES-MALFORMED]): the levels
 # map (the refs of their edges then read red, owner decision 2026-12-19) and the per-pass reads of the kinds. Check 18f
-# names the edges. ``read``: one of ``_LINK_ENTRY_READS``. 2026-12-20 (S2c follow-up): a kind's batches count the
+# names the edges. ``read``: ``levels map`` or the kind's relationship type. 2026-12-20 (S2c follow-up): a kind's batches count the
 # entries on their start nodes once per pass (``link_compiler._note_batch_malformed``); a count is per read and pass, not
 # of distinct entries. 2026-12-21: ``kind`` names the kind that read (``link_tlp.kind_label``; "" for the levels map).
 LINK_ENTRIES_MALFORMED = Counter(
@@ -771,17 +771,20 @@ LINK_ENTRIES_MALFORMED = Counter(
     ["read", "kind"],
 )
 
-_LINK_ENTRY_READS = frozenset({"levels map", "ATTRIBUTED_TO", "INDICATES"})
+_LEVELS_MAP_READ = "levels map"
 
 
 def record_link_entries_malformed(read: str, count: int) -> None:
     """Add *count* skipped entries of one read (*read*: ``levels map``, or the kind that read, ``link_tlp.kind_label``)
-    — see LINK_ENTRIES_MALFORMED (2026-12-19, S2c). The label ``read`` is ``levels map`` or the kind's type
-    (``ATTRIBUTED_TO``, ``INDICATES``; any other value counts as ``other``)."""
-    name = read.split(":")[0]
-    LINK_ENTRIES_MALFORMED.labels(
-        read=name if name in _LINK_ENTRY_READS else "other", kind=_kind_label(read) if ":" in read else ""
-    ).inc(max(0, int(count)))
+    — see LINK_ENTRIES_MALFORMED (2026-12-19, S2c). The label ``read`` is ``levels map`` or the kind's relationship
+    type (``IN_TACTIC`` of ``IN_TACTIC:Technique->Tactic``; 2026-12-23: of every kind); any other text counts as
+    ``other``."""
+    if read == _LEVELS_MAP_READ:
+        name, kind = _LEVELS_MAP_READ, ""
+    else:
+        kind = _kind_label(read)
+        name = kind.split(":")[0]
+    LINK_ENTRIES_MALFORMED.labels(read=name, kind=kind).inc(max(0, int(count)))
 
 
 def record_cve_batch_fallback(reason: str) -> None:

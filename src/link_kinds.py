@@ -2,9 +2,9 @@
 
 Each kind is registered in ``link_compiler``'s registry when that module is imported; ``link_compiler.compile_kind``
 compiles it and ``link_compiler.debug_kind`` returns its assertions. 2026-12-19 (S2c): the compiler is their only
-writer: the sync's settle compiles them over the nodes its run touched (``link_compiler.settle_kinds``, with the
-lookups ``k5_visit_lookup``, ``k6_visit_lookup`` and ``k7_visit_lookup``), and the relationship build compiles every
-start node; the sync's report and tag rows and build steps 2d, 9 and 9b are gone.
+writer: the sync's settle compiles them over the nodes its run touched (``link_compiler.settle_kinds``, with each
+kind's visit lookup), and the relationship build compiles every start node; the sync's report and tag rows of them and
+build steps 1, 1b, 9, 9b and 10 and the former step 2d are gone.
 
 **K5** ``ATTRIBUTED_TO`` Malware -> ThreatActor (start node: the malware):
 
@@ -58,6 +58,13 @@ caps go, Q5):
   ``stated`` false (no report links both ends, 0.5.6). A pair any OTX report joins gets nothing here. The reports each
   indicator cites so are read once per pass (``$k7_cited_reports``, ``read_k7_params``).
 
+**K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
+``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
+says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
+node's ``mitre_attck`` edge states it, one F assertion per ref the record carries, or one keyed by the feed. No report
+join and no facts: OTX reports state no such link and the sync writes no fact for them. A node without a ``mitre_attck``
+edge states nothing. K16 needs the revoked-id map (``read_k16_params``: without it the kind fails, none is deleted).
+
 Levels (0.5.3): an R ref takes its map level (``$link_levels``; white for a report node at white; the record's level
 for a feed without report nodes, ``$link_bare_feeds``). A record or fact raises a ref it carries to its own level
 when that is stricter than the map level of every report ref it carries, and to at least amber when it is closed (an
@@ -86,6 +93,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import link_compiler as lc
 import link_tlp
+from attack_revoked import load_revoked_ids
 from attack_software_names import (
     CYPHER_FOLDED_FAMILIES_READ,
     CYPHER_SOFTWARE_ID_SUFFIX,
@@ -120,15 +128,22 @@ from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "K1",
+    "K2",
     "K5",
     "K6",
     "K7",
+    "K16",
+    "K1_SPEC",
+    "K2_SPEC",
     "K5_SPEC",
     "K6_SPEC",
     "K7_SPEC",
+    "K16_SPEC",
     "K5_PARAMS",
     "K6_PARAMS",
     "K7_PARAMS",
+    "K16_PARAMS",
     "FAMILY_LABELS_QUERY",
     "K7_CITED_REPORTS_QUERY",
     "PAIR_TABLE_QUERY",
@@ -139,8 +154,12 @@ __all__ = [
     "read_k5_params",
     "read_k6_params",
     "read_k7_params",
+    "read_k16_params",
 ]
 
+K1: link_tlp.Kind = ("IN_TACTIC", "Technique", "Tactic")
+K2: link_tlp.Kind = ("SUBTECHNIQUE_OF", "Technique", "Technique")
+K16: link_tlp.Kind = ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique")
 K5: link_tlp.Kind = ("ATTRIBUTED_TO", "Malware", "ThreatActor")
 K6: link_tlp.Kind = ("INDICATES", "Indicator", "Malware")
 K7: link_tlp.Kind = ("INDICATES", "Indicator", "CVE")
@@ -911,8 +930,20 @@ MALWARE_FAMILY_LABEL = "malware_family"
 MALWARE_FAMILY_CONF = 0.8
 
 
-def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: float) -> str:
-    """A per-record generator of K6 (g9, g9b; 0.5.3, 0.5.4, 0.5.6). *records*: a Cypher list of the start node's
+def _per_record_body(
+    g: str,
+    p: str,
+    records: str,
+    ends: str,
+    label: str,
+    conf: float,
+    joined: Optional[link_tlp.Kind] = K6,
+    cited: Optional[str] = None,
+) -> str:
+    """A per-record generator (K6's g9 and g9b, the ATT&CK kinds; 0.5.3, 0.5.4, 0.5.6). *joined*: the kind whose report
+    join says whether a ref is ``stated``, with the report events in ``$k6_report_events`` (K6; the ATT&CK kinds have
+    no report join: None, never ``stated``, the record's own event). *cited*: a variable *ends* binds, the assertion's
+    ``cited`` (the ids a record named the end by; ``[]`` when None). *records*: a Cypher list of the start node's
     records that name a family; *ends*: clauses that, with the record bound as ``{p}rec``, bind each end node ``e``
     the record's family names. Per end node, the record asserts each of its refs, or, with none, its feed: a report
     ref (R, broad) at the R level of 0.5.3 (its map level raised by the record), with the report node's events
@@ -923,27 +954,30 @@ def _per_record_body(g: str, p: str, records: str, ends: str, label: str, conf: 
     rec, ref, lo, isr, pos, each = f"{p}rec", f"{p}ref", f"{p}lo", f"{p}isr", f"{p}pos", f"{p}each"
     f_level = f"CASE WHEN {rec}.x THEN apoc.coll.max([{lo}, {_AMBER}]) ELSE {lo} END"
     r_level = _raised(rec, ref, _map_ord(ref, lo, p + "mo"), p + "r")
-    stated_refs = (
-        "["
-        + link_tlp.stated_pair_match(K6, "n", "e", report=f"{p}rp", start_link=f"{p}ja", end_link=f"{p}jb")
-        + f" | toString({p}rp.record_ref)]"
-    )
-    events = (
-        f"CASE WHEN {isr} AND $k6_report_events[{ref}] IS NOT NULL "
-        f"THEN [{p}v IN $k6_report_events[{ref}] | toString({p}v)] ELSE {rec}.es END"
-    )
-    stated = f"CASE WHEN {isr} AND {_RANKS}[{pos}] > {_WHITE_RANK} THEN {ref} IN {stated_refs} ELSE false END"
+    events, stated = f"{rec}.es", "false"
+    if joined is not None:
+        stated_refs = (
+            "["
+            + link_tlp.stated_pair_match(joined, "n", "e", report=f"{p}rp", start_link=f"{p}ja", end_link=f"{p}jb")
+            + f" | toString({p}rp.record_ref)]"
+        )
+        events = (
+            f"CASE WHEN {isr} AND $k6_report_events[{ref}] IS NOT NULL "
+            f"THEN [{p}v IN $k6_report_events[{ref}] | toString({p}v)] ELSE {rec}.es END"
+        )
+        stated = f"CASE WHEN {isr} AND {_RANKS}[{pos}] > {_WHITE_RANK} THEN {ref} IN {stated_refs} ELSE false END"
+    kept = f"{cited}, " if cited else ""
     return (
         f"UNWIND {records} AS {rec} "
         f"{ends}"
         f"UNWIND CASE WHEN size({rec}.r) = 0 THEN [null] ELSE {rec}.r END AS {ref} "
-        f"WITH n, e, {rec}, {ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
+        f"WITH n, e, {rec}, {kept}{ref}, ({ref} IS NOT NULL AND {is_report_ref(ref, p + 'q')}) AS {isr} "
         f"UNWIND {_asserted(rec, f'{rec}.b AND {_covered(isr, ref, rec + ".f")}')} AS {each} "
-        f"WITH n, e, {each} AS {rec}, {ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
-        f"WITH n, e, {rec}, {ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
+        f"WITH n, e, {each} AS {rec}, {kept}{ref}, {isr}, {level_ord(each + '.l', p + 'll')} AS {lo} "
+        f"WITH n, e, {rec}, {kept}{ref}, {isr}, CASE WHEN {isr} THEN {r_level} ELSE {f_level} END AS {pos} "
         f'RETURN e, {{g: "{g}", kind: CASE WHEN {isr} THEN "R" ELSE "F" END, feed: {rec}.f, '
         f"key: coalesce({ref}, {rec}.f), level: {_LEVELS}[{pos}], events: {events}, "
-        f'label: "{label}", conf: {conf}, cited: [], stated: {stated}, rec: {rec}.a}} AS a'
+        f'label: "{label}", conf: {conf}, cited: {cited or "[]"}, stated: {stated}, rec: {rec}.a}} AS a'
     )
 
 
@@ -1420,10 +1454,193 @@ K7_SPEC = lc.LinkKind(
     batch_params=k7_batch_params,
 )
 
+# --------------------------------------------------------------------------- #
+# The kinds of MITRE ATT&CK's own records: K1 IN_TACTIC, K2 SUBTECHNIQUE_OF, K16 IMPLEMENTS_TECHNIQUE from a Tool
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3, the first kinds after K5 to K7). The pairs come from what ATT&CK says of the start node, kept
+# on the node (``tactic_phases``, the id itself, ``uses_techniques``); who says so, from where and at which level comes
+# from the node's own ``mitre_attck`` records, as for every compiled kind (``_records``, ``_per_record_body``): one
+# assertion per ref of a record, keyed by the feed when it has none, at the record's level, at least amber when it is
+# closed, red when its edge holds an entry a read skips. A node without a ``mitre_attck`` item edge states nothing.
+# The end node is found by a property, not by a graph path, so each kind has a settle lookup (``Reads.lookup``).
+
+MITRE_EXPLICIT_LABEL = "mitre_explicit"
+TACTIC_LABEL = "kill_chain_phase"
+TACTIC_CONF = 1.0
+SUBTECHNIQUE_CONF = 1.0
+TOOL_TECHNIQUE_CONF = 0.95
+K16_PARAMS = ("revoked",)
+
+
+def _same_domain(a: str, b: str) -> str:
+    """Cypher boolean: *a* and *b* are of one ATT&CK domain (none reads as Enterprise). 9 of the 12 ICS tactic short
+    names equal Enterprise ones, so a match that ignores the domain links ICS techniques to Enterprise tactics."""
+    return f'coalesce({a}.attack_domain, "enterprise") = coalesce({b}.attack_domain, "enterprise")'
+
+
+def _phase_match(technique: str, tactic: str, p: str) -> str:
+    """Cypher boolean: *tactic* is one of the kill-chain phases of *technique*, by its short name in any case, in the
+    same domain."""
+    return (
+        f"{tactic}.shortname IS NOT NULL AND {_same_domain(tactic, technique)} "
+        f"AND any({p}ph IN {native_as_list(technique + '.tactic_phases')} "
+        f"WHERE toLower(toString({p}ph)) = toLower({tactic}.shortname))"
+    )
+
+
+def _attack_body(g: str, p: str, ends: str, label: str, conf: float, cited: Optional[str] = None) -> str:
+    """A generator over the start node's ``mitre_attck`` records (see the note above). *ends*: clauses that bind each
+    end node ``e``, with the record as ``{p}rec``."""
+    return _per_record_body(g, p, _records("n", p + "n", _MITRE_SOURCE_ID), ends, label, conf, joined=None, cited=cited)
+
+
+def _mitre_read(label: str, claim: str) -> lc.Reads:
+    return lc.Reads(label, f"its mitre_attck records (refs, level, event) and {claim}")
+
+
+K1_IN_TACTIC = lc.Generator(
+    gid="g1",
+    body=_attack_body(
+        "g1", "_k1_", f"MATCH (e:Tactic) WHERE {_phase_match('n', 'e', '_k1_')} ", TACTIC_LABEL, TACTIC_CONF
+    ),
+    starts="MATCH (n:Technique) WHERE n.tactic_phases IS NOT NULL RETURN n",
+    reads=(
+        _mitre_read("Technique", "its kill-chain phases (tactic_phases)"),
+        lc.Reads(
+            "Tactic",
+            "its short name and domain",
+            created=True,
+            lookup="the techniques with that phase in that domain, and those linked to the tactic",
+        ),
+    ),
+)
+
+# The parent's id is the sub-technique's own up to the dot (T1021.006 under T1021), the same claim as ATT&CK's
+# ``subtechnique-of``. It is not translated through the revoked-id map: ATT&CK never revokes the parent of a live
+# sub-technique, and the successor of a revoked parent is not the parent of its revoked sub-technique.
+K2_SUBTECHNIQUE = lc.Generator(
+    gid="g1b",
+    body=_attack_body(
+        "g1b",
+        "_k2_",
+        'MATCH (e:Technique {mitre_id: split(n.mitre_id, ".")[0]}) '
+        f'WHERE n.mitre_id CONTAINS "." AND {_same_domain("e", "n")} ',
+        MITRE_EXPLICIT_LABEL,
+        SUBTECHNIQUE_CONF,
+    ),
+    starts='MATCH (n:Technique) WHERE n.mitre_id CONTAINS "." RETURN n',
+    reads=(
+        _mitre_read("Technique", "its id, which holds the parent's"),
+        lc.Reads(
+            "Technique",
+            "the parent's id and domain",
+            created=True,
+            lookup="the sub-techniques whose id starts with the parent's, and those linked to it",
+        ),
+    ),
+)
+
+# An id ATT&CK revoked is translated to its successor (``$revoked``, ``attack_revoked``); the ids the tool names the
+# technique by, when they are not its own, are the link's ``cited_ids``.
+K16_TOOL_TECHNIQUE = lc.Generator(
+    gid="g10",
+    body=_attack_body(
+        "g10",
+        "_k16_",
+        f"UNWIND {native_as_list('n.uses_techniques')} AS _k16_c "
+        "WITH n, _k16_rec, toString(_k16_c) AS _k16_c WHERE _k16_c IS NOT NULL "
+        "WITH n, _k16_rec, coalesce($revoked[_k16_c], _k16_c) AS _k16_id, collect(DISTINCT _k16_c) AS _k16_ids "
+        "MATCH (e:Technique {mitre_id: _k16_id}) "
+        "WITH n, e, _k16_rec, [_k16_c IN _k16_ids WHERE _k16_c <> _k16_id] AS _k16_cited ",
+        MITRE_EXPLICIT_LABEL,
+        TOOL_TECHNIQUE_CONF,
+        cited="_k16_cited",
+    ),
+    starts="MATCH (n:Tool) WHERE n.uses_techniques IS NOT NULL RETURN n",
+    reads=(
+        _mitre_read("Tool", "the techniques it implements (uses_techniques)"),
+        lc.Reads(
+            "Technique",
+            "its id",
+            created=True,
+            lookup="the tools whose uses_techniques hold its id or an id revoked in its favour, and those linked to it",
+        ),
+    ),
+)
+
+
+def read_k16_params(client: Any) -> Dict[str, Any]:
+    """K16's per-run value: ``revoked``, the technique ids ATT&CK revoked, each with its successor. Raises when the map
+    is missing or invalid (owner decision 2026-12-22): without it a link that rests on a revoked id has no statement,
+    and the compile would delete it. The kind then fails and says so, and no link of it is deleted (0.8)."""
+    revoked = load_revoked_ids()
+    if not revoked.loaded:
+        logger.error(
+            "[ATTACK-REVOKED-MAP] %s cannot be read (%s): the Tool -> Technique links are not compiled, none is deleted",
+            revoked.path,
+            revoked.problem,
+        )
+        raise RuntimeError("the revoked ATT&CK id map cannot be read")
+    return {"revoked": dict(revoked.techniques)}
+
+
+def _linked_starts(kind: link_tlp.Kind) -> str:
+    """The start nodes of the own links of *kind* that end at a node of ``$lc_ids``."""
+    rel, start, end = kind
+    return (
+        f"UNWIND $lc_ids AS _id MATCH (e:{end}) WHERE elementId(e) = _id "
+        f"MATCH (n:{start})-[:{rel} {{edgeguard_managed: true}}]->(e) RETURN DISTINCT elementId(n) AS id"
+    )
+
+
+K1_TACTIC_VISIT = (
+    "UNWIND $lc_ids AS _id MATCH (e:Tactic) WHERE elementId(e) = _id "
+    f"MATCH (n:Technique) WHERE {_phase_match('n', 'e', '_v_')} RETURN DISTINCT elementId(n) AS id"
+)
+K2_PARENT_VISIT = (
+    'UNWIND $lc_ids AS _id MATCH (e:Technique) WHERE elementId(e) = _id AND NOT e.mitre_id CONTAINS "." '
+    'MATCH (n:Technique) WHERE n.mitre_id STARTS WITH e.mitre_id + "." RETURN DISTINCT elementId(n) AS id'
+)
+K16_TECHNIQUE_VISIT = (
+    "MATCH (e:Technique) WHERE elementId(e) IN $lc_ids WITH collect(e.mitre_id) AS ids "
+    f"MATCH (n:Tool) WHERE any(c IN {native_as_list('n.uses_techniques')} "
+    "WHERE coalesce($revoked[toString(c)], toString(c)) IN ids) RETURN DISTINCT elementId(n) AS id"
+)
+
+
+def _ends_visit(kind: link_tlp.Kind, statement: str, params: Sequence[str] = ()) -> Any:
+    """The settle's lookup of an ATT&CK kind (``LinkKind.visit_lookup``, 0.5.10): the start nodes that name an end node
+    the run touched or created (*statement*, over ``$lc_ids`` and the per-run values *params*) and those of the own
+    links that end at one (its id, name or domain may have changed). *values* None (the per-run values could not be
+    read, 0.8): the linked ones alone."""
+
+    def lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+        ends = sorted(touched.of(kind[2], created=True))
+        if not ends:
+            return []
+        out = set(_ids(client, _linked_starts(kind), {"lc_ids": ends}))
+        if values is not None:
+            out.update(_ids(client, statement, {"lc_ids": ends, **{name: values[name] for name in params}}))
+        return sorted(out)
+
+    return lookup
+
+
+K1_SPEC = lc.LinkKind(*K1, generators=(K1_IN_TACTIC,), visit_lookup=_ends_visit(K1, K1_TACTIC_VISIT))
+K2_SPEC = lc.LinkKind(*K2, generators=(K2_SUBTECHNIQUE,), visit_lookup=_ends_visit(K2, K2_PARENT_VISIT))
+K16_SPEC = lc.LinkKind(
+    *K16,
+    generators=(K16_TOOL_TECHNIQUE,),
+    params=K16_PARAMS,
+    read_params=read_k16_params,
+    visit_lookup=_ends_visit(K16, K16_TECHNIQUE_VISIT, K16_PARAMS),
+)
+
+
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
 # the compiler). 2026-12-22: the kinds registered are the ones compared, so a kind in one list only stops the import:
 # the sync would drop its rows and nothing would compile it, or the reverse.
-_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC)
+_SPECS = (K5_SPEC, K6_SPEC, K7_SPEC, K1_SPEC, K2_SPEC, K16_SPEC)
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")
 for _spec in _SPECS:

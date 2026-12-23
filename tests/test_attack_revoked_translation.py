@@ -120,14 +120,13 @@ def _full_technique_queries() -> List[Tuple[str, str, str]]:
 
 
 class TestBuildRelationships:
-    def test_every_technique_match_but_the_parent_step_translates_its_id_first(self):
+    def test_every_technique_match_translates_its_id_first(self):
         # 2026-11-30 (build spec L2-3): steps 5b and 6b read the report links, which already end at the successor
-        # (``report_links._techniques``); they match no Technique by an id. Steps 5, 6, 8 and 10 and their counts do.
+        # (``report_links._techniques``); they match no Technique by an id. Steps 5, 6 and 8 and their counts do;
+        # 2026-12-23: steps 1b and 10 are the link compiler's (``test_link_kinds_attack.py``).
         sites = _technique_sites()
-        assert len(sites) == 9, [(n, v) for n, v, _ in sites]
-        translated = [(n, v, b) for n, v, b in sites if n != "_q1b_inner"]
-        assert len(translated) == 8
-        for name, var, before in translated:
+        assert len(sites) == 6, [(n, v) for n, v, _ in sites]
+        for name, var, before in sites:
             # toString: a map lookup by a number raises and would fail the whole batch. 2026-11-02: the
             # UNWIND variable is ``_cited`` and the translated id gets its own name, so a subquery in the
             # WHERE of the same WITH reads the translated id (``tests/test_build_relationships_skip_counts.py``).
@@ -139,14 +138,11 @@ class TestBuildRelationships:
                 assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}" in before, (
                     f"{name}: the cited id is not kept"
                 )
-        ((_n, parent_var, before_parent),) = [(n, v, b) for n, v, b in sites if n == "_q1b_inner"]
-        assert parent_var == "parent_id" and "$revoked" not in before_parent, "step 1b must not translate the parent"
         assert sorted(n for n, _v, _b in sites if n.endswith("_skip")) == [
-            "_q10_skip",
             "_q5_skip",
             "_q6_skip",
             "_q8_skip",
-        ], "the four orphan counts are among the 8"
+        ], "the three orphan counts are among the 6"
 
     @staticmethod
     def _run_build(monkeypatch) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
@@ -197,10 +193,8 @@ class TestBuildRelationships:
         assert expected["revoked"]["T1086"] == "T1059.001"
         iterate = [(q, p) for q, p in calls if "apoc.periodic.iterate" in q]
         technique_steps = [(q, p) for q, p in iterate if ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 5
-        parent_step = [(q, p) for q, p in technique_steps if "SUBTECHNIQUE_OF" in q]
-        assert len(parent_step) == 1 and parent_step[0][1] == {"iterate_params": levels}, "step 1b takes no map"
-        assert all(p == {"iterate_params": expected} for q, p in technique_steps if "SUBTECHNIQUE_OF" not in q)
+        assert len(technique_steps) == 3
+        assert all(p == {"iterate_params": expected} for _q, p in technique_steps)
         # Other steps take no map. Steps 9, 9b and 2d took the family and attribution parameters until 2026-12-19;
         # since S2c they are the link compiler's K5 and K6, which read those values themselves (not run here: the
         # fake client has no strict reads).
@@ -226,16 +220,16 @@ class TestBuildRelationships:
                 # 2026-10-16: steps 7a-7d take the sector evidence table, not the map
                 seen["sector"] += 1
                 assert p in sector_params, "sector step"
-        assert seen == {"sector": 4, "reported": 2, "plain": 5}, seen
+        assert seen == {"sector": 4, "reported": 2, "plain": 4}, seen
         counts = [(q, p) for q, p in calls if "apoc.periodic.iterate" not in q and "$revoked" in q]
-        assert len(counts) == 4 and all(p == expected for _q, p in counts)
+        assert len(counts) == 3 and all(p == expected for _q, p in counts)
 
     def test_every_translating_link_step_records_the_cited_id(self):
         """Explainability (2026-10): the link steps that translate write ``r.cited_ids`` with the id the source
         cited, and only when the map changed it. 2026-11-30: steps 5 and 6 add it under the open-view rule (an open
         write, or a write on a link with no open assertion); steps 5b and 6b take the report links' ``cited_ids``."""
-        inner = [(n, q) for n, _v, q in _full_technique_queries() if not n.endswith("_skip") and n != "_q1b_inner"]
-        assert len(inner) == 4, [n for n, _q in inner]
+        inner = [(n, q) for n, _v, q in _full_technique_queries() if not n.endswith("_skip")]
+        assert len(inner) == 3, [n for n, _q in inner]
         for name, query in inner:
             var = "tech_id" if "tech_id" in query else "tid"
             if "_split_with" in name or "_n_refs" in query:
@@ -250,12 +244,8 @@ class TestBuildRelationships:
     def test_a_missing_map_translates_nothing_and_the_build_goes_on(self, monkeypatch, no_map, caplog):
         with caplog.at_level(logging.WARNING, logger="attack_revoked"):
             calls = self._run_build(monkeypatch)
-        technique_steps = [
-            p
-            for q, p in calls
-            if "apoc.periodic.iterate" in q and ":Technique {mitre_id:" in q and "SUBTECHNIQUE_OF" not in q
-        ]
-        assert len(technique_steps) == 4 and all(
+        technique_steps = [p for q, p in calls if "apoc.periodic.iterate" in q and ":Technique {mitre_id:" in q]
+        assert len(technique_steps) == 3 and all(
             p == {"iterate_params": {"link_levels": {}, "revoked": {}}} for p in technique_steps
         )
         assert sum(1 for r in caplog.records if "not translated" in r.getMessage()) == 1

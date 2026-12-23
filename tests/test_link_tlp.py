@@ -448,13 +448,6 @@ _SYNC_ROWS = [
         "to_key": {"mitre_id": "T1"},
     },
     {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Tool",
-        "from_key": {"mitre_id": "S1"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
         "rel_type": "TARGETS",
         "from_type": "Indicator",
         "from_key": {"value": "x", "indicator_type": "domain"},
@@ -499,6 +492,27 @@ _COMPILED_ROWS = [
         "from_key": {"value": "x", "indicator_type": "domain"},
         "to_type": "CVE",
         "to_key": {"cve_id": "CVE-2024-0001"},
+    },
+    {
+        "rel_type": "IN_TACTIC",
+        "from_type": "Technique",
+        "from_key": {"mitre_id": "T1"},
+        "to_type": "Tactic",
+        "to_key": {"mitre_id": "TA0001"},
+    },
+    {
+        "rel_type": "SUBTECHNIQUE_OF",
+        "from_type": "Technique",
+        "from_key": {"mitre_id": "T1.001"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1"},
+    },
+    {
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Tool",
+        "from_key": {"mitre_id": "S1"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1"},
     },
 ]
 _WRITTEN = (
@@ -554,7 +568,7 @@ class TestEveryTemplateWritesTheLevels:
         )
         written, captured = _capture(_SYNC_ROWS + curated, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        assert len(captured) == 15, "9 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
+        assert len(captured) == 14, "8 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -569,7 +583,8 @@ class TestEveryTemplateWritesTheLevels:
         counted as a type no group writes."""
         written, captured = _capture(_COMPILED_ROWS, link_levels={})
         assert captured == []
-        assert written.unknown_type == 3 and written.failed == 0
+        assert len(_COMPILED_ROWS) == len(link_tlp.COMPILED_KINDS)
+        assert written.unknown_type == len(_COMPILED_ROWS) and written.failed == 0
 
     def test_a_curated_group_row_is_c_whatever_it_states(self):
         rows = _curated_claim_rows(
@@ -1029,6 +1044,9 @@ class TestSettlerStatements:
             ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
             ("INDICATES", "Indicator", "Malware"),
             ("INDICATES", "Indicator", "CVE"),
+            ("IN_TACTIC", "Technique", "Tactic"),
+            ("SUBTECHNIQUE_OF", "Technique", "Technique"),
+            ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
         )
         for rel_type in ("INDICATES", "ATTRIBUTED_TO"):
             read = rp.settle_visit_query(rel_type)
@@ -1502,8 +1520,12 @@ class TestTheDocsAndTheReviewRule:
                 "a link the sync writes from feed records or curated claims carries the least level of its assertions"
                 in text.lower()
             ), path
-            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; the other build steps not yet.
-            assert "The other links the relationship build derives set no level of their own yet" in text, path
+            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; 2026-12-23: so do the link
+            # compiler's kinds, each named by its type; the remaining build steps not yet.
+            assert "The remaining links the relationship build derives set no level of their own yet" in text, path
+            (compiled,) = re.findall(r"So do the links of the link compiler's kinds \((.*?)\)\.", text)
+            for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
+                assert f"`{rel_type}`" in compiled, (path, rel_type)
             assert "The technique links of build steps 5, 5b, 6 and 6b" in text, path
         interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
         assert (

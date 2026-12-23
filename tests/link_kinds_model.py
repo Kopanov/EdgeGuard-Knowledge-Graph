@@ -31,6 +31,7 @@ from node_identity import _REJECTED_PLACEHOLDER_NAMES  # noqa: E402
 from report_records import TLP_LEVELS  # noqa: E402
 
 OTX = link_tlp.OTX_FEED
+MITRE = "mitre_attck"
 W = "alienvault_otx:6759e5dfca3e1d4cf399f586"
 A = "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
 A2 = "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002"
@@ -98,6 +99,7 @@ class Node:
     aliases: List[str] = field(default_factory=list)
     pulse_ids: List[str] = field(default_factory=list)
     edges: List[Edge] = field(default_factory=list)
+    props: Dict[str, Any] = field(default_factory=dict)  # other node properties (the ATT&CK kinds' inputs)
 
 
 @dataclass
@@ -174,11 +176,13 @@ def write_world(driver, world: World, label: str) -> None:
         session.run(f"UNWIND $f AS f CREATE (:Source:{label} {{source_id: f}})", f=feeds).consume()
         for n in world.nodes.values():
             session.run(
-                f"CREATE (n:{n.label}:{label}) SET n.uuid = $u, n.name = $name, n.aliases = $al, n.pulse_ids = $p",
+                f"CREATE (n:{n.label}:{label}) SET n.uuid = $u, n.name = $name, n.aliases = $al, n.pulse_ids = $p, "
+                "n += $props",
                 u=n.uuid,
                 name=n.name,
                 al=n.aliases,
                 p=n.pulse_ids,
+                props=n.props,
             ).consume()
             for e in n.edges:
                 props = entry_props(e)
@@ -690,6 +694,67 @@ def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
     ):
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The kinds of ATT&CK's own records (K1, K2, K16)
+# --------------------------------------------------------------------------- #
+
+
+def _attack(
+    world: World, levels: Levels, g: str, start: Node, ends: Iterable[Tuple[Node, List[str]]], label: str, conf: float
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """Every ``mitre_attck`` record of *start* asserts its refs, or its feed, to each of *ends* (an end node with the ids
+    it is cited by, when they are not its own)."""
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for rec in records_of(start, MITRE):
+        for end, cited in ends:
+            for pair, xs in _per_record(world, levels, g, start, rec, [end], label, conf).items():
+                out.setdefault(pair, []).extend({**x, "cited": list(cited)} for x in xs)
+    return out
+
+
+def _domain(node: Node) -> str:
+    return node.props.get("attack_domain") or "enterprise"
+
+
+def k1(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """A technique and each tactic of its domain whose short name is one of its phases, in any case."""
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for t in world.of("Technique"):
+        phases = {str(p).lower() for p in t.props.get("tactic_phases") or []}
+        ends = [
+            (x, [])
+            for x in world.of("Tactic")
+            if (x.props.get("shortname") or "").lower() in phases and _domain(x) == _domain(t)
+        ]
+        out.update(_attack(world, levels, "g1", t, ends, "kill_chain_phase", 1.0))
+    return out
+
+
+def k2(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """A dotted technique id and the technique its part before the dot names, of the same domain."""
+    by_id = {t.props.get("mitre_id"): t for t in world.of("Technique")}
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for t in world.of("Technique"):
+        parent, dot, _ = str(t.props.get("mitre_id") or "").partition(".")
+        end = by_id.get(parent) if dot else None
+        if end is not None and _domain(end) == _domain(t):
+            out.update(_attack(world, levels, "g1b", t, [(end, [])], "mitre_explicit", 1.0))
+    return out
+
+
+def k16(world: World, levels: Levels, revoked: Mapping[str, str]) -> Dict[Pair, List[Dict[str, Any]]]:
+    """A tool and each technique it lists, a revoked id read as its successor and kept as ``cited``."""
+    by_id = {t.props.get("mitre_id"): t for t in world.of("Technique")}
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for tool in world.of("Tool"):
+        named: Dict[str, set] = {}
+        for x in tool.props.get("uses_techniques") or []:
+            named.setdefault(revoked.get(x, x), set()).add(x)
+        ends = [(by_id[i], sorted(xs - {i})) for i, xs in named.items() if i in by_id]
+        out.update(_attack(world, levels, "g10", tool, ends, "mitre_explicit", 0.95))
     return out
 
 

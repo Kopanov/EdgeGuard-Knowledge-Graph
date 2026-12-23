@@ -394,12 +394,10 @@ def test_what_the_removal_never_touches(client, raw_driver, monkeypatch):
         _state(raw_driver, W, "T1059", malware=name)  # W names each malware (covered) and states T1059 only
     _done(raw_driver, [W])
     _create(raw_driver, f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-c'}})")
-    _create(raw_driver, f"CREATE (:Tool:{LABEL} {{name: 'ittool', uuid: 'u-tool', mitre_id: 'S9999'}})")
     otx = {"sources": ["alienvault_otx"], "source_refs": [W], "misp_event_ids": [EVENT[W]], "match_type": "otx_pulse"}
     for start, extra in (
         (f"(s:Malware:{LABEL} {{name: 'itmalware'}})", {}),  # a partner's link: no marker
         (f"(s:Campaign:{LABEL} {{name: 'itcampaign'}})", {"edgeguard_managed": True}),
-        (f"(s:Tool:{LABEL} {{name: 'ittool'}})", {"edgeguard_managed": True}),
         # an amber curated claim beside the OTX ref: B1 skips it, B2 strips the OTX part
         (
             f"(s:Malware:{LABEL} {{name: 'itmalware2'}})",
@@ -439,12 +437,8 @@ def test_what_the_removal_never_touches(client, raw_driver, monkeypatch):
     with _caplog_info() as records:
         _build(monkeypatch)
     assert rel_props(raw_driver, MAL_TECH, name="itmalware", tid="T1566") == partner_before
-    for pattern in (
-        f"(:Campaign:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})",
-        f"(:Tool:{LABEL})-[r:IMPLEMENTS_TECHNIQUE]->(:Technique:{LABEL})",
-    ):
-        (props,) = rel_props(raw_driver, pattern)
-        assert (props["source_refs"], props["match_type"]) == ([W], "otx_pulse"), pattern
+    (props,) = rel_props(raw_driver, f"(:Campaign:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})")
+    assert (props["source_refs"], props["match_type"]) == ([W], "otx_pulse")
     stripped = _one(raw_driver, MAL_TECH, name="itmalware2", tid="T1566")
     assert (stripped["sources"], stripped["source_refs"], stripped["misp_event_ids"]) == ([], [], [])
     assert stripped["restricted_refs"] == ["amber|coreideas:claim-9"] and stripped["restricted_event_ids"] == ["41"]

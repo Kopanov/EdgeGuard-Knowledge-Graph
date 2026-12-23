@@ -6373,6 +6373,106 @@
    ],
    "slices": "S2",
    "records": "pulse A2 names several actors (an indicator OTX record marks it, sa); report W (white, 501) names one; a MISP tag fact of the pair (white, 52) cites W: the link as before"
+  },
+  {
+   "id": "GC-K2 open (g1b)",
+   "case": "GC-K2",
+   "variant": "open (g1b)",
+   "golden_section": "3.1",
+   "kind": [
+    "SUBTECHNIQUE_OF",
+    "Technique",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g1b",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck",
+     "level": "white",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [
+     "mitre_attck"
+    ],
+    "source_refs": [],
+    "restricted_refs": null,
+    "misp_event_ids": [
+     "21"
+    ],
+    "restricted_event_ids": null,
+    "claim_tlps": null,
+    "attribute_tlp": "white",
+    "tlp": null,
+    "match_type": "mitre_explicit",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "the sub-technique's ATT&CK record, no ref, white"
+  },
+  {
+   "id": "GC-K2 amber (g1b)",
+   "case": "GC-K2",
+   "variant": "amber (g1b)",
+   "golden_section": "3.1",
+   "kind": [
+    "SUBTECHNIQUE_OF",
+    "Technique",
+    "Technique"
+   ],
+   "assertions": [
+    {
+     "g": "g1b",
+     "kind": "F",
+     "feed": "mitre_attck",
+     "key": "mitre_attck",
+     "level": "amber",
+     "events": [
+      "21"
+     ],
+     "label": "mitre_explicit",
+     "conf": 1.0,
+     "cited": [],
+     "stated": false,
+     "rec": ""
+    }
+   ],
+   "expected": {
+    "sources": [],
+    "source_refs": [],
+    "restricted_refs": [
+     "amber|mitre_attck"
+    ],
+    "misp_event_ids": [],
+    "restricted_event_ids": [
+     "21"
+    ],
+    "claim_tlps": null,
+    "attribute_tlp": null,
+    "tlp": "amber",
+    "match_type": "mitre_explicit",
+    "confidence_score": 1.0,
+    "cited_ids": null,
+    "unjoined": false
+   },
+   "g_row": null,
+   "decisions": [],
+   "slices": "S3",
+   "records": "the sub-technique's ATT&CK record, no ref, amber"
   }
  ]
 }

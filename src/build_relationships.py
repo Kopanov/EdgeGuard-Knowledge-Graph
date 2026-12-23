@@ -1557,8 +1557,7 @@ def _safe_run_batched(
 
 def _compile_kinds_step(client, link_levels: link_tlp.LinkLevels, stats: dict) -> int:
     """Step 2d (2026-12-19, S2c, build spec S2-9): ``link_compiler.compile_kind`` for each kind of
-    ``link_tlp.COMPILED_KINDS`` (Malware → ThreatActor ATTRIBUTED_TO, Indicator → Malware INDICATES, Indicator → CVE
-    INDICATES, in that order) over every start node, with the levels map; input health comes from the graph (the
+    ``link_tlp.COMPILED_KINDS``, in its order, over every start node, with the levels map; input health comes from the graph (the
     last report phase's result). The outer rows and created links go to *stats* under the kind's key
     (``link_compiler.record_step_stats``). Returns the kinds that failed (a refused removal, a failed batch, plan or
     close); a kind that fails does not stop the next. A client without strict reads (``run_strict``: a test double of
@@ -1603,8 +1602,9 @@ def build_relationships():
         client.close()
         return False
     link_params = {"link_levels": link_levels.as_param()}
-    # 2026-10: ``$revoked`` for the steps that MATCH a Technique by id (5, 6, 8, 10).
-    # A missing or invalid map is an empty map: ids are matched as given, the run goes on.
+    # 2026-10: ``$revoked`` for the steps that MATCH a Technique by id (5, 6, 8).
+    # A missing or invalid map is an empty map: ids are matched as given, the run goes on (the link compiler's
+    # Tool → Technique links fail instead and keep what is stored, ``link_kinds.read_k16_params``).
     revoked_params = {**link_params, "revoked": _technique_successors()}
     # 2026-11-28: MITRE's nodes name the ids ATT&CK revoked in favour of theirs (``revoked_ids``), from the same map.
     try:
@@ -1614,63 +1614,12 @@ def build_relationships():
         revoked_ids_status = "failed"
 
     try:
-        # 1. Technique → Tactic (IN_TACTIC) — kill-chain phase match
-        # 2026-10: matched within the same ATT&CK domain — 9 of the 12 ICS tactic
-        # short names equal Enterprise ones, so a domain-blind match would link
-        # ICS techniques (T08xx) to Enterprise tactic nodes.
-        logger.info("[LINK] 1/20 Technique → Tactic (kill-chain phase match)...")
-        _outer = "MATCH (t:Technique) WHERE size(coalesce(t.tactic_phases, [])) > 0 RETURN t"
-        _inner = (
-            "WITH $t AS t "
-            + _prov_with("t", _MITRE_FEEDS)
-            + 'MATCH (tc:Tactic) WHERE tc.shortname IS NOT NULL AND coalesce(tc.attack_domain, "enterprise") = coalesce(t.attack_domain, "enterprise") AND any(phase IN [p IN coalesce(t.tactic_phases, []) WHERE p IS NOT NULL] WHERE toLower(phase) = toLower(tc.shortname)) MERGE (t)-[r:IN_TACTIC]->(tc) ON CREATE SET r.confidence_score = 1.0, r.match_type = "kill_chain_phase", r.created_at = datetime() SET r.updated_at = datetime(), r.edgeguard_managed = true, '
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, t.uuid), r.trg_uuid = coalesce(r.trg_uuid, tc.uuid)"
+        # 1 / 1b. Technique → Tactic (IN_TACTIC) and Technique → Technique (SUBTECHNIQUE_OF): 2026-12-23 (slice S3),
+        # compiled in step 2d (``link_kinds``, from the technique's own ATT&CK records). The slots keep their numbers so
+        # the other steps and the /20 count stay as they are.
+        logger.info(
+            "[LINK] 1/20 and 1b/20 Technique → Tactic, Technique → Technique: compiled in step 2d (link compiler)"
         )
-        if not _safe_run_batched(client, "Technique → Tactic", _outer, _inner, stats, "in_tactic", params=link_params):
-            failures += 1
-        query_pause()
-
-        # 1b. Technique → Technique (SUBTECHNIQUE_OF) — 2026-10 R6 build.
-        # MITRE encodes the sub-technique hierarchy in the id itself (T1021.006 is a
-        # sub-technique of T1021), which is the same claim as its STIX ``subtechnique-of``
-        # relationship, so the edge carries ``mitre_explicit`` at 1.0. 493 sub-techniques
-        # on the September graph, every parent present, zero edges until now — "the
-        # sub-techniques of lateral movement over remote services" had no path.
-        # Domain guard: ids never collide across Enterprise (T1xxx) and ICS (T0xxx), but
-        # the guard keeps a future dotted ICS id from reaching an Enterprise parent.
-        # 2026-10: the parent id is NOT translated through the revoked-id map. A live sub-technique's
-        # id holds its parent's id, and ATT&CK never revokes the parent of a live sub-technique; only
-        # a revoked sub-technique has a revoked parent, and that parent's successor is not its parent
-        # (T1562.004 under T1562 would become a sub-technique of T1685, T1562's successor).
-        logger.info("[LINK] 1b/20 Technique → Technique (SUBTECHNIQUE_OF)...")
-        _q1b_outer = 'MATCH (s:Technique) WHERE s.mitre_id CONTAINS "." RETURN s'
-        _q1b_inner = (
-            "WITH $s AS s "
-            + _prov_with("s", _MITRE_FEEDS)
-            + "WITH s, "
-            + _PROV_VARS
-            + ', split(s.mitre_id, ".")[0] AS parent_id '
-            "MATCH (p:Technique {mitre_id: parent_id}) "
-            'WHERE coalesce(p.attack_domain, "enterprise") = coalesce(s.attack_domain, "enterprise") '
-            "MERGE (s)-[r:SUBTECHNIQUE_OF]->(p) "
-            "ON CREATE SET r.created_at = datetime() "
-            'SET r.confidence_score = 1.0, r.match_type = "mitre_explicit", r.updated_at = datetime(), '
-            "    r.edgeguard_managed = true, "
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, s.uuid), r.trg_uuid = coalesce(r.trg_uuid, p.uuid)"
-        )
-        if not _safe_run_batched(
-            client,
-            "Technique → Technique (SUBTECHNIQUE_OF)",
-            _q1b_outer,
-            _q1b_inner,
-            stats,
-            "subtechnique_of",
-            params=link_params,
-        ):
-            failures += 1
-        query_pause()
 
         # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
         # Malware and ThreatActor node it judges (held ones too) from the report links, before step 2d reads
@@ -1774,14 +1723,15 @@ def build_relationships():
             failures += 1
         query_pause()
 
-        # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9): Malware → ThreatActor
-        # (ATTRIBUTED_TO), Indicator → Malware (INDICATES) and Indicator → CVE (INDICATES), in that order, after
-        # step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
+        # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
+        # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
+        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF) and Tool → Technique
+        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
         # links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the levels
         # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
-        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label) and
-        # step 9b (the pulse's families). Each kind that fails counts once in ``failures``.
+        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
+        # step 9b (the pulse's families) and ATT&CK's steps 1, 1b and 10. Each kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
@@ -2086,40 +2036,10 @@ def build_relationships():
         # the other steps and the /20 count stay as they are.
         logger.info("[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)")
 
-        # 10. Tool → Technique (IMPLEMENTS_TECHNIQUE) — MITRE uses_techniques.
-        # Same capability semantics as Malware above; both are "code/tool can
-        # execute this TTP". PR #34 round 20: skip_query counts orphan
-        # (tool, technique-id) pairs whose Technique node does NOT exist.
-        logger.info("[LINK] 10/20 Tool → Technique (MITRE explicit)...")
-        _outer = "MATCH (tool:Tool) WHERE size(coalesce(tool.uses_techniques, [])) > 0 RETURN tool"
-        _inner = (
-            "WITH $tool AS tool "
-            + _prov_with("tool", _MITRE_FEEDS)
-            + "UNWIND tool.uses_techniques AS _cited WITH tool, _cited, coalesce($revoked[toString(_cited)], _cited) AS tid, "
-            + _PROV_VARS
-            + ' MATCH (t:Technique {mitre_id: tid}) MERGE (tool)-[r:IMPLEMENTS_TECHNIQUE]->(t) ON CREATE SET r.created_at = datetime() SET r.confidence_score = 0.95, r.match_type = "mitre_explicit", r.updated_at = datetime(), r.edgeguard_managed = true, '
-            + _prov_set()
-            + _cited_set("tid")
-            + ", r.src_uuid = coalesce(r.src_uuid, tool.uuid), r.trg_uuid = coalesce(r.trg_uuid, t.uuid)"
-        )
-        _q10_skip = (
-            "MATCH (tool:Tool) WHERE size(coalesce(tool.uses_techniques, [])) > 0 "
-            "UNWIND tool.uses_techniques AS _cited "
-            "WITH coalesce($revoked[toString(_cited)], _cited) AS tid WHERE NOT EXISTS { MATCH (t:Technique {mitre_id: tid}) } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Tool → Technique (MITRE explicit)",
-            _outer,
-            _inner,
-            stats,
-            "tool_implements_technique",
-            skip_query=_q10_skip,
-            params=revoked_params,
-        ):
-            failures += 1
-        query_pause()
+        # 10. Tool → Technique (IMPLEMENTS_TECHNIQUE): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, the
+        # tool's ``uses_techniques`` with its own ATT&CK records). The techniques a tool names that are no node are
+        # counted by the completeness check (``graph_shape_checks``, ``target_missing``).
+        logger.info("[LINK] 10/20 Tool → Technique: compiled in step 2d (link compiler)")
 
         # Cross-source dedup is handled at ingest time via single-key MERGE
         # (name for Malware/ThreatActor, cve_id for CVE/Vulnerability, mitre_id

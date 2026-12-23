@@ -17,6 +17,9 @@ from typing import Dict, List, Tuple
 import pytest
 
 import graph_shape_checks as gsc
+import link_compiler as lc
+import link_kinds as lk
+import link_tlp
 from relationship_provenance import as_list, zone_prov_with
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -28,7 +31,7 @@ def test_standard_library_only():
     imported = {
         alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
     } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= {"__future__", "typing", "relationship_provenance"}, imported
+    assert imported <= {"__future__", "typing", "link_tlp", "relationship_provenance"}, imported
 
 
 def test_the_sector_zones_are_the_valid_zones():
@@ -81,10 +84,9 @@ def writer_steps() -> List[Tuple[str, str]]:
         build_relationships.build_relationships()
     finally:
         mp.undo()
-    # 16 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; 2026-12-19 (S2c, build
-    # spec S2-9): steps 2d, 9 and 9b are the link compiler's (``_compile_kinds_step``), which this double, without
-    # strict reads, does not run.
-    assert len(steps) == 16
+    # 13 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 9, 9b
+    # and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads, does not run.
+    assert len(steps) == 13
     return steps
 
 
@@ -94,11 +96,13 @@ def _step(steps: List[Tuple[str, str]], merge: str) -> Tuple[str, str]:
     return found[0]
 
 
-@pytest.mark.parametrize("label, claims, rel_type, match_type", gsc.TECHNIQUE_CLAIM_LINKS)
+@pytest.mark.parametrize(
+    "label, claims, rel_type, match_type", [x for x in gsc.TECHNIQUE_CLAIM_LINKS if x[0] != "Tool"]
+)
 def test_each_technique_claims_statement_reads_the_claims_as_its_writer(
     writer_steps, label, claims, rel_type, match_type
 ):
-    """Steps 5, 6, 10 and 8: the writer matches the label's nodes by the claims property, translates each id
+    """Steps 5, 6 and 8 (the Tool's writer is the link compiler, below): the writer matches the label's nodes by the claims property, translates each id
     through ``$revoked`` and links the Technique of that id; a MITRE step stamps ``match_type`` in the SET that
     runs on every write (not only ON CREATE), so a stored link of another label carries it too."""
     pairs = [
@@ -116,12 +120,7 @@ def test_each_technique_claims_statement_reads_the_claims_as_its_writer(
     translated = re.search(r"coalesce\(\$revoked\[toString\((\w+)\)\], \1\) AS (\w+)", inner)
     assert translated and translated.group(1) != translated.group(2)
     assert "MATCH (t:Technique {mitre_id: " in inner and f"MERGE ({var})-[r:{rel_type}]->(t)" in inner
-    if match_type and label == "Tool":
-        assert (
-            f'ON CREATE SET r.created_at = datetime() SET r.confidence_score = 0.95, r.match_type = "{match_type}"'
-            in inner
-        )
-    elif match_type:
+    if match_type:
         # 2026-11-30 (build spec L2-2): steps 5 and 6 stamp the label under the open-view rule (mode ``explicit``):
         # on every open write, and on a write to a link with no open assertion.
         assert "ON CREATE" not in inner
@@ -148,18 +147,45 @@ def test_implements_reads_malware_and_tool_apart():
         assert statement.startswith(f"MATCH (n:{label}) ") and " OR " not in statement.split("UNWIND")[0]
 
 
-def test_in_tactic_statement_matches_tactics_as_step_1(writer_steps):
-    outer, inner = _step(writer_steps, "MERGE (t)-[r:IN_TACTIC]->(tc)")
-    assert outer == "MATCH (t:Technique) WHERE size(coalesce(t.tactic_phases, [])) > 0 RETURN t"
-    assert "tc.shortname IS NOT NULL" in inner
-    assert 'coalesce(tc.attack_domain, "enterprise") = coalesce(t.attack_domain, "enterprise")' in inner
-    assert "toLower(phase) = toLower(tc.shortname)" in inner
+def test_the_tool_claims_statement_reads_the_claims_as_the_link_compiler():
+    """2026-12-23: the compiled kind reads the same list with the same translation and stamps the same label; a pair a
+    partner's link holds has no link of the compiler's, so it counts as linked, and is counted apart. The kinds the
+    build's own steps write merge into a partner's link and stamp it, so their statements ask for the label alone."""
+    (g,) = lc.get_kind(lk.K16).generators
+    assert "n.uses_techniques" in g.body and "coalesce($revoked[_k16_c], _k16_c) AS _k16_id" in g.body
+    assert "MATCH (e:Technique {mitre_id: _k16_id})" in g.body and 'label: "mitre_explicit"' in g.body
+    statement = gsc.TECHNIQUE_CLAIMS_QUERIES[("Tool", "IMPLEMENTS_TECHNIQUE")]
+    partner = "coalesce(r.edgeguard_managed, false) <> true"
+    edge = "(n)-[r:IMPLEMENTS_TECHNIQUE]->(t)"
+    assert f"NOT EXISTS {{ {edge} WHERE r.match_type = 'mitre_explicit' OR {partner} }}" in statement
+    assert "AS with_partner_link" in statement and "AS mitre_nodes" in statement
+    for pair, other in gsc.TECHNIQUE_CLAIMS_QUERIES.items():
+        compiled = (pair[1], pair[0], "Technique") in link_tlp.COMPILED_KINDS
+        assert (partner in other, "judged" in other, "without_attack_record" in other) == (compiled,) * 3, pair
+
+
+def test_in_tactic_statement_matches_tactics_as_the_link_compiler():
+    (g,) = lc.get_kind(lk.K1).generators
+    assert "e.shortname IS NOT NULL" in g.body and "n.tactic_phases" in g.body
+    assert 'coalesce(e.attack_domain, "enterprise") = coalesce(n.attack_domain, "enterprise")' in g.body
+    assert "toLower(toString(_k1_ph)) = toLower(e.shortname)" in g.body
 
     statement = gsc.IN_TACTIC_COMPLETE_QUERY
-    assert f"[p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS phases" in statement
+    assert f"[p IN {as_list('t.tactic_phases')} WHERE p IS NOT NULL | toLower(p)] AS stored" in statement
+    assert "(t)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'})" in statement
+    assert "CASE WHEN from_attack THEN stored ELSE [] END AS phases" in statement
     assert "tc.shortname IS NOT NULL AND toLower(tc.shortname) IN phases" in statement
     assert "coalesce(tc.attack_domain, 'enterprise') = coalesce(t.attack_domain, 'enterprise')" in statement
     assert "NOT EXISTS { (t)-[:IN_TACTIC]->(tc) }" in statement
+
+
+def test_subtechnique_statement_judges_what_the_link_compiler_states():
+    (g,) = lc.get_kind(lk.K2).generators
+    assert 'MATCH (e:Technique {mitre_id: split(n.mitre_id, ".")[0]})' in g.body
+    statement = gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY
+    assert "MATCH (p:Technique {mitre_id: split(s.mitre_id, '.')[0]})" in statement
+    assert "(s)-[:SOURCED_FROM]->(:Source {source_id: 'mitre_attck'})" in statement
+    assert "p IS NOT NULL AND from_attack AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) }" in statement
 
 
 def test_sector_statement_follows_steps_7a_to_7d():
@@ -244,12 +270,32 @@ def test_in_tactic_verdict(row, verdict):
         (dict(_EMPLOYS, target_missing=4854, claims_with_target=0), None),
         (dict(_USES, target_missing=1587886, claims_with_target=0), None),
         (dict(_USES, target_missing=1587885, claims_with_target=1), True),
+        # a tool's claims (2026-12-23): those of tools without an ATT&CK record are not judged
+        (dict(_EMPLOYS, claims=9, without_attack_record=4, claims_with_target=5, edge_missing=0), True),
+        (dict(_EMPLOYS, claims=9, without_attack_record=9, claims_with_target=0), False),  # all of them: lost
+        (dict(_EMPLOYS, claims=9, without_attack_record=9, claims_with_target=0, mitre_nodes=0), None),
         ({"claims": 12}, False),  # a missing count of missing links fails
         ({"claims": 12, "target_missing": 0, "edge_missing": 0}, False),  # and a missing count of judged claims
     ],
 )
 def test_technique_claims_verdict(row, verdict):
     assert gsc.technique_claims_verdict(row) is verdict
+
+
+@pytest.mark.parametrize(
+    "row, verdict",
+    [
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 0}, True),
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 505}, True),
+        ({"subs": 506, "edge_missing": 0, "without_attack_record": 506}, False),  # nothing was judged
+        ({"subs": 506, "edge_missing": 1, "without_attack_record": 0}, False),
+        ({"subs": 506}, False),
+        ({"subs": 0, "edge_missing": 0, "without_attack_record": 0}, False),
+        ({}, False),
+    ],
+)
+def test_subtechnique_of_verdict(row, verdict):
+    assert gsc.subtechnique_of_verdict(row) is verdict
 
 
 @pytest.mark.parametrize(

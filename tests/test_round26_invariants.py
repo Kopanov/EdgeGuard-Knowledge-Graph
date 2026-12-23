@@ -407,15 +407,16 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
     # 2026-11-02: step 2 keeps its slot and number and runs no query (no writer produces
     # Malware.attributed_to), so 19 batched calls make the 20 numbered steps. 2026-11-30: steps 5b and 6b run their
     # upsert and their removal in ``_reported_technique_step``, one call each.
-    # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's three kinds (K5, K6, K7, compiled at step 2d's
-    # slot by ``_compile_kinds_step``, each failed kind counting one failure): 16 batched calls and 3 kinds.
+    # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's (compiled at step 2d's slot by
+    # ``_compile_kinds_step``, each failed kind counting one failure), and since 2026-12-23 steps 1, 1b and 10: 13
+    # batched calls and 6 kinds.
     import link_tlp
 
     assert src.count("_compile_kinds_step(client, link_levels, stats)") == 1
     call_count = src.count("_safe_run_batched(") + src.count("_reported_technique_step(") + len(link_tlp.COMPILED_KINDS)
     assert call_count == 19, (
-        f"expected 16 _safe_run_batched calls in build_relationships() (1, 1b, 2b, 2c, 3a, 3b, 5, 5b, 6, "
-        f"6b, 7a, 7b, 7c, 7d, 8, 10; step 2 runs no query) and 3 compiled kinds; "
+        f"expected 13 _safe_run_batched calls in build_relationships() (2b, 2c, 3a, 3b, 5, 5b, 6, "
+        f"6b, 7a, 7b, 7c, 7d, 8; step 2 runs no query) and 6 compiled kinds; "
         f"got {call_count}. If you added/removed a link query, also update the denominators below."
     )
     steps = call_count + 1

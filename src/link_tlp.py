@@ -188,13 +188,17 @@ STATING_JOIN: Dict[Kind, Tuple[str, str]] = {
 # The label of the report nodes the join reads.
 STATING_REPORT_LABEL = REPORT_LABELS["alienvault_otx"]
 
-# The kinds whose links the link compiler writes (2026-12-19, slice S2c, build spec S2-6, S2-8, S2-9), in build order:
-# ``link_kinds`` registers them; the sync writes no row of them, L1's settler does not visit them, and build steps 2d,
-# 9 and 9b are gone. Every other kind keeps its writer until slice S3.
+# The kinds whose links the link compiler writes (2026-12-19, slice S2c, build spec S2-6, S2-8, S2-9; 2026-12-23, slice
+# S3: ATT&CK's own IN_TACTIC, SUBTECHNIQUE_OF and a Tool's IMPLEMENTS_TECHNIQUE), in build order: ``link_kinds`` registers
+# them; the sync writes no row of them, L1's settler does not visit them, and build steps 1, 1b, 9, 9b and 10 and the
+# former step 2d are gone. Every other kind keeps its writer until its turn in slice S3.
 COMPILED_KINDS: Tuple[Kind, ...] = (
     ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
     ("INDICATES", "Indicator", "Malware"),
     ("INDICATES", "Indicator", "CVE"),
+    ("IN_TACTIC", "Technique", "Tactic"),
+    ("SUBTECHNIQUE_OF", "Technique", "Technique"),
+    ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
 )
 
 # The defect classes of check 18e, in report order (2026-12-22: the one list, read by ``link_compiler.check_kind`` and

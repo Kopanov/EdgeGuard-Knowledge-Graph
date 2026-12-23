@@ -28,11 +28,14 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 _OTX_EVENT = {"id": 7, "info": "EdgeGuard-alienvault_otx-2026-10-10", "date": "2026-10-10", "Tag": []}
 _TF_EVENT = {"id": 8, "info": "EdgeGuard-threatfox-2026-10-15", "date": "2026-10-15", "Tag": []}
 _MITRE_EVENT = {"id": 9, "info": "EdgeGuard-mitre_attck-2026-10-15", "date": "2026-10-15", "Tag": []}
+# ATT&CK's lists are taken from an ATT&CK attribute only (2026-12-23).
+_ATTACK = {"name": MISPWriter.SOURCE_TAGS["mitre_attck"]}
 
 UUID = "30000000-0000-4000-8000-00000000beef"
 
@@ -46,7 +49,7 @@ def _ioc(comment: str, value: str = "203.0.113.7", *, tags: tuple = ()) -> dict:
 
 
 def _malware(comment: str) -> dict:
-    return {"type": "malware-type", "value": "Emotet", "uuid": UUID, "comment": comment, "Tag": []}
+    return {"type": "malware-type", "value": "Emotet", "uuid": UUID, "comment": comment, "Tag": [_ATTACK]}
 
 
 @pytest.mark.parametrize(
@@ -142,7 +145,7 @@ def test_actor_string_lists_are_ignored():
         "value": "APT28",
         "uuid": UUID,
         "comment": 'MITRE_USES_TECHNIQUES:{"t":"T1059","rt":"T1566","m":"X-Agent","s":"Mimikatz"}\nRussian group.',
-        "Tag": [],
+        "Tag": [_ATTACK],
     }
     item, _ = _syncer().parse_attribute(attr, _MITRE_EVENT)
     assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
@@ -193,7 +196,7 @@ def test_technique_lists_of_actors_malware_and_tools_keep_only_scalars():
         "value": "APT28",
         "uuid": UUID,
         "comment": f'MITRE_USES_TECHNIQUES:{{"t":{noisy},"rt":{noisy}}}\nRussian group.',
-        "Tag": [],
+        "Tag": [_ATTACK],
     }
     item, _ = _syncer().parse_attribute(actor, _MITRE_EVENT)
     assert item["uses_techniques"] == ["T1059"] and "reported_techniques" not in item  # 2026-11-30: rt is not read
@@ -212,14 +215,14 @@ def test_technique_lists_of_actors_malware_and_tools_keep_only_scalars():
         "value": "S0002: Mimikatz",
         "uuid": UUID,
         "comment": f"MITRE_USES_TECHNIQUES:{noisy}",
-        "Tag": [],
+        "Tag": [_ATTACK],
     }
     item, _ = _syncer().parse_attribute(tool, _MITRE_EVENT)
     assert item["uses_techniques"] == ["T1059"]
 
 
 def _tool(comment: str) -> dict:
-    return {"type": "text", "value": "S0002: Mimikatz", "uuid": UUID, "comment": comment, "Tag": []}
+    return {"type": "text", "value": "S0002: Mimikatz", "uuid": UUID, "comment": comment, "Tag": [_ATTACK]}
 
 
 @pytest.mark.parametrize(
@@ -250,7 +253,7 @@ def _technique(comment: str) -> dict:
         "value": "T1059: Command and Scripting Interpreter",
         "uuid": UUID,
         "comment": comment,
-        "Tag": [{"name": 'mitre-attack:technique="T1059"'}],
+        "Tag": [{"name": 'mitre-attack:technique="T1059"'}, _ATTACK],
     }
 
 

@@ -320,6 +320,7 @@ from graph_shape_checks import (  # noqa: E402
     MALWARE_INDICATES_COUNTS_QUERY,
     SECTOR_LINKS_COMPLETE_QUERY,
     SOURCE_SOURCED_FROM_QUERY,
+    SUBTECHNIQUE_OF_COMPLETE_QUERY,
     TOOL_NAMES_READ,
     USES_TECHNIQUE_COMPLETE_QUERY,
     combined_verdict,
@@ -328,6 +329,7 @@ from graph_shape_checks import (  # noqa: E402
     in_tactic_verdict,
     sector_links_verdict,
     sector_params,
+    subtechnique_of_verdict,
     technique_claims_verdict,
     technique_params,
 )
@@ -2466,7 +2468,7 @@ def _link_input_checks(rep: Report) -> None:
 # Read only: per kind, the link compiler's debug entry (its generators and the derive) over every start node with a
 # generator input or an own link, compared with the stored links in the same statement
 # (``link_compiler.check_statement``; it is built from the kind's generators, so it lives with the debug entry, not in
-# ``link_tlp``). The kinds are K5, K6, K7 (``link_kinds``; S3 widens it).
+# ``link_tlp``). The kinds are ``link_tlp.COMPILED_KINDS`` (``link_kinds``).
 # 18e's runtime budget, all kinds together (S2-10): above it the time is reported, not failed.
 LINKS_MATCH_BUDGET_SECONDS = 600
 # The time one statement of 18e may take; past it the read raises and its kind fails (2026-12-22: a value of its own,
@@ -2948,7 +2950,7 @@ def run_checks(
     r = _one("MATCH (t:Technique {attack_domain: 'ics'}) RETURN count(t) AS c")
     rep.add("ics_techniques_present", (r.get("c") or 0) > 0 if require_ics else None, r, mandatory=require_ics)
 
-    # 9c. IN_TACTIC complete (2026-11-02, build_relationships step 1): every kill-chain phase of a technique
+    # 9c. IN_TACTIC complete (2026-11-02, the link compiler): every kill-chain phase of a technique
     #     whose Tactic exists in the technique's ATT&CK domain has its IN_TACTIC, and a technique with phases
     #     reaches a Tactic (``graph_shape_checks``). Informational without a Technique.
     r = _one(IN_TACTIC_COMPLETE_QUERY)
@@ -3075,16 +3077,10 @@ def run_checks(
         mandatory=require_malwarebazaar,
     )
 
-    # 10a. Sub-technique hierarchy complete (2026-10 R6): every dotted-id technique whose parent
-    #      exists links to it with SUBTECHNIQUE_OF.
-    r = _one(
-        "MATCH (s:Technique) WHERE s.mitre_id CONTAINS '.' "
-        "WITH s, split(s.mitre_id, '.')[0] AS pid "
-        "OPTIONAL MATCH (p:Technique {mitre_id: pid}) "
-        "RETURN count(s) AS subs, sum(CASE WHEN p IS NULL THEN 1 ELSE 0 END) AS parent_missing, "
-        "sum(CASE WHEN p IS NOT NULL AND NOT EXISTS { (s)-[:SUBTECHNIQUE_OF]->(p) } THEN 1 ELSE 0 END) AS edge_missing"
-    )
-    rep.add("subtechnique_of_complete", (r.get("subs") or 0) > 0 and r.get("edge_missing") == 0, r)
+    # 10a. Sub-technique hierarchy complete (2026-10 R6): every dotted-id technique ATT&CK delivered whose
+    #      parent exists links to it with SUBTECHNIQUE_OF, and there is one to judge.
+    r = _one(SUBTECHNIQUE_OF_COMPLETE_QUERY)
+    rep.add("subtechnique_of_complete", subtechnique_of_verdict(r), r)
 
     # 10a2. Group → software (2026-10 R6): every MITRE ``uses_malware`` / ``uses_tools`` claim whose
     #       target node exists has its USES_MALWARE / USES_TOOL edge. Informational until the
@@ -3119,7 +3115,7 @@ def run_checks(
     r["mitre_actors"] = mitre_actors
     rep.add("uses_tool_complete", _uses_ok(r), r)
 
-    # 10a7-10a9. Group / software / indicator → technique (2026-11-02, build_relationships steps 5, 6, 10, 8):
+    # 10a7-10a9. Group / software / indicator → technique (2026-11-02, build_relationships steps 5, 6, 8 and the link compiler):
     #       every technique a node claims (``uses_techniques`` of an actor, a malware or a tool; ``attack_ids``
     #       of an indicator), translated through the revoked-id map as the writer translates it, has its link
     #       to the Technique once the Technique exists: EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE labelled

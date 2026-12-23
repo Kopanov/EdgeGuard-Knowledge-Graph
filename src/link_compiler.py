@@ -34,10 +34,9 @@ that holds one is left to the partner, and an own link on it yields (build spec 
 ``debug_kind`` returns the assertions and the derived fields per pair without writing (conformance tests).
 ``check_kind`` (check 18e, S2-10) compares the same pairs with the stored links, read only: per kind the counts of
 ``differs``, ``missing``, ``stale`` and ``beside_partner`` with at most five ``src_uuid -> trg_uuid`` examples each.
-``register`` adds a kind to the registry. 2026-12-19 (S2b): ``link_kinds`` registers the real kinds (K5
-``ATTRIBUTED_TO`` Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE) when
-this module is imported; nothing calls ``compile_kind`` for them outside the tests yet (S2c wires the settle and the
-build), so check 18e reports the links today's writers leave as defects until then.
+``register`` adds a kind to the registry: ``link_kinds`` registers the real kinds (``link_tlp.COMPILED_KINDS``) when
+this module is imported. The sync's settle (``settle_kinds``), build step 2d and the compiles after the merges
+(``compile_after_merge``) call ``compile_kind`` for them.
 
 Every fragment uses double quotes only, as the other link writers do.
 """

@@ -49,11 +49,14 @@ REAL_KINDS = [
     ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
     ("INDICATES", "Indicator", "Malware"),
     ("INDICATES", "Indicator", "CVE"),
+    ("IN_TACTIC", "Technique", "Tactic"),
+    ("SUBTECHNIQUE_OF", "Technique", "Technique"),
+    ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
 ]
 
 
-def test_the_registry_holds_the_real_kinds_of_s2b():
-    """The framework imports ``link_kinds``, which registers K5, K6 and K7 (2026-12-19, S2b); S2a registered none."""
+def test_the_registry_holds_the_real_kinds():
+    """The framework imports ``link_kinds``, which registers the kinds (2026-12-19, S2b); S2a registered none."""
     assert [k.kind for k in lc.registered_kinds()] == REAL_KINDS
 
 
