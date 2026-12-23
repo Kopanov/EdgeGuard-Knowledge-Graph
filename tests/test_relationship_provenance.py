@@ -368,8 +368,9 @@ class TestBuildSteps:
     def test_every_step_writes_all_three_lists(self, monkeypatch):
         steps = _render_build_steps(monkeypatch)
         # 19: step 2 (Malware.attributed_to, which no writer produces) runs no query (2026-11-02); 16 since
-        # 2026-12-19 (S2c): steps 2d, 9 and 9b are compiled by the link compiler (no APOC statement).
-        assert len(steps) == 16
+        # 2026-12-19 (S2c): steps 2d, 9 and 9b are compiled by the link compiler (no APOC statement); 13 since
+        # 2026-12-23: so are steps 1, 1b and 10.
+        assert len(steps) == 13
         # 2026-11-30 (build spec L2): steps 5, 5b, 6 and 6b keep their open and restricted assertions apart
         # (``split_prov_set``); the other steps still accumulate (``prov_set``) until L3.
         split = {

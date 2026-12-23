@@ -320,8 +320,7 @@ class TestEveryStepGetsTheLevelsMap:
 
 
 NUMBERED = [
-    "1",
-    "1b",
+    "1",  # 1 and 1b: one line, compiled in step 2d
     "2",
     "2b",
     "2c",

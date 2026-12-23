@@ -472,8 +472,9 @@ class TestSyncedDescription:
         item = synced(attr, "alienvault_otx")
         assert item["tag"] == "alienvault_otx" and item["name"].lower() == name.lower()
         assert item["description"] == ""
-        # The block is still read: MISPWriter wrote the pulse's ids under ``t`` before 2026-10-10.
-        assert item["uses_techniques"] == block_ids
+        # The pulse's ids, which MISPWriter wrote under ``t`` before 2026-10-10, are not ATT&CK's claim (2026-12-23):
+        # ``uses_techniques`` is filled from an ATT&CK attribute only.
+        assert item["uses_techniques"] == []
 
     def test_the_text_of_a_real_otx_attribute_would_be_taken_from_another_source(self):
         # What keeps the pulse's text off the node is the attribute's source, not its form.

@@ -399,8 +399,8 @@ class TestTheStep:
         with caplog.at_level(logging.INFO):
             ok, client = run(answer)
         assert ok is False
-        # 16: steps 2d, 9 and 9b are the link compiler's (2026-12-19, S2c), which this client does not run
-        assert sum(1 for q, _ in client.calls if "apoc.periodic.iterate" in q) == 16, "every link step ran"
+        # 13: steps 1, 1b, 2d, 9, 9b and 10 are the link compiler's, which this client does not run
+        assert sum(1 for q, _ in client.calls if "apoc.periodic.iterate" in q) == 13, "every link step ran"
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]

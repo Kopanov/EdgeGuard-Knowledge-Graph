@@ -236,15 +236,6 @@ class TestBatchRowsCarryMatchType:
             "match_type": "misp_attribute_tag",
         },
         {
-            "rel_type": "IMPLEMENTS_TECHNIQUE",
-            "from_type": "Tool",
-            "from_key": {"mitre_id": "S0005"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.7,
-            "match_type": "misp_attribute_tag",
-        },
-        {
             "rel_type": "EXPLOITS",
             "from_type": "Indicator",
             "from_key": {"value": "1.1.1.1"},
@@ -253,7 +244,7 @@ class TestBatchRowsCarryMatchType:
             "confidence": 0.9,
             "match_type": "misp_attribute_tag",
         },
-        # (2026-12-19, S2c: the ATTRIBUTED_TO and INDICATES same-pulse rows left; the link compiler writes those)
+        # (The ATTRIBUTED_TO and INDICATES same-pulse rows and the Tool row left; the link compiler writes those)
     ]
 
     def test_every_row_of_every_type_carries_the_producers_match_type(self):
@@ -261,8 +252,8 @@ class TestBatchRowsCarryMatchType:
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         rows = [r for _, batch in captured for r in batch]
         # AFFECTS and EXPLOITS fan out to both the Vulnerability and the CVE target label,
-        # so 7 definitions become 9 rows; every one of them must carry the label.
-        assert len(rows) == 9, f"expected 7 rels → 9 rows, got {len(rows)}"
+        # so 6 definitions become 8 rows; every one of them must carry the label.
+        assert len(rows) == 8, f"expected 6 rels → 8 rows, got {len(rows)}"
         missing = [r for r in rows if not r.get("match_type")]
         assert not missing, missing
         labels = sorted({r["match_type"] for r in rows})
@@ -320,15 +311,6 @@ class TestMitreExplicitUpgradesExistingEdges:
                 ]
                 out.append("".join(parts))
         return out
-
-    def test_every_mitre_explicit_step_upgrades_in_the_unconditional_set(self):
-        explicit = [q for q in self._inner_strings() if "uses_techniques AS _cited" in q]
-        # 2026-11-30 (build spec L2-2): Q5 and Q6 are built by ``_attack_technique_inner`` (below); Q10 is unchanged.
-        assert len(explicit) == 1, "Q10 tool"
-        for q in explicit:
-            on_create, after = _split_on_create(q)
-            assert "match_type" not in on_create, "label must not be ON CREATE-only"
-            assert 'r.match_type = "mitre_explicit"' in after and "r.confidence_score = 0.95" in after
 
     def test_q5_and_q6_upgrade_under_the_open_view_rule(self):
         """2026-11-30 (build spec L2-2, 0.5): Q5 and Q6 set ``mitre_explicit`` / 0.95 on every write that may (an open

@@ -682,7 +682,8 @@ class TestParseAttributeReportedTechniques:
         "attr_type,value,item_type", [("threat-actor", "APT-Test", "actor"), ("malware-type", "Emotet", "malware")]
     )
     def test_mitre_style_comment_yields_uses_techniques_only(self, syncer, attr_type, value, item_type):
-        item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment=_MITRE_COMMENT), _EVENT)
+        attr = _attr(attr_type, value, comment=_MITRE_COMMENT, tags=[MISPWriter.SOURCE_TAGS["mitre_attck"]])
+        item, _rels = syncer.parse_attribute(attr, _EVENT)
         assert item["type"] == item_type
         assert item["uses_techniques"] == ["T1003", "T1056"]
         assert "reported_techniques" not in item
@@ -698,7 +699,8 @@ class TestParseAttributeReportedTechniques:
 
     def test_the_keys_the_sync_reads_round_trip_together(self, syncer):
         comment = 'MITRE_USES_TECHNIQUES:{"t":["T1003"],"rt":["T1059"],"pid":"p-9","rids":["p-10"]}\ntail'
-        item, _ = syncer.parse_attribute(_attr("malware-type", "Emotet", comment=comment), _EVENT)
+        attr = _attr("malware-type", "Emotet", comment=comment, tags=[MISPWriter.SOURCE_TAGS["mitre_attck"]])
+        item, _ = syncer.parse_attribute(attr, _EVENT)
         assert item["uses_techniques"] == ["T1003"]
         assert "reported_techniques" not in item  # 2026-11-30 (build spec L4-2): "rt" is not read
         assert item["pulse_id"] == "p-9" and item["report_ids"] == ["p-10"]  # the same-run pairing keeps both
@@ -1014,8 +1016,10 @@ class TestBuildRelationshipsSource:
         # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
         # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
         steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
-        steps.remove("9")
-        assert "9b" not in steps
+        # 2026-12-23: so do the one of steps 1 and 1b and that of step 10.
+        for step in ("9", "1", "10"):
+            steps.remove(step)
+        assert not {"9b", "1b"} & set(steps)
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]
         assert len(merges) == len(steps), (
             f"{len(steps)} [LINK] steps but {len(merges)} MERGE inner queries — "
