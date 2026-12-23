@@ -852,7 +852,9 @@ def link_tlp_unjoined_expr(rel_var: str, kind: Kind, src: str, trg: str) -> str:
 # links that cite it: every R ref of a feed that has report nodes (``$settle_feeds``) is re-levelled with the levels
 # map (``ref_level``) and moved between ``source_refs`` and ``restricted_refs``; ``sources`` and the event lists follow
 # the split rule; ``tlp`` is recomputed (``link_tlp_set``; a campaign link's only tightens, its builder recomputes it).
-# F and C entries are never re-levelled. ``settle_visit_query`` reads the links to visit and the counts,
+# F and C entries are never re-levelled. A restricted entry opens only when its report node exists (2026-12-22): a ref
+# in no map entry reads white, and a report deleted in MISP is in none once no input of the map names its ref; such an
+# entry keeps its level (``$kept_refs``). ``settle_visit_query`` reads the links to visit and the counts,
 # ``settle_write_statement`` is the write for one batch of them (``apoc.periodic.iterate`` over their element ids).
 SETTLE_BATCH_SIZE = 5000
 
@@ -912,8 +914,10 @@ def _kind_match(kind: Kind, src: str, trg: str) -> str:
 def settle_visit_query(rel_type: str) -> str:
     """The settler's read for one link type: the element ids of the links it visits (``settle_visit_predicate``), and
     the refs it will move to the restricted list and back to the open list, and the links of a ``STATING_JOIN`` kind
-    whose R level fails closed (unjoined). Never a link of a kind the link compiler writes (2026-12-19, S2c,
-    ``settle_skips_compiled``). Projects ids and counts only. Double quotes only."""
+    whose R level fails closed (unjoined). ``opening`` (2026-12-22): the distinct refs it would move back to the open
+    list; the caller looks which of them have no report node and reads again with those in the map. Never a link of a
+    kind the link compiler writes (2026-12-19, S2c, ``settle_skips_compiled``). Projects ids, refs and counts only.
+    Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
     kinds = _settle_kinds(rel_type)
@@ -930,10 +934,11 @@ def settle_visit_query(rel_type: str) -> str:
         f"MATCH (s)-[r:{rel_type}]->(t) WHERE {settle_visit_predicate('r')} AND {settle_skips_compiled(rel_type)} "
         f"WITH s, r, t, {_settle_r_refs('r', '_sq_x')} AS _sq_open, "
         f"[_sq_e IN {_settle_r_entries('r', '_sq_f')} | {entry_key('_sq_e')}] AS _sq_closed "
+        f"WITH s, r, t, _sq_open, [_sq_k IN _sq_closed WHERE {ref_level('_sq_k')} IN {open_}] AS _sq_opening "
         "RETURN collect(elementId(r)) AS ids, "
         f"sum(size([_sq_y IN _sq_open WHERE NOT {ref_level('_sq_y')} IN {open_}])) AS refs_restricted, "
-        f"sum(size([_sq_k IN _sq_closed WHERE {ref_level('_sq_k')} IN {open_}])) AS refs_opened, "
-        f"sum({unjoined}) AS unjoined"
+        f"sum(size(_sq_opening)) AS refs_opened, sum({unjoined}) AS unjoined, "
+        "apoc.coll.toSet(apoc.coll.flatten(collect(_sq_opening))) AS opening"
     )
 
 
@@ -954,20 +959,29 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
     """The settler's write of one link, the inner statement of ``apoc.periodic.iterate`` over ``_id`` (an element id
     from ``settle_visit_query``). Every R ref of a settled feed, open or restricted, takes its level in the levels map:
     an open level puts it in ``source_refs``, any other in ``restricted_refs`` as ``"<level>|<ref>"`` (one entry per
-    key). ``sources`` loses a feed whose ref moved out when no open ref of it is left (unless an open F assertion of
-    that report feed without a ref is the only one left to state the link, ``_bare_report_feeds_kept``), and gains the
-    feed of every open ref. Events are not keyed by record: a link left with no open assertion keeps all of its events
-    in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
+    key). An entry whose ref is in ``$kept_refs`` (2026-12-22: no report node and in no map entry; the caller puts it in
+    the map as amber) keeps its stored level when that is stricter. ``sources`` loses a feed whose ref moved out when no
+    open ref of it is left (unless an open F assertion of that report feed without a ref is the only one left to state
+    the link, ``_bare_report_feeds_kept``), and gains the feed of every open ref. Events are not keyed by record: a
+    link left with no open assertion keeps all of its events in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
     to the restricted list and the link keeps an open assertion, ``restricted_event_ids`` takes all of its events too
     (the moved record's events are among them) and ``misp_event_ids`` stays; otherwise they stay. ``tlp`` is
     recomputed from the lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only
-    tightens. F and C entries are kept as they are. Double quotes only."""
+    tightens, and while an open source states it a kept entry does not count: the deleted report is no evidence, and
+    the builder, which sets the level, would open the link again in every run. F and C entries are kept as they are.
+    Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
     keep = "s, r, t"
     entries = as_list("r.restricted_refs")
+    view = ""
     tlp = _settle_tlp_expr(rel_type, "r", "s", "t")
     if rel_type in CAMPAIGN_LINK_TYPES:
+        view = (
+            f"WITH {keep}, r {{.source_refs, .claim_tlps, .attribute_tlp, restricted_refs: [_st_e IN {entries} "
+            f"WHERE size(r.sources) = 0 OR NOT {entry_key('_st_e')} IN $kept_refs]}} AS _st_view "
+        )
+        tlp = link_tlp_expr("_st_view")
         tlp_set = (
             "r.tlp = CASE WHEN _st_tlp IS NULL THEN r.tlp WHEN r.tlp IS NULL THEN _st_tlp "
             f"WHEN {level_rank('_st_tlp')} > {level_rank('r.tlp')} THEN _st_tlp ELSE r.tlp END"
@@ -984,7 +998,9 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         f"WITH {keep}, _st_ro, _st_re, "
         f"[_st_k IN _st_keys WHERE {ref_level('_st_k')} IN {open_}] AS _st_open, "
         f"[_st_k IN _st_keys WHERE NOT {ref_level('_st_k')} IN {open_} | {ref_level('_st_k')} + {_SEP} + _st_k] "
-        "AS _st_closed "
+        # One entry per key at the strictest level (``_dedupe_entries`` below): amber at least.
+        f"+ [_st_e IN _st_re WHERE {entry_key('_st_e')} IN $kept_refs "
+        f"| {entry_level('_st_e')} + {_SEP} + {entry_key('_st_e')}] AS _st_closed "
         f"WITH {keep}, _st_open, "
         f"{sorted_set(f'[_st_x IN {as_list("r.source_refs")} WHERE NOT _st_x IN _st_ro] + _st_open')} AS _st_n_refs, "
         f"{_dedupe_entries(f'[_st_e IN {entries} WHERE NOT _st_e IN _st_re] + _st_closed', '_st_d')} AS _st_n_entries, "
@@ -1006,7 +1022,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
         "r.restricted_event_ids = CASE WHEN size(_st_n_entries) = 0 THEN null "
         f"WHEN size(_st_n_sources) = 0 OR size(_st_moved) > 0 THEN {capped_event_ids(all_events, max_events)} "
         f"WHEN size(_st_rev) = 0 THEN null ELSE {capped_event_ids('_st_rev', max_events)} END "
-        f"WITH {keep}, {tlp} AS _st_tlp "
+        f"{view}WITH {keep}, {tlp} AS _st_tlp "
         f"SET {tlp_set}"
     )
 

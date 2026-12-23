@@ -24,10 +24,9 @@ form of its pre-pass value), I-snap-2 after a failure (no link more open than fr
 link more open than fresh starts at a node of the settle's visit set, and the visit set holds every start node whose
 item edge the run wrote: golden case GC-OB-window). After a clean settle the links of the visited nodes are the fresh
 value, and no link anywhere is more open than fresh (the pairs a partner link holds left out). 2026-12-22: while no pass
-has failed since the last build, every K7 link is fresh after a clean settle, visited or not, unless a ref stopped being
-forced red since that build (its skipped entry went: the settle visits the written node, and the ref's other links stay
-red until the next build). Most scenarios draw an indicator that cites a report which names a CVE and does not list it
-(``cited_report``).
+has failed since the last build, every link of the three kinds is fresh after a clean settle, visited or not, the links
+of a ref that stopped being forced red included. Most scenarios draw an indicator that cites a report which names a CVE
+and does not list it (``cited_report``).
 The scenario ends with a clean build (share 1, no fault). Then: every own link equals the fresh value (hard, every
 field but times); the fresh value equals the Python model (``link_kinds_model`` and ``link_tlp.derive``: Cypher equals
 Python); a second build writes nothing; and a fresh graph of the final world, built once, equals the incremental one
@@ -462,14 +461,12 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     mdl.write_world(raw_driver, world, LABEL)
     assert all(r.ok for r in hist.build(client)), "the first build"
     counts: Dict[str, int] = {}
-    # Every pass since the last whole build succeeded, no partner link waits for a build, and no ref stopped being
-    # forced red.
+    # Every pass since the last whole build succeeded, and no partner link waits for a build.
     exact = True
     for _ in range(rng.randint(3, 6)):
         step = Step()
         run_start = lc.read_run_start(client)
         before = hist.own_links(raw_driver)
-        forced = set(client.read_link_levels().forced)
         for _ in range(rng.randint(1, 3)):
             _mutate(rng, world, step)
         _write_step(raw_driver, world, step)
@@ -478,7 +475,6 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         window = hist.own_links(raw_driver)
         assert hist.differing(window, before) == {}, "the sync writes no link of a compiled kind"
         levels = client.read_link_levels()
-        exact = exact and forced <= set(levels.forced)
         missing = {ref for refs in levels.missing.values() for ref in refs}
         refs = step.levels | step.deleted | missing
         visit = hist.visit_uuids(client, raw_driver, run_start, sorted(refs), sorted(refs | step.links))
@@ -503,8 +499,8 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
             # Anywhere, not only on the visit set (2026-12-19, S2c review): a start node the visit set misses fails.
             assert hist.snap2(after, fresh, held) == [], "no link more open than fresh after a clean settle"
             if exact:
-                # 2026-12-22: K7 has no other change the settle misses: every link of the kind is fresh, visited or not.
-                assert hist.differing({K7: after[K7]}, {K7: fresh[K7]}) == {}, "the settle gives the build's K7"
+                # 2026-12-22: the settle misses no change: every link of every kind is fresh, visited or not.
+                assert hist.differing(after, fresh) == {}, "the settle gives the build's links"
         exact = exact and result.ok
         _note_let_go(n, world, client)
         if rng.random() < 0.5:
