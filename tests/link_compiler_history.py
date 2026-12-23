@@ -64,12 +64,13 @@ NAMES: Dict[str, link_tlp.Kind] = {
 # it, so a claim MISP no longer holds stays (GAP-13, before S4).
 NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16", "K13", "K15")
 # The kinds that share a kind's inputs: those whose generators state a pair in the worlds the fuzz draws for it alone. A
-# one-kind scenario builds, settles, reads and checks them too. None today: a K5 world has no family record on an
-# indicator, no indicator on a report and no technique, a K6 world no actor and no CVE, a K7 world no malware, a K1
-# world no sub-technique, a K2 world no kill-chain phase, a K16 world neither, a K13 world no malware and no tool, a K15
-# world no actor and no tool, a K12 world no malware, no actor and no CVE (measured on drawn worlds by
+# one-kind scenario builds, settles, reads and checks them too. An indicator of a K5 world cites the report of its pair,
+# and the report names the malware, so a K5 world states K6 links (``cited_report``). No other: a K5 world has no
+# technique and no CVE, a K6 world no actor and no CVE, a K7 world no malware, a K1 world no sub-technique, a K2 world
+# no kill-chain phase, a K16 world neither, a K13 world no malware and no tool, a K15 world no actor and no tool, a K12
+# world no malware, no actor and no CVE (measured on drawn worlds by
 # ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
-SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {name: () for name in NAMES}
+SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {**{name: () for name in NAMES}, "K5": ("K6",)}
 MODEL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
 REAL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
 _ATTACK_KIND = (
