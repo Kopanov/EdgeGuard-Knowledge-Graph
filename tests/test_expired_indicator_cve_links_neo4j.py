@@ -566,7 +566,7 @@ def test_the_settle_visits_the_indicators_that_cite_a_changed_report_and_no_othe
 
 
 def test_the_reports_that_let_go_are_read_once_per_pass_and_a_batch_gets_its_own_rows(client, raw_driver, monkeypatch):
-    """One read per pass (``K7_CITED_REPORTS_QUERY``), whatever the number of batches; a batch is sent the rows of its own
+    """One read per pass (``cited_reports_query``), whatever the number of batches; a batch is sent the rows of its own
     start nodes only, and nothing is read per batch for them (a plan batch counts the skipped entries of its nodes, as
     for every kind). The text of each statement is one for every batch."""
     world = expired_world()
@@ -587,15 +587,15 @@ def test_the_reports_that_let_go_are_read_once_per_pass_and_a_batch_gets_its_own
     result = lc.compile_kind(client, small, given, report_phase_failed={})
     assert result.ok and result.stats["written"] == 7 and result.stats["batches"] == 4
     texts = [q for q, _p in sent]
-    assert texts.count(link_kinds.K7_CITED_REPORTS_QUERY) == 1
+    assert texts.count(link_kinds.cited_reports_query(K7)) == 1
     per_batch = [(q, p) for q, p in sent if "lc_ids" in p]
     plans = [lc.plan_statement(small), lc.BATCH_MALFORMED_STATEMENT] * 4
     assert [q for q, _p in per_batch] == plans + [lc.compile_statement(small)] * 4
     assert len(texts) == 3 + 12, "the per-run read, the outer rows and the own count, once each; then the batches"
-    whole = link_kinds.read_k7_params(client)["k7_cited_reports"]
+    whole = link_kinds.read_k7_params(client)["cited_reports"]
     assert len(whole) == 6, "i2 is listed"
     for _q, p in (x for x in per_batch if x[0] != lc.BATCH_MALFORMED_STATEMENT):
-        assert p["k7_cited_reports"] == {i: whole[i] for i in p["lc_ids"] if i in whole}
+        assert p["cited_reports"] == {i: whole[i] for i in p["lc_ids"] if i in whole}
 
 
 def test_a_failed_per_run_read_closes_every_link_the_run_s_changes_reach(client, raw_driver, monkeypatch):
@@ -609,7 +609,7 @@ def test_a_failed_per_run_read_closes_every_link_the_run_s_changes_reach(client,
     real = client.run_strict
 
     def failing(query, p=None):
-        if query == link_kinds.K7_CITED_REPORTS_QUERY:
+        if query == link_kinds.cited_reports_query(K7):
             raise RuntimeError("injected")
         return real(query, p)
 

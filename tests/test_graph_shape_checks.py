@@ -85,10 +85,10 @@ def writer_steps() -> List[Tuple[str, str]]:
         build_relationships.build_relationships()
     finally:
         mp.undo()
-    # 9 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 5, 5b,
-    # 6, 6b, 9, 9b and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads,
+    # 8 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 5, 5b,
+    # 6, 6b, 8, 9, 9b and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads,
     # does not run.
-    assert len(steps) == 9
+    assert len(steps) == 8
     return steps
 
 
@@ -102,16 +102,18 @@ def _technique_kind(label: str, rel_type: str) -> link_tlp.Kind:
     return (rel_type, label, "Technique")
 
 
-# The claims by their writer: a build step, or the link compiler.
-BATCHED_CLAIMS = [x for x in gsc.TECHNIQUE_CLAIM_LINKS if _technique_kind(x[0], x[2]) not in link_tlp.COMPILED_KINDS]
-COMPILED_CLAIMS = [x for x in gsc.TECHNIQUE_CLAIM_LINKS if _technique_kind(x[0], x[2]) in link_tlp.COMPILED_KINDS]
+# The claims by the rule that judges them: ATT&CK's list, which a generator reads, or the OTX reports' links (an
+# indicator's ``attack_ids``, which no generator reads). The link compiler writes all four.
+LIST_CLAIMS = [x for x in gsc.TECHNIQUE_CLAIM_LINKS if x[3]]
+REPORT_CLAIMS = [x for x in gsc.TECHNIQUE_CLAIM_LINKS if not x[3]]
 PARTNER = "coalesce(r.edgeguard_managed, false) <> true"
 
 
 def test_every_technique_claim_is_judged_against_its_writer():
     """No claim is left out of the two tests below, and neither of them runs without a case."""
-    assert [x[0] for x in BATCHED_CLAIMS] == ["Indicator"]
-    assert [x[0] for x in COMPILED_CLAIMS] == ["ThreatActor", "Malware", "Tool"]
+    assert REPORT_CLAIMS == [("Indicator", "attack_ids", "USES_TECHNIQUE", None)]
+    assert [x[0] for x in LIST_CLAIMS] == ["ThreatActor", "Malware", "Tool"]
+    assert {_technique_kind(x[0], x[2]) for x in gsc.TECHNIQUE_CLAIM_LINKS} <= set(link_tlp.COMPILED_KINDS)
 
 
 def _assert_statement_reads_the_claims(statement: str, label: str, claims: str) -> None:
@@ -123,35 +125,24 @@ def _assert_statement_reads_the_claims(statement: str, label: str, claims: str) 
     assert "OPTIONAL MATCH (t:Technique {mitre_id: tid})" in statement
 
 
-@pytest.mark.parametrize("label, claims, rel_type, match_type", BATCHED_CLAIMS)
-def test_each_technique_claims_statement_reads_the_claims_as_its_writer(
-    writer_steps, label, claims, rel_type, match_type
-):
-    """Step 8: the writer matches the label's nodes by the claims property, translates each id through ``$revoked`` and
-    links the Technique of that id. It keeps the label of an existing link, so the statement asks for none: no build
-    step stamps ``mitre_explicit`` (the kinds that do are the link compiler's, below)."""
-    pairs = [
-        (o, i)
-        for o, i in writer_steps
-        if re.fullmatch(rf"MATCH \((\w+):{label}\) WHERE size\(coalesce\(\1\.{claims}, \[\]\)\) > 0 RETURN \1", o)
-        and f":{rel_type}]->(t)" in i
-    ]
-    assert len(pairs) == 1, pairs
-    outer, inner = pairs[0]
-    var = outer.split("(", 1)[1].split(":", 1)[0]
-    assert f"UNWIND {var}.{claims} AS" in inner
-    # The cited id is translated under another name: no statement re-binds a name to an expression of
-    # itself (on Neo4j 2026.03.1 a subquery in the same WHERE read the untranslated id).
-    translated = re.search(r"coalesce\(\$revoked\[toString\((\w+)\)\], \1\) AS (\w+)", inner)
-    assert translated and translated.group(1) != translated.group(2)
-    assert "MATCH (t:Technique {mitre_id: " in inner and f"MERGE ({var})-[r:{rel_type}]->(t)" in inner
-    assert match_type is None and "mitre_explicit" not in inner
-
-    statement = gsc.TECHNIQUE_CLAIMS_QUERIES[(label, rel_type)]
-    _assert_statement_reads_the_claims(statement, label, claims)
-    assert f"NOT EXISTS {{ (n)-[r:{rel_type}]->(t) }}" in statement
-    assert "target_missing, claims - target_missing AS claims_with_target, edge_missing" in statement
-    assert "AS mitre_nodes" not in statement
+def test_the_indicator_claims_statement_judges_by_the_reports_as_the_link_compiler():
+    """K12: the kind reads the OTX reports' links, never ``attack_ids``. The list only grows, so a claim without a link is
+    a defect only when a report the indicator's own OTX record cites links the technique: the reports, the two managed
+    marks and the record's feed are the ones of the kind's generators (``cited_report`` reads the same record)."""
+    statement = gsc.USES_TECHNIQUE_COMPLETE_QUERY
+    _assert_statement_reads_the_claims(statement, "Indicator", "attack_ids")
+    spec = lc.get_kind(lk.K12)
+    assert [g.gid for g in spec.generators] == ["report_join", "cited_report"]
+    for g in spec.generators:
+        assert "attack_ids" not in (g.body + g.starts).replace('"otx_attack_ids"', "")
+        assert ":REPORTS_TECHNIQUE]->(e:Technique)" in g.body and "ThreatReport" in g.body, g.gid
+    assert "(n)-[sf:SOURCED_FROM]->(:Source {source_id: 'alienvault_otx'})" in statement
+    assert "(rp:ThreatReport {record_ref: toString(ref)}) WHERE rp.edgeguard_managed = true" in statement
+    assert "(rp)-[named:REPORTS_TECHNIQUE]->(t) WHERE named.edgeguard_managed = true" in statement
+    assert "NOT EXISTS { (n)-[:USES_TECHNIQUE]->(t) } AS unlinked" in statement, "a partner's link is a link"
+    assert "CASE WHEN unlinked THEN EXISTS {" in statement, "the reports are read for a claim without a link only"
+    assert "claims - target_missing - not_stated_by_a_report AS claims_with_target, edge_missing" in statement
+    assert "AS with_partner_link" in statement and "mitre_nodes" not in statement
 
 
 def test_implements_reads_malware_and_tool_apart():
@@ -161,7 +152,7 @@ def test_implements_reads_malware_and_tool_apart():
         assert statement.startswith(f"MATCH (n:{label}) ") and " OR " not in statement.split("UNWIND")[0]
 
 
-@pytest.mark.parametrize("label, claims, rel_type, match_type", COMPILED_CLAIMS)
+@pytest.mark.parametrize("label, claims, rel_type, match_type", LIST_CLAIMS)
 def test_each_compiled_claims_statement_reads_the_claims_as_the_link_compiler(label, claims, rel_type, match_type):
     """K13 (ThreatActor), K15 (Malware) and K16 (Tool): the kind's one generator over the node's list reads the same
     property of the same nodes, as a list or a single value, translates each id the same way, links the Technique of
@@ -190,13 +181,12 @@ def test_each_compiled_claims_statement_reads_the_claims_as_the_link_compiler(la
     assert "AS with_partner_link" in statement and "AS mitre_nodes" in statement
 
 
-def test_only_a_compiled_kind_s_statement_judges_by_the_record_and_the_partner():
-    """The kinds the build's own steps write merge into a partner's link and stamp it, and read no ATT&CK record, so
-    their statements have neither rule."""
-    for (label, rel_type), statement in gsc.TECHNIQUE_CLAIMS_QUERIES.items():
-        compiled = _technique_kind(label, rel_type) in link_tlp.COMPILED_KINDS
-        rules = (PARTNER in statement, "judged" in statement, "without_attack_record" in statement)
-        assert rules == (compiled,) * 3, label
+def test_only_a_list_of_attack_is_judged_by_the_attack_record():
+    """Every statement counts a partner's link apart; only the claims ATT&CK's list states wait for its record."""
+    for (label, _rel_type), statement in gsc.TECHNIQUE_CLAIMS_QUERIES.items():
+        listed = label != "Indicator"
+        assert PARTNER in statement, label
+        assert ("judged" in statement, "without_attack_record" in statement) == (listed, listed), label
 
 
 def test_in_tactic_statement_matches_tactics_as_the_link_compiler():

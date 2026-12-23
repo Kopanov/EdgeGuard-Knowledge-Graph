@@ -1064,7 +1064,7 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY):
         # Each gives a row with the count of the entries it skipped (none here), also when it finds nothing.
         return [{"malware": None, "family": None, "malformed": 0}]
-    if s in (link_kinds.REPORT_EVENTS_QUERY, link_kinds.K7_CITED_REPORTS_QUERY):
+    if s in (link_kinds.REPORT_EVENTS_QUERY, *map(link_kinds.cited_reports_query, (link_kinds.K7, link_kinds.K12))):
         return []
     # 2026-12-19 (S2c): a check's batches count the entries they skipped (none here).
     if s == link_compiler.BATCH_MALFORMED_STATEMENT:
@@ -1285,6 +1285,7 @@ class TestHealthyBaselinePasses:
             "IMPLEMENTS_TECHNIQUE:Tool->Technique",
             "EMPLOYS_TECHNIQUE:ThreatActor->Technique",
             "IMPLEMENTS_TECHNIQUE:Malware->Technique",
+            "USES_TECHNIQUE:Indicator->Technique",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -2125,15 +2126,16 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 9 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 9,
-        # 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 9
-        assert merged["build_relationships"] >= {"USES_TECHNIQUE", "TARGETS"}
+        # 8 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 8,
+        # 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 8
+        assert merged["build_relationships"] >= {"EXPLOITS", "TARGETS"}
         assert not merged["build_relationships"] & {
             "IN_TACTIC",
             "SUBTECHNIQUE_OF",
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
+            "USES_TECHNIQUE",
         }
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",  # a Campaign's

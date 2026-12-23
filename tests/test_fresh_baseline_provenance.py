@@ -948,21 +948,19 @@ class TestBuildRelationshipsSource:
         for rel_type in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
             assert [name for name, _, body in _inner_queries() if f"[r:{rel_type}]" in body] == []
 
-    def test_8_indicator_attack_ids_has_the_confidence_of_the_other_pulse_level_links(self):
-        """The ATT&CK ids an OTX pulse lists are one report's association, whichever node they reach:
-        ``USES_TECHNIQUE`` from the pulse's indicators (step 8) is created at 0.6, as are the compiled links of
-        the pulse's actors and families to them, and keeps its own evidence label."""
-        from build_rel_queries import assigned_query
-
-        q8 = assigned_query("_q8_inner")
-        assert "MERGE (i)-[r:USES_TECHNIQUE]->(t)" in q8
-        assert 'ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_attack_ids"' in q8
-        assert "0.85" not in q8
+    def test_the_techniques_of_a_pulse_have_one_confidence_whichever_node_they_reach(self):
+        """The ATT&CK ids an OTX pulse lists are one report's association: the compiled links of the pulse's
+        indicators, actors and families to them are at 0.6; an indicator's keeps its own evidence label."""
         import link_kinds
 
-        for spec in (link_kinds.K13_SPEC, link_kinds.K15_SPEC):
-            (join,) = [g for g in spec.generators if g.gid == "report_join"]
-            assert 'label: "otx_pulse", conf: 0.6' in join.body
+        for spec, label in (
+            (link_kinds.K12_SPEC, "otx_attack_ids"),
+            (link_kinds.K13_SPEC, "otx_pulse"),
+            (link_kinds.K15_SPEC, "otx_pulse"),
+        ):
+            joins = [g for g in spec.generators if g.gid in ("report_join", "cited_report")]
+            assert len(joins) == (2 if spec is link_kinds.K12_SPEC else 1), spec.kind
+            assert all(f'label: "{label}", conf: 0.6' in g.body for g in joins), spec.kind
 
     def test_every_link_inner_query_sets_edgeguard_managed(self):
         text = _BUILD_REL.read_text()
@@ -974,8 +972,8 @@ class TestBuildRelationshipsSource:
         # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
         # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
         steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
-        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 5, 5b, 6 and 6b and that of step 10.
-        for step in ("9", "1", "5", "10"):
+        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 5, 5b, 6 and 6b, that of step 8 and that of step 10.
+        for step in ("9", "1", "5", "8", "10"):
             steps.remove(step)
         assert not {"9b", "1b", "5b", "6", "6b"} & set(steps)
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]

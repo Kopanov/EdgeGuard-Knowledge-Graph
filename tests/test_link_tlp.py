@@ -502,6 +502,13 @@ _COMPILED_ROWS = [
         "to_type": "Technique",
         "to_key": {"mitre_id": "T1"},
     },
+    {
+        "rel_type": "USES_TECHNIQUE",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1"},
+    },
 ]
 _WRITTEN = (
     "sources",
@@ -1018,16 +1025,14 @@ class TestSettlerStatements:
         for rel_type in link_tlp.FEED_LINK_TYPES:
             assert rp.settle_write_statement(rel_type).endswith("SET r.tlp = _st_tlp")
 
-    def test_the_report_join_follows_the_end_labels_of_each_kind(self):
-        write = rp.settle_write_statement("USES_TECHNIQUE")
-        assert "WHEN s:Indicator AND t:Technique THEN" in write
-        assert "REPORTS_INDICATOR" in write and "REPORTS_TECHNIQUE" in write
-        read = rp.settle_visit_query("USES_TECHNIQUE")
-        assert "WHEN s:Indicator AND t:Technique THEN" in read and "sum(0) AS unjoined" not in read
-        # 2026-12-23: the technique links of actors and malware are compiled; the rest of the type has no report join
-        assert "REPORTS_" not in rp.settle_write_statement("EMPLOYS_TECHNIQUE")
-        assert "sum(0) AS unjoined" in rp.settle_visit_query("TARGETS")
-        assert "REPORTS_" not in rp.settle_write_statement("TARGETS")
+    def test_the_settler_joins_no_report(self):
+        """2026-12-23: every kind a report's links state (``link_tlp.STATING_JOIN``) is compiled, so no link the settler
+        visits has a report join: the levels come from the refs the link cites."""
+        assert set(link_tlp.STATING_JOIN) <= set(link_tlp.COMPILED_KINDS)
+        for rel_type in link_tlp.FEED_LINK_TYPES:
+            assert "REPORTS_" not in rp.settle_write_statement(rel_type), rel_type
+            read = rp.settle_visit_query(rel_type)
+            assert "REPORTS_" not in read and "sum(0) AS unjoined" in read, rel_type
 
     def test_the_settler_leaves_the_compiled_kinds_to_the_link_compiler(self):
         """2026-12-19 (S2c, build spec S2-8): L1's settler visits no link of ``link_tlp.COMPILED_KINDS``, pinned by
@@ -1041,8 +1046,9 @@ class TestSettlerStatements:
             ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
             ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
             ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+            ("USES_TECHNIQUE", "Indicator", "Technique"),
         )
-        for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
+        for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
             assert "AND NOT (" in read and rp.settle_skips_compiled(rel_type) in read
             write = rp.settle_write_statement(rel_type)

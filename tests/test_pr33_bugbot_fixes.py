@@ -1215,7 +1215,7 @@ def test_safe_run_batched_does_not_log_skip_when_skip_query_returns_zero(caplog,
 
 
 def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
-    """PR #34 round 20: link queries 3a, 3b, 5, 6, 8 in
+    """PR #34 round 20: link queries 3a, 3b (then also 5, 6, 8) in
     build_relationships() pass ``skip_query=`` (NOT the broken
     ``expected_query=`` from round 13). Each skip_query must use a
     ``NOT EXISTS`` subquery so it counts ORPHAN rows directly."""
@@ -1226,13 +1226,13 @@ def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    # The 3 skip_query labels — round 20 contract (steps 5, 6, 9 and 10 are the link compiler's, which counts its own
+    # The 2 skip_query labels — round 20 contract (steps 5, 6, 8, 9 and 10 are the link compiler's, which counts its own
     # pass; a technique its node names that is no node is ``target_missing`` of the completeness check).
-    for var in ("_q3a_skip", "_q3b_skip", "_q8_skip"):
+    for var in ("_q3a_skip", "_q3b_skip"):
         assert var in src, f"build_relationships() should define {var} for orphan-count surfacing"
-    assert not [q for q in ("_q5_skip", "_q6_skip", "_q9_skip", "_q10_skip") if q in src]
+    assert not [q for q in ("_q5_skip", "_q6_skip", "_q8_skip", "_q9_skip", "_q10_skip") if q in src]
     # And skip_query= is passed for each of them.
-    for var in ("_q3a_skip", "_q3b_skip", "_q8_skip"):
+    for var in ("_q3a_skip", "_q3b_skip"):
         assert f"skip_query={var}" in src, f"skip_query={var} must be passed to _safe_run_batched"
     # Round-13's broken expected_query symbol must be gone.
     assert "expected_query=" not in src, (

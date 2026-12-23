@@ -152,7 +152,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 9  # steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b and 10 are the link compiler's
+    assert len(sent) == 8  # steps 1, 1b, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -162,31 +162,12 @@ def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     assert found == {}
 
 
-# 2026-12-23: the technique links of an actor, a malware and a tool are the link compiler's; step 8 is the one step that
-# translates a cited id.
-TECHNIQUE_SKIPS = {
-    "Indicator → Technique (attack_ids)": ("i.attack_ids", "tech_id"),
-}
-
-
-def test_the_technique_skip_counts_match_the_translated_id(monkeypatch):
-    skips = {label: skip for label, _o, _i, skip in _sent_statements(monkeypatch) if label in TECHNIQUE_SKIPS}
-    assert set(skips) == set(TECHNIQUE_SKIPS)
-    for label, (prop, var) in TECHNIQUE_SKIPS.items():
-        assert (
-            f"UNWIND {prop} AS _cited WITH coalesce($revoked[toString(_cited)], _cited) AS {var} "
-            f"WHERE NOT EXISTS {{ MATCH (t:Technique {{mitre_id: {var}}}) }}"
-        ) in " ".join(skips[label].split()), label
-
-
-def test_the_link_statements_record_the_cited_id(monkeypatch):
-    """The link statements translate the id the same way and keep the cited id for ``r.cited_ids``."""
-    inners = {label: inner for label, _o, inner, _s in _sent_statements(monkeypatch) if label in TECHNIQUE_SKIPS}
-    for label, (prop, var) in TECHNIQUE_SKIPS.items():
-        assert f"UNWIND {prop} AS _cited WITH " in inners[label], label
-        assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}, " in inners[label], label
-        assert f"MATCH (t:Technique {{mitre_id: {var}}})" in inners[label], label
-        assert f"r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids" in inners[label], label
+def test_no_step_matches_a_technique(monkeypatch):
+    """2026-12-23: every technique link is the link compiler's, which translates the cited ids; no statement of the build
+    matches a Technique, so none takes the revoked-id map."""
+    sent = _sent_statements(monkeypatch)
+    statements = [s for _label, outer, inner, skip in sent for s in (outer, inner, skip) if s]
+    assert not [s for s in statements if ":Technique" in s or "$revoked" in s or "cited_ids" in s]
 
 
 # --------------------------------------------------------------------------- step 2
@@ -274,7 +255,7 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 # build_relationships.log): label, outer rows, relationships created. Left out: step 2 ("Malware →
 # ThreatActor", 0 rows, 0 created), which runs no query now, and step 2d's removal and trim (0 rows, 0
 # created each), which ran only when pulses named several actors and the reference was loaded. Since 2026-12-19
-# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b, 5, 5b, 6, 6b and 10 (the lines marked), are the link compiler's; the
+# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b, 5, 5b, 6, 6b, 8 and 10 (the lines marked), are the link compiler's; the
 # client here has no strict reads, so the build leaves them out and the summary adds up the other steps.
 OK_LINES_730_DAY = [
     ("Technique → Tactic", 824, 1024),  # compiled
@@ -292,7 +273,7 @@ OK_LINES_730_DAY = [
     ("Vulnerability/CVE -> Sector (AFFECTS)", 152530, 0),
     ("ThreatActor -> Sector (TARGETS)", 841, 477),
     ("Malware -> Sector (TARGETS)", 3648, 1905),
-    ("Indicator → Technique (attack_ids)", 130419, 1565094),
+    ("Indicator → Technique (attack_ids)", 130419, 1565094),  # compiled
     ("Indicator → Malware (family match)", 16886, 13201),  # compiled
     ("Indicator → Malware (same pulse)", 76406, 17184),  # compiled
     ("Tool → Technique (MITRE explicit)", 95, 869),  # compiled
@@ -366,35 +347,30 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the ten compiled steps (125,007 created, 102,128 rows) 1,568,643 and 562,559.
-    assert line.startswith(
-        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1568643 outer_rows=562559 failures=0/20 "
-    )
+    # total_edges=664687); without the eleven compiled steps (1,690,101 created, 232,547 rows) 3,549 and 432,140.
+    assert line.startswith("[BUILD_RELATIONSHIPS SUMMARY] relationships_created=3549 outer_rows=432140 failures=0/20 ")
     assert "total_edges" not in line
-    assert "indicator_uses_technique=130419/1565094" in line
+    assert "uses_malware=151/692" in line and "technique" not in line
     assert "indicator_targets_sector=274865/0" in line
     assert "[PARTIAL]" not in line
     # The gauge keeps the outer rows per step key.
-    assert gauge["indicator_uses_technique"] == 130419 and gauge["indicator_targets_sector"] == 274865
+    assert gauge["uses_malware"] == 151 and gauge["indicator_targets_sector"] == 274865
     assert "attributed_to" not in gauge and "multi_zone_indicators" not in gauge
 
 
 def test_a_partial_step_is_marked(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=br.logger.name):
-        ok, _gauge = _run_with_figures(monkeypatch, partial="Indicator → Technique (attack_ids)")
+        ok, _gauge = _run_with_figures(monkeypatch, partial="ThreatActor → Malware (USES_MALWARE)")
     assert ok is False
     line = _summary(caplog)
     assert "failures=1/20" in line
-    assert "indicator_uses_technique=130419/1565094[PARTIAL]" in line
+    assert "uses_malware=151/692[PARTIAL]" in line
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert (
-        "relationships_created includes rolled-back batches of the [PARTIAL] step(s): indicator_uses_technique"
-        in warnings
-    )
+    assert "relationships_created includes rolled-back batches of the [PARTIAL] step(s): uses_malware" in warnings
 
 
 def test_summary_counts_of_two_730_day_steps():
-    """Step 8 and step 7a as the 730-day log reported them: 130,419 rows and 1,565,094 links; 274,865
+    """The former step 8 and step 7a as the 730-day log reported them: 130,419 rows and 1,565,094 links; 274,865
     rows and no link (the sync had written them)."""
     stats = br._StepStats()
     br._safe_run_batched(_ApocClient(_apoc_row(130419, 1565094, 27)), "8", "o", "i", stats, "indicator_uses_technique")

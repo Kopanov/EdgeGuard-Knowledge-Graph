@@ -69,7 +69,9 @@ def test_s2b_registers_k5_k6_and_k7_with_their_generators():
     assert {lc.get_kind(k).batch for k in KINDS} == {lc.REPORT_JOIN_BATCH_SIZE}
     assert lc.get_kind(lk.K5).params == ("k5_pairs", "k5_several_refs", "k5_doubtful_refs")
     assert lc.get_kind(lk.K6).params == lk.K6_PARAMS and lc.get_kind(lk.K6).read_params is lk.read_k6_params
-    assert lc.get_kind(lk.K7).params == lk.K7_PARAMS and lc.get_kind(lk.K7).read_params is lk.read_k7_params
+    assert (
+        lc.get_kind(lk.K7).params == (lk.CITED_REPORTS_PARAM,) and lc.get_kind(lk.K7).read_params is lk.read_k7_params
+    )
     assert all(k in link_tlp.STATING_JOIN for k in KINDS)
 
 
@@ -160,14 +162,12 @@ def test_the_reader_declarations_of_0_5_10():
 
 
 def test_cited_report_reads_the_reports_of_the_per_run_value_and_leaves_a_joined_pair_to_the_join():
-    """2026-12-22 (owner decision): the reports come by element id from ``$k7_cited_reports``; a record of the
+    """2026-12-22 (owner decision): the reports come by element id from ``$cited_reports``; a record of the
     indicator's OTX edge states the pair (never the red record of a skipped entry alone); a pair the report join's
     pattern joins is left out; the level is the join's formula over the records of both ends."""
     joined, cited = lc.get_kind(lk.K7).generators
     body = cited.body
-    assert body.startswith(
-        "WITH n, coalesce($k7_cited_reports[elementId(n)], []) AS _k7c_rows WHERE size(_k7c_rows) > 0 "
-    )
+    assert body.startswith("WITH n, coalesce($cited_reports[elementId(n)], []) AS _k7c_rows WHERE size(_k7c_rows) > 0 ")
     assert body.index("AS _k7c_all ") < body.index("UNWIND _k7c_rows AS _k7c_row MATCH (_k7c_rp:ThreatReport) "), (
         "the start node's records are read once, before the row per report"
     )
@@ -605,7 +605,10 @@ class _K7Client:
 
     def run_strict(self, query: str, params: Any = None) -> List[Dict[str, Any]]:
         self.sent.append(query)
-        assert query == lk.K7_CITED_REPORTS_QUERY and params == {"otx": "alienvault_otx", "prefix": "alienvault_otx:"}
+        assert query == lk.cited_reports_query(lk.K7) and params == {
+            "otx": "alienvault_otx",
+            "prefix": "alienvault_otx:",
+        }
         if self.fail:
             raise RuntimeError("read failed")
         rows = [("i2", "p1", "r1"), ("i1", "p2", "r2"), ("i1", "p1", "r1")]
@@ -617,8 +620,8 @@ def test_read_k7_params_reads_the_reports_that_let_go_once():
     parsed; a failed read is a plan failure."""
     client = _K7Client()
     p1, p2 = ({"ref": f"alienvault_otx:p{n}", "report": f"r{n}"} for n in (1, 2))
-    assert lk.read_k7_params(client) == {"k7_cited_reports": {"i1": [p1, p2], "i2": [p1]}}
-    q = lk.K7_CITED_REPORTS_QUERY
+    assert lk.read_k7_params(client) == {"cited_reports": {"i1": [p1, p2], "i2": [p1]}}
+    q = lk.cited_reports_query(lk.K7)
     assert client.sent == [q] and "'" not in q and "record_tlps" not in q and "fromJsonMap" not in q
     assert q.count("edgeguard_managed = true") == 3, "the report node and both of its links are EdgeGuard's"
     with pytest.raises(RuntimeError):
@@ -629,11 +632,11 @@ def test_k7_s_lookup_and_batch_value_read_nothing():
     """The settle finds an indicator a report let go of by the ref it cites, in the per-run value; without that value
     there is nothing to find (a link the generator stated cites its report). A batch gets its own indicators' rows."""
     p1, p2 = ({"ref": f"alienvault_otx:p{n}", "report": f"r{n}"} for n in (1, 2))
-    values = {"k7_cited_reports": {"i1": [p1, p2], "i2": [p1], "i3": [p2]}}
+    values = {"cited_reports": {"i1": [p1, p2], "i2": [p1], "i3": [p2]}}
     touched = lc.Touched(report_refs=frozenset({"alienvault_otx:p1", "cisa_ics:x"}))
-    assert lk.k7_visit_lookup(None, touched, values) == ["i1", "i2"]
-    assert lk.k7_visit_lookup(None, touched, None) == [] and lk.k7_visit_lookup(None, lc.Touched(), values) == []
-    assert lk.k7_batch_params(None, ["i3", "i9"], values) == {"k7_cited_reports": {"i3": [p2]}}
+    assert lk.cited_visit_lookup(None, touched, values) == ["i1", "i2"]
+    assert lk.cited_visit_lookup(None, touched, None) == [] and lk.cited_visit_lookup(None, lc.Touched(), values) == []
+    assert lk.cited_batch_params(None, ["i3", "i9"], values) == {"cited_reports": {"i3": [p2]}}
 
 
 def test_the_18e_statement_is_read_only_and_reports_every_class():
