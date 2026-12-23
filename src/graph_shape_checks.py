@@ -3,8 +3,8 @@
 ``build_relationships`` derives links from properties the collectors store on the nodes: a technique's
 kill-chain phases (``tactic_phases``, ``IN_TACTIC``, the link compiler), the techniques MITRE says a group or a piece of
 software uses (``uses_techniques``, the link compiler, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
-``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``, step 8
-``USES_TECHNIQUE``), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
+``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``; the link compiler
+builds ``USES_TECHNIQUE`` from the report itself, so such a claim is judged by the reports), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
 family label a feed gave an indicator (``malware_family``, step 9 ``INDICATES`` labelled ``malware_family``, to the
 nodes ``family_resolution.resolve_feed_families`` finds for the label).
 A step that matches nothing still reports success, so a graph that lost a whole family of links looks like
@@ -325,13 +325,14 @@ def technique_claims_verdict(row: Mapping[str, Any]) -> Optional[bool]:
     """Without a claim: fails when MITRE nodes of the label exist (``mitre_nodes``: their claims were lost),
     else informational. With claims of which none reaches an existing Technique (``claims_with_target`` 0: a
     limited collection, or no Technique node, which ``mangled_attack_entries_present`` fails): informational,
-    no link is judged. Claims of a compiled kind that all sit on nodes without an ATT&CK record
+    no link is judged; but fails when no report states any of them (``not_stated_by_a_report``: the reports' links to
+    their techniques were lost). Claims of a compiled kind that all sit on nodes without an ATT&CK record
     (``without_attack_record``) count as no claim: fails when MITRE nodes of the label exist. Else passes when no claim
     whose Technique exists lacks its link (a missing count fails)."""
     if not (row.get("claims") or 0) - (row.get("without_attack_record") or 0):
         return False if row.get("mitre_nodes") else None
     if row.get("claims_with_target") == 0:
-        return None
+        return False if row.get("not_stated_by_a_report") else None
     return row.get("edge_missing") == 0 and (row.get("claims_with_target") or 0) > 0
 
 

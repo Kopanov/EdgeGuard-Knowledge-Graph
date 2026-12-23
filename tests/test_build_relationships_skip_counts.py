@@ -3,10 +3,9 @@
 * The technique steps translate a revoked ATT&CK id before they match it. The six ``[SKIP]`` counts
   re-bound the UNWIND variable to the translated id (``UNWIND x AS tid WITH coalesce(..., tid) AS
   tid WHERE NOT EXISTS {...}``); on Neo4j 2026.03.1 a subquery in that ``WHERE`` reads the UNWIND
-  binding, the untranslated id, so every revoked id whose successor exists counted as a skip (the
-  730-day baseline of 2026-11-01 logged 44,268 for step 8; 21,207 rows lack a technique). No
-  statement re-binds a name to an expression of itself any more; the Neo4j behaviour is in
-  ``tests/test_build_relationships_skip_counts_neo4j.py``.
+  binding, the untranslated id, so every revoked id whose successor exists counted as a skip. No
+  statement re-binds a name to an expression of itself any more. (2026-12-23: the link compiler writes every
+  technique link; no step translates an id.)
 * A ``[SKIP]`` count that fails is logged at WARNING (it was DEBUG, and its line went missing).
 * Step 2 (``Malware.attributed_to``, which no writer produces) keeps its slot and runs no query.
 * The summary line reports the relationships the steps created and the outer rows apart; the outer
