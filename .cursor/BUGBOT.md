@@ -280,21 +280,16 @@ else:
 
 Flag any version that checks only `event_info.get("info")` (event name) as fallback without also consulting `event_info.get("Tag")`. Example failure: attribute with no zone tag, event has `Tag: [{"name":"zone:healthcare"}]`, event name is `GLOBAL` → should produce `['healthcare']`, not `['global']`.
 
-### ThreatActor→Technique EMPLOYS_TECHNIQUE must use `uses_techniques` list, not `misp_event_id` co-occurrence
+### Technique links of actors and malware: the link compiler only, from exact ids, never co-occurrence
 
-In `build_relationships.py`, the query linking `ThreatActor` to `Technique` must match on `a.uses_techniques` and use the specialized rel type `EMPLOYS_TECHNIQUE` (see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)):
+`EMPLOYS_TECHNIQUE` from a `ThreatActor` (who uses it) and `IMPLEMENTS_TECHNIQUE` from a `Malware` or a `Tool` (what the code can do) are written by the link compiler alone (`src/link_kinds.py`; see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)). Its ATT&CK generator matches `Technique.mitre_id` with the node's `uses_techniques`, an id ATT&CK revoked read as its successor.
 
-```cypher
-// CORRECT
-MATCH (a:ThreatActor), (t:Technique)
-WHERE t.mitre_id IN coalesce(a.uses_techniques, [])
-MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)
-SET r.confidence_score = 0.95, r.match_type = 'mitre_explicit'
-```
+Flag:
 
-Flag any version using `WHERE a.misp_event_id = t.misp_event_id` for this relationship — MITRE ATT&CK actors and techniques always come from separate MISP events, so `misp_event_id` never matches and this query always returns 0: the co-occurrence approach produces zero edges.
-
-Also flag any code that emits a generic `USES` rel type for Actor→Technique. `create_misp_relationships_batch` has no `rel_type="USES"` route (it skips an unknown `rel_type`); `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` rows must name `from_type` (a row without it is dropped with a warning).
+- any other code that creates, merges or changes one of these links, `build_relationships.py` and the sync's batch writer included;
+- a match by `misp_event_id`: ATT&CK's actors and techniques come from separate MISP events, so co-occurrence never matches;
+- a match by `CONTAINS`, by name or by any other fuzzy rule;
+- a generic `USES` type to a Technique. `create_misp_relationships_batch` skips an unknown `rel_type`; of the technique rows it takes only `EMPLOYS_TECHNIQUE` with `from_type` `Campaign`, and it drops a row without `from_type` with a warning.
 
 ### `uses_techniques` must be populated in the MITRE collector
 
@@ -316,16 +311,7 @@ actors.append({
 
 Flag any MITRE collector that sets `self.relationships` (the parsed STIX relationships list) but does not propagate it into **both** actor **and** malware item dicts (`uses_techniques` from `_actor_uses` / `_malware_uses`). `self.relationships` as a standalone instance variable with no consumers is dead code.
 
-### Malware→Technique IMPLEMENTS_TECHNIQUE must use `uses_techniques` on Malware — never `CONTAINS`
-
-Same source as ThreatActor: explicit STIX **`uses`** (malware → attack-pattern). In `build_relationships.py` the graph edge is the specialized `IMPLEMENTS_TECHNIQUE` (capability semantic, vs `EMPLOYS_TECHNIQUE` which is the attribution semantic for actors — see the note above):
-
-```cypher
-MATCH (m:Malware), (t:Technique)
-WHERE t.mitre_id IN coalesce(m.uses_techniques, [])
-MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)
-SET r.confidence_score = 0.95, r.match_type = 'mitre_explicit'
-```
+### `uses_techniques` of a malware must reach the node
 
 The MITRE collector must populate **`uses_techniques`** on each malware dict from `_malware_uses`. `misp_writer.create_malware_attribute` must embed **`MITRE_USES_TECHNIQUES:`** JSON in the attribute comment when non-empty so `run_misp_to_neo4j` can restore the property on **`merge_malware`**. **`neo4j_client.merge_malware`** must pass **`uses_techniques`** in `extra_props`.
 

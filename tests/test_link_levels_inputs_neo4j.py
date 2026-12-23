@@ -3,8 +3,7 @@ the levels-map part of GC-T6 2d-9108, GAP-11).
 
 A report ref without a report node is missing (amber in ``$link_levels``) whatever input of an item's ``SOURCED_FROM``
 edge to the feed carries it: ``source_refs``, a record entry's ``r`` (``record_tlps``) or an R fact's ``r``
-(``link_facts``). An F or C fact's ``r`` and a ref that only a feed link (not a technique link of steps 5b and 6b)
-carries are not read. GC-T6 2d-9108: a ref that only the records of an item carry, while the feed has other report
+(``link_facts``). An F or C fact's ``r`` and a ref that only a feed link carries are not read. GC-T6 2d-9108: a ref that only the records of an item carry, while the feed has other report
 nodes, reads as amber, so a link the item's record states is not built open from it.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``; every node it

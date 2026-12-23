@@ -64,8 +64,9 @@ SECTOR_LINK_TYPES: Dict[str, str] = {
     "Malware": "TARGETS",
 }
 
-# Steps 5, 6 and 8 and the link compiler (a Tool): (node label, claims property, relationship type to the Technique, the
-# match_type the writer stamps on every link it writes or ``None`` when the step keeps the label of an existing link).
+# The link compiler (ThreatActor, Malware, Tool) and step 8 (Indicator): (node label, claims property, relationship type
+# to the Technique, the match_type of a link that ATT&CK's list states, or ``None`` when the step keeps the label of an
+# existing link). The compiler gives an actor's or a malware's link that another input states that input's label.
 TECHNIQUE_CLAIM_LINKS: Tuple[Tuple[str, str, str, Optional[str]], ...] = (
     ("ThreatActor", "uses_techniques", "EMPLOYS_TECHNIQUE", "mitre_explicit"),
     ("Malware", "uses_techniques", "IMPLEMENTS_TECHNIQUE", "mitre_explicit"),

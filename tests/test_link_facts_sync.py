@@ -390,6 +390,17 @@ class TestCuratedClaimFacts:
         (line,) = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
         assert line.levelno == logging.INFO
 
+    def test_facts_that_were_not_written_are_counted_at_warning(self, sync, caplog):
+        item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        sync.neo4j.merge_curated_claim_facts.return_value = {"attributes_failed": 1}
+        with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+            for _ in range(2):
+                assert sync.sync_to_neo4j([item]) == (0, 0, [])
+        assert sync.stats["curated_facts_failed"] == 2, "the counts of the events of a run add up"
+        lines = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
+        assert [r.levelno for r in lines] == [logging.WARNING] * 2
+        assert "example group 7" not in caplog.text.lower(), "the subject's name is never logged"
+
     def test_sync_to_neo4j_writes_the_curated_facts_and_merges_no_node(self, sync):
         item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
         sync.neo4j.merge_curated_claim_facts.return_value = {}
@@ -474,6 +485,7 @@ class TestFactCounters:
             "curated_claims_subject_missing",
             "tool_sector_tag_rows_dropped",
             "curated_source_items_skipped",
+            "curated_facts_failed",
             "curated_events_reread",
             "curated_reread_incomplete",
         ):

@@ -72,8 +72,8 @@ edge states nothing. K16 needs the revoked-id map (``_revoked_reader``: without 
 * ``report_join``: an OTX report that links the node with ``REPORTS_ACTOR`` or ``REPORTS_MALWARE`` and the technique with
   ``REPORTS_TECHNIQUE`` (``otx_pulse``, 0.6), one R assertion per report, with the ids the report stated when it named
   the technique by another one (the report link's ``cited_ids``). The several-actor rule is about attributions only;
-* ``facts``: the node's ``link_facts`` of the kind (a technique tag on the node's own attribute, 0.3; a curated claim,
-  0.85), the technique matched by its id.
+* ``facts``: the node's ``link_facts`` of the kind (a technique tag on an actor's own attribute, at the attribute's
+  confidence: 0.8, 0.5 or 0.3; a curated claim, 0.85), the technique matched by its id.
 
 They need the revoked-id map as K16 does.
 
@@ -1712,8 +1712,8 @@ K16_SPEC = lc.LinkKind(
 # --------------------------------------------------------------------------- #
 # 2026-12-23 (slice S3, S3-2): what ATT&CK says the node uses (``_uses_techniques``, ``mitre_explicit`` 0.95), the OTX
 # reports that link the node and the technique (the report join, exact per report, ``otx_pulse`` 0.6, with the revoked
-# ids each report named) and the node's facts: the technique tags of an actor attribute (``misp_attribute_tag`` 0.3)
-# and the curated claims. A pair no input states any more has no link after the compile.
+# ids each report named) and the node's facts: the technique tags of an actor attribute (``misp_attribute_tag``, at the
+# attribute's confidence) and the curated claims. A pair no input states any more has no link after the compile.
 
 
 def _technique_spec(kind: link_tlp.Kind, uses_gid: str, p: str) -> lc.LinkKind:

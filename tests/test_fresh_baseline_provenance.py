@@ -22,9 +22,9 @@ What changed, and what this file pins:
 * ``collectors.otx_collector``: malware / actor items carry ``reported_techniques``
   (never ``uses_techniques``) and one actor item is emitted per cleaned
   adversary name.
-* ``build_relationships``: whole-event co-occurrence Q4 removed; 5b / 6b build
-  EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE from ``reported_techniques`` with
-  ``otx_pulse`` at 0.6; every inner query sets ``r.edgeguard_managed = true``.
+* ``build_relationships``: whole-event co-occurrence Q4 removed; the link compiler
+  builds EMPLOYS_TECHNIQUE / IMPLEMENTS_TECHNIQUE from ATT&CK's lists, the report
+  links and the facts (step 2d); every inner query sets ``r.edgeguard_managed = true``.
 * ``neo4j_client``: batch relationship rows carry ``match_type`` / ``report_id``;
   ``_set_clause`` writes ``edgeguard_managed`` / ``match_type`` / ``report_ids``;
   ``merge_cve`` promotes the ResilMesh list props; ``merge_malware`` /
@@ -159,9 +159,8 @@ def _capturing_client():
 def _inner_queries() -> list[tuple[str, int, str]]:
     """``(target name, line, concatenated string constants)`` for every ``*_inner`` assignment. An
     assignment without string constants (2026-10-16: the sector steps take their statement from
-    ``_sector_link_statements``) or that calls a builder (2026-11-30: the technique steps 5, 5b, 6 and 6b,
-    ``_attack_technique_inner`` and ``_reported_technique_inner``) is evaluated in the module namespace, which yields
-    the text that runs."""
+    ``_sector_link_statements``) or that calls a builder is evaluated in the module namespace, which yields the text
+    that runs."""
     import build_relationships
 
     tree = ast.parse(_BUILD_REL.read_text())
@@ -922,7 +921,7 @@ class TestOtxCollectorReportedTechniquesAndActorHygiene:
 
 
 # ===========================================================================
-# 7. build_relationships.py — Q4 gone, 5b/6b present, ownership marker everywhere
+# 7. build_relationships.py — Q4 and the compiled steps gone, ownership marker everywhere
 # ===========================================================================
 
 

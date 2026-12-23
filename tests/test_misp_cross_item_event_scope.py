@@ -54,9 +54,8 @@ def test_cross_item_pairs_only_within_one_pulse_not_across_the_pool(syncer: MISP
 
 
 def test_actor_and_technique_in_one_event_no_longer_pair(syncer: MISPToNeo4jSync):
-    """EMPLOYS_TECHNIQUE from co-membership is gone — those edges now come
-    from the node's ``uses_techniques`` / ``reported_techniques`` lists in
-    ``build_relationships`` (Q5 / Q5b)."""
+    """EMPLOYS_TECHNIQUE never comes from co-membership: the link compiler builds these
+    edges from ATT&CK's list of the node, the report links and the facts."""
     actor = {"type": "actor", "name": "ActorA", "tag": "misp", "pulse_id": "pulse-A"}
     tech = {"type": "technique", "mitre_id": "T1059", "tag": "misp", "name": "Scripting", "pulse_id": "pulse-A"}
     rels = syncer._build_cross_item_relationships(_dedupe_parsed_items([actor, tech]))

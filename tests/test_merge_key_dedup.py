@@ -198,8 +198,8 @@ class TestCrossItemRelKeys:
 
     def test_actor_technique_employs_not_emitted(self):
         """Actor × Technique in the same pulse no longer yields
-        EMPLOYS_TECHNIQUE — that edge comes from ``uses_techniques`` /
-        ``reported_techniques`` in build_relationships (Q5 / Q5b)."""
+        EMPLOYS_TECHNIQUE — the link compiler builds that edge from ATT&CK's
+        list of the node, the report links and the facts."""
         items = [
             {"type": "actor", "name": "APT28", "tag": "mitre_attck", "pulse_id": "p1"},
             {"type": "technique", "mitre_id": "T1059", "name": "CLI", "tag": "mitre_attck", "pulse_id": "p1"},

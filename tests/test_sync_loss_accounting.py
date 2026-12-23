@@ -321,6 +321,24 @@ def test_relationship_failures_fail_the_run_even_without_merge_errors(monkeypatc
     assert outcomes["failure"] == [reason]
 
 
+def test_curated_facts_that_were_not_written_fail_the_run(monkeypatch):
+    """A technique claim has no link row: its fact is the only carrier, so a failed fact write keeps ``last_sync``."""
+    details = {"7": {"id": "7", "info": "EdgeGuard-test", "Attribute": []}}
+    sync, _fetched, outcomes = _run_sync(monkeypatch, [{"id": "7", "info": "EdgeGuard-test"}], details=details)
+
+    def process(event_id, event_info, attribute_count=0):
+        sync.stats["events_processed"] += 1
+        sync.stats["curated_facts_failed"] += 2
+        return 10, 0, 0
+
+    monkeypatch.setattr(sync, "_process_single_event", process)
+    assert sync.run(incremental=False) is False
+    assert outcomes["success"] == 0
+    reason = sync.get_stats()["last_failure_reason"]
+    assert "the facts of 2 curated attribute(s) were not written" in reason
+    assert outcomes["failure"] == [reason]
+
+
 # ---------------------------------------------------------------------------
 # 4. Zero-event window and EDGEGUARD_SYNC_MIN_EVENTS
 # ---------------------------------------------------------------------------

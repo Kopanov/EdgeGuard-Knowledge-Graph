@@ -27,7 +27,8 @@ withdrew stays on the node), is drawn for them and judged the same way.
 2026-12-23 (slice S3): K13 ``EMPLOYS_TECHNIQUE`` ThreatActor->Technique and K15 ``IMPLEMENTS_TECHNIQUE``
 Malware->Technique draw each of their inputs: ATT&CK's list of the node, reports that name the node and techniques
 (some by a revoked id), a technique tag on the actor's own attributes, and curated claims, re-tagged, changed and
-withdrawn. An OTX attribute lists its pulse's techniques too, which states nothing.
+withdrawn. An OTX attribute carries its pulse's techniques too (``rt`` in its comment, and at times a list under
+ATT&CK's own key ``t``), which states nothing.
 
 Then, after one clean pass (share 1, no fault):
 
@@ -372,7 +373,9 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
     if K13 in kinds and what.endswith("_act"):
         tags += _technique_tags(rng)
     if set(kinds) & set(TECHNIQUE_KINDS) and what.startswith("otx"):
-        meta["t"] = _named_techniques(rng, 0)
+        meta["rt"] = _named_techniques(rng, 0)
+        if rng.random() < 0.3:
+            meta["t"] = _named_techniques(rng)
     return Attr(inputs.uuid(), what, value, event, level, meta, tags)
 
 

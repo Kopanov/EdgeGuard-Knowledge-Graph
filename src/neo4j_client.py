@@ -7472,9 +7472,9 @@ class Neo4jClient:
                 from_type = rel.get("from_type")
                 if from_type is None:
                     logger.warning(
-                        "Dropping %s row with no from_type — specialized technique "
-                        "rel_types must set from_type explicitly (ThreatActor, "
-                        "Campaign or Malware)",
+                        "Dropping %s row with no from_type — this writer takes EMPLOYS_TECHNIQUE rows with "
+                        "from_type Campaign only; the link compiler writes the technique links of a ThreatActor, "
+                        "a Malware and a Tool",
                         rt,
                     )
                     _dropped_rels += 1

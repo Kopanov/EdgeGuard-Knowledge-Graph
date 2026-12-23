@@ -973,13 +973,16 @@ def build_relationships():
 
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
         # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
-        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF) and Tool → Technique
-        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
-        # links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the levels
+        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
+        # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE) and Malware → Technique
+        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every
+        # start node from the report links, the records on the items' edges to their feeds and the facts
+        # (``link_kinds``), with the levels
         # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
         # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families) and ATT&CK's steps 1, 1b and 10. Each kind that fails counts once in ``failures``.
+        # step 9b (the pulse's families), ATT&CK's steps 1, 1b and 10, and the technique steps 5, 5b, 6 and 6b. Each
+        # kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
@@ -1166,7 +1169,7 @@ def build_relationships():
 
         # 8. Indicator → Technique (USES_TECHNIQUE) — OTX attack_ids
         # The ids are the pulse's, inherited by each of its indicators: a report-level association,
-        # created at 0.6 as every other link from them (5b / 6b, ``otx_pulse``), with its own
+        # created at 0.6 as the compiler's links from a report (``otx_pulse``), with its own
         # evidence label ``otx_attack_ids``. ON CREATE only, like the other report-scoped links.
         # PR #34 round 20: skip_query counts orphan (indicator, attack_id)
         # pairs whose Technique node does NOT exist — direct skip count.
