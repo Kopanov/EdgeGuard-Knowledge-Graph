@@ -259,7 +259,7 @@ class TestBuildRelationshipsSteps:
     def test_step_count_is_twenty(self):
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 19  # 1 and 1b share a line, 9 and 9b too
+        assert {t for _, t in banners} == {"20"} and len(banners) == 15  # the compiled steps share three lines
         assert "failures=%d/20" in text
 
 

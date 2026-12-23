@@ -87,6 +87,11 @@ CREATE (apt28)-[:SOURCED_FROM {{source: 'mitre_attck', src_uuid: 'u-apt28'}}]->(
 # The times of an open and of an amber assertion (the open-view rule of the merge, 2026-11-29).
 OPEN_TIME = "2026-11-01T00:00:00Z"
 AMBER_TIME = "2020-01-01T00:00:00Z"
+# A link of a kind the link compiler does not write: the statement that gives an actor one, and the canonical's.
+USES_DROPPER_CREATE = (
+    "MATCH (a:ThreatActor {{name: '{actor}'}}), (m:Malware {{name: 'clop dropper'}}) CREATE (a)-[r:USES_MALWARE]->(m)"
+)
+USES_DROPPER = "(:ThreatActor {name: 'clop'})-[r:USES_MALWARE]->(:Malware {name: 'clop dropper'})"
 
 
 def _actor(key, synonyms=(), attack=None):
@@ -347,23 +352,26 @@ class TestMergeOnNeo4j:
         assert attributed == {"tlp": None}
 
     def test_an_amber_only_link_and_an_open_link_collapse_into_an_open_link(self, graph):
-        """2026-11-29 (L1-T18): the duplicate's link rests only on an amber claim, the canonical's on an open OTX
-        record. The collapsed link keeps both splits (lists combined, one entry per key), has no ``tlp``, takes the
-        least ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is
-        stronger. Two equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two
-        entries of one key keep the most restrictive."""
+        """L1-T18: the duplicate's link rests only on an amber claim, the canonical's on an open OTX record. The
+        collapsed link keeps both splits (lists combined, one entry per key), has no ``tlp``, takes the least
+        ``attribute_tlp``, and its label and confidence are the open edge's although the amber one is stronger. Two
+        equal one-entry lists come out of APOC's ``combine`` as a string and are wrapped again; two entries of one key
+        keep the most restrictive. The merge combines no own link of a kind the link compiler writes (the compile after
+        the merge writes it from its inputs), so the rule is shown on one it does not write, ``USES_MALWARE``. No writer
+        gives this kind cited ids; the test sets them, since the rule covers them."""
         client, driver = graph
         with driver.session() as session:
             session.run(
-                "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.misp_event_ids = ['3'], r.attribute_tlp = 'green', r.edgeguard_managed = true, "
-                "r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
+                f"{USES_DROPPER_CREATE.format(actor='clop')} "
+                "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, r.sources = ['alienvault_otx'], "
+                "r.source_refs = ['alienvault_otx:p3'], r.misp_event_ids = ['3'], r.attribute_tlp = 'green', "
+                "r.edgeguard_managed = true, r.restricted_refs = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
                 "r.restricted_event_ids = ['9'], r.claim_tlps = ['amber|coreideas:c8', 'amber|coreideas:c9'], "
                 "r.cited_ids = ['T1193'], r.created_at = datetime($open), r.imported_at = datetime($open)",
                 open=OPEN_TIME,
             )
             session.run(
-                "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
+                f"{USES_DROPPER_CREATE.format(actor='cl0p')} "
                 "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['red|coreideas:c9', 'amber|alienvault_otx:p9'], r.restricted_event_ids = ['9'], "
                 "r.claim_tlps = ['amber|coreideas:c9'], r.confidence_score = 0.95, r.match_type = 'coreideas_curated', "
@@ -371,13 +379,9 @@ class TestMergeOnNeo4j:
                 amber=AMBER_TIME,
             )
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        employs = _rows(
-            driver,
-            "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-            "RETURN properties(r) AS p",
-        )
-        assert len(employs) == 1
-        r = employs[0]["p"]
+        uses = _rows(driver, f"MATCH {USES_DROPPER} RETURN properties(r) AS p")
+        assert len(uses) == 1
+        r = uses[0]["p"]
         assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
         assert r.get("tlp") is None and r["attribute_tlp"] == "green"
         assert r["sources"] == ["alienvault_otx"] and r["source_refs"] == ["alienvault_otx:p3"]
@@ -393,37 +397,34 @@ class TestMergeOnNeo4j:
         # L1-T17: 17z1, 17z2, 18a and 18b find no defect on the collapsed link.
         from link_tlp_fixtures import assert_link_checks_pass
 
-        assert_link_checks_pass(
-            driver, "(:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'})"
-        )
+        assert_link_checks_pass(driver, USES_DROPPER)
 
     def test_an_amber_only_canonical_link_takes_the_open_duplicate_s_cited_ids_and_times(self, graph):
-        """2026-11-29 (0.5): the roles of the test above swapped. The canonical's link rests only on an amber record,
-        the duplicate's on an open one: the collapsed link has the open edge's cited ids (none) and times."""
+        """0.5: the roles of the test above swapped. The canonical's link rests only on an amber record, the duplicate's
+        on an open one: the collapsed link has the open edge's label, cited ids (none) and times."""
         client, driver = graph
         with driver.session() as session:
             session.run(
-                "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
+                f"{USES_DROPPER_CREATE.format(actor='clop')} "
+                "SET r.match_type = 'coreideas_curated', r.confidence_score = 0.95, "
+                "r.sources = [], r.source_refs = [], r.misp_event_ids = [], r.tlp = 'amber', r.edgeguard_managed = true, "
                 "r.restricted_refs = ['amber|alienvault_otx:pa'], r.restricted_event_ids = ['7'], "
                 "r.cited_ids = ['T9999'], r.created_at = datetime($amber), r.imported_at = datetime($amber)",
                 amber=AMBER_TIME,
             )
             session.run(
-                "MATCH (:ThreatActor {name: 'cl0p'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-                "SET r.sources = ['alienvault_otx'], r.source_refs = ['alienvault_otx:pw'], r.misp_event_ids = ['8'], "
-                "r.edgeguard_managed = true, r.claim_tlps = null, r.cited_ids = null, "
+                f"{USES_DROPPER_CREATE.format(actor='cl0p')} "
+                "SET r.match_type = 'otx_pulse', r.confidence_score = 0.6, "
+                "r.sources = ['alienvault_otx'], r.source_refs = ['alienvault_otx:pw'], r.misp_event_ids = ['8'], "
+                "r.edgeguard_managed = true, "
                 "r.created_at = datetime($open), r.imported_at = datetime($open)",
                 open=OPEN_TIME,
             )
         enrichment_jobs.merge_alias_duplicate_actors(client)
-        (row,) = _rows(
-            driver,
-            "MATCH (:ThreatActor {name: 'clop'})-[r:EMPLOYS_TECHNIQUE]->(:Technique {mitre_id: 'T1059.001'}) "
-            "RETURN properties(r) AS p",
-        )
+        (row,) = _rows(driver, f"MATCH {USES_DROPPER} RETURN properties(r) AS p")
         r = row["p"]
         assert r.get("tlp") is None and r["sources"] == ["alienvault_otx"]
+        assert (r["match_type"], r["confidence_score"]) == ("otx_pulse", 0.6)
         assert r.get("cited_ids") is None
         assert (r["created_at"].iso_format()[:10], r["imported_at"].iso_format()[:10]) == (
             OPEN_TIME[:10],

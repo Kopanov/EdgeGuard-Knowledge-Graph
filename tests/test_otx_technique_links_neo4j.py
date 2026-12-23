@@ -1,11 +1,11 @@
-"""The technique links of steps 5, 5b, 6 and 6b on a real Neo4j (2026-11-30, build spec L2).
+"""The technique links of actors and malware on a real Neo4j (2026-11-30, build spec L2; 2026-12-23, S3-2: compiled).
 
-Steps 5b and 6b link (n, t) when one OTX report has an EdgeGuard ``REPORTS_ACTOR`` (``REPORTS_MALWARE``) to n and an
-EdgeGuard ``REPORTS_TECHNIQUE`` to t, and replace the link's OTX part with the stating reports at each build: an open
-report goes to ``sources``, ``source_refs`` and ``misp_event_ids``, a report that is not open to ``restricted_refs``
-(``"<level>|<ref>"``) and ``restricted_event_ids``; ``r.tlp`` is the least level of the link's assertions. Steps 5
-and 6 write the ATT&CK part with the same model. Each test runs ``build_relationships()`` itself, against this
-database, with only those four steps sent (``_build``); the levels map is the build's own read.
+A link (n, t) is there when one OTX report has an EdgeGuard ``REPORTS_ACTOR`` (``REPORTS_MALWARE``) to n and an EdgeGuard
+``REPORTS_TECHNIQUE`` to t, when ATT&CK lists t for n, or when a fact on n's own edges states it. Every build writes the
+link from those inputs: an open assertion goes to ``sources``, ``source_refs`` and ``misp_event_ids``, one that is not open
+to ``restricted_refs`` (``"<level>|<ref>"``) and ``restricted_event_ids``; ``r.tlp`` is the least level of the link's
+assertions. Each test runs ``build_relationships()`` itself against this database (``_build``: step 2d for real, the
+batched steps not sent); the levels map is the build's own read.
 
 The report nodes are written by the sync's node writer (``merge_reports_batch``) from real white and green records and
 from the derived amber, amber+strict and red records (``tests/fixtures/link_tlp_amber_2026_11_29.json``: real records
@@ -81,13 +81,6 @@ RECORDS = {
 MARKER_NAME = "zz-marker-l2-node-6d1e"
 MARKER_TEXT = "zz-marker-l2-report-0b7c"
 
-TECHNIQUE_STEPS = (
-    "ThreatActor → Technique (ATT&CK explicit)",
-    "ThreatActor → Technique (reported)",
-    "Malware → Technique (MITRE explicit)",
-    "Malware → Technique (reported)",
-)
-
 FIXTURE = f"""
 CREATE (:Malware:{LABEL} {{name: 'itmalware', uuid: 'u-m', tlp: 'white'}})
 CREATE (:Malware:{LABEL} {{name: 'itmalware2', uuid: 'u-m2', tlp: 'white'}})
@@ -120,7 +113,7 @@ def _client() -> neo4j_client.Neo4jClient:
 def client(raw_driver):
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
-        for source_id in ("alienvault_otx", "mitre_attck", "coreideas"):
+        for source_id in ("alienvault_otx", "mitre_attck", "coreideas", "misp_galaxy", "misp"):
             session.run(
                 f"CREATE (:Source:{LABEL} {{source_id: $s, uuid: $u}})",
                 s=source_id,
@@ -194,33 +187,76 @@ def _attack(
     _sourced_from(raw_driver, match, "mitre_attck", [ref], [event], tlp)
 
 
-# The removal statements of steps 5b and 6b (build spec L2-5), by the step they belong to.
-REMOVAL_STEP = {
-    removal: f"{label} → Technique (reported)" for label, removals in br._REMOVAL_LABELS.items() for removal in removals
-}
-
-
-def _build(monkeypatch, steps: Sequence[str] = TECHNIQUE_STEPS, ok: bool = True) -> List[str]:
-    """Run ``build_relationships()`` against this database with only *steps* sent (the others are skipped, so no
-    ``Sector`` node is created); returns the steps that ran, the removals of 5b and 6b with their step. The build
-    reads the levels map itself; *ok* is the build's expected result."""
-    real = br._safe_run_batched
-    ran: List[str] = []
+def _build(monkeypatch, ok: bool = True) -> None:
+    """Run ``build_relationships()`` against this database: the levels map and step 2d (the link compiler, every kind)
+    for real, the batched steps not sent (so no ``Sector`` node is created); *ok* is the build's expected result."""
 
     def batched(client, label, outer, inner, stats, key, *args, **kwargs):
-        if label not in steps and REMOVAL_STEP.get(label) not in steps:
-            stats[key] = 0
-            return True
-        ran.append(label)
-        return real(client, label, outer, inner, stats, key, *args, **kwargs)
+        stats[key] = 0
+        return True
 
     with monkeypatch.context() as m:
         m.setattr(br, "_safe_run_batched", batched)
         m.setattr(br, "Neo4jClient", _client)
         m.setattr(br, "query_pause", lambda: None)
         assert br.build_relationships() is ok
-    assert [s for s in ran if s not in REMOVAL_STEP] == [s for s in TECHNIQUE_STEPS if s in steps]
-    return ran
+
+
+def _claims(
+    client,
+    label: str,
+    name: str,
+    claims: Sequence[Dict[str, Any]],
+    *,
+    tlp: str = "white",
+    event: str = "41",
+    n: int = 1,
+) -> None:
+    """A curated package (source ``coreideas``) states *claims* of the node: the sync's own claim rows and facts,
+    written as facts on the node's curated edges. *n* tells the package attributes apart."""
+    import run_misp_to_neo4j as sync
+
+    key = f"55555555-5555-4555-8555-{n:012d}"
+    rows = sync._curated_claim_rows(list(claims), label, {"name": name}, "coreideas", event, tlp=tlp)
+    item = {"type": {"ThreatActor": "actor", "Malware": "malware"}[label], "name": name, "misp_attribute_id": key}
+    out = client.merge_curated_claim_facts([{"a": key, **sync._curated_claim_facts(item, rows)}])
+    assert (out["attributes_written"], out["claims_subject_missing"]) == (1, 0), out
+
+
+def _tag(raw_driver, tid: str, *, feed: str = "misp", tlp: str = "white", event: str = "61", ref: str = "") -> None:
+    """The actor's own attribute of *feed* (of the pulse *ref*, when one is given) carries a technique tag: the fact the
+    sync parses from it, on the actor's edge to the feed, without the attribute's record. The sync parses no such fact
+    from a malware's attribute, so a tag states ``EMPLOYS_TECHNIQUE`` links only."""
+    from unittest.mock import MagicMock
+
+    import link_records
+    import run_misp_to_neo4j
+    from source_registry import get_source
+
+    pulse = ref.partition(":")[2]
+    tags = [get_source(feed).misp_tag, f"tlp:{tlp}", "confidence:low"]
+    tags.append(f'misp-galaxy:mitre-attack-pattern="Tagged technique - {tid}"')
+    attribute = {
+        "type": "threat-actor",
+        "value": "itactor",
+        "uuid": f"66666666-6666-4666-8666-{int(event):012d}",
+        "category": "Attribution",
+        "comment": f'MITRE_USES_TECHNIQUES:{{"pid": "{pulse}"}}' if pulse else "",
+        "Tag": [{"name": name} for name in tags],
+    }
+    sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
+    item, _rows = sync.parse_attribute(attribute, {"id": event, "info": "EdgeGuard-it-2026-11-30", "Tag": []})
+    (fact,) = item["facts"]
+    assert (fact["t"], fact["k"], fact["f"], fact["l"], fact["e"]) == ("EMPLOYS_TECHNIQUE", tid, feed, tlp, event)
+    assert (fact["r"], fact["m"], fact["c"]) == ([ref] if ref else [], "misp_attribute_tag", 0.3)
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (x:ThreatActor:{LABEL} {{name: 'itactor'}}), (s:Source:{LABEL} {{source_id: $feed}}) "
+            "MERGE (x)-[e:SOURCED_FROM]->(s) SET e.edgeguard_managed = true, e.source_refs = coalesce(e.source_refs, []), "
+            "e.misp_event_ids = coalesce(e.misp_event_ids, []), e.link_facts = coalesce(e.link_facts, []) + [$fact]",
+            feed=feed,
+            fact=link_records.fact_entry(fact),
+        ).consume()
 
 
 def _one(raw_driver, pattern: str, **params: Any) -> Dict[str, Any]:
@@ -246,8 +282,11 @@ def _sync(client):
     return sync
 
 
-def _settle(client):
+def _settle(client, deleted: Sequence[str] = ()):
+    """The sync's settle. *deleted*: the refs of the report nodes this run's reconcile deleted, which the run keeps in
+    memory (``_note_report_refs_relinked``), so that the settle visits the links that cite them."""
     sync = _sync(client)
+    sync._note_report_refs_relinked(deleted)
     sync._settle_link_tlp()
     assert sync.stats["link_tlp_errors"] == 0
     return sync.stats
@@ -442,20 +481,20 @@ def test_an_amber_attack_assertion_never_relabels_an_open_otx_link(client, raw_d
 
 
 def test_the_cited_ids_of_a_link_with_other_assertions(client, raw_driver, monkeypatch):
-    """L2-6 on a link that is not OTX-only: the stored ids plus the open reports' ids; the first open assertion on a
-    link that had none replaces them (the open-view rule). Step 6 keeps one id per row of a node's
-    ``uses_techniques`` (two rows, a revoked id and its successor, reach one link)."""
+    """L2-6: a link's cited ids are those its open assertions name, all of them; the restricted ones' when it has no open
+    one. The ATT&CK list and each report add their own (two ids of one list, a revoked id and its successor, reach one
+    link)."""
     _reports(client, raw_driver, [W, W3])
-    # An amber curated claim with its own cited id, then a white report: the report replaces the closed claim's id.
-    claim = dict(_claim_row("amber"), to_key={"mitre_id": "T1566"}, cited_ids=["T9999"])
-    assert client.create_misp_relationships_batch([claim], link_levels={}).failed == 0
-    assert _one(raw_driver, ACT_TECH, tid="T1566")["cited_ids"] == ["T9999"]
-    _state(raw_driver, W, "T1566", actor=True, cited=["T1001"])
+    # An amber curated claim names a revoked id, then a white report states the pair by another one.
+    _claims(client, "ThreatActor", "itactor", [{"p": "uses_technique", "o": "T1562.001", "id": "claim-1"}], tlp="amber")
+    _build(monkeypatch)
+    assert _one(raw_driver, ACT_TECH, tid="T1685")["cited_ids"] == ["T1562.001"]
+    _state(raw_driver, W, "T1685", actor=True, cited=["T1001"])
     # ATT&CK gives the malware the revoked id and its successor; a white report states the successor with its own id.
     _attack(raw_driver, f"(x:Malware:{LABEL} {{name: 'itmalware'}})", ["T1562.001", "T1685"], "mitre_attck:S0001")
     _state(raw_driver, W3, "T1685", cited=["T1562.002"])
     _build(monkeypatch)
-    r = _one(raw_driver, ACT_TECH, tid="T1566")
+    r = _one(raw_driver, ACT_TECH, tid="T1685")
     assert (r["cited_ids"], r["sources"], r["claim_tlps"]) == (
         ["T1001"],
         ["alienvault_otx"],
@@ -469,25 +508,7 @@ def test_the_cited_ids_of_a_link_with_other_assertions(client, raw_driver, monke
 # --------------------------------------------------------------------------- L2-T14: the levels of the ATT&CK part
 
 
-def _claim_row(tlp: str) -> Dict[str, Any]:
-    from source_registry import curated_label_for, format_source_ref
-
-    return {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "itactor"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1059"},
-        "confidence": 0.85,
-        "match_type": curated_label_for("coreideas"),
-        "source": "coreideas",
-        "source_refs": [format_source_ref("coreideas", "claim-1")],
-        "misp_event_id": "41",
-        "exact_names": True,
-        "tlp": tlp,
-        "kind": "C",
-        "cited_ids": [],
-    }
+CLAIM = {"p": "uses_technique", "o": "T1059", "id": "claim-1"}
 
 
 def test_the_attack_part_takes_its_edge_level(client, raw_driver, monkeypatch):
@@ -495,18 +516,14 @@ def test_the_attack_part_takes_its_edge_level(client, raw_driver, monkeypatch):
     a = f"(x:ThreatActor:{LABEL} {{name: 'itactor'}})"
     _attack(raw_driver, m, ["T1566"], "mitre_attck:S0001", "21", tlp="green")
     _attack(raw_driver, a, ["T1566", "T1059"], "mitre_attck:G0001", "22", tlp="green")
-    # An amber curated claim on the actor's T1059 link, written by the sync's curated template first.
-    written = client.create_misp_relationships_batch([_claim_row("amber")], link_levels={})
-    assert written.failed == 0
-    r = _one(raw_driver, ACT_TECH, tid="T1059")
-    assert (r["sources"], r["tlp"]) == ([], "amber")
+    # An amber curated claim states the actor's T1059 too.
+    _claims(client, "ThreatActor", "itactor", [CLAIM], tlp="amber")
     _build(monkeypatch)
     for pattern, params in ((MAL_TECH, {"name": "itmalware", "tid": "T1566"}), (ACT_TECH, {"tid": "T1566"})):
         r = _one(raw_driver, pattern, **params)
         assert (r["tlp"], r["attribute_tlp"], r["sources"]) == ("green", "green", ["mitre_attck"])
         assert r["match_type"] == "mitre_explicit"
-    # The ATT&CK write opens the amber-only curated link: its level is ATT&CK's (green), the claim stays apart, the
-    # label is ATT&CK's (the first open assertion sets it).
+    # The link is open through ATT&CK: its level is ATT&CK's (green), the claim stays apart, the label is ATT&CK's.
     r = _one(raw_driver, ACT_TECH, tid="T1059")
     assert (r.get("tlp"), r["attribute_tlp"], r["sources"]) == ("green", "green", ["mitre_attck"])
     assert r["restricted_refs"] == ["amber|coreideas:claim-1"] and r["claim_tlps"] == ["amber|coreideas:claim-1"]
@@ -516,9 +533,6 @@ def test_the_attack_part_takes_its_edge_level(client, raw_driver, monkeypatch):
         session.run(
             f"MATCH (:{LABEL})-[e:SOURCED_FROM]->(:Source {{source_id: 'mitre_attck'}}) SET e.tlp = 'white'"
         ).consume()
-        session.run(f"MATCH (:{LABEL})-[r:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE]->(:{LABEL}) DELETE r").consume()
-    written = client.create_misp_relationships_batch([_claim_row("amber")], link_levels={})
-    assert written.failed == 0
     _build(monkeypatch)
     r = _one(raw_driver, ACT_TECH, tid="T1059")
     assert (r.get("tlp"), r["attribute_tlp"]) == (None, "white")
@@ -527,9 +541,9 @@ def test_the_attack_part_takes_its_edge_level(client, raw_driver, monkeypatch):
     assert _amber_refs_in_open_lists(raw_driver) == 0
 
 
-def test_an_attack_edge_without_a_level_counts_at_the_node_level(client, raw_driver, monkeypatch):
-    """L2-2: the F level is the node's ``mitre_attck`` ``SOURCED_FROM.tlp``, else the node's ``tlp`` (an edge written
-    before the edge carried a level); a node without an ATT&CK edge asserts ``mitre_attck`` at its own level."""
+def test_an_attack_edge_without_a_level_counts_as_amber(client, raw_driver, monkeypatch):
+    """A ``mitre_attck`` edge without records and without a level (written before the edges carried them) reads as amber,
+    whatever the node's level (0.2.4); a node that lists techniques and has no ATT&CK edge states nothing."""
     m = f"(x:Malware:{LABEL} {{name: 'itmalware'}})"
     _attack(raw_driver, m, ["T1566"], "mitre_attck:S0001", "21", tlp=None)
     with raw_driver.session() as session:
@@ -537,10 +551,8 @@ def test_an_attack_edge_without_a_level_counts_at_the_node_level(client, raw_dri
         session.run(f"MATCH (x:Malware:{LABEL} {{name: 'itmalware2'}}) SET x.uses_techniques = ['T1566']").consume()
     _build(monkeypatch)
     r = _one(raw_driver, MAL_TECH, name="itmalware", tid="T1566")
-    assert (r["tlp"], r["attribute_tlp"], r["source_refs"]) == ("green", "green", ["mitre_attck:S0001"])
-    r = _one(raw_driver, MAL_TECH, name="itmalware2", tid="T1566")
-    assert (r["sources"], r["source_refs"], r["misp_event_ids"]) == (["mitre_attck"], [], [])
-    assert (r.get("tlp"), r["attribute_tlp"], r["match_type"]) == (None, "white", "mitre_explicit")
+    assert (r["sources"], r["restricted_refs"], r["tlp"]) == ([], ["amber|mitre_attck:S0001"], "amber")
+    assert rel_props(raw_driver, MAL_TECH, name="itmalware2", tid="T1566") == []
 
 
 # --------------------------------------------------------------------------- L2-T16 / L2-T17: level changes
@@ -588,27 +600,13 @@ def test_a_level_change_moves_the_ref_both_ways_and_the_settler_and_the_build_ag
     assert _amber_refs_in_open_lists(raw_driver) == 0
     _build(monkeypatch)
     built = {name: _lists(_one(raw_driver, MAL_TECH, name=name, tid="T1566")) for name in before}
-    # The refs, the restricted entries, the sources and the level agree on every link.
-    for name in before:
-        for key in ("sources", "source_refs", "restricted_refs", "tlp"):
-            assert built[name][key] == settled[name][key], (name, key)
-    # The events do not, on a link left with open and restricted assertions: events carry no record, so the settler
-    # keeps every event in misp_event_ids and copies them all to restricted_event_ids (L1's settler); the build knows
-    # each report's event and narrows both lists.
-    assert (
-        settled["itmalware"]["misp_event_ids"] == settled["itmalware"]["restricted_event_ids"] == [EVENT[A], EVENT[W]]
-    )
-    assert (built["itmalware"]["misp_event_ids"], built["itmalware"]["restricted_event_ids"]) == (
-        [EVENT[A]],
-        [EVENT[W]],
-    )
-    assert settled["itmalware2"]["misp_event_ids"] == [EVENT[A], EVENT[W], "22"]
-    # On the mixed link the build replaces only the OTX events: the ATT&CK event the settler copied to the restricted
-    # list stays there (events carry no record; the hidden list over-includes, the open list does not).
-    assert (built["itmalware2"]["misp_event_ids"], built["itmalware2"]["restricted_event_ids"]) == (
-        [EVENT[A], "22"],
-        [EVENT[W], "22"],
-    )
+    assert built == settled, "every list and the level agree"
+    # Each event is with the report or the ATT&CK record that gives it, on both sides.
+    for name, own in (("itmalware", []), ("itmalware2", ["22"])):
+        assert (built[name]["misp_event_ids"], built[name]["restricted_event_ids"]) == (
+            [EVENT[A], *own],
+            [EVENT[W]],
+        ), name
     assert _amber_refs_in_open_lists(raw_driver) == 0
     # The next build changes nothing.
     _build(monkeypatch)
@@ -631,8 +629,7 @@ def test_a_level_change_moves_the_ref_both_ways_and_the_settler_and_the_build_ag
 
 def test_a_report_that_stops_stating_the_pair_leaves_the_link(client, raw_driver, monkeypatch):
     """A revision drops the malware from W's record (its REPORTS_MALWARE goes); W2 still states the pair: the link
-    stays, narrowed to W2, and W's ref and event leave it (W's event is on no edge of the node any more). The removal
-    of a link no report states is build spec L2-5."""
+    stays, narrowed to W2, and W's ref and event leave it."""
     _reports(client, raw_driver, [W, W2])
     _state(raw_driver, W, "T1566", cited=["T1001"])
     _state(raw_driver, W2, "T1566", cited=["T1002"])
@@ -761,33 +758,10 @@ def test_the_build_logs_hold_no_title_description_or_name(client, raw_driver, mo
         _build(monkeypatch)
     assert MARKER_NAME not in caplog.text and MARKER_TEXT not in caplog.text
     assert "[LINK-TLP] levels map: 1 report ref(s) above white; 0 ref(s) without a report node" in caplog.text
-    assert (
-        "[OTX-TECHNIQUE-LINKS] IMPLEMENTS_TECHNIQUE: 2 pairs from 2 reports; 2 created; 1 with restricted refs; "
-        "0 removed; 0 stripped; 0 nodes held"
-    ) in caplog.text
-    assert (
-        "[OTX-TECHNIQUE-LINKS] EMPLOYS_TECHNIQUE: 1 pairs from 1 reports; 1 created; 1 with restricted refs"
-        in caplog.text
-    )
+    for kind, pairs in (
+        ("IMPLEMENTS_TECHNIQUE:Malware->Technique", 2),
+        ("EMPLOYS_TECHNIQUE:ThreatActor->Technique", 1),
+    ):
+        assert f"[LINK-COMPILE] {kind} build: 1 nodes; {pairs} pairs; {pairs} written; 0 unchanged" in caplog.text
     r = _one(raw_driver, MAL_TECH, name=MARKER_NAME, tid="T1566")
     assert r["restricted_refs"] == [f"amber|{A}"] and r["source_refs"] == [W] and r.get("tlp") is None
-
-
-# --------------------------------------------------------------------------- the statements inside apoc
-
-
-def test_every_statement_plans_on_neo4j(client, raw_driver):
-    """EXPLAIN of each statement of the four steps as Neo4j plans it (the inner statements also run inside
-    ``apoc.periodic.iterate`` in every test above, through the build's own ``_safe_run_batched``)."""
-    for label in ("ThreatActor", "Malware"):
-        var = "a" if label == "ThreatActor" else "m"
-        statements = (
-            (br._reported_technique_outer(label), {}),
-            (br._reported_technique_inner(label), {"n": None, "link_levels": {}}),
-            (br._attack_technique_inner(label), {var: None, "link_levels": {}, "revoked": {}}),
-            (br._reported_technique_summary(label), {}),
-            (br._reported_technique_skip(label), {}),
-        )
-        for statement, params in statements:
-            with raw_driver.session() as session:
-                session.run("EXPLAIN " + statement, params).consume()

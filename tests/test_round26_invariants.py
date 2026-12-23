@@ -404,22 +404,21 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
     br = importlib.import_module("build_relationships")
     src = inspect.getsource(br.build_relationships)
 
-    # 2026-11-02: step 2 keeps its slot and number and runs no query (no writer produces
-    # Malware.attributed_to), so 19 batched calls make the 20 numbered steps. 2026-11-30: steps 5b and 6b run their
-    # upsert and their removal in ``_reported_technique_step``, one call each.
-    # 2026-12-19 (S2c): steps 2d, 9 and 9b are the link compiler's (compiled at step 2d's slot by
-    # ``_compile_kinds_step``, each failed kind counting one failure), and since 2026-12-23 steps 1, 1b and 10: 13
-    # batched calls and 6 kinds.
+    # Step 2 keeps its slot and number and runs no query (no writer produces Malware.attributed_to). Steps 1, 1b, 2d, 5,
+    # 5b, 6, 6b, 9, 9b and 10 are the link compiler's (compiled at step 2d's slot by ``_compile_kinds_step``, each failed
+    # kind counting one failure): 9 batched calls and 8 kinds. The denominator stays the 20 numbered steps, which the
+    # failures can never exceed.
     import link_tlp
 
     assert src.count("_compile_kinds_step(client, link_levels, stats)") == 1
-    call_count = src.count("_safe_run_batched(") + src.count("_reported_technique_step(") + len(link_tlp.COMPILED_KINDS)
-    assert call_count == 19, (
-        f"expected 13 _safe_run_batched calls in build_relationships() (2b, 2c, 3a, 3b, 5, 5b, 6, "
-        f"6b, 7a, 7b, 7c, 7d, 8; step 2 runs no query) and 6 compiled kinds; "
-        f"got {call_count}. If you added/removed a link query, also update the denominators below."
+    batched, kinds = src.count("_safe_run_batched("), len(link_tlp.COMPILED_KINDS)
+    assert (batched, kinds) == (9, 8), (
+        "expected 9 _safe_run_batched calls in build_relationships() (2b, 2c, 3a, 3b, 7a, 7b, 7c, 7d, 8; step 2 runs no "
+        f"query) and 8 compiled kinds; got {batched} and {kinds}. If you added/removed a link query, also check the "
+        "denominators below."
     )
-    steps = call_count + 1
+    steps = 20
+    assert batched + kinds <= steps, "failures=N/20 must stay a valid fraction"
     assert "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP]" in src, "step 2 keeps its slot"
     assert f"failures=%d/{steps}" in src, (
         f"[BUILD_RELATIONSHIPS SUMMARY] format must use /{steps} denominator (not a stale number)"

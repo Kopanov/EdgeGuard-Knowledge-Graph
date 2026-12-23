@@ -246,20 +246,15 @@ class TestLevelsMap:
         for query in link_tlp.MISSING_REFS_QUERIES.values():
             assert "NOT n:ThreatReport AND NOT n:VulnerabilityAdvisory" in query
 
-    def test_the_otx_missing_refs_include_those_the_technique_links_cite(self):
-        # 2026-11-30 (L2): steps 5b and 6b cite the reports that state a pair, whose refs need not be on any
-        # SOURCED_FROM edge; a deleted record that only such a link cites still counts as missing (amber).
+    def test_the_missing_refs_of_every_feed_are_read_alike(self):
+        # 2026-12-23 (S3-11): no part of its own for OTX (it read the refs the technique links cite); a ref only a
+        # link cites is no input. Three parts per feed (the next test).
+        for feed, query in link_tlp.MISSING_REFS_QUERIES.items():
+            assert query.count(" UNION ") == 2 and query.startswith("CALL () { MATCH (:Source"), feed
+            assert "TECHNIQUE" not in query and "restricted_refs" not in query
+            assert f'WITH DISTINCT ref WHERE ref STARTS WITH "{feed}:" ' in query
         otx = link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]
-        assert "'" not in otx
-        for rel, start in (("EMPLOYS_TECHNIQUE", "ThreatActor"), ("IMPLEMENTS_TECHNIQUE", "Malware")):
-            assert f"MATCH (:{start})-[r:{rel}]->(:Technique) WHERE r.edgeguard_managed = true " in otx
-        # 2026-12-19 (S2a, S2-7): two more parts per feed, the record entries' and the R facts' refs.
-        assert otx.count(" UNION ") == 4 and otx.startswith("CALL () { MATCH (:Source")
-        assert "[_mr_e IN CASE WHEN r.restricted_refs IS NULL THEN []" in otx
-        assert 'WITH DISTINCT ref WHERE ref STARTS WITH "alienvault_otx:" ' in otx
         assert "NOT EXISTS { MATCH (:ThreatReport {record_ref: ref}) }" in otx
-        cisa = link_tlp.MISSING_REFS_QUERIES["cisa_ics"]
-        assert cisa.count(" UNION ") == 2 and "TECHNIQUE" not in cisa
 
     def test_the_missing_refs_come_from_every_input_on_the_feeds_edges(self):
         # 2026-12-19 (S2a, build spec S2-7, GAP-11): beside the edge's source_refs, the record entries' r and the R
@@ -290,20 +285,6 @@ class TestLevelsMap:
         types = link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES
         return sorted({t for t in types if re.search(rf"[:|]{t}\b", query)})
 
-    def test_s2_t15_no_statement_of_the_levels_map_reads_a_feed_link_but_the_technique_part(self):
-        # 2026-12-19 (S2a, S2-T15): the levels map reads its inputs only. The one exception, until slice S3 compiles
-        # the technique kinds (S3-11), is the OTX part over the links of steps 5b and 6b (_link_cited_refs).
-        technique = {kind[0] for kind in link_tlp.OTX_TECHNIQUE_KINDS.values()}
-        technique_parts = {link_tlp._link_cited_refs(kind) for kind in link_tlp.OTX_TECHNIQUE_KINDS.values()}
-        for query in self._levels_map_statements():
-            rest = query
-            for part in technique_parts:
-                rest = rest.replace(part, "")
-            assert self._link_types_read(rest) == [], query
-            assert set(self._link_types_read(query)) <= technique
-        assert self._link_types_read(link_tlp.MISSING_REFS_QUERIES["alienvault_otx"]) == sorted(technique)
-
-    @pytest.mark.xfail(strict=True, reason="S3-11 removes the technique-link part of the levels map (build spec S2-7)")
     def test_s2_t15_no_statement_of_the_levels_map_reads_a_feed_link(self):
         for query in self._levels_map_statements():
             assert self._link_types_read(query) == [], query
@@ -438,15 +419,8 @@ _SYNC_ROWS = [
         "to_type": "Technique",
         "to_key": {"mitre_id": "T1"},
     }
-    for t, k in (("ThreatActor", {"name": "a"}), ("Campaign", {"name": "c"}))
+    for t, k in (("Campaign", {"name": "c"}),)
 ] + [
-    {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
     {
         "rel_type": "TARGETS",
         "from_type": "Indicator",
@@ -504,6 +478,20 @@ _COMPILED_ROWS = [
         "rel_type": "SUBTECHNIQUE_OF",
         "from_type": "Technique",
         "from_key": {"mitre_id": "T1.001"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1"},
+    },
+    {
+        "rel_type": "EMPLOYS_TECHNIQUE",
+        "from_type": "ThreatActor",
+        "from_key": {"name": "a"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1"},
+    },
+    {
+        "rel_type": "IMPLEMENTS_TECHNIQUE",
+        "from_type": "Malware",
+        "from_key": {"name": "m"},
         "to_type": "Technique",
         "to_key": {"mitre_id": "T1"},
     },
@@ -568,7 +556,9 @@ class TestEveryTemplateWritesTheLevels:
         )
         written, captured = _capture(_SYNC_ROWS + curated, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        assert len(captured) == 14, "8 feed statements (AFFECTS and EXPLOITS run twice) and 6 curated"
+        # 2026-12-23: 6 feed statements (a campaign's technique, TARGETS, AFFECTS and EXPLOITS twice each) and 4 curated
+        # (a technique claim is a fact only)
+        assert len(captured) == 10
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -588,7 +578,7 @@ class TestEveryTemplateWritesTheLevels:
 
     def test_a_curated_group_row_is_c_whatever_it_states(self):
         rows = _curated_claim_rows(
-            [{"p": "uses_malware", "o": "m", "id": "b"}, {"p": "uses_technique", "o": "T1", "id": "a"}],
+            [{"p": "uses_malware", "o": "m", "id": "b"}, {"p": "uses_tool", "o": "S1", "id": "a"}],
             "ThreatActor",
             {"name": "a"},
             "coreideas",
@@ -603,7 +593,7 @@ class TestEveryTemplateWritesTheLevels:
             assert {row["kind"] for row in sent} == {"C"}
 
     def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
-        rows = [dict(_SYNC_ROWS[4], source="threatfox", source_refs=["threatfox:1"])]
+        rows = [dict(_SYNC_ROWS[2], source="threatfox", source_refs=["threatfox:1"])]
         _, captured = _capture(rows)
         assert captured[0][1][0]["tlp"] == "white" and captured[0][1][0]["kind"] == "F"
         _, captured = _capture([dict(rows[0], tlp="tlp:ex")])
@@ -1029,11 +1019,13 @@ class TestSettlerStatements:
             assert rp.settle_write_statement(rel_type).endswith("SET r.tlp = _st_tlp")
 
     def test_the_report_join_follows_the_end_labels_of_each_kind(self):
-        write = rp.settle_write_statement("EMPLOYS_TECHNIQUE")
-        assert "WHEN s:ThreatActor AND t:Technique THEN" in write
-        assert "REPORTS_ACTOR" in write and "REPORTS_TECHNIQUE" in write
-        read = rp.settle_visit_query("EMPLOYS_TECHNIQUE")
-        assert "WHEN s:ThreatActor AND t:Technique THEN" in read and "sum(0) AS unjoined" not in read
+        write = rp.settle_write_statement("USES_TECHNIQUE")
+        assert "WHEN s:Indicator AND t:Technique THEN" in write
+        assert "REPORTS_INDICATOR" in write and "REPORTS_TECHNIQUE" in write
+        read = rp.settle_visit_query("USES_TECHNIQUE")
+        assert "WHEN s:Indicator AND t:Technique THEN" in read and "sum(0) AS unjoined" not in read
+        # 2026-12-23: the technique links of actors and malware are compiled; the rest of the type has no report join
+        assert "REPORTS_" not in rp.settle_write_statement("EMPLOYS_TECHNIQUE")
         assert "sum(0) AS unjoined" in rp.settle_visit_query("TARGETS")
         assert "REPORTS_" not in rp.settle_write_statement("TARGETS")
 
@@ -1047,8 +1039,10 @@ class TestSettlerStatements:
             ("IN_TACTIC", "Technique", "Tactic"),
             ("SUBTECHNIQUE_OF", "Technique", "Technique"),
             ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
+            ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
+            ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
         )
-        for rel_type in ("INDICATES", "ATTRIBUTED_TO"):
+        for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
             assert "AND NOT (" in read and rp.settle_skips_compiled(rel_type) in read
             write = rp.settle_write_statement(rel_type)
@@ -1056,7 +1050,8 @@ class TestSettlerStatements:
         assert "NOT ((s:Malware AND t:ThreatActor))" in rp.settle_visit_query("ATTRIBUTED_TO")
         assert "(s:Indicator AND t:Malware)" in rp.settle_skips_compiled("INDICATES")
         assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
-        assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "true"
+        assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "NOT ((s:ThreatActor AND t:Technique))"
+        assert rp.settle_skips_compiled("USES_TECHNIQUE") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
     def test_a_type_must_be_a_plain_identifier(self, bad):
@@ -1520,13 +1515,13 @@ class TestTheDocsAndTheReviewRule:
                 "a link the sync writes from feed records or curated claims carries the least level of its assertions"
                 in text.lower()
             ), path
-            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; 2026-12-23: so do the link
-            # compiler's kinds, each named by its type; the remaining build steps not yet.
+            # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; the remaining build steps
+            # not yet.
             assert "The remaining links the relationship build derives set no level of their own yet" in text, path
             (compiled,) = re.findall(r"So do the links of the link compiler's kinds \((.*?)\)\.", text)
             for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
                 assert f"`{rel_type}`" in compiled, (path, rel_type)
-            assert "The technique links of build steps 5, 5b, 6 and 6b" in text, path
+            assert "build steps 5, 5b, 6 and 6b" not in text, path
         interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
         assert (
             "takes the least restrictive `r.tlp` of the relationships it replaces when those are built from" in interop

@@ -44,10 +44,9 @@ TYPE_ERROR = "Neo.ClientError.Statement.TypeError"  # terminal
 INDICATOR_BATCH = "MERGE (n:Indicator"
 MALWARE_MERGE = "MERGE (n:Malware"
 SOURCED_FROM_UPSERT = "MERGE (n)-[r:SOURCED_FROM]->(s)"
-# 2026-12-19 (S2c): the batch writer has no ATTRIBUTED_TO or INDICATES group any more (the link compiler writes those
-# links); two of its other groups, in the order it runs them, take their place.
-FIRST_GROUP = "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)"
-LAST_GROUP = "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"
+# Two groups of the batch writer, in the order it runs them (the links of the link compiler's kinds have no group).
+FIRST_GROUP = "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"
+LAST_GROUP = "MERGE (i)-[r:TARGETS]->(s)"
 
 
 @pytest.fixture(autouse=True)
@@ -85,14 +84,14 @@ def _indicators(n: int = 3):
 
 
 def _relationships():
-    """Two actor EMPLOYS_TECHNIQUE rows, then one malware IMPLEMENTS_TECHNIQUE row: two groups, run in that order."""
+    """Two campaign EMPLOYS_TECHNIQUE rows, then one indicator TARGETS row: two groups, run in that order."""
     return [
-        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "wizard spider"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "otx_pulse"},
-        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "ThreatActor", "from_key": {"name": "ta542"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1566"}, "match_type": "otx_pulse"},
-        {"rel_type": "IMPLEMENTS_TECHNIQUE", "from_type": "Malware", "from_key": {"name": "trickbot"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "otx_pulse"},
+        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation one"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "misp_attribute_tag"},
+        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation two"},
+         "to_type": "Technique", "to_key": {"mitre_id": "T1566"}, "match_type": "misp_attribute_tag"},
+        {"rel_type": "TARGETS", "from_type": "Indicator", "from_key": {"value": "203.0.113.1", "indicator_type": "ipv4"},
+         "to_type": "Sector", "to_key": {"name": "energy"}, "match_type": "zone_classification"},
     ]  # fmt: skip
 
 
@@ -483,7 +482,7 @@ class TestRelationshipGroups:
         assert (int(result), result.failed) == (1, 2), "the two rows of the first group failed, the second was written"
         assert count(server.committed, LAST_GROUP) == 1
         (line,) = [r.getMessage() for r in caplog.records if "[BATCH-PERMANENT-FAILURE]" in r.getMessage()]
-        assert "EMPLOYS_TECHNIQUE_actor (2 rows)" in line
+        assert "EMPLOYS_TECHNIQUE_campaign (2 rows)" in line
 
     def test_a_terminal_error_on_the_last_group_is_counted(self, bolt):
         server, client = bolt(fail(LAST_GROUP, TYPE_ERROR))

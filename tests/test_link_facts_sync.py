@@ -340,7 +340,8 @@ class TestCuratedClaimFacts:
             ]
         )
         assert "records" not in item and "facts" not in item, "a curated subject writes no node and no record"
-        assert {r["source"] for r in rows if r.get("kind") == "C"} == {CURATED, CURATED_2}
+        # 2026-12-23: a technique claim is a fact only (the link compiler writes its link); the other claims keep a row
+        assert [(r["rel_type"], r["source"]) for r in rows if r.get("kind") == "C"] == [("USES_MALWARE", CURATED_2)]
 
     def test_a_claim_s_object_is_named_as_its_node_is_keyed(self, sync):
         item, _rows = self._item(sync, [{"p": "uses_malware", "o": "Family One", "id": "c1"}])
@@ -348,11 +349,9 @@ class TestCuratedClaimFacts:
 
     def test_the_claim_level_is_the_strictest_tag_of_attribute_and_event(self, sync):
         # review finding 22: the first tag found (the attribute's white) used to be the level
-        item, rows = self._item(
-            sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}], ("tlp:white",), ("tlp:amber",)
-        )
-        (fact,) = item["curated_facts"]["facts"]
-        assert fact["l"] == "amber"
+        claims = [{"p": "uses_technique", "o": "T1001", "id": "c1"}, {"p": "uses_malware", "o": "m", "id": "c2"}]
+        item, rows = self._item(sync, claims, ("tlp:white",), ("tlp:amber",))
+        assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber", "amber"]
         assert [r["tlp"] for r in rows if r.get("kind") == "C"] == ["amber"], "the L1 curated link row takes it too"
         assert rm._curated_claims_tlp([{"name": "tlp:amber"}], {"Tag": [{"name": "tlp:green"}]}) == "amber"
         assert rm._curated_claims_tlp([], {"Tag": []}) == rm._extract_tlp_tag([])
@@ -361,7 +360,7 @@ class TestCuratedClaimFacts:
         item, rows = self._item(
             sync,
             [
-                {"p": "uses_technique", "o": "T1595", "src": "other_intel", "id": "o1"},
+                {"p": "uses_malware", "o": "family-one", "src": "other_intel", "id": "o1"},
                 {"p": "uses_technique", "o": "T1001"},
             ],
         )
@@ -390,6 +389,17 @@ class TestCuratedClaimFacts:
         assert sync.stats["curated_claims_subject_missing"] == 1
         (line,) = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
         assert line.levelno == logging.INFO
+
+    def test_facts_that_were_not_written_are_counted_at_warning(self, sync, caplog):
+        item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
+        sync.neo4j.merge_curated_claim_facts.return_value = {"attributes_failed": 1}
+        with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+            for _ in range(2):
+                assert sync.sync_to_neo4j([item]) == (0, 0, [])
+        assert sync.stats["curated_facts_failed"] == 2, "the counts of the events of a run add up"
+        lines = [r for r in caplog.records if "[CURATED-FACTS]" in r.getMessage()]
+        assert [r.levelno for r in lines] == [logging.WARNING] * 2
+        assert "example group 7" not in caplog.text.lower(), "the subject's name is never logged"
 
     def test_sync_to_neo4j_writes_the_curated_facts_and_merges_no_node(self, sync):
         item, _rows = self._item(sync, [{"p": "uses_technique", "o": "T1001", "id": "c1"}])
@@ -475,6 +485,7 @@ class TestFactCounters:
             "curated_claims_subject_missing",
             "tool_sector_tag_rows_dropped",
             "curated_source_items_skipped",
+            "curated_facts_failed",
             "curated_events_reread",
             "curated_reread_incomplete",
         ):

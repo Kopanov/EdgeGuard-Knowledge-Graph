@@ -55,7 +55,6 @@ class _Client:
                 "reports": [],
                 "pulses": [],
                 "indicators": 0,
-                **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
                 **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0),  # 2026-11-30: step 1c's counts
             }
         ]
@@ -153,7 +152,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 13  # steps 1, 1b, 2d, 9, 9b and 10 are the link compiler's
+    assert len(sent) == 9  # steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b and 10 are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -163,11 +162,9 @@ def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     assert found == {}
 
 
-# 2026-11-30 (build spec L2-3): steps 5b and 6b read the report links, which already end at the successor of a
-# revoked id; their ``[SKIP]`` count is the reports' ``unresolved_techniques`` (``tests/test_otx_technique_links.py``).
+# 2026-12-23: the technique links of an actor, a malware and a tool are the link compiler's; step 8 is the one step that
+# translates a cited id.
 TECHNIQUE_SKIPS = {
-    "ThreatActor → Technique (ATT&CK explicit)": ("a.uses_techniques", "tid"),
-    "Malware → Technique (MITRE explicit)": ("m.uses_techniques", "tid"),
     "Indicator → Technique (attack_ids)": ("i.attack_ids", "tech_id"),
 }
 
@@ -189,11 +186,7 @@ def test_the_link_statements_record_the_cited_id(monkeypatch):
         assert f"UNWIND {prop} AS _cited WITH " in inners[label], label
         assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}, " in inners[label], label
         assert f"MATCH (t:Technique {{mitre_id: {var}}})" in inners[label], label
-        if label.endswith("explicit)"):
-            # 2026-11-30 (build spec L2-2): steps 5 and 6 keep the cited id under the open-view rule
-            assert f"CASE WHEN {var} = _cited THEN [] ELSE [toString(_cited)] END" in inners[label], label
-        else:
-            assert f"r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids" in inners[label], label
+        assert f"r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids" in inners[label], label
 
 
 # --------------------------------------------------------------------------- step 2
@@ -281,7 +274,7 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 # build_relationships.log): label, outer rows, relationships created. Left out: step 2 ("Malware →
 # ThreatActor", 0 rows, 0 created), which runs no query now, and step 2d's removal and trim (0 rows, 0
 # created each), which ran only when pulses named several actors and the reference was loaded. Since 2026-12-19
-# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b and 10 (the lines marked), are the link compiler's; the
+# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b, 5, 5b, 6, 6b and 10 (the lines marked), are the link compiler's; the
 # client here has no strict reads, so the build leaves them out and the summary adds up the other steps.
 OK_LINES_730_DAY = [
     ("Technique → Tactic", 824, 1024),  # compiled
@@ -291,10 +284,10 @@ OK_LINES_730_DAY = [
     ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
     ("Indicator → Vulnerability (EXPLOITS)", 0, 0),
     ("Indicator → CVE (EXPLOITS)", 0, 0),
-    ("ThreatActor → Technique (ATT&CK explicit)", 177, 4854),
-    ("ThreatActor → Technique (reported)", 643, 13265),
-    ("Malware → Technique (MITRE explicit)", 752, 10895),
-    ("Malware → Technique (reported)", 2817, 63103),
+    ("ThreatActor → Technique (ATT&CK explicit)", 177, 4854),  # compiled
+    ("ThreatActor → Technique (reported)", 643, 13265),  # compiled
+    ("Malware → Technique (MITRE explicit)", 752, 10895),  # compiled
+    ("Malware → Technique (reported)", 2817, 63103),  # compiled
     ("Indicator -> Sector (TARGETS)", 274865, 0),
     ("Vulnerability/CVE -> Sector (AFFECTS)", 152530, 0),
     ("ThreatActor -> Sector (TARGETS)", 841, 477),
@@ -339,7 +332,6 @@ class _RunClient:
                 "reports": [],
                 "pulses": [],
                 "indicators": 0,
-                **dict.fromkeys(br._REMOVAL_COUNT_KEYS, 0),
                 **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0),  # 2026-11-30: step 1c's counts
             }
         ]
@@ -374,9 +366,9 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the six compiled steps (32,890 created, 97,739 rows) 1,660,760 and 566,948.
+    # total_edges=664687); without the ten compiled steps (125,007 created, 102,128 rows) 1,568,643 and 562,559.
     assert line.startswith(
-        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1660760 outer_rows=566948 failures=0/20 "
+        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1568643 outer_rows=562559 failures=0/20 "
     )
     assert "total_edges" not in line
     assert "indicator_uses_technique=130419/1565094" in line
@@ -425,14 +417,3 @@ def test_a_plain_dict_records_rows_only():
     stats: Dict[str, int] = {}
     br._safe_run_batched(_ApocClient(_apoc_row(824, 1024)), "1", "o", "i", stats, "in_tactic")
     assert stats == {"in_tactic": 824}
-
-
-def test_only_the_technique_removals_are_not_outer_rows_of_links():
-    """Removals and trims change existing links: listed in ``per_query``, left out of ``outer_rows``. Since 2026-12-19
-    (S2c) step 2d's removal and trim are gone (the link compiler's K5 deletes a stale link itself)."""
-    assert not [k for k in br._NOT_LINK_STEPS if k.startswith("attributed_to")]
-    stats = br._StepStats()
-    br._safe_run_batched(_ApocClient(_apoc_row(643, 13265)), "5b", "o", "i", stats, "employs_technique_reported")
-    removed = "employs_technique_otx_removed"
-    br._safe_run_batched(_ApocClient(_apoc_row(12, 0)), "5b removed", "o", "i", stats, removed)
-    assert br._summary_counts(stats) == (13265, 643, f"{removed}=12/0, employs_technique_reported=643/13265")

@@ -134,16 +134,21 @@ class TestParseAttribute:
         assert item["tag"] == "coreideas"
         assert item["description"] == "" and item["zone"] == [] and item["tlp"] == ""
         assert item["uses_techniques"] == [] and "reported_techniques" not in item  # 2026-11-30: rt is not read
-        curated = [r for r in rels if r.get("match_type") == "coreideas_curated"]
-        assert len(curated) == 1
-        assert curated[0]["source"] == "misp_galaxy", "the claim's own source survives _with_provenance"
-        assert curated[0]["source_refs"] == ["misp_galaxy:g1"]
+        # 2026-12-23: a technique claim is a fact only, under the claim's own source; the link compiler writes its link
+        assert rels == []
+        (fact,) = item["curated_facts"]["facts"]
+        assert (fact["t"], fact["k"], fact["f"], fact["r"]) == (
+            "EMPLOYS_TECHNIQUE",
+            "T1566",
+            "misp_galaxy",
+            ["misp_galaxy:g1"],
+        )
 
     def test_curated_malware_adds_no_types(self):
         comment = _claims_comment([{"p": "implements_technique", "o": "T1486"}])
         item, rels = _syncer().parse_attribute(_attr("malware-type", "lockbit", comment), self.EVENT)
         assert item["malware_types"] == [] and item["description"] == "" and item["zone"] == [] and item["tlp"] == ""
-        assert [r["rel_type"] for r in rels if r.get("match_type") == "coreideas_curated"] == ["IMPLEMENTS_TECHNIQUE"]
+        assert rels == [] and [f["t"] for f in item["curated_facts"]["facts"]] == ["IMPLEMENTS_TECHNIQUE"]
 
     def test_curated_items_are_never_merged_as_nodes(self):
         """MERGE would create a node the graph lacks; a package only names existing nodes."""
@@ -227,35 +232,26 @@ class TestWriter:
             assert all(r["kind"] == "C" for r in batch)
         assert by_merge["(a)-[r:EXPLOITS]->(c)"][0]["source_refs"] == ["coreideas:c"]
 
-    def test_curated_technique_claims_match_exact_names_only(self):
-        """Review finding on #179: the MISP-tag technique templates match aliases too, so a curated
-        claim must take its own exact-name template (aliases come from untrusted MISP tags)."""
+    def test_a_technique_claim_or_tag_of_an_actor_or_malware_has_no_template(self):
+        """2026-12-23: the link compiler writes these links from the facts (its generator matches the claim's subject by
+        the node that holds the fact, never by an alias); such a row reaches no statement."""
         rows = _curated_claim_rows(
             [{"p": "uses_technique", "o": "T1566", "id": "a"}], "ThreatActor", {"name": "APT29"}, "coreideas", "5"
         )
         rows += _curated_claim_rows(
             [{"p": "implements_technique", "o": "T1486", "id": "b"}], "Malware", {"name": "LockBit"}, "coreideas", "5"
         )
-        _, captured = _client_and_run(rows)
-        merges = {q.split("MERGE ")[1].split("\n")[0].strip(): (q, r) for q, r in captured}
-        assert set(merges) == {"(a)-[r:EMPLOYS_TECHNIQUE]->(t)", "(m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"}
-        for query, _batch in merges.values():
-            assert "aliases" not in query
-            assert "{name: row.actor}" in query or "{name: row.entity}" in query
-        assert merges["(a)-[r:EMPLOYS_TECHNIQUE]->(t)"][1][0]["actor"] == "apt29"
-        assert merges["(m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"][1][0]["entity"] == "lockbit"
-
-    def test_misp_tag_technique_rows_keep_the_alias_template(self):
-        rel = {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "Cozy Bear"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-            "match_type": "misp_attribute_tag",
-        }
-        _, captured = _client_and_run([rel])
-        assert len(captured) == 1 and "row.actor IN coalesce(a.aliases, [])" in captured[0][0]
+        rows.append(
+            {
+                "rel_type": "EMPLOYS_TECHNIQUE",
+                "from_type": "ThreatActor",
+                "from_key": {"name": "Cozy Bear"},
+                "to_type": "Technique",
+                "to_key": {"mitre_id": "T1566"},
+                "match_type": "misp_attribute_tag",
+            }
+        )
+        assert _client_and_run(rows)[1] == []
 
     def test_indicator_exploits_rows_keep_the_cve_tag_path(self):
         rel = {
@@ -277,7 +273,8 @@ def _client_and_run(rows):
 
 
 def _one_claim_of_each_kind():
-    """Rows for all six curated templates (actor and malware subjects)."""
+    """Rows for all four curated templates (actor and malware subjects), and the two technique claims, which have none
+    (the link compiler writes their links)."""
     actor = _curated_claim_rows(
         [
             {"p": "uses_technique", "o": "T1566", "id": "a"},
@@ -301,12 +298,13 @@ def _one_claim_of_each_kind():
 
 
 class TestCuratedClaimsNeverRelabel:
-    """Label takeover fix (2026-10): a curated claim writes its label and 0.85 only on a link it
-    creates; on an existing link (an OTX ``otx_pulse`` 0.6 link, say) it adds its provenance and
-    leaves ``match_type`` and ``confidence_score`` as they are. 2026-11-29: the rule is the open-view rule in mode
-    ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that has no open
-    assertion when it is the first open one. The behaviour is run on a real Neo4j in
-    ``tests/test_link_tlp_sync_neo4j.py``."""
+    """A curated claim the sync writes itself (every kind but the technique links, which the link compiler writes) sets
+    its label and 0.85 only on a link it creates; on a link another source states openly (ATT&CK's ``mitre_explicit``
+    one, say) it adds its provenance and leaves ``match_type`` and ``confidence_score`` as they are. The rule is the
+    open-view rule in mode ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that
+    has no open assertion when it is the first open one. The behaviour is run on a real Neo4j in
+    ``tests/test_link_tlp_sync_neo4j.py``
+    (``test_a_curated_claim_never_relabels_a_link_with_an_open_assertion``)."""
 
     CREATE = rp.open_view_set(
         "r", "row.match_type", "row.confidence", "create", cited="row.cited_ids", times=("imported_at",)
@@ -318,7 +316,7 @@ class TestCuratedClaimsNeverRelabel:
     def _curated_queries(self):
         _, captured = _client_and_run(_one_claim_of_each_kind())
         queries = {q.split("MERGE ")[1].split("\n")[0].strip(): q for q, _ in captured}
-        assert len(queries) == 6, sorted(queries)
+        assert len(queries) == 4, sorted(queries)
         return queries
 
     def test_every_curated_template_sets_its_label_in_create_mode(self):
@@ -345,8 +343,8 @@ class TestCuratedClaimsNeverRelabel:
         """Control: non-curated rows still move a link's label and confidence to stronger evidence."""
         rel = {
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
+            "from_type": "Campaign",
+            "from_key": {"name": "operation one"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1566"},
             "confidence": 0.8,
@@ -445,18 +443,21 @@ class TestImportScript:
 
     def test_sync_reads_the_event_it_builds(self, importer):
         """Round trip: the importer's attribute, parsed by the sync, yields the package's claims."""
-        attr = dict(importer.build_event(_package())["Event"]["Attribute"][0], uuid="u-1")
+        attr = dict(
+            importer.build_event(_package())["Event"]["Attribute"][0], uuid="11111111-2222-3333-4444-555555555555"
+        )
         event = {"id": "7", "info": "2026-10-20_EdgeGuard_CoreIdeas_package", "Tag": [{"name": "EdgeGuard"}]}
         item, rels = _syncer().parse_attribute(attr, event)
         assert item["tag"] == "coreideas"
-        assert [(r["rel_type"], r["to_key"], r["source_refs"]) for r in rels] == [
-            ("EMPLOYS_TECHNIQUE", {"mitre_id": "T1566"}, ["coreideas:c1"])
+        assert rels == [], "a technique claim is a fact only; the link compiler writes its link"
+        assert [(f["t"], f["k"], f["r"]) for f in item["curated_facts"]["facts"]] == [
+            ("EMPLOYS_TECHNIQUE", "T1566", ["coreideas:c1"])
         ]
 
     def test_sync_records_an_unregistered_claim_source_as_curated_other(self):
         """Defence in depth (2026-10): an event the importer refuses — written by hand or by an
         older importer — cannot put its source's name into ``r.sources`` / ``r.source_refs``."""
-        comment = _claims_comment([{"p": "uses_technique", "o": "T1566", "src": "partner_pkg", "id": "c1"}])
+        comment = _claims_comment([{"p": "uses_malware", "o": "emotet", "src": "partner_pkg", "id": "c1"}])
         attr = dict(
             _attr("threat-actor", "apt29", comment), Tag=[{"name": "source:partner_pkg"}, {"name": "tlp:amber"}]
         )
@@ -560,52 +561,43 @@ class TestClaimsThatDoNotAttach:
     ]
 
     def test_writer_counts_matched_rows_and_names_the_missing_ends(self):
-        """All six curated templates; three claims find both ends, five do not."""
+        """All four curated templates; two claims find both ends, four do not."""
 
         def rows(subject_type, name, *claims):
             return _curated_claim_rows(list(claims), subject_type, {"name": name}, "coreideas", "5")
 
         batch = (
-            rows("ThreatActor", "apt29", {"p": "uses_technique", "o": "T1566"})  # attaches: no lookup
-            + rows(
-                "ThreatActor", "apt29", {"p": "uses_malware", "o": "emotet"}, {"p": "uses_malware", "o": "ghostware"}
-            )
+            rows("ThreatActor", "apt29", {"p": "uses_malware", "o": "emotet"}, {"p": "uses_malware", "o": "ghostware"})
             + rows("ThreatActor", "apt-x", {"p": "uses_tool", "o": "S0002"})  # neither end exists
             + rows("ThreatActor", "apt29", {"p": "exploits", "o": "CVE-2099-0001"})
-            + rows("Malware", "emotet", {"p": "implements_technique", "o": "T1566"})
-            + rows(
-                "Malware",
-                "lockbit",
-                {"p": "implements_technique", "o": "T1486"},
-                {"p": "exploits", "o": "CVE-2017-11882"},
-            )
+            + rows("Malware", "emotet", {"p": "exploits", "o": "CVE-2021-44228"})  # attaches: no lookup
+            + rows("Malware", "lockbit", {"p": "exploits", "o": "CVE-2017-11882"})
         )
-        client, session = _graph_client(GRAPH)
+        client, session = _graph_client({**GRAPH, "CVE": {"CVE-2021-44228"}})
         result = client.create_misp_relationships_batch(batch, source_id="misp")
-        assert int(result) == 3, "only the claims whose two ends exist are written links"
-        assert (result.curated_sent, result.curated_matched, result.failed) == (8, 3, 0)
+        assert int(result) == 2, "only the claims whose two ends exist are written links"
+        assert (result.curated_sent, result.curated_matched, result.failed) == (6, 2, 0)
         assert sorted(result.curated_missing) == [
             "CVE 'CVE-2017-11882'",
             "CVE 'CVE-2099-0001'",
             "Malware 'ghostware'",
             "Malware 'lockbit'",
-            "Technique 'T1486'",
             "ThreatActor 'apt-x'",
             "Tool 'S0002'",
         ]
         merges = [q for q in session.queries if "MERGE" in q]
         lookups = [q for q in session.queries if "OPTIONAL MATCH" in q]
-        assert len(merges) == 6 and all("RETURN count(r) AS matched" in q for q in merges)
-        assert len(lookups) == 5, "the name lookup runs only for the batches that fell short"
+        assert len(merges) == 4 and all("RETURN count(r) AS matched" in q for q in merges)
+        assert len(lookups) == 4, "the name lookup runs only for the batches that fell short"
         assert not any("MERGE" in q or "SET " in q for q in lookups), "the lookup is read-only"
 
     def test_feed_rows_still_count_as_sent(self):
         """Control: the feed templates are unchanged — their rows count as written."""
         rel = {
-            # (2026-12-19, S2c: an actor technique row; INDICATES to Malware is the link compiler's)
+            # (a campaign's technique row; the technique links of an actor or a malware are the link compiler's)
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
+            "from_type": "Campaign",
+            "from_key": {"name": "operation one"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1059"},
             "confidence": 0.6,
@@ -698,15 +690,18 @@ class TestCuratedLinkTlp:
         assert event["Attribute"] and all({"name": "tlp:amber+strict"} in a["Tag"] for a in event["Attribute"])
 
     def test_sync_carries_the_attribute_tlp_into_the_claim_rows(self, importer):
-        attr = dict(importer.build_event(_package(tlp="red"))["Event"]["Attribute"][0], uuid="u-1")
+        attr = dict(
+            importer.build_event(_package(tlp="red"))["Event"]["Attribute"][0],
+            uuid="11111111-2222-3333-4444-555555555555",
+        )
         event = {"id": "7", "info": "2026-10-20_EdgeGuard_CoreIdeas_package", "Tag": [{"name": "EdgeGuard"}]}
         item, rels = _syncer().parse_attribute(attr, event)
         assert item["tlp"] == "", "the node's own TLP is still not touched"
-        assert rels and {r["tlp"] for r in rels} == {"red"}
+        assert [f["l"] for f in item["curated_facts"]["facts"]] == ["red"]
 
     def test_an_event_tagged_before_attributes_were_tagged_gives_its_level(self):
         """Events imported before 2026-10 carry the TLP on the event only."""
-        comment = _claims_comment([{"p": "uses_technique", "o": "T1566"}])
+        comment = _claims_comment([{"p": "uses_malware", "o": "emotet"}])
         attr = _attr("threat-actor", "apt29", comment)
         attr["Tag"] = [{"name": "source:CoreIdeas"}]
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "EdgeGuard"}, {"name": "tlp:amber"}]}
@@ -714,7 +709,7 @@ class TestCuratedLinkTlp:
         assert [r["tlp"] for r in rels] == ["amber"]
 
     def test_the_attribute_level_wins_over_the_event_level(self):
-        comment = _claims_comment([{"p": "implements_technique", "o": "T1486"}])
+        comment = _claims_comment([{"p": "exploits", "o": "CVE-2017-11882"}])
         attr = _attr("malware-type", "lockbit", comment)  # tagged tlp:amber
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "tlp:green"}]}
         _, rels = _syncer().parse_attribute(attr, event)
@@ -725,7 +720,7 @@ class TestCuratedLinkTlp:
         level among the link's assertions (``link_tlp_set``), never the most restrictive."""
         rows = [dict(r, tlp="AMBER") for r in _one_claim_of_each_kind()]
         _, captured = _client_and_run(rows)
-        assert len(captured) == 6
+        assert len(captured) == 4
         for query, batch in captured:
             assert {row["tlp"] for row in batch} == {"amber"} and {row["kind"] for row in batch} == {"C"}
             assert rp.split_prov_set("r") in query and "r.claim_tlps = " in query
@@ -735,10 +730,10 @@ class TestCuratedLinkTlp:
     def test_feed_templates_write_the_least_level_too(self):
         """2026-11-29: every template writes ``r.tlp`` from the link's assertions; the row carries its level."""
         rel = {
-            # (2026-12-19, S2c: an actor technique row; INDICATES to Malware is the link compiler's)
+            # (a campaign's technique row; the technique links of an actor or a malware are the link compiler's)
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
+            "from_type": "Campaign",
+            "from_key": {"name": "operation one"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1059"},
             "confidence": 0.6,

@@ -210,26 +210,8 @@ class TestBatchRowsCarryMatchType:
         },
         {
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "APT28"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.7,
-            "match_type": "misp_attribute_tag",
-        },
-        {
-            "rel_type": "EMPLOYS_TECHNIQUE",
             "from_type": "Campaign",
             "from_key": {"name": "Op X"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.7,
-            "match_type": "misp_attribute_tag",
-        },
-        {
-            "rel_type": "IMPLEMENTS_TECHNIQUE",
-            "from_type": "Malware",
-            "from_key": {"name": "Emotet"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1059"},
             "confidence": 0.7,
@@ -244,7 +226,7 @@ class TestBatchRowsCarryMatchType:
             "confidence": 0.9,
             "match_type": "misp_attribute_tag",
         },
-        # (The ATTRIBUTED_TO and INDICATES same-pulse rows and the Tool row left; the link compiler writes those)
+        # (No ATTRIBUTED_TO, INDICATES or report-scoped technique row: the link compiler writes those links)
     ]
 
     def test_every_row_of_every_type_carries_the_producers_match_type(self):
@@ -252,8 +234,8 @@ class TestBatchRowsCarryMatchType:
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         rows = [r for _, batch in captured for r in batch]
         # AFFECTS and EXPLOITS fan out to both the Vulnerability and the CVE target label,
-        # so 6 definitions become 8 rows; every one of them must carry the label.
-        assert len(rows) == 8, f"expected 6 rels → 8 rows, got {len(rows)}"
+        # so 4 definitions become 6 rows; every one of them must carry the label.
+        assert len(rows) == 6, f"expected 4 rels → 6 rows, got {len(rows)}"
         missing = [r for r in rows if not r.get("match_type")]
         assert not missing, missing
         labels = sorted({r["match_type"] for r in rows})
@@ -283,67 +265,3 @@ class TestBatchRowsCarryMatchType:
             assert "THEN r.match_type ELSE _label END AS _kept SET r.match_type = _kept" in body
             assert 'coalesce(r.match_type, "zone_classification")' not in body
             assert "r.edgeguard_managed = true" in body
-
-
-def _split_on_create(cypher: str) -> tuple[str, str]:
-    """``(ON CREATE SET clause, unconditional SET clause)`` of a MERGE inner query."""
-    _, _, rest = cypher.partition("ON CREATE SET ")
-    on_create, _, after = rest.partition(" SET ")
-    return on_create, after
-
-
-# --------------------------------------------------------------------------- #136 round: label upgrade
-class TestMitreExplicitUpgradesExistingEdges:
-    """Bugbot on #136: Q5 / Q6 / Q10 stamped ``mitre_explicit`` / 0.95 only ON CREATE, so a pair first
-    written as ``otx_pulse`` 0.6 (Q5b / Q6b or the sync's ``misp_attribute_tag`` rows) was never upgraded
-    when MITRE's explicit ``uses`` asserted it."""
-
-    @staticmethod
-    def _inner_strings() -> list[str]:
-        import ast
-
-        text = (Path(_SRC) / "build_relationships.py").read_text()
-        out = []
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.Assign) and any(isinstance(x, ast.Name) and x.id == "_inner" for x in node.targets):
-                parts = [
-                    c.value for c in ast.walk(node.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)
-                ]
-                out.append("".join(parts))
-        return out
-
-    def test_q5_and_q6_upgrade_under_the_open_view_rule(self):
-        """2026-11-30 (build spec L2-2, 0.5): Q5 and Q6 set ``mitre_explicit`` / 0.95 on every write that may (an open
-        ATT&CK write, or a write on a link with no open assertion), never ON CREATE only."""
-        import build_relationships as br
-        import relationship_provenance as rp
-
-        for label in ("ThreatActor", "Malware"):
-            q = br._attack_technique_inner(label)
-            assert "ON CREATE" not in q
-            view = rp.open_view_set(
-                "r",
-                '"mitre_explicit"',
-                "0.95",
-                "explicit",
-                cited="CASE WHEN tid = _cited THEN [] ELSE [toString(_cited)] END",
-                times=("created_at",),
-            )
-            assert view in q
-            assert 'r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("mitre_explicit"' in view
-
-    def test_reported_steps_never_downgrade_a_mitre_edge(self):
-        """2026-11-30: Q5b and Q6b set ``otx_pulse`` / 0.6 only on a link without a label, or when the first open
-        assertion reaches a link that had none (open-view mode ``create``)."""
-        import build_relationships as br
-        import relationship_provenance as rp
-
-        for label in ("ThreatActor", "Malware"):
-            q = br._reported_technique_inner(label)
-            assert "ON CREATE" not in q
-            view = rp.open_view_set("r", '"otx_pulse"', "0.6", "create", times=("created_at",))
-            assert view in q
-            assert (
-                "r.match_type = CASE WHEN (_write_open AND NOT _was_open) OR (NOT _was_open AND _old_match_type IS NULL) "
-                'THEN coalesce("otx_pulse", _old_match_type) ELSE _old_match_type END'
-            ) in view

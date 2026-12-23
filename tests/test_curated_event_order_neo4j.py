@@ -14,8 +14,10 @@ listing rows in the shape of the hosted MISP's ``/events/index`` of 2026-11-01),
 - a package event of 8 attributes, built by ``scripts/import_curated_package.py`` (its tags and comments), whose
   claims name nodes of all of them.
 
-The real sync writes every item and claim through the real ``Neo4jClient``; every claim attaches (attached == sent)
-and Neo4j holds one link per claim naming the package's source.
+The real sync writes every item and claim through the real ``Neo4jClient``. A technique claim is a fact on its subject's
+curated edge only and is not counted; the link compiler makes its link at the same run's settle. The links of the other
+claims are the sync's own, and it counts them: every one attaches (attached == sent). Neo4j holds one link per claim
+naming the package's source.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, refuses a
 database that holds a node this suite did not write, and gives every node the run creates the label ``EdgeGuardIT``.
@@ -155,6 +157,14 @@ PACKAGE = {
     ],
 }
 CLAIMS = sum(len(e["claims"]) for e in PACKAGE["entities"])
+# The claims the sync writes as facts only, by the link type of their predicate: (subject, type, technique, claim ref).
+TECHNIQUE_PREDICATES = {"uses_technique": "EMPLOYS_TECHNIQUE", "implements_technique": "IMPLEMENTS_TECHNIQUE"}
+TECHNIQUE_CLAIMS = sorted(
+    (e["name"], TECHNIQUE_PREDICATES[c["p"]], c["o"], f"{PACKAGE_SOURCE}:{c['id']}")
+    for e in PACKAGE["entities"]
+    for c in e["claims"]
+    if c["p"] in TECHNIQUE_PREDICATES
+)
 
 
 @pytest.fixture(scope="module")
@@ -348,6 +358,33 @@ def _claim_links(driver) -> Dict[str, int]:
     return {row["type"]: (row["links"], row["tlps"]) for row in rows}
 
 
+def _technique_claim_facts(driver) -> List[Dict[str, Any]]:
+    """The technique facts on the curated edges of the package's source, each with its subject's name (``n``)."""
+    with driver.session() as session:
+        rows = session.run(
+            "MATCH (n)-[e:SOURCED_FROM]->(:Source {source_id: $source}) UNWIND e.link_facts AS fact "
+            "RETURN n.name AS n, fact",
+            source=PACKAGE_SOURCE,
+        ).data()
+    facts = [{"n": row["n"], **json.loads(row["fact"])} for row in rows]
+    return [f for f in facts if f["t"] in TECHNIQUE_PREDICATES.values()]
+
+
+def _technique_claim_links(driver) -> List[Tuple[str, str, str, str]]:
+    """The technique links that name the package's source: (subject, type, technique, claim ref), one per ref."""
+    with driver.session() as session:
+        return sorted(
+            (row["n"], row["type"], row["k"], row["ref"])
+            for row in session.run(
+                "MATCH (n)-[r:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE]->(t:Technique) "
+                "WHERE $source IN coalesce(r.sources, []) UNWIND r.source_refs AS ref WITH n, r, t, ref "
+                "WHERE ref STARTS WITH $source + ':' "
+                "RETURN n.name AS n, type(r) AS type, t.mitre_id AS k, ref",
+                source=PACKAGE_SOURCE,
+            )
+        )
+
+
 def test_a_full_sync_into_an_empty_graph_attaches_every_claim(graph, importer, monkeypatch, caplog):
     events, rows = _events(importer)
     assert len(events[PACKAGE_EVENT]["Attribute"]) == 8
@@ -366,11 +403,18 @@ def test_a_full_sync_into_an_empty_graph_attaches_every_claim(graph, importer, m
     ]
     assert processed[-1] == PACKAGE_EVENT and sorted(processed) == sorted(events), processed
     sent = sync.stats["curated_claims_attached"] + sync.stats["curated_claims_unattached"]
-    assert (sync.stats["curated_claims_attached"], sent) == (CLAIMS, CLAIMS), [
+    written = CLAIMS - len(TECHNIQUE_CLAIMS)
+    assert (len(TECHNIQUE_CLAIMS), written) == (8, 14)
+    assert (sync.stats["curated_claims_attached"], sent) == (written, written), [
         r.getMessage() for r in caplog.records if r.getMessage().startswith("[CURATED]")
     ]
     assert (sync.stats["curated_claims_not_held_back"], sync.stats["curated_claims_not_held_back_unattached"]) == (0, 0)
     assert sync.stats["events_processed"] == len(events) and sync.stats["events_failed"] == 0
+    # The technique claims: one fact each on the subject's curated edge, and one link each that names the claim.
+    facts = _technique_claim_facts(graph)
+    assert sorted((f["n"], f["t"], f["k"], *f["r"]) for f in facts) == TECHNIQUE_CLAIMS
+    assert {(f["q"], f["f"], f["l"], f["e"]) for f in facts} == {("C", PACKAGE_SOURCE, "green", PACKAGE_EVENT)}
+    assert _technique_claim_links(graph) == TECHNIQUE_CLAIMS
     links = _claim_links(graph)
     assert {t: n for t, (n, _tlps) in links.items()} == {
         "EMPLOYS_TECHNIQUE": 4,

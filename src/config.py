@@ -840,20 +840,6 @@ def report_sync_max_deletions() -> int:
     return value if value >= 0 else REPORT_SYNC_MAX_DELETIONS_DEFAULT
 
 
-OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT = 0.05
-
-
-def otx_technique_removal_max_share() -> float:
-    """``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` (default 0.05, from 0 to 1; 2026-11-30): the largest share of a
-    technique link type's links with an OTX part that one ``build_relationships`` run may delete or strip because no
-    OTX report states them any more (steps 5b and 6b). A run that would remove more removes none of that type, logs
-    ``[OTX-TECHNIQUE-LINKS] ... removal skipped`` at ERROR and fails the step. 0 turns the removal off (no failure); 1
-    sets no cap. A value that is not a number, or is outside 0 to 1, uses the default."""
-    return _bounded_env_float(
-        "EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE", OTX_TECHNIQUE_REMOVAL_MAX_SHARE_DEFAULT, lo=0.0, hi=1.0
-    )
-
-
 # The link compiler's removal guard (2026-12-19, S2a, build spec 0.6.1, S2-12, O-C14): a compile pass of one kind
 # deletes the own links no generator states any more ("lost") only while they are at most
 # max(share x the kind's own links, min links); above that it closes them and fails the step. Links that yield to a

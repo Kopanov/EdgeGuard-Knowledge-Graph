@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import logging
 
-from config import VALID_ZONES, otx_technique_removal_max_share
+from config import VALID_ZONES
 from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures
 from node_identity import _REJECTED_PLACEHOLDER_NAMES, compute_node_uuid
 from query_pause import query_pause
@@ -66,16 +66,13 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 # Relationship provenance (2026-10): every link built here names the feed(s) whose data it
 # was built from (``r.sources``), their record ids (``r.source_refs``) and the MISP events
 # that carried them (``r.misp_event_ids``), read from the subject node's per-source
-# ``SOURCED_FROM`` edges. Contract and fragments: ``relationship_provenance``. 2026-11-30 (build spec L2): steps 5,
-# 5b, 6 and 6b keep the open and the restricted assertions apart (``link_tlp``), and 5b and 6b take their OTX
-# provenance from the report links that state each pair (section "technique links and their levels" below).
+# ``SOURCED_FROM`` edges. Contract and fragments: ``relationship_provenance``.
 # Revoked ATT&CK technique ids (2026-10): every step that MATCHes a Technique by an id a feed names
 # translates the id to its successor first, ``coalesce($revoked[toString(tid)], tid)`` — OTX pulses
 # still cite ids ATT&CK has replaced (``T1086`` → ``T1059.001``). ``toString`` keeps a non-string
 # list entry from failing the batch (a map lookup by a number raises). The map is read once per run
 # and passed to those steps (and to their orphan counts) as the ``$revoked`` parameter; see
-# ``attack_revoked``. Step 1b (sub-technique → parent) is not translated: see its comment. Steps 5b and 6b read
-# the report links, which already end at the successor and keep the stated id (``report_links._techniques``).
+# ``attack_revoked``. The link compiler translates the ids of its technique links itself (``link_kinds``).
 # Explainability (2026-10): a link reached through a translated id records the id the source cited,
 # ``r.cited_ids`` (accumulating, de-duplicated); a link every source made to the technique's own id
 # carries none. With ``r.sources`` / ``r.source_refs`` it answers "this pulse cited T1562, which ATT&CK
@@ -85,32 +82,16 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
 from attack_revoked import technique_successors as _technique_successors  # noqa: E402
-from canonical_threat_actors import (  # noqa: E402
-    OTX_REPORT_REF_PREFIX,
-)
 from relationship_provenance import MITRE_FEEDS as _MITRE_FEEDS  # noqa: E402
 from relationship_provenance import OTX_FEEDS as _OTX_FEEDS  # noqa: E402
 from relationship_provenance import PROV_VARS as _PROV_VARS  # noqa: E402
-from relationship_provenance import SPLIT_VARS as _SPLIT_VARS  # noqa: E402
-from relationship_provenance import as_list as _as_list  # noqa: E402
-from relationship_provenance import attribute_tlp_set as _attribute_tlp_set  # noqa: E402
-from relationship_provenance import entry_key as _entry_key  # noqa: E402
-from relationship_provenance import link_tlp_set as _link_tlp_set  # noqa: E402
 from relationship_provenance import node_feeds as _node_feeds  # noqa: E402
-from relationship_provenance import open_view_set as _open_view_set  # noqa: E402
-from relationship_provenance import per_row as _per_row  # noqa: E402
 from relationship_provenance import prov_set as _prov_set  # noqa: E402
 from relationship_provenance import prov_with as _prov_with  # noqa: E402
-from relationship_provenance import ref_feed as _ref_feed  # noqa: E402
-from relationship_provenance import ref_level as _ref_level  # noqa: E402
-from relationship_provenance import sorted_set as _sorted_set  # noqa: E402
-from relationship_provenance import split_prov_set as _split_prov_set  # noqa: E402
-from relationship_provenance import split_with as _split_with  # noqa: E402
 from relationship_provenance import zone_prov_with as _zone_prov_with  # noqa: E402
 from sector_evidence import cypher_params as _sector_cypher_params  # noqa: E402
 from sector_evidence import label_set as _sector_label_set  # noqa: E402
 from sector_evidence import label_with as _sector_label_with  # noqa: E402
-from source_registry import CURATED_OTHER_LABEL, curated_label_for  # noqa: E402
 
 # MITRE's feed id (the ``Source`` node of the ATT&CK records). The family-name lookups of the former steps 9b and 2d
 # (an ATT&CK software id in a family name, the names the twin merge folded) moved to the link compiler with those
@@ -205,714 +186,6 @@ def _cited_set(var: str) -> str:
     )
 
 
-# --------------------------------------------------------------------------- technique links and their levels
-# 2026-11-30 (build spec L2, feed-link levels ``link_tlp``): the four steps that write ``EMPLOYS_TECHNIQUE`` from a
-# ``ThreatActor`` and ``IMPLEMENTS_TECHNIQUE`` from a ``Malware`` keep their open and restricted assertions apart
-# (``relationship_provenance.split_with``) and set ``tlp`` (``link_tlp_set``), with the levels map ``$link_levels``
-# read once per build (``build_relationships``).
-#
-# * Steps 5 and 6 (ATT&CK, ``uses_techniques``): one F assertion per ``mitre_attck`` ``SOURCED_FROM`` edge of the node,
-#   at the edge's level, else the node's (``prov_with``'s ``_prov_cands``); ``attribute_tlp`` holds the least open one.
-#   ``mitre_explicit`` 0.95 and the cited id follow the open-view rule (mode ``explicit``): an open write sets them, and
-#   so does a write on a link with no open assertion.
-# * Steps 5b and 6b (OTX): a pair (n, t) is linked when one ``alienvault_otx`` ``ThreatReport`` has an EdgeGuard
-#   ``REPORTS_ACTOR`` (``REPORTS_MALWARE``) to n and an EdgeGuard ``REPORTS_TECHNIQUE`` to t
-#   (``link_tlp.stated_pair_match``). A partner's report edge (no marker) states nothing, and a pair a partner's link
-#   of the kind already joins (no marker) is left to the partner: never matched, changed or deleted, and it gets no
-#   EdgeGuard link (check 19a counts it apart). The report link already ends at the successor of a revoked id and keeps
-#   the stated id in its ``cited_ids``, so these steps read neither ``reported_techniques`` nor ``$revoked``. Each build
-#   replaces the link's OTX part with the stating reports, one R assertion per report at its level in the levels map:
-#   the stored OTX refs, OTX restricted entries (``alienvault_otx:`` keys; an OTX row without a ref stays) and the
-#   events of ``otx_ev(n)`` (the events on n's ``alienvault_otx`` ``SOURCED_FROM`` edges, the events of every report
-#   linked to n, and the events of the reports the link cites now) go first; on a link with an ATT&CK part the ATT&CK
-#   assertions are added again (``prov_with(n, MITRE_FEEDS)``), so an event both feeds carry stays. Curated claims and
-#   tag rows stay as stored. The events of a dropped restricted entry never move to the open list
-#   (``split_with``'s ``restricted_events_follow_entries``).
-# * The removal (build spec L2-5, after each upsert of 5b and 6b): a link of the kind with an OTX part
-#   (``link_tlp.otx_part``) that no report states any more loses that part, on a covered node only
-#   (``link_tlp.otx_node_covered``). A link with only OTX report assertions and the ``otx_pulse`` label, no curated
-#   claim and no other feed assertion is deleted (B1); every other such link keeps its other parts and loses the OTX
-#   part (B2, the upsert's pieces with no stating report), and an ``otx_pulse`` label is replaced from what remains. A
-#   link with only OTX provenance and another label, and a link whose strip would change nothing (its OTX part is an
-#   OTX row without a ref), are left alone and counted. The removal runs only when the upsert succeeded, and not when
-#   it would remove more than ``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` of the kind's OTX links (the step then
-#   fails).
-_OTX_FEED = "alienvault_otx"
-_OTX_PREFIX = OTX_REPORT_REF_PREFIX
-# The technique link of each start label (its ``link_tlp.STATING_JOIN`` kind), and the prefix of its step keys: steps
-# 5b and 6b count their outer rows under ``<prefix>_reported``.
-_TECHNIQUE_KINDS: Dict[str, Tuple[str, str, str]] = link_tlp.OTX_TECHNIQUE_KINDS
-_TECHNIQUE_STAT_PREFIX: Dict[str, str] = {
-    "ThreatActor": "employs_technique",
-    "Malware": "malware_implements_technique",
-}
-# The outer rows (nodes) of one batch of steps 5b and 6b: one node has at most 1,102 stated rows on the iMac.
-REPORTED_TECHNIQUE_BATCH_SIZE = 500
-
-
-def _mitre_candidates(node_var: str) -> str:
-    """Cypher list: the node's ATT&CK assertions for ``split_with``. ``prov_with``'s ``_prov_cands``: one per
-    ``mitre_attck`` ``SOURCED_FROM`` edge, at ``coalesce(edge.tlp, node.tlp)``. A node without such an edge asserts as
-    ``mitre_attck`` without a ref at the node's level (``prov_with`` named the feed whatever the edges, so the link
-    keeps naming ATT&CK)."""
-    return (
-        "CASE WHEN size(_prov_cands) = 0 THEN "
-        f'[{{feed: "{_MITRE_SOURCE_ID}", refs: [], events: [], kind: "F", level: {node_var}.tlp}}] '
-        "ELSE _prov_cands END"
-    )
-
-
-def _attack_technique_inner(label: str) -> str:
-    """The inner statement of step 5 (``ThreatActor``) or 6 (``Malware``): the node's ``uses_techniques``, a revoked id
-    translated to its successor (``$revoked``), one ATT&CK F assertion per ``mitre_attck`` edge
-    (``_mitre_candidates``), the open-view rule in mode ``explicit`` for ``mitre_explicit`` 0.95, the cited id and
-    ``created_at``, and ``tlp`` from the stored lists. One link may be reached from two ids (a revoked id and its
-    successor), so each row writes in its own subquery (``per_row``)."""
-    kind = _TECHNIQUE_KINDS[label]
-    var = "a" if label == "ThreatActor" else "m"
-    cited = "CASE WHEN tid = _cited THEN [] ELSE [toString(_cited)] END"
-    body = (
-        f"MERGE ({var})-[r:{kind[0]}]->(t) "
-        + _split_with(_mitre_candidates(var), "r", f"{var}, t, _cited, tid")
-        + "SET "
-        + _open_view_set("r", '"mitre_explicit"', "0.95", "explicit", cited=cited, times=("created_at",))
-        + ", "
-        + _split_prov_set("r")
-        + ", "
-        + _attribute_tlp_set("r")
-        + f", r.updated_at = datetime(), r.edgeguard_managed = true, r.src_uuid = coalesce(r.src_uuid, {var}.uuid), "
-        "r.trg_uuid = coalesce(r.trg_uuid, t.uuid) "
-        "SET " + _link_tlp_set("r", kind, var, "t")
-    )
-    return (
-        f"WITH ${var} AS {var} "
-        + _prov_with(var, _MITRE_FEEDS)
-        + f"UNWIND {var}.uses_techniques AS _cited WITH {var}, _cited, coalesce($revoked[toString(_cited)], _cited) "
-        "AS tid, "
-        + _PROV_VARS
-        + " MATCH (t:Technique {mitre_id: tid}) "
-        + _per_row(f"{var}, t, _cited, tid, _prov_cands", body)
-    )
-
-
-def _stated_pairs(
-    label: str, node: str = "n", report: str = "rp", end_link: str = "rt", start_link: str = "_rs"
-) -> str:
-    """``<pattern> WHERE <predicates>`` of the ``alienvault_otx`` reports that state a technique link from *node*
-    (``link_tlp.stated_pair_match``), the end pinned to ``(:Technique)``."""
-    return (
-        link_tlp.stated_pair_match(
-            _TECHNIQUE_KINDS[label],
-            node,
-            "t",
-            report=report,
-            start_link=start_link,
-            end_link=end_link,
-            ref_prefix=_OTX_PREFIX,
-        )
-        + " AND t:Technique"
-    )
-
-
-def _has_feed_part(rel_var: str, feed: str) -> str:
-    """Cypher: whether the link carries an assertion of *feed*: the feed in ``sources``, a ref of it in
-    ``source_refs`` or a ``restricted_refs`` entry whose key is a ref of it or the feed itself."""
-    r = rel_var
-    return (
-        f'("{feed}" IN {_as_list(r + ".sources")} '
-        f'OR any(_hp_x IN {_as_list(r + ".source_refs")} WHERE _hp_x STARTS WITH "{feed}:") '
-        f'OR any(_hp_e IN {_as_list(r + ".restricted_refs")} WHERE {_ref_feed(_entry_key("_hp_e"))} = "{feed}"))'
-    )
-
-
-def _otx_events(node_var: str, label: str) -> str:
-    """Cypher list of strings: ``otx_ev(n)``, the events of n's OTX part as any writer gave it: those on n's
-    ``alienvault_otx`` ``SOURCED_FROM`` edges (the build before 2026-11-30, the sync's OTX rows) and the events of every
-    EdgeGuard report link to n's reports (the report records' event)."""
-    rep = link_tlp.STATING_JOIN[_TECHNIQUE_KINDS[label]][0]
-    n = node_var
-    return (
-        "[_oe IN reduce(_oa = [], _ox IN "
-        f'[({n})-[_osf:SOURCED_FROM]->(_osrc:Source) WHERE _osrc.source_id IN ["{_OTX_FEED}"] '
-        f"| {_as_list('_osf.misp_event_ids')}] | _oa + _ox) + reduce(_oa = [], _ox IN "
-        f"[({n})<-[_orl:{rep}]-(_orp:ThreatReport) WHERE _orl.edgeguard_managed = true "
-        f"| {_as_list('_orp.misp_event_ids')}] | _oa + _ox) WHERE _oe IS NOT NULL | toString(_oe)]"
-    )
-
-
-def _cited_report_events(rel_var: str) -> str:
-    """Cypher list of strings: the events of the OTX reports the link cites now (its ``alienvault_otx:`` refs and the
-    keys of its ``alienvault_otx:`` restricted entries), so a report that no longer names the node takes its event
-    off the link too (``otx_ev`` reads the reports that still name the node)."""
-    r = rel_var
-    cited = (
-        f'[_cx IN {_as_list(r + ".source_refs")} WHERE _cx STARTS WITH "{_OTX_PREFIX}"] + '
-        f'[_ce IN {_as_list(r + ".restricted_refs")} WHERE {_entry_key("_ce")} STARTS WITH "{_OTX_PREFIX}" '
-        f"| {_entry_key('_ce')}]"
-    )
-    return (
-        f"COLLECT {{ MATCH (_cr:ThreatReport) WHERE _cr.record_ref IN {cited} "
-        f"UNWIND {_as_list('_cr.misp_event_ids')} AS _cv WITH _cv WHERE _cv IS NOT NULL RETURN toString(_cv) }}"
-    )
-
-
-def _reported_technique_outer(label: str) -> str:
-    """The outer statement of step 5b or 6b: the nodes an EdgeGuard report link of an ``alienvault_otx`` report
-    names."""
-    rep = link_tlp.STATING_JOIN[_TECHNIQUE_KINDS[label]][0]
-    return (
-        f"MATCH (n:{label}) WHERE EXISTS {{ MATCH (n)<-[_or:{rep}]-(_orp:ThreatReport) "
-        f'WHERE _or.edgeguard_managed = true AND toString(_orp.record_ref) STARTS WITH "{_OTX_PREFIX}" }} RETURN n'
-    )
-
-
-def _only_otx(var: str) -> str:
-    """Cypher: whether the new lists (``split_with``'s) hold OTX assertions only: no other source, ref or restricted
-    entry, and no curated claim."""
-    return (
-        f"((_n_claims IS NULL OR size(_n_claims) = 0) "
-        f'AND all({var}_s IN _n_sources WHERE {var}_s = "{_OTX_FEED}") '
-        f'AND all({var}_x IN _n_refs WHERE {var}_x STARTS WITH "{_OTX_PREFIX}") '
-        f'AND all({var}_e IN _n_entries WHERE {_entry_key(var + "_e")} STARTS WITH "{_OTX_PREFIX}"))'
-    )
-
-
-def _reported_cited_set(rel_var: str = "r") -> str:
-    """``SET`` item: ``cited_ids`` of steps 5b and 6b (build spec L2-6), under the open-view rule. On a link with only
-    OTX assertions: the union of the stating report links' ``cited_ids`` of the open reports, of every stating report
-    when no open one states it; null when empty. On a link with other assertions: the stored ids plus the open reports'
-    (never removed: ATT&CK's, the curated rows' and the reports' cannot be told apart); the first open assertion on a
-    link that had none replaces them. The technique's own id is never one of them (``r.cited_ids`` names the revoked
-    ids the sources cited): a report that states a revoked id and its successor carries both in its report link's
-    ``cited_ids``."""
-    r = rel_var
-
-    def union(stated: str) -> str:
-        return f"reduce(_ca = [], _cs IN {stated} | _ca + [_cx IN _cs.cited WHERE _cx <> t.mitre_id])"
-
-    def nullable(values: str) -> str:
-        return f"CASE WHEN size({values}) = 0 THEN null ELSE {_sorted_set(values)} END"
-
-    open_cited = union("_open_stated")
-    only_otx_cited = f"CASE WHEN size(_open_stated) > 0 THEN {open_cited} ELSE {union('_stated')} END"
-    return (
-        f"{r}.cited_ids = CASE WHEN _only_otx THEN {nullable(only_otx_cited)} "
-        f"WHEN _write_open AND NOT _was_open THEN {nullable(open_cited)} "
-        f"WHEN size({open_cited}) > 0 THEN {_sorted_set(f'{_as_list(r + ".cited_ids")} + {open_cited}')} "
-        f"ELSE {r}.cited_ids END"
-    )
-
-
-def _reported_technique_inner(label: str) -> str:
-    """The inner statement of step 5b (``ThreatActor``) or 6b (``Malware``), one node ``$n`` per row: per technique the
-    node's reports state (``_stated_pairs``), the link's OTX part becomes those reports (``split_with`` with
-    ``replace_feeds`` and ``drop_events``, see the note above ``_TECHNIQUE_KINDS``); ``otx_pulse`` 0.6 and
-    ``created_at`` under the open-view rule (mode ``create``); ``cited_ids`` by ``_reported_cited_set``; ``tlp`` from
-    the stored lists (``link_tlp_set``, with the report join). The open lists are always lists, ``[]`` when nothing open
-    is left. A pair a partner's link of the kind joins (``_partner_link``) gets no row: its link is the partner's."""
-    kind = _TECHNIQUE_KINDS[label]
-    stated_r = (
-        f'[_c IN _stated | {{feed: "{_OTX_FEED}", refs: [_c.ref], events: _c.events, kind: "R", level: "white"}}]'
-    )
-    candidates = (
-        f"{stated_r} + CASE WHEN {_has_feed_part('r', _MITRE_SOURCE_ID)} THEN {_mitre_candidates('n')} ELSE [] END"
-    )
-    carry = "n, t, _stated, _otx_ev"
-    open_levels = "[" + ", ".join(f'"{lvl}"' for lvl in sorted(link_tlp.PUBLIC_TLP)) + "]"
-    body = (
-        f"MERGE (n)-[r:{kind[0]}]->(t) "
-        f"WITH n, t, _stated, _prov_cands, r, _otx_node_ev + {_cited_report_events('r')} AS _otx_ev "
-        + _split_with(
-            candidates,
-            "r",
-            carry,
-            replace_feeds=[_OTX_FEED],
-            drop_events="_otx_ev",
-            restricted_events_follow_entries=True,
-        )
-        + f"WITH {carry}, r, {', '.join(_SPLIT_VARS)}, {_only_otx('_oo')} AS _only_otx, "
-        f"[_c IN _stated WHERE {_ref_level('_c.ref')} IN {open_levels}] AS _open_stated "
-        "SET "
-        + _open_view_set("r", '"otx_pulse"', "0.6", "create", times=("created_at",))
-        + ", "
-        + _split_prov_set("r")
-        + ", "
-        + _attribute_tlp_set("r")
-        + ", "
-        + _reported_cited_set("r")
-        + ", r.updated_at = datetime(), r.edgeguard_managed = true, r.src_uuid = coalesce(r.src_uuid, n.uuid), "
-        "r.trg_uuid = coalesce(r.trg_uuid, t.uuid) "
-        "SET " + _link_tlp_set("r", kind, "n", "t")
-    )
-    return (
-        "WITH $n AS n "
-        + _prov_with("n", _MITRE_FEEDS)
-        + f"WITH n, _prov_cands, {_otx_events('n', label)} AS _otx_node_ev "
-        + f"MATCH {_stated_pairs(label)} "
-        "WITH n, t, _prov_cands, _otx_node_ev, collect(DISTINCT {ref: rp.record_ref, "
-        f"events: {_as_list('rp.misp_event_ids')}, cited: {_as_list('rt.cited_ids')}}}) AS _stated "
-        f"WHERE NOT {_partner_link(label)} " + _per_row("n, t, _stated, _otx_node_ev, _prov_cands", body)
-    )
-
-
-def _partner_link(label: str, node: str = "n", technique: str = "t") -> str:
-    """Cypher predicate: a partner's link of the kind (no ``edgeguard_managed``) joins (*node*, *technique*). Such a
-    pair is left to the partner, as a report link's pair is (``report_links``): steps 5b and 6b never match, change or
-    delete that link, and the pair gets no EdgeGuard link (check 19a counts it as ``pairs_with_partner_link``)."""
-    kind = _TECHNIQUE_KINDS[label]
-    return (
-        f"EXISTS {{ MATCH ({node})-[_pl:{kind[0]}]->({technique}) "
-        "WHERE coalesce(_pl.edgeguard_managed, false) <> true }"
-    )
-
-
-def _reported_technique_skip(label: str) -> str:
-    """The ``[SKIP]`` count of step 5b or 6b (informational): the technique ids the node's ``alienvault_otx`` reports
-    name that resolve to no ``Technique`` (each report's ``unresolved_techniques``)."""
-    rep = link_tlp.STATING_JOIN[_TECHNIQUE_KINDS[label]][0]
-    return (
-        f"MATCH (:{label})<-[_sr:{rep}]-(rp:ThreatReport) "
-        f'WHERE _sr.edgeguard_managed = true AND rp.record_ref STARTS WITH "{_OTX_PREFIX}" '
-        "WITH DISTINCT rp RETURN sum(coalesce(rp.unresolved_techniques, 0)) AS c"
-    )
-
-
-def _reported_technique_summary(label: str) -> str:
-    """The counts of the ``[OTX-TECHNIQUE-LINKS]`` line of step 5b or 6b: the stated pairs, the reports that state at
-    least one, and the links of the type from the label that carry an OTX restricted entry. Counts only."""
-    kind = _TECHNIQUE_KINDS[label]
-    return (
-        f"CALL () {{ MATCH {_stated_pairs(label, node=f'n:{label}')} WITH DISTINCT n, t RETURN count(*) AS pairs }} "
-        f"CALL () {{ MATCH {_stated_pairs(label, node=f'n:{label}')} RETURN count(DISTINCT rp) AS reports }} "
-        f"CALL () {{ MATCH (:{label})-[r:{kind[0]}]->(:Technique) WHERE r.edgeguard_managed = true "
-        f'AND any(_e IN {_as_list("r.restricted_refs")} WHERE {_entry_key("_e")} STARTS WITH "{_OTX_PREFIX}") '
-        "RETURN count(r) AS restricted } "
-        "RETURN pairs, reports, restricted"
-    )
-
-
-def _log_reported_techniques(client, stats: dict, label: str, params: Dict[str, Any]) -> None:
-    """The ``[OTX-TECHNIQUE-LINKS]`` line of step 5b or 6b (build spec L2-10): counts only. A failed count is logged at
-    WARNING; the step's verdict does not depend on it."""
-    prefix = _TECHNIQUE_STAT_PREFIX[label]
-    rel_type = _TECHNIQUE_KINDS[label][0]
-    try:
-        rows = client.run(_reported_technique_summary(label), params)
-        if not rows:
-            raise RuntimeError("no row")
-        row = rows[0]
-    except Exception as e:  # noqa: BLE001 - a log line only
-        logger.warning("[OTX-TECHNIQUE-LINKS] %s: counts not readable (%s)", rel_type, type(e).__name__)
-        return
-    created = getattr(stats, "created", {}).get(f"{prefix}_reported")
-    logger.info(
-        "[OTX-TECHNIQUE-LINKS] %s: %d pairs from %d reports; %s created; %d with restricted refs; %d removed; "
-        "%d stripped; %d nodes held",
-        rel_type,
-        int(row.get("pairs") or 0),
-        int(row.get("reports") or 0),
-        "-" if created is None else created,
-        int(row.get("restricted") or 0),
-        int(stats.get(f"{prefix}_otx_removed", 0) or 0),
-        int(stats.get(f"{prefix}_otx_stripped", 0) or 0),
-        int(stats.get(f"{prefix}_removal_held_nodes", 0) or 0),
-    )
-
-
-# --------------------------------------------------------------------------- the removal (build spec L2-5)
-# A link of the kind with an OTX part (``link_tlp.otx_part``) that no OTX report states any more loses that part, on a
-# covered node only. B1 deletes a link with only OTX report assertions, the ``otx_pulse`` label, no curated claim and
-# no OTX assertion without a ref (``attribute_tlp`` null, no ``<level>|alienvault_otx`` entry). B2 strips the OTX part
-# of every other candidate. Two kinds of candidate are left alone and counted: one with only OTX provenance and another
-# label (build spec L2-5), and one whose strip would change nothing (``_strip_changes``: no OTX ref or OTX restricted
-# entry is left, and L1's rule keeps ``alienvault_otx`` in ``sources`` for an open OTX row without a ref). The starts
-# are pinned to ``(:ThreatActor)`` and ``(:Malware)``: the sync's ``Campaign`` and ``Tool`` links of the same types are
-# never touched.
-_REMOVAL_LABELS: Dict[str, Tuple[str, str]] = {
-    label: (
-        f"{label} → Technique (reported): removed, no report states it",
-        f"{label} → Technique (reported): OTX part stripped, no report states it",
-    )
-    for label in ("ThreatActor", "Malware")
-}
-# The labels a stripped link takes when it carried ``otx_pulse``, and their confidence: an ATT&CK assertion gives what
-# steps 5 and 6 write, a curated claim its package's label, any other feed (a tag row) ``misp_attribute_tag``.
-_CURATED_LABELS: Dict[str, str] = {source: curated_label_for(source) for source in link_tlp.CURATED_SOURCES}
-_CURATED_LIST = "[" + ", ".join(f'"{source}"' for source in link_tlp.CURATED_SOURCES) + "]"
-_RELABEL_CONFIDENCE: Dict[str, float] = {"mitre_explicit": 0.95, "misp_attribute_tag": 0.3}
-_CURATED_CONFIDENCE = 0.85
-
-
-def _stored_otx_only(rel_var: str) -> str:
-    """Cypher predicate on the stored lists: the link holds OTX assertions only (no source, ref or restricted entry of
-    another feed) and no curated claim."""
-    r = rel_var
-    return (
-        f"({r}.claim_tlps IS NULL "
-        f'AND all(_so_s IN {_as_list(r + ".sources")} WHERE _so_s = "{_OTX_FEED}") '
-        f'AND all(_so_x IN {_as_list(r + ".source_refs")} WHERE toString(_so_x) STARTS WITH "{_OTX_PREFIX}") '
-        f'AND all(_so_e IN {_as_list(r + ".restricted_refs")} WHERE {_ref_feed(_entry_key("_so_e"))} = "{_OTX_FEED}"))'
-    )
-
-
-def _otx_report_entries_only(rel_var: str) -> str:
-    """Cypher predicate: every restricted entry of the link is keyed by an OTX report ref (``alienvault_otx:``); an
-    entry keyed by the feed alone is an OTX row without a ref, a record the build cannot recompute."""
-    r = rel_var
-    return f'all(_sr_e IN {_as_list(r + ".restricted_refs")} WHERE {_entry_key("_sr_e")} STARTS WITH "{_OTX_PREFIX}")'
-
-
-def _removal_b1(rel_var: str) -> str:
-    """Cypher predicate: B1, a candidate that is deleted (build spec L2-5 and O-20): only OTX report assertions, the
-    ``otx_pulse`` label, no curated claim and no OTX assertion without a ref (``attribute_tlp``, a bare entry)."""
-    r = rel_var
-    return (
-        f"{_stored_otx_only(r)} AND {_otx_report_entries_only(r)} "
-        f'AND coalesce({r}.match_type, "") = "otx_pulse" AND {r}.claim_tlps IS NULL AND {r}.attribute_tlp IS NULL'
-    )
-
-
-def _strip_changes(rel_var: str) -> str:
-    """Cypher predicate: the strip would remove something of the link's OTX part: an OTX ref, an OTX restricted entry
-    (``alienvault_otx:`` keys), or ``alienvault_otx`` in ``sources`` that L1's bare-feed rule would not keep (it keeps
-    the feed for an open OTX row without a ref, ``attribute_tlp``, when every other source is a curated one;
-    ``relationship_provenance._bare_report_feeds_kept``)."""
-    r = rel_var
-    sources = _as_list(r + ".sources")
-    bare_kept = (
-        f"({r}.attribute_tlp IS NOT NULL "
-        f'AND all(_sc_s IN {sources} WHERE _sc_s = "{_OTX_FEED}" OR _sc_s IN {_CURATED_LIST}))'
-    )
-    return (
-        f'(any(_sc_x IN {_as_list(r + ".source_refs")} WHERE toString(_sc_x) STARTS WITH "{_OTX_PREFIX}") '
-        f'OR any(_sc_e IN {_as_list(r + ".restricted_refs")} WHERE {_entry_key("_sc_e")} STARTS WITH "{_OTX_PREFIX}") '
-        f'OR ("{_OTX_FEED}" IN {sources} AND NOT {bare_kept}))'
-    )
-
-
-def _removal_left(rel_var: str) -> str:
-    """Cypher predicate: a candidate B1 does not delete that is left alone (counted): one with only OTX provenance and
-    another label than ``otx_pulse`` (build spec L2-5), or one whose strip would change nothing (``_strip_changes``;
-    it would be stripped again at every build)."""
-    r = rel_var
-    return (
-        f"NOT ({_removal_b1(r)}) AND (NOT {_strip_changes(r)} "
-        f'OR ({_stored_otx_only(r)} AND coalesce({r}.match_type, "") <> "otx_pulse"))'
-    )
-
-
-def _removal_b2(rel_var: str) -> str:
-    """Cypher predicate: B2, every other candidate (its OTX part is stripped)."""
-    return f"NOT ({_removal_b1(rel_var)}) AND NOT ({_removal_left(rel_var)})"
-
-
-def _stated_techniques(label: str, node: str = "n") -> str:
-    """Cypher list: the element ids of the techniques the ``alienvault_otx`` reports state for *node*, read once per
-    node (one expansion from the node over its report links: on the iMac graph at most 1,102 rows for one node). A
-    link whose technique is not in it is stated by no report. A per-link ``EXISTS`` read the same reports once per link
-    (and could be planned from the reports' index, 396 s for step 6b's count on the iMac graph)."""
-    kind = _TECHNIQUE_KINDS[label]
-    pattern = link_tlp.stated_pair_match(
-        kind, node, "_ur_t:Technique", report="_ur_rp", start_link="_ur_rs", end_link="_ur_rt", ref_prefix=_OTX_PREFIX
-    )
-    return f"apoc.coll.toSet([{pattern} | elementId(_ur_t)])"
-
-
-def _candidate_links(label: str) -> str:
-    """Cypher: ``MATCH`` and ``WITH`` clauses binding, per node of *label*, ``_links`` (its EdgeGuard links of the kind
-    with an OTX part, ``link_tlp.otx_part``, as ``[link, technique]``) and ``_sts`` (``_stated_techniques``)."""
-    kind = _TECHNIQUE_KINDS[label]
-    return (
-        f"MATCH (n:{label})-[r:{kind[0]}]->(t:Technique) WHERE r.edgeguard_managed = true "
-        f"AND {link_tlp.otx_part('r')} "
-        f"WITH n, collect([r, t]) AS _links WITH n, _links, {_stated_techniques(label)} AS _sts "
-    )
-
-
-def _removal_count(label: str) -> str:
-    """The count of the removal of step 5b or 6b: the kind's links with an OTX part (``otx_links``), and of the
-    candidates on covered nodes those B1 deletes (``b1``), B2 strips (``b2``) and the removal leaves alone
-    (``left_alone``); the held nodes (uncovered nodes with a candidate, ``held_nodes``), their candidates
-    (``held_links``) and up to 5 of their uuids. Counts and uuids only."""
-    return (
-        _candidate_links(label)
-        + "WITH n, size(_links) AS _n_links, [_l IN _links WHERE NOT elementId(_l[1]) IN _sts | _l[0]] AS _cands "
-        f"WITH n, _n_links, _cands, CASE WHEN size(_cands) = 0 THEN true ELSE {link_tlp.otx_node_covered('n')} END "
-        "AS _covered "
-        "RETURN sum(_n_links) AS otx_links, "
-        f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_b1('_c')}]) ELSE 0 END) AS b1, "
-        f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_b2('_c')}]) ELSE 0 END) AS b2, "
-        f"sum(CASE WHEN _covered THEN size([_c IN _cands WHERE {_removal_left('_c')}]) ELSE 0 END) AS left_alone, "
-        "sum(CASE WHEN _covered THEN 0 ELSE 1 END) AS held_nodes, "
-        "sum(CASE WHEN _covered THEN 0 ELSE size(_cands) END) AS held_links, "
-        "collect(CASE WHEN NOT _covered THEN n.uuid END)[..5] AS held_examples"
-    )
-
-
-_REMOVAL_COUNT_KEYS: Tuple[str, ...] = ("otx_links", "b1", "b2", "left_alone", "held_nodes", "held_links")
-
-
-def _removal_outer(label: str, part: str) -> str:
-    """The outer statement of B1 (*part* ``"b1"``) or B2 (``"b2"``) of step 5b or 6b: the candidates of that part on
-    covered nodes, one link per row."""
-    which = _removal_b1("r") if part == "b1" else _removal_b2("r")
-    return (
-        _candidate_links(label) + "UNWIND _links AS _l WITH n, _sts, _l[0] AS r, _l[1] AS t "
-        f"WHERE NOT elementId(t) IN _sts AND {which} "
-        f"WITH n, collect(r) AS _rl WHERE {link_tlp.otx_node_covered('n')} UNWIND _rl AS r RETURN r"
-    )
-
-
-_REMOVAL_DELETE_INNER = "WITH $r AS r DELETE r"
-
-
-# The labels the sync gives a curated claim (``curated_label_for(<package source>)``, one per curated source), and the
-# read of the label of each curated package's MISP event: the links of the two kinds that curated claims alone assert
-# (every source, ref and restricted entry a curated one) carry the label the sync gave the claims of their event. The
-# link keeps each claim's own source, not its package's: a ``misp_galaxy`` claim names ``misp_galaxy`` whatever package
-# it came in, and only its package's event tells which label the sync gave it. Events, labels and counts only.
-_PACKAGE_LABELS: Tuple[str, ...] = tuple(sorted(set(_CURATED_LABELS.values())))
-
-
-def _package_labels_query() -> str:
-    """The read of ``_PACKAGE_LABELS``' events (one statement over both kinds): per event and label, the links."""
-    labels = "[" + ", ".join(f'"{lbl}"' for lbl in _PACKAGE_LABELS) + "]"
-    parts = []
-    for label, kind in sorted(_TECHNIQUE_KINDS.items()):
-        parts.append(
-            f"MATCH (:{label})-[r:{kind[0]}]->(:Technique) WHERE r.edgeguard_managed = true "
-            f"AND r.match_type IN {labels} "
-            f"AND all(_pl_s IN {_as_list('r.sources')} WHERE _pl_s IN {_CURATED_LIST}) "
-            f"AND all(_pl_x IN {_as_list('r.source_refs')} WHERE {_ref_feed('toString(_pl_x)')} IN {_CURATED_LIST}) "
-            f"AND all(_pl_e IN {_as_list('r.restricted_refs')} WHERE {_ref_feed(_entry_key('_pl_e'))} IN {_CURATED_LIST}) "
-            f"UNWIND {_as_list('r.misp_event_ids')} + {_as_list('r.restricted_event_ids')} AS _pl_v "
-            "WITH toString(_pl_v) AS event, r.match_type AS label WHERE event IS NOT NULL "
-            "RETURN event, label"
-        )
-    return "CALL () { " + " UNION ALL ".join(parts) + " } RETURN event, label, count(*) AS links"
-
-
-def _package_labels(client, rel_type: str, params: Dict[str, Any]) -> Dict[str, str]:
-    """The curated label of each package event (``_package_labels_query``): per event the label of the most links (a
-    tie: the first in sorted order). A failed read gives none: a stripped link's curated claim then takes the label of
-    its own source (logged at WARNING)."""
-    try:
-        rows = client.run(_package_labels_query(), params) or []
-    except Exception as e:  # noqa: BLE001 - the labels only; the strip still runs
-        logger.warning(
-            "[OTX-TECHNIQUE-LINKS] %s: package labels not readable (%s): a curated claim the strip leaves takes its "
-            "own source's label",
-            rel_type,
-            type(e).__name__,
-        )
-        return {}
-    best: Dict[str, Tuple[int, str]] = {}
-    for row in rows:
-        event, label, links = row.get("event"), row.get("label"), row.get("links")
-        if not isinstance(event, str) or label not in _PACKAGE_LABELS or not isinstance(links, int):
-            continue
-        current = best.get(event)
-        if current is None or links > current[0] or (links == current[0] and str(label) < current[1]):
-            best[event] = (links, str(label))
-    return {event: label for event, (_n, label) in sorted(best.items())}
-
-
-def _relabel_label(evidence: str, package_label: str = "null") -> str:
-    """Cypher: the label a stripped link takes from the feeds that remain (*evidence*): ``mitre_explicit`` for an
-    ATT&CK assertion (what steps 5 and 6 write); for a curated claim the label of its package (*package_label*, the
-    label the sync gave its package's event, ``_package_labels``), else the label of the claim's own source (the first
-    curated source in sorted order); ``misp_attribute_tag`` for any other feed; null when only OTX remains."""
-    curated = f"head(apoc.coll.sort([_rl_x IN {evidence} WHERE _rl_x IN {_CURATED_LIST}]))"
-    whens = " ".join(f'WHEN "{source}" THEN "{label}"' for source, label in sorted(_CURATED_LABELS.items()))
-    return (
-        f'CASE WHEN "{_MITRE_SOURCE_ID}" IN {evidence} THEN "mitre_explicit" '
-        f"WHEN {curated} IS NOT NULL THEN coalesce({package_label}, "
-        f'CASE {curated} {whens} ELSE "{CURATED_OTHER_LABEL}" END) '
-        f'WHEN any(_rl_y IN {evidence} WHERE _rl_y <> "{_OTX_FEED}") THEN "misp_attribute_tag" ELSE null END'
-    )
-
-
-def _strip_inner(label: str) -> str:
-    """The inner statement of B2 of step 5b or 6b, one link ``$r`` per row: the OTX part goes as in the upsert with no
-    stating report (``split_with`` with ``replace_feeds`` and ``drop_events``, the ATT&CK part recomputed on a link
-    that has one), ``attribute_tlp`` and ``tlp`` follow; an ``otx_pulse`` label is replaced from the open feeds that
-    remain, else from the feeds of the restricted entries and claims (``_relabel_label``; a curated claim takes the
-    label of its package's event, ``$package_labels``). ``cited_ids`` and the times stay (build spec L2-6: a mixed
-    link's cited ids are never removed)."""
-    kind = _TECHNIQUE_KINDS[label]
-    candidates = f"CASE WHEN {_has_feed_part('r', _MITRE_SOURCE_ID)} THEN {_mitre_candidates('n')} ELSE [] END"
-    carry = "n, t, _otx_ev"
-    split = ", ".join(_SPLIT_VARS)
-    evidence = (
-        "CASE WHEN size(_n_sources) > 0 THEN _n_sources ELSE "
-        f"[_rl_e IN _n_entries | {_ref_feed(_entry_key('_rl_e'))}] + "
-        f"[_rl_c IN coalesce(_n_claims, []) | {_ref_feed(_entry_key('_rl_c'))}] END"
-    )
-    # The label of the package whose event the link holds ($package_labels, read before B2).
-    package = (
-        "head(apoc.coll.sort([_rl_v IN [_rl_w IN _n_events + coalesce(_n_revents, []) | toString(_rl_w)] "
-        "WHERE $package_labels[_rl_v] IS NOT NULL | $package_labels[_rl_v]]))"
-    )
-    relabel = '(_old_match_type = "otx_pulse" AND _rl_label IS NOT NULL)'
-    confidence = (
-        "CASE _rl_label "
-        + " ".join(f'WHEN "{lbl}" THEN {conf}' for lbl, conf in sorted(_RELABEL_CONFIDENCE.items()))
-        + f" ELSE {_CURATED_CONFIDENCE} END"
-    )
-    return (
-        "WITH $r AS r WITH r, startNode(r) AS n, endNode(r) AS t "
-        + _prov_with("n", _MITRE_FEEDS, carry="r, t")
-        + f"WITH n, r, t, _prov_cands, {_otx_events('n', label)} + {_cited_report_events('r')} AS _otx_ev "
-        + _split_with(
-            candidates,
-            "r",
-            carry,
-            replace_feeds=[_OTX_FEED],
-            drop_events="_otx_ev",
-            restricted_events_follow_entries=True,
-        )
-        + f"WITH {carry}, r, {split}, {evidence} AS _rl_ev, {package} AS _rl_pkg "
-        + f"WITH {carry}, r, {split}, {_relabel_label('_rl_ev', '_rl_pkg')} AS _rl_label "
-        "SET "
-        + _split_prov_set("r")
-        + ", "
-        + _attribute_tlp_set("r")
-        + f", r.match_type = CASE WHEN {relabel} THEN _rl_label ELSE _old_match_type END, "
-        f"r.confidence_score = CASE WHEN {relabel} THEN {confidence} ELSE _old_confidence END, "
-        "r.updated_at = datetime() "
-        "SET " + _link_tlp_set("r", kind, "n", "t")
-    )
-
-
-def _removal_count_row(client, label: str, params: Dict[str, Any]) -> Dict[str, Any]:
-    """The removal count of step 5b or 6b (``_removal_count``). Raises when it cannot be read: no row (``client.run``
-    answers a terminal error with no rows) or a count that is not a whole number."""
-    rows = client.run(_removal_count(label), params)
-    if not rows:
-        raise RuntimeError("no row")
-    row = dict(rows[0])
-    for key in _REMOVAL_COUNT_KEYS:
-        value = row.get(key)
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-            raise ValueError(f"no count {key}")
-    return row
-
-
-def _remove_unstated_technique_links(client, stats: dict, label: str, params: Dict[str, Any]) -> bool:
-    """The removal of step 5b (``ThreatActor``) or 6b (``Malware``), after its upsert succeeded (build spec L2-5):
-    count, then B1, then B2. Guard 1 is in the statements (covered nodes only). Guard 2: when B1 + B2 exceed
-    ``EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE`` x the kind's links with an OTX part, neither runs, ERROR
-    ``[OTX-TECHNIQUE-LINKS] <type>: <n> of <m> links lost every report statement (above <share>); removal skipped``,
-    the metric ``edgeguard_otx_technique_link_removal_refused_total`` counts it and the step fails; a share of 0 turns
-    the removal off (INFO, no failure). A count that cannot be read removes nothing and fails the step. Sets the stats
-    ``<prefix>_otx_removed``, ``_otx_stripped``, ``_removal_held_nodes`` and ``_removal_refused``. Returns whether
-    the removal succeeded (or was off)."""
-    prefix = _TECHNIQUE_STAT_PREFIX[label]
-    rel_type = _TECHNIQUE_KINDS[label][0]
-    removed_key, stripped_key = f"{prefix}_otx_removed", f"{prefix}_otx_stripped"
-    held_key, refused_key = f"{prefix}_removal_held_nodes", f"{prefix}_removal_refused"
-    for key in (removed_key, stripped_key, held_key, refused_key):
-        stats[key] = 0
-    share = otx_technique_removal_max_share()
-    try:
-        row = _removal_count_row(client, label, params)
-    except Exception as e:  # noqa: BLE001 - nothing is removed; the step fails
-        logger.error(
-            "[OTX-TECHNIQUE-LINKS] %s: removal not judged (%s): no link is removed", rel_type, type(e).__name__
-        )
-        return False
-    b1, b2, otx_links = int(row["b1"]), int(row["b2"]), int(row["otx_links"])
-    stats[held_key] = int(row["held_nodes"])
-    if row["held_nodes"]:
-        logger.warning(
-            "[OTX-TECHNIQUE-LINKS] %s: %d node(s) held (a pulse on its OTX edge has no report node, its report's links "
-            "are pending, or its report does not link the node): their %d link(s) without a stating report stay; "
-            "e.g. %s",
-            rel_type,
-            int(row["held_nodes"]),
-            int(row["held_links"]),
-            ", ".join(str(x) for x in (row.get("held_examples") or [])[:5]) or "none listed",
-        )
-    if row["left_alone"]:
-        logger.warning(
-            "[OTX-TECHNIQUE-LINKS] %s: %d link(s) whose OTX part no report states are left alone (only OTX "
-            "provenance and another label than otx_pulse, or an OTX part that is an OTX row without a ref)",
-            rel_type,
-            int(row["left_alone"]),
-        )
-    lost = b1 + b2
-    if share <= 0:
-        if lost:
-            logger.info(
-                "[OTX-TECHNIQUE-LINKS] %s: removal is off (EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE=0); %d link(s) "
-                "without a stating report stay",
-                rel_type,
-                lost,
-            )
-        return True
-    if lost > share * otx_links:
-        logger.error(
-            "[OTX-TECHNIQUE-LINKS] %s: %d of %d links lost every report statement (above %s); removal skipped",
-            rel_type,
-            lost,
-            otx_links,
-            f"{share:g}",
-        )
-        stats[refused_key] = 1
-        if _METRICS_AVAILABLE:
-            try:
-                from metrics_server import record_otx_technique_link_removal_refused
-
-                record_otx_technique_link_removal_refused(rel_type)
-            except Exception:
-                logger.debug("OTX technique removal counter failed", exc_info=True)
-        return False
-    deleted_label, stripped_label = _REMOVAL_LABELS[label]
-    if b1 and not _safe_run_batched(
-        client, deleted_label, _removal_outer(label, "b1"), _REMOVAL_DELETE_INNER, stats, removed_key, params=params
-    ):
-        return False
-    if b2 and not _safe_run_batched(
-        client,
-        stripped_label,
-        _removal_outer(label, "b2"),
-        _strip_inner(label),
-        stats,
-        stripped_key,
-        batch_size=REPORTED_TECHNIQUE_BATCH_SIZE,
-        params={**params, "package_labels": _package_labels(client, rel_type, params)},
-    ):
-        return False
-    return True
-
-
-def _reported_technique_step(
-    client, stats: dict, label: str, outer: str, inner: str, skip: str, params: Dict[str, Any]
-) -> bool:
-    """Step 5b (``ThreatActor``) or 6b (``Malware``), in the order of build spec L2-5: the upsert, then the removal
-    (count, B1, B2) only when the upsert succeeded (a pair in a failed batch may still be stated), then the
-    ``[OTX-TECHNIQUE-LINKS]`` line. Returns whether the step succeeded; a refused or failed removal fails it."""
-    rel_type = _TECHNIQUE_KINDS[label][0]
-    prefix = _TECHNIQUE_STAT_PREFIX[label]
-    ok = _safe_run_batched(
-        client,
-        f"{label} → Technique (reported)",
-        outer,
-        inner,
-        stats,
-        f"{prefix}_reported",
-        batch_size=REPORTED_TECHNIQUE_BATCH_SIZE,
-        skip_query=skip,
-        params=params,
-    )
-    if ok:
-        ok = _remove_unstated_technique_links(client, stats, label, params)
-    else:
-        logger.warning("[OTX-TECHNIQUE-LINKS] %s: the upsert failed; no link is removed in this run", rel_type)
-    _log_reported_techniques(client, stats, label, params)
-    return ok
-
-
 def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
     """The levels map of the build (build spec L2-1), read once before step 1 with the client's strict read
     (``Neo4jClient.read_link_levels``); None when it cannot be read (logged at ERROR with the error type): the run then
@@ -940,11 +213,8 @@ def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
 # its ``cited_ids``, else its technique's id; plus each report's ``technique_ids`` no such link reaches), tactic and
 # invalid ids left out. At most 512 each, null when there is none. A report is open by the levels map, as every link
 # step reads it (``link_tlp.otx_node_open_reports``): a report that is not open adds nothing, so a node never names a
-# restricted pulse or the techniques it states. One statement per label, on every node it judges. The nodes the report
-# layer does not cover (``link_tlp.otx_node_covered``, the guard of steps 5b and 6b: a pulse on the node's OTX edge
-# without a written report that links it, a deleted record a technique link cites) are counted, and their lists follow
-# the report links too (2026-11-30 review): a stored list could name a deleted (amber) or re-tagged pulse, and steps 5b
-# and 6b of the same build can change the coverage. While the OTX feed has no report node
+# restricted pulse or the techniques it states. One statement per label, on every node it judges. While the OTX feed has
+# no report node
 # (``link_tlp.OTX_NODE_LISTS_JUDGED``, build spec 0.1 and O-7: its refs keep their write level), the step writes no list:
 # every node keeps the lists it has, and a WARNING counts them with up to 5 uuids (fix review, 2026-11-30). Only a node
 # whose lists change is written, with ``last_updated`` (the cloud delta reads it). It runs before step 2d, whose
@@ -953,7 +223,7 @@ _NODE_LIST_LABELS: Tuple[str, ...] = link_tlp.OTX_NODE_LIST_LABELS
 _NODE_LIST_STEP: Dict[str, str] = {
     label: f"{label} node lists (pulse_ids, reported_techniques from the report links)" for label in _NODE_LIST_LABELS
 }
-_NODE_LIST_COUNT_KEYS: Tuple[str, ...] = ("nodes", "held", "kept", "stale")
+_NODE_LIST_COUNT_KEYS: Tuple[str, ...] = ("nodes", "kept", "stale")
 # The nodes of one batch of step 1c: a node reads each of its reports (one node has at most 1,102 report pairs on the
 # iMac).
 NODE_LIST_BATCH_SIZE = 500
@@ -967,8 +237,8 @@ def _node_list_values(carry: str) -> str:
 
 
 def _node_list_count_query(label: str) -> str:
-    """The counts of step 1c for *label*: the nodes it judges (``link_tlp.otx_node_list_candidate``), the ones the
-    report layer does not cover (``held``), the ones whose lists it keeps because the OTX feed has no report node
+    """The counts of step 1c for *label*: the nodes it judges (``link_tlp.otx_node_list_candidate``), the ones whose
+    lists it keeps because the OTX feed has no report node
     (``kept``) and the ones whose lists change (``stale``). It is check 19c's statement
     (``link_tlp.otx_node_lists_query``), so the check and the write judge the same nodes with the same lists. Reads
     ``$link_levels``."""
@@ -976,7 +246,7 @@ def _node_list_count_query(label: str) -> str:
 
 
 def _node_list_outer(label: str) -> str:
-    """The outer statement of step 1c: every node of *label* it judges, covered or not; none while the OTX feed has no
+    """The outer statement of step 1c: every node of *label* it judges; none while the OTX feed has no
     report node (``link_tlp.OTX_NODE_LISTS_JUDGED``)."""
     return (
         f"MATCH (n:{label}) WHERE {link_tlp.OTX_NODE_LISTS_JUDGED} AND {link_tlp.otx_node_list_candidate('n')} RETURN n"
@@ -1019,7 +289,7 @@ def _otx_node_lists_step(client, params: Dict[str, Any]) -> str:
             logger.error("[OTX-NODE-LISTS] %s: lists not judged (%s): the stored lists stay", label, type(e).__name__)
             failed = True
             continue
-        held, kept, stale = int(row["held"]), int(row["kept"]), int(row["stale"])
+        kept, stale = int(row["kept"]), int(row["stale"])
         if kept:
             logger.warning(
                 "[OTX-NODE-LISTS] %s: %d node(s) keep their lists: the OTX feed has no report node: %s",
@@ -1029,11 +299,10 @@ def _otx_node_lists_step(client, params: Dict[str, Any]) -> str:
             )
         else:
             logger.info(
-                "[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links; %d held (written too)",
+                "[OTX-NODE-LISTS] %s: %d node(s) judged; %d take new lists from the report links",
                 label,
                 int(row["nodes"]),
                 stale,
-                held,
             )
         if stale and not _safe_run_batched(
             client,
@@ -1114,18 +383,9 @@ class _SectorLinkStatements(NamedTuple):
 # missing; for the sector steps 7a-7d (2026-10-16) node sectors that no feed gave, which are not linked.
 _DEFAULT_SKIP_REASON = "input rows had no matching target node (likely missing prerequisite ingestion)"
 _SECTOR_SKIP_REASON = "(node, sector) pairs: a sector of the node's zone that no feed's SOURCED_FROM zones give"
-# Steps 5b and 6b (2026-11-30): the technique ids their stating reports name that resolve to no Technique node.
-_REPORTED_SKIP_REASON = (
-    "technique id(s) the OTX reports of these nodes name that resolve to no Technique node "
-    "(the reports' unresolved_techniques; informational)"
-)
 _SKIP_REASONS: Dict[str, str] = {
-    **{
-        key: _SECTOR_SKIP_REASON
-        for key in ("indicator_targets_sector", "vuln_affects_sector", "actor_targets_sector", "malware_targets_sector")
-    },
-    "employs_technique_reported": _REPORTED_SKIP_REASON,
-    "malware_implements_technique_reported": _REPORTED_SKIP_REASON,
+    key: _SECTOR_SKIP_REASON
+    for key in ("indicator_targets_sector", "vuln_affects_sector", "actor_targets_sector", "malware_targets_sector")
 }
 
 
@@ -1155,28 +415,16 @@ def _record_created(stats: dict, stat_key: str, created: Any, partial: bool) -> 
         stats.partial.add(stat_key)
 
 
-# The removals and strips of steps 5b and 6b change existing links (2026-11-30, build spec L2-5), as do their held and
-# refused counts; their outer rows are not counted in ``outer_rows``.
-_NOT_LINK_STEPS = frozenset(
-    {
-        f"{prefix}_{key}"
-        for prefix in ("employs_technique", "malware_implements_technique")
-        for key in ("otx_removed", "otx_stripped", "removal_held_nodes", "removal_refused")
-    }
-)
-
-
 def _summary_counts(stats: dict) -> Tuple[int, int, str]:
     """``(relationships_created, outer_rows, per_query)`` of the ``[BUILD_RELATIONSHIPS SUMMARY]`` line.
 
     ``relationships_created`` adds up the relationships the steps' statements created; ``outer_rows``
-    the outer rows of the link steps (the removals and strips of steps 5b and 6b are not links and are left
-    out). ``per_query`` names each step as ``key=<outer rows>/<created>``, ``-`` for a
+    the outer rows of the link steps. ``per_query`` names each step as ``key=<outer rows>/<created>``, ``-`` for a
     created count APOC did not report, and ``[PARTIAL]`` after a step whose created count includes
     rolled-back batches."""
     created: Dict[str, int] = getattr(stats, "created", {})
     partial: Set[str] = getattr(stats, "partial", set())
-    outer_rows = sum(v for k, v in stats.items() if k not in _NOT_LINK_STEPS)
+    outer_rows = sum(stats.values())
     relationships_created = sum(created.values())
     per_query = ", ".join(
         f"{k}={v}/{created.get(k, '-')}{'[PARTIAL]' if k in partial else ''}" for k, v in sorted(stats.items())
@@ -1602,9 +850,9 @@ def build_relationships():
         client.close()
         return False
     link_params = {"link_levels": link_levels.as_param()}
-    # 2026-10: ``$revoked`` for the steps that MATCH a Technique by id (5, 6, 8).
-    # A missing or invalid map is an empty map: ids are matched as given, the run goes on (the link compiler's
-    # Tool → Technique links fail instead and keep what is stored, ``link_kinds.read_k16_params``).
+    # 2026-10: ``$revoked`` for the step that MATCHes a Technique by id (8).
+    # A missing or invalid map is an empty map there: ids are matched as given (the link compiler's technique links of
+    # actors, malware and tools fail instead and none is deleted, ``link_kinds``).
     revoked_params = {**link_params, "revoked": _technique_successors()}
     # 2026-11-28: MITRE's nodes name the ids ATT&CK revoked in favour of theirs (``revoked_ids``), from the same map.
     try:
@@ -1622,8 +870,8 @@ def build_relationships():
         )
 
         # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
-        # Malware and ThreatActor node it judges (held ones too) from the report links, before step 2d reads
-        # ``pulse_ids``; none while the OTX feed has no report node (O-7: every node keeps its lists). Not a numbered
+        # Malware and ThreatActor node it judges, from the report links; none while the OTX feed has no report node
+        # (O-7: every node keeps its lists). No link writer reads the lists. Not a numbered
         # link step (it writes node lists, not links): a failure fails the run, the link steps run.
         node_lists_status = _otx_node_lists_step(client, link_params)
         query_pause()
@@ -1725,13 +973,16 @@ def build_relationships():
 
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
         # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
-        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF) and Tool → Technique
-        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node from the report
-        # links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the levels
+        # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
+        # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE) and Malware → Technique
+        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every
+        # start node from the report links, the records on the items' edges to their feeds and the facts
+        # (``link_kinds``), with the levels
         # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
         # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families) and ATT&CK's steps 1, 1b and 10. Each kind that fails counts once in ``failures``.
+        # step 9b (the pulse's families), ATT&CK's steps 1, 1b and 10, and the technique steps 5, 5b, 6 and 6b. Each
+        # kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
@@ -1838,91 +1089,14 @@ def build_relationships():
         # link compiler (2026-12-19, S2c: step 2d and the sync's settle, from the report links,
         # the records and the facts). Do not re-add an event-level pairing here.
 
-        # 5. ThreatActor → Technique (EMPLOYS_TECHNIQUE) — explicit ATT&CK
-        # uses_techniques list. Attribution semantics: "who uses this TTP".
-        # PR #34 round 20: skip_query counts (actor, technique-id) ORPHAN
-        # pairs — pairs whose Technique node does NOT exist. Each orphan
-        # pair is an edge that the inner action silently fails to create.
-        # Direct skip count, no comparison with APOC total needed.
-        # 2026-10 (Bugbot on PR #136): MITRE's explicit ``uses`` is the strongest evidence for a
-        # technique edge, so Q5 / Q6 / Q10 stamp ``mitre_explicit`` / 0.95 on every write, not only on
-        # create — a pair first written as ``otx_pulse`` 0.6 (Q5b / Q6b, or the sync's
-        # ``misp_attribute_tag`` rows) is upgraded when ``uses_techniques`` later asserts it (common
-        # after the alias merge folds an OTX actor into its MITRE node). Q5b / Q6b set their label only
-        # on a link without one, so they can never downgrade a MITRE-asserted edge. 2026-11-30 (L2-2):
-        # Q5 and Q6 keep the ATT&CK assertion apart by its level and stamp ``mitre_explicit`` under the
-        # open-view rule (``_attack_technique_inner``).
-        logger.info("[LINK] 5/20 ThreatActor → Technique (ATT&CK explicit)...")
-        _outer = "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_techniques, [])) > 0 RETURN a"
-        _inner = _attack_technique_inner("ThreatActor")
-        _q5_skip = (
-            "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_techniques, [])) > 0 "
-            "UNWIND a.uses_techniques AS _cited "
-            "WITH coalesce($revoked[toString(_cited)], _cited) AS tid WHERE NOT EXISTS { MATCH (t:Technique {mitre_id: tid}) } "
-            "RETURN count(*) AS c"
+        # 5 / 5b / 6 / 6b. ThreatActor → Technique (EMPLOYS_TECHNIQUE: who uses the technique) and Malware → Technique
+        # (IMPLEMENTS_TECHNIQUE: what the code can do): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, from
+        # ATT&CK's records, the OTX reports' links and the nodes' facts). The slots keep their numbers so the other steps
+        # and the /20 count stay as they are.
+        logger.info(
+            "[LINK] 5/20, 5b/20, 6/20 and 6b/20 ThreatActor → Technique, Malware → Technique: compiled in step 2d "
+            "(link compiler)"
         )
-        if not _safe_run_batched(
-            client,
-            "ThreatActor → Technique (ATT&CK explicit)",
-            _outer,
-            _inner,
-            stats,
-            "employs_technique_explicit",
-            skip_query=_q5_skip,
-            params=revoked_params,
-        ):
-            failures += 1
-        query_pause()
-
-        # 5b. ThreatActor → Technique (EMPLOYS_TECHNIQUE) — stated by a source report (2026-10,
-        # fresh-baseline PR, conformance finding F4: OTX ids are not ``mitre_explicit``). 2026-11-30 (build
-        # spec L2-3, L2-4): the pairs and the OTX provenance come from the report links, not from
-        # ``reported_techniques``: a pair is linked when one OTX report names the actor and the technique,
-        # and the link's OTX part becomes exactly those reports, split by their levels
-        # (``_reported_technique_inner``). Q5 runs first, so a pair MITRE also asserts keeps its label.
-        logger.info("[LINK] 5b/20 ThreatActor → Technique (reported by source report)...")
-        _q5b_outer = _reported_technique_outer("ThreatActor")
-        _q5b_inner = _reported_technique_inner("ThreatActor")
-        _q5b_skip = _reported_technique_skip("ThreatActor")
-        if not _reported_technique_step(client, stats, "ThreatActor", _q5b_outer, _q5b_inner, _q5b_skip, link_params):
-            failures += 1
-        query_pause()
-
-        # 6. Malware → Technique (IMPLEMENTS_TECHNIQUE) — MITRE STIX uses
-        # relationships. Capability semantics: "what the code can do".
-        # PR #34 round 20: skip_query counts orphan (malware, technique-id)
-        # pairs whose Technique node does NOT exist — direct skip count.
-        logger.info("[LINK] 6/20 Malware → Technique (MITRE explicit)...")
-        _outer = "MATCH (m:Malware) WHERE size(coalesce(m.uses_techniques, [])) > 0 RETURN m"
-        _inner = _attack_technique_inner("Malware")
-        _q6_skip = (
-            "MATCH (m:Malware) WHERE size(coalesce(m.uses_techniques, [])) > 0 "
-            "UNWIND m.uses_techniques AS _cited "
-            "WITH coalesce($revoked[toString(_cited)], _cited) AS tid WHERE NOT EXISTS { MATCH (t:Technique {mitre_id: tid}) } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Malware → Technique (MITRE explicit)",
-            _outer,
-            _inner,
-            stats,
-            "malware_implements_technique",
-            skip_query=_q6_skip,
-            params=revoked_params,
-        ):
-            failures += 1
-        query_pause()
-
-        # 6b. Malware → Technique (IMPLEMENTS_TECHNIQUE) — stated by a source report (see 5b). 46,024
-        # OTX-derived edges carried ``mitre_explicit`` before this split.
-        logger.info("[LINK] 6b/20 Malware → Technique (reported by source report)...")
-        _q6b_outer = _reported_technique_outer("Malware")
-        _q6b_inner = _reported_technique_inner("Malware")
-        _q6b_skip = _reported_technique_skip("Malware")
-        if not _reported_technique_step(client, stats, "Malware", _q6b_outer, _q6b_inner, _q6b_skip, link_params):
-            failures += 1
-        query_pause()
 
         # 7a-7d. Links to the Sector nodes from each node's zones: Indicator, ThreatActor and Malware
         # TARGETS (7a, 7c, 7d), Vulnerability / CVE AFFECTS (7b). 2026-10-16: one builder,
@@ -1995,7 +1169,7 @@ def build_relationships():
 
         # 8. Indicator → Technique (USES_TECHNIQUE) — OTX attack_ids
         # The ids are the pulse's, inherited by each of its indicators: a report-level association,
-        # created at 0.6 as every other link from them (5b / 6b, ``otx_pulse``), with its own
+        # created at 0.6 as the compiler's links from a report (``otx_pulse``), with its own
         # evidence label ``otx_attack_ids``. ON CREATE only, like the other report-scoped links.
         # PR #34 round 20: skip_query counts orphan (indicator, attack_id)
         # pairs whose Technique node does NOT exist — direct skip count.

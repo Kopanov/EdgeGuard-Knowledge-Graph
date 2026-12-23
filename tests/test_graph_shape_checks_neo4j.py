@@ -6,8 +6,8 @@ a database shows what the counters count, and a counter that always returns 0 pa
 runs every statement on a small graph with stored nodes and edges and asserts each counter exactly:
 
 * a Technique with and without its ``IN_TACTIC``, an ATT&CK for ICS Technique next to a Tactic of the same
-  short name in the other domain, a Technique whose Tactic does not exist, sub-techniques; a Technique and a Tool
-  without an ATT&CK record, whose claims are not judged;
+  short name in the other domain, a Technique whose Tactic does not exist, sub-techniques; a Technique, an actor, a
+  malware and a tool without an ATT&CK record, whose claims are not judged;
 * MITRE actors, malware and tools with ``uses_techniques`` claims with and without their ``mitre_explicit``
   link (one only labelled ``otx_pulse``), a revoked id translated through the committed revoked-id map to a
   successor that exists, a claim whose Technique does not exist, MITRE nodes without a claim;
@@ -17,10 +17,11 @@ runs every statement on a small graph with stored nodes and edges and asserts ea
 * NVD CVEs with and without a CVSS sub-node of each version, REJECTED ones (``status`` as a list and as a
   single value), CVEs only another feed delivered and CVEs EdgeGuard did not create.
 
-Then the writers (``build_relationships`` steps 5, 6, 8 and 7a-7d, through ``_safe_run_batched`` as production runs
-them, and the link compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and a Tool) build the links from the claims, and
-every statement passes on what they wrote. Last, the acceptance script itself (``run_checks``) runs on the graph, its statements sent to
-this database, and reports these counters and the sizes of the sets its own statements judge.
+Then the writers (``build_relationships`` steps 8 and 7a-7d, through ``_safe_run_batched`` as production runs them, and
+the link compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and the technique links of actors, malware and tools) build the
+links from the claims: every statement passes on what they wrote, and on a graph without a technique link the links the
+statements miss are the ones the writers build. Last, the acceptance script itself (``run_checks``) runs on the graph,
+its statements sent to this database, and reports these counters and the sizes of the sets its own statements judge.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes
 only nodes labelled ``EdgeGuardIT`` (every node a writer MERGEs exists beforehand with the label), refuses any
@@ -50,6 +51,7 @@ import build_relationships  # noqa: E402
 import graph_shape_checks as gsc  # noqa: E402
 import link_compiler  # noqa: E402
 import link_kinds  # noqa: E402
+import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
 from attack_revoked import technique_successors  # noqa: E402
 
@@ -102,6 +104,7 @@ CREATE (a1:ThreatActor:{LABEL} {{name: 'apt-one', source: ['mitre_attck'], zone:
 CREATE (a1)-[:EMPLOYS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1059)
 CREATE (a1)-[:EMPLOYS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(ps)
 CREATE (a1)-[:EMPLOYS_TECHNIQUE {{match_type: 'otx_pulse', edgeguard_managed: true}}]->(t1486)
+CREATE (a1)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 // a single claim stored as a single value
 CREATE (a2:ThreatActor:{LABEL} {{name: 'apt-two', source: ['mitre_attck'], zone: ['finance'],
         uses_techniques: 'T1055'}})
@@ -113,20 +116,29 @@ CREATE (a3:ThreatActor:{LABEL} {{name: 'otx-actor', source: ['alienvault_otx']}}
 CREATE (a3)-[:EMPLOYS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1055)
 // from MITRE without a claim (``source`` a single value)
 CREATE (:ThreatActor:{LABEL} {{name: 'apt-four', source: 'mitre_attck'}})
+// no ATT&CK record, another feed's only: not judged
+CREATE (a5:ThreatActor:{LABEL} {{name: 'apt-five', source: ['alienvault_otx'], uses_techniques: ['T1055', 'T9998']}})
+CREATE (a5)-[:SOURCED_FROM {{source: 'alienvault_otx', edgeguard_managed: true}}]->(otx)
 
 CREATE (m1:Malware:{LABEL} {{name: 'malware-one', source: ['mitre_attck'], zone: 'energy',
         uses_techniques: ['T1486', 'T1055']}})
 CREATE (m1)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1486)
+CREATE (m1)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 CREATE (:Malware:{LABEL} {{name: 'malware-two', source: ['threatfox']}})
 CREATE (m3:Malware:{LABEL} {{name: 'malware-three', source: ['mitre_attck', 'alienvault_otx'],
         uses_techniques: ['{REVOKED_ID}']}})
 CREATE (m3)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(ps)
+CREATE (m3)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
+// no ATT&CK record, another feed's only: not judged
+CREATE (m4:Malware:{LABEL} {{name: 'malware-four', source: ['alienvault_otx'], uses_techniques: ['T1055', 'T9998']}})
+CREATE (m4)-[:SOURCED_FROM {{source: 'alienvault_otx', edgeguard_managed: true}}]->(otx)
 CREATE (tool1:Tool:{LABEL} {{name: 'tool-one', source: ['mitre_attck'], uses_techniques: ['T1059']}})
 CREATE (tool1)-[:IMPLEMENTS_TECHNIQUE {{match_type: 'mitre_explicit', edgeguard_managed: true}}]->(t1059)
 CREATE (tool1)-[:SOURCED_FROM {{source: 'mitre_attck', edgeguard_managed: true}}]->(mitre)
 CREATE (:Tool:{LABEL} {{name: 'tool-two', source: ['mitre_attck']}})
-// no ATT&CK record: not judged
-CREATE (tool3:Tool:{LABEL} {{name: 'tool-three', source: ['misp'], uses_techniques: ['T1055', 'T9998']}})
+// no ATT&CK record, another feed's only: not judged
+CREATE (tool3:Tool:{LABEL} {{name: 'tool-three', source: ['alienvault_otx'], uses_techniques: ['T1055', 'T9998']}})
+CREATE (tool3)-[:SOURCED_FROM {{source: 'alienvault_otx', edgeguard_managed: true}}]->(otx)
 
 // OTX: T1486 without its link, T9997 not in the graph; energy linked, finance only by AFFECTS (wrong type)
 CREATE (i1:Indicator:{LABEL} {{value: '203.0.113.10', source: ['alienvault_otx'], zone: ['energy', 'finance'],
@@ -190,22 +202,26 @@ IN_TACTIC_ROW = {
     "examples": ["T1001", "T1059"],
 }
 EMPLOYS_ROW = {
-    "claims": 5,
-    "claiming_actors": 2,
-    "target_missing": 1,  # T9998
+    "claims": 7,
+    "claiming_actors": 3,
+    "target_missing": 1,  # apt-one's T9998
     "claims_with_target": 4,
     "edge_missing": 1,  # T1486, linked as otx_pulse only
     "examples": ["apt-one -> T1486"],
+    "with_partner_link": 0,
+    "without_attack_record": 2,  # apt-five
     "mitre_nodes": 3,  # apt-one, apt-two, apt-four
 }
 IMPLEMENTS_ROWS = {
     "Malware": {
-        "claims": 3,
-        "claiming_malware": 2,
+        "claims": 5,
+        "claiming_malware": 3,
         "target_missing": 0,
         "claims_with_target": 3,
         "edge_missing": 1,
         "examples": ["malware-one -> T1055"],
+        "with_partner_link": 0,
+        "without_attack_record": 2,  # malware-four
         "mitre_nodes": 2,
     },
     "Tool": {
@@ -233,6 +249,18 @@ SECTOR_ROW = {
     "node_sectors": 5,
     "sector_link_missing": 2,
     "examples": ["Indicator 203.0.113.10 -> finance", "Malware malware-one -> energy"],
+}
+# The claims whose writer is the link compiler, by node label; the other claims are a build step's.
+COMPILED_CLAIMS = {
+    label: (rel_type, label, "Technique")
+    for label, _claims, rel_type, _match_type in gsc.TECHNIQUE_CLAIM_LINKS
+    if (rel_type, label, "Technique") in link_tlp.COMPILED_KINDS
+}
+# The row of each, and its node without an ATT&CK record.
+COMPILED_ROWS = {
+    "ThreatActor": (EMPLOYS_ROW, "apt-five"),
+    "Malware": (IMPLEMENTS_ROWS["Malware"], "malware-four"),
+    "Tool": (IMPLEMENTS_ROWS["Tool"], "tool-three"),
 }
 COVERAGE_ROW = {"nvd_cves_not_rejected": 105, "nvd_cves_with_cvss": 60}
 
@@ -360,7 +388,7 @@ def test_each_counter_follows_its_defect(graph):
     assert in_tactic == dict(IN_TACTIC_ROW, claims_with_target=4, edge_missing=1, tactic_missing=0, examples=["T1001"])
     assert gsc.in_tactic_verdict(in_tactic) is False  # the Tactic exists now, its link does not
 
-    # the otx_pulse link labelled mitre_explicit, as step 5 labels it
+    # the otx_pulse link labelled mitre_explicit, as the link compiler labels a pair ATT&CK's list states
     _write(
         graph,
         "MATCH (:ThreatActor {name: 'apt-one'})-[r:EMPLOYS_TECHNIQUE {match_type: 'otx_pulse'}]->() "
@@ -380,10 +408,9 @@ def test_each_counter_follows_its_defect(graph):
     )
 
 
-def test_the_writers_links_pass_every_statement(graph):
-    """``build_relationships`` steps 5, 6, 8 and 7a-7d and the link compiler on the claims: every link a statement
-    looks for is one the writer builds, so a graph the writers completed passes every statement."""
-    _write(graph, f"CREATE (:Tactic:{LABEL} {{shortname: 'command-and-control', attack_domain: 'enterprise'}})")
+def _run_writers(driver) -> None:
+    """The writers of every link the statements judge, on the whole graph: the ``build_relationships`` steps 8 and
+    7a-7d, and the link compiler for ``IN_TACTIC``, ``SUBTECHNIQUE_OF`` and each compiled kind of technique claims."""
     client = neo4j_client.Neo4jClient(
         URI, os.getenv("EDGEGUARD_IT_NEO4J_USER", "neo4j"), os.getenv("EDGEGUARD_IT_NEO4J_PASSWORD", "")
     )
@@ -402,7 +429,7 @@ def test_the_writers_links_pass_every_statement(graph):
                 params=step["params"],
             )
             assert ok, step["label"]
-        for kind in (link_kinds.K1, link_kinds.K16):
+        for kind in (link_kinds.K1, link_kinds.K2, *COMPILED_CLAIMS.values()):
             compiled = link_compiler.compile_kind(
                 client, link_compiler.get_kind(kind), {"link_levels": client.read_link_levels()}
             )
@@ -410,14 +437,68 @@ def test_the_writers_links_pass_every_statement(graph):
     finally:
         client.close()
 
+
+def test_the_writers_links_pass_every_statement(graph):
+    """The writers on the claims: every link a statement looks for is one the writer builds, so a graph the writers
+    completed passes every statement. The pair the fixture links as ``otx_pulse`` only is among them: ATT&CK's list
+    states it, so the compiler gives the stored link its label."""
+    _write(graph, f"CREATE (:Tactic:{LABEL} {{shortname: 'command-and-control', attack_domain: 'enterprise'}})")
+    # a sub-technique ATT&CK delivered, its parent T1059 in the graph
+    _write(
+        graph,
+        "MATCH (t:Technique {mitre_id: $id}), (s:Source {source_id: 'mitre_attck'}) CREATE (t)-[:SOURCED_FROM]->(s)",
+        id=SUCCESSOR_ID,
+    )
+    assert _row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)["edge_missing"] == 1
+    _run_writers(graph)
+
     rows = _all_rows(graph)
     assert rows["in_tactic"] == dict(IN_TACTIC_ROW, claims_with_target=4, edge_missing=0, tactic_missing=0, examples=[])
-    for label in ("ThreatActor", "Malware", "Tool", "Indicator"):
-        assert (rows[label]["edge_missing"], rows[label]["examples"]) == (0, []), label
-    # the claims without a Technique are still counted, not linked
-    assert (rows["ThreatActor"]["target_missing"], rows["Indicator"]["target_missing"]) == (1, 1)
+    # the claims without a Technique and those without an ATT&CK record are still counted, not linked
+    linked = {"ThreatActor": EMPLOYS_ROW, **IMPLEMENTS_ROWS, "Indicator": USES_ROW}
+    for label, row in linked.items():
+        assert rows[label] == dict(row, edge_missing=0, examples=[]), label
     assert rows["sector"] == dict(SECTOR_ROW, sector_link_missing=0, examples=[])
     assert set(_verdicts(rows).values()) == {True}
+    assert gsc.subtechnique_of_verdict(_row(graph, gsc.SUBTECHNIQUE_OF_COMPLETE_QUERY)) is True
+
+
+def test_the_links_a_claims_statement_misses_are_the_links_its_writer_builds(graph):
+    """A claims statement and its writer read the node lists alike. On a graph without a technique link a statement
+    names every link it demands; the writer then builds those links, no fewer (a claim only the statement reads) and no
+    more (a claim only the writer reads, which the statement would leave unjudged). Each label holds its ids as a list
+    and as a single value, one of them an id ATT&CK revoked, an id without a Technique, and, for a compiled kind, a
+    node without an ATT&CK record."""
+    _write(graph, "MATCH ()-[r:EMPLOYS_TECHNIQUE|IMPLEMENTS_TECHNIQUE|USES_TECHNIQUE]->() DELETE r")
+    for label, claims, _rel_type, _match_type in gsc.TECHNIQUE_CLAIM_LINKS:
+        source = "mitre_attck" if label in COMPILED_CLAIMS else "alienvault_otx"
+        for name, ids in (("one-revoked", REVOKED_ID), ("list-revoked", [REVOKED_ID, "T1055", "T9998"])):
+            _write(
+                graph,
+                f"MATCH (s:Source {{source_id: $source}}) CREATE (n:{label}:{LABEL} {{name: $name, source: [$source], "
+                f"{claims}: $ids}}) CREATE (n)-[:SOURCED_FROM {{source: $source, edgeguard_managed: true}}]->(s)",
+                source=source,
+                name=name,
+                ids=ids,
+            )
+    missed = _technique_rows(graph, technique_successors())
+    for label, row in missed.items():
+        # a statement names ten links at most: all of them here
+        assert 0 < len(row["examples"]) == row["edge_missing"] == row["claims_with_target"] < 10, (label, row)
+        added = {f"one-revoked -> {SUCCESSOR_ID}", f"list-revoked -> {SUCCESSOR_ID}", "list-revoked -> T1055"}
+        assert added < set(row["examples"]), (label, row)
+
+    _run_writers(graph)
+    for label, _claims, rel_type, match_type in gsc.TECHNIQUE_CLAIM_LINKS:
+        built = _rows(
+            graph,
+            f"MATCH (n:{label})-[r:{rel_type}]->(t:Technique) "
+            "RETURN coalesce(n.name, n.value) + ' -> ' + t.mitre_id AS link, r.match_type AS match_type",
+        )
+        assert sorted(b["link"] for b in built) == missed[label]["examples"], label
+        assert match_type is None or {b["match_type"] for b in built} == {match_type}, label
+    for label, row in _technique_rows(graph, technique_successors()).items():
+        assert row == dict(missed[label], edge_missing=0, examples=[]), label
 
 
 def test_the_coverage_fails_under_half_and_judges_nothing_under_100_cves(graph):
@@ -439,40 +520,63 @@ def test_the_coverage_fails_under_half_and_judges_nothing_under_100_cves(graph):
     assert gsc.cvss_coverage_verdict(row) is None
 
 
-def test_a_node_without_an_attack_record_is_counted_not_judged(graph):
-    """2026-12-23: the link compiler states these links from ATT&CK's record of the node. A technique and a tool that
-    lost it keep their lists and have no link: counted apart, no defect; the same nodes with the record are judged."""
+ATTACK_RECORD = "MATCH (n {%s}), (s:Source {source_id: 'mitre_attck'}) CREATE (n)-[:SOURCED_FROM]->(s)"
+
+
+def test_a_technique_without_an_attack_record_is_counted_not_judged(graph):
+    """The link compiler states ``IN_TACTIC`` from ATT&CK's record of the technique. One that lost it keeps its phases
+    and has no link: counted apart, no defect; the same technique with the record is judged."""
     _write(graph, "MATCH (:Technique {mitre_id: 'T1059'})-[r:SOURCED_FROM]->() DELETE r")
     row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
     assert row == dict(IN_TACTIC_ROW, without_attack_record=2, claims_with_target=1, edge_missing=0, examples=["T1001"])
-    record = "MATCH (n {%s}), (s:Source {source_id: 'mitre_attck'}) CREATE (n)-[:SOURCED_FROM]->(s)"
-    _write(graph, record % "mitre_id: 'T1003'")
+    _write(graph, ATTACK_RECORD % "mitre_id: 'T1003'")
     row = _row(graph, gsc.IN_TACTIC_COMPLETE_QUERY)
     assert (row["without_attack_record"], row["edge_missing"], row["examples"]) == (1, 1, ["T1001", "T1003"])
 
-    _write(graph, record % "name: 'tool-three'")
-    tool = _technique_rows(graph, technique_successors())["Tool"]
-    assert tool == dict(
-        IMPLEMENTS_ROWS["Tool"],
-        without_attack_record=0,
-        target_missing=1,
-        claims_with_target=2,
-        edge_missing=1,
-        examples=["tool-three -> T1055"],
+
+@pytest.mark.parametrize("label", list(COMPILED_CLAIMS))
+def test_a_claiming_node_without_an_attack_record_is_counted_not_judged(graph, label):
+    """The link compiler states the technique links of actors, malware and tools from ATT&CK's record of the node. A
+    node that lost it keeps its list and has no link: counted apart, no defect; the same node with the record is
+    judged."""
+    expected, name = COMPILED_ROWS[label]
+    rel_type = COMPILED_CLAIMS[label][0]
+    # the fixture's own missing link is there: what is missing below is the node's
+    _write(
+        graph,
+        f"MATCH (n:{label}), (t:Technique) WHERE n.name + ' -> ' + t.mitre_id IN $missing "
+        f"MERGE (n)-[r:{rel_type}]->(t) SET r.match_type = 'mitre_explicit', r.edgeguard_managed = true",
+        missing=expected["examples"],
     )
-    assert gsc.technique_claims_verdict(tool) is False
+    expected = dict(expected, edge_missing=0, examples=[])
+    row = _technique_rows(graph, technique_successors())[label]
+    assert row == expected and gsc.technique_claims_verdict(row) is True
+
+    _write(graph, ATTACK_RECORD % f"name: '{name}'")
+    row = _technique_rows(graph, technique_successors())[label]
+    assert row == dict(
+        expected,
+        without_attack_record=0,
+        target_missing=expected["target_missing"] + 1,
+        claims_with_target=expected["claims_with_target"] + 1,
+        edge_missing=1,
+        examples=[f"{name} -> T1055"],
+    )
+    assert gsc.technique_claims_verdict(row) is False
     # a partner's link holds the pair, and is counted only on a judged claim
     _write(
         graph,
-        "MATCH (n:Tool {name: 'tool-three'}), (t:Technique {mitre_id: 'T1055'}) CREATE (n)-[:IMPLEMENTS_TECHNIQUE]->(t)",
+        f"MATCH (n:{label} {{name: $name}}), (t:Technique {{mitre_id: 'T1055'}}) CREATE (n)-[:{rel_type}]->(t)",
+        name=name,
     )
-    tool = _technique_rows(graph, technique_successors())["Tool"]
-    assert (tool["edge_missing"], tool["with_partner_link"]) == (0, 1) and gsc.technique_claims_verdict(tool) is True
-    # every claiming tool without its record: the claims were lost, whatever the lists still hold
-    _write(graph, "MATCH (:Tool)-[r:SOURCED_FROM]->() DELETE r")
-    tool = _technique_rows(graph, technique_successors())["Tool"]
-    assert (tool["without_attack_record"], tool["claims_with_target"], tool["with_partner_link"]) == (3, 0, 0)
-    assert gsc.technique_claims_verdict(tool) is False
+    row = _technique_rows(graph, technique_successors())[label]
+    assert (row["edge_missing"], row["with_partner_link"]) == (0, 1) and gsc.technique_claims_verdict(row) is True
+    # every claiming node without its record: the claims were lost, whatever the lists still hold
+    _write(graph, f"MATCH (:{label})-[r:SOURCED_FROM]->() DELETE r")
+    row = _technique_rows(graph, technique_successors())[label]
+    assert (row["without_attack_record"], row["claims_with_target"], row["with_partner_link"]) == (row["claims"], 0, 0)
+    assert row["claims"] == expected["claims"]
+    assert gsc.technique_claims_verdict(row) is False
 
 
 def test_the_sub_techniques_attack_delivered_are_judged_and_there_must_be_one(graph):
@@ -540,8 +644,9 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
             "claims_with_target": 0,
             "edge_missing": 0,
             "examples": [],
+            "with_partner_link": 0,
+            "without_attack_record": 0,
             "mitre_nodes": 2,
-            **({"with_partner_link": 0, "without_attack_record": 0} if label == "Tool" else {}),
         }, label
         assert gsc.technique_claims_verdict(rows[label]) is False, label
     # and without MITRE nodes of the label, nothing to judge
@@ -558,9 +663,8 @@ def test_empty_sets_judge_nothing_and_lost_claims_fail(graph):
 
 
 def _writer_steps() -> List[Dict[str, Any]]:
-    """The ``build_relationships`` steps that build the links the statements judge (5, 6, 8, 7a-7d; step 2d, the link
-    compiler's, is not a batched step),
-    rendered as the baseline renders them (``$revoked`` from the committed map)."""
+    """The ``build_relationships`` steps that build the links the statements judge (8 and 7a-7d; the link compiler's
+    step 2d is no batched step), rendered as the baseline renders them (``$revoked`` from the committed map)."""
     steps: List[Dict[str, Any]] = []
 
     class _Client:
@@ -569,8 +673,6 @@ def _writer_steps() -> List[Dict[str, Any]]:
 
         def read_link_levels(self):
             # 2026-11-30: the build reads the levels map of feed links before its first link step (``link_tlp``).
-            import link_tlp
-
             return link_tlp.EMPTY_LINK_LEVELS
 
         def close(self):
@@ -603,7 +705,7 @@ def _writer_steps() -> List[Dict[str, Any]]:
     }
     chosen = [s for s in steps if s["inner"] in sector_inners]
     for label, claims, rel_type, _match_type in gsc.TECHNIQUE_CLAIM_LINKS:
-        chosen += [
+        found = [
             s
             for s in steps
             if re.fullmatch(
@@ -611,7 +713,9 @@ def _writer_steps() -> List[Dict[str, Any]]:
             )
             and f":{rel_type}]->(t)" in s["inner"]
         ]
-    assert len(chosen) == 7, [s["label"] for s in chosen]
+        assert len(found) == (0 if label in COMPILED_CLAIMS else 1), (label, [s["label"] for s in found])
+        chosen += found
+    assert len(chosen) == 5, [s["label"] for s in chosen]
     return chosen
 
 

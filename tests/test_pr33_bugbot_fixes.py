@@ -323,18 +323,13 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     )
     # Spot-check that the 11 _set_clause call sites pass the expected
     # endpoint variable names — these match the bound vars in each MATCH.
-    assert '_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
-        "actor_employs template (a:ThreatActor → t:Technique)"
-    )
     assert '_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
         "campaign_employs template (c:Campaign → t:Technique)"
     )
-    assert '_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)"' in block, (
-        "malware_implements template (m:Malware → t:Technique)"
-    )
-    # 2026-12-19 (S2c): the attr and ind_mal templates went; the link compiler writes ATTRIBUTED_TO and INDICATES and
-    # stamps the uuids from its bound start and end nodes the same way.
+    # 2026-12-19 (S2c): the attr and ind_mal templates went, and 2026-12-23 the technique templates of an actor and a
+    # malware; the link compiler writes those links and stamps the uuids from its bound start and end nodes the same way.
     assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" not in block and "MERGE (i)-[r:INDICATES]->(m)" not in block
+    assert "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)" not in block and "[r:IMPLEMENTS_TECHNIQUE]" not in block
     import link_compiler
     import link_tlp
 
@@ -1231,21 +1226,14 @@ def test_build_relationships_link_queries_pass_skip_query(monkeypatch):
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    # All 5 skip_query labels — round 20 contract (steps 9 and 10 are the link compiler's, which counts its own pass;
-    # a tool's techniques that are no node are ``target_missing`` of the completeness check).
-    for var in (
-        "_q3a_skip",
-        "_q3b_skip",
-        "_q5_skip",
-        "_q6_skip",
-        "_q8_skip",
-    ):
+    # The 3 skip_query labels — round 20 contract (steps 5, 6, 9 and 10 are the link compiler's, which counts its own
+    # pass; a technique its node names that is no node is ``target_missing`` of the completeness check).
+    for var in ("_q3a_skip", "_q3b_skip", "_q8_skip"):
         assert var in src, f"build_relationships() should define {var} for orphan-count surfacing"
-    assert "_q9_skip" not in src and "_q10_skip" not in src
-    # And skip_query= keyword usage must appear at least 5 times.
-    assert src.count("skip_query=") >= 5, (
-        "skip_query= kwarg must be passed to _safe_run_batched for queries 3a/3b/5/6/8"
-    )
+    assert not [q for q in ("_q5_skip", "_q6_skip", "_q9_skip", "_q10_skip") if q in src]
+    # And skip_query= is passed for each of them.
+    for var in ("_q3a_skip", "_q3b_skip", "_q8_skip"):
+        assert f"skip_query={var}" in src, f"skip_query={var} must be passed to _safe_run_batched"
     # Round-13's broken expected_query symbol must be gone.
     assert "expected_query=" not in src, (
         "round-13 broken expected_query= kwarg must be replaced by skip_query= (round 20)"
@@ -1358,8 +1346,8 @@ def test_indicates_cooccurrence_query_sets_updated_at(monkeypatch):
 
     2026-10 (fresh-baseline PR): query #4 was removed outright (ResilMesh
     conformance finding F1), so the pin now covers (a) the removal and
-    (b) the two reported-technique queries (5b / 6b) that took its slot —
-    they must carry the same ``r.updated_at`` stamp for the delta-sync."""
+    (b) the link compiler's kinds (INDICATES and the technique links an OTX
+    report states): they must carry the same ``r.updated_at`` stamp for the delta-sync."""
     import importlib
     import inspect
 
@@ -1371,19 +1359,13 @@ def test_indicates_cooccurrence_query_sets_updated_at(monkeypatch):
         "the whole-event INDICATES co-occurrence query must stay removed"
     )
 
-    for banner, next_banner in (
-        ("5b. ThreatActor → Technique", "6. Malware → Technique"),
-        ("6b. Malware → Technique", "7a-7d. Links to the Sector nodes"),
-    ):
-        block_start = src.find(banner)
-        block_end = src.find(next_banner, block_start)
-        assert block_start > 0 and block_end > block_start, f"{banner} block not found"
-        block = src[block_start:block_end]
-        # 2026-11-30 (build spec L2-4): the statement comes from ``_reported_technique_inner``.
-        label = "ThreatActor" if banner.startswith("5b") else "Malware"
-        assert f'_reported_technique_inner("{label}")' in block, banner
-        assert "r.updated_at = datetime()" in build_relationships._reported_technique_inner(label), (
-            f"{banner} inner query must SET r.updated_at — without it, delta-sync cloud filter excludes these edges"
+    import link_compiler
+    import link_tlp
+
+    for kind in link_tlp.COMPILED_KINDS:
+        statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+        assert "updated_at: datetime()" in statement or "ELSE datetime() END" in statement, (
+            f"{kind}: every write must set r.updated_at — without it, the delta-sync cloud filter excludes these edges"
         )
 
 

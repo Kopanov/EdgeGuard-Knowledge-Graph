@@ -489,8 +489,8 @@ evidence (`enrichment_jobs.build_campaign_nodes`), CVSS sub-nodes that NVD
 stops supplying (`Neo4jClient._replace_nvd_owned_cve_data`), merged
 duplicate actors and malware, and report nodes whose record left MISP
 (`Neo4jClient.delete_report_nodes`) disappear locally but stay in the cloud.
-So do the links `build_relationships` removes: an OTX technique link no report
-states any more (steps 5b and 6b) and an attribution step 2d removes; and the
+So do the links the link compiler removes, at the sync's settle or in build
+step 2d: an OTX technique link no report states any more, an attribution; and the
 `SOURCED_FROM` edges the sync deletes when they are left with no record entry
 and no fact (a record whose `source:` tag moved it to another feed, a curated
 claim moved to another curated source). The
@@ -831,10 +831,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The delta carries no deletions: the link compiler removes the technique links nothing states any more, also at the sync's settle.
 - 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact. Counts follow the code again (27 `<label>_uuid` indexes, 18 batch templates), the schema command runs with `src` on the path, and Recipe 3 runs the ingest as `python src/run_misp_to_neo4j.py`; the uuid example names the writers that stamp it (the six single-item helpers through `merge_node_with_source`, and the batch writers).
 - 2026-11-30 — Recipe 1, node deltas: a node property set to none locally stays on the copy; a node list build step 1c clears (`pulse_ids`, `reported_techniques` of a node whose only open pulse turned amber) keeps naming that pulse there until the copy is rebuilt.
 - 2026-11-30 — Recipe 1: a link `build_relationships` removes (an OTX technique link no report states, a step 2d attribution) and a link property removed locally stay on a cloud copy; rebuild the copy from each fresh baseline or compare edges too.

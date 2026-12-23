@@ -7380,24 +7380,17 @@ class Neo4jClient:
         # routing shim was removed in PR-N1 once verified that no caller
         # emits the legacy value):
         # EMPLOYS_TECHNIQUE = attribution  (ThreatActor/Campaign → Technique)
-        # IMPLEMENTS_TECHNIQUE = capability (Malware → Technique; the Tool's is compiled, ``link_tlp.COMPILED_KINDS``)
+        # IMPLEMENTS_TECHNIQUE = capability (Malware/Tool → Technique)
         # USES_TECHNIQUE already existed for Indicator → Technique (OTX attack_ids)
         #
-        # EMPLOYS_TECHNIQUE rows are further split by from_type so each
-        # UNWIND MATCH can hit a single label index. Without that split,
-        # Campaign rows routed to a ThreatActor-only query silently matched
-        # zero nodes while _run_rows still counted them as success.
-        actor_employs_rows: List[Dict[str, Any]] = []
+        # 2026-12-23 (S3): only the Campaign's EMPLOYS_TECHNIQUE is written here; the technique links of actors, malware
+        # and tools are the link compiler's (``link_tlp.COMPILED_KINDS``), from the node's facts and the report links.
         campaign_employs_rows: List[Dict[str, Any]] = []
-        implements_rows: List[Dict[str, Any]] = []
         tgt_ind_rows: List[Dict[str, Any]] = []
         tgt_vuln_rows: List[Dict[str, Any]] = []
         expl_rows: List[Dict[str, Any]] = []
         # 2026-10 (curated packages): MITRE-style claims of a curated source
         uses_malware_rows: List[Dict[str, Any]] = []
-        # technique claims of a curated source: exact canonical names, never alias matching
-        actor_employs_exact_rows: List[Dict[str, Any]] = []
-        malware_implements_exact_rows: List[Dict[str, Any]] = []
         uses_tool_rows: List[Dict[str, Any]] = []
         actor_exploits_rows: List[Dict[str, Any]] = []
         malware_exploits_rows: List[Dict[str, Any]] = []
@@ -7474,83 +7467,35 @@ class Neo4jClient:
                 unknown_key = f"{rt}/{to_type}"
                 unknown_types[unknown_key] = unknown_types.get(unknown_key, 0) + 1
             elif rt in ("EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE"):
-                # Require an explicit from_type. The previous default of
-                # "ThreatActor" silently misrouted any IMPLEMENTS_TECHNIQUE
-                # caller that forgot to set it — their row went to the
-                # actor bucket and never matched a Malware/Tool node,
-                # while _run_rows still counted it as success. Drop the
-                # row loudly instead, so a caller that omits from_type
+                # Require an explicit from_type: a row without one is dropped loudly, so a caller that omits it
                 # sees it in the dropped-rel warning and fixes the call.
                 from_type = rel.get("from_type")
                 if from_type is None:
                     logger.warning(
-                        "Dropping %s row with no from_type — specialized technique "
-                        "rel_types must set from_type explicitly (ThreatActor, "
-                        "Campaign or Malware)",
+                        "Dropping %s row with no from_type — this writer takes EMPLOYS_TECHNIQUE rows with "
+                        "from_type Campaign only; the link compiler writes the technique links of a ThreatActor, "
+                        "a Malware and a Tool",
                         rt,
                     )
                     _dropped_rels += 1
                     continue
                 mid = nonempty_graph_string(tk.get("mitre_id"))
-                if from_type == "ThreatActor":
-                    an = nonempty_graph_string(fk.get("name"))
-                    if an and mid:
-                        # 2026-10: a curated claim (``exact_names``) matches the canonical name only.
-                        (actor_employs_exact_rows if rel.get("exact_names") else actor_employs_rows).append(
-                            {
-                                "actor": an,
-                                "mitre_id": mid,
-                                "source": row_source,
-                                "source_refs": row_refs,
-                                "confidence": conf,
-                                "misp_event_id": mev,
-                                "tlp": row_tlp,
-                                "kind": row_kind,
-                                "match_type": rel.get("match_type"),
-                                "cited_ids": row_cited,
-                            }
-                        )
-                    else:
-                        _dropped_rels += 1
-                elif from_type == "Campaign":
-                    cn = nonempty_graph_string(fk.get("name"))
-                    if cn and mid:
-                        campaign_employs_rows.append(
-                            {
-                                "campaign": cn,
-                                "mitre_id": mid,
-                                "source": row_source,
-                                "source_refs": row_refs,
-                                "confidence": conf,
-                                "misp_event_id": mev,
-                                "tlp": row_tlp,
-                                "kind": row_kind,
-                                "match_type": rel.get("match_type"),
-                                "cited_ids": row_cited,
-                            }
-                        )
-                    else:
-                        _dropped_rels += 1
-                elif from_type == "Malware":
-                    # Malware natural key is `name` — used by the Cypher MATCH.
-                    nm = nonempty_graph_string(fk.get("name"))
-                    if nm and mid:
-                        (malware_implements_exact_rows if rel.get("exact_names") else implements_rows).append(
-                            {
-                                "entity": nm,
-                                "mitre_id": mid,
-                                "source": row_source,
-                                "source_refs": row_refs,
-                                "confidence": conf,
-                                "misp_event_id": mev,
-                                "tlp": row_tlp,
-                                "kind": row_kind,
-                                "match_type": rel.get("match_type"),
-                                "cited_ids": row_cited,
-                            }
-                        )
-                    else:
-                        _dropped_rels += 1
+                cn = nonempty_graph_string(fk.get("name"))
+                if rt == "EMPLOYS_TECHNIQUE" and from_type == "Campaign" and cn and mid:
+                    campaign_employs_rows.append(
+                        {
+                            "campaign": cn,
+                            "mitre_id": mid,
+                            "source": row_source,
+                            "source_refs": row_refs,
+                            "confidence": conf,
+                            "misp_event_id": mev,
+                            "tlp": row_tlp,
+                            "kind": row_kind,
+                            "match_type": rel.get("match_type"),
+                            "cited_ids": row_cited,
+                        }
+                    )
                 else:
                     _dropped_rels += 1
             elif rt == "TARGETS":
@@ -7707,8 +7652,6 @@ class Neo4jClient:
 
         # Curated rows are "C" whatever the dispatch computed.
         for _curated_rows in (
-            actor_employs_exact_rows,
-            malware_implements_exact_rows,
             uses_malware_rows,
             uses_tool_rows,
             actor_exploits_rows,
@@ -7766,33 +7709,13 @@ class Neo4jClient:
                 returns="r" if curated else None,
             )
 
-        # Attribution edge: ThreatActor → Technique
-        q_actor_employs = f"""
-        UNWIND $rows AS row
-        MATCH (a:ThreatActor)
-        WHERE a.name = row.actor OR row.actor IN coalesce(a.aliases, [])
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)", kind=("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"))}
-        """
-        # Attribution edge: Campaign → Technique. Separate from the
-        # ThreatActor query so the planner hits a single label index.
-        # (Merging both into one query via OR or UNION fragments the plan
-        # and was the root cause of the silent 0-row bug caught by bugbot
-        # on PR #24 — Campaign rows routed to a ThreatActor-only query.)
+        # Attribution edge: Campaign → Technique
         q_campaign_employs = f"""
         UNWIND $rows AS row
         MATCH (c:Campaign)
         WHERE c.name = row.campaign OR row.campaign IN coalesce(c.aliases, [])
         MATCH (t:Technique {{mitre_id: row.mitre_id}})
         {_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)")}
-        """
-        # Capability edge: Malware → Technique. The Tool's is the link compiler's (``link_kinds``, 2026-12-23).
-        q_malware_implements = f"""
-        UNWIND $rows AS row
-        MATCH (m:Malware)
-        WHERE (m.name = row.entity OR row.entity IN coalesce(m.aliases, []))
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)", kind=("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"))}
         """
         q_tgt_ind = f"""
         UNWIND $rows AS row
@@ -7853,23 +7776,9 @@ class Neo4jClient:
         # 2026-10 (curated packages): exact canonical names on both ends — never aliases (aliases
         # are rehydrated from MISP tags; matching on them under a curated label would be the
         # forgery vector build_relationships Q2 branch 3 was removed for). Only curated-package
-        # rows reach these six templates; their label and confidence are written on creation only
+        # rows reach these four templates; their label and confidence are written on creation only
         # (``_set_clause(curated=True)``), and each returns ``count(r)``: a claim whose subject or
         # object is not in the graph matches nothing, and only matched rows count as written.
-        q_actor_employs_exact = f"""
-        UNWIND $rows AS row
-        MATCH (a:ThreatActor {{name: row.actor}})
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("a", "t", "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)", kind=("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"), curated=True)}
-        RETURN count(r) AS matched
-        """
-        q_malware_implements_exact = f"""
-        UNWIND $rows AS row
-        MATCH (m:Malware {{name: row.entity}})
-        MATCH (t:Technique {{mitre_id: row.mitre_id}})
-        {_set_clause("m", "t", "MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)", kind=("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"), curated=True)}
-        RETURN count(r) AS matched
-        """
         q_actor_uses_malware = f"""
         UNWIND $rows AS row
         MATCH (a:ThreatActor {{name: row.subject}})
@@ -7902,11 +7811,8 @@ class Neo4jClient:
         # The curated templates by batch label, with the (label, key, row field) of the two ends
         # each MATCHes: ``_run_rows`` counts their matched rows and names the ends not found.
         _actor = ("ThreatActor", "name", "subject")
-        _technique = ("Technique", "mitre_id", "mitre_id")
         _cve = ("CVE", "cve_id", "cve_id")
         curated_ends: Dict[str, _CuratedEnds] = {
-            "EMPLOYS_TECHNIQUE_curated": (("ThreatActor", "name", "actor"), _technique),
-            "IMPLEMENTS_TECHNIQUE_curated": (("Malware", "name", "entity"), _technique),
             "USES_MALWARE_curated": (_actor, ("Malware", "name", "malware")),
             "USES_TOOL_curated": (_actor, ("Tool", "mitre_id", "tool")),
             "EXPLOITS_actor_cve": (_actor, _cve),
@@ -8039,14 +7945,8 @@ class Neo4jClient:
                 failed += len(rows)
 
         with self.driver.session() as session:
-            _run_rows(session, "EMPLOYS_TECHNIQUE_actor", q_actor_employs, actor_employs_rows)
-            if actor_employs_rows:
-                query_pause()
             _run_rows(session, "EMPLOYS_TECHNIQUE_campaign", q_campaign_employs, campaign_employs_rows)
             if campaign_employs_rows:
-                query_pause()
-            _run_rows(session, "IMPLEMENTS_TECHNIQUE_malware", q_malware_implements, implements_rows)
-            if implements_rows:
                 query_pause()
             _run_rows(session, "TARGETS_indicator", q_tgt_ind, tgt_ind_rows)
             if tgt_vuln_rows:
@@ -8069,8 +7969,6 @@ class Neo4jClient:
                 expl_cve_ok = _run_rows(session, "EXPLOITS_cve", q_expl_cve, expl_rows, count_rows=False)
                 _count_replayed(expl_rows, expl_vuln_ok and expl_cve_ok)
             for _label, _query, _rows in (
-                ("EMPLOYS_TECHNIQUE_curated", q_actor_employs_exact, actor_employs_exact_rows),
-                ("IMPLEMENTS_TECHNIQUE_curated", q_malware_implements_exact, malware_implements_exact_rows),
                 ("USES_MALWARE_curated", q_actor_uses_malware, uses_malware_rows),
                 ("USES_TOOL_curated", q_actor_uses_tool, uses_tool_rows),
                 ("EXPLOITS_actor_cve", q_actor_exploits, actor_exploits_rows),

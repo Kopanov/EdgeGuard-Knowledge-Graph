@@ -739,8 +739,7 @@ class TestReadsHaveWriters:
         ),
         (
             'OPTIONAL MATCH (a)-[_at:EMPLOYS_TECHNIQUE]->(t:Technique) WHERE {open_tlp("_at")}',
-            # 2026-11-29: the sync's template names its MERGE in the shared write clause (``_set_clause``).
-            r"MATCH \(a:ThreatActor[^)]*\)[^;]{0,200}?MATCH \(t:Technique[^)]*\)[^;]{0,40}?MERGE \(a\)-\[r:EMPLOYS_TECHNIQUE\]->\(t\)",
+            _compiled("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),  # 2026-12-23: the link compiler's K13
         ),
         (
             f'{_CVE_READ} {_CVE_WHERE} AND {{open_tlp("r")}}',

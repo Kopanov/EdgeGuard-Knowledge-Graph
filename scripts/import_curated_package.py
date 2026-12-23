@@ -42,7 +42,8 @@ The event is created unpublished, for the creating organisation only, with the t
 ``threat-actor`` / ``malware-type`` attribute, tagged with the same source and TLP, whose comment
 carries its claims (``CURATED_CLAIMS:{...}``). The sync turns every claim into a relationship,
 MATCHing both ends: a link the claim creates gets the package's curated label at confidence
-0.85, an existing link keeps its label and confidence and gains the claim's provenance. The
+0.85, an existing link gains the claim's provenance. An existing technique link takes the label of
+its open assertion with the highest confidence; any other existing link keeps its label. The
 attribute itself is not merged as a node, so a package never creates nodes and never changes
 the node it names. Removing the layer: see ``docs/RUNBOOK.md``, "Importing a curated package".
 

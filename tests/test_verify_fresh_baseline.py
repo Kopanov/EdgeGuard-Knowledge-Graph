@@ -1283,17 +1283,16 @@ class TestHealthyBaselinePasses:
             "IN_TACTIC:Technique->Tactic",
             "SUBTECHNIQUE_OF:Technique->Technique",
             "IMPLEMENTS_TECHNIQUE:Tool->Technique",
+            "EMPLOYS_TECHNIQUE:ThreatActor->Technique",
+            "IMPLEMENTS_TECHNIQUE:Malware->Technique",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
     def test_19c_judges_the_node_lists_of_a_correct_graph(self, vfb, monkeypatch):
-        """2026-11-30 (build spec L4): check 19c runs in a full run, judges the 619 + 3,253 nodes and passes; its
-        warning check is not exercised (no node held)."""
+        """2026-11-30 (build spec L4): check 19c runs in a full run, judges the 619 + 3,253 nodes and passes."""
         rep = _run(vfb, monkeypatch)
         main = _check(rep, "otx_node_report_lists")
         assert main["ok"] is True and main["mandatory"] is True and main["detail"]["judged_nodes"] == 3872
-        held = _check(rep, "otx_node_lists_on_held_nodes")
-        assert held["ok"] is None and held["mandatory"] is False
 
     def test_optional_ics_checks_are_informational_unless_required(self, vfb, monkeypatch):
         rep = _run(vfb, monkeypatch)
@@ -1806,8 +1805,7 @@ class TestRelationshipProvenanceContract:
             assert {f"with_{p}" for p in props} <= set(columns)
 
 
-# One relationship row for every group ``Neo4jClient.create_misp_relationships_batch`` writes
-# (``exact`` marks a curated claim, written by its own exact-name query).
+# One relationship row for every group ``Neo4jClient.create_misp_relationships_batch`` writes.
 _ACTOR, _MALWARE, _IND = (
     ("ThreatActor", {"name": "apt29"}),
     ("Malware", {"name": "emotet"}),
@@ -1827,21 +1825,16 @@ _SYNC_ROWS = [
         "to_key": dst[1],
         "match_type": "m",
         "source": "threatfox",
-        "exact_names": exact,
     }
-    for rel_type, src, dst, exact in (
-        ("EMPLOYS_TECHNIQUE", _ACTOR, _TECH, False),
-        ("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH, False),
-        ("EMPLOYS_TECHNIQUE", _ACTOR, _TECH, True),
-        ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, False),
-        ("IMPLEMENTS_TECHNIQUE", _MALWARE, _TECH, True),
-        ("TARGETS", _IND, ("Sector", {"name": "energy"}), False),
-        ("AFFECTS", _CVE, ("Sector", {"name": "energy"}), False),
-        ("EXPLOITS", _IND, _CVE, False),
-        ("EXPLOITS", _ACTOR, _CVE, False),
-        ("EXPLOITS", _MALWARE, _CVE, False),
-        ("USES_MALWARE", _ACTOR, _MALWARE, False),
-        ("USES_TOOL", _ACTOR, _TOOL, False),
+    for rel_type, src, dst in (
+        ("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),
+        ("TARGETS", _IND, ("Sector", {"name": "energy"})),
+        ("AFFECTS", _CVE, ("Sector", {"name": "energy"})),
+        ("EXPLOITS", _IND, _CVE),
+        ("EXPLOITS", _ACTOR, _CVE),
+        ("EXPLOITS", _MALWARE, _CVE),
+        ("USES_MALWARE", _ACTOR, _MALWARE),
+        ("USES_TOOL", _ACTOR, _TOOL),
     )
 ]
 _REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)\]->\(\w+\)")
@@ -2132,14 +2125,18 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 13 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 9, 9b and 10
-        # are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 13
+        # 9 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 9,
+        # 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 9
         assert merged["build_relationships"] >= {"USES_TECHNIQUE", "TARGETS"}
-        assert not merged["build_relationships"] & {"IN_TACTIC", "SUBTECHNIQUE_OF"}
-        assert merged["sync"] == {
+        assert not merged["build_relationships"] & {
+            "IN_TACTIC",
+            "SUBTECHNIQUE_OF",
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
+        }
+        assert merged["sync"] == {
+            "EMPLOYS_TECHNIQUE",  # a Campaign's
             "TARGETS",
             "AFFECTS",
             "EXPLOITS",
@@ -2164,11 +2161,11 @@ class TestContractIsWhatTheWritersWrite:
         guaranteed = {t: frozenset.intersection(*sets) for t, sets in per_type.items()}
         # 2026-12-19 (S2c): the types the link compiler alone writes are checked apart
         # (``test_the_compiled_kinds_write_the_contract``); a type another writer has too stays here
-        # (IMPLEMENTS_TECHNIQUE from a Malware).
+        # (EMPLOYS_TECHNIQUE from a Campaign).
         import link_tlp
 
         compiled = {kind[0] for kind in link_tlp.COMPILED_KINDS} - set(guaranteed)
-        assert "IMPLEMENTS_TECHNIQUE" not in compiled and "IN_TACTIC" in compiled
+        assert "EMPLOYS_TECHNIQUE" not in compiled and {"IMPLEMENTS_TECHNIQUE", "IN_TACTIC"} <= compiled
         contract = {t: frozenset(p) for t, p in vfb.REL_PROVENANCE_CONTRACT.items() if t not in compiled}
         assert set(contract) <= set(guaranteed), f"no writer found for {set(contract) - set(guaranteed)}"
         assert {t: guaranteed[t] for t in contract} == contract

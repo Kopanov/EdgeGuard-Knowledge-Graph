@@ -378,12 +378,10 @@ class _StepClient:
                 {"batches": 0, "total": 0, "errorMessages": {}, "failedBatches": 0, "failedOperations": 0,
                  "wasTerminated": False, "batch": {"errors": {}}, "operations": {"errors": {}}, "updateStatistics": {}}
             ]  # fmt: skip
-        # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
         import build_relationships
 
         # (and step 1c's counts: nothing to recompute)
-        keys = build_relationships._REMOVAL_COUNT_KEYS + build_relationships._NODE_LIST_COUNT_KEYS
-        return [{"c": 0, "count": 0, **dict.fromkeys(keys, 0)}]
+        return [{"c": 0, "count": 0, **dict.fromkeys(build_relationships._NODE_LIST_COUNT_KEYS, 0)}]
 
 
 class TestTheStep:
@@ -423,8 +421,8 @@ class TestTheStep:
         with caplog.at_level(logging.INFO):
             ok, client = run(answer)
         assert ok is False
-        # 13: steps 1, 1b, 2d, 9, 9b and 10 are the link compiler's, which this client does not run
-        assert sum(1 for q, _ in client.calls if "apoc.periodic.iterate" in q) == 13, "every link step ran"
+        # 9: steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b and 10 are the link compiler's, which this client does not run
+        assert sum(1 for q, _ in client.calls if "apoc.periodic.iterate" in q) == 9, "every link step ran"
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]

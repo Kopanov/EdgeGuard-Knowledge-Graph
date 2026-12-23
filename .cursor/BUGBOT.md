@@ -280,21 +280,16 @@ else:
 
 Flag any version that checks only `event_info.get("info")` (event name) as fallback without also consulting `event_info.get("Tag")`. Example failure: attribute with no zone tag, event has `Tag: [{"name":"zone:healthcare"}]`, event name is `GLOBAL` → should produce `['healthcare']`, not `['global']`.
 
-### ThreatActor→Technique EMPLOYS_TECHNIQUE must use `uses_techniques` list, not `misp_event_id` co-occurrence
+### Technique links of actors and malware: the link compiler only, from exact ids, never co-occurrence
 
-In `build_relationships.py`, the query linking `ThreatActor` to `Technique` must match on `a.uses_techniques` and use the specialized rel type `EMPLOYS_TECHNIQUE` (see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)):
+`EMPLOYS_TECHNIQUE` from a `ThreatActor` (who uses it) and `IMPLEMENTS_TECHNIQUE` from a `Malware` or a `Tool` (what the code can do) are written by the link compiler alone (`src/link_kinds.py`; see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)). Its ATT&CK generator matches `Technique.mitre_id` with the node's `uses_techniques`, an id ATT&CK revoked read as its successor.
 
-```cypher
-// CORRECT
-MATCH (a:ThreatActor), (t:Technique)
-WHERE t.mitre_id IN coalesce(a.uses_techniques, [])
-MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)
-SET r.confidence_score = 0.95, r.match_type = 'mitre_explicit'
-```
+Flag:
 
-Flag any version using `WHERE a.misp_event_id = t.misp_event_id` for this relationship — MITRE ATT&CK actors and techniques always come from separate MISP events, so `misp_event_id` never matches and this query always returns 0: the co-occurrence approach produces zero edges.
-
-Also flag any code that emits a generic `USES` rel type for Actor→Technique. `create_misp_relationships_batch` has no `rel_type="USES"` route (it skips an unknown `rel_type`); `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` rows must name `from_type` (a row without it is dropped with a warning).
+- any other code that creates, merges or changes one of these links, `build_relationships.py` and the sync's batch writer included;
+- a match by `misp_event_id`: ATT&CK's actors and techniques come from separate MISP events, so co-occurrence never matches;
+- a match by `CONTAINS`, by name or by any other fuzzy rule;
+- a generic `USES` type to a Technique. `create_misp_relationships_batch` skips an unknown `rel_type`; of the technique rows it takes only `EMPLOYS_TECHNIQUE` with `from_type` `Campaign`, and it drops a row without `from_type` with a warning.
 
 ### `uses_techniques` must be populated in the MITRE collector
 
@@ -316,16 +311,7 @@ actors.append({
 
 Flag any MITRE collector that sets `self.relationships` (the parsed STIX relationships list) but does not propagate it into **both** actor **and** malware item dicts (`uses_techniques` from `_actor_uses` / `_malware_uses`). `self.relationships` as a standalone instance variable with no consumers is dead code.
 
-### Malware→Technique IMPLEMENTS_TECHNIQUE must use `uses_techniques` on Malware — never `CONTAINS`
-
-Same source as ThreatActor: explicit STIX **`uses`** (malware → attack-pattern). In `build_relationships.py` the graph edge is the specialized `IMPLEMENTS_TECHNIQUE` (capability semantic, vs `EMPLOYS_TECHNIQUE` which is the attribution semantic for actors — see the note above):
-
-```cypher
-MATCH (m:Malware), (t:Technique)
-WHERE t.mitre_id IN coalesce(m.uses_techniques, [])
-MERGE (m)-[r:IMPLEMENTS_TECHNIQUE]->(t)
-SET r.confidence_score = 0.95, r.match_type = 'mitre_explicit'
-```
+### `uses_techniques` of a malware must reach the node
 
 The MITRE collector must populate **`uses_techniques`** on each malware dict from `_malware_uses`. `misp_writer.create_malware_attribute` must embed **`MITRE_USES_TECHNIQUES:`** JSON in the attribute comment when non-empty so `run_misp_to_neo4j` can restore the property on **`merge_malware`**. **`neo4j_client.merge_malware`** must pass **`uses_techniques`** in `extra_props`.
 
@@ -871,17 +857,10 @@ A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `C
 - a settler change that opens a restricted entry whose report node does not exist (a ref in no entry of the levels map reads white, deleted or not), re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);
 - a check, stat or log line that prints a title, a description, a stated value or the name of a node whose `tlp` is not open (counts, uuids, record refs and ATT&CK ids only, at most 5 examples; link examples as `src_uuid -> trg_uuid`).
 
-### Derived links removed only with both guards
-`build_relationships` steps 5b and 6b derive the OTX technique links from the report links and remove the OTX part of a link no report states any more (`_remove_unstated_technique_links`). Flag:
-- a removal or strip of derived links that does not first count its candidates and refuse above `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` (ERROR line, the metric, a failed step), or that runs after a failed upsert batch (a pair in that batch may still be stated);
-- a removal statement that acts on a node `link_tlp.otx_node_covered` does not cover (a pulse without its report node, links pending, a report that does not link the node), or whose starts are not pinned to `(:ThreatActor)` / `(:Malware)` (the sync's `Campaign` and `Tool` links of the same types are not the build's to remove), or that touches a link without `edgeguard_managed = true`;
-- a delete of a link that holds a curated claim (`claim_tlps`), another feed's assertion or `attribute_tlp`: such a link loses its OTX part only (the strip), and an `otx_pulse` label is replaced from what remains;
-- a derived link that reads the node's `reported_techniques` or `pulse_ids` for its OTX part, or that keeps a report's ref after the report stopped stating the pair.
-
 ### OTX node lists have one writer
 A `Malware`'s or `ThreatActor`'s `pulse_ids` and `reported_techniques` are `build_relationships` step 1c's recompute from the report links: the open `alienvault_otx` reports with an EdgeGuard `REPORTS_MALWARE` or `REPORTS_ACTOR` to the node, and the technique ids they state (`link_tlp.otx_node_list_values`). Flag:
 - a second writer of either list: the sync's node merges (`merge_malware`, `merge_actor`, `_ARRAY_ITEM_CAPS`, `_ARRAY_ACCUMULATE_PROPS`), a parse that puts `rt` back on the item, a collector or a job; only the alias and twin merges may `combine` two nodes' lists;
-- a recompute that takes a report that is not open by the levels map (`$link_levels`), a partner's report edge, a tactic or invalid id, or that keeps the stored lists of a node `link_tlp.otx_node_covered` does not cover (a held node's lists follow the report links too: a stored list may name a deleted or amber pulse); the one exception is the OTX feed without any report node (`link_tlp.OTX_NODE_LISTS_JUDGED`): then a missing report node means no deleted record, so step 1c writes no list and check 19c judges none; flag a step 1c that writes lists then;
+- a recompute that takes a report that is not open by the levels map (`$link_levels`), a partner's report edge, a tactic or invalid id, or that keeps a node's stored lists while the OTX feed has a report node (also for a node whose OTX edge names a pulse without one: a stored list may name a deleted or amber pulse); the one exception is the OTX feed without any report node (`link_tlp.OTX_NODE_LISTS_JUDGED`): then a missing report node means no deleted record, so step 1c writes no list and check 19c judges none; flag a step 1c that writes lists then;
 - a check or a step 1c count that does not read `link_tlp.otx_node_lists_query` (check 19c and the writer must judge the same lists), or a log line that names a pulse a node list leaves out (counts and node uuids only);
 - a reader that takes `pulse_ids` as every pulse that names the node: a restricted association is only in the report layer, and a pulse without a report node only on the node's OTX `SOURCED_FROM` edge (read both, as `canonical_threat_actors.REPORT_ACTORS_QUERY` does).
 

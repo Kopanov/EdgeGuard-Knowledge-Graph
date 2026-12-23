@@ -311,21 +311,22 @@ def test_18a_fails_an_entry_more_open_than_its_report_on_a_compiled_kind(client,
     ids=["amber-in-red", "amber-in-amber+strict", "equal", "stricter"],
 )
 def test_18a_judges_an_old_writer_kind_one_sided(client, raw_driver, vfb, monkeypatch, entry, report, fails):
-    """An ``EMPLOYS_TECHNIQUE`` link (no compiled kind; the old writer's) with the entry ``<entry>|A`` for report A at
-    *report*: 18a fails it only when the entry is more open than the report."""
+    """An Indicator's ``USES_TECHNIQUE`` link (no compiled kind: the sync and build step 8 write it) with the entry
+    ``<entry>|A`` for report A at *report*: 18a fails it only when the entry is more open than the report."""
+    assert ("USES_TECHNIQUE", "Indicator", "Technique") not in link_tlp.COMPILED_KINDS, "a kind of the old writers"
     world = World()
     world.report(A, report, ["506"])
     build(raw_driver, world)
     _run(
         raw_driver,
-        f"CREATE (a:ThreatActor:{LABEL} {{uuid: 'a1', name: 'turla'}}) "
+        f"CREATE (i:Indicator:{LABEL} {{uuid: 'i1', value: '198.51.100.1'}}) "
         f"CREATE (t:Technique:{LABEL} {{uuid: 't1', mitre_id: 'T1001'}}) "
-        "CREATE (a)-[:EMPLOYS_TECHNIQUE {edgeguard_managed: true, sources: [], source_refs: [], "
+        "CREATE (i)-[:USES_TECHNIQUE {edgeguard_managed: true, sources: [], source_refs: [], "
         "restricted_refs: [$e], tlp: $e_level}]->(t)",
         e=f"{entry}|{A}",
         e_level=entry,
     )
-    ok, counts = _18a(vfb, monkeypatch, raw_driver, "EMPLOYS_TECHNIQUE")
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, "USES_TECHNIQUE")
     assert counts["level_mismatch"] == (1 if fails else 0), counts
     assert (ok is False) is fails, (ok, counts)
 
@@ -700,7 +701,7 @@ def test_s2_t13_k5_s_plan_reads_the_whole_kind_when_an_otx_input_is_touched(clie
     assert len(own(raw_driver, K5)) == 100
     if touched == "a merge onto an OTX actor":
         (ax,) = _run(raw_driver, f"MATCH (a:ThreatActor:{LABEL} {{uuid: 'ax'}}) RETURN elementId(a) AS id")
-        results = {lc.get_kind(K5).label: r for r in lc.compile_after_merge(client, "ThreatActor", [ax["id"]], {})}
+        results = {r.kind: r for r in lc.compile_after_merge(client, "ThreatActor", [ax["id"]], {})}
         k5 = results[lc.get_kind(K5).label]
         assert k5.ok and k5.stats["nodes"] == 0, "the narrow lookups: no malware reaches the actor"
         assert len(own(raw_driver, K5)) == 100 and not [p for p in own(raw_driver, K5).values() if p.get("tlp")]

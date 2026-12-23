@@ -1020,10 +1020,12 @@ def _meta_advisory_zones(meta: Dict[str, Any]) -> Dict[str, List[str]]:
 # ``src`` the source that asserts the claim (defaults to the package's source) and ``id`` that
 # source's record id. Every claim becomes a relationship written with MATCH on both ends: a link
 # the claim creates is labelled with the package's curated label (its source's ``curated_label``,
-# else ``curated_other``) at 0.85; a link that already exists keeps its label and confidence and
-# gains the claim's provenance. A curated attribute is not merged as a node (``sync_to_neo4j``
-# skips it): a package never creates nodes and never changes the node it names. The item still
-# carries no description, types, zones or TLP, so nothing leaks if it ever reached a merge.
+# else ``curated_other``) at 0.85; a USES_MALWARE, USES_TOOL or EXPLOITS link that already exists
+# keeps its label and confidence and gains the claim's provenance. A technique claim is a fact the
+# link compiler reads: the open assertion with the highest confidence labels its link. A curated
+# attribute is not merged as a node (``sync_to_neo4j`` skips it): a package never creates nodes and
+# never changes the node it names. The item still carries no description, types, zones or TLP, so
+# nothing leaks if it ever reached a merge.
 _CURATED_MAX_CLAIMS_PER_ATTRIBUTE = 2000
 _CURATED_PREDICATES = CURATED_PREDICATES
 
@@ -1134,8 +1136,6 @@ def _curated_claim_rows(
                 "source": source,
                 "source_refs": [ref] if ref else [],
                 "misp_event_id": evt_id,
-                # exact canonical names on both ends — never alias matching (see the writer)
-                "exact_names": True,
                 "tlp": tlp or None,
                 # 2026-11-29: a curated claim (``link_tlp``): its level goes to the link's ``claim_tlps``
                 "kind": "C",
@@ -2443,6 +2443,9 @@ class MISPToNeo4jSync:
             "curated_claims_unregistered_source": 0,
             "curated_claims_subject_missing": 0,
             "tool_sector_tag_rows_dropped": 0,
+            # 2026-12-23: curated package attributes whose facts were not written (a batch that failed for good). The
+            # fact is the only carrier of a technique claim, so this count fails the run.
+            "curated_facts_failed": 0,
             # 2026-12-19 (S1b, S1-4.6, S1-4.7): attributes of a curated source without claims (no node written;
             # ``sync_to_neo4j``), curated package events outside the window re-read in full, and re-read listings
             # that were truncated or failed (the windowed run goes on; ``_curated_events_not_listed``).
@@ -3629,8 +3632,8 @@ class MISPToNeo4jSync:
         ThreatActor`` are written by the link compiler only (``link_kinds``: from the report links, the items'
         records and facts), in the sync's settle and in the relationship build; with them went the per-report caps
         and the unchanged attributes an incremental run parsed as report context. ThreatActor ->
-        EMPLOYS_TECHNIQUE comes from the node's ``uses_techniques`` and the report links in
-        ``build_relationships``; Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
+        EMPLOYS_TECHNIQUE is compiled from the node's ``uses_techniques``, its facts and the report links;
+        Indicator -> EXPLOITS only from the indicator's own ``cve_id`` tag.
 
         Args:
             items: Parsed items for **one** event only.
@@ -5721,7 +5724,9 @@ class MISPToNeo4jSync:
         ``SOURCED_FROM`` edge of its subject and adds the new ones on the subject's edges to their curated sources. The
         subject is matched, never created. Claims under an unregistered source write no fact
         (``curated_claims_unregistered_source``, WARNING); claims whose subject is not in the graph are counted
-        (``curated_claims_subject_missing``, INFO) and land at a later run that finds it. Counts only."""
+        (``curated_claims_subject_missing``, INFO) and land at a later run that finds it. Attributes of a batch that
+        failed for good are counted (``curated_facts_failed``, WARNING) and fail the run: the fact is the only carrier
+        of a technique claim. Counts only."""
         stats = self.__dict__.setdefault("stats", {})
         rows: List[Dict[str, Any]] = []
         unregistered = 0
@@ -5749,6 +5754,15 @@ class MISPToNeo4jSync:
         if not rows or not callable(writer):
             return
         result = writer(rows)
+        failed = result.get("attributes_failed") if isinstance(result, dict) else None
+        if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+            stats["curated_facts_failed"] = int(stats.get("curated_facts_failed", 0) or 0) + failed
+            logger.warning(
+                "[CURATED-FACTS] the facts of %d of %d curated attribute(s) were not written (permanent batch "
+                "failures; grep -F '[BATCH-PERMANENT-FAILURE]'); the run fails",
+                failed,
+                len(rows),
+            )
         missing = result.get("claims_subject_missing") if isinstance(result, dict) else None
         if isinstance(missing, int) and not isinstance(missing, bool) and missing > 0:
             stats["curated_claims_subject_missing"] = int(stats.get("curated_claims_subject_missing", 0) or 0) + missing
@@ -9064,12 +9078,15 @@ class MISPToNeo4jSync:
             # 2026-11-29: a failed step of the feed-link levels fails the run too (``link_tlp_errors``), so
             # ``last_sync`` does not move past a level change that did not reach the links.
             link_tlp_errors = int(self.stats.get("link_tlp_errors", 0) or 0)
+            # 2026-12-23: curated facts that were not written fail the run too (``curated_facts_failed``).
+            curated_facts_failed = int(self.stats.get("curated_facts_failed", 0) or 0)
             run_ok = (
                 total_errors == 0
                 and relationships_failed == 0
                 and not index_truncated
                 and report_errors == 0
                 and link_tlp_errors == 0
+                and curated_facts_failed == 0
             )
             if run_ok:
                 record_collection_success("misp_to_neo4j")
@@ -9120,6 +9137,11 @@ class MISPToNeo4jSync:
                     )
                 if link_tlp_errors:
                     reasons.append(f"{link_tlp_errors} feed-link level step(s) failed (grep -F [LINK-TLP-FAILED])")
+                if curated_facts_failed:
+                    reasons.append(
+                        f"the facts of {curated_facts_failed} curated attribute(s) were not written "
+                        "(grep -F -e '[CURATED-FACTS]' -e '[BATCH-PERMANENT-FAILURE]')"
+                    )
                 self._last_sync_failure_reason = "; ".join(reasons)
                 record_collection_failure("misp_to_neo4j", self._last_sync_failure_reason)
 

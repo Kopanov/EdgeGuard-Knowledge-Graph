@@ -90,7 +90,7 @@ MATCH (m:Malware {name: mname})
 
 The full table, with the curated, campaign and MISP-attribute-tag labels: [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md#evidence-labels-report-provenance-tlp) and `docs/RESILMESH_INTEROPERABILITY.md` §3.2.2.
 
-**Malware ↔ Technique:** No description-based inference (such as a **`CAN_USE`** relationship) is used, because it risks the same class of false links. **`(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)`** is created from **MITRE STIX `uses`** relationships, stored as **`uses_techniques`** (with MISP **`MITRE_USES_TECHNIQUES:`** round-trip), matching **`Technique.mitre_id`** exactly in `build_relationships.py` (`mitre_explicit`, 0.95); also from the ATT&CK ids an OTX report states for the malware through its report links (`REPORTS_MALWARE` and `REPORTS_TECHNIQUE` of one report, step 6b, `otx_pulse`, 0.6; a link no report states any more loses its OTX part) and from curated-package claims (0.85), each by exact id. `IMPLEMENTS_TECHNIQUE` (malware/tool capability) is distinct from actor attribution (`EMPLOYS_TECHNIQUE`) — see [`KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report).
+**Malware ↔ Technique:** No description-based inference (such as a **`CAN_USE`** relationship) is used, because it risks the same class of false links. **`(Malware)-[:IMPLEMENTS_TECHNIQUE]->(Technique)`** is created from **MITRE STIX `uses`** relationships, stored as **`uses_techniques`** (with MISP **`MITRE_USES_TECHNIQUES:`** round-trip), matching **`Technique.mitre_id`** exactly in the link compiler (`mitre_explicit`, 0.95); also from the ATT&CK ids an OTX report states for the malware through its report links (`REPORTS_MALWARE` and `REPORTS_TECHNIQUE` of one report, `otx_pulse`, 0.6; a link nothing states any more is deleted) and from curated-package claims (0.85), each by exact id. `IMPLEMENTS_TECHNIQUE` (malware/tool capability) is distinct from actor attribution (`EMPLOYS_TECHNIQUE`) — see [`KNOWLEDGE_GRAPH.md`](KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report).
 
 ### Audit logging for kept confidences
 
@@ -128,10 +128,11 @@ At the end of a run, `build_relationships.py` reports the count and the average 
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Malware ↔ Technique: the link compiler writes the links from ATT&CK's list, the OTX report links and the curated claims.
 - 2026-12-19 — Write paths: `merge_node_with_source` is the single-item path of the Malware, ThreatActor, Technique, Tactic, Tool and CVE helpers; Indicators are written by `merge_indicators_batch` and the sync's CVEs by `merge_cves_batch`. The statistics example prints an `ATTRIBUTED_TO` average a writer can give (no writer writes 1.0).
 - 2026-11-30 — The family of an OTX technique link: step 6b takes the pairs from the report links of one OTX report (it read `reported_techniques`), and a link no report states any more loses its OTX part.
 - 2026-11-08 — The family step (Q9): of several nodes whose name matches a label without separators, the one ATT&CK node is named when every other is OTX-only (the text said such a label names none).

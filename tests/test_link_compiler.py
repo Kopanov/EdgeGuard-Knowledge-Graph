@@ -52,6 +52,8 @@ REAL_KINDS = [
     ("IN_TACTIC", "Technique", "Tactic"),
     ("SUBTECHNIQUE_OF", "Technique", "Technique"),
     ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
+    ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
+    ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
 ]
 
 
@@ -1014,3 +1016,10 @@ def test_s2_13_the_fuzz_job_runs_200_per_kind_nightly_and_by_hand_never_on_a_pul
             env = s.get("env") or {}
             assert not [name for name in env if name.startswith("EDGEGUARD_LINK_")], "the defaults, every kind"
     assert 0 < ci["jobs"]["neo4j-integration"]["timeout-minutes"] <= 120
+
+
+def test_every_live_test_file_runs_in_ci():
+    """A live file skips without a database, so one that the integration job does not name never runs."""
+    runs = " ".join(str(s.get("run", "")) for s in _workflow("ci.yml")["jobs"]["neo4j-integration"]["steps"]).split()
+    live = {f"tests/{path.name}" for path in Path(__file__).parent.glob("test_*_neo4j.py")}
+    assert len(live) > 50 and live - set(runs) == set()

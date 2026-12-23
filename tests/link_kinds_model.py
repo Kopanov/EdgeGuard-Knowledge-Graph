@@ -36,7 +36,7 @@ W = "alienvault_otx:6759e5dfca3e1d4cf399f586"
 A = "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0001"
 A2 = "alienvault_otx:aaaaaaaaaaaaaaaaaaaa0002"
 REPORT_LINK = {"Malware": "REPORTS_MALWARE", "ThreatActor": "REPORTS_ACTOR", "Indicator": "REPORTS_INDICATOR"}
-REPORT_LINK["CVE"] = "REPORTS_CVE"
+REPORT_LINK.update(CVE="REPORTS_CVE", Technique="REPORTS_TECHNIQUE")
 AMBER = TLP_LEVELS.index(link_tlp.UNKNOWN_TLP_GATES_AS)
 
 _KEYS = iter(range(1, 10**9))
@@ -108,6 +108,7 @@ class Report:
     tlp: Optional[str] = "white"
     events: List[str] = field(default_factory=list)
     links: List[str] = field(default_factory=list)  # uuids of the nodes it links (REPORTS_* by the node's label)
+    cited: Dict[str, List[str]] = field(default_factory=dict)  # by technique uuid: the ids the report named it by
 
 
 @dataclass
@@ -213,9 +214,10 @@ def write_world(driver, world: World, label: str) -> None:
                 node = world.nodes[uuid]
                 session.run(
                     f"MATCH (r:ThreatReport:{label} {{record_ref: $ref}}), (n:{node.label}:{label} {{uuid: $u}}) "
-                    f"CREATE (r)-[:{REPORT_LINK[node.label]} {{edgeguard_managed: true}}]->(n)",
+                    f"CREATE (r)-[x:{REPORT_LINK[node.label]} {{edgeguard_managed: true}}]->(n) SET x.cited_ids = $c",
                     ref=rp.ref,
                     u=uuid,
+                    c=rp.cited.get(uuid),
                 ).consume()
 
 
@@ -351,7 +353,8 @@ def report_join(
     world: World, kind: link_tlp.Kind, levels: Levels, several: Iterable[str] = ()
 ) -> Dict[Pair, List[Dict[str, Any]]]:
     """One R assertion per OTX report that links both ends (not one of *several*): the map level raised by the
-    records on either end that carry the ref; the report's events; ``stated``."""
+    records on either end that carry the ref; the report's events; ``stated``. A technique is ``cited`` by the ids the
+    report named it by, its own left out."""
     skip = set(several)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for rp in world.reports.values():
@@ -365,7 +368,8 @@ def report_join(
                 carriers = [c for c in records_of(s) + records_of(e) if rp.ref in c["r"]]
                 level = max([m] + [levels.raised(c, rp.ref, m) for c in carriers])
                 events = [str(v) for v in rp.events]
-                _add(out, s.uuid, e.uuid, _a("report_join", "R", rp.ref, level, events, True))
+                cited = sorted({x for x in rp.cited.get(e.uuid, []) if x != e.props.get("mitre_id")})
+                _add(out, s.uuid, e.uuid, {**_a("report_join", "R", rp.ref, level, events, True), "cited": cited})
     return out
 
 
@@ -513,9 +517,9 @@ def facts(
     world: World, kind: link_tlp.Kind, levels: Levels, exclude: Iterable[str] = ()
 ) -> Dict[Pair, List[Dict[str, Any]]]:
     """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
-    alias; one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts nothing (K5's
-    several-actor set; 2026-12-19, S2c, owner decision). A key of a fact whose edge holds an entry the compiler skips is
-    asserted once more, red (``asserted``, ``covered``)."""
+    alias (a technique by its id); one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts
+    nothing (K5's several-actor set; 2026-12-19, S2c, owner decision). A key of a fact whose edge holds an entry the
+    compiler skips is asserted once more, red (``asserted``, ``covered``)."""
     skip = set(exclude)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for n in world.of(kind[1]):
@@ -524,7 +528,8 @@ def facts(
                 if f["t"] != kind[0] or f["to"] != kind[2]:
                     continue
                 for end in world.of(kind[2]):
-                    if not (end.name == f["k"] or f["k"] in end.aliases):
+                    names = [end.props["mitre_id"]] if end.label == "Technique" else [end.name, *end.aliases]
+                    if f["k"] not in names:
                         continue
                     for ref in sorted(set(f.get("r") or [])) or [None]:
                         if ref is not None and ref in skip:
@@ -698,7 +703,7 @@ def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 
 # --------------------------------------------------------------------------- #
-# The kinds of ATT&CK's own records (K1, K2, K16)
+# The kinds of ATT&CK's own records (K1, K2, K16) and those of the techniques of an actor and a malware (K13, K15)
 # --------------------------------------------------------------------------- #
 
 
@@ -745,16 +750,41 @@ def k2(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
     return out
 
 
-def k16(world: World, levels: Levels, revoked: Mapping[str, str]) -> Dict[Pair, List[Dict[str, Any]]]:
-    """A tool and each technique it lists, a revoked id read as its successor and kept as ``cited``."""
+def _uses_techniques(
+    world: World, levels: Levels, revoked: Mapping[str, str], g: str, start: str
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """A *start* node and each technique it lists, a revoked id read as its successor and kept as ``cited``."""
     by_id = {t.props.get("mitre_id"): t for t in world.of("Technique")}
     out: Dict[Pair, List[Dict[str, Any]]] = {}
-    for tool in world.of("Tool"):
+    for node in world.of(start):
         named: Dict[str, set] = {}
-        for x in tool.props.get("uses_techniques") or []:
+        for x in node.props.get("uses_techniques") or []:
             named.setdefault(revoked.get(x, x), set()).add(x)
         ends = [(by_id[i], sorted(xs - {i})) for i, xs in named.items() if i in by_id]
-        out.update(_attack(world, levels, "g10", tool, ends, "mitre_explicit", 0.95))
+        out.update(_attack(world, levels, g, node, ends, "mitre_explicit", 0.95))
+    return out
+
+
+def k16(world: World, levels: Levels, revoked: Mapping[str, str]) -> Dict[Pair, List[Dict[str, Any]]]:
+    return _uses_techniques(world, levels, revoked, "g10", "Tool")
+
+
+K13 = ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique")
+K15 = ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique")
+
+
+def techniques(
+    world: World, kind: link_tlp.Kind, levels: Levels, revoked: Mapping[str, str]
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """K13 and K15: ATT&CK's list, the OTX reports that link both ends, and the start node's facts."""
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for part in (
+        _uses_techniques(world, levels, revoked, {K13: "g5", K15: "g6"}[kind], kind[1]),
+        report_join(world, kind, levels),
+        facts(world, kind, levels),
+    ):
+        for pair, xs in part.items():
+            out.setdefault(pair, []).extend(xs)
     return out
 
 

@@ -107,13 +107,17 @@ def test_build_relationships_records_the_cited_id_on_a_translated_link(client, r
 
 
 def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_driver):
+    """The technique rows are a campaign's: the sync's writer has no other technique template (the link compiler writes
+    the technique links of actors, malware and tools)."""
+    with raw_driver.session() as session:
+        session.run(f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-camp'}})").consume()
     base = {"confidence": 0.5, "misp_event_id": "5", "match_type": "misp_attribute_tag"}
     rows = [
         {
             **base,
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
+            "from_type": "Campaign",
+            "from_key": {"name": "itcampaign"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1059.001"},
             "cited_ids": ["T1086"],
@@ -121,8 +125,8 @@ def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_dr
         {
             **base,
             "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "ThreatActor",
-            "from_key": {"name": "apt29"},
+            "from_type": "Campaign",
+            "from_key": {"name": "itcampaign"},
             "to_type": "Technique",
             "to_key": {"mitre_id": "T1566"},
             "cited_ids": [],
@@ -140,7 +144,7 @@ def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_dr
         client.create_misp_relationships_batch(rows, source_id="alienvault_otx")
     techniques = _cited(
         raw_driver,
-        "MATCH (:ThreatActor {name: 'apt29'})-[r:EMPLOYS_TECHNIQUE]->(t:Technique) "
+        "MATCH (:Campaign {name: 'itcampaign'})-[r:EMPLOYS_TECHNIQUE]->(t:Technique) "
         "RETURN t.mitre_id AS target, r.cited_ids AS cited",
     )
     assert techniques == {"T1059.001": ["T1086"], "T1566": None}
