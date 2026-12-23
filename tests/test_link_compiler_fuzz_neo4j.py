@@ -2466,19 +2466,18 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
     ],
 )
 def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client, raw_driver, monkeypatch, how):
-    """Indicator d0's OTX record names family fuzzfam-a (``mf``; K6's g9), indicator d1's ThreatFox record names
-    fuzzfam-b. d0's entry is replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on
-    the second), and d1's by text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP
-    record of its value): the settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in
-    both passes, so d0's links as the settle stored them equal fresh, the build leaves them as they are (it settles
-    only d1's hand edit), and a second build writes nothing (before, the settle parsed a nested object the build's
-    batch skipped next to d1's entry)."""
+    """Indicator d0's OTX record names pulse family fuzzfam-a (``pf``; K6's g9b: the pulse it cites has no report node,
+    so the record alone states the pair), indicator d1's ThreatFox record names fuzzfam-b (``mf``; g9). d0's entry is
+    replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on the second), and d1's by
+    text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP record of its value): the
+    settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in both passes, so d0's links as
+    the settle stored them equal fresh, the build leaves them as they are (it settles only d1's hand edit), and a second
+    build writes nothing (before, the settle parsed a nested object the build's batch skipped next to d1's entry)."""
     inputs = Inputs()
     _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
     _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": PIDS[1]})
     _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": PIDS[0], "mf": [FAMILIES[0]]})
     _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[1].upper()})
-    inputs.pulses[PIDS[0]] = Pulse(PIDS[0], "white")
     inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
     assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
     assert all(r.ok for r in hist.build(client, KINDS))
