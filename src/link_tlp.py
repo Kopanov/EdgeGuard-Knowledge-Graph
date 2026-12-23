@@ -201,6 +201,7 @@ COMPILED_KINDS: Tuple[Kind, ...] = (
     ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
     ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
     ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+    ("USES_TECHNIQUE", "Indicator", "Technique"),
 )
 
 # The defect classes of check 18e, in report order (2026-12-22: the one list, read by ``link_compiler.check_kind`` and
