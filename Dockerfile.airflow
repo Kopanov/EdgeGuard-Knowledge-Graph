@@ -95,9 +95,13 @@ RUN pip install --no-cache-dir -r /tmp/requirements-airflow-docker.txt
 # 2026-11: Trivy CRITICAL CVE-2026-96760 (signature verification bypass via deserialize_json) in the
 # base's Authlib 1.8.0, fixed in 1.9.0. Below 2.0 because flask-appbuilder 5.2.2 requires Authlib<2.0.0;
 # the base's joserfc 1.7.5 and cryptography 50.0.1 meet Authlib 1.9's requirements.
+# 2026-12: Trivy CRITICAL CVE-2026-94134 (SSH host-key verification off by default) in the base's ssh and sftp
+# providers 6.0.1, fixed in 7.0.0. EdgeGuard defines no SSH or SFTP connection. Below 7.0.3 for ssh, which requires a
+# newer common-compat provider than the base's 1.19.0.
 RUN uv tool uninstall prek \
  && pip install --no-cache-dir --upgrade "pip>=26.2.2" \
- && pip install --no-cache-dir --upgrade "certifi>=2026.10.19" "uv>=0.13.4" "Authlib>=1.9.0,<2"
+ && pip install --no-cache-dir --upgrade "certifi>=2026.10.19" "uv>=0.13.4" "Authlib>=1.9.0,<2" \
+      "apache-airflow-providers-ssh>=7.0.0,<7.0.3" "apache-airflow-providers-sftp>=7.0.0,<7.1"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["airflow", "standalone"]
