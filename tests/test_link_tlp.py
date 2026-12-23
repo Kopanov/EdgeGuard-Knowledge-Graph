@@ -1520,8 +1520,12 @@ class TestTheDocsAndTheReviewRule:
                 "a link the sync writes from feed records or curated claims carries the least level of its assertions"
                 in text.lower()
             ), path
-            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; the other build steps not yet.
-            assert "The other links the relationship build derives set no level of their own yet" in text, path
+            # 2026-11-30 (L2): the technique links of steps 5, 5b, 6 and 6b keep the split; 2026-12-23: so do the link
+            # compiler's kinds, each named by its type; the remaining build steps not yet.
+            assert "The remaining links the relationship build derives set no level of their own yet" in text, path
+            (compiled,) = re.findall(r"So do the links of the link compiler's kinds \((.*?)\)\.", text)
+            for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
+                assert f"`{rel_type}`" in compiled, (path, rel_type)
             assert "The technique links of build steps 5, 5b, 6 and 6b" in text, path
         interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
         assert (
