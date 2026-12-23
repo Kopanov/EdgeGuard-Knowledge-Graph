@@ -75,7 +75,7 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 
 SEED = 20261219
 SCENARIOS = hist.scenarios("EDGEGUARD_LINK_MODEL_SCENARIOS", 6)
-KINDS = hist.named("K5", "K6", "K7")  # the kinds of the model's world
+KINDS = hist.named(*hist.MODEL_KINDS)  # the kinds of the model's world
 K5, K6, K7 = KINDS
 REFS = [f"alienvault_otx:{i:024x}" for i in range(0x51, 0x56)]  # REFS[4] never has a report node (a missing ref)
 LEVELS = ["white", "white", "green", "amber", "amber+strict", "red", "tlp:AMBER"]

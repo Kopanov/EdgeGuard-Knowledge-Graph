@@ -48,7 +48,7 @@ import neo4j_client  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-KIND_IDS = ["K5", "K6", "K7"]
+KIND_IDS = list(hist.REAL_KINDS)
 KINDS = hist.named(*KIND_IDS)
 K5, K6, K7 = KINDS
 Pair = Tuple[str, str]

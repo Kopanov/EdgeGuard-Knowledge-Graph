@@ -131,8 +131,9 @@ TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique")
 
 
 class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
-    """2026-12-22: whatever kind the compiler takes next, the sync stops writing it at the entry of
-    ``_create_relationships``, before any branch. The rows are the sync's own: the zone rows of an event's items
+    """2026-12-22: the sync stops writing a kind the compiler takes at the entry of ``_create_relationships``, before
+    any branch, when its rows carry the kind's own labels (all but the two kinds of the last test). The rows are the
+    sync's own: the zone rows of an event's items
     (``_build_cross_item_relationships``, which no per-attribute filter sees) and an actor's technique tag row (which
     the writer's own guard does not see: its technique branch comes first)."""
 
@@ -205,6 +206,17 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
             "[REL-COMPILED-KIND] EMPLOYS_TECHNIQUE:ThreatActor->Technique: 1 rows not sent (the link compiler writes "
             "this kind)",
         ]
+
+    def test_a_cve_kind_whose_row_says_vulnerability_is_not_seen_and_not_compiled(self, sync, monkeypatch):
+        """The sync's AFFECTS row and an indicator's EXPLOITS row say ``Vulnerability``, and the writer writes each on
+        ``CVE`` too, so the entry does not leave them out for the CVE kind. No such kind is compiled today; the change
+        that compiles one fails here until it splits the row (and then takes the kind off this list)."""
+        unseen = (("AFFECTS", "CVE", "Sector"), ("EXPLOITS", "Indicator", "CVE"))
+        assert set(unseen).isdisjoint(link_tlp.COMPILED_KINDS), "split the sync's Vulnerability row first"
+        rows = self._rows(sync)
+        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, *unseen))
+        assert sync._write_cross_item_relationships(rows["zone"][2:]) == 1
+        assert len(self.sent) == 2 and any("(v:CVE" in q or ":CVE " in q or ":CVE{" in q for q in self.sent), self.sent
 
     def test_the_entry_is_the_only_way_to_the_writer(self):
         """The event rows, the pages of a large event, the zone rows and the single item all go through it."""

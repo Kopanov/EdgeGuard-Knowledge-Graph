@@ -909,14 +909,18 @@ def _workflow(name: str) -> Dict[str, Any]:
 def test_the_history_tests_name_every_compiled_kind():
     """2026-12-22: ``link_compiler_history.NAMES`` holds the compiled kinds, in build order, each with its row of the
     table of shared inputs. A kind the compiler takes fails here until it has a name: then the fuzz draws it (its inputs
-    are the kind's own), the nightly job's pin asks for its shard, and whoever adds it decides whether the model test's
-    world and the real-kinds tests take it."""
+    are the kind's own), the nightly job's pin asks for its shard, and this test asks for the model test and for the
+    real-kinds tests whether they hold it or why not (``OUTSIDE``)."""
     assert tuple(hist.NAMES.values()) == link_tlp.COMPILED_KINDS
     assert set(hist.SHARED_INPUTS) == set(hist.NAMES)
     for name in hist.NAMES:
         kinds = hist.scenario_kinds(name)
         assert hist.NAMES[name] in kinds and name not in hist.SHARED_INPUTS[name]
         assert [k for k in link_tlp.COMPILED_KINDS if k in kinds] == list(kinds), "build order"
+    for where, held in (("model", hist.MODEL_KINDS), ("real kinds", hist.REAL_KINDS)):
+        outside = hist.OUTSIDE[where]
+        assert sorted([*held, *outside]) == sorted(hist.NAMES), f"{where}: each kind is held or named with a reason"
+        assert all(reason.strip() for reason in outside.values()), where
 
 
 def test_a_shard_names_its_scenario_sets_and_a_wrong_name_raises(monkeypatch):

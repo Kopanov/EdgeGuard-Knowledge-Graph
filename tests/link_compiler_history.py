@@ -46,7 +46,9 @@ import link_tlp  # noqa: E402
 
 # The compiled kinds by their name in the build spec, in build order. A kind the compiler takes gets its name here
 # (``tests/test_link_compiler.py`` compares this with ``link_tlp.COMPILED_KINDS``), its inputs in the fuzz and its shard
-# in the nightly job. The model test and the real-kinds tests name the kinds their worlds are written for.
+# in the nightly job. The model test and the real-kinds tests have worlds written for the kinds of ``MODEL_KINDS`` and
+# ``REAL_KINDS``; a kind they do not hold is named in ``OUTSIDE`` with the reason (the same unit test asks for one or
+# the other).
 NAMES: Dict[str, link_tlp.Kind] = {
     "K5": ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
     "K6": ("INDICATES", "Indicator", "Malware"),
@@ -57,6 +59,9 @@ NAMES: Dict[str, link_tlp.Kind] = {
 # indicator and no indicator on a report, a K6 world no actor and no CVE, a K7 world no malware (measured on drawn
 # worlds by ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
 SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {"K5": (), "K6": (), "K7": ()}
+MODEL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
+REAL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
+OUTSIDE: Dict[str, Dict[str, str]] = {"model": {}, "real kinds": {}}
 Kinds = Sequence[link_tlp.Kind]
 Pair = Tuple[str, str]
 Links = Dict[link_tlp.Kind, Dict[Pair, Dict[str, Any]]]

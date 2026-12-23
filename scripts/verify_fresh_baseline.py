@@ -2470,7 +2470,8 @@ def _link_input_checks(rep: Report) -> None:
 # 18e's runtime budget, all kinds together (S2-10): above it the time is reported, not failed.
 LINKS_MATCH_BUDGET_SECONDS = 600
 # The time one statement of 18e may take; past it the read raises and its kind fails (2026-12-22: a value of its own,
-# since the budget grows with the kinds and a statement reads one batch of one kind).
+# since the budget is for all kinds together and a statement reads one kind: a batch of it, its start nodes, its count
+# of own links or its per-run read).
 LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS = 600
 
 

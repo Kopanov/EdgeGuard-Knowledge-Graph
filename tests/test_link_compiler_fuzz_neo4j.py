@@ -44,14 +44,15 @@ test, the source-tag edits) guard that class on every PR.
 K7 draws one more change (2026-12-22): a pulse's list drops an indicator whose record still cites it, as OTX drops an
 IPv4 address about 30 days after publication; the link to the pulse's CVEs stays (``cited_report``). While no pass has
 failed since the last build, every K7 link is fresh after a clean settle, visited or not (the scenarios hold no entry a
-read skips; ``test_link_compiler_model_neo4j`` names the exception). The test after the scenarios requires that they drew
+read skips; ``test_link_compiler_model_neo4j`` draws such entries). The test after the scenarios requires that they drew
 such indicators.
 
 ``EDGEGUARD_LINK_FUZZ_SCENARIOS`` sets the scenarios per kind (per PR: 20; the nightly job: 200).
 
 The kinds go by their name in ``link_compiler_history.NAMES`` (2026-12-22). A kind's scenarios build, settle, read and
 judge the kind and those that share its inputs (``SHARED_INPUTS``, compared with the drawn worlds by a test below), so a
-kind more costs its own scenarios only. The effects between kinds are the mixed scenarios'
+kind more makes no other kind's scenarios longer; the mixed scenarios and that test grow with it. The effects between
+kinds are the mixed scenarios'
 (``test_s2_t6_fuzz_of_every_kind_in_one_graph``, ``EDGEGUARD_LINK_MIXED_SCENARIOS``, per PR: 7; the nightly job: 40):
 the inputs of every kind in one graph, every kind built, settled as the sync calls the settle, and judged by the same
 rules; and a kind beside one that fails gives the values of a clean pass.
@@ -128,6 +129,7 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 SEED = 20261219
 SCENARIOS = hist.scenarios("EDGEGUARD_LINK_FUZZ_SCENARIOS", 20)
 G1_SCENARIOS, G1_PER_CLASS = 200, 20  # the gate's G1: 200 scenarios per kind, each failure class in 20 of them
+G1_MIXED_SCENARIOS = 40  # the nightly job's mixed scenarios: each failure class fires in at least one
 # The scenarios each failure class occurred in (a fault that fired: its pass failed), per kind (the gate's G1 count),
 # and those each GAP-13 input class was drawn in; written as JSON to EDGEGUARD_LINK_FUZZ_REPORT when set (the nightly
 # job keeps it).
@@ -994,6 +996,9 @@ def test_s2_t6_every_failure_class_occurred_often_enough_for_the_gate():
             fired = {f: len(OCCURRED.get(MIXED, {}).get(f, ())) for f in hist.FAULTS}
             report["mixed"] = {"scenarios": MIXED_SCENARIOS, "occurred": fired}
         Path(path).write_text(json.dumps(report, indent=2))
+    if MIXED in SETS and MIXED_SCENARIOS >= G1_MIXED_SCENARIOS:
+        mixed = {f: len(OCCURRED.get(MIXED, {}).get(f, ())) for f in hist.FAULTS}
+        assert all(n > 0 for n in mixed.values()), ("each class fired in the mixed scenarios", mixed)
     if SCENARIOS < G1_SCENARIOS:
         pytest.skip(f"{SCENARIOS} scenarios per kind; the gate's count needs {G1_SCENARIOS}")
     for kind, per_class in counts.items():

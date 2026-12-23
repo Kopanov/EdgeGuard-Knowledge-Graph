@@ -2,7 +2,7 @@
 # scenarios per compiled kind, the model test 600 (2026-12-21; every one holds K5, K6 and K7), both with
 # failure injection. Nightly and by hand only, never on a push or a pull request (CI's integration step runs a few
 # scenarios per kind). The failure classes' counts are kept as an artifact per shard.
-# 2026-12-22: one shard per kind, each with its own Neo4j, so a kind more is a shard more and no shard gets longer. A
+# 2026-12-22: one shard per kind, each with its own Neo4j, so a kind more is a shard more; only "mixed" grows with it. A
 # kind the compiler takes = its name in the matrix (tests/test_link_compiler.py compares the matrix with the kinds).
 # "mixed" runs the scenarios of every kind in one graph and the fuzz file's other tests.
 name: Link compiler fuzz

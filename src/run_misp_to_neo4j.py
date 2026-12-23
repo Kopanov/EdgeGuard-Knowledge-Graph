@@ -1240,7 +1240,9 @@ def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
 def _without_compiled_rows(relationships: Optional[List[Dict]]) -> Tuple[List[Dict], Dict[str, int]]:
     """The link rows the sync writes itself (2026-12-22): *relationships* without those of a kind the link compiler
     writes (``link_tlp.COMPILED_KINDS``, by the row's own type, start and end label), and the number left out per kind
-    (``link_tlp.kind_label``)."""
+    (``link_tlp.kind_label``). It does not see the CVE kinds of ``AFFECTS`` and of an indicator's ``EXPLOITS``: the
+    sync's row says ``Vulnerability`` and the writer writes it on both labels, so the change that compiles one of them
+    also has to split that row (``tests/test_link_compiler_wiring.py`` fails until it does)."""
     kept: List[Dict] = []
     left_out: Dict[str, int] = {}
     for rel in relationships or []:
@@ -5905,7 +5907,8 @@ class MISPToNeo4jSync:
 
         2026-12-22: the one place every link row of the sync passes (the rows of an attribute, the zone rows of an
         event and the technique rows alike). A row of a kind the link compiler writes (``link_tlp.COMPILED_KINDS``)
-        is left out here, before anything else, and counted in one INFO line ``[REL-COMPILED-KIND]`` per kind. An
+        is left out here, before anything else, and counted in one INFO line ``[REL-COMPILED-KIND]`` per kind
+        (``_without_compiled_rows``, which names the two kinds it cannot see). An
         attribute's rows of such a kind end at the parse (they are facts there), so none of them is counted here.
         """
         relationships, left_out = _without_compiled_rows(relationships)
