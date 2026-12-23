@@ -24,7 +24,7 @@ for _p in (TESTS.parent / "src", TESTS):
         sys.path.insert(0, str(_p))
 
 import test_link_kinds_neo4j as k57t  # noqa: E402
-from link_kinds_model import A, Edge, W, World, fact, pid, record  # noqa: E402
+from link_kinds_model import MITRE, A, Edge, W, World, fact, pid, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_link_kinds_neo4j import assert_fields, build, compile_, debug, own, params  # noqa: E402
 
@@ -233,6 +233,56 @@ def test_s2_t19_twin_merge_closes_before_and_compiles_after(client, raw_driver, 
 
 
 # --------------------------------------------------------------------------- #
+# The technique links of the merged node (2026-12-23)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("label", ["ThreatActor", "Malware"])
+def test_the_merged_node_holds_the_technique_links_its_joined_inputs_state(client, raw_driver, monkeypatch, label):
+    """The canonical node has a technique of ATT&CK's list; its duplicate one that a report states and one that a curated
+    package claims. Between the merge and the compile the canonical's link is closed and the duplicate's are gone; after
+    the compile the merged node holds all three, each with its own input's label."""
+    kind, names, job = {
+        "ThreatActor": (link_kinds.K13, ("turla", "snake"), enrichment_jobs.merge_alias_duplicate_actors),
+        "Malware": (
+            link_kinds.K15,
+            ("cobalt strike", "cobalt strike - s0154"),
+            enrichment_jobs.merge_malware_attack_twins,
+        ),
+    }[label]
+    world = World()
+    listed = Edge(MITRE, records=[record("21", "white", ["mitre_attck:fuzz"])])
+    world.add(label, "n1", names[0], edges=[listed], props={"uses_techniques": ["T9301"]})
+    claim = fact(kind[0], "Technique", "T9303", "coreideas", "white", "61", ["coreideas:c1"], q="C")
+    world.add(label, "n2", names[1], edges=[Edge("coreideas", facts=[{**claim, "m": "coreideas_curated", "c": 0.85}])])
+    for n in (1, 2, 3):
+        world.add("Technique", f"t{n}", f"Fuzz t{n}", props={"mitre_id": f"T930{n}"})
+    world.report(W, "white", ["501"], ["n2", "t2"])
+    build(raw_driver, world)
+    if label == "Malware":
+        _run(
+            raw_driver,
+            f"MATCH (m:Malware:{LABEL} {{uuid: 'n1'}}) SET m.source = ['mitre_attck'], m.mitre_id = 'S0154' "
+            f"WITH m MATCH (t:Malware:{LABEL} {{uuid: 'n2'}}) SET t.source = ['alienvault_otx']",
+        )
+    compile_(client, kind)
+    before = own(raw_driver, kind)
+    assert set(before) == {("n1", "t1"), ("n2", "t2"), ("n2", "t3")}
+    seen = _between_merge_and_compile(monkeypatch, (kind,))
+    res = job(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    assert set(seen[kind]) == {("n1", "t1")}
+    assert _closed_fields(seen[kind][("n1", "t1")]) == _closed(before[("n1", "t1")])
+    stored, entries = own(raw_driver, kind), debug(client, kind)
+    assert set(stored) == set(entries) == {("n1", "t1"), ("n1", "t2"), ("n1", "t3")}
+    for pair, link in stored.items():
+        assert_fields(link, entries[pair]["derived"], str(pair))
+    labels = {pair[1]: (link["match_type"], link["confidence_score"]) for pair, link in stored.items()}
+    assert labels == {"t1": ("mitre_explicit", 0.95), "t2": ("otx_pulse", 0.6), "t3": ("coreideas_curated", 0.85)}
+    _no_defect(client, kind)
+
+
+# --------------------------------------------------------------------------- #
 # A merge that joins a corrupt entry to more refs (2026-12-21)
 # --------------------------------------------------------------------------- #
 
@@ -316,8 +366,9 @@ def test_s2_t19_the_merge_strategies_never_combine_an_own_link(client, raw_drive
     ):
         assert statements.label == label and statements.compiled_close
         assert lc.merge_close_part(label) in statements.compiled_close
-    assert [s.label for s in lc.merged_kinds("ThreatActor")] == [lc.get_kind(K5).label]
-    assert [s.label for s in lc.merged_kinds("Malware")] == [lc.get_kind(K5).label, lc.get_kind(K6).label]
+    K13, K15 = link_kinds.K13, link_kinds.K15
+    assert [s.label for s in lc.merged_kinds("ThreatActor")] == [lc.get_kind(k).label for k in (K5, K13)]
+    assert [s.label for s in lc.merged_kinds("Malware")] == [lc.get_kind(k).label for k in (K5, K6, K15)]
 
 
 def test_a_canonical_own_link_that_yields_at_the_merge_is_deleted_counted_and_logged(
