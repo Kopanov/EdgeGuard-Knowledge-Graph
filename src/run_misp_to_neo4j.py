@@ -1237,6 +1237,24 @@ def _row_kind_key(rel: Mapping[str, Any]) -> Tuple[str, str, str]:
     return (str(rel.get("rel_type") or ""), str(rel.get("from_type") or ""), str(rel.get("to_type") or ""))
 
 
+def _without_compiled_rows(relationships: Optional[List[Dict]]) -> Tuple[List[Dict], Dict[str, int]]:
+    """The link rows the sync writes itself (2026-12-22): *relationships* without those of a kind the link compiler
+    writes (``link_tlp.COMPILED_KINDS``, by the row's own type, start and end label), and the number left out per kind
+    (``link_tlp.kind_label``). It does not see the CVE kinds of ``AFFECTS`` and of an indicator's ``EXPLOITS``: the
+    sync's row says ``Vulnerability`` and the writer writes it on both labels, so the change that compiles one of them
+    also has to split that row (``tests/test_link_compiler_wiring.py`` fails until it does)."""
+    kept: List[Dict] = []
+    left_out: Dict[str, int] = {}
+    for rel in relationships or []:
+        kind = _row_kind_key(rel)
+        if kind in link_tlp.COMPILED_KINDS:
+            label = link_tlp.kind_label(kind)
+            left_out[label] = left_out.get(label, 0) + 1
+        else:
+            kept.append(rel)
+    return kept, left_out
+
+
 def _tag_facts(record: Optional[Mapping[str, Any]], relationships: List[Dict]) -> List[Dict[str, Any]]:
     """The facts of an item's tag rows (2026-12-19, S1b, build spec 0.2.3, S1-4.1): one per row marked
     ``TAG_FACT_KEY`` (the mark is taken off every row), keyed by the item's record ``a``, with its level ``l`` (the
@@ -3829,8 +3847,7 @@ class MISPToNeo4jSync:
             item["facts"] = facts
         if item.get("curated"):
             item["curated_facts"] = _curated_claim_facts(item, relationships)
-        relationships = [rel for rel in relationships if _row_kind_key(rel) not in link_tlp.COMPILED_KINDS]
-        return item, relationships
+        return item, _without_compiled_rows(relationships)[0]
 
     def _note_feed_fact_drops(self, source_id: str, drops: List[Tuple[str, str]], attr_uuid: str) -> None:
         """Keep the list-source values ``feed_facts.parse`` did not lift from one attribute (2026-11-28) until
@@ -5887,7 +5904,16 @@ class MISPToNeo4jSync:
         relationship rows written, ``created`` the relationships Neo4j reports created and ``failed``
         the rows of permanently failed batches. Callers add it to the run's counts with
         ``_count_relationship_writes``.
+
+        2026-12-22: the one place every link row of the sync passes (the rows of an attribute, the zone rows of an
+        event and the technique rows alike). A row of a kind the link compiler writes (``link_tlp.COMPILED_KINDS``)
+        is left out here, before anything else, and counted in one INFO line ``[REL-COMPILED-KIND]`` per kind
+        (``_without_compiled_rows``, which names the two kinds it cannot see). An
+        attribute's rows of such a kind end at the parse (they are facts there), so none of them is counted here.
         """
+        relationships, left_out = _without_compiled_rows(relationships)
+        for label, rows in sorted(left_out.items()):
+            logger.info("[REL-COMPILED-KIND] %s: %d rows not sent (the link compiler writes this kind)", label, rows)
         if not relationships:
             logger.debug("No relationships to create")
             return RelationshipBatchResult(0)

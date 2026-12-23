@@ -1,7 +1,10 @@
 # The link compiler's model test and fuzz at the gate's size (build spec S2-13, 2026-12-19): the fuzz runs 200
-# scenarios per compiled kind (K5, K6, K7), the model test 600 (2026-12-21; every one holds the three kinds), both with
+# scenarios per compiled kind, the model test 600 (2026-12-21; every one holds K5, K6 and K7), both with
 # failure injection. Nightly and by hand only, never on a push or a pull request (CI's integration step runs a few
-# scenarios per kind). The failure classes' counts are kept as an artifact.
+# scenarios per kind). The failure classes' counts are kept as an artifact per shard.
+# 2026-12-22: one shard per kind, each with its own Neo4j, so a kind more is a shard more; only "mixed" grows with it. A
+# kind the compiler takes = its name in the matrix (tests/test_link_compiler.py compares the matrix with the kinds).
+# "mixed" runs the scenarios of every kind in one graph and the fuzz file's other tests.
 name: Link compiler fuzz
 
 on:
@@ -17,9 +20,13 @@ env:
 
 jobs:
   fuzz:
-    name: Link compiler model test (600) and fuzz (200 per kind)
+    name: Link compiler ${{ matrix.shard }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [model, mixed, K5, K6, K7]
     services:
       neo4j:
         image: neo4j:2026.03.1-community
@@ -47,7 +54,7 @@ jobs:
       - name: Install dev dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Run the model test and the fuzz
+      - name: Run the shard
         env:
           NEO4J_URI: bolt://localhost:7687
           NEO4J_USER: neo4j
@@ -59,14 +66,21 @@ jobs:
           EDGEGUARD_IT_NEO4J_PASSWORD: edgeguard-ci-only
           EDGEGUARD_IT_NEO4J_REQUIRED: "1"
           EDGEGUARD_LINK_FUZZ_SCENARIOS: "200"
+          EDGEGUARD_LINK_MIXED_SCENARIOS: "40"
           EDGEGUARD_LINK_MODEL_SCENARIOS: "600"
+          EDGEGUARD_LINK_FUZZ_SETS: ${{ matrix.shard }}
           EDGEGUARD_LINK_FUZZ_REPORT: link-compiler-fuzz-counts.json
-        run: pytest tests/test_link_compiler_model_neo4j.py tests/test_link_compiler_fuzz_neo4j.py -q -rs
+        run: |
+          case "$EDGEGUARD_LINK_FUZZ_SETS" in
+            model) pytest tests/test_link_compiler_model_neo4j.py -q -rs ;;
+            mixed) pytest tests/test_link_compiler_fuzz_neo4j.py -q -rs ;;
+            *) pytest tests/test_link_compiler_fuzz_neo4j.py -q -rs -k s2_t6 ;;
+          esac
 
       - name: Keep the failure classes' counts
-        if: always()
+        if: always() && matrix.shard != 'model'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1 (node24)
         with:
-          name: link-compiler-fuzz-counts
+          name: link-compiler-fuzz-counts-${{ matrix.shard }}
           path: link-compiler-fuzz-counts.json
           if-no-files-found: warn

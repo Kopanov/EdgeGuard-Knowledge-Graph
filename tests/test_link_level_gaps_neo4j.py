@@ -337,7 +337,8 @@ def test_every_other_type_the_settler_writes_keeps_the_entry_too(client, raw_dri
 # --------------------------------------------------------------------------- #
 # A ref that stopped being forced red
 # --------------------------------------------------------------------------- #
-PAIRS = {k: p for k, p in zip(link_tlp.COMPILED_KINDS, (("m1", "a1"), ("i1", "m1"), ("i1", "c1")), strict=True)}
+KINDS = hist.named("K5", "K6", "K7")  # the kinds this world has links of
+PAIRS = dict(zip(KINDS, (("m1", "a1"), ("i1", "m1"), ("i1", "c1")), strict=True))
 
 
 def forced_world(corrupt: bool = True) -> World:
@@ -354,15 +355,15 @@ def forced_world(corrupt: bool = True) -> World:
 
 
 def own_pairs(driver) -> Dict[Tuple[str, str, str], Dict[str, Any]]:
-    found = hist.own_links(driver)
+    found = hist.own_links(driver, KINDS)
     assert {k: set(v) for k, v in found.items()} == {k: {p} for k, p in PAIRS.items()}, found
     return {k: found[k][p] for k, p in PAIRS.items()}
 
 
 def assert_as_a_build(client, driver) -> None:
     """Every own link has the build's value, and a build after the settle writes nothing."""
-    assert hist.differing(hist.own_links(driver), hist.fresh_links(client)) == {}
-    results = hist.build(client)
+    assert hist.differing(hist.own_links(driver, KINDS), hist.fresh_links(client, KINDS)) == {}
+    results = hist.build(client, KINDS)
     assert all(r.ok for r in results) and hist.written(results) == 0
 
 
@@ -388,7 +389,7 @@ def test_the_settle_after_a_good_write_opens_what_the_skipped_entry_closed(clien
     assert_as_a_build(client, raw_driver)
 
 
-FAULTS = [("touched", None), ("levels", None), *(("batch", kind) for kind in link_tlp.COMPILED_KINDS)]
+FAULTS = [("touched", None), ("levels", None), *(("batch", kind) for kind in KINDS)]
 
 
 @pytest.mark.parametrize("fault, kind", FAULTS, ids=[f if k is None else f"{f} {k[0]} {k[2]}" for f, k in FAULTS])

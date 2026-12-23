@@ -2467,9 +2467,12 @@ def _link_input_checks(rep: Report) -> None:
 # generator input or an own link, compared with the stored links in the same statement
 # (``link_compiler.check_statement``; it is built from the kind's generators, so it lives with the debug entry, not in
 # ``link_tlp``). The kinds are K5, K6, K7 (``link_kinds``; S3 widens it).
-LINKS_MATCH_DEFECTS: Tuple[str, ...] = ("differs", "missing", "stale", "beside_partner")
-# 18e's runtime budget on the iMac graph (S2-10): above it the time is reported, not failed.
+# 18e's runtime budget, all kinds together (S2-10): above it the time is reported, not failed.
 LINKS_MATCH_BUDGET_SECONDS = 600
+# The time one statement of 18e may take; past it the read raises and its kind fails (2026-12-22: a value of its own,
+# since the budget is for all kinds together and a statement reads one kind: a batch of it, its start nodes, its count
+# of own links or its per-run read).
+LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS = 600
 
 
 def links_match_records_verdict(
@@ -2478,7 +2481,7 @@ def links_match_records_verdict(
     """18e ``links_match_their_records``. *kinds*: per compiled kind (its label), ``link_compiler.check_kind``'s
     row, or None when its read failed.
 
-    A defect (``LINKS_MATCH_DEFECTS``): ``differs`` (an own link's derived fields are not the derive of its
+    A defect (``link_tlp.LINK_CHECK_DEFECTS``): ``differs`` (an own link's derived fields are not the derive of its
     assertions, nulls and value types included; times left out), ``missing`` (a stated pair with no own link and no
     partner link), ``stale`` (an own link no generator states, a closed one included), ``beside_partner`` (an own
     link on a pair a partner link holds: it should have yielded). Every class fails; there is no warn-only class. A
@@ -2487,17 +2490,17 @@ def links_match_records_verdict(
     Examples ``<start uuid> -> <end uuid>``, at most 5 per class and kind; the fields that differ by name only."""
     verdicts: List[Optional[bool]] = []
     per_kind: Dict[str, Any] = {}
-    totals: Dict[str, Optional[int]] = {d: 0 for d in LINKS_MATCH_DEFECTS}
+    totals: Dict[str, Optional[int]] = {d: 0 for d in link_tlp.LINK_CHECK_DEFECTS}
     seconds = 0.0
     for label, row in kinds.items():
         if row is None:
             verdicts.append(False)
             per_kind[label] = {"defects": None, "note": "the read failed"}
-            for d in LINKS_MATCH_DEFECTS:
+            for d in link_tlp.LINK_CHECK_DEFECTS:
                 totals[d] = None
             continue
         nodes, own, seen = _count(row, "nodes"), _count(row, "own"), _count(row, "own_links")
-        counts = {d: _count(row, d) for d in LINKS_MATCH_DEFECTS}
+        counts = {d: _count(row, d) for d in link_tlp.LINK_CHECK_DEFECTS}
         missing_count = nodes is None or own is None or seen is None or any(v is None for v in counts.values())
         defects: Optional[int] = None if missing_count else sum(v for v in counts.values() if v is not None)
         detail: Dict[str, Any] = {
@@ -2506,7 +2509,7 @@ def links_match_records_verdict(
             "own_links": own,
             "defects": defects,
             **counts,
-            "examples": {d: list(row.get(f"{d}_examples") or [])[:5] for d in LINKS_MATCH_DEFECTS if counts[d]},
+            "examples": {d: list(row.get(f"{d}_examples") or [])[:5] for d in link_tlp.LINK_CHECK_DEFECTS if counts[d]},
             "differs_fields": dict(row.get("differs_fields") or {}),
             "seconds": row.get("seconds"),
         }
@@ -2523,7 +2526,7 @@ def links_match_records_verdict(
         verdict = rgc.set_verdict(defects, nodes)
         verdicts.append(verdict)
         per_kind[label] = detail
-        for d in LINKS_MATCH_DEFECTS:
+        for d in link_tlp.LINK_CHECK_DEFECTS:
             total = totals[d]
             totals[d] = None if total is None or counts[d] is None or defects is None else total + int(counts[d] or 0)
         if isinstance(row.get("seconds"), (int, float)) and not isinstance(row.get("seconds"), bool):
@@ -2542,15 +2545,15 @@ class _HttpLinkClient:
     error), for check 18e."""
 
     def run_strict(self, query: str, params: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
-        return _post(query, params or {}, timeout=LINKS_MATCH_BUDGET_SECONDS)
+        return _post(query, params or {}, timeout=LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS)
 
 
 def _links_match_records_check(rep: Report, levels: Any) -> None:
     """Check 18e (2026-12-19, build spec S2-10): per compiled kind, ``link_compiler.check_kind`` with the levels map
     the other link checks read. The link compiler is loaded here only; its check reads no setting of the services, so
     the base run needs no ``MISP_API_KEY`` (the compiler imports ``config`` only to compile). A kind whose read raises
-    (one statement past ``LINKS_MATCH_BUDGET_SECONDS``, an unreadable canonical threat-actor reference) is judged as
-    failed (its exception type is named, never its text)."""
+    (one statement past ``LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS``, an unreadable canonical threat-actor reference) is
+    judged as failed (its exception type is named, never its text)."""
     try:
         import link_compiler
     except Exception as exc:  # noqa: BLE001 - named by its type; the check fails closed

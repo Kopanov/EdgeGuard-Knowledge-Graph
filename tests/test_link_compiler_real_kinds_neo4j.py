@@ -14,8 +14,9 @@ Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware and K7 ``INDICATES`` I
 
 K5 and K6 read tag facts (an OTX fact citing report W, the ``facts`` generators), K7 the report join (report W lists
 the indicator and the CVE); its lost input is the report's link and the ref of the indicator's own record, since a
-record that still cites W keeps the link (2026-12-22, ``cited_report``). The build is the build's step (``build_relationships._compile_kinds_step``, every kind
-in order, pass ``build``); the settle is ``link_compiler.settle_kinds`` with the run start read before the writes.
+record that still cites W keeps the link (2026-12-22, ``cited_report``). The build is the build's step
+(``build_relationships._compile_kinds_step``, the three kinds in order, pass ``build``); the settle is
+``link_compiler.settle_kinds`` with the run start read before the writes.
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``.
 """
 
@@ -47,8 +48,9 @@ import neo4j_client  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not set (no throwaway Neo4j)")
 
-K5, K6, K7 = hist.KINDS
-KIND_IDS = ["K5", "K6", "K7"]
+KIND_IDS = list(hist.REAL_KINDS)
+KINDS = hist.named(*KIND_IDS)
+K5, K6, K7 = KINDS
 Pair = Tuple[str, str]
 
 
@@ -200,9 +202,12 @@ def add_partner(driver, kind: link_tlp.Kind, start: str) -> None:
     )
 
 
-def build(client, stats: Dict[str, Any] = None) -> int:
-    """The build's compile step over every kind; the kinds that failed."""
-    return br._compile_kinds_step(client, client.read_link_levels(), stats if stats is not None else {})
+def build(client, kind: link_tlp.Kind, stats: Dict[str, Any] = None) -> int:
+    """The build's compile step over the first three kinds and *kind*, whatever else the compiler takes (2026-12-22):
+    the kinds that failed. The others have nothing here, so they never fail."""
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(link_tlp, "COMPILED_KINDS", tuple(dict.fromkeys((K5, K6, K7, kind))))
+        return br._compile_kinds_step(client, client.read_link_levels(), stats if stats is not None else {})
 
 
 def settle(client, run_start: Any, kind: link_tlp.Kind, report_refs: List[str] = ()) -> lc.SettleResult:
@@ -228,25 +233,25 @@ def refused_count(kind: link_tlp.Kind) -> float:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t9_the_default_floor_lets_8_lost_links_of_145_go_at_the_build(client, raw_driver, kind):
     world, starts = _world(kind, 145)
     mdl.write_world(raw_driver, world, LABEL)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     assert len(own(raw_driver, kind)) == 145
     _lose(raw_driver, kind, starts[:8])
-    assert build(client) == 0, "8 of 145 is above 0.05 x 145 but within the floor of 50: no refusal"
+    assert build(client, kind) == 0, "8 of 145 is above 0.05 x 145 but within the floor of 50: no refusal"
     assert {s for s, _e in own(raw_driver, kind)} == set(starts[8:]), "the lost links are deleted"
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t9_gc_p_refused_at_the_settle_closes_10_lost_of_100_fails_and_counts(
     client, raw_driver, monkeypatch, caplog, kind
 ):
     monkeypatch.setenv("EDGEGUARD_LINK_REMOVAL_MIN_LINKS", "0")
     world, starts = _world(kind, 100)
     mdl.write_world(raw_driver, world, LABEL)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     before = own(raw_driver, kind)
     run_start = lc.read_run_start(client)
     _lose(raw_driver, kind, starts[:10])
@@ -271,23 +276,23 @@ def test_s2_t9_gc_p_refused_at_the_settle_closes_10_lost_of_100_fails_and_counts
     assert "10 of 100 links lost every record" in lines[0].getMessage()
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t9_gc_p_health_the_build_reads_the_stored_failed_report_phase(client, raw_driver, kind):
     world, starts = _world(kind, 20)
     mdl.write_world(raw_driver, world, LABEL)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     before = own(raw_driver, kind)
     _run(raw_driver, f"MATCH (s:Source:{LABEL} {{source_id: $f}}) SET s.report_phase_failed_at = datetime()", f=OTX)
     _lose(raw_driver, kind, starts[:1])
     stats: Dict[str, Any] = {}
-    assert build(client, stats) == 1, "the kind whose lost link cites the failed feed fails"
+    assert build(client, kind, stats) == 1, "the kind whose lost link cites the failed feed fails"
     pair = (starts[0], END[kind][1])
     now = own(raw_driver, kind)
     assert set(now) == set(before), "the lost link is closed, not deleted"
     assert hist.fields(now[pair]) == hist.closed(before[pair])
     # The feed's next report phase succeeds: the build deletes the lost link.
     _run(raw_driver, f"MATCH (s:Source:{LABEL} {{source_id: $f}}) SET s.report_phase_failed_at = null", f=OTX)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     assert set(own(raw_driver, kind)) == set(before) - {pair}
 
 
@@ -296,15 +301,15 @@ def test_s2_t9_gc_p_health_the_build_reads_the_stored_failed_report_phase(client
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t10_gc_p_change_on_a_real_kind(client, raw_driver, kind):
     world, starts = _world(kind, 3, conf=1.0)
     mdl.write_world(raw_driver, world, LABEL)
     stats: Dict[str, Any] = {}
-    assert build(client, stats) == 0
+    assert build(client, kind, stats) == 0
     first = own(raw_driver, kind)
     assert len(first) == 3
-    assert build(client) == 0 and own(raw_driver, kind) == first, "a second build writes nothing, no time moves"
+    assert build(client, kind) == 0 and own(raw_driver, kind) == first, "a second build writes nothing, no time moves"
     pair = (starts[0], END[kind][1])
     fresh = hist.fields(first[pair])
     if kind != K7:
@@ -325,7 +330,7 @@ def test_s2_t10_gc_p_change_on_a_real_kind(client, raw_driver, kind):
             s=pair[0],
             e=pair[1],
         )
-        assert build(client) == 0, why
+        assert build(client, kind) == 0, why
         now = own(raw_driver, kind)
         assert hist.same(hist.fields(now[pair]), fresh), why
         assert "restricted_refs" not in now[pair], f"{why}: restricted_refs is null, never []"
@@ -340,17 +345,17 @@ def test_s2_t10_gc_p_change_on_a_real_kind(client, raw_driver, kind):
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t11_gc_p_onlyinput_a_node_that_loses_its_only_input_loses_its_link(client, raw_driver, kind):
     world, starts = _world(kind, 2)
     mdl.write_world(raw_driver, world, LABEL)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     _lose(raw_driver, kind, starts[:1])
-    assert build(client) == 0
+    assert build(client, kind) == 0
     assert set(own(raw_driver, kind)) == {(starts[1], END[kind][1])}
 
 
-@pytest.mark.parametrize("kind", hist.KINDS, ids=KIND_IDS)
+@pytest.mark.parametrize("kind", KINDS, ids=KIND_IDS)
 def test_s2_t12_gc_r3_gc_f1_the_pair_ends_with_the_partner_link_only_in_three_orders(client, raw_driver, kind):
     world, starts = _world(kind, 3)
     rf, pf, rb = starts
@@ -360,19 +365,19 @@ def test_s2_t12_gc_r3_gc_f1_the_pair_ends_with_the_partner_link_only_in_three_or
     _lose(raw_driver, kind, [pf])
     add_partner(raw_driver, kind, pf)
     # record first, then the partner link
-    assert build(client) == 0
+    assert build(client, kind) == 0
     assert set(own(raw_driver, kind)) == {(rf, end), (rb, end)}
     add_partner(raw_driver, kind, rf)
     _give_back(raw_driver, kind, pf)
-    assert build(client) == 0
+    assert build(client, kind) == 0
     # record, record gone, partner link, record back
     _lose(raw_driver, kind, [rb])
-    assert build(client) == 0
+    assert build(client, kind) == 0
     add_partner(raw_driver, kind, rb)
     held = partner(raw_driver, kind)
     _give_back(raw_driver, kind, rb)
-    assert build(client) == 0
-    assert build(client) == 0
+    assert build(client, kind) == 0
+    assert build(client, kind) == 0
     assert own(raw_driver, kind) == {}, "every pair ends with the partner link only"
     assert partner(raw_driver, kind) == held, "a partner link is never written, marked or deleted"
     assert set(held) == {(rf, end), (pf, end), (rb, end)}

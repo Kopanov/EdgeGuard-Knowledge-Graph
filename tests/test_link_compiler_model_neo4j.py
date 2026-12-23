@@ -1,7 +1,7 @@
 """The model test of the compiled kinds on a real Neo4j (2026-12-19, build spec slice S2c: S2-T5, graft 7; adapted from
 the prototype's ``design/proto/model_test.py``).
 
-Each scenario draws a random world of the three compiled kinds (``link_tlp.COMPILED_KINDS``: K5 ``ATTRIBUTED_TO``
+Each scenario draws a random world of three compiled kinds, by name (``KINDS``: K5 ``ATTRIBUTED_TO``
 Malware->ThreatActor, K6 ``INDICATES`` Indicator->Malware, K7 ``INDICATES`` Indicator->CVE): items with OTX, ThreatFox
 and MISP record entries (refs, pulse pairs, pulse families, several-actor marks, ``mf``, an ``x`` of any value: one
 present and not ``false`` reads as closed, 2026-12-20) and tag facts, records and facts not of the entry form on some
@@ -75,7 +75,8 @@ pytestmark = pytest.mark.skipif(not URI, reason="EDGEGUARD_IT_NEO4J_URI is not s
 
 SEED = 20261219
 SCENARIOS = hist.scenarios("EDGEGUARD_LINK_MODEL_SCENARIOS", 6)
-K5, K6, K7 = hist.KINDS
+KINDS = hist.named(*hist.MODEL_KINDS)  # the kinds of the model's world
+K5, K6, K7 = KINDS
 REFS = [f"alienvault_otx:{i:024x}" for i in range(0x51, 0x56)]  # REFS[4] never has a report node (a missing ref)
 LEVELS = ["white", "white", "green", "amber", "amber+strict", "red", "tlp:AMBER"]
 REPORT_LEVELS = ["white", "white", "green", "amber", "red", None]
@@ -353,7 +354,7 @@ def _write_step(driver, world: World, step: Step) -> None:
 
 
 def _partner(driver, rng: random.Random, world: World, partners: List[Tuple[link_tlp.Kind, str, str]]) -> None:
-    kind = rng.choice(hist.KINDS)
+    kind = rng.choice(KINDS)
     starts, ends = world.of(kind[1]), world.of(kind[2])
     pair = (kind, rng.choice(starts).uuid, rng.choice(ends).uuid)
     if pair not in partners:
@@ -408,6 +409,7 @@ def _settle(client, run_start: Any, step: Step, fault: Optional[hist.Fault], mon
             refs=refs,
             report_refs=sorted(set(refs) | step.links),
             report_phase_failed={},
+            kinds=KINDS,
         )
 
 
@@ -430,7 +432,7 @@ class _nothing:
 def _fault(rng: random.Random, names: Tuple[str, ...], counts: Dict[str, int]) -> Optional[hist.Fault]:
     if rng.random() >= 0.35:
         return None
-    kind = rng.choice(hist.KINDS)
+    kind = rng.choice(KINDS)
     possible = hist.faults_for(kind, names)
     if not possible:
         return None
@@ -459,45 +461,45 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     world = _world(rng)
     partners: List[Tuple[link_tlp.Kind, str, str]] = []
     mdl.write_world(raw_driver, world, LABEL)
-    assert all(r.ok for r in hist.build(client)), "the first build"
+    assert all(r.ok for r in hist.build(client, KINDS)), "the first build"
     counts: Dict[str, int] = {}
     # Every pass since the last whole build succeeded, and no partner link waits for a build.
     exact = True
     for _ in range(rng.randint(3, 6)):
         step = Step()
         run_start = lc.read_run_start(client)
-        before = hist.own_links(raw_driver)
+        before = hist.own_links(raw_driver, KINDS)
         for _ in range(rng.randint(1, 3)):
             _mutate(rng, world, step)
         _write_step(raw_driver, world, step)
         # The sync window: the sync wrote no link; a link more open than fresh starts at a visited node (I-snap-3).
-        fresh = hist.fresh_links(client)
-        window = hist.own_links(raw_driver)
+        fresh = hist.fresh_links(client, KINDS)
+        window = hist.own_links(raw_driver, KINDS)
         assert hist.differing(window, before) == {}, "the sync writes no link of a compiled kind"
         levels = client.read_link_levels()
         missing = {ref for refs in levels.missing.values() for ref in refs}
         refs = step.levels | step.deleted | missing
-        visit = hist.visit_uuids(client, raw_driver, run_start, sorted(refs), sorted(refs | step.links))
-        assert hist.snap3(window, fresh, visit) == [], "I-snap-3"
-        written = hist.written_starts(raw_driver, run_start)
-        assert all(written[k] <= visit[k] for k in hist.KINDS), "I-snap-3: every start node written is visited"
+        visit = hist.visit_uuids(client, raw_driver, run_start, sorted(refs), sorted(refs | step.links), KINDS)
+        assert hist.snap3(window, fresh, visit, KINDS) == [], "I-snap-3"
+        written = hist.written_starts(raw_driver, run_start, KINDS)
+        assert all(written[k] <= visit[k] for k in KINDS), "I-snap-3: every start node written is visited"
         # The settle (I-snap-1; I-snap-2 after a failure).
         fault = _fault(rng, hist.FAULTS, counts)
         result = _settle(client, run_start, step, fault, monkeypatch)
-        after = hist.own_links(raw_driver)
-        assert hist.snap1(window, after, fresh) == [], ("I-snap-1 settle", fault)
-        held = hist.partner_pairs(raw_driver)
+        after = hist.own_links(raw_driver, KINDS)
+        assert hist.snap1(window, after, fresh, KINDS) == [], ("I-snap-1 settle", fault)
+        held = hist.partner_pairs(raw_driver, KINDS)
         if fault is not None and hist.fired(fault, result.results):
             assert not result.ok, ("a fault that fired fails the settle", fault)
         if not result.ok:
             expected = fault is not None or _refused_without_reports(world, result.results)
             assert expected, "only an injected fault or a feed without a report node fails the settle"
-            assert hist.snap2(after, fresh, held) == [], ("I-snap-2 settle", fault)
+            assert hist.snap2(after, fresh, KINDS, held) == [], ("I-snap-2 settle", fault)
         else:
-            starts = {k: visit[k] | written[k] for k in hist.KINDS}
-            assert hist.settled(after, fresh, starts) == [], "the settle gives the build's values"
+            starts = {k: visit[k] | written[k] for k in KINDS}
+            assert hist.settled(after, fresh, starts, KINDS) == [], "the settle gives the build's values"
             # Anywhere, not only on the visit set (2026-12-19, S2c review): a start node the visit set misses fails.
-            assert hist.snap2(after, fresh, held) == [], "no link more open than fresh after a clean settle"
+            assert hist.snap2(after, fresh, KINDS, held) == [], "no link more open than fresh after a clean settle"
             if exact:
                 # 2026-12-22: the settle misses no change: every link of every kind is fresh, visited or not.
                 assert hist.differing(after, fresh) == {}, "the settle gives the build's links"
@@ -514,15 +516,18 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         clean = result.ok and not added
         names = tuple(f for f in ("batch", "refused", "generator", "params") if f in ("batch", "refused") or clean)
         fault = _fault(rng, names, counts)
-        pre, fresh = hist.own_links(raw_driver), hist.fresh_links(client)
+        pre, fresh = hist.own_links(raw_driver, KINDS), hist.fresh_links(client, KINDS)
         with fault.active(client, monkeypatch) if fault else _nothing():
-            results = hist.build(client)
-        post = hist.own_links(raw_driver)
-        assert hist.snap1(pre, post, fresh) == [], ("I-snap-1 build", fault)
+            results = hist.build(client, KINDS)
+        post = hist.own_links(raw_driver, KINDS)
+        assert hist.snap1(pre, post, fresh, KINDS) == [], ("I-snap-1 build", fault)
         if not all(r.ok for r in results):
             expected = fault is not None or _refused_without_reports(world, results)
             assert expected, "only an injected fault or a feed without a report node fails the build"
-            assert hist.snap2(post, fresh, hist.partner_pairs(raw_driver)) == [], ("I-snap-2 build", fault)
+            assert hist.snap2(post, fresh, KINDS, hist.partner_pairs(raw_driver, KINDS)) == [], (
+                "I-snap-2 build",
+                fault,
+            )
         exact = all(r.ok for r in results)
     # The clean pass: share 1, no fault. Hard equality with fresh; Cypher equals Python; a second build writes 0. A
     # history that ends without a report node gets one back first: until then the build keeps the lost links, closed.
@@ -533,13 +538,13 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
         step.links.add(REFS[0])
         _write_step(raw_driver, world, step)
     hist.clean_settings(monkeypatch)
-    assert all(r.ok for r in hist.build(client)), "the clean build"
-    incremental = hist.own_links(raw_driver)
-    fresh = hist.fresh_links(client)
+    assert all(r.ok for r in hist.build(client, KINDS)), "the clean build"
+    incremental = hist.own_links(raw_driver, KINDS)
+    fresh = hist.fresh_links(client, KINDS)
     assert hist.differing(incremental, fresh) == {}, "incremental equals the fresh value"
     assert hist.differing(fresh, python_expected(client, world, partners)) == {}, "Cypher equals Python"
-    assert hist.written(hist.build(client)) == 0, "a second build writes nothing"
-    held = hist.partner_pairs(raw_driver)
+    assert hist.written(hist.build(client, KINDS)) == 0, "a second build writes nothing"
+    held = hist.partner_pairs(raw_driver, KINDS)
     for kind, s, e in partners:
         assert (s, e) in held[kind] and (s, e) not in incremental[kind], "the pair holds the partner link only"
     # Incremental equals fresh: the final world written once and built once.
@@ -547,8 +552,8 @@ def test_s2_t5_model(client, raw_driver, monkeypatch, n):
     mdl.write_world(raw_driver, world, LABEL)
     for pair in partners:
         _write_partner(raw_driver, pair)
-    assert all(r.ok for r in hist.build(client)), "the fresh build"
-    assert hist.differing(hist.own_links(raw_driver), incremental) == {}, "incremental equals fresh"
+    assert all(r.ok for r in hist.build(client, KINDS)), "the fresh build"
+    assert hist.differing(hist.own_links(raw_driver, KINDS), incremental) == {}, "incremental equals fresh"
     assert sum(len(v) for v in incremental.values()) > 0, "the scenario links something"
 
 
@@ -738,8 +743,8 @@ def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, ra
     rng = random.Random(DENSE_SEED + n)
     world = _dense_world(rng)
     mdl.write_world(raw_driver, world, LABEL)
-    assert all(r.ok for r in hist.build(client))
-    before = hist.own_links(raw_driver)
+    assert all(r.ok for r in hist.build(client, KINDS))
+    before = hist.own_links(raw_driver, KINDS)
     names = {node.name: uuid for uuid, node in world.nodes.items()}
     intact = {uuid: node.edges for uuid, node in world.nodes.items()}
     step = Step()
@@ -758,14 +763,14 @@ def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, ra
             lost.append((node, edge, entry))
             step.nodes.add(node.uuid)
         _write_step(raw_driver, world, step)
-        remaining = hist.fresh_links(client)
+        remaining = hist.fresh_links(client, KINDS)
         for corrupt, text in texts:
             corrupt.append(text)
         _write_step(raw_driver, world, step)
         # Without a report node a build closes the lost links that cite a pulse and does not delete them (refused).
-        failed = [r.failed for r in hist.build(client) if not r.ok]
+        failed = [r.failed for r in hist.build(client, KINDS) if not r.ok]
         assert not failed or (not world.reports and all(f == ["refused"] for f in failed)), failed
-        after = hist.own_links(raw_driver)
+        after = hist.own_links(raw_driver, KINDS)
         alone = {(k, names[s], names[e]) for x in lost for k, s, e, _key in _alone(world, *x)}
         for kind, links in after.items():
             for pair, link in links.items():
@@ -777,4 +782,4 @@ def test_a_corrupted_entry_opens_no_link_but_by_a_key_it_alone_stated(client, ra
                 rank = [link_tlp.TLP_RANK[link_tlp.level_of(x.get("tlp") or "white")] for x in (was, link)]
                 assert not hist.more_open(link, was) and rank[0] <= rank[1], (kind, pair, was, link, lost)
         model = python_expected(client, world, [])
-        assert hist.differing(hist.fresh_links(client), model) == {}, "Cypher equals Python"
+        assert hist.differing(hist.fresh_links(client, KINDS), model) == {}, "Cypher equals Python"

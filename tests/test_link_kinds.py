@@ -437,6 +437,76 @@ def test_the_check_loads_no_service_setting():
     assert out.stdout.strip() == "3"
 
 
+def _python(code: str, *flags: str) -> Any:
+    """*code* in a fresh interpreter without the services' secrets, ``src`` on its path."""
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k not in ("MISP_API_KEY", "MISP_URL", "NEO4J_PASSWORD")}
+    return subprocess.run(
+        [sys.executable, *flags, "-c", "import sys; sys.path.insert(0, 'src')\n" + code],
+        cwd=TESTS.parent,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+
+_SECTOR_CHECK = """
+import link_compiler as lc, link_tlp
+
+class Client:
+    sent = []
+
+    def run_strict(self, query, params=None):
+        self.sent.append(query)
+        if query.startswith("CALL () {"):
+            return [{"id": "4:x:1"}]
+        if "RETURN count(_lc_r) AS own" in query:
+            return [{"own": 1}]
+        if "AS differs_examples" in query:
+            return [{"nodes": 1, "pairs": 2, "own_links": 1, **dict.fromkeys(lc.LINK_CHECK_DEFECTS, 0), "missing": 1}]
+        return []
+
+spec = lc.register(lc.LinkKind("TARGETS", "LcStart", "Sector", (lc.Generator(
+    gid="z1",
+    body='UNWIND coalesce(n.lc_zones, []) AS _z RETURN _z AS e, {g: "z1", kind: "F", feed: "misp", key: "misp"} AS a',
+    starts="MATCH (n:LcStart) RETURN n",
+    reads=(lc.Reads("LcStart", "lc_zones"),),
+),)))
+client = Client()
+row = lc.check_kind(client, spec.kind, {"link_levels": link_tlp.LinkLevels({}, {}, ())})
+assert (row["own"], row["pairs"], row["missing"]) == (1, 2, 1), row
+(check,) = [q for q in client.sent if "AS differs_examples" in q]
+assert 'e IN ["energy", "finance", "healthcare"]' in check
+lc.debug_statement(spec), lc.compile_statement(spec), lc.plan_statement(spec)
+assert "config" not in sys.modules, "config imported"
+print("ok")
+"""
+
+
+def test_check_18e_of_a_sector_kind_needs_no_secret():
+    """2026-12-22: the sectors a link may name come from ``graph_shape_checks.SECTOR_ZONES`` (pinned to
+    ``config.VALID_ZONES`` in ``test_graph_shape_checks.py``), so ``check_kind`` judges a kind that ends at a ``Sector``
+    without ``NEO4J_PASSWORD`` and ``MISP_API_KEY``; ``config`` refuses to load without them."""
+    out = _python(_SECTOR_CHECK)
+    assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-2000:]
+    assert _python("import config").returncode != 0, "the variables are unset: config does not load"
+
+
+@pytest.mark.parametrize("flags", [(), ("-O",)], ids=["python", "python -O"])
+@pytest.mark.parametrize("kinds", ['(*k, ("TARGETS", "Indicator", "Sector"))', "k[:-1]", "k[::-1]"])
+def test_the_register_and_compiled_kinds_cannot_disagree(kinds, flags):
+    """2026-12-22: a kind only in ``link_tlp.COMPILED_KINDS`` (the sync would drop its rows and nothing would compile
+    it), a kind only in the register, or another build order stops the import, with ``python -O`` too."""
+    out = _python(
+        f"import link_tlp\nk = link_tlp.COMPILED_KINDS\nlink_tlp.COMPILED_KINDS = {kinds}\nimport link_compiler", *flags
+    )
+    assert out.returncode != 0 and "the kinds link_kinds registers are not link_tlp.COMPILED_KINDS" in out.stderr
+    assert _python("import link_compiler", *flags).returncode == 0
+
+
 def test_the_compile_fills_the_per_run_values_and_a_failed_read_fails_the_plan(monkeypatch):
     calls: List[int] = []
 
@@ -726,6 +796,20 @@ def test_without_its_values_k5_s_lookup_keeps_its_superset():
     lk.k5_visit_lookup(client, lc.Touched(nodes={"Indicator": frozenset({"i1"})}), None)
     assert lc.outer_statement(lc.get_kind(lk.K5)) not in client.sent
     assert lc.visit_feed_statement(lc.get_kind(lk.K5)) in client.sent
+
+
+def test_the_settle_of_every_kind_reads_what_each_kind_reads_alone():
+    """2026-12-23: the sync settles all kinds with one read of the touched nodes. It covers the labels each kind asks
+    for on its own, the nodes created in the run included; a label left out there means a changed record no settle
+    follows. The one-kind scenarios of the fuzz settle one kind each, so they do not see it."""
+    specs = lc.registered_kinds()
+    assert tuple(spec.kind for spec in specs) == link_tlp.COMPILED_KINDS
+    labels, created = lc._declared(specs)
+    for spec in specs:
+        own_labels, own_created = lc._declared([spec])
+        assert spec.start in own_labels
+        assert set(own_labels) <= set(labels) and set(own_created) <= set(created), spec.label
+    assert set().union(*(lc._declared([spec])[0] for spec in specs)) == set(labels), "and no other label"
 
 
 def test_the_otx_input_read_takes_ids_only():
