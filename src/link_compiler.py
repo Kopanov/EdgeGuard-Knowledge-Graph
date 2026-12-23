@@ -48,7 +48,7 @@ import datetime as _dt
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -1369,6 +1369,32 @@ def visit_cited_statement(spec: LinkKind) -> str:
     )
 
 
+def red_entries_statement(specs: Sequence[LinkKind]) -> str:
+    """The keys of the entries starting with ``$lc_red`` (``"red|"``) on EdgeGuard's links of the kinds' types
+    (2026-12-22), one scan of those types; a link without a restricted entry costs two property reads."""
+    types = "|".join(sorted({spec.rel_type for spec in specs}))
+    return (
+        f"MATCH ()-[_lc_r:{types}]->() WHERE _lc_r.restricted_refs IS NOT NULL AND _lc_r.edgeguard_managed = true "
+        f"UNWIND {native_as_list('_lc_r.restricted_refs')} AS _lc_e WITH DISTINCT toString(_lc_e) AS _lc_e "
+        "WHERE _lc_e STARTS WITH $lc_red RETURN collect(substring(_lc_e, size($lc_red))) AS refs"
+    )
+
+
+def read_unforced_refs(client: Any, specs: Sequence[LinkKind], levels: link_tlp.LinkLevels) -> frozenset:
+    """The report refs own links of *specs* still hold at ``MALFORMED_REF_LEVEL`` while the levels map no longer reads
+    them so (2026-12-22): a skipped entry had forced them (``LinkLevels.forced``) and is gone, but the write that
+    replaced it touched its own node only. A forced ref shows on a link as that entry and in no other way
+    (``link_kinds._raised`` reads the other refs unforced), so the links themselves say what to visit and no state is
+    kept: a failed settle, or a build before the first settle, loses nothing. A ref that a record states red above its
+    report is named too (its links are compiled again to the same value and not written). The refs of a feed without
+    report nodes keep their write level and are left out. Raises on a failed read."""
+    rows = _run(client, red_entries_statement(specs), {"lc_red": f"{link_tlp.MALFORMED_REF_LEVEL}|"}) if specs else []
+    param = levels.as_param()
+    feeds = tuple(f"{feed}:" for feed in link_tlp.REPORT_FEEDS if feed not in levels.feeds_without_nodes)
+    refs = {str(ref) for row in rows for ref in row.get("refs") or [] if ref}
+    return frozenset(r for r in refs if r.startswith(feeds) and param.get(r) != link_tlp.MALFORMED_REF_LEVEL)
+
+
 def visit_feed_statement(spec: LinkKind) -> str:
     """The start nodes of the kind's own links that carry an assertion of the feed ``$lc_feed``: the feed in
     ``sources``, or a ref of it (``<feed>:...``) in ``source_refs`` or as the key of a ``restricted_refs`` entry (the
@@ -1508,6 +1534,16 @@ def settle_kinds(
                 out.touched_seconds = out.seconds = time.monotonic() - t0
                 return out
     assert touched is not None
+    if levels is not None:
+        try:
+            unforced = read_unforced_refs(client, specs, levels)
+            touched = replace(touched, report_refs=touched.report_refs | unforced)
+        except Exception as e:  # noqa: BLE001 - named by its type; the links it would name stay too closed
+            logger.warning(
+                "[LINK-COMPILE] the refs no longer read red could not be read: %s; their links stay red until the next "
+                "settle or build",
+                type(e).__name__,
+            )
     out.touched_seconds = time.monotonic() - t0
     out.touched = touched.size
     if not out.touched and not touched.reports and not touched.report_refs:

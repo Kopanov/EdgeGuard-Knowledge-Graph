@@ -793,7 +793,9 @@ def missing_refs_query(feed: str) -> str:
     (``OTX_TECHNIQUE_KINDS``): those links take their refs from the reports that state each pair, and the MISP writer
     keeps a later pulse's ref off the edges of the items it already holds. A record deleted in MISP whose ref only such
     a link cites then still counts as amber, and the settler never opens it (build spec 0.1, O-21). That part is the
-    one read of a feed link; it stays until slice S3 compiles those kinds (S3-11).
+    one read of a feed link; it stays until slice S3 compiles those kinds (S3-11). A deleted record's ref that only a
+    link of another type cites is not in the map: the settler keeps such a restricted entry itself
+    (``REPORT_NODE_REFS_QUERIES``; 2026-12-22).
 
     2026-12-19 (S2c, follow-up b): it parses the entries of the entry form only (``link_records.has_entry_form``: an
     entry is corrupt exactly when it is not of that form, whether or not APOC could parse it) and returns two more columns:
@@ -836,6 +838,13 @@ def missing_refs_query(feed: str) -> str:
 
 
 MISSING_REFS_QUERIES: Dict[str, str] = {feed: missing_refs_query(feed) for feed in REPORT_FEEDS}
+
+# The refs of ``$refs`` that have a report node, per report feed (2026-12-22; one index seek per ref). The settler asks
+# it before it opens a restricted entry: a ref in no map entry reads white, whether its report is white or deleted.
+REPORT_NODE_REFS_QUERIES: Dict[str, str] = {
+    feed: f"UNWIND $refs AS ref MATCH (n:{REPORT_LABELS[feed]} {{record_ref: ref}}) RETURN DISTINCT ref"
+    for feed in REPORT_FEEDS
+}
 
 # The report nodes whose level the settler has not yet carried to their links: the stamp ``link_tlp_settled``
 # differs from ``tlp``; a node without a stamp counts only when its level is not white.
