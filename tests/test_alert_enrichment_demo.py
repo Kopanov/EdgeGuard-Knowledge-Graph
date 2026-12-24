@@ -527,7 +527,8 @@ class TestDemoSelectionQuery:
         # 2026-12-24 (S5): open nodes and links only, in words a reader of the document can follow
         levels = "[" + ", ".join(f"'{level}'" for level in ("white", "clear", "green")) + "]"
         assert {"white", "clear", "green"} == set(PUBLIC_TLP)
-        assert all(f"{var}.tlp IN {levels}" in q for var in ("i", "r", "m"))
+        assert all(f"{var}.tlp IN {levels}" in q for var in ("i", "m"))
+        assert f"(r.tlp IS NULL OR r.tlp IN {levels})" in q  # a white or clear link has no ``tlp``
         assert "$zone IS NULL OR $zone IN coalesce(i.zone, [])" in q
         assert q.rstrip().endswith("LIMIT $limit")
         # 2026-10-16: most recently reported first (indicator aging), not by the last database write.

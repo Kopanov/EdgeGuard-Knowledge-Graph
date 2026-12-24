@@ -45,6 +45,7 @@ os.environ.setdefault("MISP_API_KEY", "test-key-actor-alias-merge")
 import enrichment_jobs  # noqa: E402
 import link_tlp  # noqa: E402
 import neo4j_client  # noqa: E402
+import node_view  # noqa: E402
 from link_records import cypher_fed_by  # noqa: E402
 
 FLAG = enrichment_jobs._ACTOR_ALIAS_MERGE_ENV_FLAG
@@ -252,6 +253,15 @@ class TestMergeBehaviour:
             assert at < merge_call
             assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY[prop] == "combine"
             assert prop in enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS
+        # ... and first loses its values, before the ranking reads the descriptions: it keeps no value a record states.
+        kept = enrichment_jobs._KEPT_OF_A_RESTRICTED_DUPLICATE
+        clear = query.index(enrichment_jobs._duplicates_give_only("ThreatActor"))
+        assert alias_set < clear < query.index("AS described") < merge_call
+        assert not set(kept) & {
+            *node_view.GATED_PROPERTIES["ThreatActor"],
+            *node_view.derived_properties("ThreatActor"),
+        }
+        assert not {"mitre_id", node_view.PARTNER_VALUES} & set(kept)
         # Collapsed parallel edges: cited ids are combined like the other provenance lists (and
         # wrapped back into a list with them), and every edge of a group first takes the strongest
         # evidence (out- and incoming), since mergeNodes keeps one edge's scalars.
@@ -291,7 +301,7 @@ class TestMergeBehaviour:
         # the group before mergeNodes (whose "discard" then keeps it); the ranking is the writers' own
         # (_tlp_most_restrictive_clause). An edge group of a report or campaign link type takes the most restrictive
         # level too; a feed link type (2026-11-29, ``link_tlp``) the least restrictive ``tlp`` and ``attribute_tlp``.
-        tlp_set = query.index("c.tlp = reduce(_t = c.tlp, _d IN dups | ")
+        tlp_set = query.index("THEN c.tlp ELSE reduce(_t = c.tlp, _d IN dups | ")
         assert tlp_set < merge_call
         assert neo4j_client._tlp_most_restrictive_clause("_t", "_d.tlp") in query
         assert enrichment_jobs._ACTOR_ALIAS_MERGE_PROPERTY_STRATEGY["tlp"] == "discard"

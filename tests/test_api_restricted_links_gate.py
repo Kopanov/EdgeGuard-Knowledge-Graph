@@ -314,7 +314,8 @@ def test_the_natural_language_query_returns_a_campaign_only_when_its_own_tlp_is_
     "text", ["critical cves", "apt actors", "malicious ip", "domain list", "hash list", "indicators"]
 )
 def test_the_other_natural_language_branches_read_no_campaign(text):
-    assert "Campaign" not in query_api._parse_natural_language(text, "energy")
+    # The node gate names the label too: a campaign without a level is open.
+    assert "Campaign" not in query_api._parse_natural_language(text, "energy").replace(node_open("n"), "")
 
 
 @pytest.mark.parametrize(

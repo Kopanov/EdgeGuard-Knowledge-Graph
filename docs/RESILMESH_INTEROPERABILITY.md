@@ -330,7 +330,8 @@ RETURN labels(n)[0] AS type, count(*) AS cnt ORDER BY cnt DESC
 ```
 
 **Reading open data with Cypher.** Direct reads of the database pass no gate. To read only what may be passed on, filter
-both nodes and the link; a link without `tlp` is open:
+both nodes and the link. A link without `tlp` is open, and so is a `Campaign` without one; `Sector` and `Source` nodes
+have none, so do not filter them:
 
 ```cypher
 MATCH (i:Indicator)-[r:INDICATES]->(m:Malware)
@@ -367,7 +368,8 @@ LIMIT 50
 **A node you created.** When EdgeGuard has a record of it (`edgeguard_enriched`), its `source`, `tags`, `tag`, `zone` and
 `tlp` hold your values with EdgeGuard's open ones beside them, and the stricter of the two levels. Change them as you like:
 a value you write counts as yours from then on. When EdgeGuard's last record of the node is gone, your values stand alone
-again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart.
+again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. When EdgeGuard merges another
+name of the same actor or malware into your node, the node stays yours.
 
 Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values` or
 `merged_from_restricted`: they are EdgeGuard's own bookkeeping and name restricted records.

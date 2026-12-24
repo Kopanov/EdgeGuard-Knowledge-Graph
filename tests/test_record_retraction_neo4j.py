@@ -256,17 +256,19 @@ def test_a_run_that_fails_leaves_no_digest_the_graph_does_not_match(run, raw_dri
     assert edge["tlp"] == level and "x" not in edge["_entries"][0]
 
 
-def _named(n, name, attr_type="threat-actor"):
-    return dict(_attr(n, name, ["tlp:white", _otx_source_tag()]), type=attr_type, category="Attribution")
+def _named(n, name, attr_type="threat-actor", level="white"):
+    return dict(_attr(n, name, [f"tlp:{level}", _otx_source_tag()]), type=attr_type, category="Attribution")
 
 
+@pytest.mark.parametrize("level", ["white", "amber"])
 @pytest.mark.parametrize("limit", ["1000", "1", "0"])
-def test_a_full_sync_after_an_alias_merge_spends_no_removal(run, raw_driver, client, monkeypatch, limit):  # noqa: F811
+def test_a_full_sync_after_an_alias_merge_spends_no_removal(run, raw_driver, client, monkeypatch, limit, level):  # noqa: F811
     """The merge folds "conti" into "wizard spider" with its entries; a full sync writes "conti" again. Its entries on
-    the merged node go, uncounted, and the next merge brings them back: one open entry per attribute, as before."""
+    the merged node go, uncounted, and the next merge brings them back: one entry per attribute, as before. So too when
+    only amber records name "conti", whose name then goes to ``merged_from_restricted``."""
     monkeypatch.setenv("EDGEGUARD_RECORD_RETRACTION_MAX", limit)
     events = [(_event(80), [_named(1, "Wizard Spider")])] + [
-        (_event(100 + i), [_named(100 + i, "Conti")]) for i in (1, 2)
+        (_event(100 + i), [_named(100 + i, "Conti", level=level)]) for i in (1, 2)
     ]
 
     def entries(name):

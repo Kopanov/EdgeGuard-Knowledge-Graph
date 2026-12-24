@@ -53,7 +53,7 @@ class EventRead:
 @dataclass(frozen=True)
 class EdgeEntries:
     """One ``SOURCED_FROM`` edge with the entries of the events asked for: ``(attribute, event)`` pairs. *name* and
-    *merged_from* of an actor or malware node: its name and the names of the nodes folded into it."""
+    *merged_from* of an actor or malware node: its name and the names of the nodes folded into it, at any level."""
 
     edge: str
     node: str

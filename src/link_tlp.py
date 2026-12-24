@@ -1357,11 +1357,13 @@ def node_open(node_var: str) -> str:
     """Cypher predicate: whether the node *node_var* may be served by its level (2026-12-24, S5, build spec NV-5): its
     ``tlp``, the open-view level the node compile writes (``node_view``), is white, clear or green. A node without one
     reads at ``EDGEGUARD_DEFAULT_TLP`` (a partner's node), and an unknown level is not open. A sector is a word of
-    EdgeGuard's vocabulary and has no level."""
+    EdgeGuard's vocabulary and has no level; a campaign has none when every link it rests on is white or clear
+    (``campaign_evidence.open_tlp``)."""
     from config import EDGEGUARD_DEFAULT_TLP  # read when the statement is built
 
     default = level_of(EDGEGUARD_DEFAULT_TLP)
-    return f'({node_var}:Sector OR coalesce(toLower(trim(toString({node_var}.tlp))), "{default}") IN {_OPEN_LEVELS})'
+    no_level = f"{node_var}:Sector OR ({node_var}:Campaign AND {node_var}.tlp IS NULL)"
+    return f'({no_level} OR coalesce(toLower(trim(toString({node_var}.tlp))), "{default}") IN {_OPEN_LEVELS})'
 
 
 def node_served(node_var: str) -> str:

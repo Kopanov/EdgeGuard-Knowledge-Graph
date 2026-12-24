@@ -35,6 +35,7 @@ import indicator_seen_dates  # noqa: E402
 import link_compiler  # noqa: E402  — 2026-12-19 (S2c): the compile after the alias and twin merges (S2-14)
 import link_records  # noqa: E402  — 2026-12-20 (S2c follow-up): the entry form the merged edges fold from
 import link_tlp  # noqa: E402  — 2026-11-29: the feed link types and their level rule
+import node_view  # noqa: E402  — 2026-12-24 (S5): the values a node holds from its records (class G)
 import relationship_provenance as _rel_prov  # noqa: E402
 import report_links  # noqa: E402
 from attack_revoked import load_revoked_ids  # noqa: E402
@@ -1669,7 +1670,9 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # ``aliases``, which also hold every source's aliases, it names only the
 # nodes this job folded in; those not served go to ``merged_from_restricted``, which no surface shows), and ``c.tlp`` becomes the most restrictive level of the group (2026-10:
 # ``"discard"`` alone kept the canonical's, so an amber duplicate folded into a white canonical
-# would have been exported as white). After the merge every list property of the node is wrapped back
+# would have been exported as white). Before the merge ``_duplicates_give_only`` takes from the duplicates what
+# must not reach the kept node (2026-12-24): the values of one EdgeGuard does not serve, and the marks of who
+# created a node. After the merge every list property of the node is wrapped back
 # into a de-duplicated list (``_list_or_wrapped``): two nodes with the same
 # single source (``["alienvault_otx"]`` on both, as for two OTX names of one
 # actor) come out of ``"combine"`` with ``source`` as a string, and
@@ -1683,6 +1686,51 @@ RETURN c.name AS canonical, elementId(rep) AS report, rep.tlp AS report_tlp, rep
 # canonical had none, so the node could name a source that did not write its text.
 # 2026-10: the statements are built per label (``_alias_merge_statements``) so the Malware
 # twin merge (JOB 5) runs the same merge; the actor statements are unchanged.
+_CREATED_BY_A_PARTNER = "coalesce(c.edgeguard_managed, false) <> true"
+
+# What a duplicate EdgeGuard does not serve still gives the kept node: what the merge and the internal readers need. Its
+# report lists hold open reports only.
+_KEPT_OF_A_RESTRICTED_DUPLICATE = (
+    "name",
+    "uuid",
+    "edgeguard_managed",
+    "edgeguard_enriched",
+    "active",
+    "first_imported_at",
+    "merged_from",
+    link_records.MERGED_FROM_RESTRICTED,
+    "pulse_ids",
+    "reported_techniques",
+)
+
+
+def _duplicates_give_only(label: str) -> str:
+    """Cypher clauses on ``c`` and ``dups`` before ``mergeNodes`` (2026-12-24): ``combine`` and ``discard`` give the kept
+    node every value of a duplicate it lacks, so what must not reach it is taken from the duplicates, which the merge
+    deletes.
+
+    * A duplicate EdgeGuard does not serve (``link_tlp.node_open``) keeps ``_KEPT_OF_A_RESTRICTED_DUPLICATE`` alone. It
+      may hold the values its record states while only the report that record cites is restricted, and a partner's node
+      any property.
+    * A canonical a partner created stays the partner's: it takes no computed value and no sector label from a
+      duplicate, since the node compile reads what it finds there as its creator's own (``node_view.PARTNER_VALUES``)
+      and adds the records', which move with their edges. It counts as enriched once a duplicate held a record.
+    * No duplicate gives the marks of who created a node: with ``edgeguard_managed`` from one, a partner's node would
+      count as EdgeGuard's, and its own level would no longer hold."""
+    kept = ", ".join(f".{prop}" for prop in _KEPT_OF_A_RESTRICTED_DUPLICATE)
+    computed = ", ".join(f"_d.{prop} = null" for prop in node_view.derived_properties(label))
+    sectors = "".join(f":{sector}" for sector in SECTOR_LABELS)
+    owned = "_d.edgeguard_managed = true OR _d.edgeguard_enriched = true"
+    return (
+        f"SET c.edgeguard_enriched = CASE WHEN {_CREATED_BY_A_PARTNER} AND any(_d IN dups WHERE {owned}) THEN true "
+        "ELSE c.edgeguard_enriched END\n"
+        f"FOREACH (_d IN [d IN dups WHERE NOT {link_tlp.node_open('d')}] | SET _d = _d {{{kept}}})\n"
+        f"FOREACH (_d IN CASE WHEN {_CREATED_BY_A_PARTNER} THEN dups ELSE [] END | SET {computed} REMOVE _d{sectors})\n"
+        f"FOREACH (_d IN dups | SET _d.edgeguard_managed = c.edgeguard_managed, _d.edgeguard_enriched = null, "
+        f"_d.{node_view.PARTNER_VALUES} = null)\n"
+    )
+
+
 def _alias_merge_apply_cypher(
     label: str, canonical_guard: str, list_props: Tuple[str, ...], duplicate_guard: str = ""
 ) -> str:
@@ -1727,10 +1775,14 @@ def _alias_merge_apply_cypher(
     c.{link_records.MERGED_FROM_RESTRICTED} = """
         + folded(link_records.MERGED_FROM_RESTRICTED, f"NOT {link_tlp.node_open('d')}")
         + """,
-    c.tlp = reduce(_t = c.tlp, _d IN dups | """
+    c.tlp = CASE WHEN """
+        + _CREATED_BY_A_PARTNER
+        + """ THEN c.tlp ELSE reduce(_t = c.tlp, _d IN dups | """
         + _tlp_most_restrictive_clause("_t", "_d.tlp")
-        + """)
-WITH c, size(dups) AS n_dups, dups"""
+        + """) END
+"""
+        + _duplicates_give_only(label)
+        + """WITH c, size(dups) AS n_dups, dups"""
         + kept_description
         + "\n"
         + _strongest_on_parallel_edges("out")

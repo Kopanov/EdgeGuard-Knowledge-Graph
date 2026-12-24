@@ -2104,3 +2104,12 @@ def test_the_export_route_names_the_build_in_a_header(monkeypatch):
     resp = http.get("/stix/export/technique/T1059")
     assert resp.status_code == 200, resp.text
     assert "X-EdgeGuard-Git-Sha" not in resp.headers
+
+
+@pytest.mark.parametrize("tlp, level", [(None, "white"), ("green", "green"), ("amber", "amber")])
+def test_a_campaign_without_a_level_is_marked_open_whatever_the_default(monkeypatch, tlp, level):
+    """2026-12-24: a campaign has no ``tlp`` when every link it rests on is white or clear, so the deployment default
+    (``EDGEGUARD_DEFAULT_TLP``) does not mark it."""
+    monkeypatch.setattr("config.EDGEGUARD_DEFAULT_TLP", "amber")
+    sdo = StixExporter(object())._campaign_sdo({"name": "x Campaign", "tlp": tlp})
+    assert sdo["object_marking_refs"] == [_TLP_SPEC_IDS[level]]

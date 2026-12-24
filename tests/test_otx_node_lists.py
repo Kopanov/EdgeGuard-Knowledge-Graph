@@ -610,6 +610,8 @@ class TestTheReaders:
         export = " ".join(script_constant(self.SCRIPT, "_EXPORT_CYPHER").split())
         assert "COUNT { UNWIND coalesce(a.pulse_ids, []) AS p RETURN DISTINCT p } AS pulses" in export
         assert "source_refs" not in export, "the edge refs name restricted pulses too"
+        # 2026-12-24 (S5): a white or clear link has no ``tlp``
+        assert export.count("AND (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green']) | m.name]") == 2
 
 
 # --------------------------------------------------------------------------- the docs (build spec "L4 docs")

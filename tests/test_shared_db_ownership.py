@@ -271,7 +271,7 @@ class TestReadersExposeCreatedOrEnriched:
             text = (_SRC / name).read_text()
             if name == "text_search.py":  # its own words: the level's default comes as a parameter
                 assert "node.edgeguard_managed = true OR node.edgeguard_enriched = true" in text
-                assert "coalesce(node.tlp, $default_tlp) IN $open" in text
+                assert "toLower(trim(toString(coalesce(node.tlp, $default_tlp)))) IN $open" in text
             else:
                 assert "link_tlp.node_served(" in text, name
 

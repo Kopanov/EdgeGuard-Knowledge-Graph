@@ -992,7 +992,8 @@ def test_report_hits_exclude_a_missing_level_and_entities_default_it():
     entity = text_search.ENTITY_SEARCH_STATEMENT
     assert "AND node.tlp IN $open" in report and "coalesce(node.tlp" not in report
     assert "(node:ThreatReport OR node:VulnerabilityAdvisory)" in report
-    assert "AND coalesce(node.tlp, $default_tlp) IN $open" in entity
+    level = "toLower(trim(toString(coalesce(node.tlp, $default_tlp))))"  # as ``link_tlp.node_open`` reads one
+    assert f"AND {level} IN $open" in entity and f"{level} AS tlp" in entity
     for statement in (report, entity):
         assert "(node.edgeguard_managed = true OR node.edgeguard_enriched = true)" in statement
         assert "ORDER BY score DESC, node.uuid" in statement

@@ -356,7 +356,8 @@ def _module(path: str) -> Any:
 
 def test_the_demo_and_the_actor_export_read_open_nodes_and_links_only(surfaces, raw_driver):
     """The two scripts that read the graph themselves and whose result leaves the instance: the demo's selection and
-    the export the public actor reference is built from. First every link is open, then none."""
+    the export the public actor reference is built from. First every link is open, also without a ``tlp`` (white or
+    clear, as the link compiler writes it), then none."""
     demo = _module("demo/alert_enrichment_demo.py").SELECTION_QUERY
     export = _module("scripts/build_canonical_threat_actors.py")._EXPORT_CYPHER
 
@@ -367,6 +368,11 @@ def test_the_demo_and_the_actor_export_read_open_nodes_and_links_only(surfaces, 
     selected, actors = rows(demo, zone=None, limit=100), rows(export, mitre_source="mitre_attck")
     assert selected and actors and any(a["malware"] for a in actors)
     assert not [m for m in MARKS if m in json.dumps([selected, actors])]
+    with raw_driver.session() as session:
+        session.run(
+            f"MATCH (:{LABEL})-[r]->(:{LABEL}) WHERE r.tlp IN ['white', 'clear', 'green'] REMOVE r.tlp"
+        ).consume()
+    assert (rows(demo, zone=None, limit=100), rows(export, mitre_source="mitre_attck")) == (selected, actors)
     with raw_driver.session() as session:
         session.run(f"MATCH (:{LABEL})-[r]->(:{LABEL}) SET r.tlp = 'amber'").consume()
     assert rows(demo, zone=None, limit=100) == []

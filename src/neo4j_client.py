@@ -1332,7 +1332,7 @@ WHERE size(pairs) > 0
 WITH r, pairs, startNode(r) AS n
 RETURN elementId(r) AS edge, r.src_uuid AS node, r.source AS source, pairs,
        CASE WHEN n:ThreatActor OR n:Malware THEN n.name END AS name,
-       CASE WHEN n:ThreatActor OR n:Malware THEN coalesce(n.merged_from, []) ELSE [] END AS merged_from
+       CASE WHEN n:ThreatActor OR n:Malware THEN {link_records.cypher_folded_names("n")} ELSE [] END AS merged_from
 """
 
 _RECORD_ENTRY_TEXTS_QUERY = """

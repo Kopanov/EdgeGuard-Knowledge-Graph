@@ -2877,7 +2877,9 @@ class StixExporter:
             description=props.get("description"),
             aliases=_listify(props.get("aliases")),
             created_by_ref=EDGEGUARD_IDENTITY_ID,
-            object_marking_refs=[_marking_ref_for(props)],
+            # 2026-12-24: a campaign has no ``tlp`` when every link it rests on is white or clear (``link_tlp.node_open``),
+            # so the deployment default says nothing of it.
+            object_marking_refs=[_marking_ref_for({"tlp": props.get("tlp") or "white"})],
             allow_custom=True,
             **_producer_created_modified(props),
         )

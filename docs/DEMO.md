@@ -132,7 +132,8 @@ WHERE i.active = true AND i.tlp IN ['white', 'clear', 'green']
   AND ($zone IS NULL OR $zone IN coalesce(i.zone, []))
   AND EXISTS {
     MATCH (i)-[r:INDICATES]->(m:Malware)
-    WHERE r.tlp IN ['white', 'clear', 'green'] AND m.tlp IN ['white', 'clear', 'green']
+    WHERE (r.tlp IS NULL OR r.tlp IN ['white', 'clear', 'green'])
+      AND m.tlp IN ['white', 'clear', 'green']
   }
 RETURN i.value AS value, i.indicator_type AS indicator_type, i.zone AS zone
 ORDER BY coalesce(i.last_reported_at, i.first_imported_at) DESC, i.value
