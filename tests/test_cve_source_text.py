@@ -73,7 +73,7 @@ NVD_EVENT = {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []}
 KEV_EVENT = {"id": "602", "info": "EdgeGuard-CISA-2026-11-07", "Tag": []}
 NEW_KEYS = NVD_META_SOURCE_TEXT_KEYS
 BATCH_CVE = "MERGE (n:CVE {cve_id: row.cve_id})"
-SINGLE_EDGE = "MERGE (n)-[r:SOURCED_FROM]->(s)"
+SINGLE_EDGE = "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)"
 
 
 def _nvd_text(cve_id: str) -> str:

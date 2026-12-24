@@ -61,7 +61,7 @@ SINGLE_CVE = "MERGE (n:CVE {cve_id: $cve_id})"
 BATCH_CVE = "MERGE (n:CVE {cve_id: row.cve_id})"
 SINGLE_VULNERABILITY = "MERGE (n:Vulnerability {cve_id: $cve_id})"
 BATCH_VULNERABILITY = "MERGE (n:Vulnerability {cve_id: item.cve_id})"
-SINGLE_EDGE = "MERGE (n)-[r:SOURCED_FROM]->(s)"
+SINGLE_EDGE = "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)"
 TYPE_ERROR = "Neo.ClientError.Statement.TypeError"
 
 

@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 import pytest
 
 import family_resolution as fr
-from link_records import cypher_feeds
+from link_records import cypher_feeds, cypher_folded_names
 from node_identity import is_placeholder_name
 
 TESTS = Path(__file__).resolve().parent
@@ -51,7 +51,8 @@ def test_standard_library_and_node_identity_only():
     imported = {
         alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
     } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= {"__future__", "re", "dataclasses", "typing", "link_records", "node_identity"}, imported
+    standard = {"__future__", "collections", "re", "dataclasses", "typing"}
+    assert imported <= {*standard, "link_records", "node_identity"}, imported
 
 
 def test_the_730_day_labels_resolve_as_measured():
@@ -208,8 +209,26 @@ def _redline_nodes() -> List[Dict[str, Any]]:
 
 def test_the_malware_read_returns_the_attack_id_and_the_sources():
     assert fr.CYPHER_MALWARE_NAMES_READ.endswith(
-        f"RETURN m.name AS name, m.aliases AS aliases, {cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
+        f"RETURN m.name AS name, m.aliases AS aliases, [_mf IN {cypher_folded_names('m')} "
+        "WHERE NOT EXISTS { (:Malware {name: _mf}) }] AS folded, "
+        f"{cypher_feeds('m')} AS source, m.mitre_id AS mitre_id"
     )
+
+
+@pytest.mark.parametrize(
+    "other, expected",
+    [
+        ({"folded": []}, ["kept family"]),
+        ({"folded": ["zz old"]}, []),  # two nodes hold it as a folded name
+        ({"aliases": ["ZZ Old"], "folded": []}, ["kept family", "other family"]),  # an alias counts on every node
+    ],
+)
+def test_a_folded_name_leads_to_the_one_node_that_holds_it(other, expected):
+    nodes = [
+        {"name": "kept family", "aliases": None, "folded": ["zz old", "ZZ old"]},
+        {"name": "other family", **other},
+    ]
+    assert fr.resolve_feed_families(["Zz Old"], iter(nodes)).targets.get("Zz Old", []) == expected
 
 
 def test_redlinestealer_takes_the_attack_node_over_its_otx_only_twin():

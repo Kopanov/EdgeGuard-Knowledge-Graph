@@ -526,74 +526,58 @@ def _sectors(world: World) -> None:
         world.add("Sector", f"sector {name}", name, props={"zone": [name]})
 
 
-@pytest.mark.parametrize("known", [True, False])
-@pytest.mark.parametrize("own", ["amber", "white"])
-def test_a_merge_leaves_a_partners_node_its_creators(client, raw_driver, monkeypatch, own, known):
-    """2026-12-24: a partner created ``turla`` (*known*: EdgeGuard has a record of it too) and EdgeGuard's ``snake``
-    folds into it. The node stays the partner's: its own level holds, no surface serves it at amber, its values stand
-    beside the open records', and what a record gave goes when that record closes."""
+@pytest.mark.parametrize("theirs", ["turla", "snake"], ids=["the canonical name", "the other name"])
+@pytest.mark.parametrize("level", ["white", "amber"])
+@pytest.mark.parametrize("enriched", [True, False], ids=["enriched", "not enriched"])
+def test_a_node_another_system_created_takes_no_part_in_a_merge(
+    client, raw_driver, monkeypatch, theirs, level, enriched
+):
+    """2026-12-24 (owner decision): EdgeGuard deletes no node it did not create and joins nothing into one, so the two
+    names stay two nodes, each with its values and links. EdgeGuard's own two names beside them still merge."""
     monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
     world = World()
-    ours, theirs = [Edge(OTX, records=[record("21", "white", z=["finance"])])], []
-    if known:
-        theirs = [Edge("mitre_attck", records=[record("11", "white", z=["global"])])]
-    mine = {"source": ["scanner"], "tags": ["mine"], "zone": ["energy"], "tag": "scanner", "tlp": own}
-    if known:
-        mine["edgeguard_enriched"] = True
-    world.add("ThreatActor", "turla", "turla", props=mine, edges=theirs)
-    managed = {"edgeguard_managed": True, "tlp": "white", "source": [OTX], "zone": ["finance"], "tag": OTX}
-    world.add("ThreatActor", "snake", "snake", props=managed, edges=ours)
-    _sectors(world)
+    for name, event in (("turla", "21"), ("snake", "22"), ("venomous bear", "23"), ("waterbug", "24")):
+        props = {"edgeguard_managed": True, "tlp": "white"}
+        edges = [Edge(OTX, records=[record(event, "white")])]
+        if name == theirs:
+            props = {"tlp": level, "source": ["scanner", "scanner"], "notes": "a partner's text", "zone": "energy"}
+            if enriched:
+                props["edgeguard_enriched"] = True
+            else:
+                edges = []
+        world.add("ThreatActor", name, name, props=props, edges=edges)
     build(raw_driver, world)
     assert _compile(client).ok
-    assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
-    (node,) = [r["p"] for r in _run(raw_driver, "MATCH (a:ThreatActor) RETURN properties(a) AS p")]
-    feeds = [OTX, "mitre_attck"] if known else [OTX]
-    assert (node.get("edgeguard_managed"), node.get("edgeguard_enriched")) == (None, True)
-    assert (node["name"], node["tlp"], node["tag"]) == ("turla", own, "scanner")
-    assert (node["source"], node["tags"]) == (["scanner", *feeds], ["mine", *feeds])
-    assert node["zone"] == ["energy", "finance"] and "snake" in node["aliases"]
-    _checked(client)
-    # The duplicate's record closes: nothing of it stays among the partner's own values.
-    closed = "MATCH (:ThreatActor)-[r:SOURCED_FROM]->(:Source {source_id: $f}) SET r.record_tlps = $e"
-    _run(raw_driver, closed, f=OTX, e=[link_records.record_entry(record("21", "amber", z=["finance"]))])
-    assert _compile(client).ok
-    node = _node(raw_driver, "turla")
-    assert node["source"] == ["scanner", *(["mitre_attck"] if known else [])]
-    assert node["zone"] == ["energy", *(["global"] if known else [])]
-    assert node["tlp"] == ("white" if known and own == "white" else "amber")
-    _checked(client)
-
-
-@pytest.mark.parametrize("managed", [True, False], ids=["into EdgeGuard's node", "into a partner's node"])
-def test_a_merge_takes_nothing_of_a_partners_restricted_node(client, raw_driver, monkeypatch, managed):
-    """2026-12-24: a partner created ``snake`` at amber, with properties EdgeGuard does not know. Merged into the open
-    ``turla`` it leaves no value, label or level there; its name goes to the list no surface shows."""
-    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
-    world = World()
-    ours = {"edgeguard_managed": True, "tlp": "white"} if managed else {"tlp": "white"}
-    world.add("ThreatActor", "turla", "turla", props=ours, edges=[Edge(OTX, records=[record("21", "white")])])
-    theirs = {"edgeguard_enriched": True, "tlp": "amber", "source": ["scanner"], "zone": ["energy"], "tag": "scanner"}
-    theirs.update(sophistication="expert", notes="a partner's text", mitre_id="G9999", description="a partner's text")
-    edges = [Edge(OTX, records=[record("22", "white", z=["finance"])])]
-    world.add("ThreatActor", "snake", "snake", props=theirs, aliases=["snake team"], edges=edges)
-    _sectors(world)
-    build(raw_driver, world)
-    _run(raw_driver, "MATCH (n {uuid: 'snake'}) SET n:Energy")
-    assert _compile(client).ok and _node(raw_driver, "snake")["tlp"] == "amber"
-    assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
-    (row,) = _run(raw_driver, "MATCH (a:ThreatActor) RETURN properties(a) AS p, labels(a) AS labels")
-    node = row["p"]
-    assert (node["name"], node["tlp"]) == ("turla", "white")
-    assert (node.get("edgeguard_managed"), node.get("edgeguard_enriched")) == (
-        (True, None) if managed else (None, True)
+    state = (
+        f"MATCH (n:ThreatActor {{name: '{theirs}'}}) OPTIONAL MATCH (n)-[r]-(x) RETURN properties(n) AS p, "
+        "labels(n) AS labels, collect([type(r), properties(r), x.source_id]) AS links, elementId(n) AS i"
     )
-    assert node["merged_from_restricted"] == ["snake"] and "merged_from" not in node
-    assert (node["source"], node["zone"], node.get("aliases") or []) == ([OTX], ["finance"], [])
-    left = {"sophistication", "notes", "mitre_id", "description"}
-    assert not left & set(node) and "Energy" not in row["labels"]
-    assert "scanner" not in str(node)
-    _checked(client)
+    before = _run(raw_driver, state)
+    assert before[0]["p"].get("edgeguard_enriched") is (True if enriched else None)
+    result = enrichment_jobs.merge_alias_duplicate_actors(client)
+    names = {r["n"] for r in _run(raw_driver, "MATCH (n:ThreatActor) RETURN n.name AS n")}
+    if theirs == "turla":  # no node of EdgeGuard's has the canonical name
+        assert (result["candidates"], result["merged"], len(names)) == (0, 0, 4)
+    else:
+        assert (result["candidates"], result["merged"], names) == (2, 2, {"turla", "snake"})
+    assert _run(raw_driver, state) == before
+    assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 0
+
+
+def test_the_names_folded_into_a_restricted_duplicate_stay_internal(client, raw_driver, monkeypatch):
+    """``uroburos`` was folded into ``snake`` while both were open; ``snake`` has only an amber record now."""
+    monkeypatch.setattr(enrichment_jobs, "query_pause", lambda: None)
+    world = World()
+    ours = {"edgeguard_managed": True, "tlp": "white"}
+    world.add("ThreatActor", "turla", "turla", props=ours, edges=[Edge(OTX, records=[record("21", "white")])])
+    held = {"edgeguard_managed": True, "tlp": "amber", "merged_from": ["uroburos"]}
+    world.add("ThreatActor", "snake", "snake", props=held, edges=[Edge(OTX, records=[record("22", "amber")])])
+    build(raw_driver, world)
+    assert _compile(client).ok
+    assert enrichment_jobs.merge_alias_duplicate_actors(client)["merged"] == 1
+    node = _node(raw_driver, "turla")
+    assert "merged_from" not in node and sorted(node["merged_from_restricted"]) == ["snake", "uroburos"]
+    assert not {"snake", "uroburos"} & set(node.get("aliases") or [])
 
 
 @pytest.mark.parametrize("default", ["white", "amber"])

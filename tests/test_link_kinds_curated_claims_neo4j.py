@@ -527,6 +527,7 @@ def package(client, raw_driver, monkeypatch):
 def _add(raw_driver, label: str, uuid: str, name: str, **props: Any) -> None:
     world = World()
     ref = [f"alienvault_otx:{uuid:0<24}"]
+    props = {"edgeguard_managed": True, **props}
     world.add(label, uuid, name, props=props).edges = [Edge(OTX, records=[record("60", "white", ref)])]
     build(raw_driver, world)
 

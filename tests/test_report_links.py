@@ -1143,20 +1143,10 @@ def test_d1_a_restricted_report_or_link_gets_no_name():
     assert rl.holds_stated_text() is True and rl.holds_stated_text("white", "unknown") is False
 
 
-def test_d1_the_level_the_merge_gives_the_group_gates_the_names():
-    """The merge statement gives every link of the type between the report and the group the most restrictive level
-    of them all, a partner's link among them, before it sets the names (``group_tlp``): a group raised to amber or
-    red gets no name; a public group level, or none (no link carries a level the merge ranks), leaves the names."""
-    kw = {"report_tlp": "white", "stated": ["BlueNoroff"], "duplicates": ["bluenoroff"], "canonical": "apt38"}
-    edges = [{"tlp": "white", "cited_names": None}]
-    for group_tlp in ("amber", "AMBER", "amber+strict", "red"):
-        assert rl.merged_cited_names(RA, edges=edges, group_tlp=group_tlp, **kw) is None, group_tlp
-        assert not rl.merged_link_holds_stated_text("white", edges, group_tlp)
-    for group_tlp in (None, "white", "green", "clear"):
-        assert rl.merged_cited_names(RA, edges=edges, group_tlp=group_tlp, **kw) == ["BlueNoroff"], group_tlp
-        assert rl.merged_link_holds_stated_text("white", edges, group_tlp)
-    assert not rl.merged_link_holds_stated_text("white", [{"tlp": "amber"}], "white"), "a link's own level still gates"
-    assert not rl.merged_link_holds_stated_text("amber", edges, None), "the report's level still gates"
+def test_d1_the_level_of_the_report_and_of_every_link_gates_the_names():
+    assert rl.merged_link_holds_stated_text("white", [{"tlp": "white"}, {"tlp": "green"}])
+    assert not rl.merged_link_holds_stated_text("white", [{"tlp": "white"}, {"tlp": "amber"}])
+    assert not rl.merged_link_holds_stated_text("amber", [{"tlp": "white"}])
 
 
 def test_d1_the_merged_list_keeps_the_plan_s_rules():

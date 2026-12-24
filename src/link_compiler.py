@@ -1656,9 +1656,9 @@ def merge_close_part(label: str) -> str:
     and ``_mc_id``, the canonical's element id (``mergeNodes`` keeps that node).
 
     The canonical's deleted links are deleted whatever ``EDGEGUARD_LINK_REMOVAL_MAX_SHARE`` says (share 0 or a refusal
-    would close them, 0.6.1): ``mergeNodes`` (``mergeRels``) would otherwise combine the own link with the partner
-    link or the second own link. They are counted (``_mc_y<i>``, the merge job's log line) and the rule is an owner
-    question (2026-12-19, S2c review)."""
+    would close them, 0.6.1): a partner's link keeps its pair alone (the merge takes it aside,
+    ``enrichment_jobs._partner_links_aside``), and ``mergeNodes`` (``mergeRels``) would combine two own links. They are
+    counted (``_mc_y<i>``, the merge job's log line) and the rule is an owner question (2026-12-19, S2c review)."""
     parts = []
     carried: List[str] = []
     for i, spec in enumerate(merged_kinds(label)):

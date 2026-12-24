@@ -66,7 +66,8 @@ CYPHER_FOLDED_FAMILIES_READ = (
 # twin without a MITRE target folds into. Parameters: ``$bases``, ``$mitre_source``. No APOC: a scalar
 # ``aliases`` is read as a list in Python.
 CYPHER_BASE_NODES_READ = (
-    f"MATCH (b:Malware) WHERE b.name IN $bases AND NOT {cypher_fed_by('b', '$mitre_source')} "
+    "MATCH (b:Malware) WHERE b.edgeguard_managed = true AND b.name IN $bases "
+    f"AND NOT {cypher_fed_by('b', '$mitre_source')} "
     "RETURN b.name AS name, b.aliases AS aliases"
 )
 

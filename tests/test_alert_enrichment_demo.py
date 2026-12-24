@@ -776,7 +776,7 @@ class TestReadsHaveWriters:
         # 2026-12-24 (S5): the dates of the indicator's open records, on its item edges (``indicator_seen_dates.served_dates``).
         (
             '{indicator_seen_dates.served_dates("i")} AS dates',
-            r"MATCH \(s:Source[^)]*\)[^;]{0,300}?MERGE \(n\)-\[r:SOURCED_FROM\]->\(s\)",
+            r"MATCH \(s:Source[^)]*\)[^;]{0,300}?MERGE \(n\)-\[r:SOURCED_FROM \{\{?edgeguard_managed: true\}?\}\]->\(s\)",
         ),
     ]
 

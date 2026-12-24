@@ -1120,17 +1120,11 @@ def stated_name_key(rel_type: str, name: Any) -> str:
     return name_key(name) if rel_type == REPORTS_ACTOR else name.strip().lower()
 
 
-def merged_link_holds_stated_text(report_tlp: Any, edges: Iterable[Mapping[str, Any]], group_tlp: Any = None) -> bool:
+def merged_link_holds_stated_text(report_tlp: Any, edges: Iterable[Mapping[str, Any]]) -> bool:
     """Whether the link a report keeps to a node after an enrichment merge may hold stated text (§3.2): the report's
-    *report_tlp*, the ``tlp`` of each of its EdgeGuard *edges* of the type to the group and *group_tlp*, the level the
-    merge statement gives every link of the type between the report and the group before it collapses them
-    (``enrichment_jobs._strongest_on_parallel_edges``: the most restrictive of them all, a partner's link among them),
-    are white, clear or green. A *group_tlp* of None (no link of the group carries a level the merge ranks: each keeps
-    its own, which the gate judges already) adds nothing."""
-    levels = [report_tlp, *(edge.get("tlp") for edge in edges)]
-    if group_tlp is not None:
-        levels.append(group_tlp)
-    return holds_stated_text(*levels)
+    *report_tlp* and the ``tlp`` of each of its *edges* of the type to the group are white, clear or green (the merged
+    link takes the most restrictive of them, ``enrichment_jobs._strongest_on_parallel_edges``)."""
+    return holds_stated_text(report_tlp, *(edge.get("tlp") for edge in edges))
 
 
 def merged_cited_names(
@@ -1141,7 +1135,6 @@ def merged_cited_names(
     duplicates: Iterable[Any],
     edges: Iterable[Mapping[str, Any]],
     canonical: str,
-    group_tlp: Any = None,
 ) -> Optional[List[str]]:
     """The ``cited_names`` of the one *rel_type* link a report keeps to the node *canonical* once an enrichment merge
     has folded *duplicates* (the names of every node the merge folds into it) into it, as ``plan_links`` gives it with
@@ -1161,15 +1154,15 @@ def merged_cited_names(
       such a name out; the merge reads no other node).
 
     Sorted, de-duplicated, each at most ``STATED_NAME_MAX_CHARS`` characters (``_stated_names``). None when no name is
-    cited, and when the link may hold no stated text (``merged_link_holds_stated_text`` of *report_tlp*, the links'
-    ``tlp`` and *group_tlp*; §3.2: a restricted report's links hold no stated text; its node holds no stated list
+    cited, and when the link may hold no stated text (``merged_link_holds_stated_text`` of *report_tlp* and the
+    links' ``tlp``; §3.2: a restricted report's links hold no stated text; its node holds no stated list
     either)."""
     if rel_type not in STATED_NAME_LISTS:
         raise ValueError(f"{rel_type!r} cites no stated names")
     if not isinstance(canonical, str) or not canonical:
         raise ValueError("the node the duplicates are folded into has no name")
     edges = list(edges)
-    if not merged_link_holds_stated_text(report_tlp, edges, group_tlp):
+    if not merged_link_holds_stated_text(report_tlp, edges):
         return None
     folded = {d for d in duplicates if isinstance(d, str) and d}
     names: List[Any] = [name for edge in edges for name in _as_list(edge.get("cited_names"))]

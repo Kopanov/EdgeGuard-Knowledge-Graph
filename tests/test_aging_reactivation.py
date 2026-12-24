@@ -103,7 +103,7 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             [{"indicator_type": "ipv4", "value": "203.0.113.5", "tag": "otx", "zone": ["global"]}], source_id="misp"
         )
         cy = _cyphers(session)
-        node_set = cy.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+        node_set = cy.split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[0]
         assert ia.source_confidence_item("n", "item.confidence") in node_set
         assert ia.node_report_items("n", "item.report", "item.source_id") in node_set
         _assert_rule_in_its_own_clause(
@@ -136,7 +136,7 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             source_id="stix_import",
         )
         assert single == _node_merge(batch_session, "Indicator") and len(rows) == 1
-        node_set = single.split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+        node_set = single.split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[0]
         assert node_set.split("WITH n, item", 1)[0].rstrip().endswith(ia.aging_set_clause("n") + ")")
         assert ia.edge_report_items("r", "item.report", "item.source_id") in single
 
@@ -199,7 +199,9 @@ class TestEveryIndicatorWriteAppliesTheOneRule:
             },
             source_id="misp",
         )
-        node = _node_merge(session, "Indicator").split("MERGE (n)-[r:SOURCED_FROM]->(s)", 1)[0]
+        node = _node_merge(session, "Indicator").split("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)", 1)[
+            0
+        ]
         assert node.index("n.misp_attribute_ids = ") < node.index(ia.aging_set_clause("n"))
         assert (
             node.index("n.misp_event_ids = ") < node.index("n.misp_attribute_ids = ") < node.index("FOREACH (_open IN ")

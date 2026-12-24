@@ -26,12 +26,13 @@ for _p in (TESTS.parent / "src", TESTS):
 import test_link_kinds_neo4j as k57t  # noqa: E402
 from link_kinds_model import MITRE, A, Edge, W, World, fact, pid, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
-from test_link_kinds_neo4j import assert_fields, build, compile_, debug, own, params  # noqa: E402
+from test_link_kinds_neo4j import assert_fields, compile_, debug, own, params  # noqa: E402
 
 import enrichment_jobs  # noqa: E402
 import link_compiler as lc  # noqa: E402
 import link_kinds  # noqa: E402
 import link_tlp  # noqa: E402
+import node_view  # noqa: E402
 from canonical_threat_actors import ReferenceUnavailable  # noqa: E402
 
 raw_driver, client = k57t.raw_driver, k57t.client  # the fixtures
@@ -57,6 +58,13 @@ def _run(driver, query: str, **kw: Any) -> None:
 def _closed(stored: Dict[str, Any]) -> Dict[str, Any]:
     """The fields of the closed form of *stored* (``link_tlp.closed_form``, the model of the Cypher form)."""
     return {f: v for f, v in link_tlp.closed_form(stored).items() if f in link_tlp.CLOSED_FORM_FIELDS}
+
+
+def build(driver, world: World) -> None:
+    """The world, its actors and malware nodes EdgeGuard created: only those take part in a merge (2026-12-24)."""
+    k57t.build(driver, world)
+    with driver.session() as session:
+        session.run(f"MATCH (n:{LABEL}) WHERE n:ThreatActor OR n:Malware SET n.edgeguard_managed = true").consume()
 
 
 def _closed_fields(stored: Dict[str, Any]) -> Dict[str, Any]:
@@ -230,6 +238,106 @@ def test_s2_t19_twin_merge_closes_before_and_compiles_after(client, raw_driver, 
         assert_fields(stored[pair], entries[pair]["derived"], kind)
     assert sorted(own(raw_driver, K6)[("i1", "m1")]["misp_event_ids"]) == ["52", "53"]
     _no_defect(client, K5, K6)
+
+
+# --------------------------------------------------------------------------- #
+# An open record that states a name only restricted records give its node (2026-12-24)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("report", ["white", "amber"])
+@pytest.mark.parametrize("label", ["ThreatActor", "Malware"])
+def test_an_open_record_that_names_the_folded_node_keeps_its_link(client, raw_driver, label, report):
+    """The only record of the duplicate is white and cites *report*. With the report amber the duplicate's name goes to
+    ``merged_from_restricted`` and to no alias, but an open family label or tag states the same name: its link moves to
+    the kept node, as with the report white, also for an indicator or a malware the sync writes after the merge."""
+    kind, (kept, folded), job = {
+        "ThreatActor": (K5, ("turla", "snake"), enrichment_jobs.merge_alias_duplicate_actors),
+        "Malware": (K6, ("cobalt strike", "cobalt strike - s0154"), enrichment_jobs.merge_malware_attack_twins),
+    }[label]
+    start = kind[1]
+    tag = Edge("misp", facts=[fact(kind[0], label, folded, "misp", "white", "53", m="misp_attribute_tag", c=0.5)])
+    starts = {"by a tag": [tag]}
+    if label == "Malware":
+        starts["by a label"] = [Edge("malwarebazaar", records=[record("54", "white", [], mf=folded.title())])]
+    world = World()
+    for name, edges in starts.items():
+        world.add(start, name, name, edges=edges)
+    ours = {"edgeguard_managed": True}
+    world.add(label, "n1", kept, props=ours, edges=[Edge("mitre_attck", records=[record("21", "white", [])])])
+    world.add(label, "n2", folded, props=ours, edges=[k57t.otx(record("22", "white", [W]))])
+    world.report(W, report)
+    build(raw_driver, world)
+    attack = ", n.mitre_id = 'S0154'" if label == "Malware" else ""
+    _run(raw_driver, f"MATCH (n:{label}:{LABEL} {{uuid: 'n1'}}) SET n.source = ['mitre_attck']{attack}")
+    assert node_view.compile_nodes(client, client.read_link_levels()).ok
+    compile_(client, kind)
+    assert set(own(raw_driver, kind)) == {(name, "n2") for name in starts}
+    res = job(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    with raw_driver.session() as session:
+        node = session.run(f"MATCH (n:{label} {{name: $n}}) RETURN properties(n) AS p", n=kept).single()["p"]
+    assert folded in (node.get("merged_from" if report == "white" else "merged_from_restricted") or [])
+    assert (folded in node["aliases"]) == (report == "white")
+    assert set(own(raw_driver, kind)) == {(name, "n1") for name in starts}
+    _no_defect(client, kind)
+    # The settle finds the starts of a touched node by its folded names too.
+    with raw_driver.session() as session:
+        node_id = session.run(f"MATCH (n:{label} {{name: $n}}) RETURN elementId(n) AS i", n=kept).single()["i"]
+    assert folded in link_kinds._names(client, [node_id])
+
+
+@pytest.mark.parametrize("prop", ["merged_from", "merged_from_restricted"])
+@pytest.mark.parametrize("label", ["ThreatActor", "Malware"])
+def test_a_node_that_has_a_folded_name_again_is_the_one_it_names(client, raw_driver, label, prop):
+    """``n2`` was folded into ``n1``, and a later record gives the name a node of its own: a tag, a family label and a
+    pulse's pair link to that node, not also to ``n1``. Without it they link to ``n1``, and to neither when a second
+    node holds the folded name. (A merge gives ``n1`` the name of an open record as an alias too: then a tag links to
+    both until the next merge, as in a fresh build before its merge.)"""
+    kind = {"ThreatActor": K5, "Malware": K6}[label]
+    tag = Edge("misp", facts=[fact(kind[0], label, "zz again", "misp", "white", "53", m="misp_attribute_tag", c=0.5)])
+    world = World()
+    world.add(kind[1], "by a tag", "by a tag", edges=[tag])
+    if label == "Malware":
+        by_label = Edge("malwarebazaar", records=[record("54", "white", [], mf="Zz Again")])
+        world.add("Indicator", "by a label", "by a label", edges=[by_label])
+    else:
+        world.add("Malware", "by a pair", "kazuar")
+        pair = k57t.otx(record("72", "white", [W], pp=[f"kazuar::zz again::{pid(W)}"]))
+        world.add("Indicator", "i1", edges=[pair])
+    world.add(label, "n1", "zz kept", props={prop: ["zz again"]})
+    world.add(label, "n2", "zz again")
+    build(raw_driver, world)
+    compile_(client, kind)
+    starts = {n.uuid for n in world.of(kind[1])}
+    assert set(own(raw_driver, kind)) == {(start, "n2") for start in starts}
+    _run(raw_driver, f"MATCH (n:{label}:{LABEL} {{uuid: 'n2'}}) DETACH DELETE n")
+    compile_(client, kind)
+    assert set(own(raw_driver, kind)) == {(start, "n1") for start in starts}
+    _run(raw_driver, f"CREATE (:{label}:{LABEL} {{uuid: 'n4', name: 'zz other', {prop}: ['zz again']}})")
+    _run(raw_driver, f"MATCH (:{kind[1]})-[r:{kind[0]}]->(:{label}) DELETE r")  # a fresh build
+    compile_(client, kind)
+    assert set(own(raw_driver, kind)) == set()
+
+
+def test_a_pulse_s_pair_follows_a_name_only_attack_folds(client, raw_driver):
+    """ATT&CK lists ``zz unlisted`` as an alias of turla and the reference does not: the pair an open pulse states moves
+    to the kept actor, as it does for a name the reference has."""
+    world = k57t.pair_world()
+    world.add("ThreatActor", "a2", "zz unlisted")
+    pair = k57t.otx(record("72", "white", [W], pp=[f"kazuar::zz unlisted::{pid(W)}"]))
+    world.add("Indicator", "i1", edges=[pair])
+    build(raw_driver, world)
+    _run(
+        raw_driver,
+        f"MATCH (n:ThreatActor:{LABEL} {{uuid: 'a1'}}) SET n.source = ['mitre_attck'], n.aliases = ['Zz Unlisted']",
+    )
+    compile_(client, K5)
+    assert set(own(raw_driver, K5)) == {("m1", "a2")}
+    res = enrichment_jobs.merge_alias_duplicate_actors(client)
+    assert (res["merged"], res["errors"], res["link_compile_failed"]) == (1, 0, 0)
+    assert set(own(raw_driver, K5)) == {("m1", "a1")}
+    _no_defect(client, K5)
 
 
 # --------------------------------------------------------------------------- #

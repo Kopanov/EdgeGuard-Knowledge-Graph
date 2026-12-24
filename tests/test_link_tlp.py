@@ -789,15 +789,6 @@ class TestMergeStrategies:
         assert "r.restricted_refs = CASE WHEN r.restricted_refs IS NULL THEN NULL ELSE apoc.coll.sort(" in normalise
         assert "r.claim_tlps = CASE WHEN r.claim_tlps IS NULL THEN NULL ELSE apoc.coll.sort(" in normalise
 
-    def test_a_feed_group_takes_the_least_level_and_others_the_most_restrictive(self):
-        import enrichment_jobs as ej
-
-        block = ej._strongest_on_parallel_edges("in")
-        assert all(t in ej._FEED_LINK_TYPES for t in link_tlp.FEED_LINK_TYPES)
-        assert "coalesce(_lt_v, 'white')" in block, "a feed link without tlp counts as white"
-        assert "[_la_v IN [_g IN group | _g.attribute_tlp] WHERE _la_v IS NOT NULL]" in block
-        assert neo4j_client._tlp_most_restrictive_clause("_t", "_e.tlp") in block
-
 
 class TestAFailedLevelsReadFailsTheRun:
     def _run(self, monkeypatch, reader, since=None):
@@ -1464,8 +1455,10 @@ class TestTheDocsAndTheReviewRule:
                 assert prop in text, (path, prop)
         graph = _main_text("docs/KNOWLEDGE_GRAPH.md")
         assert "**Levels of a link.**" in graph
-        # L1-8.5: the merge text names the level rule of a collapsed link.
-        assert "A collapsed link built from records takes the least restrictive `r.tlp` of the group" in graph
+        # L1-8.5: the merge text names the level rule of a collapsed link, and the links that never collapse.
+        merges = " ".join(graph.split())
+        assert "the rule every writer follows, and the most restrictive `tlp`" in merges
+        assert "EdgeGuard's own links of the compiled kinds never collapse" in merges
         runbook = _main_text("docs/RUNBOOK.md")
         for line in ("[LINK-TLP] settled", "[LINK-TLP-FAILED] stage=", "[LINK-TLP-NO-REPORT-NODES]"):
             assert line in runbook, line
@@ -1491,7 +1484,8 @@ class TestTheDocsAndTheReviewRule:
             assert "build steps 5, 5b, 6 and 6b" not in text, path
         interop = " ".join(_main_text("docs/RESILMESH_INTEROPERABILITY.md").split())
         assert (
-            "takes the least restrictive `r.tlp` of the relationships it replaces when those are built from" in interop
+            "a report or campaign link the merges collapse takes the most restrictive `r.tlp` of the links it replaces"
+            in interop
         )
         for path in (
             ".cursor/BUGBOT.md",

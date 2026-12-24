@@ -1174,7 +1174,7 @@ class TestOwnershipMarkerOnOtherWriters:
             [{"indicator_type": "ipv4", "value": "1.2.3.4", "tag": "otx", "zone": ["global"]}], source_id="misp"
         )
         cypher = [c[0][0] for c in session.run.call_args_list if "UNWIND $batch" in c[0][0]][0]
-        sourced_idx = cypher.find("MERGE (n)-[r:SOURCED_FROM]->(s)")
+        sourced_idx = cypher.find("MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)")
         assert sourced_idx > 0
         assert "r.edgeguard_managed = true" in cypher[sourced_idx:]
 

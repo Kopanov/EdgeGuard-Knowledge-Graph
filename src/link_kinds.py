@@ -157,11 +157,13 @@ from link_records import (
     cypher_entries_of_form,
     cypher_entry_closed,
     cypher_entry_of_form,
+    cypher_folded_names,
     cypher_skipped_entries,
     cypher_skipped_of,
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from relationship_provenance import CURATED_PREDICATES, is_report_ref, level_ord, native_as_list
+from report_links import CYPHER_LINK_ACTORS_READ, merged_actor_names
 from report_records import TLP_LEVELS, TLP_RANK, UNKNOWN_TLP_GATES_AS
 from sector_evidence import LABEL_CONFIDENCE, STATED_REF_SEPARATOR, STATEMENT_LABELS, ZONE_CLASSIFICATION
 from source_registry import curated_source_ids
@@ -739,6 +741,19 @@ def _g2d_body() -> str:
     )
 
 
+def _named_end(label: str, name: str) -> str:
+    """The pattern of the node ``e`` of *label* that *name* names: its name, an alias, or (2026-12-24) a name a merge
+    folded into it. A name only restricted records give is no alias, but an open record may state it too. Such a name
+    leads to the node it was folded into while no node has it and no second node holds it as a folded name
+    (``report_links.merged_actor_names``). The name of an open record is an alias as well, so until the next merge it
+    leads to every node that has it, as in a fresh build before its merge."""
+    return (
+        f"(e:{label}) WHERE e.name = {name} OR {name} IN coalesce(e.aliases, []) "
+        f"OR ({name} IN {cypher_folded_names('e')} AND NOT EXISTS {{ (:{label} {{name: {name}}}) }} "
+        f"AND COUNT {{ MATCH (_ne:{label}) WHERE {name} IN {cypher_folded_names('_ne')} }} = 1)"
+    )
+
+
 def _facts_body(
     p: str,
     end_label: str,
@@ -853,7 +868,7 @@ K5_FACTS = lc.Generator(
     body=_facts_body(
         "_k5f_",
         "ThreatActor",
-        "(e:ThreatActor) WHERE e.name = _k5f_f.k OR _k5f_f.k IN coalesce(e.aliases, [])",
+        _named_end("ThreatActor", "_k5f_f.k"),
         exclude="$k5_several_refs",
         doubtful="$k5_doubtful_refs",
     ),
@@ -862,7 +877,7 @@ K5_FACTS = lc.Generator(
         lc.Reads("Malware", "link_facts with t = ATTRIBUTED_TO and to = ThreatActor"),
         lc.Reads(
             "ThreatActor",
-            "name and aliases (the fact's end)",
+            "name, aliases and folded names (the fact's end)",
             created=True,
             lookup="the malware whose facts name the actor (one scan of Malware edges with link_facts)",
         ),
@@ -984,6 +999,15 @@ def entry_rows(client: Any, kind: link_tlp.Kind, query: str, params: Dict[str, A
     return rows
 
 
+def _canonical_or_folded_actors(client: Any, reference: Any) -> Dict[str, str]:
+    """``$canonical_actor_names``: for a name, the node to look for when none has it: its canonical actor in the
+    reference, else (2026-12-24) the node the alias merge folded it into, as a report's names resolve
+    (``report_links.build_link_context``). ATT&CK's aliases fold names the reference does not list."""
+    actors, merged_into, _several = merged_actor_names(lc._run(client, CYPHER_LINK_ACTORS_READ, {}))
+    canonical = canonical_actor_names(reference)
+    return {**canonical, **{name: node for name, node in merged_into.items() if canonical.get(name) not in actors}}
+
+
 def read_k5_params(client: Any) -> Dict[str, Any]:
     """K5's per-run values (0.5.5), read once per pass: ``k5_several_refs``, the refs of the OTX pulses that name
     several actors (the actors the reports and the actors' OTX edges name, judged with the canonical reference,
@@ -1011,7 +1035,7 @@ def read_k5_params(client: Any) -> Dict[str, Any]:
             "several": several,
             "doubtful": doubtful,
             "placeholders": sorted(_REJECTED_PLACEHOLDER_NAMES),
-            "canonical_actor_names": canonical_actor_names(reference),
+            "canonical_actor_names": _canonical_or_folded_actors(client, reference),
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": folded,
         },
@@ -1095,7 +1119,7 @@ K5_OTX_TOUCHED_QUERY = (
 # The names a created end node goes by (a fact names it by its name or an alias).
 END_NAMES_QUERY = (
     "UNWIND $lc_ids AS _id MATCH (t) WHERE elementId(t) = _id "
-    "RETURN t.name AS name, " + native_as_list("t.aliases") + " AS aliases"
+    "RETURN t.name AS name, " + native_as_list("t.aliases") + " + " + cypher_folded_names("t") + " AS aliases"
 )
 
 
@@ -1128,7 +1152,7 @@ def _pids(client: Any, query: str, ids: List[str]) -> List[str]:
 
 
 def _names(client: Any, ids: List[str]) -> List[str]:
-    """The names and aliases of the nodes *ids* (the keys a fact may name them by)."""
+    """The names, aliases and folded names of the nodes *ids* (the keys a fact may name them by)."""
     if not ids:
         return []
     names: set = set()
@@ -1387,7 +1411,7 @@ K6_G9 = lc.Generator(
         ),
         lc.Reads(
             "Malware",
-            "name and aliases (the family targets, read once per pass)",
+            "name, aliases and folded names (the family targets, read once per pass)",
             created=True,
             lookup="the element ids of the indicators with a record whose mf resolves to the malware "
             "(one scan of Indicator item edges with record_tlps)",
@@ -1429,13 +1453,13 @@ K6_G9B = lc.Generator(
 
 K6_FACTS = lc.Generator(
     gid="facts",
-    body=_facts_body("_k6f_", "Malware", "(e:Malware) WHERE e.name = _k6f_f.k OR _k6f_f.k IN coalesce(e.aliases, [])"),
+    body=_facts_body("_k6f_", "Malware", _named_end("Malware", "_k6f_f.k")),
     starts="MATCH (n:Indicator)-[_k6fs:SOURCED_FROM]->(:Source) WHERE _k6fs.link_facts IS NOT NULL RETURN DISTINCT n",
     reads=(
         lc.Reads("Indicator", "link_facts with t = INDICATES and to = Malware"),
         lc.Reads(
             "Malware",
-            "name and aliases (the fact's end)",
+            "name, aliases and folded names (the fact's end)",
             created=True,
             lookup="the element ids of the indicators whose facts name the malware "
             "(one scan of Indicator edges with link_facts)",

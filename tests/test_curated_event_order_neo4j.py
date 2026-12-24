@@ -423,3 +423,35 @@ def test_a_full_sync_into_an_empty_graph_attaches_every_claim(graph, importer, m
         "EXPLOITS": 8,
     }
     assert {tuple(tlps) for _n, tlps in links.values()} == {("green",)}, "the package's TLP on every link"
+
+
+def _all_links(driver) -> List[Tuple[Any, ...]]:
+    """Every relationship of the graph with the values a reader sees, without its times."""
+    with driver.session() as session:
+        return sorted(
+            (row["type"], row["a"], row["b"], json.dumps(row["p"], sort_keys=True, default=str))
+            for row in session.run(
+                "MATCH (a)-[r]->(b) RETURN type(r) AS type, coalesce(a.uuid, '') AS a, coalesce(b.uuid, '') AS b, "
+                "r {.tlp, .sources, .source_refs, .misp_event_ids, .restricted_refs, .restricted_event_ids, "
+                ".match_type, .confidence_score, .claim_tlps, .link_facts, .record_tlps} AS p"
+            )
+        )
+
+
+def test_a_package_deleted_in_misp_leaves_the_graph_with_the_next_full_sync(graph, importer, monkeypatch):
+    """2026-12-24: no step by hand. The graph is then the one a sync without the package gives."""
+    events, rows = _events(importer)
+    without = {e: v for e, v in events.items() if e != PACKAGE_EVENT}
+    rows_without = [row for row in rows if row["id"] != PACKAGE_EVENT]
+    try:
+        assert _sync(without, rows_without, monkeypatch).run(incremental=False) is True
+        never_held = _all_links(graph)
+        assert _sync(events, rows, monkeypatch).run(incremental=False) is True
+        assert _claim_links(graph) and _all_links(graph) != never_held
+        sync = _sync(without, rows_without, monkeypatch)
+        assert sync.run(incremental=False) is True, sync._last_sync_failure_reason
+    finally:
+        _label_everything(graph)
+    assert sync.stats["facts_retracted"] == CLAIMS
+    assert _claim_links(graph) == {} and _technique_claim_facts(graph) == []
+    assert _all_links(graph) == never_held

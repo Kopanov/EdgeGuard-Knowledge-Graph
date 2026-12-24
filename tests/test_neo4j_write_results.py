@@ -43,7 +43,7 @@ TYPE_ERROR = "Neo.ClientError.Statement.TypeError"  # terminal
 
 INDICATOR_BATCH = "MERGE (n:Indicator"
 MALWARE_MERGE = "MERGE (n:Malware"
-SOURCED_FROM_UPSERT = "MERGE (n)-[r:SOURCED_FROM]->(s)"
+SOURCED_FROM_UPSERT = "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)"
 # The batch writer's one group (the links of the link compiler's kinds have none).
 GROUP = "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"
 

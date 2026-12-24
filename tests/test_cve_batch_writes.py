@@ -50,7 +50,7 @@ BATCH_NODE = "MERGE (n:CVE {cve_id: row.cve_id})"
 SINGLE_NODE = "MERGE (n:CVE {cve_id: $cve_id})"
 BATCH_SCORE = "UNWIND $cve_ids AS cve_id\nMATCH (c:CVE"
 BATCH_AUDIT = "MATCH (n:CVE {cve_id: cve_id})\nRETURN"
-BATCH_SOURCED_FROM = "MERGE (n)-[r:SOURCED_FROM]->(s)"
+BATCH_SOURCED_FROM = "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)"
 
 
 # ---------------------------------------------------------------------------------------------- real records
@@ -177,7 +177,7 @@ def _merge_cve_parameters(data: Dict[str, Any], source_id: str) -> Dict[str, Any
     for query, params in client.driver.calls:
         if SINGLE_NODE in query:
             found["node"] = params
-        elif "MERGE (n)-[r:SOURCED_FROM]->(s)" in query:
+        elif "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)" in query:
             found["edge"] = params
         elif "AS nvd_only" in query:
             found["nvd"] = params
@@ -472,7 +472,12 @@ class TestOneTransactionPerBatch:
         records = _records(_cve(1), _cve(2, cvss_v40_data={"base_score": 9.3}), _cve(3, nvd_record=False))
         assert client.merge_cves_batch(records) == [True, True, True]
         assert count(server.runs, "MATCH (n:CVE {cve_id: cve_id})\nRETURN") == 1  # the read before the write
-        for statement in (BATCH_NODE, "MERGE (n)-[r:SOURCED_FROM]->(s)", "MERGE (n:CVSSv40", "MERGE (n:CVSSv31"):
+        for statement in (
+            BATCH_NODE,
+            "MERGE (n)-[r:SOURCED_FROM {edgeguard_managed: true}]->(s)",
+            "MERGE (n:CVSSv40",
+            "MERGE (n:CVSSv31",
+        ):
             assert count(server.runs, statement) == 1, statement
         assert count(server.runs, "AS nvd_only") == 1 and count(server.runs, BATCH_SCORE) == 1
         assert count(server.runs, SINGLE_NODE) == 0, "no CVE was written alone"
