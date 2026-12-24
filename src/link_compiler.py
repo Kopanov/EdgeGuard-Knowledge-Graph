@@ -188,7 +188,10 @@ class LinkKind:
     state, 0.8: the kind closes them), so a failed per-run read still closes every link whose inputs the run wrote. ``batch_params(client, ids, params)`` (2026-12-19, S2c, the owner's
     accepted follow-up g): the per-run values one batch of start nodes needs, narrowed from *params* before the batch's
     statement is sent (the plan, the compile, the debug entry and check 18e); it may read the graph and raises when a
-    read fails (the batch's attempt fails)."""
+    read fails (the batch's attempt fails). ``share_guard`` (2026-12-24): whether the removal share guards the kind
+    (``decide_stale``). False for a kind with a finding of the scanner at an end: the scanner may give any number of its
+    findings another CVE id at once, and a refusal then lasts, since no sync of EdgeGuard brings the old id back. What
+    EdgeGuard's records state there is guarded on the CVE's kind (K9, K22). A share of 0 still holds every stale link."""
 
     rel_type: str
     start: str
@@ -199,6 +202,7 @@ class LinkKind:
     read_params: Optional[Callable[[Any], Dict[str, Any]]] = None
     visit_lookup: Optional[Callable[[Any, "Touched", Optional[Mapping[str, Any]]], Iterable[str]]] = None
     batch_params: Optional[Callable[[Any, Sequence[str], Mapping[str, Any]], Dict[str, Any]]] = None
+    share_guard: bool = True
 
     @property
     def kind(self) -> link_tlp.Kind:
@@ -419,8 +423,11 @@ def _pairs_collect(spec: LinkKind, *, write: bool) -> str:
     )
 
 
-# The end nodes of a node's pairs that the compile writes (no partner link).
-_KEPT_ENDS = "[_lc_x IN _lc_pairs WHERE NOT _lc_x.h AND _lc_x.e IS NOT NULL | elementId(_lc_x.e)]"
+# The end nodes of a node's pairs that the compile writes (no partner link), bound once per node (2026-12-24: read in the
+# test of each stored link, the list was built again for every one, which a CVE with thousands of findings shows).
+_BIND_KEPT_ENDS = (
+    "WITH n, [_lc_x IN _lc_pairs WHERE NOT _lc_x.h AND _lc_x.e IS NOT NULL | elementId(_lc_x.e)] AS _lc_kept "
+)
 
 
 def _second_own(spec: LinkKind, rel: str, start: str, end: str) -> str:
@@ -515,7 +522,10 @@ def compile_statement(spec: LinkKind) -> str:
         "WITH n, _lc_x.e AS e, _lc_x.v AS _v "
         f"MERGE (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(e) "
         f"WITH n, e, _v, _lc_r WHERE NOT {_second_own(spec, '_lc_r', 'n', 'e')} "
-        f"WITH n, e, _v, _lc_r, size(keys(_lc_r)) = 1 AS _lc_new, {_same('_lc_r', '_v')} AS _lc_same "
+        f"WITH n, e, _v, _lc_r, size(keys(_lc_r)) = 1 AS _lc_new, {_same('_lc_r', '_v')} "
+        # 2026-12-24: an end that got its uuid after the link was written; the delta export needs both.
+        "AND NOT (_lc_r.src_uuid IS NULL AND n.uuid IS NOT NULL) "
+        "AND NOT (_lc_r.trg_uuid IS NULL AND e.uuid IS NOT NULL) AS _lc_same "
         "WITH _lc_r, _lc_new, _lc_same, CASE WHEN _lc_same AND _lc_r.created_at IS NOT NULL "
         "AND _lc_r.imported_at IS NOT NULL AND _lc_r.updated_at IS NOT NULL THEN null "
         f"ELSE _v {{.*, {_times('_lc_r', '_v')}}} END AS _lc_w "
@@ -523,8 +533,8 @@ def compile_statement(spec: LinkKind) -> str:
         "false AS _lc_y, _lc_new AND _lc_w IS NOT NULL AS _lc_c "
     )
     stale = (
-        f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
-        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
+        f"{_BIND_KEPT_ENDS}MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
+        f"WHERE NOT elementId(_lc_e) IN _lc_kept OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         "WITH _lc_r, _lc_y, CASE WHEN _lc_y THEN $lc_close_yielded "
         f"ELSE ($lc_close_lost OR {_cites('_lc_r')}) END AS _lc_close "
@@ -591,9 +601,9 @@ def plan_statement(spec: LinkKind) -> str:
     return (
         f"UNWIND $lc_ids AS _lc_id MATCH (n:{s}) WHERE elementId(n) = _lc_id "
         + _pairs_collect(spec, write=False)
-        + "CALL (n, _lc_pairs) { "
+        + f"CALL (n, _lc_pairs) {{ {_BIND_KEPT_ENDS}"
         f"MATCH (n)-[_lc_r:{t} {{edgeguard_managed: true}}]->(_lc_e:{end}) "
-        f"WHERE NOT elementId(_lc_e) IN {_KEPT_ENDS} OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
+        f"WHERE NOT elementId(_lc_e) IN _lc_kept OR {_second_own(spec, '_lc_r', 'n', '_lc_e')} "
         f"WITH _lc_r, {_stale_yields(spec)} AS _lc_y "
         "RETURN sum(CASE WHEN _lc_y THEN 1 ELSE 0 END) AS _lc_ny, sum(CASE WHEN _lc_y THEN 0 ELSE 1 END) AS _lc_nl"
         + cite_cols
@@ -961,9 +971,10 @@ def compile_kind(
                 cites[feed] += count
         _note_batch_malformed(spec, malformed[0])
         unhealthy = _unhealthy_feeds(client, spec, params.get("link_levels"), report_phase_failed)
-        decision = decide_stale(
-            own, lost, yielded, cites, unhealthy, _config().link_removal_max_share(), _config().link_removal_min_links()
-        )
+        share = _config().link_removal_max_share()
+        if share > 0 and not spec.share_guard:
+            share = 1.0
+        decision = decide_stale(own, lost, yielded, cites, unhealthy, share, _config().link_removal_min_links())
         stats.update(own=own, lost=lost, plan_yielded=yielded)
     except Exception as e:  # noqa: BLE001 - named by its type; the kind does not compile
         result.plan_seconds = time.monotonic() - t0

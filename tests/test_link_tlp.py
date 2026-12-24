@@ -423,122 +423,130 @@ _SYNC_ROWS = [
 ]
 # The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
 # for them.
-_COMPILED_ROWS = [
-    {
-        "rel_type": "ATTRIBUTED_TO",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "ThreatActor",
-        "to_key": {"name": "a"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Malware",
-        "to_key": {"name": "m"},
-    },
-    {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
-        "rel_type": "IN_TACTIC",
-        "from_type": "Technique",
-        "from_key": {"mitre_id": "T1"},
-        "to_type": "Tactic",
-        "to_key": {"mitre_id": "TA0001"},
-    },
-    {
-        "rel_type": "SUBTECHNIQUE_OF",
-        "from_type": "Technique",
-        "from_key": {"mitre_id": "T1.001"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "a"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
-        "rel_type": "IMPLEMENTS_TECHNIQUE",
-        "from_type": "Tool",
-        "from_key": {"mitre_id": "S1"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
-        "rel_type": "USES_TECHNIQUE",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    },
-    {
-        "rel_type": "USES_MALWARE",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "a"},
-        "to_type": "Malware",
-        "to_key": {"name": "m"},
-    },
-    {
-        "rel_type": "USES_TOOL",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "a"},
-        "to_type": "Tool",
-        "to_key": {"mitre_id": "S1"},
-    },
-    {
-        "rel_type": "EXPLOITS",
-        "from_type": "ThreatActor",
-        "from_key": {"name": "a"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
-        "rel_type": "EXPLOITS",
-        "from_type": "Malware",
-        "from_key": {"name": "m"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
-        "rel_type": "EXPLOITS",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "Vulnerability",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-    {
-        "rel_type": "EXPLOITS",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
-] + [
-    {"rel_type": rel_type, "from_type": start, "from_key": key, "to_type": "Sector", "to_key": {"name": "energy"}}
-    for rel_type, start, key in (
-        ("TARGETS", "Indicator", {"value": "x", "indicator_type": "domain"}),
-        ("TARGETS", "ThreatActor", {"name": "a"}),
-        ("TARGETS", "Malware", {"name": "m"}),
-        ("AFFECTS", "CVE", {"cve_id": "CVE-2024-0001"}),
-        ("AFFECTS", "Vulnerability", {"cve_id": "CVE-2024-0001"}),
-    )
-]
+_COMPILED_ROWS = (
+    [
+        {
+            "rel_type": "ATTRIBUTED_TO",
+            "from_type": "Malware",
+            "from_key": {"name": "m"},
+            "to_type": "ThreatActor",
+            "to_key": {"name": "a"},
+        },
+        {
+            "rel_type": "INDICATES",
+            "from_type": "Indicator",
+            "from_key": {"value": "x", "indicator_type": "domain"},
+            "to_type": "Malware",
+            "to_key": {"name": "m"},
+        },
+        {
+            "rel_type": "INDICATES",
+            "from_type": "Indicator",
+            "from_key": {"value": "x", "indicator_type": "domain"},
+            "to_type": "CVE",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+        },
+        {
+            "rel_type": "IN_TACTIC",
+            "from_type": "Technique",
+            "from_key": {"mitre_id": "T1"},
+            "to_type": "Tactic",
+            "to_key": {"mitre_id": "TA0001"},
+        },
+        {
+            "rel_type": "SUBTECHNIQUE_OF",
+            "from_type": "Technique",
+            "from_key": {"mitre_id": "T1.001"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1"},
+        },
+        {
+            "rel_type": "EMPLOYS_TECHNIQUE",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "a"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1"},
+        },
+        {
+            "rel_type": "IMPLEMENTS_TECHNIQUE",
+            "from_type": "Malware",
+            "from_key": {"name": "m"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1"},
+        },
+        {
+            "rel_type": "IMPLEMENTS_TECHNIQUE",
+            "from_type": "Tool",
+            "from_key": {"mitre_id": "S1"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1"},
+        },
+        {
+            "rel_type": "USES_TECHNIQUE",
+            "from_type": "Indicator",
+            "from_key": {"value": "x", "indicator_type": "domain"},
+            "to_type": "Technique",
+            "to_key": {"mitre_id": "T1"},
+        },
+        {
+            "rel_type": "USES_MALWARE",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "a"},
+            "to_type": "Malware",
+            "to_key": {"name": "m"},
+        },
+        {
+            "rel_type": "USES_TOOL",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "a"},
+            "to_type": "Tool",
+            "to_key": {"mitre_id": "S1"},
+        },
+        {
+            "rel_type": "EXPLOITS",
+            "from_type": "ThreatActor",
+            "from_key": {"name": "a"},
+            "to_type": "CVE",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+        },
+        {
+            "rel_type": "EXPLOITS",
+            "from_type": "Malware",
+            "from_key": {"name": "m"},
+            "to_type": "CVE",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+        },
+        {
+            "rel_type": "EXPLOITS",
+            "from_type": "Indicator",
+            "from_key": {"value": "x", "indicator_type": "domain"},
+            "to_type": "Vulnerability",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+        },
+        {
+            "rel_type": "EXPLOITS",
+            "from_type": "Indicator",
+            "from_key": {"value": "x", "indicator_type": "domain"},
+            "to_type": "CVE",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+        },
+    ]
+    + [
+        {"rel_type": rel_type, "from_type": start, "from_key": key, "to_type": "Sector", "to_key": {"name": "energy"}}
+        for rel_type, start, key in (
+            ("TARGETS", "Indicator", {"value": "x", "indicator_type": "domain"}),
+            ("TARGETS", "ThreatActor", {"name": "a"}),
+            ("TARGETS", "Malware", {"name": "m"}),
+            ("AFFECTS", "CVE", {"cve_id": "CVE-2024-0001"}),
+            ("AFFECTS", "Vulnerability", {"cve_id": "CVE-2024-0001"}),
+        )
+    ]
+    + [
+        {"rel_type": "REFERS_TO", "from_type": start, "from_key": key, "to_type": end, "to_key": key}
+        for start, end in (("Vulnerability", "CVE"), ("CVE", "Vulnerability"))
+        for key in ({"cve_id": "CVE-2024-0001"},)
+    ]
+)
 _WRITTEN = (
     "sources",
     "source_refs",
@@ -1017,6 +1025,8 @@ class TestSettlerStatements:
             ("TARGETS", "Malware", "Sector"),
             ("AFFECTS", "CVE", "Sector"),
             ("AFFECTS", "Vulnerability", "Sector"),
+            ("REFERS_TO", "Vulnerability", "CVE"),
+            ("REFERS_TO", "CVE", "Vulnerability"),
         )
         for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)

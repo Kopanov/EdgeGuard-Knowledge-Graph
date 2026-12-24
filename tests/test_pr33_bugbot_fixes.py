@@ -223,52 +223,6 @@ def test_lowercase_label_input_returns_correct_stix_type():
 # ---------------------------------------------------------------------------
 
 
-def test_bridge_vulnerability_cve_inner_action_is_single_string_literal():
-    """Bugbot caught a HIGH-severity bug: the bridge_vulnerability_cve query
-    used multiple adjacent ``'...' '...'`` Cypher string fragments INSIDE a
-    triple-quoted Python string. Python doesn't implicit-concat adjacent
-    quoted strings inside ``\"\"\"...\"\"\"`` — the fragments were sent to
-    Neo4j as separate tokens, producing a Cypher syntax error.
-
-    Structural check: read the source and verify the inner apoc.periodic.iterate
-    action does NOT have the ``' '` adjacent-quote pattern (which is the
-    fingerprint of the broken form)."""
-    import enrichment_jobs
-
-    with open(enrichment_jobs.__file__) as fh:
-        source = fh.read()
-
-    # Find the bridge_vulnerability_cve function block.
-    start = source.find("def bridge_vulnerability_cve")
-    end = source.find("\ndef ", start + 1)
-    assert start > 0 and end > start, "bridge_vulnerability_cve not found"
-    block = source[start:end]
-
-    # Look for the inner apoc.periodic.iterate action argument. The broken
-    # form had a closing single-quote followed by whitespace/newline followed
-    # by an opening single-quote — the adjacent-literal smell. This pattern
-    # appears inside the broken form (`'...REFERS_TO]->(c) ' '  SET ...`)
-    # but NOT in the fixed single-line form.
-    #
-    # Catch the specific anti-pattern: closing-quote, then whitespace/newline,
-    # then opening-quote, all WITHIN the inner Cypher action argument.
-    import re
-
-    # Restrict to the inner second argument of apoc.periodic.iterate.
-    iterate_idx = block.find("apoc.periodic.iterate(")
-    assert iterate_idx > 0
-    after = block[iterate_idx : iterate_idx + 1500]
-
-    # Adjacent-quote anti-pattern: `' \n   '` or `'   \n  '` (closing then opening).
-    bad_pattern = re.search(r"'\s*\n\s+'", after)
-    assert bad_pattern is None, (
-        "bridge_vulnerability_cve inner action has adjacent quoted string "
-        "fragments inside a triple-quoted outer string — Python won't "
-        "concat them and Cypher will reject the result. Keep the inner "
-        "action as a single long line."
-    )
-
-
 # ---------------------------------------------------------------------------
 # Bugbot 4th-round finding #7 (MED) — refactor batch templates to bound-var uuids
 # ---------------------------------------------------------------------------
@@ -878,7 +832,7 @@ def test_standalone_cvss_mergers_were_deleted(monkeypatch):
 #    deterministic fallback that merge_device round-8 had eliminated
 #
 # 2026-11-28: the four Vulnerability helpers are gone (EdgeGuard writes no
-# finding; the REFERS_TO bridge job links each finding to its CVE).
+# finding; the link compiler links each finding to its CVE).
 
 
 # ---------------------------------------------------------------------------
@@ -1456,74 +1410,6 @@ def test_misp_unmapped_attribute_type_metric_exists():
     assert "record_misp_unmapped_attribute_type" in collector_src, (
         "misp_collector.map_attribute_type must call record_misp_unmapped_attribute_type"
         " when an unmapped type falls through to 'unknown'"
-    )
-
-
-def test_bridge_vulnerability_cve_logs_orphan_count(monkeypatch):
-    """PR #34 round 20: bridge_vulnerability_cve now uses ``skip_query``
-    that counts Vulnerabilities with cve_id but NO matching CVE (orphans),
-    and logs directly when skip_count > 0.
-
-    Replaces round 18's broken ``expected_query`` design — that compared
-    APOC ``total`` (count of OUTER rows processed, regardless of inner
-    MATCH success) against pairs-with-CVE (a subset). The comparison
-    ``expected > linked`` was always false (subset ≤ superset), so the
-    orphan log NEVER fired. Round 20 inverts: count orphans directly.
-
-    PR #34 test-audit cleanup: dropped the weak comment-stripped negative
-    assertions (``expected_query not in code_src``,
-    ``expected > results not in code_src``). Those were vulnerable to
-    comment-rephrase regressions. The POSITIVE assertions below
-    (skip_query + NOT EXISTS pattern) together with the runtime
-    behavioral test ``test_bridge_vulnerability_cve_logs_orphan_count_runtime``
-    definitively prove the round-20 design is in place and working."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "enrichment_jobs")
-    enrichment_jobs = importlib.import_module("enrichment_jobs")
-
-    src = inspect.getsource(enrichment_jobs.bridge_vulnerability_cve)
-    # Positive-only source pins. If any of these strings aren't present,
-    # the test fails loudly — no phantom-target risk.
-    assert "skip_query" in src, "bridge_vulnerability_cve must define a skip_query"
-    # Skip query must use NOT EXISTS — that's the point: count orphans directly.
-    assert "NOT EXISTS { MATCH (c:CVE {cve_id: v.cve_id}) }" in src, (
-        "skip_query must NOT EXISTS-MATCH the CVE the inner action would link"
-    )
-    assert "no matching CVE" in src, "operator-facing log must mention orphan CVE count"
-
-
-def test_bridge_vulnerability_cve_logs_orphan_count_runtime(caplog, monkeypatch):
-    """Behavioral pin: when the skip_query reports orphans, the log fires.
-    Mocks the Neo4j session to return a non-zero orphan count and verifies
-    the operator-facing message is emitted."""
-    import importlib
-    import logging
-
-    drop_modules_for_test(monkeypatch, "enrichment_jobs")
-    enrichment_jobs = importlib.import_module("enrichment_jobs")
-
-    from unittest.mock import MagicMock
-
-    client = MagicMock()
-    sess = MagicMock()
-    sess.__enter__ = lambda s: s
-    sess.__exit__ = lambda *a: False
-
-    # First session.run = skip_query (returns orphan count); second = main apoc query.
-    skip_rec = MagicMock()
-    skip_rec.single.return_value = {"c": 42}
-    main_rec = MagicMock()
-    main_rec.single.return_value = {"linked": 100}
-    sess.run.side_effect = [skip_rec, main_rec]
-    client.driver.session.return_value = sess
-
-    with caplog.at_level(logging.INFO, logger="enrichment_jobs"):
-        enrichment_jobs.bridge_vulnerability_cve(client)
-    logs = "\n".join(rec.message for rec in caplog.records)
-    assert "42 Vulnerability nodes have no matching CVE" in logs, (
-        f"orphan-count log must include the count and phrasing; got: {logs}"
     )
 
 

@@ -224,7 +224,7 @@ python src/run_pipeline.py           # the enabled collectors, once, into MISP
 python src/run_misp_to_neo4j.py      # incremental MISP → Neo4j sync
 python src/run_misp_to_neo4j.py --full
 python src/build_relationships.py    # rebuild the graph links
-python src/enrichment_jobs.py        # the six enrichment jobs
+python src/enrichment_jobs.py        # the five enrichment jobs
 ```
 
 A baseline, smoke or 730-day, runs through the `edgeguard_baseline` DAG on every install, with Docker or without it ([AIRFLOW_DAGS.md § One baseline path](AIRFLOW_DAGS.md#one-baseline-path)); `run_pipeline.py` is not a way to run one.
@@ -235,10 +235,11 @@ A baseline, smoke or 730-day, runs through the `edgeguard_baseline` DAG on every
 
 ---
 
-_Last updated: 2026-12-03_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Five enrichment jobs.
 - 2026-12-03 — `fresh-baseline --wipe-all`: the backup gate skips only on a completely empty Neo4j database (partner nodes alone were taken for a clean install), the run configuration names the scope the gate applied (`backup_check_wipe_scope`), and the display of what it would delete shows the nodes not created by EdgeGuard (the total was always read as 0), or names a total that cannot be read.
 - 2026-12-03 — `clear misp` reads the index until no EdgeGuard event is left and fails when it stops at its safety cap with one listed (it stopped after 10,000 events and reported success), and a redirected delete is a failed delete; `clear neo4j` and `clear_neo4j.py` remove the sync state file, so the next scheduled sync runs in full; `checkpoint clear --include-incremental` clears entries that hold only incremental state (it answered "No checkpoints to clear."), and with `--source` its source count agrees with the sources listed. `clear_misp.py` shares the CLI's clear and clears the checkpoints only after a verified full clear (it read one page of 1,000, took a failed listing for "no events", and cleared the checkpoints also after `--old`); `clear all` keeps the checkpoints when the MISP clear did not finish and exits 1 with a partial reset when the checkpoint clear fails; a Neo4j clear that finds no sync state file names the path and no longer promises a full sync.
 - 2026-11-29 — `verify_report_links.py`: counts per type the malware family and actor links whose `cited_names` it compared (`cited_names_compared`; it printed only the differences, so a run that compared no name looked like one that compared many).

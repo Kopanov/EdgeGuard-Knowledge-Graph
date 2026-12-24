@@ -242,7 +242,7 @@ class TestBuildRelationshipsSteps:
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
         assert {t for _, t in banners} == {"20"} and len(banners) == 10  # the compiled steps share six lines
-        assert "failures=%d/20" in text
+        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 class TestAcceptanceScript:

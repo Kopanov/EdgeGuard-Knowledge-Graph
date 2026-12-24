@@ -173,7 +173,7 @@ Used by every MISP-derived edge MERGE in the codebase, including:
 
 - All 18 query templates in `Neo4jClient.create_misp_relationships_batch` (12 for feed rows, 6 for curated claims)
 - All 20 link steps in `src/build_relationships.py`
-- The REFERS_TO bridge in `src/enrichment_jobs.py`
+- The link compiler's links (`src/link_compiler.py`), `REFERS_TO` among them
 - The HAS_CVSS_v* edges in `Neo4jClient._merge_cvss_node`
 - The RUNS / PART_OF_CAMPAIGN edges in `enrichment_jobs.build_campaign_nodes`
 
@@ -796,7 +796,7 @@ from a small driver script — both code paths re-compute the uuid via
 ## CVE and Vulnerability nodes — read this before writing recipes
 
 - `(:CVE)` — the CVE record, NVD-canonical, ResilMesh-shared. Created by the MISP → Neo4j sync (`Neo4jClient.merge_cves_batch`, which writes each CVE as `merge_cve` writes it) from the CVE attributes in MISP; NVD's record takes precedence for the fields it supplies. The label belongs to the ResilMesh schema, which the shared database also uses. Its uuid is the uuid of the CVE's STIX `vulnerability` SDO.
-- `(:Vulnerability)` — ResilMesh's scanner finding: one per host or software version, so several findings share one `cve_id`, and ResilMesh sets their key. EdgeGuard writes none and stamps no uuid on one. `enrichment_jobs.bridge_vulnerability_cve` links each finding that carries `cve_id` to its CVE with a `REFERS_TO` pair, which carries a null end uuid where the finding has none and so stays out of the delta.
+- `(:Vulnerability)` — ResilMesh's scanner finding: one per host or software version, so several findings share one `cve_id`, and ResilMesh sets their key. EdgeGuard writes none and stamps no uuid on one. The link compiler links each finding that carries `cve_id` to its CVE with a `REFERS_TO` pair, which carries a null end uuid where the finding has none and so stays out of the delta.
 
 **Always scope MATCH-by-uuid to the LABEL:**
 
@@ -833,6 +833,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The `Sector` nodes of sector links are created in one place, the link compiler.
 - 2026-12-23 — The delta carries no deletions: the link compiler removes the technique links nothing states any more, also at the sync's settle.
 - 2026-12-19 — Recipes 1 and 2 strip `link_facts` and `record_tlps` from every copied edge, and a copy is an internal graph (an export file of any transfer mechanism too); Mechanism A and B no longer list the single-item link writers, which are gone. The delta carries no deletion of a `SOURCED_FROM` edge the sync deletes once it holds no entry and no fact. Counts follow the code again (27 `<label>_uuid` indexes, 18 batch templates), the schema command runs with `src` on the path, and Recipe 3 runs the ingest as `python src/run_misp_to_neo4j.py`; the uuid example names the writers that stamp it (the six single-item helpers through `merge_node_with_source`, and the batch writers).

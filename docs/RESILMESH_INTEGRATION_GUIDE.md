@@ -160,7 +160,7 @@ client.merge_resilmesh_cve({
 | Component is App | `create_component_has_identity_application()` | `(:Component)-[:HAS_IDENTITY]->(:Application)` | Component identity |
 | CVE has CVSS | *(internal: `_merge_cvss_node` inside `merge_cve()`)* | `(:CVE)-[:HAS_CVSS_v*]->(:CVSSv*)` | Scoring link — created automatically by `Neo4jClient.merge_cve()` when CVSS data is present in the input. There is **no** standalone `create_cve_has_cvss()` or `create_cve_has_cvss_v*` helper, because the relationship is fully derived from CVSS sub-node creation in `_merge_cvss_node`. |
 | Indicator → IP (planned) | *(no method yet — see INTEROP § cross-layer bridges)* | `INDICATOR_RESOLVES_TO` planned | Use **`IP.address`** for future matching. Note: the planned edge name is **`INDICATOR_RESOLVES_TO`** (NOT `RESOLVES_TO`) to avoid collision with ISIM's `(IP)-[:RESOLVES_TO]->(DomainName)`. |
-| Vuln ↔ CVE bridge | *(job: **`enrichment_jobs.bridge_vulnerability_cve()`**)* | `(:Vulnerability)-[:REFERS_TO]->(:CVE)` (+ reverse) | One pair per finding that carries `cve_id`; there is no single-pair helper |
+| Vuln ↔ CVE bridge | *(the link compiler: **`link_kinds.K23`**, **`link_kinds.K24`**)* | `(:Vulnerability)-[:REFERS_TO]->(:CVE)` (+ reverse) | One pair per finding that carries `cve_id`; there is no single-pair helper. A `REFERS_TO` the scanner wrote stays as it is; only the missing direction is added |
 | Malware → Host | *(not implemented)* | `(:Malware)-[:TARGETS]->(:Host)` | Listed in INTEROP as **not** in scheduled pipeline |
 
 ### Relationship Creation Examples
@@ -697,7 +697,7 @@ EdgeGuard's ResilMesh integration today:
 
 - ✅ **Shared Neo4j database** — EdgeGuard writes the threat-intelligence layer (`Indicator`, `Malware`, `ThreatActor`, `Campaign`, `Technique`, `Tactic`, `Tool`, `Sector`, `Source`, `CVE` + `CVSSv*`, the report records `ThreatReport` / `VulnerabilityAdvisory`, and `Alert` from inbound alerts) with `edgeguard_managed` on every node it creates and `edgeguard_enriched` on partner nodes it writes to; 29 relationship types (21 between items, 8 report links), every edge stamped (`edgeguard_managed`, provenance), and every claim between threat-intelligence entities evidence-labelled (`match_type`); the structural `SOURCED_FROM`, `HAS_CVSS_*`, `REFERS_TO` and `INVOLVES` carry no `match_type`.
 - ✅ **Schema-compatible helpers** for the ResilMesh topology / identity / mission labels and their relationships (the tables above) — available to an alert or import path; the scheduled pipeline does not write them.
-- ✅ **Vulnerability ↔ CVE bridge job** (`REFERS_TO`, both directions) for every `Vulnerability` node carrying `cve_id`, one pair per finding.
+- ✅ **Vulnerability ↔ CVE links** (`REFERS_TO`, both directions, written by the link compiler) for every `Vulnerability` node carrying `cve_id`, one pair per finding.
 - ✅ **Inbound alert enrichment** — `resilmesh.alerts.zone.*` → `Alert` node, `Indicator`, `INVOLVES`, enrichment chain.
 - ⚠️ **Not implemented:** publishing the enriched response back over NATS, a deployable NATS consumer service, validation against a payload schema agreed with ResilMesh (the processor checks only `alert_id` and `threat`), the `SoftwareVersion` bridge (`IN` / `ON`), `INDICATOR_RESOLVES_TO`, `Malware → Host`. What each needs is listed in [ROADMAP.md § ResilMesh integration](ROADMAP.md#resilmesh-integration).
 
@@ -714,10 +714,11 @@ The integration enables **context-aware threat detection** that combines:
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `REFERS_TO`: written by the link compiler; a link the scanner wrote stays as it is.
 - 2026-12-19 — The summary names the report record and `Alert` nodes and counts 29 relationship types (the 8 report links included).
 - 2026-11-29 — The alert enrichment reads open links only: a link at amber, amber+strict or red adds no malware, actor, technique or CVE.
 - 2026-11-28 — `Vulnerability` is ResilMesh's finding: `merge_resilmesh_vulnerability` and the single-pair `REFERS_TO` helpers are gone; the bridge job links each finding to its CVE.

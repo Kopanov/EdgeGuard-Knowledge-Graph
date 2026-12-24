@@ -174,7 +174,7 @@ A run fails on collector errors, on a MISP push success rate below its threshold
 **Live graph invariants**
 
 - The sync DAG's `check_neo4j_quality` task only logs node counts per label, counted through `Neo4jClient`: it fails when Neo4j is unreachable or the count query fails, but checks no invariant. The acceptance checks of `scripts/verify_fresh_baseline.py` run by hand; after each baseline, `baseline_postcheck` runs their ATT&CK link, CVE score coverage and per-source delivery statements (`src/graph_shape_checks.py`), and nothing runs them between baselines. Planned: a task that runs the checks that must hold between baselines (precise relationship types, live indicator aging, fresh EPSS scores, the expected constraints), fails on a broken one and exports a metric.
-- The `neo4j-integration` CI job runs the acceptance queries and part of the relationship-build statements on a real Neo4j; the other relationship-build statements, the CVE bridge and the schema statements never run there. Planned: an `EXPLAIN` test of every statement, and a golden-path test on an empty database.
+- The `neo4j-integration` CI job runs the acceptance queries and part of the relationship-build statements on a real Neo4j; the other relationship-build statements and the schema statements never run there. Planned: an `EXPLAIN` test of every statement, and a golden-path test on an empty database.
 
 **Baseline, cursor and configuration safety**
 
@@ -224,6 +224,7 @@ _Last updated: 2026-12-24_
 ## History
 
 - 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.
+- 2026-12-24 — The finding links run on a real Neo4j in CI; the CVE bridge is gone from the open test item.
 - 2026-12-19 — Curated packages: the item on the claim level is done (the sync takes the most restrictive `tlp:` tag of the package attribute and its event, S1b). Aligned with the code: GraphQL serves `ThreatReport` and `VulnerabilityAdvisory`; the files that call `apoc.coll.toSet`/`apoc.coll.sort` and the APOC procedures and functions a managed Neo4j must offer are complete; TLP on the read paths: the API answers and the alert enrichment leave out restricted links and campaigns since 2026-11-29 (the item said only STIX marked TLP and a filtering decision was missing); VirusTotal looks up open-TLP hashes only; the `install.sh` defect is removed (its pip hint already printed `~=3.3.2`, and its Airflow port hint no longer prints a pull-request number).
 - 2026-12-03 — Concurrent checkpoint writers: `clear_checkpoint` takes the checkpoint lock (a clear racing a collector's save could drop its new `report_pending` entries).
 - 2026-11-28 — Schema setup: no longer drops and rebuilds the live constraints, and a failed constraint counts as an error; still planned: failing on it and a check of the declared constraints.

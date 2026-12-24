@@ -70,6 +70,8 @@ NAMES: Dict[str, link_tlp.Kind] = {
     "K19": ("TARGETS", "Malware", "Sector"),
     "K22": ("AFFECTS", "CVE", "Sector"),
     "K21": ("AFFECTS", "Vulnerability", "Sector"),
+    "K23": ("REFERS_TO", "Vulnerability", "CVE"),
+    "K24": ("REFERS_TO", "CVE", "Vulnerability"),
 }
 # The kinds whose pairs come from a list the node keeps (``tactic_phases``, ``uses_techniques``, ``uses_malware``,
 # ``uses_tools``): the sync only adds to it, so a claim MISP no longer holds stays (GAP-13, before S4).
@@ -77,14 +79,20 @@ NODE_LIST_KINDS: Tuple[str, ...] = ("K1", "K16", "K13", "K15", "K3", "K4")
 # The kinds that share a kind's inputs: those whose generators state a pair in the worlds the fuzz draws for it alone. A
 # one-kind scenario builds, settles, reads and checks them too. An indicator of a K5 world cites the report of its
 # pair, and the report names the malware, so a K5 world states K6 links (``cited_report``). A finding takes the
-# sectors of its CVE, so a K21 world states K22 links. No other: a K5 world has no technique and no CVE, a K6 world no
-# actor and no CVE, a K7 world no malware, a K1 world no sub-technique, a K2 world no kill-chain phase, a K16 world
-# neither, a K13 world no malware and no tool, a K15 world no actor and no tool, a K12 world no malware, no actor and
-# no CVE, a K3, K4, K10 or K11 world no report, no technique and the claims of its own kind only, a K8 world no CVE
-# node, a K9 world no finding, and only the worlds of the sector kinds hold a sector, each on the nodes of its own
-# kind (measured on drawn worlds by ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind
-# against every other).
-SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {**{name: () for name in NAMES}, "K5": ("K6",), "K21": ("K22",)}
+# sectors of its CVE, so a K21 world states K22 links; a world with findings and CVE nodes (K21, K23, K24) links both
+# ways. No other: a K5 world has no technique and no CVE, a K6 world no actor and no CVE, a K7 world no malware, a K1
+# world no sub-technique, a K2 world no kill-chain phase, a K16 world neither, a K13 world no malware and no tool, a
+# K15 world no actor and no tool, a K12 world no malware, no actor and no CVE, a K3, K4, K10 or K11 world no report,
+# no technique and the claims of its own kind only, a K8 world no CVE node, a K9 world no finding, and only the worlds
+# of the sector kinds hold a sector, each on the nodes of its own kind (measured on drawn worlds by
+# ``test_s2_t6_the_table_of_shared_inputs_is_what_the_worlds_state``, for every kind against every other).
+SHARED_INPUTS: Dict[str, Tuple[str, ...]] = {
+    **{name: () for name in NAMES},
+    "K5": ("K6",),
+    "K21": ("K22", "K23", "K24"),
+    "K23": ("K24",),
+    "K24": ("K23",),
+}
 MODEL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
 REAL_KINDS: Tuple[str, ...] = ("K5", "K6", "K7")
 _ATTACK_KIND = (
@@ -112,6 +120,10 @@ _SECTOR_KIND = (
     "the fuzz draws its histories and tests/test_link_kinds_sectors_neo4j.py compares its generators with their Python "
     "models"
 )
+_FINDING_KIND = (
+    "no record, no fact and no report join: two nodes with one CVE id state the pair; the fuzz draws its histories and "
+    "tests/test_link_kinds_findings_neo4j.py compares its generator with its Python model"
+)
 _OUTSIDE = {
     **dict.fromkeys(("K1", "K2", "K16"), _ATTACK_KIND),
     **dict.fromkeys(("K13", "K15"), _TECHNIQUE_KIND),
@@ -119,6 +131,7 @@ _OUTSIDE = {
     **dict.fromkeys(("K3", "K4", "K10", "K11"), _CLAIM_KIND),
     **dict.fromkeys(("K8", "K9"), _TAG_KIND),
     **dict.fromkeys(("K17", "K18", "K19", "K22", "K21"), _SECTOR_KIND),
+    **dict.fromkeys(("K23", "K24"), _FINDING_KIND),
 }
 OUTSIDE: Dict[str, Dict[str, str]] = {"model": dict(_OUTSIDE), "real kinds": dict(_OUTSIDE)}
 Kinds = Sequence[link_tlp.Kind]

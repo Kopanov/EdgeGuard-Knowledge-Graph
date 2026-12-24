@@ -21,7 +21,6 @@ import enrichment_jobs  # noqa: E402
 
 # The jobs' results of the 730-day baseline (run_enrichment_jobs.log, 2026-11-01).
 SUMMARY_730_DAY = {
-    "bridge": {"linked": 0, "errors": 0},
     "actor_alias_merge": {
         "candidates": 79,
         "merged": 79,
@@ -72,7 +71,7 @@ SUMMARY_730_DAY = {
 
 def test_one_named_number_per_job():
     assert enrichment_jobs.enrichment_summary_line(SUMMARY_730_DAY) == (
-        "bridge_linked=0 actor_alias_merged=79 malware_twins_merged=0 campaigns_built=533 campaign_links=44062 "
+        "actor_alias_merged=79 malware_twins_merged=0 campaigns_built=533 campaign_links=44062 "
         "decay_changed=0 epss_cves_updated=148175"
     )
 
@@ -84,23 +83,26 @@ def test_keys_added_to_a_result_do_not_change_its_number():
 
 
 def test_errors_are_named_only_when_there_are_some():
-    summary = {**SUMMARY_730_DAY, "bridge": {"linked": 4, "errors": 2}, "actor_alias_merge": {"merged": 1, "errors": 1}}
+    summary = {
+        **SUMMARY_730_DAY,
+        "actor_alias_merge": {"merged": 1, "errors": 1},
+        "malware_twin_merge": {"merged": 4, "errors": 2},
+    }
     line = enrichment_jobs.enrichment_summary_line(summary)
-    assert line.startswith("bridge_linked=4 actor_alias_merged=1 ")
-    assert line.endswith(" bridge_errors=2 actor_alias_merge_errors=1")
+    assert line.startswith("actor_alias_merged=1 malware_twins_merged=4 ")
+    assert line.endswith(" actor_alias_merge_errors=1 malware_twin_merge_errors=2")
     assert "_errors=" not in enrichment_jobs.enrichment_summary_line(SUMMARY_730_DAY)
 
 
 def test_a_skipped_or_missing_job_counts_zero():
     summary = {**SUMMARY_730_DAY, "epss": {"skipped": "disabled"}}
-    del summary["bridge"]
+    del summary["actor_alias_merge"]
     line = enrichment_jobs.enrichment_summary_line(summary)
-    assert line.startswith("bridge_linked=0 ") and line.endswith(" epss_cves_updated=0")
+    assert line.startswith("actor_alias_merged=0 ") and line.endswith(" epss_cves_updated=0")
 
 
 def test_the_runner_logs_the_line(monkeypatch, caplog):
     jobs = {
-        "bridge_vulnerability_cve": "bridge",
         "merge_alias_duplicate_actors": "actor_alias_merge",
         "merge_malware_attack_twins": "malware_twin_merge",
         "decay_ioc_confidence": "decay",

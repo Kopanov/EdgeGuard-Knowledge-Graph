@@ -313,7 +313,6 @@ class TestJob:
 
 def _patch_other_jobs(monkeypatch):
     for name in (
-        "bridge_vulnerability_cve",
         "merge_alias_duplicate_actors",
         "merge_malware_attack_twins",
         "build_campaign_nodes",
@@ -324,7 +323,7 @@ def _patch_other_jobs(monkeypatch):
 
 
 class TestRunner:
-    def test_six_jobs_and_the_summary_line(self, monkeypatch, caplog):
+    def test_five_jobs_and_the_summary_line(self, monkeypatch, caplog):
         _patch_other_jobs(monkeypatch)
         monkeypatch.setattr(config, "ENABLE_EPSS", True)
         result = {"rows_in_feed": 390_000, "cves_updated": 5, "cves_cleared": 2, "rows_skipped": 0}
@@ -332,7 +331,6 @@ class TestRunner:
         with caplog.at_level("INFO", logger="enrichment_jobs"):
             summary = enrichment_jobs.run_all_enrichment_jobs(MagicMock())
         assert set(summary) == {
-            "bridge",
             "actor_alias_merge",
             "malware_twin_merge",
             "campaigns",
@@ -340,7 +338,7 @@ class TestRunner:
             "epss",
         }
         text = "\n".join(r.getMessage() for r in caplog.records)
-        assert "[1/6]" in text and "[6/6] EPSS" in text and "/7]" not in text and "/5]" not in text
+        assert "[1/5]" in text and "[5/5] EPSS" in text and "/6]" not in text
         # The CVE nodes EPSS updated, not the sum of its counts (2026-11-02: one named number per job).
         assert "decay_changed=1 epss_cves_updated=5" in text and "calibration=" not in text
 

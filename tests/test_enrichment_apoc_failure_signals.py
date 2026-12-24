@@ -1,12 +1,11 @@
 """Enrichment jobs fail on every ``apoc.periodic.iterate`` failure signal.
 
-Two enrichment steps run ``apoc.periodic.iterate``: the campaign ``link_indicators``
-step and the Vulnerability-CVE bridge. The first used to read only ``errorMessages``;
-the other yielded only ``total``. A heap OOM inside a batch reports an empty
+One enrichment step runs ``apoc.periodic.iterate``: the campaign ``link_indicators`` step.
+It used to read only ``errorMessages``. A heap OOM inside a batch reports an empty
 ``errorMessages`` with ``failedBatches=1`` and ``batch.errors`` set (local 800-day
-baseline, 2026-09-16), so both logged success over a partially written graph.
+baseline, 2026-09-16), so it logged success over a partially written graph.
 
-Each step now reads every failure column through ``neo4j_client.apoc_iterate_failures``
+It now reads every failure column through ``neo4j_client.apoc_iterate_failures``
 and raises ``RuntimeError``.
 """
 
@@ -122,27 +121,6 @@ class TestHelper:
     @pytest.mark.parametrize("overrides, expected", FAILURE_CASES)
     def test_failure_rows_are_reported(self, overrides, expected):
         assert any(expected in f for f in apoc_iterate_failures(_apoc_row(**overrides)))
-
-
-class TestBridge:
-    def test_clean_row_links(self):
-        session = _Session(_apoc_row(linked=42))
-        result = enrichment_jobs.bridge_vulnerability_cve(_client(session))
-        assert result["linked"] == 42
-
-    def test_query_yields_failure_columns(self):
-        session = _Session(_apoc_row(linked=0))
-        enrichment_jobs.bridge_vulnerability_cve(_client(session))
-        query = next(q for q in session.queries if "apoc.periodic.iterate" in q)
-        for column in ("failedBatches", "failedOperations", "wasTerminated", "batch", "operations"):
-            assert column in query
-
-    @pytest.mark.parametrize("overrides, expected", FAILURE_CASES)
-    def test_failure_row_raises(self, overrides, expected):
-        session = _Session(_apoc_row(linked=42, **overrides))
-        with pytest.raises(RuntimeError, match=r"\[BRIDGE\]") as exc:
-            enrichment_jobs.bridge_vulnerability_cve(_client(session))
-        assert expected in str(exc.value)
 
 
 class TestCampaignLinkIndicators:

@@ -72,9 +72,10 @@ EdgeGuard is a **Graph-Augmented xAI Threat Intelligence System** for edge infra
 │     (Malware, CVE), IN_TACTIC, SUBTECHNIQUE_OF and Actor/   │
 │     Malware/Tool/Indicator → Technique from the records and │
 │     the OTX report links over every start node,             │
-│     CVE-tag EXPLOITS, sector edges — no event co-occurrence │
-│  2. enrichment_jobs — Vulnerability↔CVE bridge, actor alias │
-│     merge, Malware twin merge, indicator aging, campaigns   │
+│     CVE-tag EXPLOITS, sector edges, Vulnerability ↔ CVE     │
+│     (REFERS_TO) — no event co-occurrence                    │
+│  2. enrichment_jobs — actor alias merge, Malware twin       │
+│     merge, indicator aging, campaigns                       │
 │     (RUNS/PART_OF_CAMPAIGN), FIRST EPSS                     │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -411,7 +412,7 @@ See [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md) for detailed 
 | `src/collectors/misp_collector.py` | Reads existing MISP events — library code; no DAG or CLI step runs it |
 | `src/run_misp_to_neo4j.py` | **Airflow MISP→Neo4j** sync (`fetch_edgeguard_events`, `parse_attribute`, `sync_to_neo4j`) |
 | `src/run_pipeline.py` | Development tool: the enabled collectors, once, into MISP; nothing to Neo4j |
-| `src/enrichment_jobs.py` | The six post-sync enrichment jobs ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)) |
+| `src/enrichment_jobs.py` | The five post-sync enrichment jobs ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)) |
 | `src/cve_feed_enrichment.py` | FIRST EPSS scores on existing `CVE` nodes, written without MISP |
 | `src/build_relationships.py` | Post-sync graph links on exact keys, each with `match_type` and confidence |
 | `src/indicator_aging.py` | The one Indicator aging rule (basis, tiers, retirement, `aging_evaluated_at`) |
@@ -539,6 +540,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — Link compiler: it writes the links to the sectors (`TARGETS`, `AFFECTS`) from the source records; the sync's rows and build steps 7a–7d are gone.
 - 2026-12-23 — Link compiler: it writes `EXPLOITS` from an Indicator too, from the CVE tags of its MISP attributes (build steps 3a and 3b only log).
 - 2026-12-23 — Link compiler: it writes `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from an actor or a malware too, from ATT&CK's lists and the curated claims (build steps 2b and 2c only log).

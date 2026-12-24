@@ -37,6 +37,7 @@ between two passes waits for the next build. K17, K18 and K19 ``TARGETS`` (Indic
 and K21 ``AFFECTS`` (CVE, Vulnerability to Sector) draw the zone tags of the attributes with the sectors an OTX pulse
 states by its industries (its own and those of the pulses folded into the record) or a CISA ICS record by its advisories,
 the levels of those reports, and, for K17, K22 and K21, the sector tags; the findings of K21 come as those of K8.
+K23 and K24 ``REFERS_TO`` (a finding and its CVE, both ways) draw the CVEs and the findings alone.
 
 Then, after one clean pass (share 1, no fault):
 
@@ -155,7 +156,8 @@ GAP13: Dict[str, Dict[str, Set[int]]] = {}
 # levels its links to that pulse's CVEs or techniques read at (``cited_report``).
 LET_GO: Dict[str, Dict[int, List[str]]] = {}
 LET_GO_LEVELS: Dict[str, Dict[int, Set[str]]] = {}
-# The scenarios in which a finding came between the settle and the build (K8, K21; 2026-12-23), per scenario set.
+# The scenarios in which a finding came, or named another CVE, between the settle and the build (``FINDING_KINDS``;
+# 2026-12-23), per scenario set.
 FOUND: Dict[str, Set[int]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
 WITHDRAWN = "node list claim withdrawn"  # the third class: the kinds that read a node list (``hist.NODE_LIST_KINDS``)
@@ -168,7 +170,8 @@ K3, K4, K10, K11 = CLAIM_KINDS = hist.named("K3", "K4", "K10", "K11")  # by cura
 K8, K9 = TAG_KINDS = hist.named("K8", "K9")  # by the CVE tags of an indicator's own attribute
 # By the sectors of the feeds' records (K21: of the finding's CVE) and, but for K18 and K19, by the sector tags.
 K17, K18, K19, K22, K21 = SECTOR_KINDS = hist.named("K17", "K18", "K19", "K22", "K21")
-FINDING_KINDS = (K8, K21)  # the kinds that link a scanner's findings
+K23, K24 = PAIR_KINDS = hist.named("K23", "K24")  # a scanner's finding and its CVE, both ways
+FINDING_KINDS = (K8, K21, K23, K24)  # the kinds that link a scanner's findings
 ATTACK_KINDS = (K1, K2, K16, K13, K15, K3, K4)  # the kinds that read a record of ATT&CK
 PULSE_KINDS = (K5, K6, K7, K13, K15, K12, K17, K18, K19)  # the kinds whose world holds OTX reports
 CITING_KINDS = (K7, K12)  # the kinds that link an indicator a report let go of (``cited_report``)
@@ -310,7 +313,7 @@ class Inputs:
     attrs: Dict[str, Attr] = field(default_factory=dict)
     pulses: Dict[str, Pulse] = field(default_factory=dict)
     partners: List[Tuple[link_tlp.Kind, str, str]] = field(default_factory=list)
-    findings: List[Tuple[str, str]] = field(default_factory=list)  # K8, K21: a scanner's findings, (uuid, CVE id)
+    findings: List[Tuple[str, str]] = field(default_factory=list)  # a scanner's findings, (uuid, CVE id)
     advisories: Dict[str, str] = field(default_factory=dict)  # K22, K21: the CISA ICS advisory nodes, id -> level
     serial: int = 0
 
@@ -481,9 +484,14 @@ def _new_attr(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, what: str, 
 def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = None) -> Inputs:
     """The MISP inputs of *kinds*: the attributes each of them reads, and pulses that name the ends of all of them."""
     inputs = inputs if inputs is not None else Inputs()
-    assert kinds and set(kinds) <= {*PULSE_KINDS, *ATTACK_KINDS, *CLAIM_KINDS, *TAG_KINDS, *SECTOR_KINDS}, (
-        "a kind without inputs of its own has no scenario"
-    )
+    assert kinds and set(kinds) <= {
+        *PULSE_KINDS,
+        *ATTACK_KINDS,
+        *CLAIM_KINDS,
+        *TAG_KINDS,
+        *SECTOR_KINDS,
+        *PAIR_KINDS,
+    }, "a kind without inputs of its own has no scenario"
 
     def add(what: str, value: str) -> None:
         attr = _new_attr(rng, inputs, kinds, what, value)
@@ -580,7 +588,7 @@ def _tag_inputs(kinds: hist.Kinds, inputs: Inputs, add: Callable[[str, str], Non
     findings, which no MISP attribute writes. An attribute the world holds already is not drawn twice."""
     held = {(a.kind, a.value) for a in inputs.attrs.values()}
     wanted = [("misp_ind", v) for v in DOMAINS if set(kinds) & set(TAG_KINDS)]
-    wanted += [("misp_cve", v) for v in CVES if K9 in kinds]
+    wanted += [("misp_cve", v) for v in CVES if {K9, *PAIR_KINDS} & set(kinds)]
     for what, value in wanted:
         if (what, value) not in held:
             add(what, value)
@@ -935,7 +943,7 @@ def _write(sync, driver, inputs: Inputs, attrs: List[str], pulses: List[str], de
 
 
 def _write_findings(driver, inputs: Inputs) -> None:
-    """The scanner's findings (K8, K21), as another system writes them: no EdgeGuard property, no time stamp."""
+    """The scanner's findings (``FINDING_KINDS``), as another system writes them: no EdgeGuard property, no time stamp."""
     for uuid, cve in inputs.findings:
         _cypher(driver, f"MERGE (v:Vulnerability:{LABEL} {{uuid: $u}}) SET v.cve_id = $c", u=uuid, c=cve)
 
@@ -1018,6 +1026,8 @@ _VALUES = {
     K19: (FAMILIES, SECTORS),
     K22: (CVES, SECTORS),
     K21: (CVES, SECTORS),
+    K23: (CVES, CVES),
+    K24: (CVES, CVES),
 }
 
 
@@ -1188,6 +1198,7 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         MIXED_LINKED.setdefault(n, set()).update(k for k, kind in hist.NAMES.items() if first[kind])
     gap13: Set[str] = set()
     exact = True  # every pass since the last whole build succeeded, and no partner link waits for a build
+    renamed: Set[str] = set()  # the findings that name another CVE since the last whole build
     for _ in range(rng.randint(2, 5)):
         change = Change()
         for _ in range(rng.randint(1, 3)):
@@ -1207,7 +1218,11 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
         ok, results = _settle(sync, client, monkeypatch, fault, settle_kinds)
         _count(name, fault, results, ok, n)
         post = hist.own_links(raw_driver, kinds)
-        held = hist.partner_pairs(raw_driver, kinds)
+        # A finding's change waits for the build: until then the link by its old CVE id may stay.
+        held = {
+            k: pairs | {pair for pair in post[k] if renamed & set(pair)}
+            for k, pairs in hist.partner_pairs(raw_driver, kinds).items()
+        }
         assert hist.snap1(pre, post, fresh, kinds) == [], ("I-snap-1 settle", fault)
         if ok:
             # The settle gives the build's values on its visit set, which holds every start node the run wrote, and
@@ -1226,7 +1241,9 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
                 fault,
             )
             for k in (
-                {*CITING_KINDS, *TECHNIQUE_KINDS, *CLAIM_KINDS, *TAG_KINDS, *SECTOR_KINDS} & set(kinds) if exact else ()
+                {*CITING_KINDS, *TECHNIQUE_KINDS, *CLAIM_KINDS, *TAG_KINDS, *SECTOR_KINDS, *PAIR_KINDS} & set(kinds)
+                if exact
+                else ()
             ):
                 # 2026-12-22: no change drawn here is one the settle of these kinds misses: every link is fresh, visited
                 # or not.
@@ -1245,9 +1262,15 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             exact = False
             ok = False  # a build that cannot plan keeps the settle's values; a new partner link is a build input
         if set(FINDING_KINDS) & set(drawn) and rng.random() < 0.3:
-            # A scanner writes a finding between the settle and the build: it carries no time stamp the settle could
-            # see, so the link waits for the next build.
-            inputs.findings.append((inputs.uuid(), rng.choice(CVES)))
+            # A scanner writes a finding between the settle and the build, or gives one another CVE id: it carries no
+            # time stamp the settle could see, so the links wait for the next build.
+            if rng.random() < 0.5:
+                inputs.findings.append((inputs.uuid(), rng.choice(CVES)))
+            else:
+                at = rng.randrange(len(inputs.findings))
+                uuid, cve = inputs.findings[at]
+                inputs.findings[at] = (uuid, rng.choice([c for c in CVES if c != cve]))
+                renamed.add(uuid)
             _write_findings(raw_driver, inputs)
             FOUND.setdefault(name, set()).add(n)
             exact = False
@@ -1271,6 +1294,8 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
                 for k in _passed_beside(fault, results, kinds):
                     assert hist.differing({k: post[k]}, {k: fresh[k]}) == {}, ("a kind beside a failed one", k, fault)
             exact = built
+            if built:
+                renamed.clear()
         if mixed:
             MIXED_LINKED.setdefault(n, set()).update(k for k, kind in hist.NAMES.items() if post[kind])
     for what in gap13:

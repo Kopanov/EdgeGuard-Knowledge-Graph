@@ -331,8 +331,8 @@ def _a(
     events: Iterable[str],
     stated: bool,
     feed: str = OTX,
-    label: str = "otx_pulse",
-    conf: float = 0.6,
+    label: Optional[str] = "otx_pulse",
+    conf: Optional[float] = 0.6,
 ) -> Dict[str, Any]:
     return {
         "g": g,
@@ -924,6 +924,19 @@ def sectors(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, Lis
                             level = max(lo, AMBER) if y["x"] else lo
                             x = _a("zones", "F", ref or rec["f"], level, events, False, rec["f"], label, conf)
                         _add(out, n.uuid, ends[zone], x)
+    return out
+
+
+def findings(world: World, kind: link_tlp.Kind) -> Dict[Pair, List[Dict[str, Any]]]:
+    """K23 and K24 (2026-12-23): a scanner's finding and the CVE whose id it holds, in both directions. EdgeGuard states
+    the link itself: always white, no record, label, confidence or event."""
+    x = _a("cve_id", "F", "edgeguard", 0, [], False, "edgeguard", None, None)
+    ends = world.of(kind[2])
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for n in world.of(kind[1]):
+        for e in ends:
+            if n.props.get("cve_id") and n.props["cve_id"] == e.props.get("cve_id"):
+                _add(out, n.uuid, e.uuid, dict(x))
     return out
 
 

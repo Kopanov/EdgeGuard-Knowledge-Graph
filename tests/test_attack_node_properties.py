@@ -417,7 +417,7 @@ class TestTheStep:
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]
-        assert " failures=0/20 " in summary and summary.endswith("revoked_ids=ok")
+        assert " failures=0/22 " in summary and summary.endswith("revoked_ids=ok")
 
     @pytest.mark.parametrize("answer", ["none", "raise"])
     def test_a_failed_statement_fails_the_run_but_not_the_link_steps(self, run, caplog, answer):
@@ -429,7 +429,7 @@ class TestTheStep:
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]
-        assert " failures=0/20 " in summary and summary.endswith("revoked_ids=failed")
+        assert " failures=0/22 " in summary and summary.endswith("revoked_ids=failed")
         assert any(
             r.levelno == logging.ERROR and "[ATTACK-REVOKED-IDS] Technique" in r.getMessage() for r in caplog.records
         )

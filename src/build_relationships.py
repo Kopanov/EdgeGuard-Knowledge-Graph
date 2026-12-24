@@ -768,8 +768,8 @@ def build_relationships():
         # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE), Malware → Technique
         # (IMPLEMENTS_TECHNIQUE), Indicator → Technique (USES_TECHNIQUE), ThreatActor → Malware (USES_MALWARE),
         # ThreatActor → Tool (USES_TOOL), ThreatActor → CVE, Malware → CVE, Indicator → Vulnerability and Indicator → CVE
-        # (EXPLOITS), and the links to the sectors (TARGETS from Indicator, ThreatActor and Malware, AFFECTS from CVE and
-        # Vulnerability), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node
+        # (EXPLOITS), the links to the sectors (TARGETS from Indicator, ThreatActor and Malware, AFFECTS from CVE and
+        # Vulnerability), and Vulnerability → CVE and CVE → Vulnerability (REFERS_TO), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node
         # from the report links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the
         # levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
@@ -856,11 +856,12 @@ def build_relationships():
         # 730-day baseline, does not measure). A step marked [PARTIAL] counts rolled-back batches too.
         relationships_created, outer_rows, per_query = _summary_counts(stats)
         logger.info(
-            "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/20 "
+            "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/%d "
             "per_query=[%s] (per step: outer rows/relationships created) node_lists=%s revoked_ids=%s",
             relationships_created,
             outer_rows,
             failures,
+            len(link_tlp.COMPILED_KINDS),  # 2026-12-23: every link step is a compiled kind; each that fails counts once
             per_query,
             node_lists_status,
             revoked_ids_status,
@@ -871,7 +872,7 @@ def build_relationships():
                 ", ".join(sorted(stats.partial)),
             )
         if failures:
-            logger.warning("Relationship types failed: %d/20 — partial success", failures)
+            logger.warning("Relationship types failed: %d/%d — partial success", failures, len(link_tlp.COMPILED_KINDS))
 
         if _METRICS_AVAILABLE:
             try:

@@ -80,6 +80,10 @@ node's records, one assertion per ref (of the refs that stated the sector, when 
 label when it stated the sector and ``zone_classification`` when it was guessed from the text (``_sector_body``); and, but
 for K18 and K19, ``facts``, a sector tag on the item's own attribute. K21 reads the records and facts of the finding's CVE.
 
+**K23** ``REFERS_TO`` Vulnerability -> CVE, **K24** ``REFERS_TO`` CVE -> Vulnerability (2026-12-23, slice S3): ``cve_id``,
+the CVE id both nodes hold. The one kind of link EdgeGuard states itself: one F assertion, always white, that names
+``link_tlp.EDGEGUARD_MATCH`` as its source, with no label, confidence or event.
+
 **K1** ``IN_TACTIC`` Technique -> Tactic, **K2** ``SUBTECHNIQUE_OF`` Technique -> Technique, **K16**
 ``IMPLEMENTS_TECHNIQUE`` Tool -> Technique (2026-12-23, slice S3). One generator each: the pair comes from what ATT&CK
 says of the start node (its kill-chain phases, its dotted id, its ``uses_techniques``), and every record entry of the
@@ -224,6 +228,8 @@ K8: link_tlp.Kind = ("EXPLOITS", "Indicator", "Vulnerability")
 K9: link_tlp.Kind = ("EXPLOITS", "Indicator", "CVE")
 K10: link_tlp.Kind = ("EXPLOITS", "ThreatActor", "CVE")
 K11: link_tlp.Kind = ("EXPLOITS", "Malware", "CVE")
+K23: link_tlp.Kind = ("REFERS_TO", "Vulnerability", "CVE")
+K24: link_tlp.Kind = ("REFERS_TO", "CVE", "Vulnerability")
 OTX = link_tlp.OTX_FEED
 # The labels and confidences of the generators (build spec 0.5.7, golden D10).
 OTX_PULSE_LABEL = "otx_pulse"
@@ -2163,10 +2169,15 @@ K11_SPEC = lc.LinkKind(
 # together. A ``Vulnerability`` (a finding of a scanner) written after the sync gets its link at the next build: it has
 # no time stamp of the sync's that would tell the settle.
 _TAG_FACT_END = "Vulnerability"
+# 2026-12-24: the start nodes of one batch of a kind that gives each start all findings of a CVE. Their number has no
+# bound (a CVE found on thousands of hosts), and a batch is one transaction.
+FINDINGS_BATCH_SIZE = 50
 K8_SPEC = lc.LinkKind(
     *K8,
     generators=(_facts(K8, "_k8f_", "(e:Vulnerability {cve_id: _k8f_f.k})", _TAG_FACT_END),),
+    batch_size=FINDINGS_BATCH_SIZE,
     visit_lookup=_created_ends_visit(K8, "cve_id", _TAG_FACT_END),
+    share_guard=False,
 )
 K9_SPEC = lc.LinkKind(
     *K9,
@@ -2263,15 +2274,34 @@ def _sector_batch_params(start: str, of_cve: bool) -> Any:
     return narrowed
 
 
-def _findings_visit(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
-    """K21's lookup: the findings of the CVEs the run touched or created. A finding has no record of its own, so the
-    settle never sees one that ResilMesh adds: its links come with the next build. *values* is not read."""
-    cves = sorted(touched.of("CVE", created=True))
-    query = (
-        "UNWIND $lc_ids AS _id MATCH (c:CVE) WHERE elementId(c) = _id "
-        "MATCH (n:Vulnerability {cve_id: c.cve_id}) RETURN DISTINCT elementId(n) AS id"
-    )
-    return _ids(client, query, {"lc_ids": cves}) if cves else []
+# From a touched CVE to a finding one of EdgeGuard's own links still joins to it that names another CVE now, or none.
+_MOVED_FINDING = (
+    "MATCH (c)-[r:REFERS_TO]-(v:Vulnerability) WHERE r.edgeguard_managed = true AND coalesce(v.cve_id, '') <> c.cve_id "
+)
+
+
+def _of_touched_cves(rest: str) -> Any:
+    """A lookup (``LinkKind.visit_lookup``) from the CVEs the run touched or created, bound as ``c`` in *rest*. The kinds'
+    per-run values are not read."""
+    query = f"UNWIND $lc_ids AS _id MATCH (c:CVE) WHERE elementId(c) = _id {rest} RETURN DISTINCT id"
+
+    def lookup(client: Any, touched: lc.Touched, values: Optional[Mapping[str, Any]]) -> List[str]:
+        cves = sorted(touched.of("CVE", created=True))
+        return _ids(client, query, {"lc_ids": cves}) if cves else []
+
+    return lookup
+
+
+# K21's and K23's lookup: the findings of a touched CVE, and (2026-12-24) those that left it. A finding has no record of
+# its own, so the settle never sees one that ResilMesh adds: its links come with the next build.
+_findings_visit = _of_touched_cves(
+    "CALL (c) { MATCH (v:Vulnerability {cve_id: c.cve_id}) RETURN elementId(v) AS id "
+    f"UNION {_MOVED_FINDING}RETURN elementId(v) AS id }}"
+)
+# K24's lookup (2026-12-24): the CVE such a finding names now, so both directions of a pair move in one settle.
+_cves_of_moved_findings_visit = _of_touched_cves(
+    f"{_MOVED_FINDING}MATCH (n:CVE {{cve_id: v.cve_id}}) WITH elementId(n) AS id"
+)
 
 
 def _sector_spec(kind: link_tlp.Kind, p: str, tagged: bool = False) -> lc.LinkKind:
@@ -2314,6 +2344,7 @@ def _sector_spec(kind: link_tlp.Kind, p: str, tagged: bool = False) -> lc.LinkKi
         read_params=read_sector_params,
         visit_lookup=_findings_visit if of_cve else None,
         batch_params=_sector_batch_params(start, of_cve),
+        share_guard=not of_cve,
     )
 
 
@@ -2322,6 +2353,53 @@ K18_SPEC = _sector_spec(K18, "_k18_")
 K19_SPEC = _sector_spec(K19, "_k19_")
 K22_SPEC = _sector_spec(K22, "_k22_", tagged=True)
 K21_SPEC = _sector_spec(K21, "_k21_", tagged=True)
+
+
+# --------------------------------------------------------------------------- #
+# K23 REFERS_TO Vulnerability -> CVE, K24 REFERS_TO CVE -> Vulnerability
+# --------------------------------------------------------------------------- #
+# 2026-12-23 (slice S3, owner decision): a finding of ResilMesh's scanner and its CVE, joined by the CVE id both hold. A
+# finding has no record of a feed, so EdgeGuard itself is the source (``link_tlp.EDGEGUARD_MATCH``) and the link is always
+# open: it says no more than the finding does. No label, confidence or event. A link the scanner wrote stays the scanner's.
+
+
+def _finding_spec(kind: link_tlp.Kind) -> lc.LinkKind:
+    _, start, end = kind
+    of_finding = start == "Vulnerability"
+    name = f'"{link_tlp.EDGEGUARD_MATCH}"'
+    return lc.LinkKind(
+        *kind,
+        generators=(
+            lc.Generator(
+                gid="cve_id",
+                body=(
+                    f"MATCH (e:{end} {{cve_id: n.cve_id}}) "
+                    f'RETURN e, {{g: "cve_id", kind: "F", feed: {name}, key: {name}, level: "white", events: [], '
+                    "label: null, conf: null, cited: [], stated: false, rec: null} AS a"
+                ),
+                starts=(
+                    f"MATCH (n:{start}) WHERE n.cve_id IS NOT NULL "
+                    + ("" if of_finding else "AND EXISTS { MATCH (:Vulnerability {cve_id: n.cve_id}) } ")
+                    + "RETURN n"
+                ),
+                reads=(
+                    lc.Reads(
+                        "CVE",
+                        "cve_id",
+                        created=of_finding,
+                        lookup="the findings of the CVE, by its id" if of_finding else "the CVE a moved finding names",
+                    ),
+                ),
+            ),
+        ),
+        batch_size=None if of_finding else FINDINGS_BATCH_SIZE,
+        visit_lookup=_findings_visit if of_finding else _cves_of_moved_findings_visit,
+        share_guard=False,
+    )
+
+
+K23_SPEC = _finding_spec(K23)
+K24_SPEC = _finding_spec(K24)
 
 
 # The compiled kinds, in build order (``link_tlp.COMPILED_KINDS``: the sync, L1's settler and the build leave them to
@@ -2348,6 +2426,8 @@ _SPECS = (
     K19_SPEC,
     K22_SPEC,
     K21_SPEC,
+    K23_SPEC,
+    K24_SPEC,
 )
 if tuple(_spec.kind for _spec in _SPECS) != link_tlp.COMPILED_KINDS:
     raise RuntimeError("the kinds link_kinds registers are not link_tlp.COMPILED_KINDS")
