@@ -25,7 +25,7 @@ Key design decisions:
   as ``coalesce(x.edgeguard_managed, true) = true``, which defaulted
   missing properties to ``true`` and let ResilMesh-owned nodes pass the
   filter — fixed in the bugbot pass on PR #25.
-- ``EMPLOYS_TECHNIQUE`` (attribution: ThreatActor/Campaign → Technique)
+- ``EMPLOYS_TECHNIQUE`` (attribution: ThreatActor → Technique)
   and ``IMPLEMENTS_TECHNIQUE`` (capability: Malware/Tool → Technique)
   become STIX 2.1 ``relationship_type: "uses"`` on export;
   ``USES_TECHNIQUE`` (report-level: the indicator's OTX report lists the technique) becomes

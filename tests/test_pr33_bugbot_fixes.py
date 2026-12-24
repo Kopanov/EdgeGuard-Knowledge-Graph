@@ -40,53 +40,9 @@ from stub_cleanup import drop_modules_for_test  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def test_create_misp_relationships_batch_still_uses_row_vars_for_other_fields():
-    """The batch UNWIND queries still use ``row.*`` for other fields
-    (``row.source_id``, ``row.confidence``, ``row.misp_event_id``, etc.) —
-    those are correct inside ``UNWIND $rows AS row``. Only the src_uuid /
-    trg_uuid stamps switched to bound-var form (Mechanism B) in round 4.
-    Catches a regression where someone over-zealously removes ALL ``row.*``
-    references."""
-    import neo4j_client
-
-    with open(neo4j_client.__file__) as fh:
-        source = fh.read()
-
-    batch_start = source.find("def create_misp_relationships_batch")
-    batch_end = source.find("def get_stats")
-    assert batch_start > 0 and batch_end > batch_start
-    batch_block = source[batch_start:batch_end]
-
-    # These must remain — they're needed for the UNWIND row contract.
-    # 2026-10 (relationship provenance): ``row.source`` / ``row.source_refs`` replaced ``row.source_id``.
-    # 2026-11-29: the row's feed, refs, MISP event and level reach the split as one assertion
-    # (``relationship_provenance.row_candidates``).
-    import relationship_provenance as rp
-
-    candidates = rp.row_candidates("row")
-    assert "rp.row_candidates" in batch_block or "_rel_prov.row_candidates" in batch_block
-    assert "feed: row.source," in candidates, "row.source removed (regression)"
-    assert "row.source_refs" in candidates, "row.source_refs removed (regression)"
-    assert '"row.confidence"' in batch_block, "row.confidence removed (regression)"
-    assert "row.misp_event_id" in candidates, "row.misp_event_id removed (regression)"
-
-
 # ---------------------------------------------------------------------------
 # Finding #2 — Tool key in IMPLEMENTS_TECHNIQUE branch
 # ---------------------------------------------------------------------------
-
-
-def test_a_tool_row_reaches_no_statement():
-    """2026-12-23: the Tool's IMPLEMENTS_TECHNIQUE is the link compiler's (``link_tlp.COMPILED_KINDS``), found by the
-    tool's own ``uses_techniques``; the writer has no Tool template left that could match a tool by its name."""
-    import link_tlp
-    import neo4j_client
-
-    assert ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique") in link_tlp.COMPILED_KINDS
-    with open(neo4j_client.__file__) as fh:
-        source = fh.read()
-    block = source[source.find("def create_misp_relationships_batch") : source.find("def get_stats")]
-    assert "q_tool_implements" not in block and 'from_type == "Tool"' not in block
 
 
 # ---------------------------------------------------------------------------
@@ -226,88 +182,6 @@ def test_lowercase_label_input_returns_correct_stix_type():
 # ---------------------------------------------------------------------------
 # Bugbot 4th-round finding #7 (MED) — refactor batch templates to bound-var uuids
 # ---------------------------------------------------------------------------
-
-
-def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
-    """Pre-fix the batch templates SET ``r.src_uuid = coalesce(..., row.src_uuid)``
-    where ``row.src_uuid`` was Python-precomputed in the dispatch loop. Bugbot
-    flagged that this could disagree with the actual node's ``n.uuid`` if the
-    producer's from_key was incomplete (e.g. Indicator missing ``indicator_type``
-    → uuid computed from `""` → `__missing__` fallback that doesn't match the
-    node).
-
-    Fix: every Cypher template now reads its MATCHed node's bound-variable
-    ``.uuid`` directly (Mechanism B). Same pattern build_relationships.py uses
-    — eliminates the precomputation/MATCH mismatch class entirely.
-
-    This test asserts the structural change."""
-    import neo4j_client
-
-    with open(neo4j_client.__file__) as fh:
-        source = fh.read()
-
-    batch_start = source.find("def create_misp_relationships_batch")
-    batch_end = source.find("\n    def get_stats")
-    assert batch_start > 0 and batch_end > batch_start
-    block = source[batch_start:batch_end]
-
-    # Negative: no Cypher template should use ``row.src_uuid`` / ``row.trg_uuid``
-    # any more — all are now bound-var uuids.
-    assert "row.src_uuid" not in block, (
-        "create_misp_relationships_batch must not reference row.src_uuid — use bound-var .uuid instead (Mechanism B)"
-    )
-    assert "row.trg_uuid" not in block, (
-        "create_misp_relationships_batch must not reference row.trg_uuid — use bound-var .uuid instead (Mechanism B)"
-    )
-
-    # Positive: the template uses bound-var .uuid for src/trg.
-    # PR (apoc.coll.toSet refactor): the SET-clause was extracted into a
-    # local ``_set_clause(src_var, trg_var, ...)`` helper inside
-    # create_misp_relationships_batch, so the literal
-    # ``coalesce(r.src_uuid, a.uuid)`` strings no longer appear in the
-    # function source — they're built at runtime from f-string templates.
-    # We assert the template form instead, plus the call site's var
-    # arguments that prove it routes the right endpoint variable.
-    assert "coalesce(r.src_uuid, {src_var}.uuid)" in block, (
-        "_set_clause helper template must build src_uuid from bound var"
-    )
-    assert "coalesce(r.trg_uuid, {trg_var}.uuid)" in block, (
-        "_set_clause helper template must build trg_uuid from bound var"
-    )
-    # The one _set_clause call site passes the bound variables of its MATCH.
-    assert '_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
-        "campaign_employs template (c:Campaign → t:Technique)"
-    )
-    # 2026-12-19 (S2c): the attr and ind_mal templates went, and 2026-12-23 the technique templates of an actor and a
-    # malware; the link compiler writes those links and stamps the uuids from its bound start and end nodes the same way.
-    assert "MERGE (m)-[r:ATTRIBUTED_TO]->(a)" not in block and "MERGE (i)-[r:INDICATES]->(m)" not in block
-    assert "MERGE (a)-[r:EMPLOYS_TECHNIQUE]->(t)" not in block and "[r:IMPLEMENTS_TECHNIQUE]" not in block
-    import link_compiler
-    import link_tlp
-
-    for kind in link_tlp.COMPILED_KINDS:
-        statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
-        assert "src_uuid: coalesce(_lc_r.src_uuid, n.uuid), trg_uuid: coalesce(_lc_r.trg_uuid, e.uuid)" in statement
-    # 2026-12-23: an indicator's EXPLOITS and every sector link are the link compiler's too.
-    assert not [t for t in ("EXPLOITS]", "TARGETS]", "AFFECTS]") if t in block]
-
-
-def test_dispatch_loop_no_longer_precomputes_endpoint_uuids():
-    """The dispatch loop in create_misp_relationships_batch should no longer
-    call ``edge_endpoint_uuids(...)`` — that's what enabled the precomputation/
-    MATCH mismatch bug. 2026-12-23: it writes no Sector link, so it computes no
-    uuid at all."""
-    import inspect
-
-    import neo4j_client
-
-    src = inspect.getsource(neo4j_client.Neo4jClient.create_misp_relationships_batch)
-    assert "edge_endpoint_uuids(" not in src, (
-        "create_misp_relationships_batch must not pre-compute endpoint uuids — "
-        "templates use bound-var .uuid (Mechanism B). The function still imports "
-        "edge_endpoint_uuids for OTHER call sites; this test only checks the batch."
-    )
-    assert "compute_node_uuid(" not in src
 
 
 # ---------------------------------------------------------------------------
@@ -1069,24 +943,6 @@ def test_sync_to_neo4j_logs_when_items_empty(caplog, monkeypatch):
     src = inspect.getsource(run_misp_to_neo4j.MISPToNeo4jSync.sync_to_neo4j)
     assert "[NEO4J SYNC] no items received" in src, (
         "sync_to_neo4j must log when items is empty (round 13 silent-skip fix)"
-    )
-
-
-def test_dropped_rels_log_emits_even_when_zero(monkeypatch):
-    """PR #33 round 13: ``create_misp_relationships_batch`` previously logged
-    drops only when ``_dropped_rels > 0`` — invisible 'success' for the 0-drop
-    path. Now logs INFO when 0 drops so the operator sees an explicit baseline."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    src = inspect.getsource(neo4j_client.Neo4jClient.create_misp_relationships_batch)
-    # Both branches must exist: WARNING (if drops) AND INFO (if zero).
-    assert "logger.warning" in src and "definitions dropped" in src, "WARN log for drops must still exist"
-    assert "logger.info" in src and "0/" in src and "dropped" in src, (
-        "INFO log for the zero-drop baseline must be emitted (round 13)"
     )
 
 

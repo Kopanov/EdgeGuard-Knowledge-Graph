@@ -297,10 +297,10 @@ Flag any version that checks only `event_info.get("info")` (event name) as fallb
 
 Flag:
 
-- any other code that creates, merges or changes one of these links, `build_relationships.py` and the sync's batch writer included;
+- any other code that creates, merges or changes one of these links, `build_relationships.py` and the sync included;
 - a match by `misp_event_id`: ATT&CK's actors and techniques come from separate MISP events, so co-occurrence never matches;
 - a match by `CONTAINS`, by name or by any other fuzzy rule;
-- a generic `USES` type to a Technique. `create_misp_relationships_batch` skips an unknown `rel_type`; of the technique rows it takes only `EMPLOYS_TECHNIQUE` with `from_type` `Campaign`, and it drops a row without `from_type` with a warning.
+- a generic `USES` type to a Technique. The sync's parser states a link as a fact of a kind in `link_tlp.COMPILED_KINDS`; it logs any other kind as `[REL-UNKNOWN-TYPE]` (ERROR), and nothing writes such a link.
 
 ### `uses_techniques` must be populated in the MITRE collector
 
@@ -426,7 +426,7 @@ Incorrect edge direction silently produces wrong graph traversals. The canonical
 
 **Sector links.** Only the link compiler writes a link to a `Sector` (`link_kinds._sector_body`), from the `z`, `sz` and `sr` of each record entry on the node's `SOURCED_FROM` edges (a `Vulnerability`: its CVE's): flag any other writer, and a change that lets the link name a feed or cite a record that did not give the sector. Flag `advisory_sector` anywhere but on `AFFECTS` from a CVE / Vulnerability whose `cisa_ics` record stated the sector (`sector_evidence.STATEMENT_LABELS`; a CISA advisory sector means "deployed in", never TARGETS), `otx_industries` anywhere but on `TARGETS` from an Indicator / ThreatActor / Malware whose `alienvault_otx` record stated the sector through its pulse's industries (a targeted industry is never a deployment statement, never AFFECTS), a stated zone of an OTX record that is not one its industries, or those of a later pulse of the run that listed the item (`report_stated_zones`), map to (`sector_evidence.stated_zones`: keyword hits stay inferred; a same-run fold of OTX items keeps each later pulse's stated zones with its pulse id, `otx_collector._fold_duplicate_pulse_item`; the industry table has one definition, `config.OTX_INDUSTRY_ZONE_ALIASES` through `config.otx_industry_zones`), a hard-coded confidence on a sector link (it comes from `sector_evidence.LABEL_CONFIDENCE`), and a statement label whose confidence is not above `zone_classification`'s. A new `SOURCED_FROM` write site of items must set `zones`, `stated_zones` and `stated_refs` (`neo4j_client._sourced_zone_items`); a report node's edge is the exception and must hold none of them ("Report nodes" below). Flag a sector link that cites every record of a stating feed instead of those recorded for its sector (`stated_refs`), and a copy of a parsed item that drops `stated_zones` or `stated_refs`.
 
-> **Technique edges:** a Technique edge is `EMPLOYS_TECHNIQUE`, `IMPLEMENTS_TECHNIQUE` or `USES_TECHNIQUE`, never a generic `USES`. `create_misp_relationships_batch` has no `rel_type="USES"` route: `EMPLOYS_TECHNIQUE` / `IMPLEMENTS_TECHNIQUE` rows must name `from_type`, and a row without it is dropped with a warning. Flag any code that **emits** `USES` for a Technique edge.
+> **Technique edges:** a Technique edge is `EMPLOYS_TECHNIQUE`, `IMPLEMENTS_TECHNIQUE` or `USES_TECHNIQUE`, never a generic `USES`. No writer has a `rel_type="USES"` route. Flag any code that **emits** `USES` for a Technique edge.
 
 Flag **`(ThreatActor)-[:ATTRIBUTED_TO]->(Malware)`** (reversed). Flag any relationship creation that reverses the rows above. Wrong `ATTRIBUTED_TO` direction makes traversals return empty results silently.
 
@@ -872,10 +872,9 @@ Flag an Indicator write that sets `confidence_score` other than through `aging_m
 `r.record_tlps` and `r.link_facts` (2026-12-19) are built only by `link_records.encode` (sorted keys, compact, ASCII; `allow_nan=False`) and written with their prefix lists: each write strips the attribute's prefixes from every `SOURCED_FROM` edge of the node in the same statement, stores null rather than `[]`, and deletes an edge left with no entry and no fact. Flag a `json.dumps` that builds an entry or a prefix, a write that appends without stripping, a list cut or dropped for its size (log and count it instead), a log line, stat or check output that prints an entry, and any exit (REST, GraphQL, STIX, the Wazuh export, the Cypher catalog, a cloud recipe) that returns either list. The curated claim edge `MATCH`es its subject and its `Source` and never creates either.
 
 ### Feed links keep open and restricted records apart
-A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `CAMPAIGN_LINK_TYPES`) names its open assertions (white, clear, green: `report_records.PUBLIC_TLP`) in `sources`, `source_refs` and `misp_event_ids`, and every other assertion in `restricted_refs` (`"<level>|<key>"`) with its events in `restricted_event_ids`; a curated claim's level is in `claim_tlps`; `tlp` is the least level of all assertions (`src/link_tlp.py`, `relationship_provenance.split_with` / `split_prov_set` / `link_tlp_set`). A report record is at its report node's current level (the levels map, `link_tlp.load_link_levels`); a missing node counts as amber for a feed that has report nodes; an unknown level counts as amber. Flag:
-- a writer that puts the ref or the MISP event of a record that is not open into `sources`, `source_refs` or `misp_event_ids` (a sync row, a build step, a merge, the settler);
-- a feed-link writer that does not go through `split_prov_set` and `link_tlp_set` (or `aggregated_prov_set` with `restricted=True`), or that sets `match_type`, `confidence_score`, `cited_ids`, `created_at` or `imported_at` other than under the open-view rule (`open_view_set`);
-- a statement that reads a link's lists in a `WITH` and writes them in a `SET` over several rows of one link without `relationship_provenance.per_row` (the planner's `Eager` lets the last row win);
+A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `CAMPAIGN_LINK_TYPES`) names its open assertions (white, clear, green: `report_records.PUBLIC_TLP`) in `sources`, `source_refs` and `misp_event_ids`, and every other assertion in `restricted_refs` (`"<level>|<key>"`) with its events in `restricted_event_ids`; a curated claim's level is in `claim_tlps`; `tlp` is the least level of all assertions (`src/link_tlp.py`; the link compiler's `relationship_provenance.derive_with`, the campaign links' `aggregated_prov_set`). A report record is at its report node's current level (the levels map, `link_tlp.load_link_levels`); a missing node counts as amber for a feed that has report nodes; an unknown level counts as amber. Flag:
+- a writer that puts the ref or the MISP event of a record that is not open into `sources`, `source_refs` or `misp_event_ids` (the link compiler, a build step, a merge, the settler);
+- a writer of these links other than the link compiler (`src/link_compiler.py`, `derive_with`), the campaign job (`aggregated_prov_set` with `restricted=True`) and the settler: the sync states facts and writes no link;
 - a second table of TLP ranks or of open levels (reuse `report_records.TLP_RANK`, `PUBLIC_TLP`, `UNKNOWN_TLP_GATES_AS`), or a second list of curated sources (reuse `link_tlp.CURATED_SOURCES`);
 - a settler change that opens a restricted entry whose report node does not exist (a ref in no entry of the levels map reads white, deleted or not), re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);
 - a check, stat or log line that prints a title, a description, a stated value or the name of a node whose `tlp` is not open (counts, uuids, record refs and ATT&CK ids only, at most 5 examples; link examples as `src_uuid -> trg_uuid`).
@@ -1118,10 +1117,11 @@ When code changes affect user-visible behavior (CLI commands, env vars, DAG sett
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — The sync writes no link: the rules name the link compiler, the campaign job and the settler as the only writers of feed and campaign links, and `[REL-UNKNOWN-TYPE]` for a stated link of no kind.
 - 2026-12-23 — Link compiler: `EXPLOITS` from an Indicator is its kind too, from the CVE tag facts (`to` = `Vulnerability` for both end labels); flag a reader or writer of `Indicator.cve_id`.
 - 2026-12-23 — Link compiler: `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from a ThreatActor or a Malware are its kinds too (ATT&CK's lists, curated claims); flag a match of a claimed malware name against `Malware.aliases`.
 - 2026-12-23 — Technique links: an indicator's `USES_TECHNIQUE` is the link compiler's too, from the OTX report links; flag a writer that reads `Indicator.attack_ids`.

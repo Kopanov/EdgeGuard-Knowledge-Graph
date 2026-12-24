@@ -4,9 +4,9 @@ L1-7, L1-10).
 After the sync's report phase the settler carries each report record's current level to the feed and campaign links
 that cite it: a record that turned amber leaves ``source_refs`` for ``restricted_refs``, one that turned white comes
 back, a ref on a ``SOURCED_FROM`` edge without a report node counts as amber (for a feed that has report nodes), and
-the report node is stamped ``link_tlp_settled``. The links are written by the sync's own writer
-(``create_misp_relationships_batch``), the report nodes by ``merge_reports_batch``; the amber, amber+strict and red
-records are real records rebuilt at that level (``tests/fixtures/link_tlp_amber_2026_11_29.json``, derived). The
+the report node is stamped ``link_tlp_settled``. The links under test are stored as an EdgeGuard link stands in the
+graph (``link_tlp_fixtures.store_links``), the report nodes written by ``merge_reports_batch``; the amber, amber+strict
+and red records are real records rebuilt at that level (``tests/fixtures/link_tlp_amber_2026_11_29.json``, derived). The
 acceptance checks run as the script runs them, their statements sent to this database. Same guards as
 ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes labelled
 ``EdgeGuardIT``.
@@ -38,6 +38,7 @@ from link_tlp_fixtures import (  # noqa: E402
     node_row,
     real_record,
     rel_props,
+    store_links,
     write_report_nodes,
 )
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
@@ -143,8 +144,8 @@ def _sourced_from(raw_driver, match, feed, refs):
 
 
 def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
-    """A row of the sync's writer. ``frm`` names the start node of a type with several in the fixture (a campaign;
-    None is ``itcampaign``)."""
+    """What states a link (``store_links``). ``frm`` names the start node of a type with several in the fixture (a
+    campaign; None is ``itcampaign``)."""
     shapes = {
         "EMPLOYS_TECHNIQUE": ("Campaign", {"name": frm or "itcampaign"}),
     }
@@ -167,27 +168,24 @@ def _row(rel_type, frm, to, ref, event, tlp, source="alienvault_otx", **extra):
 
 
 TECHNIQUE = ("Technique", {"mitre_id": "T1566"})
-# The links under test, of three campaigns: EMPLOYS_TECHNIQUE of a campaign is the one kind the sync's writer still
-# writes. Every other feed link is the link compiler's, and the writer drops its rows; so is every kind a package's claim
-# states, and a claim here is on a campaign's link (``_campaign_claim``).
+# The links under test, of three campaigns: the settler re-levels a feed link only when its kind is not one of the link
+# compiler's (``link_tlp.COMPILED_KINDS``), which are the kinds EdgeGuard writes, a package's claims included. So the
+# links here are of a kind no writer gives, and a claim is on a campaign's link (``_campaign_claim``).
 CAMP_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 CAMP2_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign2'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 CAMP3_TECH = f"(:Campaign:{LABEL} {{name: 'itcampaign3'}})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})"
 
 
 def _write(client, rows, levels=None):
-    """Write *rows* with the sync's writer, every one of them: it drops a row of a kind it does not write without
-    counting it as failed, and a test on a link that was never written proves nothing."""
+    """Store the links *rows* state, at the levels map of the graph or at *levels*."""
     param = levels.as_param() if levels is not None else client.read_link_levels().as_param()
-    written = client.create_misp_relationships_batch([dict(r) for r in rows], link_levels=param)
-    assert (int(written), written.failed, written.unknown_type) == (len(rows), 0, 0)
-    return written
+    assert store_links(client.driver, rows, param, LABEL) >= 1
 
 
 def _campaign_claim(ref_source, claim_id, tlp, event="31", campaign="itcampaign"):
     """A curated claim on a campaign's technique link, so that one link holds records, partner attributes and claims (a
-    package names no campaign; the links its claims do name are the link compiler's). Its confidence is below a record's
-    row: the writer gives a campaign's link the label of its strongest open assertion."""
+    package names no campaign; the links its claims do name are the link compiler's). Its confidence is below a
+    record's: the link takes the label of its strongest open assertion."""
     from source_registry import curated_label_for, format_source_ref
 
     shape = _row("EMPLOYS_TECHNIQUE", campaign, TECHNIQUE, None, event, tlp, source=ref_source)
@@ -389,7 +387,7 @@ def test_an_open_report_feed_row_without_a_ref_keeps_its_feed_when_a_record_turn
 ):
     # Build spec L1-4, 0.3: a report feed's row without a ref of its feed is an open F assertion (its attribute's
     # level). When the feed's only record on the link turns amber, the feed stays in ``sources``: that assertion still
-    # states the link openly, so no open fact is hidden and 17z1 passes. The settler, then the sync's writer.
+    # states the link openly, so no open fact is hidden and 17z1 passes.
     _reports(client, raw_driver)
     _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "alienvault_otx", [W])
     _write(
@@ -417,21 +415,6 @@ def test_an_open_report_feed_row_without_a_ref_keeps_its_feed_when_a_record_turn
         "white",
         None,
     )
-    assert_checks_pass(raw_driver, monkeypatch)
-    # The same through the sync's writer: a later row of the amber record moves its ref; the feed stays.
-    with raw_driver.session() as session:
-        session.run(f"MATCH {CAMP_TECH} DELETE r").consume()
-    _write(client, [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, None, "19", "white")])
-    _write(client, [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "11", "white")], link_tlp.EMPTY_LINK_LEVELS)
-    _write(client, [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "12", "amber")])
-    r = _one(raw_driver, CAMP_TECH)
-    assert (r["sources"], r["source_refs"], r["restricted_refs"], r.get("tlp")) == (
-        ["alienvault_otx"],
-        [],
-        [f"amber|{W}"],
-        None,
-    )
-    assert "19" in r["misp_event_ids"]
     assert_checks_pass(raw_driver, monkeypatch)
 
 
@@ -462,8 +445,8 @@ def test_a_record_that_turns_white_comes_back_and_a_second_settle_changes_nothin
     assert_checks_pass(raw_driver, monkeypatch)
 
 
-def test_a_provisional_amber_row_of_a_white_record_opens_at_the_settle(client, raw_driver, monkeypatch):
-    # L1-T5 after the settler: a row written amber (its pulse copy amber) whose report node is white ends open.
+def test_a_restricted_entry_of_a_white_record_opens_at_the_settle(client, raw_driver, monkeypatch):
+    # L1-T5: a link that holds the record as amber opens when the record's report node is white.
     _reports(client, raw_driver)
     _sourced_from(raw_driver, f"(x:Indicator:{LABEL})", "alienvault_otx", [W])
     _write(client, [_row("EMPLOYS_TECHNIQUE", None, TECHNIQUE, W, "11", "amber")])
@@ -636,8 +619,7 @@ def test_no_title_description_or_node_name_reaches_the_logs(client, raw_driver, 
         )
         _retag(client, raw_driver, "ThreatReport", WHITE, _we, _wt, "amber")
         _settle(client)
-    # A node of that name went through each writer: the campaign's link through the sync's writer and the settler, the
-    # malware's through the link compiler.
+    # A node of that name went through the settler (the campaign's link) and the link compiler (the malware's).
     marked = {}
     for label, rel_type in (("Campaign", "EMPLOYS_TECHNIQUE"), ("Malware", "IMPLEMENTS_TECHNIQUE")):
         pattern = f"(:{label}:{LABEL} {{name: '{MARKER_NAME}'}})-[r:{rel_type}]->(:Technique:{LABEL})"
@@ -985,8 +967,8 @@ def test_a_link_citing_open_records_only_is_not_judged_and_one_citing_an_amber_a
 
 
 def test_a_report_node_without_a_level_counts_as_amber(client, raw_driver, monkeypatch):
-    # 0.1: an unknown level counts as amber. A report node without ``tlp`` is in the levels map at amber, so the
-    # sync's writer keeps its ref out of the open lists and 17z2 counts it as not open.
+    # 0.1: an unknown level counts as amber. A report node without ``tlp`` is in the levels map at amber, so
+    # a link that names its ref in the open list fails 17z2.
     _reports(client, raw_driver)
     bare = "alienvault_otx:" + "e" * 24
     with raw_driver.session() as session:

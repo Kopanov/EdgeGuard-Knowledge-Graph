@@ -201,14 +201,15 @@ class TestSyncStampsFeedAndRecord:
         sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
         item = {"type": "indicator", "value": "1.2.3.4", "tag": "threatfox", "ioc_id": "77"}
         rows = [{"rel_type": "INDICATES"}, {"rel_type": "TARGETS", "source": "nvd"}]
-        out_item, out_rows = sync._with_provenance(item, rows)
+        out_item = sync._with_provenance(item, rows)
         assert out_item["source_refs"] == ["threatfox:77"]
-        assert out_rows[0]["source"] == "threatfox" and out_rows[0]["source_refs"] == ["threatfox:77"]
-        assert out_rows[1]["source"] == "nvd", "a row that already names its feed keeps it"
+        assert rows[0]["source"] == "threatfox" and rows[0]["source_refs"] == ["threatfox:77"]
+        assert rows[1]["source"] == "nvd", "a row that already names its feed keeps it"
 
     def test_unknown_tag_falls_back_to_misp(self):
         sync = MISPToNeo4jSync.__new__(MISPToNeo4jSync)
-        _, rows = sync._with_provenance({"type": "indicator", "value": "x"}, [{"rel_type": "TARGETS"}])
+        rows = [{"rel_type": "TARGETS"}]
+        sync._with_provenance({"type": "indicator", "value": "x"}, rows)
         assert rows[0]["source"] == "misp"
         assert "source_refs" not in rows[0]
 
@@ -238,63 +239,6 @@ class TestSyncStampsFeedAndRecord:
 
 # --------------------------------------------------------------------------- writers
 class TestWriters:
-    def test_batch_writer_accumulates_feed_refs_and_events_never_a_single_source_id(self):
-        client, calls = _client_with_fake_driver()
-        # The Campaign's technique row is the one kind the batch writer writes.
-        rows = [
-            {
-                "rel_type": "EMPLOYS_TECHNIQUE",
-                "from_type": "Campaign",
-                "from_key": {"name": "operation one"},
-                "to_type": "Technique",
-                "to_key": {"mitre_id": "T1059"},
-                "source": "otx",
-                "source_refs": ["alienvault_otx:P1"],
-                "misp_event_id": "9",
-                "match_type": "otx_pulse",
-            },
-            {
-                "rel_type": "EMPLOYS_TECHNIQUE",
-                "from_type": "Campaign",
-                "from_key": {"name": "operation two"},
-                "to_type": "Technique",
-                "to_key": {"mitre_id": "T1566"},
-                "match_type": "misp_attribute_tag",
-            },
-        ]
-        client.create_misp_relationships_batch(rows, source_id="misp")
-        assert calls, "the batch writer ran no query"
-        for query, _params in calls:
-            # 2026-11-29 (``link_tlp``): the row's assertion is split by level and the lists recomputed
-            # (``split_with``): they accumulate, open and restricted apart.
-            assert rp.row_candidates("row") in query
-            assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
-            assert "r.misp_event_ids = _n_events" in query
-            assert "r.source_id" not in query and "r.report_ids" not in query
-        sent = [row for _, params in calls for row in params.get("rows", [])]
-        assert any(r["source"] == "alienvault_otx" and r["source_refs"] == ["alienvault_otx:P1"] for r in sent), sent
-        assert any(r["source"] == "misp" and r["source_refs"] == [] for r in sent), (
-            "a row without a feed uses the batch's"
-        )
-
-    def test_batch_writer_canonicalises_the_feed_and_drops_source_id(self):
-        client, calls = _client_with_fake_driver()
-        row = {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "operation one"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "match_type": "otx_pulse",
-        }
-        client.create_misp_relationships_batch([row], source_id="otx")
-        client.create_misp_relationships_batch([row], source_id="cisa")
-        assert calls, "the batch writer ran no query"
-        for query, _params in calls:
-            assert "r.source_id" not in query
-        sent = [row for _, params in calls for row in params.get("rows", [])]
-        assert {r["source"] for r in sent} == {"alienvault_otx", "cisa_kev"}, sent
-
     def test_sourced_from_edge_keeps_per_source_events_and_records(self):
         client, calls = _client_with_fake_driver()
         client._upsert_sourced_relationship(

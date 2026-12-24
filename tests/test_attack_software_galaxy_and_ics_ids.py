@@ -305,7 +305,7 @@ class TestTheDeprecatedRuleIsUnchanged:
         assert attribute["value"] == "T0850 - Role Identification"
         assert mw.ATTACK_DEPRECATED_TAG in tags and "attack-domain:ics" in tags
         assert 'misp-galaxy:mitre-attack-pattern="Role Identification - T0850"' in tags
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), EVENT)
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), EVENT)
         assert (item["type"], item["mitre_id"], item["deprecated"]) == ("technique", "T0850", True)
 
     def test_blackenergy_3_reaches_the_node_with_its_id(self):
@@ -313,7 +313,7 @@ class TestTheDeprecatedRuleIsUnchanged:
         attribute = _writer(SOFTWARE).create_malware_attribute(copy.deepcopy(item))
         assert '"aid":"S1002"' in attribute["comment"].split("\n", 1)[0]
         assert _galaxy_tags(attribute) == [_clusters("BlackEnergy 3 - S1002")[SOFTWARE]["tag_name"]]
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), EVENT)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_stored(attribute), EVENT)
         assert (parsed["type"], parsed["mitre_id"], parsed["deprecated"]) == ("malware", "S1002", True)
         assert parsed["source_refs"] == ["mitre_attck:S1002"]
 
@@ -543,9 +543,9 @@ class TestTheSyncReadsTheSoftwareTagAsBefore:
         old = _stored(getattr(_writer(None), build)(_text_item(kind, attack_id)))
         assert _galaxy_tags(new) != _galaxy_tags(old)
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        new_item, new_rels = syncer.parse_attribute(copy.deepcopy(new), EVENT)
-        old_item, old_rels = syncer.parse_attribute(copy.deepcopy(old), EVENT)
-        assert new_item == old_item and new_rels == old_rels
+        new_item = syncer.parse_attribute(copy.deepcopy(new), EVENT)
+        old_item = syncer.parse_attribute(copy.deepcopy(old), EVENT)
+        assert new_item == old_item
         assert new_item["type"] == kind  # from the attribute's type and value, not from a galaxy tag
         # The names the tags give (read for indicator attributes only): ``mitre-malware="..."`` repeated the
         # community tag's name, ``mitre-software="..."`` is not read as a malware name (it holds tools too).

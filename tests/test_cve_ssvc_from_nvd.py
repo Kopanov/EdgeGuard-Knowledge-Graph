@@ -85,7 +85,7 @@ def _synced_item(item: dict) -> dict:
     )
     stored = copy.deepcopy(FIXTURES["misp"]["CVE-2025-0237"])  # a real NVD attribute of the hosted MISP
     stored.update(value=attribute["value"], comment=attribute["comment"])
-    parsed, _relationships = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(stored, EVENT)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(stored, EVENT)
     assert parsed["nvd_record"] is True
     return parsed
 

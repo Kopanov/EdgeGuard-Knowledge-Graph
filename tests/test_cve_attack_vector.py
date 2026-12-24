@@ -80,7 +80,7 @@ def _write(item: dict) -> dict:
 def _parse(attribute: dict) -> dict:
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     event = {"id": attribute.get("event_id"), "info": (attribute.get("_event") or {}).get("info", ""), "Tag": []}
-    item, _ = syncer.parse_attribute({k: v for k, v in attribute.items() if k != "_event"}, event)
+    item = syncer.parse_attribute({k: v for k, v in attribute.items() if k != "_event"}, event)
     assert item is not None
     return item
 

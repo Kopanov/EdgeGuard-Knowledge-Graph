@@ -79,7 +79,7 @@ def _attr(
 
 
 def _parse(attr: dict, event: dict = EVENT) -> dict:
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
     assert item is not None
     return item
 
@@ -445,7 +445,6 @@ def _written(path: str, attributes: list, monkeypatch) -> list:
     rows: list = []
     neo4j.merge_indicators_batch.side_effect = lambda items, source_id: (rows.extend(items), (len(items), 0))[1]
     sync = MISPToNeo4jSync(neo4j_client=neo4j)
-    sync._create_relationships = lambda rels, source_id: 0
     getattr(sync, path)("157", EVENT, attributes)
     return rows
 

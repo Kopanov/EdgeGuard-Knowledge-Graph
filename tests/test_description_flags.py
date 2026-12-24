@@ -94,7 +94,7 @@ def _cve_item(cve_id: str) -> Dict[str, Any]:
     collector.tag = collector.source_name = "nvd"
     attribute = WRITER.create_vulnerability_attribute(dict(collector._vulnerability_item(record)))
     attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, cve_id)), event_id="601", timestamp="1")
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         attribute, {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []}
     )
     return item
@@ -113,7 +113,7 @@ def _technique(attack_id: str) -> Tuple[Dict[str, Any], str]:
     )
     attribute = WRITER.create_technique_attribute(copy.deepcopy(item))
     attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, attack_id)), event_id="602", timestamp="1")
-    synced, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    synced = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         attribute, {"id": "602", "info": "EdgeGuard-mitre_attck-2026-11-07", "Tag": []}
     )
     return synced, raw

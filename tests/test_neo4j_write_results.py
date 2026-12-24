@@ -81,16 +81,6 @@ def _indicators(n: int = 3):
     ]
 
 
-def _relationships():
-    """Two campaign EMPLOYS_TECHNIQUE rows, the one kind of link the batch writer writes."""
-    return [
-        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation one"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "misp_attribute_tag"},
-        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation two"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1566"}, "match_type": "misp_attribute_tag"},
-    ]  # fmt: skip
-
-
 # ``merge_cve``'s sub-writes: a substring of each statement, and a call that runs it alone.
 CVSS_MERGE = "MERGE (n:CVSSv31"
 NVD_DATA_REPLACE = "AS nvd_only"
@@ -378,7 +368,7 @@ class TestCveSubWrites:
         server, client = bolt()
         sync = rm.MISPToNeo4jSync(neo4j_client=client)
         with caplog.at_level(logging.WARNING):
-            item, _ = sync.parse_attribute(attribute, {"id": 5, "info": "EdgeGuard-nvd-2026-10-13", "Tag": []})
+            item = sync.parse_attribute(attribute, {"id": 5, "info": "EdgeGuard-nvd-2026-10-13", "Tag": []})
             assert (item["tag"], item["nvd_record"], item["cvss_v31_data"]) == ("nvd", True, None)
             assert sync._sync_to_neo4j_chunk([item]) == (1, 0)
         messages = [r.getMessage() for r in caplog.records]
@@ -428,7 +418,7 @@ class TestCveSubWrites:
         server, client = bolt()
         sync = rm.MISPToNeo4jSync(neo4j_client=client)
         with caplog.at_level(logging.WARNING):
-            item, _ = sync.parse_attribute(attribute, {"id": 5, "info": "EdgeGuard-nvd-2026-10-13", "Tag": []})
+            item = sync.parse_attribute(attribute, {"id": 5, "info": "EdgeGuard-nvd-2026-10-13", "Tag": []})
             assert item["cvss_v31_data"] is None
             assert "impact_score" not in item["cvss_v30_data"] and item["cvss_v30_data"]["base_score"] == 7.5
             assert (item["cvss_score"], item["cvss_version"]) == (7.5, "3.0")
@@ -451,34 +441,6 @@ class TestCveSubWrites:
 
         sent = [f for params in server.parameters for f in floats(params)]
         assert 7.5 in sent and all(math.isfinite(f) for f in sent)
-
-
-class TestRelationshipGroups:
-    """``create_misp_relationships_batch``: its one group's error is retried or counted. 2026-12-23: the sector groups,
-    which shared its session, are gone (the link compiler writes those links)."""
-
-    def test_a_deadlock_is_retried(self, bolt):
-        server, client = bolt(fail(GROUP, DEADLOCK))
-        result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed) == (2, 0)
-        assert count(server.runs, GROUP) == 2
-        assert count(server.committed, GROUP) == 1
-
-    def test_a_terminal_error_fails_the_rows_of_the_group(self, bolt, caplog):
-        server, client = bolt(fail(GROUP, TYPE_ERROR))
-        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
-            result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed, result.created) == (0, 2, 0)
-        assert (count(server.runs, GROUP), count(server.committed, GROUP)) == (1, 0), "not sent again"
-        (line,) = [r.getMessage() for r in caplog.records if "[BATCH-PERMANENT-FAILURE]" in r.getMessage()]
-        assert "EMPLOYS_TECHNIQUE_campaign (2 rows)" in line
-
-    def test_created_is_read_from_the_counters(self, bolt):
-        """2026-11-02: the fake server reports one relationship created per statement, so the group's two rows created
-        1; the ``int`` value stays the rows written."""
-        _server, client = bolt()
-        result = client.create_misp_relationships_batch(_relationships(), source_id="alienvault_otx")
-        assert (int(result), result.failed, result.created) == (2, 0, 1)
 
 
 class TestOtherWrites:

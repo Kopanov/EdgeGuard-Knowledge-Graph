@@ -72,7 +72,7 @@ def _nvd_items() -> List[Dict[str, Any]]:
     for item in items:
         attribute = writer.create_vulnerability_attribute(item)
         attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, item["cve_id"])), event_id="501", timestamp="1")
-        parsed.append(syncer.parse_attribute(attribute, event)[0])
+        parsed.append(syncer.parse_attribute(attribute, event))
     return parsed
 
 
@@ -87,7 +87,7 @@ def _hosted_items() -> List[Dict[str, Any]]:
     ):
         for attribute in json.loads(path.read_text())["misp"].values():
             event = attribute.get("_event") or {}
-            item, _ = syncer.parse_attribute(
+            item = syncer.parse_attribute(
                 {k: v for k, v in attribute.items() if k != "_event"},
                 {"id": attribute.get("event_id"), "info": event.get("info", ""), "Tag": []},
             )
@@ -119,13 +119,13 @@ def _source_text_items() -> List[Dict[str, Any]]:
         attribute = writer.create_vulnerability_attribute(dict(item))
         attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, event["id"] + item["cve_id"])), event_id=event["id"])
         attribute["timestamp"] = "1"
-        items.append(syncer.parse_attribute(attribute, event)[0])
+        items.append(syncer.parse_attribute(attribute, event))
     for row in live["attributes"]:
         attribute = dict(row["attribute"])
         if attribute.get("type") != "vulnerability":
             continue
         event = attribute.pop("Event")
-        items.append(syncer.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})[0])
+        items.append(syncer.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []}))
     return items
 
 
@@ -978,7 +978,7 @@ class TestTheRunSummaryReportsFallbacks:
             "attack_values_skipped": 1,
             "events_paged_incomplete": 1,
             "placeholder_rejections": 2,
-            "relationships_failed": 3,
+            "curated_facts_failed": 3,
             "feed_facts_dropped": {"threatfox|ports|type": 2},
         }
         with caplog.at_level(logging.INFO):
@@ -999,6 +999,7 @@ class TestTheRunSummaryReportsFallbacks:
             "[MERGE-PLACEHOLDER-REJECTED]",
             "[MERGE-RETURNED-FALSE]",
             "[MERGE-REJECT]",
+            "[CURATED-FACTS]",
             "[BATCH-PERMANENT-FAILURE]",
             "[CVE-BATCH-FALLBACK]",
             "[FEED-FACT]",
@@ -1039,9 +1040,15 @@ class TestTheRunSummaryReportsFallbacks:
                 "f7dd6a36-0ff7-4e8f-97c6-31b5d4672cac); MISP keeps them"
             )
         ]
+        lines["CURATED-FACTS"] = [
+            log_line(
+                "[CURATED-FACTS] the facts of 3 of 40 curated attribute(s) were not written (permanent batch failures); the run fails",
+                "warning",
+            )
+        ]
         lines["BATCH-PERMANENT-FAILURE"] = [
             log_line(
-                "[BATCH-PERMANENT-FAILURE] MISP relationship batch INDICATES (3 rows) — non-retryable TypeError: example",
+                "[BATCH-PERMANENT-FAILURE] label=Indicator source=threatfox batch_len=3 — non-retryable error TypeError: example",
                 "error",
                 "neo4j_client",
             )

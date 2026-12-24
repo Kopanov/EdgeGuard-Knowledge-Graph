@@ -935,7 +935,7 @@ def _write(
     # A claim names a node and never creates it: the curated attributes come after the nodes' own.
     for uuid in sorted(attrs, key=lambda u: inputs.attrs[u].kind.startswith("cur_")):
         attr = inputs.attrs[uuid]
-        item, _rows = sync.parse_attribute(attr.misp(), _event(attr))
+        item = sync.parse_attribute(attr.misp(), _event(attr))
         assert item is not None, attr.kind
         sync.sync_to_neo4j(rm._dedupe_parsed_items([item]))
     _label_all(driver)
@@ -2958,7 +2958,7 @@ def test_the_sync_s_fold_skips_an_entry_not_of_the_form(client, raw_driver, monk
     _set_entries(raw_driver, "Indicator", "value", DOMAINS[0], "alienvault_otx", [bad])
     attrs = [_add(inputs, "otx_ind", d, "white", {"pulse_id": p2}) for d in DOMAINS[:3]]
     sync = _sync(client)
-    items = [sync.parse_attribute(a.misp(), _event(a))[0] for a in attrs]
+    items = [sync.parse_attribute(a.misp(), _event(a)) for a in attrs]
     with caplog.at_level(logging.ERROR):
         sync.sync_to_neo4j(rm._dedupe_parsed_items(items))
     _label_all(raw_driver)

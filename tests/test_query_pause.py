@@ -185,17 +185,13 @@ def test_enrichment_jobs_uses_query_pause_in_hot_paths():
 
 def test_neo4j_client_batch_uses_query_pause_not_sleep_one():
     """neo4j_client.py: the 10 ``time.sleep(1)`` sites in the
-    create_misp_relationships_batch ``_run_rows`` block must be
-    replaced. At baseline scale (~880 chunks) this was ~2.7 hours
+    former batch link writer were replaced; none may come back. At baseline scale (~880 chunks) this was ~2.7 hours
     of pure idle time."""
     path = os.path.join(_SRC, "neo4j_client.py")
     with open(path) as fh:
         src = _code_only(fh.read())
-    # The pattern was specifically inside the rels batch — search for it
-    # with the indentation that bounds it to that function.
     assert "                time.sleep(1)" not in src, (
-        "neo4j_client.py create_misp_relationships_batch must use query_pause() — "
-        "10 hardcoded time.sleep(1) sites burned ~2.7h per baseline"
+        "neo4j_client.py must use query_pause() — 10 hardcoded time.sleep(1) sites burned ~2.7h per baseline"
     )
 
 

@@ -302,31 +302,14 @@ class TestFragments:
 
     def _all(self):
         return [
-            rp.split_with(
-                rp.row_candidates("row"), "r", "row, i, m", replace_feeds=["alienvault_otx"], drop_events="$x"
-            ),
-            rp.split_prov_set("r"),
-            rp.attribute_tlp_set("r"),
-            rp.open_view_set(
-                "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("created_at",)
-            ),
-            rp.link_tlp_set("r", self.KIND, "i", "m"),
-            rp.link_tlp_set("r"),
-            rp.per_row("row, i, m", "MERGE (i)-[r:INDICATES]->(m)"),
+            rp.link_tlp_expr("r", self.KIND, "i", "m"),
+            rp.link_tlp_expr("r"),
             link_tlp.stated_pair_match(self.KIND, "i", "m", ref_prefix="alienvault_otx:"),
         ]
 
     def test_no_single_quote(self):
         for fragment in self._all():
             assert "'" not in fragment, fragment[:120]
-
-    def test_the_split_binds_what_the_set_items_read(self):
-        split = rp.split_with(rp.row_candidates("row"), "r", "row, i, m")
-        for fragment in (rp.split_prov_set("r"), rp.attribute_tlp_set("r")):
-            names = re.findall(r"\b(_n_\w+|_open_\w+)\b", fragment)
-            assert names
-            for name in names:
-                assert f"AS {name}" in split, name
 
     def test_the_join_runs_only_for_a_stating_kind_inside_a_case(self):
         joined = rp.link_tlp_expr("r", self.KIND, "i", "m")
@@ -348,37 +331,6 @@ class TestFragments:
         with pytest.raises(ValueError):
             link_tlp.stated_pair_match(("TARGETS", "Indicator", "Sector"), "i", "s")
 
-    def test_replace_feeds_drops_the_feeds_r_part_only(self):
-        # 2026-11-30 (L2): only the refs and the entries keyed by a ref of a replaced feed go; an entry keyed by the
-        # feed alone (an F assertion without a ref, "amber|alienvault_otx") stays.
-        split = rp.split_with("c", "r", "x", replace_feeds=["alienvault_otx"])
-        assert 'NOT (_sw_x CONTAINS ":" AND split(_sw_x, ":")[0] IN ["alienvault_otx"])' in split
-        assert rp.split_with("c", "r", "x") == rp.split_with("c", "r", "x", restricted_events_follow_entries=False)
-
-    def test_restricted_events_follow_entries(self):
-        # Without it a link left with no restricted entry moves its stored restricted events to the open list; with
-        # it they go with the dropped entries.
-        moved = rp.split_with("c", "r", "x")
-        follow = rp.split_with("c", "r", "x", restricted_events_follow_entries=True)
-
-        def none_restricted(split: str) -> str:
-            case = split.split("AS _n_events")[0].split("CASE WHEN size(_n_sources) = 0 THEN [] ")[1]
-            assert case.startswith("WHEN size(_n_entries) = 0 THEN ")
-            return case.split(" ELSE ")[0]
-
-        assert "_sw_ev_old + _sw_open_ev + _sw_rev_old + _sw_restricted_ev" in none_restricted(moved)
-        assert "_sw_ev_old + _sw_open_ev + _sw_restricted_ev" in none_restricted(follow)
-        assert "_sw_rev_old" not in none_restricted(follow)
-        assert moved.split("AS _n_events")[1] == follow.split("AS _n_events")[1]
-
-    def test_open_view_modes(self):
-        with pytest.raises(ValueError):
-            rp.open_view_set("r", "x", "1", "most")
-        create = rp.open_view_set("r", "row.match_type", "row.confidence", "create")
-        assert "(NOT _was_open AND _old_match_type IS NULL)" in create
-        explicit = rp.open_view_set("r", '"cve_tag"', "1.0", "max", label_mode="explicit")
-        assert explicit.startswith('r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("cve_tag"')
-
 
 class TestInheritedRestricted:
     def test_aggregated_unions_the_restricted_lists(self):
@@ -389,16 +341,6 @@ class TestInheritedRestricted:
 
 
 # --------------------------------------------------------------------------- L1-T15: every template's SET
-_SYNC_ROWS = [
-    {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": t,
-        "from_key": k,
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1"},
-    }
-    for t, k in (("Campaign", {"name": "c"}),)
-]
 # The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
 # for them.
 _COMPILED_ROWS = (
@@ -525,64 +467,6 @@ _COMPILED_ROWS = (
         for key in ({"cve_id": "CVE-2024-0001"},)
     ]
 )
-_WRITTEN = (
-    "sources",
-    "source_refs",
-    "misp_event_ids",
-    "restricted_refs",
-    "restricted_event_ids",
-    "claim_tlps",
-    "attribute_tlp",
-    "tlp",
-)
-
-
-def _capture(rows, **kw):
-    client = neo4j_client.Neo4jClient.__new__(neo4j_client.Neo4jClient)
-    client.driver = MagicMock()
-    captured = []
-
-    def run(query, rows=None, link_levels=None, timeout=None, **extra):
-        captured.append((query, rows, link_levels))
-        result = MagicMock()
-        result.single.return_value = {"matched": len(rows or [])}
-        return result
-
-    client.driver.session.return_value.__enter__.return_value.run.side_effect = run
-    client._connection_healthy = True
-    written = client.create_misp_relationships_batch([dict(r, confidence=0.6, match_type="x") for r in rows], **kw)
-    return written, captured
-
-
-class TestEveryTemplateWritesTheLevels:
-    def test_every_feed_template(self):
-        written, captured = _capture(_SYNC_ROWS, link_levels={"alienvault_otx:p": "amber"})
-        assert written.failed == 0
-        # 2026-12-23: 1 statement (a campaign's technique); every other link is the link compiler's
-        assert len(captured) == 1
-        for query, rows, levels in captured:
-            assert levels == {"alienvault_otx:p": "amber"}
-            assert "CALL (row, " in query, "each row's write runs in its own subquery"
-            for prop in _WRITTEN:
-                assert re.search(rf"\br\.{prop} = ", query), (prop, query[:120])
-            assert all(row["kind"] in ("R", "F") and row["tlp"] in KNOWN for row in rows)
-
-    def test_the_compiled_kinds_have_no_template(self):
-        """2026-12-19 (S2c, build spec S2-6): a row of a kind the link compiler writes reaches no statement; it is
-        counted as a type no group writes."""
-        written, captured = _capture(_COMPILED_ROWS, link_levels={})
-        assert captured == []
-        assert len(_COMPILED_ROWS) == len(link_tlp.COMPILED_KINDS)
-        assert written.unknown_type == len(_COMPILED_ROWS) and written.failed == 0
-
-    def test_a_row_without_a_level_is_at_the_default_and_an_unknown_one_amber(self, monkeypatch):
-        rows = [dict(_SYNC_ROWS[0], source="threatfox", source_refs=["threatfox:1"])]
-        _, captured = _capture(rows)
-        assert captured[0][1][0]["tlp"] == "white" and captured[0][1][0]["kind"] == "F"
-        _, captured = _capture([dict(rows[0], tlp="tlp:ex")])
-        assert captured[0][1][0]["tlp"] == "amber"
-        _, captured = _capture([dict(rows[0], source="alienvault_otx", source_refs=["alienvault_otx:p"], tlp="GREEN")])
-        assert (captured[0][1][0]["tlp"], captured[0][1][0]["kind"]) == ("green", "R")
 
 
 # --------------------------------------------------------------------------- L1-4: the sync's row levels
@@ -592,79 +476,40 @@ def _sync():
     return sync
 
 
-class TestRowLevels:
-    def test_an_r_row_takes_the_most_restrictive_of_item_event_and_report_row(self):
+class TestTheFactsOfARow:
+    def test_a_stated_link_of_a_report_feed_without_a_record_is_counted(self):
         sync = _sync()
-        rel = {"source": "alienvault_otx", "source_refs": ["alienvault_otx:p1"]}
-        sync._link_row_level(rel, ["white"], ["tlp:white"], [])
-        assert (rel["kind"], rel["tlp"]) == ("R", "white")
-        rel = {"source": "alienvault_otx", "source_refs": ["alienvault_otx:p1"]}
-        sync._link_row_level(rel, ["white"], [], ["tlp:green"])
-        assert rel["tlp"] == "green", "the event's tag"
-        sync._report_levels_seen = {"alienvault_otx:p1": "amber"}
-        rel = {"source": "alienvault_otx", "source_refs": ["alienvault_otx:p1"]}
-        sync._link_row_level(rel, ["white"], [], [])
-        assert rel["tlp"] == "amber", "the report row this run has read"
-        rel = {"source": "alienvault_otx", "source_refs": ["alienvault_otx:p2"]}
-        sync._link_row_level(rel, ["red"], [], [])
-        assert rel["tlp"] == "red", "the item's level after the copy gate"
+        rows = [
+            {"source": "alienvault_otx", "source_refs": []},
+            {"source": "cisa_ics", "source_refs": ["threatfox:1"]},  # a record of another feed is none of its own
+            {"source": "alienvault_otx", "source_refs": ["alienvault_otx:p1"]},
+            {"source": "threatfox"},
+        ]
+        sync._count_report_rows_without_ref(rows)
+        assert sync.stats == {"link_rows_report_feed_without_ref": 2}
+        sync._count_report_rows_without_ref(rows[2:])
+        assert sync.stats == {"link_rows_report_feed_without_ref": 2}
 
-    def test_an_f_row_takes_the_attribute_and_event_tags_else_the_default(self):
-        sync = _sync()
-        rel = {"source": "threatfox", "source_refs": ["threatfox:1"]}
-        sync._link_row_level(rel, ["white"], ["tlp:white"], ["tlp:amber"])
-        assert (rel["kind"], rel["tlp"]) == ("F", "amber")
-        rel = {"source": "misp"}
-        sync._link_row_level(rel, ["white"], [], [])
-        assert rel["tlp"] == "white", "EDGEGUARD_DEFAULT_TLP"
-        rel = {"source": "misp"}
-        sync._link_row_level(rel, ["white"], ["tlp:bogus"], [])
-        assert rel["tlp"] == "amber", "a tlp: tag of no known level counts as amber"
-        # Built without the attribute's tags: the item's level stands for them.
-        rel = {"source": "misp"}
-        sync._link_row_level(rel, ["green"], None, ["tlp:white"])
-        assert rel["tlp"] == "green"
+    @pytest.mark.parametrize(
+        "tlp, level", [("AMBER", "amber"), ("white", "white"), (None, "amber"), ("bogus", "amber")]
+    )
+    def test_a_curated_claim_keeps_its_level_and_one_without_a_level_is_amber(self, tlp, level):
+        import run_misp_to_neo4j as rm
 
-    def test_a_report_feed_row_without_a_ref_is_f_and_counted(self):
-        sync = _sync()
-        rel = {"source": "alienvault_otx", "source_refs": []}
-        sync._link_row_level(rel, ["white"], [], [])
-        assert (rel["kind"], rel["tlp"]) == ("F", "white")
-        assert sync.stats["link_rows_report_feed_without_ref"] == 1
-
-    def test_a_row_that_states_its_level_keeps_it_and_a_curated_row_is_c(self):
-        sync = _sync()
-        rel = {"source": "coreideas", "source_refs": ["coreideas:c1"], "kind": "C", "tlp": "AMBER"}
-        sync._link_row_level(rel, ["white"], [], ["tlp:red"])
-        assert (rel["kind"], rel["tlp"]) == ("C", "amber")
-
-    def test_the_parsed_rows_carry_their_level(self):
-        sync = _sync()
-        attr = {
-            "type": "text",
-            "value": "emotet",
-            "uuid": "11111111-1111-1111-1111-111111111111",
-            "Tag": [{"name": "source:misp"}, {"name": "tlp:green"}],
+        item = {"type": "malware", "name": "Emotet", "misp_attribute_id": "11111111-1111-4111-8111-111111111111"}
+        claim = {
+            "rel_type": "ATTRIBUTED_TO",
+            "to_type": "ThreatActor",
+            "to_key": {"name": "ta542"},
+            "source": "coreideas",
+            "source_refs": ["coreideas:c1"],
+            "misp_event_id": "7",
+            "kind": "C",
+            "tlp": tlp,
         }
-        item = {"type": "malware", "name": "emotet", "tag": "misp", "tlp": "green"}
-        rows = [{"rel_type": "ATTRIBUTED_TO", "match_type": "misp_attribute_tag"}]
-        _, out = sync._with_provenance(item, rows, attr["Tag"], {"Tag": [{"name": "tlp:white"}]})
-        assert (out[0]["kind"], out[0]["tlp"]) == ("F", "green")
-
-    def test_the_report_rows_read_this_run_give_their_level(self):
-        sync = _sync()
-        row = report_records.ReportRow("u", "1", "7", 1, False, None, ["tlp:amber"])
-        read = report_records.ContentRead(1, None, "v1", {"record_ref": "alienvault_otx:p1", "tlp": "white"})
-        sync._note_report_levels((row,), (read,), ["tlp:white"])
-        assert sync._report_levels_seen == {"alienvault_otx:p1": "amber"}
-        green = report_records.ContentRead(1, None, "v1", {"record_ref": "alienvault_otx:p1", "tlp": "green"})
-        sync._note_report_levels((row._replace(tags=None),), (green,), [])
-        assert sync._report_levels_seen == {"alienvault_otx:p1": "amber"}, "only tightens"
-        deleted = row._replace(deleted=True)
-        sync._note_report_levels(
-            (deleted,), (read._replace(record={"record_ref": "alienvault_otx:p9", "tlp": "red"}),), []
-        )
-        assert "alienvault_otx:p9" not in sync._report_levels_seen
+        out = rm._curated_claim_facts(item, [claim])
+        assert out["subject"] == ["Malware", "name", "emotet"]
+        assert [(f["k"], f["q"], f["l"]) for f in out["facts"]] == [("ta542", "C", level)]
 
 
 def _partner_attribute(value, tags, uuid="22222222-2222-4222-8222-000000000001", attr_type="domain"):
@@ -699,14 +544,14 @@ class TestTheItemFLevel:
     def test_a_partner_item_carries_the_most_restrictive_tag_of_its_attribute_and_event(
         self, attr_tags, event_tags, node, f_level
     ):
-        item, _rows = _sync().parse_attribute(_partner_attribute("p.it.example", attr_tags), _event(*event_tags))
+        item = _sync().parse_attribute(_partner_attribute("p.it.example", attr_tags), _event(*event_tags))
         assert item["tag"] == "misp" and item["tlp"] == node
         assert item[link_tlp.F_TLP_KEY] == f_level
         assert neo4j_client._sourced_tlp_param(item.get(link_tlp.F_TLP_KEY) or item.get("tlp")) == f_level
 
     def test_an_item_without_a_level_sets_none(self):
         item = {"type": "malware", "name": "emotet", "tag": "coreideas", "tlp": ""}
-        out, _ = _sync()._with_provenance(item, [], [{"name": "tlp:amber"}], _event("tlp:red"))
+        out = _sync()._with_provenance(item, [], [{"name": "tlp:amber"}], _event("tlp:red"))
         assert link_tlp.F_TLP_KEY not in out
 
     def test_copies_of_one_value_in_one_event_fold_their_f_level(self):
@@ -714,14 +559,14 @@ class TestTheItemFLevel:
 
         sync = _sync()
         event = _event()
-        white, _ = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
-        amber, _ = sync.parse_attribute(
+        white = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
+        amber = sync.parse_attribute(
             _partner_attribute("dup.it.example", ["tlp:amber"], uuid="22222222-2222-4222-8222-000000000002"), event
         )
         (kept,) = _dedupe_parsed_items([white, amber])
         assert (kept["tlp"], kept[link_tlp.F_TLP_KEY]) == ("white", "amber"), "the node keeps its rule"
         # A copy of another source does not fold into this source's level.
-        white, _ = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
+        white = sync.parse_attribute(_partner_attribute("dup.it.example", ["tlp:white"]), event)
         (kept,) = _dedupe_parsed_items([white, dict(amber, tag="threatfox")])
         assert kept[link_tlp.F_TLP_KEY] == "white"
 
@@ -732,9 +577,9 @@ class TestTheItemFLevel:
     def test_the_record_and_the_sector_fact_take_the_f_level(self, attr_tags, event_tags, level):
         """The link compiler reads a sector link's level from them (2026-12-23)."""
         attribute = _partner_attribute("z.it.example", [*attr_tags, "target-sector:healthcare"])
-        item, rows = _sync().parse_attribute(attribute, _event(*event_tags))
+        item = _sync().parse_attribute(attribute, _event(*event_tags))
         (record,) = item["records"]
-        assert rows == [] and (record["z"], record["l"]) == (["healthcare"], level)
+        assert (record["z"], record["l"]) == (["healthcare"], level)
         assert [(f["k"], f["q"], f["l"]) for f in item["facts"] if f["t"] == "TARGETS"] == [("healthcare", "F", level)]
 
     def test_raw_data_never_holds_the_f_level(self):
@@ -746,25 +591,7 @@ class TestTheItemFLevel:
         assert row["edge"]["tlp"] == "amber"
 
 
-class TestLevelsMapAtTheSyncStart:
-    def test_a_failed_read_counts_an_error_and_gives_the_empty_map(self, caplog):
-        sync = _sync()
-        sync.neo4j.read_link_levels.side_effect = RuntimeError("boom")
-        assert sync._read_link_levels() == link_tlp.EMPTY_LINK_LEVELS
-        assert sync.stats["link_tlp_errors"] == 1
-        assert "[LINK-TLP-FAILED] stage=levels RuntimeError" in caplog.text
-        assert "boom" not in caplog.text
-
-    def test_the_map_reaches_every_chunk(self):
-        sync = _sync()
-        sync._link_levels = link_tlp.LinkLevels(
-            {"alienvault_otx:a": "amber"}, {"alienvault_otx": ["alienvault_otx:x"]}, ()
-        )
-        sync.neo4j.create_misp_relationships_batch.return_value = neo4j_client.RelationshipBatchResult(1)
-        sync._create_relationships([{"rel_type": "TARGETS"}], "misp")
-        kwargs = sync.neo4j.create_misp_relationships_batch.call_args.kwargs
-        assert kwargs["link_levels"] == {"alienvault_otx:a": "amber", "alienvault_otx:x": "amber"}
-
+class TestReportPhaseStats:
     def test_the_stats_hold_the_new_counters(self):
         from run_misp_to_neo4j import _report_phase_stats
 
@@ -814,9 +641,9 @@ class TestAFailedLevelsReadFailsTheRun:
             lambda event_id: {"id": event_id, "info": "x", "Attribute": [{"value": "CVE-2026-00001"}]},
         )
         monkeypatch.setattr(
-            sync, "parse_attribute", lambda attr, event: ({"type": "vulnerability", "cve_id": attr["value"]}, [])
+            sync, "parse_attribute", lambda attr, event: {"type": "vulnerability", "cve_id": attr["value"]}
         )
-        monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
+        monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0))
         try:
             return sync, sync.run(incremental=False, since=since)
         finally:
@@ -827,17 +654,17 @@ class TestAFailedLevelsReadFailsTheRun:
             raise RuntimeError("down")
 
         sync, ok = self._run(monkeypatch, fail)
-        # The read at the start of the run and the settler's read after the report phase both fail; 2026-12-19
-        # (S2c): the compiled kinds' touched read then fails too (the same client gave no run start), closing nothing.
-        assert ok is False and sync.stats["link_tlp_errors"] == 3
-        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 2
+        # The settler's read after the report phase fails; 2026-12-19 (S2c): the compiled kinds' touched read then fails
+        # too (the same client gave no run start), closing nothing.
+        assert ok is False and sync.stats["link_tlp_errors"] == 2
+        assert caplog.text.count("[LINK-TLP-FAILED] stage=levels RuntimeError") == 1
         assert caplog.text.count("[LINK-TLP-FAILED] stage=touched ValueError") == 1
         assert "feed-link level step(s) failed" in (sync._last_sync_failure_reason or "")
 
     def test_a_good_read_reaches_the_run(self, monkeypatch):
         levels = link_tlp.LinkLevels({"alienvault_otx:a": "amber"}, {}, ())
         sync, ok = self._run(monkeypatch, lambda: levels)
-        assert ok is True and sync._link_levels is levels and sync.stats["link_tlp_errors"] == 0
+        assert ok is True and sync.stats["link_tlp_errors"] == 0
 
 
 # --------------------------------------------------------------------------- L1-6: the settler's statements
@@ -1313,9 +1140,10 @@ class TestLinkTlpMetrics:
         monkeypatch.setattr(run_misp_to_neo4j, "record_sync_report_records", lambda *a, **k: None)
         monkeypatch.setattr(run_misp_to_neo4j, "record_sync_link_tlp", lambda *a, **k: seen.append((a, k)))
         sync = _settler_sync(_SettlerDouble(TestSettlerRun.LEVELS, changed=["alienvault_otx:a"]))
-        # Report-feed rows without a ref of their feed, counted while the rows were built (``_link_row_level``).
+        # Report-feed rows without a ref of their feed, counted while the rows were built
+        # (``_count_report_rows_without_ref``).
         for _ in range(3):
-            sync._link_row_level({"source": "alienvault_otx", "source_refs": []}, ["white"], None, [])
+            sync._count_report_rows_without_ref([{"source": "alienvault_otx", "source_refs": []}])
         with caplog.at_level("INFO"):
             sync._settle_link_tlp()
         assert "; 3 report-feed row(s) without a ref (attribute level)" in caplog.text
@@ -1439,7 +1267,7 @@ class TestTheDocsAndTheReviewRule:
         rule = text.split(heading, 1)[1].split("\n### ", 1)[0]
         for term in (
             "`sources`, `source_refs` or `misp_event_ids`",  # a non-open record's ref or event in the open lists
-            "`split_prov_set` and `link_tlp_set`",  # a feed-link writer that does not use them
+            "the sync states facts and writes no link",  # a writer beside the compiler, the campaign job and the settler
             "a second table of TLP ranks or of open levels",
             "a title, a description, a stated value or the name of a node whose `tlp` is not open",
         ):
@@ -1467,18 +1295,17 @@ class TestTheDocsAndTheReviewRule:
             assert name in checklist, name
 
     def test_the_api_docs_state_which_links_carry_a_level(self):
-        # The API gate's docs read a link's `tlp`: they state L1's level of a link (the least level of its assertions
-        # on the links the sync writes, none of their own yet on the links the build derives) and the merge rule of a
-        # collapsed link built from records, not a curated claim's level on the link.
+        # The API gate's docs read a link's `tlp`: they state the level of a link the link compiler writes (the least
+        # level of its assertions) and the merge rule of a collapsed link built from records, not a curated claim's
+        # level on the link.
         for path in ("docs/TECHNICAL_SPEC.md", "docs/RESILMESH_INTEROPERABILITY.md"):
             text = " ".join(_main_text(path).split())
-            assert (
-                "a link the sync writes from feed records carries the least level of its assertions" in text.lower()
-            ), path
+            stated = "a link the link compiler writes from feed records carries the least level of its assertions"
+            assert stated in text.lower(), path
             # 2026-12-23: the link compiler's kinds, each named by its type, keep the split; no build step writes a link
             # without a level any more.
             assert "remaining links the relationship build derives" not in text, path
-            (compiled,) = re.findall(r"So do the links of the link compiler's kinds \((.*?)\)\.", text)
+            (compiled,) = re.findall(r"Its kinds are (`ATTRIBUTED_TO` from a Malware, .*?)\. ", text)
             for rel_type, _start, _end in link_tlp.COMPILED_KINDS:
                 assert f"`{rel_type}`" in compiled, (path, rel_type)
             assert "build steps 5, 5b, 6 and 6b" not in text, path

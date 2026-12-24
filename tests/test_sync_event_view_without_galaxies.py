@@ -168,9 +168,7 @@ def test_the_parameter_is_a_named_parameter_of_the_view_path():
 def _processing_syncer(answers: Dict[str, Any]) -> MISPToNeo4jSync:
     syncer = _syncer(answers)
     syncer.written: List[Dict[str, Any]] = []
-    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer._create_relationships = lambda rels, source: 0
-    syncer._count_relationship_writes = lambda written: None
+    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0))[1]
     return syncer
 
 
@@ -178,10 +176,10 @@ def test_the_sync_writes_the_same_items_from_both_views(pymisp_double):
     """Through ``_process_single_event`` (the sync's caller): the view without clusters, and the view with them
     read through the fallback, give the same items. No reader of the sync takes anything from ``Galaxy``."""
     bare = _processing_syncer({VIEW: Response(200, WITHOUT_GALAXIES)})
-    assert bare._process_single_event(EVENT_ID, INFO, 2) == (2, 0, 0)
+    assert bare._process_single_event(EVENT_ID, INFO, 2) == (2, 0)
     assert pymisp_double.calls == []
     full = _processing_syncer({VIEW: Response(400, {"message": "error"})})
-    assert full._process_single_event(EVENT_ID, INFO, 2) == (2, 0, 0)
+    assert full._process_single_event(EVENT_ID, INFO, 2) == (2, 0)
     assert pymisp_double.calls == [EVENT_ID]
     assert bare.written == full.written
     assert sorted(item["mitre_id"] for item in bare.written) == ["T1027.017", "T1677"]

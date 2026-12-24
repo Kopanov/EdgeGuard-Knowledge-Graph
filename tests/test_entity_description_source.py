@@ -293,7 +293,7 @@ def written(kind: str, item: dict) -> dict:
 
 def synced(attr: dict, source: str = "mitre_attck") -> dict:
     """*attr* read by the sync."""
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attr), _EVENTS[source])
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attr), _EVENTS[source])
     assert item is not None
     return item
 
@@ -699,7 +699,7 @@ class TestSyncEndToEnd:
         client, session = _recording_client()
         syncer = MISPToNeo4jSync(neo4j_client=client)
         items = [synced(attr, source) for attr, source in attrs]
-        assert syncer.sync_to_neo4j(items)[:2] == (len(items), 0)
+        assert syncer.sync_to_neo4j(items) == (len(items), 0)
         node: dict = {}
         merges = _node_merges(session)
         assert len({(label, key) for label, key, _q, _p in merges}) == 1

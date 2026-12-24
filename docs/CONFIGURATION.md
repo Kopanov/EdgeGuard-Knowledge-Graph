@@ -274,7 +274,6 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` | `4096` | Largest attribute value the sync accepts |
 | `EDGEGUARD_MISP_RETRY_COOLDOWN_SEC` | `15.0` | Pause before retrying events that failed |
 | `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` | `500` | Parsed items merged per chunk |
-| `EDGEGUARD_REL_BATCH_SIZE` | `500` | Relationships per Neo4j write batch |
 | `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS` | `8` | Hours before Airflow stops the `run_neo4j_sync` task (per attempt), whole hours from 1 to 22: a larger value uses 22, an invalid one 8, both with a warning. A full sync has to fit the limit of the baseline's `full_neo4j_sync` (`EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS`, 6 h); below the duration of a full sync a requested `NEO4J_FULL_SYNC` fails every attempt of every run. The 68 h `dagrun_timeout` of `edgeguard_neo4j_sync` is derived from the default: above 12 h a run in which every task fails on all attempts exceeds the 68 h, which then cuts the late tasks; from 12 h on, a run whose successful attempt started after the next 02:00 UTC makes the next daily run skip. The threshold of `EdgeGuardNeo4jSyncStale` follows the limit (57 h at 8 h, 3 h more for each hour above 8): each attempt records its limit in `edgeguard_neo4j_sync_task_limit_seconds` when it starts |
 | `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` | `6` | Hours before Airflow stops the baseline's `full_neo4j_sync` task (one attempt, no retry), whole hours from 1 to 12: a larger value uses 12, an invalid one 6, both with a warning. Read when the DAG file is parsed: set it before the baseline starts. Use the smallest value that fits: at 12 h, 10 h of collection and `build_relationships` and `run_enrichment_jobs` at their 5 h limits use the whole 32 h `dagrun_timeout`, with nothing left for the wipe and the short tasks. A graph whose full sync needs 8 h or more also needs a higher `EDGEGUARD_NEO4J_SYNC_TIMEOUT_HOURS`, or a requested `NEO4J_FULL_SYNC` cannot finish |
 | `EDGEGUARD_NEO4J_READ_TIMEOUT` | `3600` | Transaction timeout of pipeline statements (s) |
@@ -288,8 +287,8 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 - A window with fewer than `EDGEGUARD_SYNC_MIN_EVENTS` events is a failed run, not an empty success.
 - A listing that reaches `EDGEGUARD_MISP_MAX_PAGES` with a full last page is incomplete: the run is reported as failed and keeps its cursor. Raise the cap when the index holds more rows than pages × page size.
 - A value longer than `EDGEGUARD_MISP_MAX_ATTR_VALUE_BYTES` (UTF-8 bytes) is skipped with a warning; values below 64 count as 64.
-- Lower `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` (for example to 250) when the worker is killed for memory after the parse; `0` or `all` merges everything in one pass, with a high risk of running out of memory. Lower `EDGEGUARD_REL_BATCH_SIZE` when Neo4j transactions time out on very large events ([HEARTBEAT.md](HEARTBEAT.md)).
-- `EDGEGUARD_NEO4J_READ_TIMEOUT` lets the server abort a statement that hangs (`[NEO4J-TIMEOUT]` in the task log); for a transaction of several statements (a CVE batch of the sync, an alias or twin merge batch) it limits them together. Relationship batch writes use 600 s and the REST and STIX queries 300 s.
+- Lower `EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE` (for example to 250) when the worker is killed for memory after the parse; `0` or `all` merges everything in one pass, with a high risk of running out of memory.
+- `EDGEGUARD_NEO4J_READ_TIMEOUT` lets the server abort a statement that hangs (`[NEO4J-TIMEOUT]` in the task log); for a transaction of several statements (a CVE batch of the sync, an alias or twin merge batch) it limits them together. The REST and STIX queries use 300 s.
 - `EDGEGUARD_MISP_DELETE_TIMEOUT_SEC` applies to the fresh-baseline wipe, `edgeguard clear misp` and `scripts/clear_misp.py`.
 
 ---
@@ -501,6 +500,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more. A value still set has no effect.
 - 2026-12-24 — `EDGEGUARD_TRUSTED_MISP_ORG_*` decides which events the sync reads; `EDGEGUARD_MAX_BODY_BYTES` counts the bytes of a chunked request too, and `/admin/query` refuses more than write clauses.
 - 2026-12-24 — `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` does not guard the link kinds with a `Vulnerability` end (0 still holds their links).
 - 2026-12-24 — `EDGEGUARD_RECORD_RETRACTION_MAX` (1000; `0` removes nothing): the most entries one MISP → Neo4j sync may take off the graph because MISP no longer holds them; `docker-compose.yml` forwards it. An edit of event-level tags no longer needs a full sync.

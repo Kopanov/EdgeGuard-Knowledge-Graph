@@ -122,7 +122,7 @@ def _write_cves(client, raw_driver) -> None:
     event = {k: EVENT[k] for k in ("id", "info", "date", "Tag")}
     try:
         for attribute in EVENT["Attribute"]:
-            item, _relationships = sync.parse_attribute(dict(attribute), event)
+            item = sync.parse_attribute(dict(attribute), event)
             assert item is not None and item["tag"] == "cisa_ics"
             assert client.merge_cve(item, source_id=item["tag"]) is True
     finally:

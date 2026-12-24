@@ -1,10 +1,10 @@
-"""The single-item link writers and ``Neo4jClient.link_to_source`` are gone (2026-12-19, build spec S1-7, S1-T13).
+"""The sync's link writers and ``Neo4jClient.link_to_source`` are gone (2026-12-19, build spec S1-7, S1-T13).
 
 ``create_indicator_vulnerability_relationship``, ``create_indicator_sector_relationship``,
 ``create_vulnerability_sector_relationship`` and their clause ``_single_link_write`` wrote a link with no record, and
-``link_to_source`` a ``SOURCED_FROM`` edge with no record; none had a caller in the pipeline. The sync's batch writer
-(``create_misp_relationships_batch``) and the node writers are the paths left. A grep over ``src``, ``dags`` and
-``scripts`` (the code that runs) finds none of the names, as a definition, a call or a mention.
+``link_to_source`` a ``SOURCED_FROM`` edge with no record; none had a caller in the pipeline. The batch writer of the
+sync (``create_misp_relationships_batch``) went on 2026-12-24: the link compiler writes every feed link. A grep over
+``src``, ``dags`` and ``scripts`` (the code that runs) finds none of the names, as a definition, a call or a mention.
 """
 
 from __future__ import annotations
@@ -25,6 +25,9 @@ GONE = (
     "_single_link_params",
     "_single_link_levels",
     "link_to_source",
+    "create_misp_relationships_batch",
+    "_create_relationships",
+    "RelationshipBatchResult",
 )
 FOLDERS = ("src", "dags", "scripts")
 
@@ -65,5 +68,3 @@ def test_the_client_has_none_of_them():
     for name in GONE:
         assert not hasattr(neo4j_client.Neo4jClient, name), name
         assert not hasattr(neo4j_client, name), name
-    # the batch writer is the path left
-    assert callable(neo4j_client.Neo4jClient.create_misp_relationships_batch)

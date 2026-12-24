@@ -63,7 +63,6 @@ from run_misp_to_neo4j import (  # noqa: E402
 )
 
 _BUILD_REL = SRC / "build_relationships.py"
-_RUN_MISP = SRC / "run_misp_to_neo4j.py"
 _NEO4J_CLIENT = SRC / "neo4j_client.py"
 _ENRICHMENT = SRC / "enrichment_jobs.py"
 _OTX = SRC / "collectors" / "otx_collector.py"
@@ -124,7 +123,7 @@ def _make_neo4j_mock():
 
 
 def _capturing_client():
-    """Neo4jClient whose session captures ``rows=`` batches (create_misp_relationships_batch)."""
+    """Neo4jClient whose session captures ``rows=`` batches."""
     client = Neo4jClient.__new__(Neo4jClient)
     client.driver = MagicMock()
     client._connection_healthy = True
@@ -206,11 +205,9 @@ class TestNoLinkFromCoMembership:
             {**cve, "zone": ["healthcare"]},
         ]
         syncer = _bare_syncer()
-        syncer.parse_attribute = lambda attr, event: (dict(given[attr["n"]]), [])
-        syncer._create_relationships = MagicMock(return_value=0)
+        syncer.parse_attribute = lambda attr, event: dict(given[attr["n"]])
         attributes = [{"n": n} for n in range(len(given))]
-        assert getattr(syncer, path)("1", {"Event": {"id": "1"}}, attributes) == (5, 0, 0)
-        syncer._create_relationships.assert_not_called()
+        assert getattr(syncer, path)("1", {"Event": {"id": "1"}}, attributes) == (5, 0)
 
 
 # ===========================================================================
@@ -266,38 +263,10 @@ def _bare_syncer() -> MISPToNeo4jSync:
         "events_failed": 0,
         "indicators_synced": 0,
         "vulnerabilities_synced": 0,
-        "relationships_created": 0,
         "errors": 0,
     }
-    syncer.sync_to_neo4j = MagicMock(return_value=(1, 0, []))
+    syncer.sync_to_neo4j = MagicMock(return_value=(1, 0))
     return syncer
-
-
-class TestCreateRelationshipsRouting:
-    """The rows of the attributes go out in one call per event, or per page of a large event. 2026-10 (relationship
-    provenance): every row names its own feed (``source``); ``misp`` is only the fallback for a row without one."""
-
-    @pytest.mark.parametrize(
-        "path, calls",
-        [("_process_event_attributes", [3]), ("_process_large_event_paged", [2, 1])],
-        ids=["small", "paged"],
-    )
-    def test_the_rows_of_the_attributes_are_written(self, monkeypatch, path, calls):
-        monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
-        syncer = _bare_syncer()
-        written: list[tuple[str, int]] = []
-        syncer._create_relationships = lambda rels, source_id: (written.append((source_id, len(rels))), len(rels))[1]
-        syncer.parse_attribute = lambda attr, event: (
-            {"indicator_type": "ipv4", "value": attr["value"], "tag": "misp"},
-            [{"rel_type": "EMPLOYS_TECHNIQUE", "embedded": True}],
-        )
-        attributes = [{"type": "ip-src", "value": f"192.0.2.{n}"} for n in range(3)]
-        assert getattr(syncer, path)("1", {"Event": {"id": "1"}}, attributes) == (3, 3, 0)
-        assert written == [("misp", n) for n in calls]
-        # 2026-11-02: rows written; a plain int result reports no created relationships
-        assert syncer.stats["relationship_rows_written"] == 3
-        assert syncer.stats["relationships_created"] == 0
-        assert syncer.stats["events_processed"] == 1
 
 
 # ===========================================================================
@@ -530,7 +499,7 @@ class TestParseAttributeReportedTechniques:
         self, syncer, attr_type, value, item_type
     ):
         # 2026-11-30 (build spec L4-2): "rt" stays in MISP; the item carries no reported_techniques (nor its raw_data)
-        item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment=_OTX_COMMENT), _EVENT)
+        item = syncer.parse_attribute(_attr(attr_type, value, comment=_OTX_COMMENT), _EVENT)
         assert item is not None and item["type"] == item_type
         assert "reported_techniques" not in item
         assert item["pulse_id"] == "abc123"
@@ -541,7 +510,7 @@ class TestParseAttributeReportedTechniques:
     )
     def test_mitre_style_comment_yields_uses_techniques_only(self, syncer, attr_type, value, item_type):
         attr = _attr(attr_type, value, comment=_MITRE_COMMENT, tags=[MISPWriter.SOURCE_TAGS["mitre_attck"]])
-        item, _rels = syncer.parse_attribute(attr, _EVENT)
+        item = syncer.parse_attribute(attr, _EVENT)
         assert item["type"] == item_type
         assert item["uses_techniques"] == ["T1003", "T1056"]
         assert "reported_techniques" not in item
@@ -550,7 +519,7 @@ class TestParseAttributeReportedTechniques:
 
     @pytest.mark.parametrize("attr_type,value", [("threat-actor", "APT-Test"), ("malware-type", "Emotet")])
     def test_plain_comment_yields_empty_defaults(self, syncer, attr_type, value):
-        item, _rels = syncer.parse_attribute(_attr(attr_type, value, comment="just a description"), _EVENT)
+        item = syncer.parse_attribute(_attr(attr_type, value, comment="just a description"), _EVENT)
         assert item["uses_techniques"] == []
         assert "reported_techniques" not in item
         assert item["pulse_id"] == ""
@@ -558,7 +527,7 @@ class TestParseAttributeReportedTechniques:
     def test_the_keys_the_sync_reads_round_trip_together(self, syncer):
         comment = 'MITRE_USES_TECHNIQUES:{"t":["T1003"],"rt":["T1059"],"pid":"p-9","rids":["p-10"]}\ntail'
         attr = _attr("malware-type", "Emotet", comment=comment, tags=[MISPWriter.SOURCE_TAGS["mitre_attck"]])
-        item, _ = syncer.parse_attribute(attr, _EVENT)
+        item = syncer.parse_attribute(attr, _EVENT)
         assert item["uses_techniques"] == ["T1003"]
         assert "reported_techniques" not in item  # 2026-11-30 (build spec L4-2): "rt" is not read
         assert item["pulse_id"] == "p-9" and item["report_ids"] == ["p-10"]  # the same-run pairing keeps both
@@ -578,7 +547,7 @@ _SEVEN_ATTRIBUTE_KINDS = [
 class TestParseAttributeTlp:
     @pytest.mark.parametrize("attr_type,value,kind", _SEVEN_ATTRIBUTE_KINDS)
     def test_tlp_amber_tag_is_rehydrated_on_every_item_kind(self, syncer, attr_type, value, kind):
-        item, _ = syncer.parse_attribute(_attr(attr_type, value, tags=["tlp:amber"]), _EVENT)
+        item = syncer.parse_attribute(_attr(attr_type, value, tags=["tlp:amber"]), _EVENT)
         assert item is not None, f"{attr_type}/{value} did not parse"
         assert _kind(item) == kind
         assert item["tlp"] == "amber"
@@ -589,13 +558,13 @@ class TestParseAttributeTlp:
         import config
 
         monkeypatch.setattr(config, "EDGEGUARD_DEFAULT_TLP", "white")
-        item, _ = syncer.parse_attribute(_attr(attr_type, value), _EVENT)
+        item = syncer.parse_attribute(_attr(attr_type, value), _EVENT)
         assert item is not None
         assert _kind(item) == kind
         assert item["tlp"] == "white"
 
     def test_tlp_tag_is_case_normalised_and_other_tags_do_not_interfere(self, syncer):
-        item, _ = syncer.parse_attribute(
+        item = syncer.parse_attribute(
             _attr("ip-dst", "203.0.113.9", tags=["source:alienvault_otx", "TLP:Green", "zone:Energy"]), _EVENT
         )
         assert item["tlp"] == "green"
@@ -624,12 +593,12 @@ class TestParseAttributeActorNameHygiene:
     )
     def test_composite_or_generic_actor_attribute_is_skipped(self, syncer, caplog, value, reason):
         caplog.set_level(logging.INFO)
-        item, rels = syncer.parse_attribute(_attr("threat-actor", value, comment=_OTX_COMMENT), _EVENT)
-        assert (item, rels) == (None, [])
+        item = syncer.parse_attribute(_attr("threat-actor", value, comment=_OTX_COMMENT), _EVENT)
+        assert item is None
         assert reason in caplog.text
 
     def test_plain_name_parses_with_report_provenance_and_tlp(self, syncer):
-        item, rels = syncer.parse_attribute(
+        item = syncer.parse_attribute(
             _attr("threat-actor", "Sandworm Team", comment=_OTX_COMMENT, tags=["tlp:amber"]), _EVENT
         )
         assert item is not None
@@ -640,11 +609,10 @@ class TestParseAttributeActorNameHygiene:
         assert item["uses_techniques"] == []
         assert item["tlp"] == "amber"
         assert item["misp_event_id"] == "4242"
-        assert isinstance(rels, list)
 
     @pytest.mark.parametrize("value", ["APT28", "TA542", "APT-X", "  Sandworm   Team "])
     def test_whitespace_variants_and_short_ids_still_parse(self, syncer, value):
-        item, _ = syncer.parse_attribute(_attr("threat-actor", value), _EVENT)
+        item = syncer.parse_attribute(_attr("threat-actor", value), _EVENT)
         assert item is not None and item["type"] == "actor"
 
     @pytest.mark.parametrize(
@@ -652,7 +620,7 @@ class TestParseAttributeActorNameHygiene:
     )
     def test_a_company_name_with_its_legal_form_parses_as_one_name(self, syncer, value):
         # 2026-11-06: before, the comma made it a composite and the attribute was skipped.
-        item, _ = syncer.parse_attribute(_attr("threat-actor", value, comment=_OTX_COMMENT), _EVENT)
+        item = syncer.parse_attribute(_attr("threat-actor", value, comment=_OTX_COMMENT), _EVENT)
         assert item is not None and item["type"] == "actor" and item["name"] == value
 
     @pytest.mark.parametrize(
@@ -671,12 +639,12 @@ class TestParseAttributeActorNameHygiene:
         # 2026-11-05: a threat-actor attribute that MISP already holds (pushed before the name was listed)
         # or that another source wrote is skipped like a name the hygiene drops, whatever its source.
         caplog.set_level(logging.INFO)
-        item, rels = syncer.parse_attribute(_attr("threat-actor", value, comment=comment), _EVENT)
-        assert (item, rels) == (None, [])
+        item = syncer.parse_attribute(_attr("threat-actor", value, comment=comment), _EVENT)
+        assert item is None
         assert "the canonical threat-actor reference lists it as no actor" in caplog.text
 
     def test_a_listed_name_inside_a_proper_name_still_parses(self, syncer):
-        item, _ = syncer.parse_attribute(_attr("threat-actor", "ClickFix Group", comment=_OTX_COMMENT), _EVENT)
+        item = syncer.parse_attribute(_attr("threat-actor", "ClickFix Group", comment=_OTX_COMMENT), _EVENT)
         assert item is not None and item["name"] == "ClickFix Group"
 
 
@@ -838,70 +806,6 @@ class TestBuildRelationshipsSource:
 
 
 # The set clause is pinned on the one kind the sync's writer still writes (the link compiler writes the others).
-def _employs_rel(**overrides):
-    rel = {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "Campaign",
-        "from_key": {"name": "operation one"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": "T1059"},
-        "confidence": 0.6,
-        "match_type": "otx_pulse",
-        "report_id": "pulse-1",
-        "source": "alienvault_otx",
-        "source_refs": ["alienvault_otx:pulse-1"],
-        "misp_event_id": "777",
-    }
-    rel.update(overrides)
-    return rel
-
-
-class TestBatchRelationshipSetClause:
-    def _run(self, rels, source_id="alienvault_otx"):
-        client, captured = _capturing_client()
-        client.create_misp_relationships_batch(rels, source_id=source_id)
-        assert captured, "expected at least one UNWIND batch"
-        return captured
-
-    def test_set_clause_writes_ownership_match_type_and_provenance(self):
-        import relationship_provenance as rp
-
-        for query, _rows in self._run([_employs_rel()]):
-            assert "r.edgeguard_managed = true" in query
-            # 2026-11-29 (``link_tlp``): the label follows the stronger evidence under the open-view rule.
-            assert (
-                rp.open_view_set(
-                    "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
-                )
-                in query
-            )
-            # 2026-10 (relationship provenance): feeds, their record ids and the MISP events accumulate, split by the
-            # row's level (2026-11-29); the single last-writer-wins ``r.source_id`` and ``r.report_ids`` are gone.
-            assert rp.row_candidates("row") in query
-            assert rp.split_prov_set("r") in query
-            assert "r.sources = _n_sources" in query and "r.source_refs = _n_refs" in query
-            assert "r.source_id" not in query and "r.report_ids" not in query
-
-    def test_employs_rows_carry_match_type_and_report_id(self):
-        rows = [r for q, rows in self._run([_employs_rel()]) if "[r:EMPLOYS_TECHNIQUE]" in q for r in rows]
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["campaign"] == "operation one" and row["mitre_id"] == "T1059"
-        assert (row["match_type"], row["confidence"], row["misp_event_id"]) == ("otx_pulse", 0.6, "777")
-        assert row["source"] == "alienvault_otx" and row["source_refs"] == ["alienvault_otx:pulse-1"]
-        assert "source_id" not in row and "report_id" not in row
-
-    def test_missing_match_type_and_blank_refs_are_dropped(self):
-        rel = _employs_rel()
-        del rel["match_type"]
-        del rel["source"]
-        rel["source_refs"] = ["   ", None]
-        rows = [r for q, rows in self._run([rel], source_id="misp") if "[r:EMPLOYS_TECHNIQUE]" in q for r in rows]
-        assert rows[0]["match_type"] is None, "coalesce(row.match_type, r.match_type) must then keep the old value"
-        assert rows[0]["source_refs"] == [], "blank record ids must not be appended to r.source_refs"
-        assert rows[0]["source"] == "misp", "a row without a feed falls back to the batch's source id"
-
-
 class TestMergeCvePromotesResilmeshListProps:
     _LIST_PROPS = ("cwe", "ref_tags", "cpe_type", "result_impacts", "reference_urls", "affected_products")
 

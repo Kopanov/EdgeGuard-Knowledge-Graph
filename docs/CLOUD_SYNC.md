@@ -172,7 +172,6 @@ information available at the time of the MERGE.
 Used by every MISP-derived edge MERGE in the codebase, including:
 
 - The link compiler's links (`src/link_compiler.py`: the sync's settle and step 2d of `src/build_relationships.py`), `REFERS_TO` among them
-- The campaign technique links of `Neo4jClient.create_misp_relationships_batch`
 - The HAS_CVSS_v* edges in `Neo4jClient._merge_cvss_node`
 - The RUNS / PART_OF_CAMPAIGN edges in `enrichment_jobs.build_campaign_nodes`
 
@@ -193,12 +192,9 @@ never invents one: if an endpoint has no `n.uuid`, the edge property stays
 null too (no silent drift). On a fresh baseline every endpoint carries
 `n.uuid`, so both properties are set.
 
-The batch templates of `create_misp_relationships_batch` do not precompute
-endpoint uuids in Python, because a producer's incomplete from_key (e.g. an
-Indicator relationship with no `indicator_type`) would yield a precomputed
-uuid that does not match the actual node's `n.uuid`, which the node MERGE
-computes from the real key. Reading the bound variable also removes any
-per-label uuid swap for dual-label routing.
+No writer precomputes endpoint uuids in Python: an incomplete key (e.g. an
+Indicator with no `indicator_type`) would yield a uuid that does not match the
+actual node's `n.uuid`, which the node MERGE computes from the real key.
 
 ### Mechanism A (limited) — Python precomputation for AUTO-CREATEd nodes
 
@@ -832,6 +828,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Mechanism B: the sync's own batch templates are gone, the link compiler writes the links.
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-24 — The delta carries no deletions: the sync also deletes the `SOURCED_FROM` edges of attributes deleted in MISP.
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.

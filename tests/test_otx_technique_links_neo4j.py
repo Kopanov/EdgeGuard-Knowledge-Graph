@@ -245,7 +245,7 @@ def _tag(raw_driver, tid: str, *, feed: str = "misp", tlp: str = "white", event:
         "Tag": [{"name": name} for name in tags],
     }
     sync = run_misp_to_neo4j.MISPToNeo4jSync(neo4j_client=MagicMock())
-    item, _rows = sync.parse_attribute(attribute, {"id": event, "info": "EdgeGuard-it-2026-11-30", "Tag": []})
+    item = sync.parse_attribute(attribute, {"id": event, "info": "EdgeGuard-it-2026-11-30", "Tag": []})
     (fact,) = item["facts"]
     assert (fact["t"], fact["k"], fact["f"], fact["l"], fact["e"]) == ("EMPLOYS_TECHNIQUE", tid, feed, tlp, event)
     assert (fact["r"], fact["m"], fact["c"]) == ([ref] if ref else [], "misp_attribute_tag", 0.3)

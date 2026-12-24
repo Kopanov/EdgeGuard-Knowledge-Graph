@@ -136,7 +136,7 @@ class TestParserAliasRehydration:
             "comment": "Russian state-sponsored group",
             "Tag": [{"name": "alias:Cozy Bear"}, {"name": "alias:The Dukes"}, {"name": "zone:global"}],
         }
-        item, _ = syncer.parse_attribute(attr, _event())
+        item = syncer.parse_attribute(attr, _event())
         assert item is not None and item["type"] == "actor"
         assert item["aliases"] == ["Cozy Bear", "The Dukes"], (
             "pre-fix this was hardcoded [] — the regression this file exists to prevent"
@@ -149,13 +149,13 @@ class TestParserAliasRehydration:
             "comment": "",
             "Tag": [{"name": "alias:WellMess"}, {"name": "malware-type:backdoor"}],
         }
-        item, _ = syncer.parse_attribute(attr, _event())
+        item = syncer.parse_attribute(attr, _event())
         assert item is not None and item["type"] == "malware"
         assert item["aliases"] == ["WellMess"]
 
     def test_actor_without_alias_tags_gets_empty_list(self, syncer):
         attr = {"type": "threat-actor", "value": "apt29", "comment": "", "Tag": [{"name": "zone:global"}]}
-        item, _ = syncer.parse_attribute(attr, _event())
+        item = syncer.parse_attribute(attr, _event())
         assert item["aliases"] == []
 
 
@@ -169,14 +169,14 @@ class TestAliasFullRoundTrip:
         attribute = writer.create_actor_attribute(
             {"name": "apt29", "aliases": ["Cozy Bear", "The Dukes"], "tag": "mitre_attck", "zone": ["global"]}
         )
-        item, _ = syncer.parse_attribute(attribute, _event())
+        item = syncer.parse_attribute(attribute, _event())
         assert sorted(item["aliases"]) == ["Cozy Bear", "The Dukes"]
 
     def test_malware_aliases_survive_misp_round_trip(self, writer, syncer):
         attribute = writer.create_malware_attribute(
             {"name": "wellmess", "aliases": ["WellMess"], "tag": "mitre_attck", "zone": ["global"]}
         )
-        item, _ = syncer.parse_attribute(attribute, _event())
+        item = syncer.parse_attribute(attribute, _event())
         assert item["aliases"] == ["WellMess"]
 
 
@@ -220,7 +220,7 @@ class TestKevMarkerRoundTrip:
 
     def test_kev_fields_rehydrate_onto_item(self, writer, syncer):
         attribute = writer.create_vulnerability_attribute(dict(self.CISA_VULN))
-        item, _ = syncer.parse_attribute(attribute, _event("EdgeGuard-CISA-2026-06-11"))
+        item = syncer.parse_attribute(attribute, _event("EdgeGuard-CISA-2026-06-11"))
         assert item is not None
         assert item.get("cisa_exploit_add") == "2026-05-30", (
             "the ti-cve-kev query family keys on cisa_exploit_add — every KEV CVE must carry it"

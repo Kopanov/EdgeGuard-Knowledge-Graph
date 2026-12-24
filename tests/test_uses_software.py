@@ -128,7 +128,6 @@ class TestCollectorKeepsGroupToSoftwareUses:
             "tools": [],
             "techniques": [],
             "tactics": [],
-            "relationships": [],
         }
         secondary = {
             "actors": [
@@ -143,7 +142,6 @@ class TestCollectorKeepsGroupToSoftwareUses:
             "tools": [],
             "techniques": [],
             "tactics": [],
-            "relationships": [],
         }
         merged = (
             mc.MITRECollector._merge_domain_bundles(primary, secondary)
@@ -176,7 +174,7 @@ class TestRoundTripThroughMisp:
             "comment": comment,
             "Tag": [{"name": MISPWriter.SOURCE_TAGS["mitre_attck"]}],
         }
-        item, _ = syncer.parse_attribute(attr, _EVENT)
+        item = syncer.parse_attribute(attr, _EVENT)
         assert item["uses_techniques"] == ["T1059"]
         assert item["uses_malware"] == ["X-Agent", "Zebrocy"]
         assert item["uses_tools"] == ["S0002"]

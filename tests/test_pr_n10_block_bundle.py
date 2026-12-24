@@ -33,8 +33,7 @@ Fix: a `_confidence_respect_calibrator(value)` helper generating
 `CASE WHEN r.calibrated_at IS NOT NULL THEN r.confidence_score ELSE
 {value} END`, with the kill switch `EDGEGUARD_RESPECT_CALIBRATOR`.
 Removed on 2026-10-18 with the co-occurrence calibration job, the only
-writer of `r.calibrated_at`: the sites write their confidence directly.
-The 7 sites:
+writer of `r.calibrated_at`. The 7 sites were (all gone by 2026-12-24: the link compiler derives a link's confidence):
   - create_actor_technique_relationship (0.7)
   - create_malware_actor_relationship (0.7)
   - create_indicator_vulnerability_relationship (0.5 x 2 branches)
@@ -214,10 +213,8 @@ class TestFix2CalibratorGuardRemoved:
     def test_helper_sites_write_their_confidence(self):
         src = self._src()
         assert src.count("r.confidence_score = 0.7,") == 0
-        # 2026-12-19 (S1b, S1-7): the single-item link writers are gone; the batch writer is the one site left.
         assert "_single_link_write" not in src
         assert src.count("r.confidence_score = 0.6,") == 0
-        assert '"row.confidence",' in src
 
 
 # ===========================================================================

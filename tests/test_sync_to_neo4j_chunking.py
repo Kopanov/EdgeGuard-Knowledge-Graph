@@ -33,19 +33,14 @@ def test_sync_to_neo4j_respects_chunk_size(monkeypatch):
             "indicator_type": "ipv4",
             "value": f"10.0.0.{i}",
             "tag": "misp",
-            "relationships": [{"rel_type": "INDICATES", "dummy": i}],
         }
         for i in range(900)
     ]
 
-    ok, err, rels = syncer.sync_to_neo4j(items)
-    assert rels == []
+    ok, err = syncer.sync_to_neo4j(items)
     assert ok == 900
     assert err == 0
     assert neo.merge_indicators_batch.call_count == 3
-
-    for it in items:
-        assert "relationships" not in it
 
 
 def test_parse_neo4j_sync_chunk_size_explicit_single_pass():
@@ -82,13 +77,12 @@ def test_sync_to_neo4j_single_pass_all(monkeypatch):
             "indicator_type": "ipv4",
             "value": f"10.0.1.{i}",
             "tag": "misp",
-            "relationships": [],
         }
         for i in range(900)
     ]
 
-    ok, err, rels = syncer.sync_to_neo4j(items)
-    assert ok == 900 and err == 0 and rels == []
+    ok, err = syncer.sync_to_neo4j(items)
+    assert ok == 900 and err == 0
     assert neo.merge_indicators_batch.call_count == 1
 
 
@@ -103,31 +97,9 @@ def test_sync_to_neo4j_single_pass_zero(monkeypatch):
             "indicator_type": "ipv4",
             "value": f"10.0.2.{i}",
             "tag": "misp",
-            "relationships": [],
         }
         for i in range(100)
     ]
 
     syncer.sync_to_neo4j(items)
     assert neo.merge_indicators_batch.call_count == 1
-
-
-def test_create_relationships_respects_rel_batch_size(monkeypatch):
-    monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
-    neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: len(chunk)
-
-    syncer = MISPToNeo4jSync(neo4j_client=neo)
-    rels = [
-        {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": f"C{i}"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": f"T{i}"},
-        }
-        for i in range(7)
-    ]
-    n = syncer._create_relationships(rels, "misp")
-    assert n == 7
-    assert neo.create_misp_relationships_batch.call_count == 3

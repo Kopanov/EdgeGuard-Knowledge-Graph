@@ -127,16 +127,16 @@ class TestReportIdsRoundTripThroughMisp:
 
     def test_parser_rehydrates_rids_on_malware_and_actor(self, syncer):
         comment = 'MITRE_USES_TECHNIQUES:{"rt":["T1059"],"pid":"p1","rids":["p2"," p3 ",""]}'
-        mal, _ = syncer.parse_attribute(_attr("malware-type", "Emotet", comment=comment), _EVENT)
+        mal = syncer.parse_attribute(_attr("malware-type", "Emotet", comment=comment), _EVENT)
         assert mal["pulse_id"] == "p1" and mal["report_ids"] == ["p2", "p3"]
-        act, _ = syncer.parse_attribute(_attr("threat-actor", "APT28", comment=comment), _EVENT)
+        act = syncer.parse_attribute(_attr("threat-actor", "APT28", comment=comment), _EVENT)
         assert act["pulse_id"] == "p1" and act["report_ids"] == ["p2", "p3"]
 
     def test_parser_rehydrates_report_ids_on_indicators(self, syncer):
         comment = 'OTX_META:{"pulse_id":"p1","report_ids":["p2"],"pulse_name":"x"}'
-        ioc, _ = syncer.parse_attribute(_attr("ip-src", "1.2.3.4", comment=comment), _EVENT)
+        ioc = syncer.parse_attribute(_attr("ip-src", "1.2.3.4", comment=comment), _EVENT)
         assert ioc["pulse_id"] == "p1" and ioc["report_ids"] == ["p2"]
-        ioc2, _ = syncer.parse_attribute(_attr("ip-src", "5.6.7.8", comment='OTX_META:{"pulse_id":"p1"}'), _EVENT)
+        ioc2 = syncer.parse_attribute(_attr("ip-src", "5.6.7.8", comment='OTX_META:{"pulse_id":"p1"}'), _EVENT)
         assert "report_ids" not in ioc2
 
     def test_sync_dedupe_merges_report_ids_the_duplicate_already_carried(self):
@@ -171,32 +171,3 @@ def _capturing_client():
     session.__exit__ = lambda *a: False
     client.driver.session.return_value = session
     return client, captured
-
-
-class TestBatchRowsCarryMatchType:
-    _RELS = [
-        {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "Op X"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.7,
-            "match_type": "misp_attribute_tag",
-        },
-        # (No other row: the link compiler writes the other links)
-    ]
-
-    def test_every_row_of_every_type_carries_the_producers_match_type(self):
-        client, captured = _capturing_client()
-        client.create_misp_relationships_batch(self._RELS, source_id="misp")
-        rows = [r for _, batch in captured for r in batch]
-        assert [r["match_type"] for r in rows] == ["misp_attribute_tag"]
-
-    def test_set_clause_reads_the_row_label(self):
-        client, captured = _capturing_client()
-        client.create_misp_relationships_batch(self._RELS, source_id="misp")
-        assert captured
-        for query, _ in captured:
-            # 2026-11-29: the label item of the open-view rule reads the row's label.
-            assert "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END" in query, query[:200]

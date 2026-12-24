@@ -86,7 +86,7 @@ def _with_tags(attr: Dict[str, Any], *levels: str) -> Dict[str, Any]:
 
 def _parse(attr: Dict[str, Any], sync=None):
     sync = sync or rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-    item, _rels = sync.parse_attribute(copy.deepcopy(attr), EVENT)
+    item = sync.parse_attribute(copy.deepcopy(attr), EVENT)
     assert item is not None
     return sync, item
 
@@ -154,7 +154,7 @@ class TestGate:
         raise the item's TLP (node TLPs come from attribute tags for every source)."""
         event = dict(EVENT, Tag=[{"name": "EdgeGuard"}, {"name": "tlp:amber"}])
         sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _rels = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), event)
+        item = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), event)
         assert _copies(item) == {}
         assert sync.stats["pulse_copies_dropped_at_sync"] == 1
         assert item["tlp"] == "white"
@@ -163,7 +163,7 @@ class TestGate:
     @pytest.mark.parametrize("tags", [[], [{"name": "tlp:white"}], [{"name": "EdgeGuard"}]])
     def test_a_public_or_absent_event_tlp_tag_keeps_the_copies(self, writer, tags):
         sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _rels = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), dict(EVENT, Tag=tags))
+        item = sync.parse_attribute(copy.deepcopy(_attribute(writer, "white")), dict(EVENT, Tag=tags))
         assert _copies(item) == COPIES and sync.stats["pulse_copies_dropped_at_sync"] == 0
 
     def test_nothing_to_drop_is_not_counted(self, writer):
@@ -190,9 +190,7 @@ class TestGate:
             ],
         )
         sync.fetch_event_details = lambda _event_id: copy.deepcopy(event)
-        sync.sync_to_neo4j = lambda items: (len(items), 0, [])
-        sync._create_relationships = lambda rels, source: 0
-        sync._count_relationship_writes = lambda written: None
+        sync.sync_to_neo4j = lambda items: (len(items), 0)
         with caplog.at_level(logging.WARNING):
             sync._process_single_event("122", EVENT["info"], 3)
         dropped = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[TLP-COPIES-DROPPED]")]
@@ -246,7 +244,7 @@ class TestCveIndicators:
         attr = _cve_attribute(writer, level)
         assert json.loads(attr["comment"][len("OTX_META:") :])["description"] == "ind desc"
         sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _rels = sync.parse_attribute(copy.deepcopy(attr), EVENT)
+        item = sync.parse_attribute(copy.deepcopy(attr), EVENT)
         assert item["type"] == "vulnerability" and item["description"] is None
         assert sync.stats["pulse_copies_dropped_at_sync"] == 1
         if level:
@@ -265,7 +263,7 @@ class TestCveIndicators:
     @pytest.mark.parametrize("level", ["white", "green"])
     def test_a_public_pulse_keeps_the_cve_description(self, writer, level):
         sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _rels = sync.parse_attribute(copy.deepcopy(_cve_attribute(writer, level)), EVENT)
+        item = sync.parse_attribute(copy.deepcopy(_cve_attribute(writer, level)), EVENT)
         assert item["description"] == "ind desc" and sync.stats["pulse_copies_dropped_at_sync"] == 0
 
     def test_a_pulse_reference_block_is_not_gated(self, writer):
@@ -274,6 +272,6 @@ class TestCveIndicators:
         attr = _cve_attribute(writer, "white")
         attr["comment"] = "OTX_META:" + json.dumps({"pulse_id": "6abf0b86fb14812f2dc84fb2", "report_ids": []})
         sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _rels = sync.parse_attribute(copy.deepcopy(attr), EVENT)
+        item = sync.parse_attribute(copy.deepcopy(attr), EVENT)
         assert item["pulse_id"] == "6abf0b86fb14812f2dc84fb2"
         assert sync.stats["otx_pulse_tlp_unknown"] == 0 and sync.stats["pulse_copies_dropped_at_sync"] == 0

@@ -130,7 +130,7 @@ def _sync(monkeypatch, session) -> tuple:
     def _process(event_id, info, attribute_count=0):
         processed.append(event_id)
         sync.stats["events_processed"] += 1
-        return 0, 0, 0
+        return 0, 0
 
     monkeypatch.setattr(sync, "_process_single_event", _process)
     return sync, processed
@@ -482,7 +482,7 @@ class TestEventAccounting:
         def _process(event_id, info, attribute_count=0):
             if event_id == "1":
                 sync.stats["events_processed"] += 1
-                return 2, 0, 1  # one item merge returned False
+                return 2, 1  # one item merge returned False
             raise rm.MispTransientServerError("MISP 503 fetching event 2")
 
         sync = _sync_with_events(
@@ -559,7 +559,7 @@ def dag_env(tmp_path, monkeypatch, dag_module):
         def _process_single_event(self, event_id, event_info, attribute_count=0):
             processed.append(event_id)
             self.stats["events_processed"] += 1
-            return 1, 0, 0
+            return 1, 0
 
     fake = ModuleType("run_misp_to_neo4j")
     fake.MISPToNeo4jSync = _Sync

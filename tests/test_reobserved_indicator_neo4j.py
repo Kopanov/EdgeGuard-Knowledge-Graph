@@ -97,7 +97,7 @@ def _merge_refreshed(client, refreshed: datetime, last_seen: str) -> None:
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     event = {"id": 41, "info": "EdgeGuard-feodo_tracker-2025-09-01", "date": "2025-09-01", "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_edited_attribute(refreshed, last_seen), event)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_edited_attribute(refreshed, last_seen), event)
     ok, errors = client.merge_indicators_batch([item], source_id="feodo_tracker")
     assert (ok, errors) == (1, 0)
 
@@ -169,7 +169,7 @@ def test_several_actor_marks_accumulate_on_the_indicator_and_the_step_2d_query_r
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
 
     def parsed(value: str, uuid: str, comment: str) -> dict:
-        item, _ = syncer.parse_attribute(_otx_copy(value, uuid, comment), event)
+        item = syncer.parse_attribute(_otx_copy(value, uuid, comment), event)
         return item
 
     def stored(value: str, **fields) -> str:

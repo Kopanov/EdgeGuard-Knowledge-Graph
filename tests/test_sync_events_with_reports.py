@@ -211,9 +211,7 @@ def _processing_syncer(event: Dict[str, Any]) -> MISPToNeo4jSync:
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     syncer.written: List[Dict[str, Any]] = []
     syncer.fetch_event_details = lambda _event_id: misp_event_object_to_event_dict(copy.deepcopy(event))
-    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer._create_relationships = lambda rels, source: 0
-    syncer._count_relationship_writes = lambda written: None
+    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0))[1]
     return syncer
 
 
@@ -254,7 +252,7 @@ def test_the_reports_event_without_attributes_writes_no_item_and_its_records_bec
     event["Event"].update(Attribute=[], attribute_count="0", info=event["Event"]["info"] + "-reports")
     syncer = _processing_syncer(event)
     syncer.sync_to_neo4j = MagicMock()
-    assert syncer._process_single_event("302", event["Event"]["info"], 0) == (0, 0, 0)
+    assert syncer._process_single_event("302", event["Event"]["info"], 0) == (0, 0)
     syncer.sync_to_neo4j.assert_not_called()
     assert syncer.stats["events_processed"] == 1 and syncer.stats["events_failed"] == 0
     assert len(syncer._report_inbox["302"].rows) == 2
@@ -271,7 +269,7 @@ def test_an_incremental_run_after_a_change_of_a_report_only_writes_its_node():
     syncer = _processing_syncer(event)
     syncer._attr_since = datetime.fromtimestamp(newest + 1, tz=timezone.utc)
     syncer.sync_to_neo4j = MagicMock()
-    assert syncer._process_single_event("302", event["Event"]["info"], 34) == (0, 0, 0)
+    assert syncer._process_single_event("302", event["Event"]["info"], 34) == (0, 0)
     syncer.sync_to_neo4j.assert_not_called()
     assert syncer.stats["events_processed"] == 1
     graph = _phase_writes(syncer, "incremental")

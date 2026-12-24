@@ -286,7 +286,7 @@ class TestWholeTextInMisp:
         assert _meta(_attribute(item, "603"))["description"] == item["description"]
         ranked = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
             _attribute(item, "603"), {"id": "603", "info": "EdgeGuard-cisa_ics-2026-11-07", "Tag": []}
-        )[0]
+        )
         assert ranked["description"] == item["description"], "the sync reads the whole text; its writes cap it"
 
 
@@ -294,7 +294,7 @@ class TestWholeTextInMisp:
 class TestCappedTextInTheGraph:
     def test_the_nvd_text_is_read_whole_and_written_capped(self, bolt):
         text = _nvd_text("CVE-2022-46169")
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
             _attribute(_nvd_item("CVE-2022-46169"), "601"), NVD_EVENT
         )
         assert item["description"] == text, "the sync reads the whole text from MISP"
@@ -310,7 +310,7 @@ class TestCappedTextInTheGraph:
     def test_the_kev_text_reaches_the_graph_within_the_cve_cap(self, bolt):
         """A CVE only KEV names: its 821 characters are within ``CVE_DESCRIPTION_CAP`` and reach the node whole."""
         text = KEV["CVE-2026-20127"]["shortDescription"]
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
             _attribute(_kev_item("CVE-2026-20127"), "602"), KEV_EVENT
         )
         assert item["description"] == text and item["source"] == ["cisa_kev"]
@@ -928,9 +928,9 @@ class TestSyncReadsTheNewKeys:
         )
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())
         with caplog.at_level(logging.WARNING):
-            item, _ = sync.parse_attribute(attribute, NVD_EVENT)
+            item = sync.parse_attribute(attribute, NVD_EVENT)
         assert not [r for r in caplog.records if "[META]" in r.getMessage()]
-        bare, _ = sync.parse_attribute(stripped, NVD_EVENT)
+        bare = sync.parse_attribute(stripped, NVD_EVENT)
         facts, urls, skipped = cve_source_facts.nvd_facts(meta)
         assert skipped == {}
         for key, value in facts.items():
@@ -955,8 +955,8 @@ class TestSyncReadsTheNewKeys:
             attribute, comment="NVD_META:" + json.dumps({k: v for k, v in meta.items() if k not in NEW_KEYS})
         )
         sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-        item, _ = sync.parse_attribute(attribute, KEV_EVENT)
-        bare, _ = sync.parse_attribute(stripped, KEV_EVENT)
+        item = sync.parse_attribute(attribute, KEV_EVENT)
+        bare = sync.parse_attribute(stripped, KEV_EVENT)
         assert item["cisa_exploit_add"] == KEV["CVE-2025-39682"]["dateAdded"] and item["kev_record"] is True
         assert (item["cisa_notes"], item["cisa_cwes"], item["cisa_forensic_triage"]) == (
             KEV["CVE-2025-39682"]["notes"],

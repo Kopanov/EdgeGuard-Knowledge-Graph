@@ -157,9 +157,7 @@ Malware->ThreatActor, ``INDICATES`` Indicator->Malware and Indicator->CVE) with 
 the link compiler's read-only debug entry (``link_compiler.check_kind``): it fails on a stored link whose derived
 fields differ (value or value type), a stated pair without a link, an own link no record states (closed links
 included), an own link beside a partner's, a missing count, a failed read or a compiler that cannot be loaded; at most
-five ``src_uuid -> trg_uuid`` examples per class. A kind with no input and no own link is "not exercised". Until slice
-S2c makes the compiler the writer of these kinds, the links written by the sync and the build differ from the
-compiler's and 18e reports them.
+five ``src_uuid -> trg_uuid`` examples per class. A kind with no input and no own link is "not exercised".
 
 A check that judges a set of edges or nodes reports the size of that set (``judged_edges`` /
 ``judged_nodes``); the ownership check of the nodes, which scans every node and judges EdgeGuard's labels
@@ -678,7 +676,7 @@ def _marked_records() -> Dict[str, Any]:
 def _shared_malware_rule(setting: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Checks 13c, 13d and 13f (2026-11-06): the parameters and the report detail of the shared-malware
     rule. Each campaign is judged with the list of shared malware its build recorded on it
-    (``c.shared_malware``, ``campaign_evidence.recorded_shared_malware``), so a link a sync wrote after the
+    (``c.shared_malware``, ``campaign_evidence.recorded_shared_malware``), so a link written after the
     build cannot fail a campaign built correctly; ``$shared_malware`` is the list computed now, with
     ``setting`` (``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS`` in this script's environment), for a
     campaign without one. The detail gives that setting and list, the recorded lists with their

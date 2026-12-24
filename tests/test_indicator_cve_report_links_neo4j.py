@@ -1,16 +1,15 @@
 """Indicator -> INDICATES -> CVE from the same OTX report, on a real Neo4j with APOC (2026-10-18).
 
-A mocked session shows the Cypher the relationship writer sends, not what it does: that the CVE node
+A mocked session shows the Cypher the link compiler sends, not what it does: that the CVE node
 is matched by ``cve_id`` and never created, that the link carries the same-report label, confidence
 and provenance lists, and that a second write adds to the lists without repeating them. This module
 runs the real chain on one realistic pulse (IPs, a domain, a hostname, a URL, two hashes, two CVEs as
 indicators of type CVE and one in ``cve_references``): the OTX collector's items, MISPWriter's
-attributes, the sync's items and report-scoped rows, and ``Neo4jClient.create_misp_relationships_batch``;
-then it reads the links.
+attributes, the sync's items, the report nodes and the link compiler; then it reads the links.
 
 2026-12-19 (S2c, build spec S2-6): the link compiler's K7 (``link_kinds``) writes the link from the report links of
-one OTX report node; the sync's builder writes no row for it and the relationship writer drops one. The chain here
-now ends in the report nodes the sync writes for the parsed items (``ThreatReport`` with ``REPORTS_INDICATOR`` and
+one OTX report node. The chain here
+ends in the report nodes the sync writes for the parsed items (``ThreatReport`` with ``REPORTS_INDICATOR`` and
 ``REPORTS_CVE``, one per pulse an item names) and K7's compile, as the sync's settle and the build's step 2d run it.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``,
@@ -66,7 +65,7 @@ def _parsed(*pulses: Dict[str, Any]) -> List[Dict[str, Any]]:
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     items = []
     for attr in _attributes(_collect(*pulses)):
-        item, _ = syncer.parse_attribute(attr, EVENT)
+        item = syncer.parse_attribute(attr, EVENT)
         if item:
             items.append(item)
     return items
@@ -150,23 +149,6 @@ def _links(driver) -> Dict[tuple, Dict[str, Any]]:
             "r.updated_at IS NOT NULL AS updated, r.src_uuid = i.uuid AS src_uuid, r.trg_uuid = c.uuid AS trg_uuid"
         )
         return {(r["value"], r["cve"]): dict(r) for r in rows}
-
-
-def test_the_writer_drops_a_row(client, raw_driver):
-    row = {
-        "rel_type": "INDICATES",
-        "from_type": "Indicator",
-        "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-21887"},
-        "confidence": 0.6,
-        "match_type": "otx_pulse",
-        "source": "alienvault_otx",
-        "source_refs": [f"alienvault_otx:{PULSE_A}"],
-        "misp_event_id": EVENT["id"],
-    }
-    client.create_misp_relationships_batch([row], source_id="misp")
-    assert _links(raw_driver) == {}
 
 
 def test_the_report_links_are_written_with_their_label_and_provenance(client, raw_driver):

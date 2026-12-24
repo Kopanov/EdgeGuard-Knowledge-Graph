@@ -201,10 +201,10 @@ class TestMispRoundTrip:
             "comment": comment,
             "Tag": [],
         }
-        item, _ = syncer.parse_attribute(attr, _EVENT)
+        item = syncer.parse_attribute(attr, _EVENT)
         assert item["pulse_malware_families"] == ["Emotet", "TrickBot"]
         assert item["pulse_malware_actor_pairs"] == ["Emotet::apt28"], "entries without the separator are dropped"
-        item2, _ = syncer.parse_attribute({**attr, "comment": 'OTX_META:{"pulse_id":"p1"}'}, _EVENT)
+        item2 = syncer.parse_attribute({**attr, "comment": 'OTX_META:{"pulse_id":"p1"}'}, _EVENT)
         assert "pulse_malware_families" not in item2 and "pulse_malware_actor_pairs" not in item2
 
 

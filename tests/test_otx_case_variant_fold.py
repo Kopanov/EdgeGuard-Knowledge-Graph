@@ -304,7 +304,7 @@ class TestRealPulses:
 
         pulses = _pulses(FIXTURE["dcrat_pulses"])
         attr = next(a for a in _attributes(_collect(*pulses)) if a["type"] == "malware-type" and a["value"] == "DcRat")
-        item, _rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
         assert item["name"] == "DcRat"
         assert [item["pulse_id"], *item["report_ids"]] == [p["id"] for p in pulses]
 

@@ -1,9 +1,5 @@
-"""Explainability on a real Neo4j (2026-10): ``r.cited_ids`` on links a revoked ATT&CK id led to.
-
-A link that reaches a technique through the revoked-id map records the id the source cited
-(``r.cited_ids``); a link every source made to the technique's own id carries none. Here the sync's
-``create_misp_relationships_batch``, whose shared ``SET`` clause handles ``cited_ids`` for every
-relationship type; the link compiler's kinds are in ``tests/test_link_kinds_techniques_neo4j.py`` and
+"""Explainability on a real Neo4j (2026-10): what a campaign's links say about their evidence. The ids a source cited
+(``r.cited_ids``) are in ``tests/test_link_kinds_techniques_neo4j.py`` and
 ``tests/test_link_kinds_indicator_techniques_neo4j.py``. Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with
 ``EDGEGUARD_IT_NEO4J_URI``, writes only nodes labelled ``EdgeGuardIT``, refuses any other node.
 
@@ -66,62 +62,6 @@ def client(raw_driver):
     assert c.connect()
     yield c
     c.close()
-
-
-def _cited(raw_driver, query):
-    with raw_driver.session() as session:
-        return {r["target"]: r["cited"] for r in session.run(query)}
-
-
-def test_the_sync_writer_records_cited_ids_on_technique_rows_only(client, raw_driver):
-    """The technique rows are a campaign's: the sync's writer has no other technique template (the link compiler writes
-    the technique links of actors, malware and tools)."""
-    with raw_driver.session() as session:
-        session.run(f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign', uuid: 'u-camp'}})").consume()
-        session.run(f"CREATE (:Campaign:{LABEL} {{name: 'itcampaign2', uuid: 'u-camp2'}})").consume()
-    base = {"confidence": 0.5, "misp_event_id": "5", "match_type": "misp_attribute_tag"}
-    rows = [
-        {
-            **base,
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "itcampaign"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059.001"},
-            "cited_ids": ["T1086"],
-        },
-        {
-            **base,
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "itcampaign"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-            "cited_ids": [],
-        },
-        {
-            **base,
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "itcampaign2"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-        },
-    ]
-    for _ in range(2):
-        client.create_misp_relationships_batch(rows, source_id="alienvault_otx")
-    techniques = _cited(
-        raw_driver,
-        "MATCH (:Campaign {name: 'itcampaign'})-[r:EMPLOYS_TECHNIQUE]->(t:Technique) "
-        "RETURN t.mitre_id AS target, r.cited_ids AS cited",
-    )
-    assert techniques == {"T1059.001": ["T1086"], "T1566": None}
-    without = _cited(
-        raw_driver,
-        "MATCH (:Campaign {name: 'itcampaign2'})-[r:EMPLOYS_TECHNIQUE]->(t:Technique) "
-        "RETURN t.mitre_id AS target, r.cited_ids AS cited",
-    )
-    assert without == {"T1566": None}, "a row without cited_ids leaves the property absent"
 
 
 CAMPAIGN_FIXTURE = f"""

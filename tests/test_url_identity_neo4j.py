@@ -5,7 +5,7 @@ nodes. Here the graph holds ``http://setseta.com/set.exe`` (as an earlier write 
 spelling of OTX pulse ``5d8dcf197ec3aea4d3e338df`` left it), and the OTX attribute MISP stored for the
 pulse's other spelling, ``http://Setseta.com/set.exe``, goes through the production chain: the
 attribute MISPWriter wrote for the item, parsed by the sync, merged by ``merge_indicators_batch``. It
-must land on the stored node; so must the single-item merge, every link writer, the alert path, and a
+must land on the stored node; so must the single-item merge, a link of its facts, the alert path, and a
 REST search pasted in upper case, with or without a type, also for a scheme the lookup does not type
 url (``htps://``). Two URLs whose paths differ in case
 (``http://twizt.net/Installed`` / ``installed``, pulse ``679a2613007f9da5db46eb5f``) stay two nodes.
@@ -33,6 +33,8 @@ for _p in (TESTS.parent / "src", TESTS):
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 from test_export_paths_neo4j import _api_modules  # noqa: E402  (query_api imported as dev)
 
+import link_compiler  # noqa: E402
+import link_kinds  # noqa: E402
 import neo4j_client  # noqa: E402
 import node_view  # noqa: E402
 from node_identity import compute_node_uuid  # noqa: E402
@@ -130,7 +132,7 @@ def _parsed_otx_attribute(value: str) -> dict:
     }
     attr = MISPWriter.__new__(MISPWriter).create_attribute(item)
     attr.update(id="680425", event_id="55", uuid="6f3c1d5e-0000-4000-8000-000000680425", timestamp="1793538214")
-    parsed, _rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
     assert parsed["value"] == value, "the sync keeps the attribute's value; the merge keys it"
     return parsed
 
@@ -148,59 +150,27 @@ def test_the_single_item_merge_lands_on_the_stored_node(client, raw_driver):
     assert [(n["value"], n["stored"]) for n in _url_nodes(raw_driver, STORED)] == [(STORED, True)]
 
 
-def test_every_link_writer_matches_the_stored_node(client, raw_driver):
-    # 2026-12-19 (S1b, S1-7): the single-item link writers are gone. 2026-12-19 (S2c, S2-6) and 2026-12-23: the link
-    # compiler writes every link of an indicator from the stored node's records; the batch writer drops its rows,
-    # whatever their spelling.
-    written = client.create_misp_relationships_batch(
-        [
-            {
-                "rel_type": "INDICATES",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "url", "value": PULSE_SPELLING},
-                "to_type": "Malware",
-                "to_key": {"name": "KPOT Stealer"},
-                "confidence": 0.6,
-                "misp_event_id": "55",
-                "source": "alienvault_otx",
-                "source_refs": [f"alienvault_otx:{PULSE}"],
-            },
-            {
-                "rel_type": "INDICATES",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "url", "value": PASTED},
-                "to_type": "CVE",
-                "to_key": {"cve_id": "CVE-2024-3400"},
-                "confidence": 0.6,
-                "misp_event_id": "55",
-                "source": "alienvault_otx",
-                "source_refs": [f"alienvault_otx:{PULSE}"],
-            },
-            {
-                "rel_type": "TARGETS",
-                "from_type": "Indicator",
-                "from_key": {"indicator_type": "url", "value": PASTED},
-                "to_type": "Sector",
-                "to_key": {"name": "finance"},
-                "confidence": 0.5,
-                "match_type": "zone_classification",
-                "misp_event_id": "55",
-            },
-        ],
-        source_id="alienvault_otx",
-    )
-    assert written.failed == 0
-    assert written.unknown_type == 3, "every row dropped"
+def test_a_link_of_the_other_spelling_starts_at_the_stored_node(client, raw_driver):
+    # A partner's attribute (no feed tag) in the other spelling, tagged with a malware: its fact is on the stored node,
+    # so the link compiler starts the link there.
+    from run_misp_to_neo4j import MISPToNeo4jSync
+
     with raw_driver.session() as session:
-        links = sorted(
-            (r["t"], r["target"])
-            for r in session.run(
-                f"MATCH (i:Indicator:{LABEL} {{value: $v}})-[r]->(x) WHERE NOT x:Source "
-                "RETURN type(r) AS t, coalesce(x.name, x.cve_id) AS target",
-                v=STORED,
-            )
-        )
-    assert links == []
+        session.run(f"CREATE (:Source:{LABEL} {{source_id: 'misp', edgeguard_managed: true}})").consume()
+    attribute = {
+        "type": "url",
+        "value": PULSE_SPELLING,
+        "uuid": "6f3c1d5e-0000-4000-8000-000000680426",
+        "category": "Network activity",
+        "Tag": [{"name": 'misp-galaxy:malware="KPOT Stealer"'}],
+    }
+    parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attribute, EVENT)
+    assert client.merge_indicators_batch([parsed], source_id="misp") == (1, 0)
+    result = link_compiler.compile_kind(client, link_kinds.K6, {"link_levels": client.read_link_levels()})
+    assert result.ok, result
+    with raw_driver.session() as session:
+        links = session.run("MATCH (i:Indicator)-[r:INDICATES]->(m:Malware) RETURN i.value AS i, m.name AS m").data()
+    assert links == [{"i": STORED, "m": "kpot stealer"}]
 
 
 def test_the_alert_path_merges_onto_the_stored_node(client, raw_driver):

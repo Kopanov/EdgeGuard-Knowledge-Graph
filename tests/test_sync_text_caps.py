@@ -123,7 +123,7 @@ def _nvd_attribute(cve_id: str) -> Dict[str, Any]:
 
 
 def _synced_cve(cve_id: str) -> Dict[str, Any]:
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_nvd_attribute(cve_id), NVD_EVENT)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_nvd_attribute(cve_id), NVD_EVENT)
     assert item is not None and item["description"] == _nvd_description(cve_id), "the sync reads the full text"
     return item
 
@@ -236,7 +236,7 @@ def _mitre_attribute(kind: str) -> Dict[str, Any]:
 
 
 def _synced_entity(kind: str) -> Dict[str, Any]:
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_mitre_attribute(kind), MITRE_EVENT)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_mitre_attribute(kind), MITRE_EVENT)
     full = _attack_text(_KINDS[kind][0])
     # The sync strips the whitespace around a text after a block (G0007's ends in a space).
     assert item is not None and item["description"] in (full, full.strip()), "the sync reads the full text"
@@ -351,9 +351,7 @@ def _expected_entity(ext_id: str) -> str:
 
 
 def _synced_misp_technique(ext_id: str) -> Dict[str, Any]:
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
-        _misp_attack_attribute(ext_id), MISP_MITRE_EVENT
-    )
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_misp_attack_attribute(ext_id), MISP_MITRE_EVENT)
     assert item is not None and item["mitre_id"] == ext_id
     assert item["description"] == _misp_attack_text(ext_id), "the sync reads MISP's whole text"
     return item

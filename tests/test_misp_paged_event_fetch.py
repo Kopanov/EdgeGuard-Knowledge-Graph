@@ -358,7 +358,7 @@ def test_paged_event_parses_and_is_trusted_as_the_events_view_event(monkeypatch,
 
     paged_items = _parse_all(paged_event)
     view_items = _parse_all(view_event)
-    assert all(item is not None for item, _rels in view_items), "every NVD attribute of event 138 parses"
+    assert all(item is not None for item in view_items), "every NVD attribute of event 138 parses"
     assert paged_items == view_items
 
 
@@ -410,7 +410,7 @@ def test_an_event_holding_only_object_attributes_is_warned_on_both_fetch_paths(
     view["Event"]["Attribute"] = []
     syncer.fetch_event_details = lambda event_id: misp_event_object_to_event_dict(copy.deepcopy(view))
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
-        assert syncer._process_single_event(EVENT_ID, EVENT_FIELDS["info"], attribute_count) == (0, 0, 0)
+        assert syncer._process_single_event(EVENT_ID, EVENT_FIELDS["info"], attribute_count) == (0, 0)
     assert bool(fake.calls) is paged
     warnings = [r.getMessage() for r in caplog.records if "but no top-level Attribute list" in r.getMessage()]
     assert len(warnings) == 1 and warnings[0].startswith(f"Event {EVENT_ID} has 1 MISP Object(s)"), warnings
@@ -675,10 +675,9 @@ def test_an_incomplete_event_fetched_again_on_retry_is_counted_once(monkeypatch,
         writes.append(len(items))
         if len(writes) == 1:
             raise RuntimeError("Neo4j write rejected")
-        return len(items), 0, 0
+        return len(items), 0
 
     monkeypatch.setattr(sync, "sync_to_neo4j", sync_to_neo4j)
-    monkeypatch.setattr(sync, "_create_relationships", lambda *_a, **_k: 0)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
         assert sync.run(incremental=False) is True
     assert writes == [len(_NVD_138), len(_NVD_138)]
@@ -725,7 +724,7 @@ def test_process_single_event_pages_events_over_the_threshold(monkeypatch, env, 
         monkeypatch.setenv("EDGEGUARD_MISP_PAGED_FETCH_ABOVE", env)
     syncer = _routing_syncer()
     # Both fakes return None: the event is counted as failed, which ends the call after the fetch.
-    assert syncer._process_single_event("203", "EdgeGuard-nvd", attribute_count) == (0, 0, 1)
+    assert syncer._process_single_event("203", "EdgeGuard-nvd", attribute_count) == (0, 1)
     assert syncer.fetched == expected
 
 

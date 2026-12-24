@@ -277,7 +277,7 @@ The `edgeguard` commands, the `make` targets and the operator scripts: [CLI.md](
 | **`Unknown function 'apoc.coll.toSet'`** | Enable APOC on Neo4j |
 | **`ModuleNotFoundError: neo4j` / `pymisp` in Airflow** | Rebuild Airflow image: **`docker compose build airflow`** — deps come from **`Dockerfile.airflow`**, not manual pip in the container |
 | **API / GraphQL crash loop:** **`PermissionError: ... '/app/src/query_api.py'`** (or **`graphql_api.py`**) | Image runs as **`edgeguard` (uid 1001)** and cannot read files that **`COPY src/`** leaves root-owned with tight modes (**600**). The repository's **`Dockerfile`** runs **`chown -R edgeguard:edgeguard /app/src`**; rebuild **`edgeguard-kg`** from it without cache — **`docker compose build api graphql --no-cache`** |
-| **`full_neo4j_sync` / MISP→Neo4j exits -9 (SIGKILL)** mid-run | Usually **container memory**, not a Python traceback: host can have free RAM while **Docker's cgroup** limit is hit. Check **`docker inspect edgeguard_airflow --format '{{.State.OOMKilled}}'`** and **`docker stats`**. Compose defaults **`AIRFLOW_MEMORY_LIMIT=12g`** for **airflow** (the `airflow` service's `deploy.resources.limits.memory` in `docker-compose.yml`); raise in **`.env`** or lower **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** / **`EDGEGUARD_REL_BATCH_SIZE`**. On **Docker Desktop**, raise the **VM memory** cap too. See **[HEARTBEAT.md](HEARTBEAT.md)**. |
+| **`full_neo4j_sync` / MISP→Neo4j exits -9 (SIGKILL)** mid-run | Usually **container memory**, not a Python traceback: host can have free RAM while **Docker's cgroup** limit is hit. Check **`docker inspect edgeguard_airflow --format '{{.State.OOMKilled}}'`** and **`docker stats`**. Compose defaults **`AIRFLOW_MEMORY_LIMIT=12g`** for **airflow** (the `airflow` service's `deploy.resources.limits.memory` in `docker-compose.yml`); raise in **`.env`** or lower **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`**. On **Docker Desktop**, raise the **VM memory** cap too. See **[HEARTBEAT.md](HEARTBEAT.md)**. |
 
 More: [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) troubleshooting, [COLLECTION_AND_SYNC_LIMITS.md](COLLECTION_AND_SYNC_LIMITS.md).
 
@@ -303,10 +303,11 @@ Follow the **same operator path** as at the top of this guide:
 
 ---
 
-_Last updated: 2026-11-06_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_REL_BATCH_SIZE` is gone: the sync writes no links itself any more.
 - 2026-11-06 — Airflow extra: `apache-airflow[postgres]~=3.3.2` (`~=3.3` admitted 3.4).
 - 2026-11-02 — Neo4j check helper: `NEO4J_DOCKER_CONTAINER` names another container than `edgeguard_neo4j` (the text said the helper expects that container).
 - 2026-11-02 — `python src/run_pipeline.py` runs the collectors into MISP only and refuses `--baseline`; the venv path named its in-process baseline as a development path that builds a reduced graph.

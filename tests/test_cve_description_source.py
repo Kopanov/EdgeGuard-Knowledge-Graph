@@ -103,7 +103,7 @@ def otx_pulse_reference(description: str | None = None, legacy: bool = False) ->
 def synced(attr: dict) -> dict:
     """*attr* read by the sync, as a full or incremental run reads it."""
     event = {"id": attr.get("event_id"), "info": (attr.get("_event") or {}).get("info", ""), "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {k: v for k, v in attr.items() if k != "_event"}, event
     )
     assert item is not None

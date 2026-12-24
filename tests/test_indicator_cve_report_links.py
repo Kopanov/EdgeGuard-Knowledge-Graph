@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import copy
 import json
-import logging
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -44,7 +43,6 @@ for _p in (SRC, REPO_ROOT / "tests"):
 
 from collectors import otx_collector  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
-from neo4j_client import Neo4jClient  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
 PULSE_A = "6a0f3c2e9b1d4e5f60718293"
@@ -173,9 +171,7 @@ def _syncer() -> MISPToNeo4jSync:
     """A sync whose Neo4j writes are recorded: nodes in ``written``, relationship rows in ``rels``."""
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     syncer.written = []
-    syncer.rels = []
-    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer._create_relationships = lambda rels, source_id: (syncer.rels.extend(rels), len(rels))[1]
+    syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0))[1]
     return syncer
 
 
@@ -229,7 +225,7 @@ class TestCveAttributeCarriesItsPulse:
             item = next(i for i in items if i.get("type") == "vulnerability")
         (attr,) = _attributes([item])
         assert attr["type"] == "vulnerability" and attr["comment"].startswith("OTX_META:")
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
         assert parsed["type"] == "vulnerability"
         assert parsed["pulse_id"] == PULSE_A
         # The CVE's record cites the pulse, as an OTX indicator's does.
@@ -243,7 +239,7 @@ class TestCveAttributeCarriesItsPulse:
         payloads = json.loads((REPO_ROOT / "tests" / "test_cvss_real_payloads.json").read_text())
         attr = copy.deepcopy(payloads["misp"]["CVE-2025-21042__source:AlienVault-OTX"])
         event = dict(attr.pop("_event"), Tag=[])
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
         assert parsed["pulse_id"] == "6ac9eef4bcc05a59cd402770"
         assert parsed["report_ids"] == [
             "6ac4b1c8431cd87d87aa1784",
@@ -255,7 +251,7 @@ class TestCveAttributeCarriesItsPulse:
 
     def test_the_other_pulses_of_the_run_are_read_too(self):
         attr = _attributes([_ind("CVE-2024-21887", indicator_type="cve", report_ids=[PULSE_B], pulse_name="x")])[0]
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
         assert parsed["pulse_id"] == PULSE_A and parsed["report_ids"] == [PULSE_B]
 
     @pytest.mark.parametrize(
@@ -277,7 +273,7 @@ class TestCveAttributeCarriesItsPulse:
             "uuid": "00000000-0000-4000-8000-000000000999",
             "Tag": [{"name": "source:AlienVault-OTX"}],
         }
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, EVENT)
         assert not parsed.get("pulse_id")
         assert not parsed.get("report_ids")
 
@@ -291,33 +287,8 @@ class TestSync:
         syncer = _syncer()
         _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))
         assert {i.get("cve_id") for i in syncer.written if i.get("type") == "vulnerability"} >= A_CVES
-        assert syncer.rels == []
 
     def test_the_paged_path_writes_none_either(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 3)
         syncer = _syncer()
         _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))
-        assert syncer.rels == []
-
-    def test_the_relationship_writer_has_no_template_for_the_row(self, caplog):
-        client = Neo4jClient.__new__(Neo4jClient)
-        client.driver = MagicMock()
-        client._connection_healthy = True
-        session = client.driver.session.return_value.__enter__.return_value
-        row = {
-            "rel_type": "INDICATES",
-            "from_type": "Indicator",
-            "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2024-21887"},
-            "source": "alienvault_otx",
-            "source_refs": [f"alienvault_otx:{PULSE_A}"],
-            "misp_event_id": "4127",
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-        }
-        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
-            result = client.create_misp_relationships_batch([row], source_id="alienvault_otx")
-        assert session.run.call_count == 0
-        assert result.unknown_type == 1
-        assert "[REL-UNKNOWN-TYPE] INDICATES/CVE: 1 rows dropped" in caplog.text

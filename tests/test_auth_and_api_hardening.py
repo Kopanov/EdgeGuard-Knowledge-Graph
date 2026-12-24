@@ -317,12 +317,11 @@ def test_parse_attribute_rejects_oversized_value(monkeypatch):
     sync = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
     # Parse an attribute with a 200-byte value (exceeds the 100-byte test cap)
     oversized = "X" * 200
-    item, rels = sync.parse_attribute(
+    item = sync.parse_attribute(
         {"type": "ip-src", "value": oversized, "uuid": "test-uuid"},
         {"id": 42, "info": "test", "date": "2026-04-18", "Tag": []},
     )
     assert item is None, f"oversized attribute must be refused; got item={item}"
-    assert rels == [], "oversized attribute must produce no relationships"
 
 
 def test_max_attr_value_bytes_is_read_once_at_module_load():
@@ -367,7 +366,7 @@ def test_parse_attribute_accepts_normal_value(monkeypatch):
 
     sync = run_misp_to_neo4j.MISPToNeo4jSync.__new__(run_misp_to_neo4j.MISPToNeo4jSync)
     # Normal IPv4 (15 chars) — well under any sane cap
-    item, _ = sync.parse_attribute(
+    item = sync.parse_attribute(
         {"type": "ip-src", "value": "203.0.113.5", "uuid": "test-uuid"},
         {"id": 42, "info": "test", "date": "2026-04-18", "Tag": []},
     )

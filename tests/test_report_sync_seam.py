@@ -108,9 +108,7 @@ def test_a_run_whose_stand_in_misp_answers_only_the_event_needs_nothing_more(mon
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
     monkeypatch.setattr(sync, "connect", lambda: True)
     monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: [index_row(201)])
-    monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
-    monkeypatch.setattr(sync, "_create_relationships", lambda rels, source: 0)
-    monkeypatch.setattr(sync, "_count_relationship_writes", lambda written: None)
+    monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0))
     monkeypatch.setattr(rm, "record_collection_success", lambda *a, **k: None)
 
     assert sync.run(incremental=False) is True

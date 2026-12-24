@@ -1,12 +1,11 @@
-"""The report link writer without a database (2026-11-28, build spec PR5-5 / PR5-6 / B37, tests T5-11 and T5-12).
+"""The report link writer without a database (2026-11-28, build spec PR5-5 / PR5-6, tests T5-11 and T5-12).
 
 ``Neo4jClient.write_report_links(plans)`` writes the links a report record states (``report_links.plan_links``): per
 batch of records one transaction (opened with the statement timeout) that runs, per link type being rebuilt, the
 type's template (``report_links._REPORT_LINK_CYPHER``), for a capped record the capped join, the token delete and the
 type's node counters, then each report's link state. A transient error retries the whole batch; a permanent failure
 rolls it back and writes its records one at a time; a record that still fails keeps its old link state and is
-counted. ``join_capped_report_indicators`` is the capped join outside a rebuild. ``create_misp_relationships_batch``
-counts and logs the rows of a type no group writes (B37).
+counted. ``join_capped_report_indicators`` is the capped join outside a rebuild.
 
 T5-11 and the statement checks read the statements and drive the writer with a recording double; T5-12 drives the
 real driver against ``tests/fake_bolt.py``, which fails a chosen statement as a Neo4j server reports an execution
@@ -787,55 +786,3 @@ def test_t5_12_a_transient_error_gives_the_same_end_state(bolt):
 
 
 # --------------------------------------------------------------------------- B37
-
-
-def test_an_unknown_relationship_type_is_counted_and_logged(caplog):
-    """B37: a row of a type no group writes is dropped, counted and logged ERROR ``[REL-UNKNOWN-TYPE]``; the known
-    rows of the batch are written."""
-    sent: List[str] = []
-
-    class _S:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def run(self, query, *args, **kwargs):
-            sent.append(query)
-            return _Result([])
-
-    client = nc.Neo4jClient.__new__(nc.Neo4jClient)
-    client.driver = SimpleNamespace(session=lambda **kw: _S())
-    rows = [
-        {"rel_type": "RELATED_TO", "from_type": "Indicator", "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-         "to_type": "Malware", "to_key": {"name": "emotet"}, "match_type": "m"},
-        {"rel_type": "RELATED_TO", "from_type": "Indicator", "from_key": {"value": "1.2.3.5", "indicator_type": "ipv4"},
-         "to_type": "Malware", "to_key": {"name": "emotet"}, "match_type": "m"},
-        {"rel_type": "INDICATES", "from_type": "Indicator", "from_key": {"value": "1.2.3.4", "indicator_type": "ipv4"},
-         "to_type": "Vulnerability", "to_key": {"cve_id": "CVE-2024-1"}, "match_type": "m"},
-        {"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation one"},
-         "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "m"},
-    ]  # fmt: skip
-    with caplog.at_level(logging.INFO, logger="neo4j_client"):
-        result = client.create_misp_relationships_batch(rows, source_id="misp")
-    # (the known row is a campaign's technique row; INDICATES to Malware is the link compiler's)
-    assert result.unknown_type == 3 and int(result) == 1 and result.failed == 0
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert errors == [
-        "[REL-UNKNOWN-TYPE] INDICATES/Vulnerability: 1 rows dropped",
-        "[REL-UNKNOWN-TYPE] RELATED_TO/Malware: 2 rows dropped",
-    ]
-    assert len(sent) == 1 and "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)" in sent[0]
-
-
-def test_known_types_log_no_unknown_type_line(caplog):
-    client = nc.Neo4jClient.__new__(nc.Neo4jClient)
-    client.driver = SimpleNamespace(session=lambda **kw: MagicMock())
-    with caplog.at_level(logging.ERROR, logger="neo4j_client"):
-        result = client.create_misp_relationships_batch(
-            [{"rel_type": "EMPLOYS_TECHNIQUE", "from_type": "Campaign", "from_key": {"name": "operation one"},
-              "to_type": "Technique", "to_key": {"mitre_id": "T1059"}, "match_type": "m"}],
-            source_id="misp",
-        )  # fmt: skip
-    assert result.unknown_type == 0 and "[REL-UNKNOWN-TYPE]" not in caplog.text

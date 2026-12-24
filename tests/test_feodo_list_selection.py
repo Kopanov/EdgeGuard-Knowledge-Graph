@@ -375,7 +375,7 @@ def test_sync_rehydrates_family_last_online_and_the_activity_window(feodo) -> No
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
     event = {"id": 9, "info": "EdgeGuard-feodo-2026-10-12", "date": "2026-10-12", "Tag": []}
 
-    item, _rels = sync.parse_attribute({**writer.create_attribute(active), "uuid": "f1"}, event)
+    item = sync.parse_attribute({**writer.create_attribute(active), "uuid": "f1"}, event)
     assert item is not None and item["indicator_type"] == "ipv4" and item["value"] == "198.51.100.7"
     assert item["tag"] == "feodo_tracker" and item["malware_family"] == "QakBot"
     assert item["first_seen_at_source"] == "2026-10-01T08:30:00+00:00"
@@ -384,6 +384,6 @@ def test_sync_rehydrates_family_last_online_and_the_activity_window(feodo) -> No
     assert item["confidence_score"] == 0.5 and item["threat_type"] == "botnet_cc"
     assert item["tf_tags"] == ["c2_status:online", "port:8080"]
 
-    old, _ = sync.parse_attribute({**writer.create_attribute(historical), "uuid": "f2"}, event)
+    old = sync.parse_attribute({**writer.create_attribute(historical), "uuid": "f2"}, event)
     assert old is not None and old["malware_family"] == "Emotet" and old["confidence_score"] == 0.3
     assert old["last_seen_at_source"] == "2024-06-01T00:00:00+00:00"

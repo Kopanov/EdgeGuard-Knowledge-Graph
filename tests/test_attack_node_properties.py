@@ -77,7 +77,7 @@ def _collector_item(document: Dict[str, Any], key: str, attack_id: str) -> Dict[
 
 
 def _sync(attribute: Dict[str, Any], sync: Any = None) -> Dict[str, Any]:
-    item, _ = (sync or MISPToNeo4jSync(neo4j_client=MagicMock())).parse_attribute(copy.deepcopy(attribute), EVENT)
+    item = (sync or MISPToNeo4jSync(neo4j_client=MagicMock())).parse_attribute(copy.deepcopy(attribute), EVENT)
     assert item is not None
     return item
 
@@ -175,8 +175,8 @@ class TestParse:
     def test_galaxy_tags_create_nothing(self):
         (attribute,) = [a for a in VIEW["with_galaxies"]["Event"]["Attribute"] if a["value"].startswith("T1677 ")]
         assert any(t["name"].startswith("misp-galaxy:") for t in attribute["Tag"])
-        item, relationships = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attribute), EVENT)
-        assert relationships == [] and not item.get("relationships")
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(copy.deepcopy(attribute), EVENT)
+        assert "relationships" not in item
         assert set(item["platforms"]) == {"SaaS"}
 
 

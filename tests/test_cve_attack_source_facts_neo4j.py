@@ -113,7 +113,7 @@ def _cve_items() -> List[Dict[str, Any]]:
         attribute = writer.create_vulnerability_attribute(dict(item))
         attribute.update(uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, event_id + item["cve_id"])), event_id=event_id)
         attribute["timestamp"] = "1"
-        items.append(sync.parse_attribute(attribute, {"id": event_id, "info": info, "Tag": []})[0])
+        items.append(sync.parse_attribute(attribute, {"id": event_id, "info": info, "Tag": []}))
     # the real attributes, ICS before NVD (the drift case CVE-2026-64370 meets ICS's names first)
     rows = sorted(
         (r for r in LIVE["attributes"] if r["attribute"]["type"] == "vulnerability"),
@@ -122,7 +122,7 @@ def _cve_items() -> List[Dict[str, Any]]:
     for row in rows:
         attribute = dict(row["attribute"])
         event = attribute.pop("Event")
-        items.append(sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []})[0])
+        items.append(sync.parse_attribute(attribute, {"id": event["id"], "info": event["info"], "Tag": []}))
     return items
 
 
@@ -153,7 +153,7 @@ def _attack_items() -> List[Dict[str, Any]]:
             attribute.update(
                 uuid=str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}:{item['name']}")), event_id="135", timestamp="1"
             )
-            parsed_item, _ = sync.parse_attribute(
+            parsed_item = sync.parse_attribute(
                 attribute, {"id": "135", "info": "EdgeGuard-mitre_attck-2026-11-08", "Tag": []}
             )
             if parsed_item:
@@ -163,7 +163,7 @@ def _attack_items() -> List[Dict[str, Any]]:
             attribute = dict(row["attribute"])
             attribute.pop("Event")
             items.append(
-                sync.parse_attribute(attribute, {"id": "135", "info": "EdgeGuard-mitre_attck-2026-11-08", "Tag": []})[0]
+                sync.parse_attribute(attribute, {"id": "135", "info": "EdgeGuard-mitre_attck-2026-11-08", "Tag": []})
             )
     return items
 
@@ -372,7 +372,7 @@ def test_a_legacy_nvd_copy_removes_a_stored_reference_urls_truncated(graph, path
     assert _rows(driver, query)[0]["flag"] is True
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
     attribute = TestSyncParse.legacy_nvd_attribute("CVE-2014-6271")
-    item = sync.parse_attribute(attribute, {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []})[0]
+    item = sync.parse_attribute(attribute, {"id": "601", "info": "EdgeGuard-nvd-2026-11-07", "Tag": []})
     assert item["reference_urls_truncated"] is None
     if path == "batch":
         assert client.merge_cves_batch([(item, "nvd")]) == [True]

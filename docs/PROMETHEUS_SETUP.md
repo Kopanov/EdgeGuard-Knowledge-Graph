@@ -309,7 +309,7 @@ that; a run that stops earlier fails and keeps the previous values.
 | `edgeguard_sync_link_tlp_missing_refs` | Gauge | `source` | Record refs on `SOURCED_FROM` edges that have no report node, by report feed; they count as amber (0 for a feed without report nodes, whose refs keep their write level) |
 | `edgeguard_sync_link_tlp_unjoined_links` | Gauge | - | Links the sync's settle compiled whose level failed closed: no report among the records they cite states them through its report links |
 | `edgeguard_sync_link_tlp_errors` | Gauge | - | Feed-link level steps of the last sync that failed (levels map, settler reads, visits, stamp); above 0 the run failed and `last_sync` stays (`[LINK-TLP-FAILED]`) |
-| `edgeguard_sync_link_rows_report_feed_without_ref` | Gauge | - | Link rows of a report feed (OTX, CISA ICS) in the last sync that named no record of that feed: they are written at their attribute's level, not at a report node's level. Expected 0 |
+| `edgeguard_sync_link_rows_report_feed_without_ref` | Gauge | - | Links that attributes of a report feed (OTX, CISA ICS) stated in the last sync without naming a record of that feed: they keep their attribute's level, not a report node's. Expected 0 |
 
 ### Source-truthful Timestamp Pipeline
 

@@ -104,7 +104,7 @@ def test_two_pulses_naming_the_same_family_and_adversary_keep_both_pairs_within_
     _ioc, attr, meta = _through_the_writer([_pulse(n, ["Zebrocy"], "APT28") for n in range(2)])
     assert meta["pa"] == [f"Zebrocy::APT28::{_pid(0)}", f"Zebrocy::APT28::{_pid(1)}"]
     assert meta["report_ids"] == [_pid(1)]
-    item, _rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {**attr, "uuid": "20000000-0000-0000-0000-00000000abce"}, _EVENT
     )
     assert item["pulse_malware_actor_pairs"] == meta["pa"]
@@ -132,7 +132,7 @@ def test_pulses_naming_several_actors_shorten_the_marks_with_the_report_ids():
     assert meta["pa"][0] == f"{_FAMILIES[0]}::TA542::{_pid(200)}"
 
     # The sync reads the block back: the pulses it groups the IOC with, and their marks.
-    item, _rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         {**attr, "uuid": "20000000-0000-0000-0000-00000000abcd"}, _EVENT
     )
     assert item["pulse_id"] == _pid(0) and item["report_ids"] == kept

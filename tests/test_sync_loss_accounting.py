@@ -6,9 +6,6 @@ behaviour that closed the silent partial-loss paths:
 * an event whose details cannot be fetched is counted in ``events_failed`` and fails the run;
 * an item no merge path accepts is reported as unroutable (stats + WARNING), counted neither as a
   success nor as an error;
-* relationship rows dropped by permanent Neo4j batch failures are returned through
-  ``RelationshipBatchResult.failed``, recorded in ``stats["relationships_failed"]`` with a
-  WARNING, and fail the run;
 * a zero-event window is a WARNING with a successful run by default and, with
   ``EDGEGUARD_SYNC_MIN_EVENTS`` >= 1, an ERROR with a failed run; the variable is forwarded
   by ``docker-compose.yml`` and documented;
@@ -35,7 +32,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import run_misp_to_neo4j as rm  # noqa: E402
 from collectors import misp_writer as mw  # noqa: E402
-from neo4j_client import Neo4jClient, RelationshipBatchResult  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SYNC_LOGGER = "run_misp_to_neo4j"
@@ -71,42 +67,6 @@ def _run_sync(monkeypatch, events, *, details=None):
     )
     monkeypatch.setattr(rm, "record_collection_failure", lambda _source, msg=None: outcomes["failure"].append(msg))
     return sync, fetched, outcomes
-
-
-def _rel_client(fail_when: str):
-    """``Neo4jClient`` whose session raises a non-retryable error for queries containing ``fail_when``.
-
-    A plain ``RuntimeError`` has no Neo4j ``code`` so ``_is_retryable_neo4j_error`` classifies it as
-    permanent and ``_run_rows`` gives up immediately (no backoff sleeps).
-    """
-    client = Neo4jClient.__new__(Neo4jClient)
-    client.driver = MagicMock()
-    client._connection_healthy = True
-    calls: list = []
-
-    def run(query, **kwargs):
-        rows = list(kwargs.get("rows") or [])
-        calls.append((query, rows))
-        if fail_when in query:
-            raise RuntimeError("simulated non-retryable failure")
-        return MagicMock()
-
-    session = MagicMock()
-    session.run = run
-    session.__enter__ = lambda s: s
-    session.__exit__ = lambda *_a: False
-    client.driver.session.return_value = session
-    return client, calls
-
-
-def _campaign_employs(i: int) -> dict:
-    return {
-        "rel_type": "EMPLOYS_TECHNIQUE",
-        "from_type": "Campaign",
-        "from_key": {"name": f"Operation-{i}"},
-        "to_type": "Technique",
-        "to_key": {"mitre_id": f"T{1000 + i}"},
-    }
 
 
 class _FakeResponse:
@@ -153,7 +113,7 @@ def _event_payload(stored):
 def test_process_single_event_counts_missing_details_as_a_failed_event(monkeypatch):
     sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
     monkeypatch.setattr(sync, "fetch_event_details", lambda event_id: None)
-    assert sync._process_single_event("7", "EdgeGuard-test") == (0, 0, 1)
+    assert sync._process_single_event("7", "EdgeGuard-test") == (0, 1)
     assert sync.stats["events_failed"] == 1
     assert sync.stats["events_processed"] == 0
 
@@ -224,7 +184,7 @@ def test_unroutable_items_are_summarised_without_failing_the_run(monkeypatch, ca
     sync, _fetched, outcomes = _run_sync(
         monkeypatch, [{"id": "1", "info": "EdgeGuard-test"}], details={"1": {"Attribute": []}}
     )
-    monkeypatch.setattr(sync, "_process_single_event", lambda *a, **k: (0, 0, 0))
+    monkeypatch.setattr(sync, "_process_single_event", lambda *a, **k: (0, 0))
     sync.stats["items_unroutable"] = 2
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
         assert sync.run() is True
@@ -242,80 +202,19 @@ def test_single_item_merge_exception_returns_false_and_counts_one_error():
 
 
 # ---------------------------------------------------------------------------
-# 3. Relationship rows lost to permanent batch failures
+# 3. Curated facts that were not written
 # ---------------------------------------------------------------------------
 
 
-def test_permanently_failed_relationship_rows_are_returned_as_failed():
-    client, calls = _rel_client("[r:EMPLOYS_TECHNIQUE]")
-    result = client.create_misp_relationships_batch([_campaign_employs(i) for i in (1, 2, 3)], source_id="misp")
-    assert isinstance(result, RelationshipBatchResult)
-    assert (result, result.failed) == (0, 3), "no row was written and every row is counted"
-    assert len(calls) == 1, "the failing group is not retried"
-
-
-def test_fully_successful_relationship_batch_reports_zero_failed():
-    client, _calls = _rel_client("no-query-matches-this")
-    result = client.create_misp_relationships_batch([_campaign_employs(1), _campaign_employs(2)], source_id="misp")
-    assert (result, result.failed) == (2, 0)
-    assert result + 1 == 3, "arithmetic on the result behaves like an int"
-
-
-def test_sync_records_relationships_failed_with_a_warning(monkeypatch, caplog):
-    monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
-    neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: (
-        RelationshipBatchResult(len(chunk) - 1, 1)
-    )
-    sync = rm.MISPToNeo4jSync(neo4j_client=neo)
-    with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
-        created = sync._create_relationships([_campaign_employs(i) for i in range(5)], "misp")
-    assert created == 3, "two chunks (3 + 2 rows), one failed row each"
-    assert sync.stats["relationships_failed"] == 2
-    assert any(
-        r.levelno == logging.WARNING and "[REL-ROWS-FAILED]" in r.getMessage() and "2 of 5" in r.getMessage()
-        for r in caplog.records
-    )
-
-
-def test_plain_int_batch_results_record_no_relationship_failures(monkeypatch, caplog):
-    """Control: an ``int`` return (older client or test double) carries no failure information."""
-    monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
-    neo = MagicMock()
-    neo.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: len(chunk)
-    sync = rm.MISPToNeo4jSync(neo4j_client=neo)
-    with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
-        assert sync._create_relationships([_campaign_employs(i) for i in range(5)], "misp") == 5
-    assert sync.stats["relationships_failed"] == 0
-    assert not any("[REL-ROWS-FAILED]" in r.getMessage() for r in caplog.records)
-
-
-def test_relationship_failures_fail_the_run_even_without_merge_errors(monkeypatch):
-    details = {"7": {"id": "7", "info": "EdgeGuard-test", "Attribute": []}}
-    sync, _fetched, outcomes = _run_sync(monkeypatch, [{"id": "7", "info": "EdgeGuard-test"}], details=details)
-
-    def process(event_id, event_info, attribute_count=0):
-        sync.stats["events_processed"] += 1
-        sync.stats["relationships_failed"] += 4
-        return 10, 0, 0
-
-    monkeypatch.setattr(sync, "_process_single_event", process)
-    assert sync.run(incremental=False) is False
-    assert outcomes["success"] == 0
-    reason = sync.get_stats()["last_failure_reason"]
-    assert "4 relationship row(s) were not written" in reason
-    assert outcomes["failure"] == [reason]
-
-
 def test_curated_facts_that_were_not_written_fail_the_run(monkeypatch):
-    """A technique claim has no link row: its fact is the only carrier, so a failed fact write keeps ``last_sync``."""
+    """A claim's fact is its only carrier, so a failed fact write keeps ``last_sync``."""
     details = {"7": {"id": "7", "info": "EdgeGuard-test", "Attribute": []}}
     sync, _fetched, outcomes = _run_sync(monkeypatch, [{"id": "7", "info": "EdgeGuard-test"}], details=details)
 
     def process(event_id, event_info, attribute_count=0):
         sync.stats["events_processed"] += 1
         sync.stats["curated_facts_failed"] += 2
-        return 10, 0, 0
+        return 10, 0
 
     monkeypatch.setattr(sync, "_process_single_event", process)
     assert sync.run(incremental=False) is False
@@ -450,7 +349,6 @@ def test_env_example_and_airflow_docs_describe_sync_min_events():
     assert "# EDGEGUARD_SYNC_MIN_EVENTS=1" in env_example, ".env.example must document the knob with its default"
     docs = (REPO_ROOT / "docs" / "AIRFLOW_DAGS.md").read_text()
     assert "EDGEGUARD_SYNC_MIN_EVENTS" in docs
-    assert "relationships_failed" in docs
 
 
 # ---------------------------------------------------------------------------

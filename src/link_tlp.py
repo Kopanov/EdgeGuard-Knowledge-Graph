@@ -1515,7 +1515,7 @@ def feed_link_level_rows_query(label: str) -> str:
     an ``attribute_tlp`` above white. A row holds the link's lists, its stored ``tlp`` and, for a link whose cited
     report levels include one above white (an open ref at its map level, a restricted one at its entry's level:
     ``r_join_applies``, the derive's condition), the cited refs whose report states the pair (``joined``, the join of
-    ``link_tlp_set``); the expected level is ``expected_level`` in Python. Refs, levels and ids only. (2026-12-11,
+    ``link_tlp_expr``); the expected level is ``expected_level`` in Python. Refs, levels and ids only. (2026-12-11,
     build spec S1-1, O-D27: ``joined`` was read only for a link that cites a ref of the map.)"""
     kind = OTX_TECHNIQUE_KINDS[label]
     refs = _cy_as_list("r.source_refs")

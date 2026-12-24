@@ -912,7 +912,7 @@ def test_the_edited_attribute_is_inside_the_next_incremental_window():
 def test_the_sync_reads_the_source_claims_unchanged():
     stored_last_seen = (NOW - timedelta(days=60)).replace(microsecond=0)
     event = {"id": 41, "info": OWN_EVENT, "date": "2026-07-01", "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         _edited_row(stored_last_seen, NOW - timedelta(hours=1)), event
     )
     assert item["value"] == "203.0.113.10" and item["tag"] == "feodo_tracker"
@@ -942,7 +942,7 @@ def test_the_indicator_merge_records_the_report_and_keeps_first_seen():
     client.driver.session.return_value.__exit__ = MagicMock(return_value=False)
     claimed = (NOW - timedelta(days=60)).replace(microsecond=0).isoformat()
     event = {"id": 41, "info": OWN_EVENT, "date": "2026-07-01", "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         _edited_row((NOW - timedelta(days=60)).replace(microsecond=0), NOW - timedelta(hours=1)), event
     )
     client.merge_indicators_batch([item], source_id="feodo_tracker")
@@ -976,7 +976,7 @@ def test_a_refresh_that_keeps_the_source_date_does_not_make_the_indicator_younge
     stored_last_seen = (NOW - timedelta(days=60)).replace(microsecond=0)
     edited_at = (NOW - timedelta(hours=1)).replace(microsecond=0)
     event = {"id": 41, "info": OWN_EVENT, "date": "2026-07-01", "Tag": []}
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_edited_row(stored_last_seen, edited_at), event)
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(_edited_row(stored_last_seen, edited_at), event)
     assert datetime.fromisoformat(item["recorded_at"]) == edited_at, "T: the edit"
     assert datetime.fromisoformat(item["reported_at"]) == stored_last_seen, "the source's own date"
     assert item["reported_basis"] == "source_date" and item["report_ref"] == "u-1"
@@ -994,7 +994,7 @@ def test_a_refresh_with_a_later_source_claim_moves_the_report_time():
     sent = mw._refreshed_last_seen(copy, later.isoformat(), NOW.timestamp())
     assert datetime.fromisoformat(sent) == later
     row = _edited_row(later, NOW - timedelta(minutes=5))
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         row, {"id": 41, "info": OWN_EVENT, "date": "2026-07-01", "Tag": []}
     )
     assert datetime.fromisoformat(item["reported_at"]) == later and item["reported_basis"] == "source_date"
@@ -1008,7 +1008,7 @@ def test_a_refresh_of_an_undated_source_reports_the_time_of_the_edit():
     edited_at = (NOW - timedelta(minutes=5)).replace(microsecond=0)
     row = _edited_row(NOW - timedelta(days=60), edited_at)
     row.pop("last_seen")
-    item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
+    item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(
         row, {"id": 41, "info": OWN_EVENT, "date": "2026-07-01", "Tag": []}
     )
     assert datetime.fromisoformat(item["reported_at"]) == edited_at and item["reported_basis"] == "misp_recorded"

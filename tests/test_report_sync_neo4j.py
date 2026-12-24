@@ -92,9 +92,7 @@ def _run(raw_driver, events, monkeypatch, **run_args) -> rm.MISPToNeo4jSync:
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
     monkeypatch.setattr(sync, "connect", lambda: True)
     monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: copy.deepcopy(ROWS))
-    monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
-    monkeypatch.setattr(sync, "_create_relationships", lambda rels, source: 0)
-    monkeypatch.setattr(sync, "_count_relationship_writes", lambda written: None)
+    monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0))
     try:
         assert sync.run(**run_args) is True, sync._last_sync_failure_reason
     finally:

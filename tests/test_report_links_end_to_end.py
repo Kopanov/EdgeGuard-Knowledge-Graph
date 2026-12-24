@@ -60,9 +60,7 @@ def _synced_cves(attributes: List[Dict[str, Any]]) -> Set[str]:
     sync = rm.MISPToNeo4jSync(neo4j_client=MagicMock())
     out: Set[str] = set()
     for n, attribute in enumerate(attributes):
-        item, _relationships = sync.parse_attribute(
-            {"uuid": f"00000000-0000-4000-8000-{n:012d}", **copy.deepcopy(attribute)}, EVENT
-        )
+        item = sync.parse_attribute({"uuid": f"00000000-0000-4000-8000-{n:012d}", **copy.deepcopy(attribute)}, EVENT)
         if item is not None and rm._item_is_vulnerability_sync_bucket(item):
             out.add(str(item["cve_id"]).strip().upper())
     return out

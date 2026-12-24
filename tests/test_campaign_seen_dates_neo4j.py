@@ -216,7 +216,7 @@ def _merge(client, raw_driver, source_id: str, attrs: list) -> None:
 
     event = {"id": 77, "info": f"EdgeGuard-{source_id}-it", "date": _now().date().isoformat(), "Tag": []}
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-    items = [syncer.parse_attribute(attr, event)[0] for attr in attrs]
+    items = [syncer.parse_attribute(attr, event) for attr in attrs]
     try:
         assert client.merge_indicators_batch(items, source_id=source_id) == (len(items), 0)
     finally:

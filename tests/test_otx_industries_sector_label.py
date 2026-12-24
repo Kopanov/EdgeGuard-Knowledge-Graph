@@ -124,7 +124,7 @@ def _synced(*pulses: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
     out: Dict[str, Dict[str, Any]] = {}
     for item in otx_items(*pulses):
-        parsed, _rels = syncer.parse_attribute(_attribute(item), _EVENT)
+        parsed = syncer.parse_attribute(_attribute(item), _EVENT)
         assert parsed is not None
         out[_kind(item)] = parsed
     return out
@@ -462,7 +462,7 @@ class TestSyncStatesTheIndustries:
         )
         attr["uuid"] = "6a1f0000-0000-4000-8000-000000000999"
         event = {"id": 33, "info": "EdgeGuard-mitre_attck-2026-10-18", "date": "2026-10-18", "Tag": []}
-        item, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
         assert "otx_industries" not in item and "stated_zones" not in item
 
     def test_the_statement_cites_the_pulse_whose_industries_state_it(self):
@@ -536,7 +536,7 @@ class TestSyncStatesTheIndustries:
         block = json.loads(attr["comment"][len("MITRE_USES_TECHNIQUES:") :])
         block["rsz"] = ["finance|ffffffffffffffffffffffff", f"Energy|{SECOND_ID}", "energy", 7]
         attr["comment"] = "MITRE_USES_TECHNIQUES:" + json.dumps(block)
-        parsed, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, _EVENT)
+        parsed = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, _EVENT)
         assert parsed["report_stated_zones"] == [f"energy|{SECOND_ID}"]
         assert parsed["stated_zones"] == ["energy"] and parsed["stated_refs"] == [f"energy|{SECOND_REF}"]
 
@@ -564,7 +564,7 @@ class TestSyncStatesTheIndustries:
 
         def run(path: str) -> None:
             items: List[Dict[str, Any]] = []
-            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
+            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0))
             getattr(syncer, path)("34", _EVENT, copy.deepcopy(attributes))
             written[path] = {_kind(i): _sector_links(i) for i in items}
 
@@ -595,7 +595,7 @@ class TestSyncStatesTheIndustries:
                 "tag": "threatfox",
             }
         )
-        inferred, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, _EVENT)
+        inferred = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, _EVENT)
         assert _sector_links(inferred)[("TARGETS", "energy")][:3] == ("zone_classification", 0.5, "threatfox")
         assert _sector_links(indicator, inferred)[("TARGETS", "energy")] == (
             "otx_industries",
@@ -616,8 +616,7 @@ class TestSyncStatesTheIndustries:
             "Tag": [{"name": "target-sector:energy"}, {"name": "zone:energy"}, {"name": "confidence:high"}],
         }
         event = {"id": 77, "info": "Partner event", "date": "2026-10-18", "Tag": []}
-        item, rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
-        assert rels == []
+        item = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
         (fact,) = [x for x in item["facts"] if x["t"] == "TARGETS"]
         assert (fact["k"], fact["m"], fact["c"]) == ("energy", "zone_classification", 0.5)
 

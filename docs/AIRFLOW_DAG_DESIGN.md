@@ -322,7 +322,7 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 
 **Note on Actor/Malware/Tool → Technique:** All three are sourced from **explicit** STIX **`relationship_type: uses`** objects in the MITRE ATT&CK bundle — **not** from fuzzy text matching and **not** from actor/technique MISP co-occurrence (which is always empty). The MITRE collector populates **`uses_techniques`** on actors directly from the bundle; for **malware** and **tool**, the same list is embedded in MISP as **`MITRE_USES_TECHNIQUES:{...}`** on the attribute comment so `run_misp_to_neo4j` can restore **`uses_techniques`** on **`Malware`** / **`Tool`** nodes. For all three the link compiler (step 2d and the sync's settle) reads that list together with the node's ATT&CK records and writes the edge type of the source label; a node without an ATT&CK record states none.
 
-> **Technique edge types:** attribution (actor/campaign → technique) is
+> **Technique edge types:** attribution (actor → technique) is
 > `EMPLOYS_TECHNIQUE` and capability (malware/tool → technique) is
 > `IMPLEMENTS_TECHNIQUE`, rather than one generic `USES`, for Cypher
 > clarity and LLM/GraphRAG retrieval. Both edges collapse back to STIX 2.1
@@ -519,10 +519,11 @@ EdgeGuard-Knowledge-Graph/
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Technique edge types: `EMPLOYS_TECHNIQUE` starts at an actor only (no writer gives a campaign one).
 - 2026-12-23 — Five enrichment jobs: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The link compiler's settle also writes the links to the sectors (`TARGETS`, `AFFECTS`); the relationship table lists them.
 - 2026-12-23 — Link compiler: `EXPLOITS` from an Indicator is compiled at the sync's settle and in step 2d (the relationship table names the tag and its confidence).

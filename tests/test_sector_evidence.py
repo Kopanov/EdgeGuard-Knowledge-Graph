@@ -333,7 +333,7 @@ def _nvd_attribute(writer) -> Dict[str, Any]:
 
 class TestSyncStatesTheSectors:
     def test_cisa_item_states_its_sectors_and_names_its_advisories(self, writer, syncer):
-        item, _rels = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
+        item = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
         assert item["zone"] == ["energy", "healthcare"]
         assert item["stated_zones"] == ["energy", "healthcare"]
         assert item["advisory_ids"] == ["ICSA-26-281-01", "ICSMA-26-283-01"]
@@ -347,7 +347,7 @@ class TestSyncStatesTheSectors:
         """ICSA-26-281-01 names Energy and not Healthcare; ICSMA-26-283-01 names Healthcare and not Energy.
         Each row cites only the advisory that names its sector: the STIX export links every reference
         to its cisa.gov page, and a reader must not land on an advisory that does not name the sector."""
-        item, _rels = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
+        item = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
         assert item_sector_links(item) == {
             ("AFFECTS", "energy"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSA-26-281-01"]),
             ("AFFECTS", "healthcare"): ("advisory_sector", 0.9, ["cisa_ics"], ["cisa_ics:ICSMA-26-283-01"]),
@@ -356,7 +356,7 @@ class TestSyncStatesTheSectors:
     def test_an_advisory_naming_several_sectors_is_cited_on_each(self, writer, syncer):
         item = ics.merge_items_per_cve(_advisory_items())[0]
         item["advisory_zones"] = {"ICSA-26-281-01": ["energy", "healthcare"], "ICSMA-26-283-01": ["healthcare"]}
-        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
+        parsed = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
         assert {sector: link[3] for (_t, sector), link in item_sector_links(parsed).items()} == {
             "energy": ["cisa_ics:ICSA-26-281-01"],
             "healthcare": ["cisa_ics:ICSA-26-281-01", "cisa_ics:ICSMA-26-283-01"],
@@ -367,7 +367,7 @@ class TestSyncStatesTheSectors:
         tell them apart)."""
         item = ics.merge_items_per_cve(_advisory_items())[0]
         del item["advisory_zones"]
-        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
+        parsed = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
         assert "advisory_zones" not in parsed and "stated_refs" not in parsed
         links = item_sector_links(parsed)
         assert sorted(sector for _t, sector in links) == ["energy", "healthcare"]
@@ -384,7 +384,7 @@ class TestSyncStatesTheSectors:
 
         def run(path: str) -> None:
             items: List[Dict[str, Any]] = []
-            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
+            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0))
             getattr(syncer, path)("161", _EVENT, copy.deepcopy(attributes))
             written[path] = {item["cve_id"]: item_sector_links(item) for item in items}
 
@@ -403,7 +403,7 @@ class TestSyncStatesTheSectors:
         }
 
     def test_nvd_rows_stay_zone_classification(self, writer, syncer):
-        item, _rels = syncer.parse_attribute(_nvd_attribute(writer), _EVENT)
+        item = syncer.parse_attribute(_nvd_attribute(writer), _EVENT)
         assert "stated_zones" not in item and "advisory_ids" not in item and "ics_sectors" not in item
         assert item_sector_links(item) == {
             ("AFFECTS", sector): ("zone_classification", 0.5, ["nvd"], []) for sector in ("energy", "finance")
@@ -412,7 +412,7 @@ class TestSyncStatesTheSectors:
     def test_a_cisa_record_without_a_sector_states_none(self, writer, syncer):
         item = ics.merge_items_per_cve(_advisory_items())[0]
         item["zone"] = ["global"]
-        parsed, _ = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
+        parsed = syncer.parse_attribute(_cisa_attribute(writer, item), _EVENT)
         assert parsed["records"], "a record, without a sector"
         assert parsed["zone"] == ["global"] and "stated_zones" not in parsed
         assert item_sector_links(parsed) == {}
@@ -478,7 +478,7 @@ class TestSourcedFromRecordsTheZones:
     REFS_SET = "stated_refs: CASE WHEN size(coalesce({s}, [])) = 0 THEN r.stated_refs"
 
     def test_merge_cve_sends_the_zones_and_the_stated_zones(self, writer, syncer):
-        item, _ = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
+        item = syncer.parse_attribute(_cisa_attribute(writer), _EVENT)
         client, calls = _recording_client()
         client.merge_cve(item, source_id="cisa_ics")
         ((query, params),) = _sourced_from(calls)
@@ -496,7 +496,7 @@ class TestSourcedFromRecordsTheZones:
         assert raw["advisory_zones"] == {"ICSA-26-281-01": ["energy"], "ICSMA-26-283-01": ["healthcare"]}
 
     def test_an_inferring_feed_sends_its_zones_and_no_statement(self, writer, syncer):
-        item, _ = syncer.parse_attribute(_nvd_attribute(writer), _EVENT)
+        item = syncer.parse_attribute(_nvd_attribute(writer), _EVENT)
         client, calls = _recording_client()
         client.merge_cve(item, source_id="nvd")
         ((_query, params),) = _sourced_from(calls)
