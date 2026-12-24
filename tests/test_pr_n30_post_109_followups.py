@@ -130,10 +130,10 @@ class TestPRN30CrossCheckerH2EventIdCap:
         # ``zone_prov_with`` (one builder: its inner statement and its count), cut by the same constant.
         zone_sites = text.count("_zone_prov_with(")
         assert zone_sites == 2, "the sector step builder: inner statement and skip count"
-        # Steps 2b, 2c, 3a and 3b. Step 2 runs no query (no writer produces Malware.attributed_to), and steps 1, 1b,
-        # 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's: its derive caps the events with
+        # Steps 3a and 3b. Step 2 runs no query (no writer produces Malware.attributed_to), and steps 1, 1b, 2b-2d,
+        # 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's: its derive caps the events with
         # ``link_tlp.cap_event_ids``' rule and the same constant.
-        assert text.count("_prov_with(") - zone_sites == 4, "every other step binds its events via prov_with"
+        assert text.count("_prov_with(") - zone_sites == 2, "every other step binds its events via prov_with"
         import link_tlp
 
         assert link_tlp.MAX_RESTRICTED_EVENT_IDS == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE

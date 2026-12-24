@@ -215,8 +215,8 @@ def _summary(caplog) -> str:
 
 
 class TestTheStep:
-    def test_it_runs_before_2b_and_2d(self, monkeypatch, caplog):
-        # 2026-12-19 (S2c): step 2d is the link compiler's (``_compile_kinds_step``, after 2b and 2c); this client
+    def test_it_runs_before_every_link_step(self, monkeypatch, caplog):
+        # 2026-12-19 (S2c): step 2d is the link compiler's (``_compile_kinds_step``); this client
         # has no strict reads, so the build leaves it out and reads no pair table.
         client = _Client({"Malware": {"nodes": 4, "stale": 2}, "ThreatActor": {"nodes": 3, "stale": 1}})
         with caplog.at_level(logging.INFO):
@@ -225,11 +225,11 @@ class TestTheStep:
         events = client.events
         counts = [events.index(("run", br._node_list_count_query(label))) for label in LABELS]
         writes = [events.index(("step", br._NODE_LIST_STEP[label])) for label in LABELS]
-        at_2b = events.index(("step", "ThreatActor → Malware (USES_MALWARE)"))
+        first_link = [e for e in events if e[0] == "step" and "node" not in e[1].lower()][0]
         assert ("run", cta.REPORT_ACTORS_QUERY) not in events
         assert ("step", "Malware → ThreatActor (same pulse)") not in events
         assert [e for e in events if e[0] == "step"][0] == events[writes[0]], "the first batched step"
-        assert counts[0] < writes[0] < counts[1] < writes[1] < at_2b
+        assert counts[0] < writes[0] < counts[1] < writes[1] < events.index(first_link)
         for label in LABELS:
             (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP[label]]
             assert step["outer"] == br._node_list_outer(label) and step["inner"] == br._node_list_inner()

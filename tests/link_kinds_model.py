@@ -13,7 +13,7 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 TESTS = Path(__file__).resolve().parent
 for _p in (TESTS.parent / "src", TESTS):
@@ -522,10 +522,14 @@ def g2d(world: World, levels: Levels, pairs: Mapping[str, List[Dict[str, Any]]])
 
 
 def facts(
-    world: World, kind: link_tlp.Kind, levels: Levels, exclude: Iterable[str] = ()
+    world: World,
+    kind: link_tlp.Kind,
+    levels: Levels,
+    exclude: Iterable[str] = (),
+    names_of: Optional[Callable[[Node], List[str]]] = None,
 ) -> Dict[Pair, List[Dict[str, Any]]]:
     """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
-    alias (a technique by its id); one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts
+    alias (a technique by its id; *names_of*: by what it gives, 2026-12-23); one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts
     nothing (K5's several-actor set; 2026-12-19, S2c, owner decision). A key of a fact whose edge holds an entry the
     compiler skips is asserted once more, red (``asserted``, ``covered``)."""
     skip = set(exclude)
@@ -537,6 +541,7 @@ def facts(
                     continue
                 for end in world.of(kind[2]):
                     names = [end.props["mitre_id"]] if end.label == "Technique" else [end.name, *end.aliases]
+                    names = names_of(end) if names_of is not None else names
                     if f["k"] not in names:
                         continue
                     for ref in sorted(set(f.get("r") or [])) or [None]:
@@ -719,7 +724,8 @@ def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 
 # --------------------------------------------------------------------------- #
-# The kinds of ATT&CK's own records (K1, K2, K16) and those of the techniques of an actor and a malware (K13, K15)
+# The kinds of ATT&CK's own records (K1, K2, K16), those of the techniques of an actor and a malware (K13, K15) and those
+# of an actor's software and of the CVEs a curated package claims (K3, K4, K10, K11)
 # --------------------------------------------------------------------------- #
 
 
@@ -798,6 +804,49 @@ def techniques(
         _uses_techniques(world, levels, revoked, {K13: "g5", K15: "g6"}[kind], kind[1]),
         report_join(world, kind, levels),
         facts(world, kind, levels),
+    ):
+        for pair, xs in part.items():
+            out.setdefault(pair, []).extend(xs)
+    return out
+
+
+K3 = ("USES_MALWARE", "ThreatActor", "Malware")
+K4 = ("USES_TOOL", "ThreatActor", "Tool")
+K10 = ("EXPLOITS", "ThreatActor", "CVE")
+K11 = ("EXPLOITS", "Malware", "CVE")
+
+
+def _uses_software(world: World, levels: Levels, kind: link_tlp.Kind) -> Dict[Pair, List[Dict[str, Any]]]:
+    """ATT&CK's software lists of an actor: each malware of ``uses_malware`` by its lower-case trimmed name, each tool
+    of ``uses_tools`` by its id."""
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for node in world.of("ThreatActor"):
+        if kind == K3:
+            named = {str(x).strip().lower() for x in node.props.get("uses_malware") or []}
+            ends = [(e, []) for e in world.of("Malware") if e.name in named]
+        else:
+            named = {str(x) for x in node.props.get("uses_tools") or []}
+            ends = [(e, []) for e in world.of("Tool") if e.props["mitre_id"] in named]
+        out.update(_attack(world, levels, {K3: "g2b", K4: "g2c"}[kind], node, ends, "mitre_explicit", 0.95))
+    return out
+
+
+def claimed(
+    world: World, kind: link_tlp.Kind, levels: Levels, folded: Mapping[str, str]
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """K3, K4, K10 and K11: ATT&CK's list (K3, K4) and the start node's facts, whose end is found by its key alone: a
+    malware by its name or one the twin merge folded into it (*folded*: folded name -> the node's name), never by an
+    alias; a tool by its id; a CVE by its id."""
+
+    def names_of(end: Node) -> List[str]:
+        if end.label == "Malware":
+            return [end.name, *(name for name, kept in folded.items() if kept == end.name)]
+        return [end.props[{"Tool": "mitre_id", "CVE": "cve_id"}[end.label]]]
+
+    out: Dict[Pair, List[Dict[str, Any]]] = {}
+    for part in (
+        _uses_software(world, levels, kind) if kind in (K3, K4) else {},
+        facts(world, kind, levels, names_of=names_of),
     ):
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)

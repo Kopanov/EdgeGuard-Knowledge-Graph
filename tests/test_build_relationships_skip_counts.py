@@ -151,7 +151,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 8  # steps 1, 1b, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
+    assert len(sent) == 6  # steps 1, 1b, 2b, 2c, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -259,8 +259,8 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 OK_LINES_730_DAY = [
     ("Technique → Tactic", 824, 1024),  # compiled
     ("Technique → Technique (SUBTECHNIQUE_OF)", 506, 506),  # compiled
-    ("ThreatActor → Malware (USES_MALWARE)", 151, 692),
-    ("ThreatActor → Tool (USES_TOOL)", 105, 475),
+    ("ThreatActor → Malware (USES_MALWARE)", 151, 692),  # compiled
+    ("ThreatActor → Tool (USES_TOOL)", 105, 475),  # compiled
     ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
     ("Indicator → Vulnerability (EXPLOITS)", 0, 0),
     ("Indicator → CVE (EXPLOITS)", 0, 0),
@@ -346,26 +346,29 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the eleven compiled steps (1,690,101 created, 232,547 rows) 3,549 and 432,140.
-    assert line.startswith("[BUILD_RELATIONSHIPS SUMMARY] relationships_created=3549 outer_rows=432140 failures=0/20 ")
+    # total_edges=664687); without the thirteen compiled steps (1,691,268 created, 232,803 rows) 2,382 and 431,884.
+    assert line.startswith("[BUILD_RELATIONSHIPS SUMMARY] relationships_created=2382 outer_rows=431884 failures=0/20 ")
     assert "total_edges" not in line
-    assert "uses_malware=151/692" in line and "technique" not in line
+    assert "uses_malware" not in line and "technique" not in line
     assert "indicator_targets_sector=274865/0" in line
     assert "[PARTIAL]" not in line
     # The gauge keeps the outer rows per step key.
-    assert gauge["uses_malware"] == 151 and gauge["indicator_targets_sector"] == 274865
+    assert gauge["indicator_targets_sector"] == 274865 and "uses_malware" not in gauge
     assert "attributed_to" not in gauge and "multi_zone_indicators" not in gauge
 
 
 def test_a_partial_step_is_marked(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=br.logger.name):
-        ok, _gauge = _run_with_figures(monkeypatch, partial="ThreatActor → Malware (USES_MALWARE)")
+        ok, _gauge = _run_with_figures(monkeypatch, partial="Malware -> Sector (TARGETS)")
     assert ok is False
     line = _summary(caplog)
     assert "failures=1/20" in line
-    assert "uses_malware=151/692[PARTIAL]" in line
+    assert "malware_targets_sector=3648/1905[PARTIAL]" in line
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert "relationships_created includes rolled-back batches of the [PARTIAL] step(s): uses_malware" in warnings
+    assert (
+        "relationships_created includes rolled-back batches of the [PARTIAL] step(s): malware_targets_sector"
+        in warnings
+    )
 
 
 def test_summary_counts_of_two_730_day_steps():

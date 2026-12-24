@@ -73,8 +73,6 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
-from relationship_provenance import MITRE_FEEDS as _MITRE_FEEDS  # noqa: E402
-from relationship_provenance import PROV_VARS as _PROV_VARS  # noqa: E402
 from relationship_provenance import node_feeds as _node_feeds  # noqa: E402
 from relationship_provenance import prov_set as _prov_set  # noqa: E402
 from relationship_provenance import prov_with as _prov_with  # noqa: E402
@@ -868,96 +866,24 @@ def build_relationships():
             "Malware.attributed_to; no query runs"
         )
 
-        # 2b / 2c. ThreatActor → Malware (USES_MALWARE), ThreatActor → Tool (USES_TOOL) — 2026-10 R6.
-        # MITRE's explicit STIX ``uses`` relationships from a group to software, carried on the
-        # actor node as ``uses_malware`` (names) / ``uses_tools`` (ATT&CK S-ids). The precise
-        # replacement for the legacy CLI inference "actor uses malware ⇒ malware ATTRIBUTED_TO
-        # actor" (``mitre_derived``): the claim MITRE makes is *uses*, so that is the edge.
-        logger.info("[LINK] 2b/20 ThreatActor → Malware (USES_MALWARE, MITRE explicit)...")
-        _q2b_outer = "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_malware, [])) > 0 RETURN a"
-        _q2b_inner = (
-            "WITH $a AS a "
-            + _prov_with("a", _MITRE_FEEDS)
-            + "UNWIND a.uses_malware AS mname WITH a, mname, "
-            + _PROV_VARS
-            + " "
-            # Name only, canonical lower-case (PR #37 keys Malware on the canonicalised name) —
-            # never m.aliases: they are rehydrated from untrusted MISP alias tags, and alias
-            # matching under a mitre_explicit label is exactly the forgery vector Q2 branch 3
-            # was removed for (PR-N14).
-            "MATCH (m:Malware {name: toLower(trim(mname))}) "
-            "MERGE (a)-[r:USES_MALWARE]->(m) "
-            "ON CREATE SET r.created_at = datetime() "
-            'SET r.confidence_score = 0.95, r.match_type = "mitre_explicit", r.updated_at = datetime(), '
-            "    r.edgeguard_managed = true, "
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, a.uuid), r.trg_uuid = coalesce(r.trg_uuid, m.uuid)"
+        # 2b / 2c. ThreatActor → Malware (USES_MALWARE), ThreatActor → Tool (USES_TOOL): the link compiler writes them
+        # (2026-12-23, S3; ``link_kinds`` K3 and K4), from ATT&CK's lists on the actor and the curated claims. The claim
+        # ATT&CK makes is *uses*, so that is the edge; no step infers an attribution from it.
+        logger.info(
+            "[LINK] 2b/20 and 2c/20 ThreatActor → Malware, ThreatActor → Tool: compiled in step 2d (link compiler)"
         )
-        _q2b_skip = (
-            "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_malware, [])) > 0 "
-            "UNWIND a.uses_malware AS mname WITH mname "
-            "WHERE NOT EXISTS { MATCH (m:Malware {name: toLower(trim(mname))}) } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "ThreatActor → Malware (USES_MALWARE)",
-            _q2b_outer,
-            _q2b_inner,
-            stats,
-            "uses_malware",
-            skip_query=_q2b_skip,
-            params=link_params,
-        ):
-            failures += 1
-        query_pause()
-
-        logger.info("[LINK] 2c/20 ThreatActor → Tool (USES_TOOL, MITRE explicit)...")
-        _q2c_outer = "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_tools, [])) > 0 RETURN a"
-        _q2c_inner = (
-            "WITH $a AS a "
-            + _prov_with("a", _MITRE_FEEDS)
-            + "UNWIND a.uses_tools AS tid WITH a, tid, "
-            + _PROV_VARS
-            + " "
-            "MATCH (t:Tool {mitre_id: tid}) "
-            "MERGE (a)-[r:USES_TOOL]->(t) "
-            "ON CREATE SET r.created_at = datetime() "
-            'SET r.confidence_score = 0.95, r.match_type = "mitre_explicit", r.updated_at = datetime(), '
-            "    r.edgeguard_managed = true, "
-            + _prov_set()
-            + ", r.src_uuid = coalesce(r.src_uuid, a.uuid), r.trg_uuid = coalesce(r.trg_uuid, t.uuid)"
-        )
-        _q2c_skip = (
-            "MATCH (a:ThreatActor) WHERE size(coalesce(a.uses_tools, [])) > 0 "
-            "UNWIND a.uses_tools AS tid WITH tid "
-            "WHERE NOT EXISTS { MATCH (t:Tool {mitre_id: tid}) } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "ThreatActor → Tool (USES_TOOL)",
-            _q2c_outer,
-            _q2c_inner,
-            stats,
-            "uses_tool",
-            skip_query=_q2c_skip,
-            params=link_params,
-        ):
-            failures += 1
-        query_pause()
 
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
         # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
         # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
         # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE), Malware → Technique
-        # (IMPLEMENTS_TECHNIQUE) and Indicator → Technique (USES_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every
-        # start node from the report links, the records on the items' edges to their feeds and the facts
-        # (``link_kinds``), with the levels
-        # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
+        # (IMPLEMENTS_TECHNIQUE), Indicator → Technique (USES_TECHNIQUE), ThreatActor → Malware (USES_MALWARE),
+        # ThreatActor → Tool (USES_TOOL), and ThreatActor → CVE and Malware → CVE (EXPLOITS), after step 1c (the OTX node
+        # lists the pair table reads). Each is compiled over every start node from the report links, the records on the
+        # items' edges to their feeds and the facts (``link_kinds``), with the levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
         # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families), ATT&CK's steps 1, 1b and 10, and the technique steps 5, 5b, 6, 6b and 8. Each
+        # step 9b (the pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, and the technique steps 5, 5b, 6, 6b and 8. Each
         # kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()

@@ -315,23 +315,19 @@ class TestBuildRelationshipsWiring:
         return ok, calls
 
     def test_twenty_distinct_steps_in_order_with_skip_queries_where_designed(self):
-        # Step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no query; 8 batched steps and
-        # the link compiler's step at step 2d's slot, which stands for steps 1, 1b, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10.
+        # Step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no query; 6 batched steps and
+        # the link compiler's step at step 2d's slot, which stands for steps 1, 1b, 2b-2d, 5, 5b, 6, 6b, 8, 9, 9b and 10.
         ok, calls = self._run()
         assert ok is not False
         keys = [k for _, k, _ in calls]
-        assert len(calls) == 9 and len(set(keys)) == 9, keys
+        assert len(calls) == 7 and len(set(keys)) == 7, keys
         assert "attributed_to" not in keys
-        assert keys[:3] == [
-            "uses_malware",
-            "uses_tool",
-            "link_compiler",
-        ], keys[:3]
+        assert keys[0] == "link_compiler", keys
         assert not {"indicates_family", "indicates_pulse", "attributed_to_pulse"} & set(keys)
+        assert not {"uses_malware", "uses_tool"} & set(keys)
         assert not {"in_tactic", "subtechnique_of", "tool_implements_technique"} & set(keys)
         assert not [k for k in keys if "technique" in k]
         skip = {k: s for _, k, s in calls}
-        assert skip["uses_malware"] and skip["uses_tool"], "R6 steps skip when no claim is pending"
         # 2026-10-16: the sector steps count the node sectors no feed gave
         for key in (
             "indicator_targets_sector",

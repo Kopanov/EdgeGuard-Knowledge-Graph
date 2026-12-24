@@ -972,10 +972,11 @@ class TestBuildRelationshipsSource:
         # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
         # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
         steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
-        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 5, 5b, 6 and 6b, that of step 8 and that of step 10.
-        for step in ("9", "1", "5", "8", "10"):
+        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 2b and 2c, that of steps 5, 5b, 6 and 6b, that of
+        # step 8 and that of step 10.
+        for step in ("9", "1", "2b", "5", "8", "10"):
             steps.remove(step)
-        assert not {"9b", "1b", "5b", "6", "6b"} & set(steps)
+        assert not {"9b", "1b", "2c", "5b", "6", "6b"} & set(steps)
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]
         assert len(merges) == len(steps), (
             f"{len(steps)} [LINK] steps but {len(merges)} MERGE inner queries — "

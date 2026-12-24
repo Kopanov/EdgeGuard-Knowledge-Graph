@@ -1150,6 +1150,8 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
         return [dict(r) for r in _GRAPH_FOLDED_MALWARE]
     if "b.name IN $bases" in s:
         return []
+    if "m.name IN $names RETURN m.name AS name" in s:  # link_kinds.LIVE_MALWARE_NAMES_QUERY: no folded name has a node
+        return []
     if "AS ssvc_exploitation_active" in s:
         return [dict(_EPSS_SSVC_ROW)]
     if "AS recorded" in s:
@@ -1289,6 +1291,10 @@ class TestHealthyBaselinePasses:
             "EMPLOYS_TECHNIQUE:ThreatActor->Technique",
             "IMPLEMENTS_TECHNIQUE:Malware->Technique",
             "USES_TECHNIQUE:Indicator->Technique",
+            "USES_MALWARE:ThreatActor->Malware",
+            "USES_TOOL:ThreatActor->Tool",
+            "EXPLOITS:ThreatActor->CVE",
+            "EXPLOITS:Malware->CVE",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -1509,7 +1515,7 @@ class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
             monkeypatch,
             override=lambda st, rows: (
                 [{"claims": 0, "target_missing": 0, "edge_missing": 0}]
-                if ("USES_MALWARE" in st or "USES_TOOL" in st)
+                if ("UNWIND a.uses_malware" in st or "UNWIND a.uses_tools" in st)
                 else rows
             ),
         )
@@ -1520,7 +1526,7 @@ class TestUsesClaimsAreMandatoryOnceMitreActorsExist:
         def override(st, rows):
             if "'mitre_attck' IN coalesce(a.source, [])" in st:
                 return [{"c": 0}]
-            if "USES_MALWARE" in st or "USES_TOOL" in st:
+            if "UNWIND a.uses_malware" in st or "UNWIND a.uses_tools" in st:
                 return [{"claims": 0, "target_missing": 0, "edge_missing": 0}]
             return rows
 
@@ -1545,8 +1551,12 @@ class TestRealBreakageStillFails:
                 [{"subs": 493, "parent_missing": 0, "edge_missing": 7}],
                 "subtechnique_of_complete",
             ),
-            ("USES_MALWARE", [{"claims": 120, "target_missing": 3, "edge_missing": 2}], "uses_malware_complete"),
-            ("USES_TOOL", [{"claims": 40, "target_missing": 0, "edge_missing": 1}], "uses_tool_complete"),
+            (
+                "UNWIND a.uses_malware",
+                [{"claims": 120, "target_missing": 3, "edge_missing": 2}],
+                "uses_malware_complete",
+            ),
+            ("UNWIND a.uses_tools", [{"claims": 40, "target_missing": 0, "edge_missing": 1}], "uses_tool_complete"),
             ("(g:Sector {name: 'global'})", [{"c": 137948}], "no_global_sector_edges"),
             (
                 "pulse_malware_families",
@@ -1835,10 +1845,6 @@ _SYNC_ROWS = [
         ("TARGETS", _IND, ("Sector", {"name": "energy"})),
         ("AFFECTS", _CVE, ("Sector", {"name": "energy"})),
         ("EXPLOITS", _IND, _CVE),
-        ("EXPLOITS", _ACTOR, _CVE),
-        ("EXPLOITS", _MALWARE, _CVE),
-        ("USES_MALWARE", _ACTOR, _MALWARE),
-        ("USES_TOOL", _ACTOR, _TOOL),
     )
 ]
 _REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)\]->\(\w+\)")
@@ -2129,9 +2135,9 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 8 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 8,
-        # 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 8
+        # 6 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2b, 2c, 2d, 5, 5b, 6,
+        # 6b, 8, 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 6
         assert merged["build_relationships"] >= {"EXPLOITS", "TARGETS"}
         assert not merged["build_relationships"] & {
             "IN_TACTIC",
@@ -2139,14 +2145,14 @@ class TestContractIsWhatTheWritersWrite:
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
             "USES_TECHNIQUE",
+            "USES_MALWARE",
+            "USES_TOOL",
         }
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",  # a Campaign's
             "TARGETS",
             "AFFECTS",
-            "EXPLOITS",
-            "USES_MALWARE",
-            "USES_TOOL",
+            "EXPLOITS",  # an Indicator's
         }
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
@@ -3373,9 +3379,10 @@ class TestMalwareTwinsFolded:
         assert base_params == {"bases": ["mimikatz"], "mitre_source": "mitre_attck"}
         # Check 10a4 looks a family up as step 9b does: as given and without the ATT&CK software id,
         # each through the names the twin merge folded (the same expression, the same map).
-        # 2026-12-19: check 18e reads the map too, once per kind that looks families up (K5's pair table, K6's g9b)
+        # 2026-12-19: check 18e reads the map too, once per kind that looks names up (K5's pair table, K6's g9b, K3's
+        # claims)
         folded_reads = [p for st, p in seen if st == CYPHER_FOLDED_FAMILIES_READ]
-        assert len(folded_reads) == 3 and all(p == {"mitre_source": "mitre_attck"} for p in folded_reads)
+        assert len(folded_reads) == 4 and all(p == {"mitre_source": "mitre_attck"} for p in folded_reads)
         ((pulse_st, pulse_params),) = [(st, p) for st, p in seen if "pulse_malware_families" in st]
         assert pulse_params == {
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,

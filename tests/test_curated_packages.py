@@ -2,11 +2,11 @@
 
 A package (e.g. ``YYYY-MM-DD_EdgeGuard_curated_package``) becomes one MISP event; each
 actor / malware attribute names an existing node and carries its claims in a
-``CURATED_CLAIMS:`` comment. The sync turns every claim into a relationship, MATCHing both
-ends — a package never creates nodes and never changes the node it names. A link the claim
-creates gets the package's curated label (its source's, else ``curated_other``) at
-0.85; a link that already exists keeps its label and confidence. Either way the claim's own
-source goes into ``r.sources`` and its record id into ``r.source_refs``.
+``CURATED_CLAIMS:`` comment. The sync writes every claim as a fact on its subject's edge to the
+curated source, and the link compiler writes the link from it when the object is in the graph —
+a package never creates nodes and never changes the node it names. The claim's label is the
+package's curated one at 0.85; a stronger open assertion of the same link keeps its own. The
+claim's source goes into ``r.sources`` and its record id into ``r.source_refs``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -30,10 +31,11 @@ if str(_SRC) not in sys.path:
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-curated-packages")
 os.environ.setdefault("MISP_API_KEY", "test-key-curated-packages")
 
-import neo4j_client  # noqa: E402
+import link_tlp  # noqa: E402
 import relationship_provenance as rp  # noqa: E402
+import run_misp_to_neo4j  # noqa: E402
 import source_registry  # noqa: E402
-from neo4j_client import Neo4jClient, RelationshipBatchResult  # noqa: E402
+from neo4j_client import Neo4jClient  # noqa: E402
 from relationship_provenance import CURATED_CLAIMS_PREFIX, CURATED_PREDICATES  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows, _parse_curated_claims  # noqa: E402
 
@@ -196,62 +198,22 @@ def _capturing_client():
 
 
 class TestWriter:
-    def test_curated_rows_reach_their_templates_with_provenance(self):
-        rows = _curated_claim_rows(
-            [
-                {"p": "uses_malware", "o": "Emotet", "id": "a"},
-                {"p": "uses_tool", "o": "S0002", "id": "b"},
-                {"p": "exploits", "o": "CVE-2021-44228", "id": "c"},
-            ],
-            "ThreatActor",
-            {"name": "APT29"},
-            "coreideas",
-            "5",
-        ) + _curated_claim_rows(
-            [{"p": "exploits", "o": "CVE-2017-11882", "id": "d"}], "Malware", {"name": "LockBit"}, "coreideas", "5"
-        )
-        client, captured = _client_and_run(rows)
-        by_merge = {q.split("MERGE ")[1].split("\n")[0].strip(): r for q, r in captured}
-        assert set(by_merge) == {
-            "(a)-[r:USES_MALWARE]->(m)",
-            "(a)-[r:USES_TOOL]->(t)",
-            "(a)-[r:EXPLOITS]->(c)",
-            "(m)-[r:EXPLOITS]->(c)",
-        }
-        assert by_merge["(a)-[r:USES_MALWARE]->(m)"][0]["subject"] == "apt29", "canonical (lower-case) name keys"
-        assert by_merge["(a)-[r:USES_MALWARE]->(m)"][0]["malware"] == "emotet"
-        assert by_merge["(m)-[r:EXPLOITS]->(c)"][0]["subject"] == "lockbit"
-        for query, batch in captured:
-            assert (
-                "MATCH (a:ThreatActor {name: row.subject})" in query or "MATCH (m:Malware {name: row.subject})" in query
-            )
-            assert "aliases" not in query, "exact canonical names only — never alias matching"
-            # 2026-11-29 (``link_tlp``): the row's assertion is split by level (``split_with``) into the lists.
-            assert rp.row_candidates("row") in query and "r.sources = _n_sources" in query
-            assert all(r["match_type"] == "coreideas_curated" and r["source"] == "coreideas" for r in batch)
-            assert all(r["kind"] == "C" for r in batch)
-        assert by_merge["(a)-[r:EXPLOITS]->(c)"][0]["source_refs"] == ["coreideas:c"]
-
-    def test_a_technique_claim_or_tag_of_an_actor_or_malware_has_no_template(self):
-        """2026-12-23: the link compiler writes these links from the facts (its generator matches the claim's subject by
-        the node that holds the fact, never by an alias); such a row reaches no statement."""
-        rows = _curated_claim_rows(
-            [{"p": "uses_technique", "o": "T1566", "id": "a"}], "ThreatActor", {"name": "APT29"}, "coreideas", "5"
-        )
-        rows += _curated_claim_rows(
-            [{"p": "implements_technique", "o": "T1486", "id": "b"}], "Malware", {"name": "LockBit"}, "coreideas", "5"
-        )
-        rows.append(
-            {
-                "rel_type": "EMPLOYS_TECHNIQUE",
-                "from_type": "ThreatActor",
-                "from_key": {"name": "Cozy Bear"},
-                "to_type": "Technique",
-                "to_key": {"mitre_id": "T1566"},
-                "match_type": "misp_attribute_tag",
+    def test_a_curated_claim_of_any_kind_has_no_template(self, caplog):
+        """2026-12-23: the link compiler writes every curated claim's link from its fact (the claim's subject is the node
+        that holds the fact, never found by an alias); such a row reaches no statement and is named as dropped."""
+        rows = _one_claim_of_each_kind()
+        assert (
+            {(r["rel_type"], r["from_type"], r["to_type"]) for r in rows}
+            == {
+                (rel, start, end) for ends in rp.CURATED_PREDICATES.values() for start, (rel, end, _key) in ends.items()
             }
+            <= set(link_tlp.COMPILED_KINDS)
         )
-        assert _client_and_run(rows)[1] == []
+        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
+            client, captured = _capturing_client()
+            result = client.create_misp_relationships_batch(rows, source_id="misp")
+        assert captured == [] and (int(result), result.unknown_type) == (0, len(rows))
+        assert len([r for r in caplog.records if "[REL-UNKNOWN-TYPE]" in r.getMessage()]) == 5  # EXPLOITS/CVE once
 
     def test_indicator_exploits_rows_keep_the_cve_tag_path(self):
         rel = {
@@ -273,8 +235,7 @@ def _client_and_run(rows):
 
 
 def _one_claim_of_each_kind():
-    """Rows for all four curated templates (actor and malware subjects), and the two technique claims, which have none
-    (the link compiler writes their links)."""
+    """Rows of one claim per kind (actor and malware subjects); the link compiler writes the links of all six."""
     actor = _curated_claim_rows(
         [
             {"p": "uses_technique", "o": "T1566", "id": "a"},
@@ -297,50 +258,9 @@ def _one_claim_of_each_kind():
     return actor + malware
 
 
-class TestCuratedClaimsNeverRelabel:
-    """A curated claim the sync writes itself (every kind but the technique links, which the link compiler writes) sets
-    its label and 0.85 only on a link it creates; on a link another source states openly (ATT&CK's ``mitre_explicit``
-    one, say) it adds its provenance and leaves ``match_type`` and ``confidence_score`` as they are. The rule is the
-    open-view rule in mode ``create`` (``relationship_provenance.open_view_set``): a claim also sets them on a link that
-    has no open assertion when it is the first open one. The behaviour is run on a real Neo4j in
-    ``tests/test_link_tlp_sync_neo4j.py``
-    (``test_a_curated_claim_never_relabels_a_link_with_an_open_assertion``)."""
-
-    CREATE = rp.open_view_set(
-        "r", "row.match_type", "row.confidence", "create", cited="row.cited_ids", times=("imported_at",)
-    )
-    MAX = rp.open_view_set(
-        "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
-    )
-
-    def _curated_queries(self):
-        _, captured = _client_and_run(_one_claim_of_each_kind())
-        queries = {q.split("MERGE ")[1].split("\n")[0].strip(): q for q, _ in captured}
-        assert len(queries) == 4, sorted(queries)
-        return queries
-
-    def test_every_curated_template_sets_its_label_in_create_mode(self):
-        for merge, query in self._curated_queries().items():
-            assert self.CREATE in query, merge
-            assert self.MAX not in query, merge
-        rows = _one_claim_of_each_kind()
-        assert {(r["match_type"], r["confidence"]) for r in rows} == {("coreideas_curated", 0.85)}
-
-    def test_the_create_mode_sets_the_label_only_on_a_new_link_or_the_first_open_assertion(self):
-        item = self.CREATE.split(", r.confidence_score = ")[0]
-        assert item == (
-            "r.match_type = CASE WHEN (_write_open AND NOT _was_open) OR (NOT _was_open AND _old_match_type IS NULL) "
-            "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END"
-        )
-
-    def test_no_template_has_an_on_create_clause(self):
-        """The open-view rule replaces ``ON CREATE SET``: the link write runs in a ``CALL`` subquery per row."""
-        for merge, query in self._curated_queries().items():
-            assert "ON CREATE" not in query, merge
-            assert "CALL (row, " in query, merge
-
+class TestFeedTemplates:
     def test_feed_templates_keep_the_stronger_evidence_rule(self):
-        """Control: non-curated rows still move a link's label and confidence to stronger evidence."""
+        """A row moves a link's label and confidence to stronger evidence only (open-view mode ``max``)."""
         rel = {
             "rel_type": "EMPLOYS_TECHNIQUE",
             "from_type": "Campaign",
@@ -351,7 +271,12 @@ class TestCuratedClaimsNeverRelabel:
             "match_type": "misp_attribute_tag",
         }
         ((query, _rows),) = _client_and_run([rel])[1]
-        assert self.MAX in query and self.CREATE not in query
+        assert (
+            rp.open_view_set(
+                "r", "row.match_type", "row.confidence", "max", cited="row.cited_ids", times=("imported_at",)
+            )
+            in query
+        )
 
 
 # --------------------------------------------------------------------------- import script
@@ -441,6 +366,21 @@ class TestImportScript:
             {"p": "exploits", "o": "CVE-2023-4966", "src": "misp_galaxy", "id": "g1"}
         ], "invalid claims are not carried into MISP"
 
+    def test_an_entity_keeps_its_attribute_uuid_at_every_import(self, importer):
+        """The graph keys a claim by its attribute, so the same package pushed again replaces its claims (2026-12-24)."""
+
+        def uuids(**overrides):
+            return [a["uuid"] for a in importer.build_event(_package(**overrides))["Event"]["Attribute"]]
+
+        actor, malware = uuids()
+        assert actor != malware and str(uuid.UUID(actor)) == actor
+        claims = [{"p": "uses_technique", "o": "T1059", "id": "c7"}]
+        respelled = [{"kind": "threat_actor", "name": " APT29 ", "claims": claims}]
+        assert uuids(tlp="white", entities=respelled) == [actor], "whatever its level, claims and spelling"
+        as_malware = [{"kind": "malware", "name": "apt29", "claims": [{"p": "exploits", "o": "CVE-2023-4966"}]}]
+        assert uuids(entities=as_malware) != [actor]
+        assert uuids(name="2026-11-20_EdgeGuard_CoreIdeas_package")[0] != actor, "two packages can name one entity"
+
     def test_sync_reads_the_event_it_builds(self, importer):
         """Round trip: the importer's attribute, parsed by the sync, yields the package's claims."""
         attr = dict(
@@ -454,9 +394,9 @@ class TestImportScript:
             ("EMPLOYS_TECHNIQUE", "T1566", ["coreideas:c1"])
         ]
 
-    def test_sync_records_an_unregistered_claim_source_as_curated_other(self):
+    def test_a_claim_of_an_unregistered_source_writes_nothing(self):
         """Defence in depth (2026-10): an event the importer refuses — written by hand or by an
-        older importer — cannot put its source's name into ``r.sources`` / ``r.source_refs``."""
+        older importer — writes no fact and no link, and its source's name reaches neither."""
         comment = _claims_comment([{"p": "uses_malware", "o": "emotet", "src": "partner_pkg", "id": "c1"}])
         attr = dict(
             _attr("threat-actor", "apt29", comment), Tag=[{"name": "source:partner_pkg"}, {"name": "tlp:amber"}]
@@ -464,10 +404,8 @@ class TestImportScript:
         event = {"id": "8", "info": "2026-10-20_EdgeGuard_partner_package", "Tag": [{"name": "EdgeGuard"}]}
         item, rels = _syncer().parse_attribute(attr, event)
         assert item["tag"] == "misp", "unknown source tags still map to misp at the attribute level"
-        assert [(r["source"], r["match_type"], r["source_refs"]) for r in rels] == [
-            ("curated_other", "curated_other", ["curated_other:c1"])
-        ]
-        assert "partner_pkg" not in json.dumps(rels)
+        assert rels == [] and item["curated_facts"]["facts"] == [] and item["curated_facts"]["unregistered"] == 1
+        assert "partner_pkg" not in json.dumps(item["curated_facts"])
 
     @pytest.mark.parametrize(
         "payload",
@@ -493,179 +431,48 @@ class TestImportScript:
         assert "dry run, nothing written" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------------------- claims that do not attach
-class _GraphSession:
-    """A Neo4j session over a few nodes (``{label: {key value}}``).
+# --------------------------------------------------------------------------- claims without a link
+class TestClaimsWithoutALink:
+    """A claim whose subject or object is not in the graph gives no link (2026-10); the run says how many, once, after
+    the settle, from the graph (2026-12-23, ``_count_curated_claims``). The read itself runs on a real Neo4j in
+    ``tests/test_link_kinds_curated_claims_neo4j.py``."""
 
-    It answers the two queries the curated path depends on the way Neo4j does for exact-key
-    patterns: a curated template's ``count(r)`` (rows whose two MATCHed ends exist) and the
-    missing-ends lookup (the ends that do not). Every other query gets an empty result.
-    """
-
-    _PATTERN = re.compile(r"\(\w+:(\w+) \{(\w+): row\.(\w+)\}\)")
-
-    def __init__(self, nodes):
-        self.nodes = nodes
-        self.queries = []
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def run(self, query, rows=None, **params):
-        self.queries.append(query)
-        ends = self._PATTERN.findall(query)
-        found = [[row.get(field) in self.nodes.get(label, ()) for label, _key, field in ends] for row in rows or []]
-        if "OPTIONAL MATCH" in query:
-            missing = [
-                {
-                    "subject": None if hits[0] else row[ends[0][2]],
-                    "object": None if hits[1] else row[ends[1][2]],
-                }
-                for row, hits in zip(rows, found, strict=True)
-                if not all(hits)
-            ]
-            return missing[: params["limit"]]
-        result = MagicMock()
-        matched = sum(1 for hits in found if len(hits) == 2 and all(hits))
-        template = "RETURN count(r) AS matched" in query
-        result.single.return_value = {"matched": matched} if template else None
-        # Neo4j's counters: a matched claim creates its link (none of them exists yet in this graph).
-        result.consume.return_value.counters.relationships_created = matched if template else 0
-        return result
-
-
-def _graph_client(nodes):
-    client = Neo4jClient.__new__(Neo4jClient)
-    client.driver = MagicMock()
-    session = _GraphSession(nodes)
-    client.driver.session.return_value = session
-    return client, session
-
-
-GRAPH = {"ThreatActor": {"apt29"}, "Malware": {"emotet"}, "Technique": {"T1566"}, "Tool": set(), "CVE": set()}
-
-
-class TestClaimsThatDoNotAttach:
-    """Invisible misses fix (2026-10): rows sent are not links written. A claim whose subject or
-    object is not in the graph matches nothing; the writer counts only matched curated rows as
-    written and names the missing ends, and the sync logs how many claims attached."""
-
-    CLAIMS = [
-        {"p": "uses_malware", "o": "emotet", "id": "c1"},  # both ends exist: attaches
-        {"p": "uses_malware", "o": "ghostware", "id": "c2"},  # no such malware
-        {"p": "exploits", "o": "CVE-2099-0001", "id": "c3"},  # no such CVE
-        {"p": "uses_tool", "o": "S0002", "id": "c4"},  # no such tool
-    ]
-
-    def test_writer_counts_matched_rows_and_names_the_missing_ends(self):
-        """All four curated templates; two claims find both ends, four do not."""
-
-        def rows(subject_type, name, *claims):
-            return _curated_claim_rows(list(claims), subject_type, {"name": name}, "coreideas", "5")
-
-        batch = (
-            rows("ThreatActor", "apt29", {"p": "uses_malware", "o": "emotet"}, {"p": "uses_malware", "o": "ghostware"})
-            + rows("ThreatActor", "apt-x", {"p": "uses_tool", "o": "S0002"})  # neither end exists
-            + rows("ThreatActor", "apt29", {"p": "exploits", "o": "CVE-2099-0001"})
-            + rows("Malware", "emotet", {"p": "exploits", "o": "CVE-2021-44228"})  # attaches: no lookup
-            + rows("Malware", "lockbit", {"p": "exploits", "o": "CVE-2017-11882"})
-        )
-        client, session = _graph_client({**GRAPH, "CVE": {"CVE-2021-44228"}})
-        result = client.create_misp_relationships_batch(batch, source_id="misp")
-        assert int(result) == 2, "only the claims whose two ends exist are written links"
-        assert (result.curated_sent, result.curated_matched, result.failed) == (6, 2, 0)
-        assert sorted(result.curated_missing) == [
-            "CVE 'CVE-2017-11882'",
-            "CVE 'CVE-2099-0001'",
-            "Malware 'ghostware'",
-            "Malware 'lockbit'",
-            "ThreatActor 'apt-x'",
-            "Tool 'S0002'",
-        ]
-        merges = [q for q in session.queries if "MERGE" in q]
-        lookups = [q for q in session.queries if "OPTIONAL MATCH" in q]
-        assert len(merges) == 4 and all("RETURN count(r) AS matched" in q for q in merges)
-        assert len(lookups) == 4, "the name lookup runs only for the batches that fell short"
-        assert not any("MERGE" in q or "SET " in q for q in lookups), "the lookup is read-only"
-
-    def test_feed_rows_still_count_as_sent(self):
-        """Control: the feed templates are unchanged — their rows count as written."""
-        rel = {
-            # (a campaign's technique row; the technique links of an actor or a malware are the link compiler's)
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "operation one"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1059"},
-            "confidence": 0.6,
-            "match_type": "otx_pulse",
-        }
-        client, _session = _graph_client(GRAPH)
-        result = client.create_misp_relationships_batch([rel], source_id="misp")
-        assert int(result) == 1 and getattr(result, "curated_sent", 0) == 0
-
-    def test_missing_names_are_bounded(self):
-        claims = [{"p": "uses_malware", "o": f"family-{n:03d}"} for n in range(60)]
-        rows = _curated_claim_rows(claims, "ThreatActor", {"name": "apt29"}, "coreideas", "5")
-        client, _session = _graph_client(GRAPH)
-        result = client.create_misp_relationships_batch(rows, source_id="misp")
-        assert (int(result), result.curated_sent) == (0, 60)
-        assert len(result.curated_missing) == neo4j_client.CURATED_MISSING_SAMPLE
-
-    def test_a_failed_name_lookup_keeps_the_counts(self, caplog):
-        rows = _curated_claim_rows(self.CLAIMS[:2], "ThreatActor", {"name": "apt29"}, "coreideas", "5")
-        client, session = _graph_client(GRAPH)
-        real_run = session.run
-
-        def run(query, rows=None, **params):
-            if "OPTIONAL MATCH" in query:
-                raise RuntimeError("lookup failed")
-            return real_run(query, rows=rows, **params)
-
-        session.run = run
-        with caplog.at_level(logging.WARNING, logger="neo4j_client"):
-            result = client.create_misp_relationships_batch(rows, source_id="misp")
-        assert (int(result), result.curated_sent, result.curated_matched, result.failed) == (1, 2, 1, 0)
-        assert any("could not name the missing ends" in r.getMessage() for r in caplog.records)
-
-    def test_sync_logs_the_claims_that_did_not_attach_and_counts_only_attached_links(self, importer, caplog):
-        """End to end: the importer's event, parsed and written by the sync over the graph above."""
-        package = _package(entities=[{"kind": "threat_actor", "name": "apt29", "claims": self.CLAIMS}])
-        event = importer.build_event(package)["Event"]
-        attributes = [dict(a, uuid=f"u-{n}") for n, a in enumerate(event["Attribute"])]
-        full_event = {"id": "41", "info": event["info"], "Tag": event["Tag"], "Attribute": attributes}
-        client, _session = _graph_client(GRAPH)
-        sync = MISPToNeo4jSync(neo4j_client=client)
+    def _count(self, monkeypatch, caplog, found, **stats):
+        sync = MISPToNeo4jSync(neo4j_client=MagicMock())
+        sync.stats.update({"curated_claims_read": 4, **stats})
+        read = MagicMock(side_effect=found) if isinstance(found, Exception) else MagicMock(return_value=found)
+        monkeypatch.setattr(run_misp_to_neo4j.link_kinds, "read_curated_claims", read)
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
-            sync._process_event_attributes("41", full_event, attributes)
-        # 2026-11-02: rows written and relationships created are counted apart; neither counts a claim
-        # that did not attach.
-        assert sync.stats["relationship_rows_written"] == 1, "unattached claims are not written links"
-        assert sync.stats["relationships_created"] == 1, "unattached claims are not created links"
-        assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (1, 3)
-        (line,) = [r for r in caplog.records if r.getMessage().startswith("[CURATED]")]
+            sync._count_curated_claims()
+        return sync, read, [r for r in caplog.records if r.getMessage().startswith("[CURATED]")]
+
+    def test_the_claims_without_a_link_are_counted_with_a_sample(self, monkeypatch, caplog):
+        ends = [("CVE", "CVE-2099-0001"), ("Malware", "ghostware"), ("Tool", "S0002")]
+        found = {"claims": 4, "linked": 1, "ends": ends}
+        sync, read, (line,) = self._count(monkeypatch, caplog, found, curated_claims_subject_missing=2)
+        assert read.call_args.args == (sync.neo4j, run_misp_to_neo4j.CURATED_MISSING_SAMPLE)
+        assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (1, 5)
         assert line.levelno == logging.WARNING
         message = line.getMessage()
-        assert "1 of 4 curated claim(s) attached; 3 did not" in message
+        assert "1 of 6 curated claim(s) have their link; 5 do not: the subject (2)" in message
         # 2026-12-19 (S1b): an end keyed by an id is named; an end keyed by its name is logged by its label only
         for name in ("Malware (name not logged)", "CVE 'CVE-2099-0001'", "Tool 'S0002'"):
             assert name in message
         assert "ghostware" not in message
 
-    def test_sync_logs_at_info_when_every_claim_attached(self, caplog):
-        sync = MISPToNeo4jSync(neo4j_client=MagicMock())
-        sync.neo4j.create_misp_relationships_batch.side_effect = lambda chunk, source_id="misp", link_levels=None: (
-            RelationshipBatchResult(len(chunk), curated_sent=len(chunk), curated_matched=len(chunk))
-        )
-        rows = _curated_claim_rows(self.CLAIMS[:1], "ThreatActor", {"name": "apt29"}, "coreideas", "5")
-        with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
-            assert sync._create_relationships(rows, "misp") == 1
-        (line,) = [r for r in caplog.records if r.getMessage().startswith("[CURATED]")]
-        assert line.levelno == logging.INFO and "1 of 1 curated claim(s) attached" in line.getMessage()
-        assert sync.stats["curated_claims_unattached"] == 0
+    def test_info_when_every_claim_has_its_link(self, monkeypatch, caplog):
+        sync, _read, (line,) = self._count(monkeypatch, caplog, {"claims": 4, "linked": 4, "ends": []})
+        assert line.levelno == logging.INFO and "4 of 4 curated claim(s) have their link" in line.getMessage()
+        assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (4, 0)
+
+    def test_a_failed_read_is_said_and_fails_nothing(self, monkeypatch, caplog):
+        sync, _read, (line,) = self._count(monkeypatch, caplog, RuntimeError("no answer"))
+        assert line.levelno == logging.WARNING and "RuntimeError" in line.getMessage()
+        assert "no answer" not in line.getMessage() and sync.stats["curated_claims_unattached"] == 0
+
+    def test_a_run_that_read_no_claim_reads_nothing(self, monkeypatch, caplog):
+        _sync, read, lines = self._count(monkeypatch, caplog, {"claims": 9}, curated_claims_read=0)
+        assert not read.called and lines == []
 
 
 # --------------------------------------------------------------------------- TLP of curated links
@@ -705,27 +512,15 @@ class TestCuratedLinkTlp:
         attr = _attr("threat-actor", "apt29", comment)
         attr["Tag"] = [{"name": "source:CoreIdeas"}]
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "EdgeGuard"}, {"name": "tlp:amber"}]}
-        _, rels = _syncer().parse_attribute(attr, event)
-        assert [r["tlp"] for r in rels] == ["amber"]
+        item, _rels = _syncer().parse_attribute(attr, event)
+        assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber"]
 
     def test_the_attribute_level_wins_over_the_event_level(self):
         comment = _claims_comment([{"p": "exploits", "o": "CVE-2017-11882"}])
         attr = _attr("malware-type", "lockbit", comment)  # tagged tlp:amber
         event = {"id": "9", "info": "x_EdgeGuard_y", "Tag": [{"name": "tlp:green"}]}
-        _, rels = _syncer().parse_attribute(attr, event)
-        assert [r["tlp"] for r in rels] == ["amber"]
-
-    def test_writer_sends_the_level_and_every_curated_template_writes_the_claim_level(self):
-        """2026-11-29 (``link_tlp``): a claim's level goes to ``claim_tlps`` and splits its ref; ``r.tlp`` is the least
-        level among the link's assertions (``link_tlp_set``), never the most restrictive."""
-        rows = [dict(r, tlp="AMBER") for r in _one_claim_of_each_kind()]
-        _, captured = _client_and_run(rows)
-        assert len(captured) == 4
-        for query, batch in captured:
-            assert {row["tlp"] for row in batch} == {"amber"} and {row["kind"] for row in batch} == {"C"}
-            assert rp.split_prov_set("r") in query and "r.claim_tlps = " in query
-            assert "SET r.tlp = CASE " in query
-            assert "THEN row.tlp ELSE r.tlp END" not in query, "no most restrictive clause"
+        item, _rels = _syncer().parse_attribute(attr, event)
+        assert [f["l"] for f in item["curated_facts"]["facts"]] == ["amber"]
 
     def test_feed_templates_write_the_least_level_too(self):
         """2026-11-29: every template writes ``r.tlp`` from the link's assertions; the row carries its level."""
@@ -886,6 +681,9 @@ class TestClaimIds:
 
 
 # --------------------------------------------------------------------------- --check-graph
+GRAPH = {"ThreatActor": {"apt29"}, "Malware": {"emotet"}, "Technique": {"T1566"}, "Tool": set(), "CVE": set()}
+
+
 def _graph_reader(nodes, calls=None):
     """``run_query`` for ``check_graph`` over ``{label: {key value}}``, answering the lookup as Neo4j
     answers OPTIONAL MATCH on an exact key."""

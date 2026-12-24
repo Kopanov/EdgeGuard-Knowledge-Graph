@@ -6,8 +6,8 @@ the direction its claim is made:
 
 * ``(Malware)-[:ATTRIBUTED_TO]->(ThreatActor)``: the malware is attributed to the actor;
 * ``(ThreatActor)-[:USES_MALWARE]->(Malware)``: the actor uses the malware (MITRE's explicit
-  ``uses`` relationships, ``mitre_explicit`` 0.95, ``build_relationships`` step 2b; curated-package
-  claims, 0.85, ``relationship_provenance.CURATED_PREDICATES``).
+  ``uses`` relationships, ``mitre_explicit`` 0.95; curated-package
+  claims, 0.85; written by the link compiler, ``relationship_provenance.CURATED_PREDICATES``).
 
 An actor with either link has a campaign (``enrichment_jobs.build_campaign_nodes``, once a member
 malware has an active indicator); a malware with either link to the actor is a member; an indicator

@@ -131,7 +131,7 @@ These items need the graph of the next fresh baseline to be checked or changed. 
 - **DragonForce.** The `dragonforce` entry of the canonical threat-actor reference is the hacktivist group based in Malaysia; the operators of the DragonForce ransomware have no actor of their own in the reference.
 - **Curated packages.**
   - A fresh-baseline wipe deletes the package's MISP event, whose title contains `EdgeGuard`, so a package is imported after the baseline, and again after every wipe ([RUNBOOK.md § Importing a curated package](RUNBOOK.md#importing-a-curated-package)).
-  - Withdrawing a claim from a package and importing the package again does not remove the link the claim created; the removal is the manual procedure of the RUNBOOK section above.
+  - A package imported again replaces the claims of the entities it still names. The claims of an entity it no longer names, or of a package imported under another name, stay in the graph; the removal is the manual procedure of the RUNBOOK section above.
 - **Acceptance check.** The co-occurrence check of `scripts/verify_fresh_baseline.py` rejects links labelled `misp_cooccurrence`; it should also reject `misp_correlation`. Nothing writes either label.
 - **Invisible characters in names.** Merge keys are NFC-normalised, trimmed and lower-cased; zero-width and bidi control characters are stripped only before the placeholder-name check and in indicator lookups, so a `Malware`, `ThreatActor` or `Tool` name can keep them. Missing: a read-only check that reports such names, then a decision on stripping them on write.
 - **Concurrent checkpoint writers.** `update_source_checkpoint`, `update_source_incremental` and `clear_checkpoint` in `src/baseline_checkpoint.py` take an exclusive file lock; a test runs a clear against a `report_pending` save, and the other tests cover the lock's release and exceptions. Missing: a test of two updating writers that start together.
@@ -219,10 +219,11 @@ Defects found in the code; each is fixed in its own change.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Known limits of curated packages: a package imported again replaces the claims of the entities it still names.
 - 2026-12-19 — Curated packages: the item on the claim level is done (the sync takes the most restrictive `tlp:` tag of the package attribute and its event, S1b). Aligned with the code: GraphQL serves `ThreatReport` and `VulnerabilityAdvisory`; the files that call `apoc.coll.toSet`/`apoc.coll.sort` and the APOC procedures and functions a managed Neo4j must offer are complete; TLP on the read paths: the API answers and the alert enrichment leave out restricted links and campaigns since 2026-11-29 (the item said only STIX marked TLP and a filtering decision was missing); VirusTotal looks up open-TLP hashes only; the `install.sh` defect is removed (its pip hint already printed `~=3.3.2`, and its Airflow port hint no longer prints a pull-request number).
 - 2026-12-03 — Concurrent checkpoint writers: `clear_checkpoint` takes the checkpoint lock (a clear racing a collector's save could drop its new `report_pending` entries).
 - 2026-11-28 — Schema setup: no longer drops and rebuilds the live constraints, and a failed constraint counts as an error; still planned: failing on it and a check of the declared constraints.

@@ -34,7 +34,7 @@ for _p in (TESTS.parent / "src", TESTS):
 import link_compiler_history as hist  # noqa: E402
 import link_kinds_model as mdl  # noqa: E402
 import test_link_kinds_neo4j as k57t  # noqa: E402
-from link_kinds_model import OTX, Edge, W, World, record  # noqa: E402
+from link_kinds_model import MITRE, OTX, Edge, W, World, record  # noqa: E402
 from test_actor_alias_merge_neo4j import LABEL, URI  # noqa: E402  (same guards)
 from test_link_compiler_wiring_neo4j import _run, _set_records, _sync_settle  # noqa: E402
 from test_link_tlp_settler_neo4j import _checks  # noqa: E402
@@ -226,13 +226,10 @@ def test_a_kept_entry_does_not_hide_a_campaign_link_open_evidence_states(client,
     world = campaign_world([], [R])
     world.report(W, "white", [EVENTS[W]])
     world.nodes["i1"].edges.append(Edge("threatfox", records=[record("77", "white", [], mf="quietloader")]))
+    actor = world.nodes["a1"]
+    actor.props = {**(actor.props or {}), "uses_malware": ["quietloader"]}
+    actor.edges.append(Edge(MITRE, records=[record("90", "white", [])]))
     write(raw_driver, world)
-    _run(
-        raw_driver,
-        f"MATCH (a:ThreatActor:{LABEL}), (m:Malware:{LABEL}) CREATE (a)-[:USES_MALWARE {{edgeguard_managed: true, "
-        "sources: ['mitre_attck'], source_refs: [], misp_event_ids: ['90'], match_type: 'mitre_explicit', "
-        "confidence_score: 0.95}]->(m)",
-    )
     day(client)
     day(client, levels={R: level})
     for run in range(3):

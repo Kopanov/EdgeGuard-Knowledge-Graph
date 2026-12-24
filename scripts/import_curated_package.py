@@ -42,8 +42,8 @@ The event is created unpublished, for the creating organisation only, with the t
 ``threat-actor`` / ``malware-type`` attribute, tagged with the same source and TLP, whose comment
 carries its claims (``CURATED_CLAIMS:{...}``). The sync turns every claim into a relationship,
 MATCHing both ends: a link the claim creates gets the package's curated label at confidence
-0.85, an existing link gains the claim's provenance. An existing technique link takes the label of
-its open assertion with the highest confidence; any other existing link keeps its label. The
+0.85, an existing link gains the claim's provenance and takes the label of its open assertion with
+the highest confidence. The
 attribute itself is not merged as a node, so a package never creates nodes and never changes
 the node it names. Removing the layer: see ``docs/RUNBOOK.md``, "Importing a curated package".
 
@@ -58,7 +58,11 @@ rule of ``src/tls_verify.py``) like the collectors, and refuses to create a seco
 same name. ``--check-graph`` reads ``NEO4J_URI`` / ``NEO4J_USER`` / ``NEO4J_PASSWORD`` (and
 ``NEO4J_DATABASE``) and only reads the graph: per predicate, it reports the valid claims whose
 subject or object is not there by the exact name or id the sync matches on (such a claim attaches
-to nothing).
+to nothing). A name an enrichment merge folded into another node is reported as missing too, but the
+sync follows the merge and links that claim to the node that took the name in.
+
+An attribute's uuid is made from the package's name and the entity, so a package deleted in MISP and
+pushed again under the same name replaces the claims of every entity it still names.
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -78,7 +83,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from attack_revoked import load_revoked_ids  # noqa: E402
-from node_identity import canonicalize_merge_key  # noqa: E402
+from node_identity import EDGEGUARD_NODE_UUID_NAMESPACE, canonicalize_merge_key  # noqa: E402
 from relationship_provenance import CURATED_CLAIMS_PREFIX, CURATED_PREDICATES  # noqa: E402
 from source_registry import (  # noqa: E402
     canonical_source_id,
@@ -273,6 +278,16 @@ def _index_infos(payload: Any) -> List[str]:
     return infos
 
 
+def _attribute_uuid(package_name: str, kind: str, entity_name: Any) -> str:
+    """The uuid of an entity's attribute: the same for every import of a package under one name (2026-12-24). The graph
+    keys a claim's fact by the attribute, so a package that is deleted in MISP and imported again replaces the claims of
+    the entities it still names, with their level. The name is part of it: two packages may name the same entity."""
+    label = KINDS[kind][0]
+    entity = canonicalize_merge_key(label, {"name": str(entity_name)})["name"]
+    key = json.dumps(["curated-package-attribute", package_name, kind, entity], ensure_ascii=False)
+    return str(uuid.uuid5(EDGEGUARD_NODE_UUID_NAMESPACE, key))
+
+
 def build_event(package: Dict[str, Any]) -> Dict[str, Any]:
     """The MISP event (REST JSON) for a validated package."""
     source = canonical_source_id(package.get("source"))
@@ -285,6 +300,7 @@ def build_event(package: Dict[str, Any]) -> Dict[str, Any]:
     if _tlp_level(package):
         event_tags.append({"name": f"tlp:{_tlp_level(package)}"})
         attribute_tags.append({"name": f"tlp:{_tlp_level(package)}"})
+    name = str(package["name"]).strip()
     attributes = []
     for entity in package.get("entities") or []:
         kind = entity.get("kind")
@@ -295,6 +311,7 @@ def build_event(package: Dict[str, Any]) -> Dict[str, Any]:
             continue
         attributes.append(
             {
+                "uuid": _attribute_uuid(name, kind, entity["name"]),
                 "type": KINDS[kind][1],
                 "value": str(entity["name"]).strip(),
                 "comment": _comment(good, source),
@@ -304,7 +321,7 @@ def build_event(package: Dict[str, Any]) -> Dict[str, Any]:
         )
     return {
         "Event": {
-            "info": str(package["name"]).strip(),
+            "info": name,
             "distribution": 0,  # this organisation only
             "threat_level_id": 4,  # undefined
             "analysis": 2,  # completed

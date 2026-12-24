@@ -4,13 +4,12 @@
 Before: the MITRE collector kept ``uses`` rows only when the target was a technique, so the
 group → software claims never left the bundle (the legacy CLI path inferred ATTRIBUTED_TO from them,
 ``mitre_derived``). Now: collector → ``uses_malware`` / ``uses_tools`` on the actor item →
-``MITRE_USES_TECHNIQUES.m`` / ``.s`` in MISP → parser → ThreatActor node → build_relationships
-Q2b / Q2c with ``mitre_explicit`` 0.95.
+``MITRE_USES_TECHNIQUES.m`` / ``.s`` in MISP → parser → ThreatActor node → the link
+compiler's kinds K3 / K4 (2026-12-23; build steps 2b / 2c before) with ``mitre_explicit`` 0.95.
 """
 
 from __future__ import annotations
 
-import ast
 import re
 import sys
 from pathlib import Path
@@ -22,6 +21,8 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+import link_compiler as lc  # noqa: E402
+import link_kinds  # noqa: E402
 from collectors import mitre_collector as mc  # noqa: E402
 from collectors.misp_writer import (
     MISPWriter,  # noqa: E402
@@ -207,59 +208,40 @@ class TestRoundTripThroughMisp:
         assert '"uses_malware"' in block and '"uses_tools"' in block, "accumulate across sources like uses_techniques"
 
 
-def _assigned_string(name: str) -> str:
-    tree = ast.parse(_BUILD_REL.read_text())
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
-            return "".join(
-                c.value for c in ast.walk(node.value) if isinstance(c, ast.Constant) and isinstance(c.value, str)
-            )
-    raise AssertionError(f"{name} not found")
+def _generator(kind, gid: str) -> str:
+    (body,) = [g.body for g in lc.get_kind(kind).generators if g.gid == gid]
+    return body
 
 
 class TestBuildRelationshipsSteps:
+    """2026-12-23: the link compiler writes both links (``link_kinds`` K3 and K4), from ATT&CK's lists on the actor."""
+
     @pytest.mark.parametrize(
-        "name, prop, target, edge",
+        "kind, gid, prop, target, value",
         [
-            (
-                "_q2b_inner",
-                "uses_malware",
-                "(m:Malware {name: toLower(trim(mname))})",
-                "USES_MALWARE",
-            ),
-            ("_q2c_inner", "uses_tools", "(t:Tool {mitre_id: tid})", "USES_TOOL"),
+            (link_kinds.K3, "g2b", "uses_malware", "(e:Malware {name: _k3u_name})", "toLower(trim(toString(_k3u_c)))"),
+            (link_kinds.K4, "g2c", "uses_tools", "(e:Tool {mitre_id: _k4u_name})", "toString(_k4u_c)"),
         ],
     )
-    def test_inner_query_shape(self, name, prop, target, edge):
-        body = _assigned_string(name)
-        assert f"UNWIND a.{prop} AS" in body and f"MATCH {target}" in body
-        assert f"MERGE (a)-[r:{edge}]->" in body
-        _, _, rest = body.partition("ON CREATE SET ")
-        on_create, _, after = rest.partition(" SET ")
-        assert "match_type" not in on_create
-        assert (
-            'r.match_type = "mitre_explicit"' in after
-            and "r.confidence_score = 0.95" in after
-            and "r.edgeguard_managed = true" in after
-        )
-        assert "aliases" not in body, (
-            "never match on m.aliases — rehydrated from untrusted MISP tags (PR-N14 forgery vector)"
-        )
-        assert "'" not in body, (
-            "double quotes only — the inner query is wrapped in single quotes for apoc.periodic.iterate"
-        )
+    def test_the_generator_reads_the_list_and_matches_the_end_by_its_key(self, kind, gid, prop, target, value):
+        body = _generator(kind, gid)
+        assert f"n.{prop}" in body and f"MATCH {target}" in body and f"{value} AS " in body
+        assert 'label: "mitre_explicit"' in body and "conf: 0.95" in body
+        for generator in lc.get_kind(kind).generators:
+            assert "aliases" not in generator.body, (
+                "never match on m.aliases — rehydrated from untrusted MISP tags (PR-N14 forgery vector)"
+            )
 
-    def test_steps_run_right_after_q2_with_skip_queries_and_own_stats_keys(self):
+    def test_the_build_leaves_both_to_step_2d(self):
         text = _BUILD_REL.read_text()
-        pos = [re.search(rf"\[LINK\] {s}/\d+ ", text).start() for s in ("2", "2b", "2c", "3a")]
+        pos = [re.search(rf"\[LINK\] {s}/\d+ ", text).start() for s in ("2", "2b", "3a")]
         assert pos == sorted(pos)
-        assert '"uses_malware"' in text and '"uses_tool"' in text
-        assert "_q2b_skip" in text and "_q2c_skip" in text
+        assert "MERGE (a)-[r:USES_" not in text and '"uses_malware"' not in text and '"uses_tool"' not in text
 
     def test_step_count_is_twenty(self):
         text = _BUILD_REL.read_text()
         banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"} and len(banners) == 15  # the compiled steps share three lines
+        assert {t for _, t in banners} == {"20"} and len(banners) == 14  # the compiled steps share four lines
         assert "failures=%d/20" in text
 
 

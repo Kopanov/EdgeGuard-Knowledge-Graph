@@ -1,6 +1,6 @@
 """The order of the events in one MISP -> Neo4j sync run: curated packages last (2026-11-28).
 
-A curated package's claims MATCH both ends and create nothing (``tests/test_curated_packages.py``). ``run()`` took the
+A curated package's claims link nodes that exist and create none (``tests/test_curated_packages.py``). ``run()`` took the
 events smallest first, so on a full sync into an empty graph the package events (8 and 19 attributes on the test
 instance) ran before the ATT&CK event (1,889) and the NVD and OTX events that create the claims' ends: 0 of 580 claims
 attached, and nothing retried them (verification trial of 2026-11-28). Now every event whose listing row carries a
@@ -10,9 +10,9 @@ large events and its retries included; the smallest goes first within each group
 The listing rows are the hosted MISP's ``/events/index`` rows of 2026-11-01 (``fixtures/misp_events_index_2026_11_01
 .json``: ``attribute_count`` as a string, the event tags as ``EventTag[].Tag``); a package row is one of them with the
 tags ``scripts/import_curated_package.py`` gives a package event. ``_process_single_event`` is replaced by a stand-in
-graph: an event creates its nodes, and a package's claims attach when the events that create both ends of a claim
-were processed before it (the result the writer's MATCH gives), counted through the sync's own
-``_log_curated_claims``.
+graph: an event creates its nodes, and a claim is written as a fact when the event that creates its subject was processed
+before it. The links are compiled at the end of the run (2026-12-23), so a claim has its link when the graph holds its
+object by then; the sync's own ``_count_curated_claims`` counts them.
 """
 
 from __future__ import annotations
@@ -73,8 +73,8 @@ def _package_row(event_id: str, attributes: int, *, tags: Sequence[str] = (PACKA
 class StandInGraph:
     """``_process_single_event`` over a graph that holds what the processed events created.
 
-    ``claims[event]`` lists the claims of a package event, each as the events that create its two ends. A package's
-    claims go through ``_log_curated_claims`` with the number whose ends exist, as the writer's MATCH counts them.
+    ``claims[event]`` lists the claims of a package event, each as the events that create its ends, the subject's
+    first. A claim whose subject exists is a fact; ``read_curated_claims`` answers as the graph does after the settle.
     ``fail_once`` events raise on their first attempt, before writing anything (a MISP 5xx).
     """
 
@@ -85,6 +85,8 @@ class StandInGraph:
         self.dead = set(dead)
         self.created: set = set()
         self.order: List[str] = []
+        self.facts: List[Tuple[str, ...]] = []
+        self.settled = False  # the links are compiled by the settle, so the count comes after it
 
     def __call__(self, event_id: str, info: str, attribute_count: int = 0) -> Tuple[int, int, int]:
         self.order.append(event_id)
@@ -96,11 +98,17 @@ class StandInGraph:
         self.sync.stats["events_processed"] += 1
         if event_id in self.claims:
             ends = self.claims[event_id]
-            matched = sum(1 for needed in ends if set(needed) <= self.created)
-            self.sync._log_curated_claims(len(ends), matched, [])
+            kept = [needed for needed in ends if needed[0] in self.created]
+            self.facts.extend(kept)
+            self.sync.stats["curated_claims_read"] += len(ends)
+            self.sync.stats["curated_claims_subject_missing"] += len(ends) - len(kept)
             return len(ends), 0, 0
         self.created.add(event_id)
         return attribute_count, 0, 0
+
+    def read_curated_claims(self, _client, _sample: int) -> Dict:
+        linked = sum(1 for needed in self.facts if set(needed) <= self.created) if self.settled else 0
+        return {"claims": len(self.facts), "linked": linked, "ends": []}
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +132,9 @@ def _run(monkeypatch, rows, claims, *, incremental=False, created=(), fail_once=
     monkeypatch.setattr(sync, "connect", lambda: True)
     monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: copy.deepcopy(rows))
     monkeypatch.setattr(sync, "_process_single_event", graph)
+    monkeypatch.setattr(rm.link_kinds, "read_curated_claims", graph.read_curated_claims)
+    settle = sync._settle_link_tlp
+    monkeypatch.setattr(sync, "_settle_link_tlp", lambda: (settle(), setattr(graph, "settled", True)))
     phase = sync._run_report_phase
     monkeypatch.setattr(sync, "_run_report_phase", lambda mode: (graph.order.append("report phase"), phase(mode)))
     ok = sync.run(incremental=incremental)
@@ -270,8 +281,8 @@ def test_with_neo4j_dead_after_the_other_events_each_package_counts_as_one_failu
 
 def test_a_package_row_without_its_source_tag_is_synced_among_the_others_and_reported(monkeypatch, caplog):
     """A listing row that names no registered curated source (only ``EdgeGuard``, the title naming a package) is not
-    held back: its claims go out before the ATT&CK event and do not attach; ``[CURATED-ORDER]`` and the run summary
-    count the claims it sent and those that did not attach. The package whose row carries the tag is still held back
+    held back: its claims are read before the ATT&CK event creates their subjects and are not written;
+    ``[CURATED-ORDER]`` and the run summary count its claims and those without a subject. The package whose row carries the tag is still held back
     and counts nothing."""
     rows = [_row(MITRE), _package_row("178", 8, tags=()), _package_row("179", 19)]
     claims = {"178": [(MITRE,), (MITRE,)], "179": [(MITRE,)]}
@@ -285,13 +296,13 @@ def test_a_package_row_without_its_source_tag_is_synced_among_the_others_and_rep
     early = _order_lines(caplog)
     assert [r.levelno for r in early] == [logging.WARNING]
     assert early[0].getMessage() == (
-        "[CURATED-ORDER] event 178 sent 2 curated claim(s), 2 not attached, without being held back to the end of the "
-        "run: its listing row names no registered curated source tag; a claim whose subject or object an event after "
-        "it creates attaches at the next full sync"
+        "[CURATED-ORDER] event 178 holds 2 curated claim(s), 2 of them of a subject not in the graph, without being "
+        "held back to the end of the run: its listing row names no registered curated source tag; a claim whose "
+        "subject an event after it creates is written at the next full sync"
     )
     assert (
-        "Curated package claims sent by events not held back to the end of the run: 2, 2 of them not attached (an "
-        "event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
+        "Curated package claims of events not held back to the end of the run: 2, 2 of them of a subject not in the "
+        "graph (an event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
     ) in [r.getMessage() for r in caplog.records]
 
 
@@ -308,8 +319,8 @@ def test_a_package_row_without_its_source_tag_is_synced_among_the_others_and_rep
 def test_a_package_row_without_its_source_tag_whose_claims_attach_reports_none_unattached(
     monkeypatch, caplog, rows, incremental, created, order
 ):
-    """The row is still not held back, so the claims are counted and logged, but with 0 not attached: the count says
-    what was measured (the claims the event sent and how many did not attach), not that an event came after it."""
+    """The row is still not held back, so the claims are counted and logged, but with 0 without a subject: the count says
+    what was measured (the event's claims and how many had no subject in the graph), not that an event came after it."""
     with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
         sync, graph, ok = _run(
             monkeypatch, rows, {"178": [(MITRE,), (MITRE,)]}, incremental=incremental, created=created
@@ -321,15 +332,27 @@ def test_a_package_row_without_its_source_tag_whose_claims_attach_reports_none_u
     assert _not_held_back(sync) == (2, 0)
     messages = [r.getMessage() for r in _order_lines(caplog)]
     assert messages == [
-        "[CURATED-ORDER] event 178 sent 2 curated claim(s), 0 not attached, without being held back to the end of the "
-        "run: its listing row names no registered curated source tag; a claim whose subject or object an event after "
-        "it creates attaches at the next full sync"
+        "[CURATED-ORDER] event 178 holds 2 curated claim(s), 0 of them of a subject not in the graph, without being "
+        "held back to the end of the run: its listing row names no registered curated source tag; a claim whose "
+        "subject an event after it creates is written at the next full sync"
     ]
     assert not [m for m in messages if "before the run's other events" in m or "did not attach" in m]
     assert (
-        "Curated package claims sent by events not held back to the end of the run: 2, 0 of them not attached (an "
-        "event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
+        "Curated package claims of events not held back to the end of the run: 2, 0 of them of a subject not in the "
+        "graph (an event's listing row named no registered curated source tag; grep -F '[CURATED-ORDER]')"
     ) in [r.getMessage() for r in caplog.records]
+
+
+def test_a_claim_whose_object_a_later_event_creates_has_its_link_in_the_same_run(monkeypatch, caplog):
+    """2026-12-23: a claim needs its subject only when its event is read. The object may come later in the run, and even
+    from an event that is retried after the packages: the links are compiled at the end of the run."""
+    rows = [_row(MITRE), _package_row("178", 9_999, tags=()), _row(NVD)]
+    with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
+        sync, graph, ok = _run(monkeypatch, rows, {"178": [(MITRE, NVD)]})
+
+    assert ok is True and graph.order == [MITRE, "178", NVD, "report phase"]
+    assert (sync.stats["curated_claims_attached"], sync.stats["curated_claims_unattached"]) == (1, 0)
+    assert "[CURATED] 1 of 1 curated claim(s) have their link" in [r.getMessage() for r in caplog.records]
 
 
 def test_connection_failures_of_an_earlier_run_do_not_skip_the_packages(monkeypatch, caplog):
