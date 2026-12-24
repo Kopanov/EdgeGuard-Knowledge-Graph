@@ -171,9 +171,8 @@ information available at the time of the MERGE.
 
 Used by every MISP-derived edge MERGE in the codebase, including:
 
-- All 18 query templates in `Neo4jClient.create_misp_relationships_batch` (12 for feed rows, 6 for curated claims)
-- All 20 link steps in `src/build_relationships.py`
-- The link compiler's links (`src/link_compiler.py`), `REFERS_TO` among them
+- The link compiler's links (`src/link_compiler.py`: the sync's settle and step 2d of `src/build_relationships.py`), `REFERS_TO` among them
+- The campaign technique links of `Neo4jClient.create_misp_relationships_batch`
 - The HAS_CVSS_v* edges in `Neo4jClient._merge_cvss_node`
 - The RUNS / PART_OF_CAMPAIGN edges in `enrichment_jobs.build_campaign_nodes`
 
@@ -829,10 +828,11 @@ own sync, not in EdgeGuard's delta.
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The `Sector` nodes of sector links are created in one place, the link compiler.
 - 2026-12-23 — The delta carries no deletions: the link compiler removes the technique links nothing states any more, also at the sync's settle.

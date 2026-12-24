@@ -48,7 +48,6 @@ signal.
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -69,16 +68,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n9")
 # ===========================================================================
 
 
-def _link(src: str, step: str, after: int = 0) -> int:
-    """Position of the ``[LINK] <step>/<total>`` banner in ``src`` (``-1`` if absent).
-
-    The total is not pinned: adding or removing a step renumbers every banner, which used to
-    break ~30 assertions across these files for no behavioural reason (2026-10 checks audit #4).
-    """
-    m = re.search(rf"\[LINK\] {re.escape(step)}/\d+", src[after:])
-    return after + m.start() if m else -1
-
-
 class TestFixANullEmptyAliasFilter:
     """List comprehensions over ``m.aliases`` / ``a.aliases`` must
     filter out NULL and whitespace-only entries before the IN
@@ -87,16 +76,6 @@ class TestFixANullEmptyAliasFilter:
 
     def _src(self) -> str:
         return (SRC / "build_relationships.py").read_text()
-
-    def test_q2_runs_no_query(self):
-        """Q2 (the alias comprehension over ``a.aliases`` matched against ``m.attributed_to``) runs no
-        query since 2026-11-02: no writer produces ``Malware.attributed_to``. The step-2 slot holds no
-        statement, so no alias comprehension of it can match."""
-        src = self._src()
-        step2_idx = _link(src, "2")
-        block = src[step2_idx : src.index("# 2b / 2c.", step2_idx)]
-        assert "coalesce(a.aliases, [])" not in block and "coalesce(m.aliases, [])" not in block
-        assert "_safe_run_batched(" not in block
 
     def test_q9_reads_no_alias_in_cypher(self):
         """Since 2026-11-02 Q9's inner and skip statements compare no alias: the resolver does (next test). Since

@@ -1,8 +1,7 @@
 """Runtime text of the queries assigned in ``src/build_relationships.py``, for source-pin tests.
 
-Since 2026-10 (relationship provenance) the step queries are assembled from shared Cypher
-fragments (``relationship_provenance.prov_with`` / ``prov_set``), so joining the string
-literals of an assignment no longer reproduces the query. ``assigned_queries`` evaluates each
+A query can be assembled from shared Cypher fragments, so joining the string
+literals of an assignment does not reproduce it. ``assigned_queries`` evaluates each
 assignment's expression in the module namespace instead, which yields exactly the text that
 runs.
 """

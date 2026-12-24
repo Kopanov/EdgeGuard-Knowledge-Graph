@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -298,21 +299,21 @@ class TestPartDPrometheusAlerts:
 
 
 class TestPartEDeferredItemsHaveInTreeTodos:
-    def test_q2_branch3_aliases_hijack_vector_is_removed(self):
-        """Red-Team BLOCK #19 (aliases attribution hijack) was CLOSED in the
-        PR #126 proactive audit by removing Q2 Branch 3 entirely — the
-        malware-alias → actor-attribution path. This pins that the hijack
-        Cypher does NOT come back (it would re-open a live forgery vector
-        once aliases round-trip from MISP), and that the removal is
-        documented in-tree so the rationale survives team rotation."""
+    def test_a_malware_s_alias_is_no_attribution(self):
+        """Red-Team BLOCK #19 (aliases attribution hijack): an actor's name among a malware's aliases attributed the
+        malware to that actor, a forgery vector once aliases round-trip from MISP; the path was removed in the PR #126
+        audit. The link compiler's K5 writes the attributions now: none of its generators reads the malware's (``n``)
+        aliases, and the rationale stays in the build script."""
+        import link_compiler
+        import link_kinds
+
+        spec = link_compiler.get_kind(link_kinds.K5)
+        assert spec.kind[1:] == ("Malware", "ThreatActor") and spec.generators
+        for generator in spec.generators:
+            assert not re.search(r"\bn\s*\.\s*aliases\b|\bn\s*\{[^}]*\.aliases", generator.body), generator.gid
         src = (SRC / "build_relationships.py").read_text()
-        assert "toLower(trim(a.name)) IN [x IN coalesce(m.aliases" not in src, (
-            "Q2 Branch 3 (a.name ∈ m.aliases → ATTRIBUTED_TO) must stay REMOVED — "
-            "it is the alias attribution-hijack vector (Red-Team BLOCK #19)"
-        )
-        assert "Branch 3" in src and "Red-Team BLOCK #19" in src, (
-            "the Branch-3 removal rationale must remain documented near Q2"
-        )
+        assert "m.aliases" not in src
+        assert "Red-Team BLOCK #19" in src, "the removal rationale stays documented"
 
     def test_execute_write_migration_todo_in_retry_decorator(self):
         """The ``execute_write`` migration was flagged as deferred

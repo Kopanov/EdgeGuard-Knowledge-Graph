@@ -3636,10 +3636,7 @@ class MISPToNeo4jSync:
                 cve = tag_name.replace("exploits:", "").strip()
                 if cve.upper().startswith("CVE-"):
                     cves.append(cve.upper())
-            elif 'cve="CVE-' in tag_name.lower() or "cve:C" in tag_name:
-                # Extract CVE from various formats
-                import re
-
+            elif "cve:C" in tag_name:
                 match = re.search(r"(CVE-\d{4}-\d+)", tag_name, re.IGNORECASE)
                 if match:
                     cves.append(match.group(1).upper())
@@ -6252,7 +6249,6 @@ class MISPToNeo4jSync:
             settled.update({str(k): int(v or 0) for k, v in result.settled.items()})
             stats["link_tlp_refs_restricted"] = int(result.refs_restricted or 0)
             stats["link_tlp_refs_opened"] = int(result.refs_opened or 0)
-            stats["link_tlp_unjoined"] = int(result.unjoined or 0)
             for rel_type, error_type in result.failed:
                 self._link_tlp_failed("visit", error_type, rel_type)
             l1_ok = not result.failed
@@ -6340,6 +6336,8 @@ class MISPToNeo4jSync:
             self._compiled_settle_ok = False
             return {}
         out: Dict[str, int] = {}
+        # 2026-12-23: the links whose level failed closed (no cited report states them); only compiled kinds have the join.
+        stats["link_tlp_unjoined"] = sum(int(r.stats.get("unjoined") or 0) for r in result.results)
         for kind_result in result.results:
             counts = kind_result.stats
             out[kind_result.kind] = counts["written"] + counts["deleted"] + counts["closed"]

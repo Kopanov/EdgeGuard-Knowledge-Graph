@@ -492,7 +492,18 @@ class TestS2T13SettleFailures:
         assert 0.0 < touched < total, (touched, total)
         assert f"; touched read {touched:.2f} s; settle {total:.2f} s" in caplog.text
 
-    def _sync_with_settler(self, monkeypatch, calls, failing_label=None):
+    def test_the_links_without_a_stating_report_are_the_compiled_kinds_count(self, monkeypatch, caplog):
+        """2026-12-23: the run's count, its summary line and the gauge read the compiler's ``unjoined``: only a compiled
+        kind has the report join, so the settler of the other links has none to count."""
+        sync, _double = self._sync_with_settler(
+            monkeypatch, [], unjoined={lc.get_kind(link_kinds.K5).label: 2, lc.get_kind(link_kinds.K7).label: 3}
+        )
+        with caplog.at_level("INFO"):
+            sync._settle_link_tlp()
+        assert sync.stats["link_tlp_unjoined"] == 5
+        assert "; 5 link(s) without a stating report (fail closed)" in caplog.text
+
+    def _sync_with_settler(self, monkeypatch, calls, failing_label=None, unjoined=None):
         from test_link_tlp import _SettlerDouble
 
         double = _SettlerDouble(self.LEVELS, changed=["alienvault_otx:a"])
@@ -505,6 +516,7 @@ class TestS2T13SettleFailures:
             result = lc.CompileResult(kind=spec.label, pass_name="settle")
             if spec.label == failing_label:
                 result.ok, result.failed = False, ["batch"]
+            result.stats["unjoined"] = (unjoined or {}).get(spec.label, 0)
             return result
 
         return _settled_sync(double, monkeypatch, compile_kind), double

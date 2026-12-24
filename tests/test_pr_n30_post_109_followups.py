@@ -95,97 +95,18 @@ class TestPRN30CrossCheckerH2EventIdCap:
             "PR-N30 H-2: src/build_relationships.py must define the canonical cap"
         )
 
-    def test_forward_write_cap_applied_to_all_five_sites(self):
-        """All forward-write Cypher cap sites use the canonical
-        ``CRITICAL_MAX_EVENT_IDS_PER_EDGE`` constant via f-string.
-
-        PR-N30 Bugbot round 1 (MED) caught: pre-fix Q4 still had a
-        hardcoded ``[0..200]`` even though PR-N30 introduced the
-        constant for the 5 OTHER PR-N26 SET clauses. A future bump
-        of the constant from 200 → e.g. 500 would silently leave Q4
-        at 200, re-introducing the exact "different content depending
-        on write path" drift the constant was created to prevent.
-
-        2026-10 (fresh-baseline PR): Q4 — the whole-event co-occurrence
-        query — was removed and the 2026-10 sector-focus build added Q7c / Q7d
-        (ThreatActor / Malware → Sector), and the 2026-10 pulse-scoped linking added
-        Q9b (Indicator → Malware named in the same pulse), so the forward-write cap
-        sites were exactly 8 (Q3a, Q3b, Q7a, Q7b, Q7c, Q7d, Q9, Q9b). Pin the exact
-        count so a re-added event-id pairing query (or a dropped cap) is noticed."""
-        text = self.BUILD_RELS.read_text()
-        # 2026-10 (relationship provenance): every step reads its MISP events through ONE
-        # fragment, ``relationship_provenance.prov_with`` (19 steps), which caps them with
-        # ``MAX_EVENT_IDS_PER_EDGE``; step 2d intersects two nodes' events and applies the
-        # f-string cap itself. One cap, one constant — the drift this test was written for
-        # cannot come back by editing a single step.
+    def test_every_link_writer_cuts_its_events_at_the_same_number(self):
+        """One number for the event cap of a link: the build's constant, the fragments' default and the derive's.
+        2026-12-23: every build step is the link compiler's, so ``build_relationships`` holds no cap of its own in a query."""
         import build_relationships
-        import relationship_provenance
-
-        assert relationship_provenance.MAX_EVENT_IDS_PER_EDGE == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
-        # 2026-12-19 (S1b): the events are capped by the fixed rule of ``capped_event_ids``, cut by the same constant.
-        assert f"[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
-            relationship_provenance.prov_with("i", relationship_provenance.OTX_FEEDS)
-        )
-        # 2026-12-23: every step is the link compiler's (step 2 runs no query): its derive caps the events with
-        # ``link_tlp.cap_event_ids``' rule and the same constant.
-        assert text.count("_prov_with(") == 0, "no step binds events itself"
         import link_tlp
-
-        assert link_tlp.MAX_RESTRICTED_EVENT_IDS == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
-        assert f")[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
-            relationship_provenance.zone_prov_with("v", '["energy"]')
-        )
-        # 2026-12-19 (S1b): step 2d capped its intersection by the fixed rule of ``capped_event_ids``; since S2c the step
-        # is the link compiler's K5.
-        assert text.count("CRITICAL_MAX_EVENT_IDS_PER_EDGE)") == 0
-        assert "_q4_inner" not in text, "Q4 co-occurrence query must stay removed (2026-10)"
-        # Negative pin: no hardcoded ``[0..200]`` should remain in actual
-        # code (comments may legitimately reference the literal in
-        # audit-history docs — strip those before scanning).
-        code_only = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-        assert "[0..200]" not in code_only, (
-            "PR-N30 Bugbot round 1: no hardcoded [0..200] should remain in code — "
-            "use the f-string {CRITICAL_MAX_EVENT_IDS_PER_EDGE} constant for "
-            "symmetric cap maintenance"
-        )
-
-
-# ===========================================================================
-# Fix 3 — Cross-Checker M-1: empty-string filter on Path B
-# ===========================================================================
-
-
-class TestPRN30CrossCheckerM1EmptyStringFilter:
-    """Path A (neo4j_client.create_misp_relationships_batch) filters
-    empty strings via require_nonempty_string=True. Path B (forward-write
-    in build_relationships) must match that contract."""
-
-    BUILD_RELS = SRC / "build_relationships.py"
-
-    def test_forward_write_filters_empty_strings(self):
-        """Forward-write filter uses ``size(x) > 0`` (not ``x <> ''``).
-        Pre-existing PR-N7 guard in build_relationships.py enforces this:
-        ``<> ''`` inside apoc.periodic.iterate's single-quoted inner
-        query would break the quote wrapper and cause silent zero-edge
-        failures. ``size(x) > 0`` has identical semantics for strings
-        without the quote conflict."""
-        text = self.BUILD_RELS.read_text()
-        # 2026-10 (relationship provenance): the forward-write filter lives in the one shared
-        # fragment every step uses (``relationship_provenance.prov_with``).
         import relationship_provenance
 
-        fragment = relationship_provenance.prov_with("i", relationship_provenance.OTX_FEEDS)
-        # 2026-12-19 (S1b): the filter reads an id stored as a number as its string; the empty string is written with
-        # double quotes, which the single-quoted inner statement of apoc.periodic.iterate leaves intact.
-        assert 'WHERE toString(_e) <> ""' in fragment
-        assert "<> ''" not in fragment and "'" not in fragment
-        # Negative pin: the unsafe ``<> ''`` pattern must NOT be present
-        # (the PR-N7 module-import guard catches this at runtime, but we
-        # also pin it here for clarity).
-        assert "x IS NOT NULL AND x <> ''" not in text, (
-            "PR-N30 M-1: do NOT use ``<> ''`` — conflicts with apoc.periodic.iterate's "
-            "single-quoted inner-query wrapper. Use ``size(x) > 0`` (PR-N7 guard)."
-        )
+        cap = build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE
+        assert relationship_provenance.MAX_EVENT_IDS_PER_EDGE == cap == link_tlp.MAX_RESTRICTED_EVENT_IDS
+        assert f"[0..{cap}]][0]" in relationship_provenance.capped_event_ids("x")
+        code_only = "\n".join(line.split("#", 1)[0] for line in self.BUILD_RELS.read_text().splitlines())
+        assert "[0..200]" not in code_only, "use the constant, not the number"
 
 
 # ===========================================================================

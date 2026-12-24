@@ -28,8 +28,7 @@ green). A record that is not open goes to ``r.restricted_refs`` (``"<level>|<ref
 ``r.restricted_event_ids``; a curated claim's level is kept in ``r.claim_tlps``, the least open level of the other
 feeds in ``r.attribute_tlp``, and ``r.tlp`` is the least level of all assertions. A writer splits its assertions
 with ``split_with`` and writes ``split_prov_set``, ``attribute_tlp_set``, ``open_view_set`` and ``link_tlp_set``
-(section "Feed-link levels" below). ``prov_set`` is the older accumulating form, kept for the build steps until
-they take the split.
+(section "Feed-link levels" below).
 
 All fragments use double quotes only: they run inside single-quoted
 ``apoc.periodic.iterate('outer', 'inner', ...)`` statements.
@@ -57,158 +56,15 @@ from link_tlp import (
     Kind,
     stated_pair_match,
 )
-from sector_evidence import STATED_REF_SEPARATOR
 
 # Cap on ``r.misp_event_ids`` per edge; same value as
 # ``build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE`` (pinned by a test).
 MAX_EVENT_IDS_PER_EDGE = 200
 
-MITRE_FEEDS = '["mitre_attck"]'
-OTX_FEEDS = '["alienvault_otx"]'
-# Feeds whose records set ``Indicator.malware_family`` (what Q9 matches): ThreatFox
-# (``malware_printable``), MalwareBazaar (``signature``) and Feodo Tracker (``malware``). URLhaus,
-# SSL Blacklist and VirusTotal set none (VirusTotal's sandbox family and popular threat label feed
-# zone detection and ``threat_label`` only), and neither does OTX (2026-10): its collector puts no
-# ``malware_family`` on an indicator, so ``OTX_META.malware_family`` is always empty, and crediting
-# OTX on a Q9 link named a feed that did not state the family. The families an OTX pulse names reach
-# the indicator as ``pulse_malware_families``; the link compiler links those whose report has no
-# report node, with OTX's provenance, to the ``Malware`` node whose name is the family name, that name without an ATT&CK
-# software id, or the node the twin merge folded a node of either name into (``merged_from``). Q9
-# also matches ``m.aliases`` and, when neither the name nor an alias matches, the node name without
-# separators (``family_resolution``): a pulse that names the family only by such another name of the
-# node gives that link no OTX credit.
-FAMILY_LABEL_FEEDS = '["threatfox", "malwarebazaar", "feodo_tracker"]'
-# Variables bound by ``prov_with``; a later ``WITH`` must carry them through to the ``SET``. ``_prov_cands``
-# (2026-11-29) are the same feeds as assertions for ``split_with``: one per feed edge, with its level.
-PROV_VARS = "_feeds, _prov_refs, _prov_events, _prov_cands"
-
 
 def as_list(expr: str) -> str:
     """``expr`` as a list: ``[]`` for null, ``[x]`` for a scalar (defensive against legacy scalars)."""
     return f'CASE WHEN {expr} IS NULL THEN [] WHEN apoc.meta.cypher.type({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
-
-
-def node_feeds(node_var: str) -> str:
-    """Every feed the subject node came from (``<node>.source``)."""
-    return as_list(f"{node_var}.source")
-
-
-def family_feeds(node_var: str) -> str:
-    """The subject's feeds that carry family labels; all of its feeds when none of them does."""
-    feeds = node_feeds(node_var)
-    return (
-        f"CASE WHEN size([s IN {feeds} WHERE s IN {FAMILY_LABEL_FEEDS}]) > 0 "
-        f"THEN [s IN {feeds} WHERE s IN {FAMILY_LABEL_FEEDS}] ELSE {feeds} END"
-    )
-
-
-def prov_with(node_var: str, feeds_expr: str, max_events: int = MAX_EVENT_IDS_PER_EDGE, carry: str = "") -> str:
-    """``WITH`` clauses binding ``_feeds``, ``_prov_refs`` and ``_prov_events`` for ``node_var``.
-
-    ``feeds_expr`` is a Cypher list of canonical source ids. ``_prov_refs`` /
-    ``_prov_events`` are the record ids and MISP event ids on the node's ``SOURCED_FROM``
-    edges to those feeds; events are capped like every other ``r.misp_event_ids`` write (2026-12-19, S1b: by the fixed
-    rule of ``capped_event_ids``, never the order the edges are read in). ``_prov_cands``
-    (2026-11-29) are the same edges as assertions for ``split_with``, one per edge: a report feed's (R) refs take their
-    own level from the levels map, any other feed (F) is at ``coalesce(_sf.tlp, <node>.tlp)``: the F level of its items
-    (the most restrictive ``tlp:`` tag of each attribute and its event, ``link_tlp.F_TLP_KEY``). ``carry`` (2026-11-30)
-    names further variables the clauses keep (a link already bound, its other end).
-    """
-    keep = f"{node_var}, {carry}" if carry else node_var
-    return (
-        f"WITH {keep}, {feeds_expr} AS _feeds "
-        f"WITH {keep}, _feeds, "
-        f"[({node_var})-[_sf:SOURCED_FROM]->(_src:Source) WHERE _src.source_id IN _feeds | _sf] AS _sfs, "
-        f"[({node_var})-[_sfc:SOURCED_FROM]->(_srcc:Source) WHERE _srcc.source_id IN _feeds | "
-        f"{_feed_candidate('_srcc.source_id', 'coalesce(_sfc.source_refs, [])', 'coalesce(_sfc.misp_event_ids, [])', f'coalesce(_sfc.tlp, {node_var}.tlp)')}] AS _prov_cands "
-        f"WITH {keep}, _feeds, _prov_cands, "
-        "reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.source_refs, [])) AS _prov_refs, "
-        + capped_event_ids(
-            '[_e IN reduce(_acc = [], _x IN _sfs | _acc + coalesce(_x.misp_event_ids, [])) WHERE toString(_e) <> ""]',
-            max_events,
-        )
-        + " AS _prov_events "
-    )
-
-
-def _list_or_null(expr: str) -> str:
-    """``expr`` as a list, null kept null (a missing list means "not recorded", not "empty")."""
-    return f'CASE WHEN {expr} IS NULL THEN null WHEN apoc.meta.cypher.type({expr}) STARTS WITH "LIST" THEN {expr} ELSE [{expr}] END'
-
-
-def _zone_refs_of(entry: str, zone: str) -> str:
-    """Cypher of ``sector_evidence.zone_refs`` for one ``_sfs`` entry: the references its ``stated_refs``
-    (``sr``) record for ``zone``, else all of its references (``refs``)."""
-    sep = STATED_REF_SEPARATOR
-    recorded = f'[_s IN {entry}.sr WHERE _s STARTS WITH {zone} + "{sep}"]'
-    return (
-        f"CASE WHEN size({recorded}) > 0 "
-        f"THEN [_t IN {recorded} | substring(_t, size({zone}) + {len(sep)})] ELSE {entry}.refs END"
-    )
-
-
-def zone_prov_with(
-    node_var: str,
-    zone_in_list: str,
-    max_events: int = MAX_EVENT_IDS_PER_EDGE,
-    feeds_filter: str = "> 0",
-) -> str:
-    """``WITH`` / ``UNWIND`` clauses binding, per sector of ``node_var``, the provenance of that sector
-    only (2026-10-16): ``zone_name``, ``_feeds``, ``_prov_refs``, ``_prov_events`` and ``_stated_by``, and (2026-11-29)
-    ``_prov_cands``, the same feeds as assertions for ``split_with`` (each feed's refs for the sector, its events and
-    its level: a report feed's refs take their own, any other feed is at ``coalesce(SOURCED_FROM.tlp, <node>.tlp)``).
-
-    The node's ``zone`` is the union over its sources; the sector a link names may come from one of
-    them only. A feed gave the sector when its ``SOURCED_FROM`` edge lists it in ``zones`` (the zones
-    its records gave the node, ``Neo4jClient``); ``_stated_by`` are the feeds whose edge also lists it
-    in ``stated_zones`` (a statement of the feed, ``sector_evidence``). ``_prov_refs`` /
-    ``_prov_events`` are those feeds' record ids and MISP events, the events cut by the fixed sorted
-    rule (``capped_event_ids``). Of an edge that records its references per sector (``stated_refs``,
-    ``"<zone>|<ref>"``: the CISA ICS advisories that name each sector, the OTX pulses whose industries
-    state it) only the references recorded for the sector are taken, so a sector link never cites an
-    advisory that does not name its sector; an edge without one for the sector (a sector the feed
-    inferred) gives all of its references (``sector_evidence.zone_refs``).
-
-    Legacy rule, so a graph written before the per-source zones behaves as before: a ``SOURCED_FROM``
-    edge without ``zones`` counts as giving every zone of the node, and so does a feed of the node
-    without a ``SOURCED_FROM`` edge (the alert path). On a graph whose edges all carry ``zones`` the
-    result is exact. A sector no feed gave (an inconsistent node) is kept out by
-    ``WHERE size(_feeds) > 0``; ``feeds_filter="= 0"`` selects exactly those, for a count.
-
-    ``zone_in_list`` is a Cypher list literal of the sectors a link may name (``global`` excluded here
-    in any case). Double quotes only (``apoc.periodic.iterate``).
-    """
-    if feeds_filter not in ("> 0", "= 0"):
-        raise ValueError(f"zone_prov_with: feeds_filter must be '> 0' or '= 0', not {feeds_filter!r}")
-    n = node_var
-    return (
-        f"WITH {n}, {node_feeds(n)} AS _nf "
-        f"WITH {n}, _nf, [({n})-[_sf:SOURCED_FROM]->(_src:Source) WHERE _src.source_id IN _nf | "
-        f"{{f: _src.source_id, z: {_list_or_null('_sf.zones')}, sz: {as_list('_sf.stated_zones')}, "
-        f"sr: {as_list('_sf.stated_refs')}, refs: {as_list('_sf.source_refs')}, "
-        f"ev: {as_list('_sf.misp_event_ids')}, l: coalesce(_sf.tlp, {n}.tlp)}}] AS _sfs "
-        f'UNWIND [_z IN {as_list(f"{n}.zone")} WHERE _z IS NOT NULL AND _z <> "" AND _z <> "global" '
-        f"AND _z IN {zone_in_list}] AS zone_name "
-        f"WITH {n}, zone_name, _nf, _sfs, [_x IN _sfs WHERE _x.z IS NULL OR zone_name IN _x.z] AS _st "
-        f"WITH {n}, zone_name, "
-        "apoc.coll.toSet([_x IN _st | _x.f] + [_f IN _nf WHERE NOT _f IN [_x IN _sfs | _x.f]]) AS _feeds, "
-        f"reduce(_a = [], _x IN _st | _a + {_zone_refs_of('_x', 'zone_name')}) AS _prov_refs, "
-        f"{capped_event_ids('reduce(_a = [], _x IN _st | _a + _x.ev)', max_events)} AS _prov_events, "
-        "[_x IN _st WHERE zone_name IN _x.sz | _x.f] AS _stated_by, "
-        f"[_x IN _st | {_feed_candidate('_x.f', _zone_refs_of('_x', 'zone_name'), '_x.ev', '_x.l')}] + "
-        f"[_f IN _nf WHERE NOT _f IN [_x IN _sfs | _x.f] | {_feed_candidate('_f', '[]', '[]', f'{n}.tlp')}] "
-        "AS _prov_cands "
-        f"WHERE size(_feeds) {feeds_filter} "
-    )
-
-
-def prov_set(rel_var: str = "r") -> str:
-    """``SET`` items accumulating the provenance bound by ``prov_with`` (the lists only grow)."""
-    return (
-        f"{rel_var}.sources = apoc.coll.toSet(coalesce({rel_var}.sources, []) + _feeds), "
-        f"{rel_var}.source_refs = apoc.coll.toSet(coalesce({rel_var}.source_refs, []) + _prov_refs), "
-        f"{rel_var}.misp_event_ids = apoc.coll.toSet(coalesce({rel_var}.misp_event_ids, []) + _prov_events)"
-    )
 
 
 def sorted_set(values: str) -> str:
@@ -285,43 +141,6 @@ def _restricted_union_items(rel_var: str, union: Callable[[str], str], max_event
     )
 
 
-def inherited_prov_set(
-    rel_var: str,
-    edge_exprs: Sequence[str],
-    max_events: int = MAX_EVENT_IDS_PER_EDGE,
-    replace: bool = False,
-    restricted: bool = False,
-) -> str:
-    """``SET`` items for a link derived from other links: it inherits their provenance.
-
-    ``edge_exprs`` are Cypher expressions yielding the source links (e.g. ``"_at"``), whose
-    ``sources`` / ``source_refs`` / ``misp_event_ids`` are added to ``rel_var``'s. With
-    ``replace`` (2026-10) they become ``rel_var``'s: a link that rests on exactly those links
-    then names no evidence a later run removed or trimmed from them. The lists are sorted and the
-    events capped by a fixed rule (``sorted_set``, ``capped_event_ids``; 2026-10-16), so the result
-    does not depend on the order in which the links were created or read.
-
-    With ``restricted`` (2026-11-29, ``link_tlp``) the links' restricted lists are united too, by the same replace
-    rule, and the open and restricted parts are kept apart (``_restricted_union_items``).
-    """
-
-    def union(field: str) -> str:
-        parts = " + ".join(f"coalesce({e}.{field}, [])" for e in edge_exprs)
-        # ``[] +`` keeps a list when a source link holds one of the lists as a plain string
-        # (``sorted_set`` / ``capped_event_ids`` iterate over it and raise on a string; the
-        # accumulating form is a list concatenation).
-        own = "[] + " if replace else f"coalesce({rel_var}.{field}, []) + "
-        return f"{own}{parts}"
-
-    if restricted:
-        return _restricted_union_items(rel_var, union, max_events)
-    return (
-        f"{rel_var}.sources = {sorted_set(union('sources'))}, "
-        f"{rel_var}.source_refs = {sorted_set(union('source_refs'))}, "
-        f"{rel_var}.misp_event_ids = {capped_event_ids(union('misp_event_ids'), max_events)}"
-    )
-
-
 def aggregated_prov_set(
     rel_var: str,
     pattern: str,
@@ -343,7 +162,7 @@ def aggregated_prov_set(
     2026-10-16): the pattern comprehension reads the links in the order they were created, so a
     cut of the unsorted union kept a different set of events on two graphs built from the same
     MISP data in a different order. With ``restricted`` (2026-11-29) the restricted lists are united too and the
-    open and restricted parts kept apart, as in ``inherited_prov_set``.
+    open and restricted parts kept apart (``_restricted_union_items``).
     """
     edge_vars = [edge_var] if isinstance(edge_var, str) else list(edge_var)
 
@@ -476,17 +295,6 @@ def _stricter(a: str, b: str) -> str:
     return f"CASE WHEN {b} IS NULL OR {level_rank(a)} >= {level_rank(b)} THEN {a} ELSE {b} END"
 
 
-def _feed_candidate(feed: str, refs: str, events: str, level: str) -> str:
-    """Cypher map: one feed's assertion for ``split_with``. A report feed is R (each ref takes its level from the
-    levels map, so the candidate's own level is white); any other feed is F at ``level``."""
-    is_report = f"{feed} IN {_REPORT_FEEDS}"
-    return (
-        f"{{feed: {feed}, refs: {refs}, events: {events}, "
-        f'kind: CASE WHEN {is_report} THEN "R" ELSE "F" END, '
-        f'level: CASE WHEN {is_report} THEN "white" ELSE {level} END}}'
-    )
-
-
 def was_open(rel_var: str = "r") -> str:
     """Cypher: whether the link has an open assertion (``size(sources) > 0``), read before a write."""
     return f"size({as_list(rel_var + '.sources')}) > 0"
@@ -517,25 +325,6 @@ def _bare_report_feeds_kept(attribute_tlp: str, kept: str, dropped: str, var: st
     )
 
 
-# The variables ``split_with`` binds for the ``SET`` items after it.
-SPLIT_VARS: Tuple[str, ...] = (
-    "_was_open",
-    "_write_open",
-    "_old_confidence",
-    "_old_match_type",
-    "_open_refs",
-    "_restricted_entries",
-    "_open_feeds",
-    "_open_f_level",
-    "_n_refs",
-    "_n_entries",
-    "_n_sources",
-    "_n_events",
-    "_n_revents",
-    "_n_claims",
-)
-
-
 def split_with(
     candidates: str,
     rel_var: str = "r",
@@ -560,7 +349,7 @@ def split_with(
     restricted entry drops the stored restricted events instead of moving them to the open list: they belonged to the
     entries the write dropped (a write that replaces a feed's part, whose re-asserted records bring their own events).
 
-    Binds ``SPLIT_VARS``: ``_was_open`` (the link had an open assertion), ``_write_open`` (this write has one), the
+    Binds ``_was_open`` (the link had an open assertion), ``_write_open`` (this write has one), the
     link's old label and confidence, this write's split (``_open_refs``, ``_restricted_entries``, ``_open_feeds``,
     ``_open_f_level``) and the new lists:
 
@@ -827,24 +616,6 @@ def link_tlp_set(rel_var: str = "r", kind: Optional[Kind] = None, src: str = "",
     return f"{rel_var}.tlp = {link_tlp_expr(rel_var, kind, src, trg)}"
 
 
-def link_tlp_unjoined_expr(rel_var: str, kind: Kind, src: str, trg: str) -> str:
-    """Cypher: 1 when a link of the ``STATING_JOIN`` ``kind`` cites a ref in the levels map and no report among its
-    cited refs states it through its report links (its R level then fails closed to the most restrictive cited level,
-    counted as unjoined), else 0."""
-    r = rel_var
-    refs = as_list(f"{r}.source_refs")
-    entries = as_list(f"{r}.restricted_refs")
-    cited = (
-        f"([_uj_x IN {refs} WHERE {is_report_ref('_uj_x', '_uj_p1')}] + "
-        f"[_uj_f IN {entries} WHERE {is_report_ref(entry_key('_uj_f'), '_uj_p2')} | {entry_key('_uj_f')}])"
-    )
-    pattern = stated_pair_match(kind, src, trg, report="_uj_rp", start_link="_uj_ja", end_link="_uj_jb")
-    return (
-        f"CASE WHEN any(_uj_c IN {cited} WHERE $link_levels[_uj_c] IS NOT NULL) "
-        f"AND size([{pattern} AND _uj_rp.record_ref IN {cited} | 1]) = 0 THEN 1 ELSE 0 END"
-    )
-
-
 # ---------------------------------------------------------------------------
 # The settler (2026-11-29, build spec L1-6)
 # ---------------------------------------------------------------------------
@@ -893,10 +664,6 @@ def settle_visit_predicate(rel_var: str = "r") -> str:
     )
 
 
-def _settle_kinds(rel_type: str) -> Sequence[Kind]:
-    return [kind for kind in STATING_JOIN if kind[0] == rel_type and kind not in COMPILED_KINDS]
-
-
 def settle_skips_compiled(rel_type: str, src: str = "s", trg: str = "t") -> str:
     """Cypher: true for a link of ``rel_type`` that the settler visits by its kind: not one of the kinds the link
     compiler writes (``link_tlp.COMPILED_KINDS``, pinned by the start and end labels; 2026-12-19, S2c, build spec
@@ -913,23 +680,12 @@ def _kind_match(kind: Kind, src: str, trg: str) -> str:
 
 def settle_visit_query(rel_type: str) -> str:
     """The settler's read for one link type: the element ids of the links it visits (``settle_visit_predicate``), and
-    the refs it will move to the restricted list and back to the open list, and the links of a ``STATING_JOIN`` kind
-    whose R level fails closed (unjoined). ``opening`` (2026-12-22): the distinct refs it would move back to the open
+    the refs it will move to the restricted list and back to the open list. ``opening`` (2026-12-22): the distinct refs it would move back to the open
     list; the caller looks which of them have no report node and reads again with those in the map. Never a link of a
     kind the link compiler writes (2026-12-19, S2c, ``settle_skips_compiled``). Projects ids, refs and counts only.
     Double quotes only."""
     _check_identifier(rel_type)
     open_ = _OPEN_LEVELS
-    kinds = _settle_kinds(rel_type)
-    unjoined = (
-        "CASE "
-        + " ".join(
-            f"WHEN {_kind_match(kind, 's', 't')} THEN {link_tlp_unjoined_expr('r', kind, 's', 't')}" for kind in kinds
-        )
-        + " ELSE 0 END"
-        if kinds
-        else "0"
-    )
     return (
         f"MATCH (s)-[r:{rel_type}]->(t) WHERE {settle_visit_predicate('r')} AND {settle_skips_compiled(rel_type)} "
         f"WITH s, r, t, {_settle_r_refs('r', '_sq_x')} AS _sq_open, "
@@ -937,22 +693,9 @@ def settle_visit_query(rel_type: str) -> str:
         f"WITH s, r, t, _sq_open, [_sq_k IN _sq_closed WHERE {ref_level('_sq_k')} IN {open_}] AS _sq_opening "
         "RETURN collect(elementId(r)) AS ids, "
         f"sum(size([_sq_y IN _sq_open WHERE NOT {ref_level('_sq_y')} IN {open_}])) AS refs_restricted, "
-        f"sum(size(_sq_opening)) AS refs_opened, sum({unjoined}) AS unjoined, "
+        f"sum(size(_sq_opening)) AS refs_opened, "
         "apoc.coll.toSet(apoc.coll.flatten(collect(_sq_opening))) AS opening"
     )
-
-
-def _settle_tlp_expr(rel_type: str, rel_var: str, src: str, trg: str) -> str:
-    """Cypher: the ``tlp`` the settler computes for a link of ``rel_type`` from its lists: by the kind of its end
-    labels for a ``STATING_JOIN`` type (the join needs them), ``link_tlp_expr`` without the join for any other."""
-    plain = link_tlp_expr(rel_var)
-    kinds = _settle_kinds(rel_type)
-    if not kinds:
-        return plain
-    whens = " ".join(
-        f"WHEN {_kind_match(kind, src, trg)} THEN {link_tlp_expr(rel_var, kind, src, trg)}" for kind in kinds
-    )
-    return f"CASE {whens} ELSE {plain} END"
 
 
 def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_EDGE) -> str:
@@ -966,7 +709,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
     link left with no open assertion keeps all of its events in ``restricted_event_ids``, a link left with no restricted entry all of them in ``misp_event_ids``; when a ref moved
     to the restricted list and the link keeps an open assertion, ``restricted_event_ids`` takes all of its events too
     (the moved record's events are among them) and ``misp_event_ids`` stays; otherwise they stay. ``tlp`` is
-    recomputed from the lists (``_settle_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only
+    recomputed from the lists (``link_tlp_expr``); a campaign link's (``link_tlp.CAMPAIGN_LINK_TYPES``) only
     tightens, and while an open source states it a kept entry does not count: the deleted report is no evidence, and
     the builder, which sets the level, would open the link again in every run. F and C entries are kept as they are.
     Double quotes only."""
@@ -975,7 +718,7 @@ def settle_write_statement(rel_type: str, max_events: int = MAX_EVENT_IDS_PER_ED
     keep = "s, r, t"
     entries = as_list("r.restricted_refs")
     view = ""
-    tlp = _settle_tlp_expr(rel_type, "r", "s", "t")
+    tlp = link_tlp_expr("r")
     if rel_type in CAMPAIGN_LINK_TYPES:
         view = (
             f"WITH {keep}, r {{.source_refs, .claim_tlps, .attribute_tlp, restricted_refs: [_st_e IN {entries} "

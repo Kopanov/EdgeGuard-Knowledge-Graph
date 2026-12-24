@@ -32,7 +32,6 @@ with cross-agent corroboration:
 from __future__ import annotations
 
 import os
-import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -51,16 +50,6 @@ os.environ.setdefault("MISP_API_KEY", "test-key-pr-n8")
 # ===========================================================================
 # Fix #1 — Q9 confidence (the calibrator guard was removed on 2026-10-18)
 # ===========================================================================
-
-
-def _link(src: str, step: str, after: int = 0) -> int:
-    """Position of the ``[LINK] <step>/<total>`` banner in ``src`` (``-1`` if absent).
-
-    The total is not pinned: adding or removing a step renumbers every banner, which used to
-    break ~30 assertions across these files for no behavioural reason (2026-10 checks audit #4).
-    """
-    m = re.search(rf"\[LINK\] {re.escape(step)}/\d+", src[after:])
-    return after + m.start() if m else -1
 
 
 def _g9_body() -> str:
@@ -266,59 +255,6 @@ class TestFix4CanonicalizationParity:
             "QakBot": ["qakbot "],
         }
 
-    def test_q2_runs_no_query(self):
-        """Q2 (Malware.attributed_to vs ThreatActor.name) runs no query since 2026-11-02: no writer
-        produces ``Malware.attributed_to`` (``tests/test_build_relationships_skip_counts.py``). Its
-        trim()+toLower() pins went with it."""
-        src = self._src()
-        step2_idx = _link(src, "2")
-        assert step2_idx != -1
-        block = src[step2_idx : src.index("# 2b / 2c.", step2_idx)]
-        assert "_safe_run_batched(" not in block and "client.run(" not in block
-        assert "m.attributed_to" not in block
-
-    def test_r1_no_coalesce_to_empty_string_in_q2_or_q9_comparisons(self):
-        """Bugbot PR-N8 R1 LOW (2026-04-21): ``coalesce(m.family, '')``
-        and ``coalesce(m.attributed_to, "")`` in the WHERE comparison
-        broke NULL propagation. Post-R1 fix: drop the coalesce, rely
-        on Cypher's native ``trim(NULL) → NULL → comparison NULL →
-        falsy`` semantic.
-
-        This test AST-walks Q2 and Q9 string literals and fails if any
-        contains ``coalesce(m.family`` or ``coalesce(m.attributed_to``
-        (with an empty-string default). The breadcrumb comments that
-        describe the old idiom are NOT caught because they're in
-        source comments, not in string literals."""
-        import ast
-
-        src = self._src()
-        tree = ast.parse(src)
-
-        findings: list = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                target_names = [
-                    t.id
-                    for t in node.targets
-                    if isinstance(t, ast.Name) and (t.id in ("_outer", "_inner", "_q9_outer", "_q9_inner", "_q9_skip"))
-                ]
-                if not target_names:
-                    continue
-                for const_node in ast.walk(node.value):
-                    if isinstance(const_node, ast.Constant) and isinstance(const_node.value, str):
-                        s = const_node.value
-                        # Detect the bad patterns: coalesce(<field>, '') or coalesce(<field>, "")
-                        if "coalesce(m.family, '')" in s or 'coalesce(m.family, "")' in s:
-                            findings.append((target_names[0], "coalesce(m.family, <empty>)"))
-                        if "coalesce(m.attributed_to, '')" in s or 'coalesce(m.attributed_to, "")' in s:
-                            findings.append((target_names[0], "coalesce(m.attributed_to, <empty>)"))
-
-        assert not findings, (
-            f"Bugbot PR-N8 R1 regression: found coalesce-to-empty-string in "
-            f"Q2/Q9 query strings: {findings}. This breaks NULL propagation — "
-            f"drop the coalesce and let trim(NULL) propagate as falsy."
-        )
-
     def test_r1_outer_filters_reject_whitespace_only_values(self):
         """Bugbot PR-N8 R1 LOW: outer filters must use ``size(trim(x))
         > 0`` (not just ``size(x) > 0``) so whitespace-only values
@@ -326,39 +262,9 @@ class TestFix4CanonicalizationParity:
         Belt-and-suspenders against the same bug class the coalesce
         removal prevents."""
         src = self._src()
-        # Q2 runs no query since 2026-11-02 (no writer produces Malware.attributed_to).
-
         # Q9: since 2026-12-19 (S2c) the link compiler's g9 keeps a record whose label trims to something only.
         assert src.count("_safe_run_batched(") > 0
         assert ' WHERE _k6g_c.mf IS NOT NULL AND trim(_k6g_c.mf) <> ""] AS _k6g_rec ' in _g9_body()
-
-    def test_no_bare_tolower_on_attributed_to_or_malware_family_in_match_clauses(self):
-        """Regression pin: bare ``toLower(m.attributed_to)`` (without
-        trim()) must NOT appear in the Q2 or Q9 inner/skip blocks."""
-        src = self._src()
-        # Restrict search to the Q2/Q9 blocks
-        step2_idx = _link(src, "2")
-        step3_idx = _link(src, "3a")
-        step9_start = _link(src, "9")
-        step10_idx = _link(src, "10")
-
-        q2_block = src[step2_idx:step3_idx]
-        q9_block = src[step9_start:step10_idx]
-
-        for block, name in [(q2_block, "Q2"), (q9_block, "Q9")]:
-            # The bare form with no trim() is what we want to prevent
-            # (``toLower(m.attributed_to)`` or ``toLower(i.malware_family)``
-            # directly, not through a trim wrapper).
-            assert "toLower(m.attributed_to)" not in block, (
-                f"{name} regression: bare toLower(m.attributed_to) must not return — wrap in trim()"
-            )
-            # Note: toLower(i.malware_family) appears inside the list-
-            # comprehension `[x IN coalesce(...) | toLower(trim(x))]` where
-            # x is the list element, not `i.malware_family` directly. The
-            # outer comparison must use trim(). Check for the exact bad form:
-            assert "toLower(i.malware_family)" not in block.replace("toLower(trim(i.malware_family))", ""), (
-                f"{name} regression: bare toLower(i.malware_family) must not return — wrap in trim()"
-            )
 
 
 # ===========================================================================

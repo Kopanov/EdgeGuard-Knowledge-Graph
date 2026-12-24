@@ -344,8 +344,8 @@ and every MISP-derived edge carries `r.src_uuid` / `r.trg_uuid`. Same input
   the one documented exception — see [CLOUD_SYNC.md](CLOUD_SYNC.md).
 
 The implementation lives in [src/node_identity.py](../src/node_identity.py)
-and is wired into every node MERGE in `Neo4jClient` plus the 20 link
-steps in `build_relationships.py`; every uuid is stamped at write time.
+and is wired into every node MERGE in `Neo4jClient` and into the link
+compiler (`src/link_compiler.py`); every uuid is stamped at write time.
 
 ---
 
@@ -536,10 +536,11 @@ See [`RESILMESH_INTEROPERABILITY.md` §8.4](RESILMESH_INTEROPERABILITY.md) for t
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — Link compiler: it writes the links to the sectors (`TARGETS`, `AFFECTS`) from the source records; the sync's rows and build steps 7a–7d are gone.
 - 2026-12-23 — Link compiler: it writes `EXPLOITS` from an Indicator too, from the CVE tags of its MISP attributes (build steps 3a and 3b only log).

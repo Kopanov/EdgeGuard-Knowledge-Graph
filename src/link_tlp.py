@@ -26,7 +26,8 @@ Python side, the report-link join that tells which records state a link (``STATI
 
 ``derive`` (2026-12-11, build spec 0.3, 0.4, slice S1) is the one rule of the link compiler: the public fields of a
 link from the set of assertions its generators state, with ``PRECEDENCE`` for labels and ``cap_event_ids`` for event
-lists. No writer calls it yet; ``expected_level`` (check 18c) takes its join condition (``r_join_applies``). Check
+lists. The compiler writes with its Cypher form (``relationship_provenance.derive_with``); this one is what the
+tests compare it with. ``expected_level`` (check 18c) takes its join condition (``r_join_applies``). Check
 18f's statements (``LINK_INPUTS_COUNT_QUERY``, ``LINK_INPUTS_PAGE_QUERY``) read the record inputs of the links,
 whose entries ``link_records`` encodes and judges (the acceptance script applies those rules).
 
@@ -195,9 +196,8 @@ STATING_REPORT_LABEL = REPORT_LABELS["alienvault_otx"]
 # The kinds whose links the link compiler writes (2026-12-19, slice S2c, build spec S2-6, S2-8, S2-9; 2026-12-23, slice
 # S3: ATT&CK's own IN_TACTIC and SUBTECHNIQUE_OF, and the technique links of tools, actors, malware and indicators), in build
 # order:
-# ``link_kinds`` registers them; the sync writes no row of them, L1's settler does not visit them, and build steps 1, 1b,
-# 5, 5b, 6, 6b, 8, 9, 9b and 10 and the former step 2d are gone. Every other kind keeps its writer until its turn in slice
-# S3.
+# ``link_kinds`` registers them; the sync writes no row of them and L1's settler does not visit them. The campaign links
+# keep writers of their own (``enrichment_jobs.build_campaign_nodes``, and the sync's row for a campaign's technique).
 COMPILED_KINDS: Tuple[Kind, ...] = (
     ("ATTRIBUTED_TO", "Malware", "ThreatActor"),
     ("INDICATES", "Indicator", "Malware"),
@@ -386,7 +386,7 @@ def expected_level(
 # --------------------------------------------------------------------------- #
 # The one rule that turns the assertions of a pair (start node, end node) of one kind into the link's public fields
 # (build spec A3). It reads the set of assertions only: no stored link, no clock, no state. The compiler's Cypher form
-# (``relationship_provenance.derive_with``, slice S2) must give the same fields; a differential test will tie them.
+# (``relationship_provenance.derive_with``, slice S2) must give the same fields: ``tests/test_link_derive_with_neo4j.py`` compares them.
 
 # The order of the labels among assertions of one confidence (build spec 0.4.5, GAP-1; frozen: a snapshot test pins
 # it). A label not in it comes after them, by name.

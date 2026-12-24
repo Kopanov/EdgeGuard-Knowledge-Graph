@@ -453,7 +453,7 @@ def test_an_amber_pulse_never_closes_an_attack_link(client, raw_driver, monkeypa
     ):
         r = _one(raw_driver, pattern, **params)
         assert (r["match_type"], r["confidence_score"], r.get("tlp")) == ("mitre_explicit", 0.95, None)
-        # The ATT&CK refs and events are exactly the node's ATT&CK edge (prov_with(MITRE)); the amber ref is apart.
+        # The ATT&CK refs and events are exactly the node's ATT&CK edge; the amber ref is apart.
         assert (r["source_refs"], r["misp_event_ids"], r["sources"]) == ([ref], [ev], ["mitre_attck"])
         assert r["restricted_refs"] == [f"amber|{A}"] and r["restricted_event_ids"] == [EVENT[A]]
         assert r["attribute_tlp"] == "white"

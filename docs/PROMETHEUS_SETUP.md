@@ -304,7 +304,7 @@ that; a run that stops earlier fails and keeps the previous values.
 | `edgeguard_sync_link_tlp_links_settled` | Gauge | `rel_type`, `kind` | Feed and campaign links the settle of the last sync changed or visited. With a `kind` (a compiled kind, `ATTRIBUTED_TO:Malware->ThreatActor` for example; the list is at `edgeguard_link_removal_refused_total`): the links of that kind its link compiler wrote, deleted or closed. With an empty `kind`: the links of the type that the settler visited (it carries each report record's current level to the links that cite it; `[LINK-TLP]`), 0 for the types whose links the compiler writes |
 | `edgeguard_sync_link_tlp_refs` | Gauge | `outcome` | Record refs the settler of the last sync moved: `restricted` (to `restricted_refs`) and `opened` (back to `source_refs`) |
 | `edgeguard_sync_link_tlp_missing_refs` | Gauge | `source` | Record refs on `SOURCED_FROM` edges that have no report node, by report feed; they count as amber (0 for a feed without report nodes, whose refs keep their write level) |
-| `edgeguard_sync_link_tlp_unjoined_links` | Gauge | - | Links the settler visited whose level failed closed: no report among the records they cite states them through its report links |
+| `edgeguard_sync_link_tlp_unjoined_links` | Gauge | - | Links the sync's settle compiled whose level failed closed: no report among the records they cite states them through its report links |
 | `edgeguard_sync_link_tlp_errors` | Gauge | - | Feed-link level steps of the last sync that failed (levels map, settler reads, visits, stamp); above 0 the run failed and `last_sync` stays (`[LINK-TLP-FAILED]`) |
 | `edgeguard_sync_link_rows_report_feed_without_ref` | Gauge | - | Link rows of a report feed (OTX, CISA ICS) in the last sync that named no record of that feed: they are written at their attribute's level, not at a report node's level. Expected 0 |
 
@@ -880,6 +880,7 @@ _Last updated: 2026-12-24_
 ## History
 
 - 2026-12-24 — Gauge `edgeguard_sync_events_untrusted_creator`; the example alert on impersonated events reads it (it read `edgeguard_source_truthful_creator_rejected_total`).
+- 2026-12-23 — `edgeguard_sync_link_tlp_unjoined_links` counts the links the sync's settle compiled; it read 0 since the report-stated kinds moved to the link compiler.
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `EXPLOITS:Indicator->Vulnerability` and `EXPLOITS:Indicator->CVE`; `edgeguard_neo4j_relationships` has no `exploits_vuln` and `exploits_cve` rows (the kinds' rows are `compile_exploits_indicator_vulnerability` and `compile_exploits_indicator_cve`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_MALWARE:ThreatActor->Malware`, `USES_TOOL:ThreatActor->Tool`, `EXPLOITS:ThreatActor->CVE` and `EXPLOITS:Malware->CVE`; `edgeguard_neo4j_relationships` has no `uses_malware` and `uses_tool` rows (the kinds' rows are `compile_uses_malware_threatactor_malware` and `compile_uses_tool_threatactor_tool`).
 - 2026-12-23 — The `kind` label of the link compiler's metrics also takes `USES_TECHNIQUE:Indicator->Technique`; `edgeguard_neo4j_relationships` has no `indicator_uses_technique` row (the kind's row is `compile_uses_technique_indicator_technique`).

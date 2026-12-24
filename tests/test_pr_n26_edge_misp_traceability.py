@@ -62,16 +62,6 @@ SRC = REPO_ROOT / "src"
 # ===========================================================================
 
 
-def _link(src: str, step: str, after: int = 0) -> int:
-    """Position of the ``[LINK] <step>/<total>`` banner in ``src`` (``-1`` if absent).
-
-    The total is not pinned: adding or removing a step renumbers every banner, which used to
-    break ~30 assertions across these files for no behavioural reason (2026-10 checks audit #4).
-    """
-    m = re.search(rf"\[LINK\] {re.escape(step)}/\d+", src[after:])
-    return after + m.start() if m else -1
-
-
 # ===========================================================================
 # Section 1 — static text pins on each fixed query in build_relationships.py
 # ===========================================================================

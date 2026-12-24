@@ -613,13 +613,11 @@ def apoc_iterate_failures(row) -> list:
 
 class LinkTlpSettleResult(NamedTuple):
     """What ``Neo4jClient.settle_link_tlp`` did (2026-11-29): the links visited by type, the refs moved to the
-    restricted list and back to the open list, the visited links of a ``STATING_JOIN`` kind whose R level failed
-    closed (no stating report among their cited refs), and the types that failed as ``(type, error type)``."""
+    restricted list and back to the open list, and the types that failed as ``(type, error type)``."""
 
     settled: Dict[str, int]
     refs_restricted: int
     refs_opened: int
-    unjoined: int
     failed: List[Tuple[str, str]]
 
 
@@ -3837,7 +3835,7 @@ class Neo4jClient:
         visit = sorted({str(ref) for ref in visit_refs if ref})
         settled: Dict[str, int] = {}
         failed: List[Tuple[str, str]] = []
-        restricted = opened = unjoined = 0
+        restricted = opened = 0
         has_report: Dict[str, bool] = {}
         for rel_type in link_tlp.FEED_LINK_TYPES + link_tlp.CAMPAIGN_LINK_TYPES:
             try:
@@ -3875,10 +3873,9 @@ class Neo4jClient:
                     continue
                 restricted += int(row.get("refs_restricted") or 0)
                 opened += int(row.get("refs_opened") or 0)
-                unjoined += int(row.get("unjoined") or 0)
             except Exception as e:  # noqa: BLE001 — named by its type only
                 failed.append((rel_type, type(e).__name__))
-        return LinkTlpSettleResult(settled, restricted, opened, unjoined, failed)
+        return LinkTlpSettleResult(settled, restricted, opened, failed)
 
     def _refs_without_report(self, refs: Iterable[Any], has_report: Dict[str, bool]) -> List[str]:
         """The refs of *refs* (of report feeds) that have no report node (2026-12-22), read once per ref

@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 
@@ -45,16 +44,6 @@ class TestActorAndMalwareTargetSector:
             "TARGETS": {"alienvault_otx": "otx_industries"},
             "AFFECTS": {"cisa_ics": "advisory_sector"},
         }
-
-    def test_the_steps_keep_their_slots(self):
-        text = _BUILD_REL.read_text()
-        assert '"[LINK] 7a/20 to 7d/20 links to the Sector nodes: compiled in step 2d (link compiler)"' in text
-        banners = re.findall(r"\[LINK\] (\w+)/(\d+) ", text)
-        assert {t for _, t in banners} == {"20"}
-        # 1 and 1b share a line, 2b and 2c, 3a and 3b, 7a to 7d, 9 and 9b too; 2d has two; the regex does not match that
-        # of 5, 5b, 6 and 6b
-        assert [s for s, _ in banners] == ["2d", "2d", "1", "2", "2b", "3a", "7a", "8", "9", "10"]
-        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 # --------------------------------------------------------------------------- L1: CPE vocabulary

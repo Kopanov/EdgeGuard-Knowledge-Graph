@@ -228,7 +228,7 @@ class TestTheStep:
         writes = [events.index(("step", br._NODE_LIST_STEP[label])) for label in LABELS]
         assert ("run", cta.REPORT_ACTORS_QUERY) not in events
         assert counts[0] < writes[0] < counts[1] < writes[1]
-        assert caplog.text.index("[OTX-NODE-LISTS] Malware: ") < caplog.text.index("[LINK] 2d/20 ")
+        assert caplog.text.index("[OTX-NODE-LISTS] Malware: ") < caplog.text.index("[LINK] 2d ")
         for label in LABELS:
             (step,) = [s for s in sent if s["label"] == br._NODE_LIST_STEP[label]]
             assert step["outer"] == br._node_list_outer(label) and step["inner"] == br._node_list_inner()
@@ -294,7 +294,7 @@ class TestTheStep:
         assert "must not be logged" not in caplog.text
         summary = _summary(caplog)
         assert " node_lists=failed " in summary and " failures=0/22 " in summary, "every link step still ran"
-        assert "[LINK] 2d/20 " in caplog.text and "[LINK] 10/20 " in caplog.text, "the build went on to its last step"
+        assert "[LINK] 2d " in caplog.text, "the build went on to its last step"
 
     def test_a_failed_write_fails_the_run(self, monkeypatch, caplog):
         client = _Client({"ThreatActor": {"nodes": 3, "stale": 3}})

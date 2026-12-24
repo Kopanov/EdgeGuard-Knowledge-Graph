@@ -1,18 +1,13 @@
-"""Q9 credits only the feeds that state an indicator's ``malware_family`` (2026-10).
+"""A ``malware_family`` link credits only the records that carry the label.
 
-Q9 (``build_relationships``, ``Indicator → Malware`` by family) names in ``r.sources`` the indicator's
-feeds listed in ``relationship_provenance.FAMILY_LABEL_FEEDS`` and copies their record ids and MISP
-events. The list named OTX, but the OTX collector puts no ``malware_family`` on an indicator: the
-families a pulse names travel as ``pulse_malware_families`` (``OTX_META.mf``) and
-``OTX_META.malware_family`` is always empty. So a family-labelled IOC that an OTX pulse also listed
-got OTX in ``r.sources``, with every OTX pulse and MISP event of the indicator, on a link no OTX
-record stated; the lists only grow, so no later run removed them. Step 9b links the families an OTX
+The OTX collector puts no ``malware_family`` on an indicator: the families a pulse names travel as
+``pulse_malware_families`` (``OTX_META.mf``) and ``OTX_META.malware_family`` is always empty. So the
+link compiler's g9 (K6) never names OTX for another feed's label; its g9b links the families an OTX
 pulse names, with OTX's provenance. These tests run the real collector, MISP writer and parser.
 """
 
 from __future__ import annotations
 
-import ast
 import json
 import sys
 from datetime import datetime, timezone
@@ -25,7 +20,6 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 
-import relationship_provenance as rp  # noqa: E402
 from collectors import otx_collector as oc  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -84,9 +78,6 @@ def test_an_otx_indicator_reaches_the_sync_without_a_malware_family():
     )
     assert not item.get("malware_family"), "an OTX record never sets Indicator.malware_family (what Q9 matches)"
     assert item["pulse_malware_families"] == ["Emotet"], "the pulse's family is step 9b's to link"
-
-    # So Q9 must not name OTX among the feeds that state the family.
-    assert "alienvault_otx" not in ast.literal_eval(rp.FAMILY_LABEL_FEEDS)
 
 
 def test_q9_reads_the_family_label_feeds_and_9b_credits_otx():

@@ -405,7 +405,7 @@ Flag any new zone keyword added to `SECTOR_KEYWORDS` in `config.py` that is a si
 Incorrect edge direction silently produces wrong graph traversals. The canonical directions are:
 
 ```
-(Indicator)   -[:INDICATES]->          (Malware)            # same OTX pulse (otx_pulse) or malware_family label (credited to FAMILY_LABEL_FEEDS)
+(Indicator)   -[:INDICATES]->          (Malware)            # same OTX pulse (otx_pulse) or malware_family label (credited to the feeds whose records carry it)
 (Indicator)   -[:INDICATES]->          (CVE)                # named in the same OTX pulse (otx_pulse, sync); never EXPLOITS, never a new type
 (Indicator)   -[:EXPLOITS]->           (Vulnerability|CVE)  # the indicator's own CVE tag (cve_tag) only
 (Malware)     -[:ATTRIBUTED_TO]->      (ThreatActor)        # malware attributed to actor
@@ -862,7 +862,7 @@ Flag an Indicator write that sets `confidence_score` other than through `aging_m
 ### Feed links keep open and restricted records apart
 A link built from records (`link_tlp.FEED_LINK_TYPES`, and the campaign links `CAMPAIGN_LINK_TYPES`) names its open assertions (white, clear, green: `report_records.PUBLIC_TLP`) in `sources`, `source_refs` and `misp_event_ids`, and every other assertion in `restricted_refs` (`"<level>|<key>"`) with its events in `restricted_event_ids`; a curated claim's level is in `claim_tlps`; `tlp` is the least level of all assertions (`src/link_tlp.py`, `relationship_provenance.split_with` / `split_prov_set` / `link_tlp_set`). A report record is at its report node's current level (the levels map, `link_tlp.load_link_levels`); a missing node counts as amber for a feed that has report nodes; an unknown level counts as amber. Flag:
 - a writer that puts the ref or the MISP event of a record that is not open into `sources`, `source_refs` or `misp_event_ids` (a sync row, a build step, a merge, the settler);
-- a feed-link writer that does not go through `split_prov_set` and `link_tlp_set` (or `inherited_prov_set` / `aggregated_prov_set` with `restricted=True`), or that sets `match_type`, `confidence_score`, `cited_ids`, `created_at` or `imported_at` other than under the open-view rule (`open_view_set`);
+- a feed-link writer that does not go through `split_prov_set` and `link_tlp_set` (or `aggregated_prov_set` with `restricted=True`), or that sets `match_type`, `confidence_score`, `cited_ids`, `created_at` or `imported_at` other than under the open-view rule (`open_view_set`);
 - a statement that reads a link's lists in a `WITH` and writes them in a `SET` over several rows of one link without `relationship_provenance.per_row` (the planner's `Eager` lets the last row win);
 - a second table of TLP ranks or of open levels (reuse `report_records.TLP_RANK`, `PUBLIC_TLP`, `UNKNOWN_TLP_GATES_AS`), or a second list of curated sources (reuse `link_tlp.CURATED_SOURCES`);
 - a settler change that opens a restricted entry whose report node does not exist (a ref in no entry of the levels map reads white, deleted or not), re-levels a curated or partner entry, stamps `link_tlp_settled` before every link type was settled, or does not count a failed step in `link_tlp_errors` (the run must fail);

@@ -172,7 +172,7 @@ class TestBuildRelationships:
     def test_a_missing_map_does_not_stop_the_build(self, monkeypatch, no_map, caplog):
         with caplog.at_level(logging.INFO):
             self._run_build(monkeypatch)
-        assert "[LINK] 10/20 " in caplog.text, "the build ran to its last step"
+        assert "[LINK] 2d " in caplog.text, "the build ran to its last step"
 
 
 # --------------------------------------------------------------------------- the sync: MISP tags

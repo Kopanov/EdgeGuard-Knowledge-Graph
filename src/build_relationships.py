@@ -17,44 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logging
 
 from neo4j_client import APOC_ITERATE_YIELD, Neo4jClient, apoc_iterate_failures
-from node_identity import _REJECTED_PLACEHOLDER_NAMES
 from query_pause import query_pause
-
-
-# PR-N10 (7-agent audit): defense-in-depth placeholder filter for Q2/Q9
-# MATCH clauses. The merge-time reject in neo4j_client.merge_malware /
-# merge_actor blocks the primary vector (feeds emitting "unknown" as a
-# default name), but there may be PRE-EXISTING Malware/ThreatActor
-# nodes in the graph from before PR-N10 that carry placeholder names.
-# Embed the rejected set as a Cypher literal list so Q2/Q9 also filter
-# at query time. Sorted for stable generated Cypher across Python runs
-# (frozenset iteration order is implementation-defined). Since 2026-11-02 step 2
-# (Q2) runs no query, and since 2026-12-19 (S2c) Q9 is compiled by the link compiler (``link_kinds``, which reads
-# ``node_identity._REJECTED_PLACEHOLDER_NAMES`` as a parameter): no statement here reads the list; it stays for the
-# tests that pin its escaping.
-#
-# PR-N10 follow-up (cursor-bugbot 2026-04-21, Low): escape ``"`` and
-# ``\`` in each entry before embedding into the double-quoted Cypher
-# literal. All current entries are safe, but future additions (e.g. a
-# feed emitting ``unknown (vendor="n/a")`` as a placeholder) could
-# otherwise produce malformed Cypher or, worse, unintended query
-# behaviour — and this list is interpolated into security-critical
-# WHERE clauses in Q2 + Q9. The escaping rule mirrors Neo4j's string-
-# literal grammar: backslash → ``\\``, double quote → ``\"``. We can't
-# use query parameters here because the list is part of the Cypher
-# template string passed to apoc.periodic.iterate, which evaluates
-# parameters per-row, not at template-substitution time.
-def _escape_cypher_double_quoted(value: str) -> str:
-    """Escape ``\\`` and ``"`` for embedding in a Cypher double-quoted
-    string literal. Order matters: escape backslash FIRST, otherwise
-    the replacement's ``\\"`` would itself be re-escaped."""
-    return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-_PLACEHOLDER_NAMES_CYPHER_LIST = (
-    "[" + ", ".join(f'"{_escape_cypher_double_quoted(name)}"' for name in sorted(_REJECTED_PLACEHOLDER_NAMES)) + "]"
-)
-
 
 # Canonical cap on the per-edge ``r.misp_event_ids[]`` fan-out, applied symmetrically to every
 # forward-write site (through ``relationship_provenance.MAX_EVENT_IDS_PER_EDGE``), so the same logical edge
@@ -438,23 +401,6 @@ def _assert_no_unsafe_empty_string_literal_in_outer_queries() -> None:
 _assert_no_unsafe_empty_string_literal_in_outer_queries()
 
 
-def _safe_run(client, label: str, query: str, stats: dict, stat_key: str) -> bool:
-    """Run a single relationship query with fault tolerance.
-
-    Returns True on success, False on failure (logged, not raised).
-    """
-    try:
-        result = client.run(query)
-        stats[stat_key] = result[0].get("count", 0) if result else 0
-        logger.info(f"  [OK] {label}: {stats[stat_key]}")
-        return True
-    except Exception as e:
-        logger.error(f"  [FAIL] {label}: {type(e).__name__}: {e}", exc_info=True)
-        stats[stat_key] = 0
-        return False
-
-
-# Kept under the old name: callers and tests reference it here.
 _apoc_iterate_failures = apoc_iterate_failures
 
 
@@ -680,12 +626,12 @@ def _compile_kinds_step(client, link_levels: link_tlp.LinkLevels, stats: dict) -
     import link_compiler
 
     if not callable(getattr(client, "run_strict", None)):
-        logger.info("[LINK] 2d/20 the link compiler's kinds: the client has no strict reads; not compiled")
+        logger.info("[LINK] 2d the link compiler's kinds: the client has no strict reads; not compiled")
         return 0
     failed = 0
-    for kind in link_tlp.COMPILED_KINDS:
+    for number, kind in enumerate(link_tlp.COMPILED_KINDS, start=1):
         label = link_tlp.kind_label(kind)
-        logger.info("[LINK] 2d/20 %s (link compiler)...", label)
+        logger.info("[LINK] 2d %s (link compiler, %d of %d)...", label, number, len(link_tlp.COMPILED_KINDS))
         try:
             spec = link_compiler.get_kind(kind)
             result = link_compiler.compile_kind(client, spec, {"link_levels": link_levels}, pass_name="build")
@@ -725,42 +671,14 @@ def build_relationships():
         revoked_ids_status = "failed"
 
     try:
-        # 1 / 1b. Technique → Tactic (IN_TACTIC) and Technique → Technique (SUBTECHNIQUE_OF): 2026-12-23 (slice S3),
-        # compiled in step 2d (``link_kinds``, from the technique's own ATT&CK records). The slots keep their numbers so
-        # the other steps and the /20 count stay as they are.
-        logger.info(
-            "[LINK] 1/20 and 1b/20 Technique → Tactic, Technique → Technique: compiled in step 2d (link compiler)"
-        )
-
+        # Two steps, named 1c and 2d since the days when each link type had a step of its own; every other link step is a
+        # kind of the link compiler now.
         # 1c. The OTX node lists (2026-11-30, build spec L4-1): ``pulse_ids`` and ``reported_techniques`` of every
         # Malware and ThreatActor node it judges, from the report links; none while the OTX feed has no report node
-        # (O-7: every node keeps its lists). No link writer reads the lists. Not a numbered
-        # link step (it writes node lists, not links): a failure fails the run, the link steps run.
+        # (O-7: every node keeps its lists). No link writer reads the lists. It
+        # writes node lists, not links: a failure fails the run, the link steps run.
         node_lists_status = _otx_node_lists_step(client, link_params)
         query_pause()
-
-        # 2. Malware → ThreatActor (ATTRIBUTED_TO) by the malware's own ``attributed_to`` claim, matched
-        # exactly to an actor's name or alias (``match_type = "exact"``, 1.0). 2026-11-02: no query runs.
-        # No collector, sync path or merge writes ``Malware.attributed_to``: ``merge_malware`` keeps no
-        # such property, the sync sets ``attributed_to`` only on indicator items (OTX_META / TF_META),
-        # and no collector fills it there. On the 730-day baseline of 2026-11-01 the database had no
-        # such property key; the step matched 0 rows and Neo4j logged 3 UnknownPropertyKeyWarnings on
-        # every run. The slot keeps its number so the other steps and the /20 count stay as they are;
-        # the attributions EdgeGuard writes come from the link compiler (step 2d and the sync's settle: the
-        # report links, the OTX records' pairs, the attribute tags). Branch 3 of the former statement (an actor's name among the malware's aliases) was
-        # removed in 2026-06 (Red-Team BLOCK #19) as an attribution-forgery vector once aliases
-        # round-trip from MISP; a statement for this step must not bring it back.
-        logger.info(
-            "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP] no writer produces "
-            "Malware.attributed_to; no query runs"
-        )
-
-        # 2b / 2c. ThreatActor → Malware (USES_MALWARE), ThreatActor → Tool (USES_TOOL): the link compiler writes them
-        # (2026-12-23, S3; ``link_kinds`` K3 and K4), from ATT&CK's lists on the actor and the curated claims. The claim
-        # ATT&CK makes is *uses*, so that is the edge; no step infers an attribution from it.
-        logger.info(
-            "[LINK] 2b/20 and 2c/20 ThreatActor → Malware, ThreatActor → Tool: compiled in step 2d (link compiler)"
-        )
 
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
         # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
@@ -769,59 +687,17 @@ def build_relationships():
         # (IMPLEMENTS_TECHNIQUE), Indicator → Technique (USES_TECHNIQUE), ThreatActor → Malware (USES_MALWARE),
         # ThreatActor → Tool (USES_TOOL), ThreatActor → CVE, Malware → CVE, Indicator → Vulnerability and Indicator → CVE
         # (EXPLOITS), the links to the sectors (TARGETS from Indicator, ThreatActor and Malware, AFFECTS from CVE and
-        # Vulnerability), and Vulnerability → CVE and CVE → Vulnerability (REFERS_TO), after step 1c (the OTX node lists the pair table reads). Each is compiled over every start node
-        # from the report links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the
+        # Vulnerability), and Vulnerability → CVE and CVE → Vulnerability (REFERS_TO). Each is compiled over every start node from
+        # the report links, the records on the items' edges to their feeds and the facts (``link_kinds``), with the
         # levels map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
-        # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
-        # removal and trim of the attributions of pulses naming several actors), step 9 (the family label), step 9b (the
-        # pulse's families), ATT&CK's steps 1, 1b, 2b, 2c and 10, the CVE tag's steps 3a and 3b, the sector steps 7a to
-        # 7d, and the technique steps 5, 5b, 6, 6b and 8. Each kind that fails counts once in ``failures``.
+        # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. Each kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
 
-        # 3a / 3b. Indicator → Vulnerability, Indicator → CVE (EXPLOITS): the link compiler writes them (step 2d; 2026-12-23,
-        # slice S3) from the CVE an indicator's own attribute names in a tag (a fact). The two steps read
-        # ``Indicator.cve_id``, which no writer sets. The slots keep their numbers.
-        logger.info(
-            "[LINK] 3a/20 and 3b/20 Indicator → Vulnerability, Indicator → CVE: compiled in step 2d (link compiler)"
-        )
-
-        # 4. (removed 2026-10, fresh-baseline PR — ResilMesh conformance finding F1)
-        # Indicator → Malware "co-occurrence" by shared ``misp_event_ids`` is gone.
-        # EdgeGuard MISP events are per-source, per-day buckets, so sharing an
-        # event id never meant the source asserted a link: it produced 158,823
-        # INDICATES edges at confidence 0.5 (96% of all INDICATES) with some
-        # indicators "indicating" 700+ malware. INDICATES edges are written by the
-        # link compiler (2026-12-19, S2c: step 2d and the sync's settle, from the report links,
-        # the records and the facts). Do not re-add an event-level pairing here.
-
-        # 5 / 5b / 6 / 6b. ThreatActor → Technique (EMPLOYS_TECHNIQUE: who uses the technique) and Malware → Technique
-        # (IMPLEMENTS_TECHNIQUE: what the code can do): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, from
-        # ATT&CK's records, the OTX reports' links and the nodes' facts). The slots keep their numbers so the other steps
-        # and the /20 count stay as they are.
-        logger.info(
-            "[LINK] 5/20, 5b/20, 6/20 and 6b/20 ThreatActor → Technique, Malware → Technique: compiled in step 2d "
-            "(link compiler)"
-        )
-
-        # 7a-7d. Links to the Sector nodes (TARGETS, AFFECTS): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``,
-        # from the sectors of each record and the sector tags). The slots keep their numbers.
-        logger.info("[LINK] 7a/20 to 7d/20 links to the Sector nodes: compiled in step 2d (link compiler)")
-
-        # 8. Indicator → Technique (USES_TECHNIQUE): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, from the
-        # OTX reports' links, exact per report, and the reports an indicator's own record still cites). The indicator's
-        # ``attack_ids`` list is not read.
-        logger.info("[LINK] 8/20 Indicator → Technique: compiled in step 2d (link compiler)")
-
-        # 9 / 9b. Indicator → Malware (INDICATES): 2026-12-19 (S2c), compiled in step 2d (``link_kinds``, the family
-        # label ``mf`` and the pulse's families ``pf`` of the indicators' records). The slots keep their numbers so
-        # the other steps and the /20 count stay as they are.
-        logger.info("[LINK] 9/20 and 9b/20 Indicator → Malware: compiled in step 2d (link compiler)")
-
-        # 10. Tool → Technique (IMPLEMENTS_TECHNIQUE): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, the
-        # tool's ``uses_techniques`` with its own ATT&CK records). The techniques a tool names that are no node are
-        # counted by the completeness check (``graph_shape_checks``, ``target_missing``).
-        logger.info("[LINK] 10/20 Tool → Technique: compiled in step 2d (link compiler)")
+        # Two rules for a kind's inputs. An actor's name among a malware's aliases is no attribution (Red-Team BLOCK #19,
+        # removed 2026-06: an attribution-forgery vector once aliases round-trip from MISP).
+        # Sharing a MISP event is no evidence of a link either (removed 2026-10): EdgeGuard's events are per-source, per-day
+        # buckets, and the pairing gave 158,823 INDICATES links at 0.5, some indicators "indicating" 700+ malware.
 
         # Cross-source dedup is handled at ingest time via single-key MERGE
         # (name for Malware/ThreatActor, cve_id for CVE/Vulnerability, mitre_id
@@ -851,9 +727,7 @@ def build_relationships():
         # "build_relationships didn't reach the end" signal rather than just
         # "no failures, must have worked."
         # 2026-11-02: ``relationships_created`` is what the steps' statements created (APOC's
-        # updateStatistics); ``outer_rows`` the input rows the link steps processed (logged as
-        # ``total_edges`` until then, which a step like 8, 130,419 rows and 1,565,094 links on the
-        # 730-day baseline, does not measure). A step marked [PARTIAL] counts rolled-back batches too.
+        # updateStatistics); ``outer_rows`` the input rows the link steps processed. A step marked [PARTIAL] counts rolled-back batches too.
         relationships_created, outer_rows, per_query = _summary_counts(stats)
         logger.info(
             "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=%d outer_rows=%d failures=%d/%d "

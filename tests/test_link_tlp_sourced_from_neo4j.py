@@ -179,7 +179,6 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
     from unittest.mock import MagicMock
 
     import link_tlp
-    import relationship_provenance as rp
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     sync = MISPToNeo4jSync(neo4j_client=MagicMock())
@@ -206,13 +205,6 @@ def test_the_edge_holds_the_f_level_of_the_attribute_and_its_event(client, raw_d
             v="amber-event.it.example",
         ).single()["e"]
     assert [json.loads(e)["l"] for e in entries] == ["amber"]
-    # The build reads the feed's assertion at that level (``prov_with``'s candidate).
-    with raw_driver.session() as session:
-        cands = session.run(
-            "MATCH (n:Indicator {value: $v}) " + rp.prov_with("n", '["misp"]') + "RETURN _prov_cands AS c",
-            v="amber-event.it.example",
-        ).single()["c"]
-    assert [(c["feed"], c["kind"], c["level"]) for c in cands] == [("misp", "F", "amber")]
     # The single write and the batched CVE write store the item's F level too, and keep it out of raw_data.
     malware = {"name": "itmalware", "tag": "misp", "source": ["misp"], "confidence_score": 0.5, "tlp": "white"}
     assert client.merge_malware(dict(malware, **{link_tlp.F_TLP_KEY: "red"}), source_id="misp")

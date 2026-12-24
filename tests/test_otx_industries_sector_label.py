@@ -227,10 +227,10 @@ class TestTable:
         assert "healthcare" in item["zone"]
         assert _sector_links(_synced(quiet)["indicator"])[("TARGETS", "healthcare")][:2] == ("otx_industries", 0.6)
 
-    def test_cypher_params_per_relationship_type(self):
-        assert se.cypher_params("TARGETS")["sector_statements"] == {"alienvault_otx": "otx_industries"}
-        assert se.cypher_params("AFFECTS")["sector_statements"] == {"cisa_ics": "advisory_sector"}
-        assert se.cypher_params("TARGETS")["sector_confidence"]["otx_industries"] == 0.6
+    def test_the_table_per_relationship_type(self):
+        assert dict(se.STATEMENT_LABELS["TARGETS"]) == {"alienvault_otx": "otx_industries"}
+        assert dict(se.STATEMENT_LABELS["AFFECTS"]) == {"cisa_ics": "advisory_sector"}
+        assert se.LABEL_CONFIDENCE["otx_industries"] == 0.6
 
     def test_the_link_compiler_reads_the_table(self):
         """Every sector kind names each label the table gives its type, with the table's confidence, and no other."""
