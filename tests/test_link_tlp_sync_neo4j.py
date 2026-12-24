@@ -310,33 +310,13 @@ _TEMPLATES = {
         },
         f"(:Campaign:{LABEL})-[r:EMPLOYS_TECHNIQUE]->(:Technique:{LABEL})",
     ),
-    "targets_indicator": (
-        {
-            "rel_type": "TARGETS",
-            "from_type": "Indicator",
-            "from_key": {"value": "it.example", "indicator_type": "domain"},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
-        },
-        f"(:Indicator:{LABEL})-[r:TARGETS]->(:Sector:{LABEL})",
-    ),
-    "affects": (
-        {
-            "rel_type": "AFFECTS",
-            "from_type": "Vulnerability",
-            "from_key": {"cve_id": "CVE-2024-0001"},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
-        },
-        f"()-[r:AFFECTS]->(:Sector:{LABEL})",
-    ),
 }
 
 
 @pytest.mark.parametrize("template", sorted(_TEMPLATES))
 def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client, raw_driver, reports, template):
     shape, pattern = _TEMPLATES[template]
-    ref, feed = (IA, "cisa_ics") if template == "affects" else (A, "alienvault_otx")
+    ref, feed = A, "alienvault_otx"
     row = dict(
         shape, confidence=0.6, match_type="otx_pulse", source=feed, source_refs=[ref], misp_event_id="12", tlp="amber"
     )
@@ -351,7 +331,7 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
     assert {r["match_type"] for r in props} == {"otx_pulse"}
     assert_link_checks_pass(raw_driver, pattern)  # L1-T17: 17z1, 17z2, 18a, 18b on the amber link
     # Then an open record: the link opens, the amber ref stays restricted.
-    open_ref, open_feed = (IW, "cisa_ics") if template == "affects" else (W, "alienvault_otx")
+    open_ref, open_feed = W, "alienvault_otx"
     _write(client, [dict(row, source=open_feed, source_refs=[open_ref], misp_event_id="11", tlp="white")], reports)
     for r in rel_props(raw_driver, pattern):
         assert_split_invariants(r)
@@ -359,23 +339,14 @@ def test_every_feed_template_keeps_an_amber_record_out_of_the_open_lists(client,
     assert_link_checks_pass(raw_driver, pattern)
 
 
-# 2026-12-19 (S1b, S1-7): the single-item link writers are gone; a partner row without a ref (``misp``) reaches the same
-# three links through the batch writer.
-_PARTNER_ROW_KINDS = {
-    "indicator_sector": "targets_indicator",
-    "vulnerability_sector": "affects",
-}
-
-
 def _partner_row(template, tlp):
     shape, _ = _TEMPLATES[template]
     return dict(shape, confidence=0.5, match_type="zone_classification", source="misp", source_refs=[], tlp=tlp)
 
 
-@pytest.mark.parametrize("writer", sorted(_PARTNER_ROW_KINDS))
-def test_a_partner_row_without_a_ref_takes_a_level(client, raw_driver, reports, writer):
-    # L1-5.7 on the batch path: a row without a ref takes ``tlp``.
-    template = _PARTNER_ROW_KINDS[writer]
+@pytest.mark.parametrize("template", sorted(_TEMPLATES))
+def test_a_partner_row_without_a_ref_takes_a_level(client, raw_driver, reports, template):
+    # L1-5.7 on the batch path: a row without a ref (``misp``) takes ``tlp``.
     pattern = _TEMPLATES[template][1]
     _write(client, [_partner_row(template, "amber")], reports)
     props = rel_props(raw_driver, pattern)
@@ -395,15 +366,12 @@ def test_a_partner_row_without_a_ref_takes_a_level(client, raw_driver, reports, 
         )
 
 
-@pytest.mark.parametrize("writer", sorted(_PARTNER_ROW_KINDS))
+@pytest.mark.parametrize("template", sorted(_TEMPLATES))
 @pytest.mark.parametrize("level", ["green", "amber"])
-def test_a_partner_row_reads_the_levels_of_the_records_a_link_cites(client, raw_driver, reports, writer, level):
+def test_a_partner_row_reads_the_levels_of_the_records_a_link_cites(client, raw_driver, reports, template, level):
     # L1-5.7 on the batch path: a link a green record already states stays green when a partner's assertion at green
     # or amber reaches it (not open at white).
-    template = _PARTNER_ROW_KINDS[writer]
     shape, pattern = _TEMPLATES[template]
-    if writer == "vulnerability_sector":  # the row also reaches the CVE of that id: read the Vulnerability's link
-        pattern = f"(:Vulnerability:{LABEL})-[r:AFFECTS]->(:Sector:{LABEL})"
     green = dict(
         shape, confidence=0.6, match_type="otx_pulse", source="alienvault_otx", source_refs=[G], misp_event_id="13"
     )
@@ -411,10 +379,8 @@ def test_a_partner_row_reads_the_levels_of_the_records_a_link_cites(client, raw_
     assert _one(raw_driver, pattern)["tlp"] == "green"
     _write(client, [_partner_row(template, level)], reports)
     r = _one(raw_driver, pattern)
-    assert r["source_refs"] == [G] and r["tlp"] == "green", (writer, level, r)
-    assert r["tlp"] == link_tlp.expected_level(
-        r, reports.as_param(), [G] if writer == "indicator_vulnerability" else None
-    )
+    assert r["source_refs"] == [G] and r["tlp"] == "green", (template, level, r)
+    assert r["tlp"] == link_tlp.expected_level(r, reports.as_param(), None)
     assert all(c["defects"] == 0 for c in link_check_counts(raw_driver, pattern).values())
 
 

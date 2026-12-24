@@ -121,7 +121,7 @@ class TestS26TheSyncWritesNoCompiledKind:
         keys = {"Malware": {"name": "emotet"}, "ThreatActor": {"name": "turla"}, "Indicator": {"value": "1.2.3.4"}}
         keys["CVE"] = keys["Vulnerability"] = {"cve_id": "CVE-2024-0001"}
         keys["Technique"], keys["Tactic"] = {"mitre_id": "T1059.001"}, {"mitre_id": "TA0002"}
-        keys["Tool"] = {"mitre_id": "S0002"}
+        keys["Tool"], keys["Sector"] = {"mitre_id": "S0002"}, {"name": "energy"}
         row = {"rel_type": rel, "from_type": start, "to_type": end, "from_key": keys[start], "to_key": keys[end]}
         with caplog.at_level("WARNING"):
             client.create_misp_relationships_batch([row], source_id="misp")
@@ -129,15 +129,14 @@ class TestS26TheSyncWritesNoCompiledKind:
         assert f"[REL-UNKNOWN-TYPE] {rel}/{end}: 1 rows dropped" in caplog.text
 
 
-ZONE_KIND = ("TARGETS", "Indicator", "Sector")
 TECHNIQUE_KIND = ("EMPLOYS_TECHNIQUE", "Campaign", "Technique")
 
 
 class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
     """2026-12-22: the sync stops writing a kind the compiler takes at the entry of ``_create_relationships``, before
-    any branch, when its rows carry the kind's own labels (all but the two kinds of the last test). The rows are the
-    sync's own: the zone rows of an event's items (``_build_cross_item_relationships``, which no per-attribute filter
-    sees) and a campaign's technique row. An actor's technique tag is a fact since 2026-12-23 and gives no row."""
+    any branch, when its rows carry the kind's own labels (all but the kinds of the last test). 2026-12-23: the parse
+    gives no row any more (an attribute's tags are facts), so the rows are built here: a campaign's technique row, the one
+    the batch writer still takes, and rows of compiled kinds."""
 
     @pytest.fixture
     def sync(self, monkeypatch):
@@ -161,18 +160,37 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
 
         client.driver = MagicMock()
         client.driver.session.return_value = _Session()
-        for module in (neo4j_client, run_misp_to_neo4j):
-            monkeypatch.setattr(module, "query_pause", lambda *a, **k: None)
+        monkeypatch.setattr(run_misp_to_neo4j, "query_pause", lambda *a, **k: None)
         return MISPToNeo4jSync(neo4j_client=client)
 
+    TECHNIQUE = {
+        "rel_type": "EMPLOYS_TECHNIQUE",
+        "from_type": "Campaign",
+        "from_key": {"name": "operation one"},
+        "to_type": "Technique",
+        "to_key": {"mitre_id": "T1566"},
+        "confidence": 0.3,
+        "match_type": "misp_attribute_tag",
+    }
+
     @staticmethod
-    def _rows(sync) -> Dict[str, List[Dict[str, Any]]]:
-        event = {"id": "71", "info": "EdgeGuard-test", "Tag": [{"name": "tlp:white"}]}
-        items = [
-            {"indicator_type": "ipv4", "value": "198.51.100.7", "tag": "misp", "zone": ["energy", "finance", "global"]},
-            {"type": "vulnerability", "cve_id": "CVE-2026-7001", "tag": "cisa_ics", "zone": ["energy"]},
+    def _sector_rows(start: str, key: Dict[str, Any], *sectors: str) -> List[Dict[str, Any]]:
+        rel_type = "AFFECTS" if "cve_id" in key else "TARGETS"
+        return [
+            {
+                "rel_type": rel_type,
+                "from_type": start,
+                "from_key": key,
+                "to_type": "Sector",
+                "to_key": {"name": sector},
+                "confidence": 0.5,
+                "match_type": "zone_classification",
+            }
+            for sector in sectors
         ]
-        zone = sync._build_cross_item_relationships([{**i, "misp_event_id": "71"} for i in items])
+
+    def test_an_attribute_gives_facts_and_no_row(self, sync):
+        event = {"id": "71", "info": "EdgeGuard-test", "Tag": [{"name": "tlp:white"}]}
         actor = {
             "type": "threat-actor",
             "value": "turla",
@@ -180,38 +198,37 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
             "id": "1",
             "Tag": [{"name": "tlp:white"}, {"name": 'misp-galaxy:mitre-attack-pattern="Phishing - T1566"'}],
         }
-        item, rows = sync.parse_attribute(actor, event)
-        assert [r["rel_type"] for r in zone] == ["TARGETS", "TARGETS", "AFFECTS"]
-        assert rows == [] and [(f["t"], f["to"], f["k"]) for f in item["facts"]] == [
-            ("EMPLOYS_TECHNIQUE", "Technique", "T1566")
-        ]
-        technique = {
-            "rel_type": "EMPLOYS_TECHNIQUE",
-            "from_type": "Campaign",
-            "from_key": {"name": "operation one"},
-            "to_type": "Technique",
-            "to_key": {"mitre_id": "T1566"},
-            "confidence": 0.3,
-            "match_type": "misp_attribute_tag",
+        address = {
+            "type": "ip-dst",
+            "value": "198.51.100.7",
+            "uuid": "77777777-7777-4777-8777-000000000002",
+            "id": "2",
+            "Tag": [{"name": "tlp:white"}, {"name": "target-sector:energy"}],
         }
-        return {"zone": zone, "technique": [technique]}
+        stated = []
+        for attribute in (actor, address):
+            item, rows = sync.parse_attribute(attribute, event)
+            assert rows == []
+            stated += [(f["t"], f["to"], f["k"]) for f in item["facts"]]
+        assert stated == [("EMPLOYS_TECHNIQUE", "Technique", "T1566"), ("TARGETS", "Sector", "energy")]
 
-    def test_with_todays_kinds_every_row_is_sent_and_nothing_is_said(self, sync, caplog):
-        rows = self._rows(sync)
+    def test_with_todays_kinds_the_campaign_s_row_is_sent_and_nothing_is_said(self, sync, caplog):
         with caplog.at_level("INFO"):
-            assert sync._write_cross_item_relationships(rows["zone"]) == 3
-            assert sync._create_relationships(rows["technique"], "misp") == 1
-        assert len(self.sent) == 4, "TARGETS, AFFECTS on its two labels, EMPLOYS_TECHNIQUE"
+            assert sync._create_relationships([dict(self.TECHNIQUE)], "misp") == 1
+        assert len(self.sent) == 1 and "[r:EMPLOYS_TECHNIQUE]" in self.sent[0]
         assert "[REL-COMPILED-KIND]" not in caplog.text
 
     def test_the_rows_of_a_kind_the_compiler_takes_are_counted_and_not_sent(self, sync, caplog, monkeypatch):
-        rows = self._rows(sync)
-        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, ZONE_KIND, TECHNIQUE_KIND))
+        address = {"value": "198.51.100.7", "indicator_type": "ipv4"}
+        rows = self._sector_rows("Indicator", address, "energy", "finance") + [dict(self.TECHNIQUE)]
         with caplog.at_level("INFO"):
-            written = sync._write_cross_item_relationships(rows["zone"])
-            none = sync._create_relationships(rows["technique"], "misp")
-        assert (int(written), int(none)) == (1, 0) and isinstance(none, neo4j_client.RelationshipBatchResult)
-        assert len(self.sent) == 2 and all("[r:AFFECTS]" in q for q in self.sent), "only the AFFECTS row is sent"
+            assert int(sync._create_relationships(rows, "misp")) == 1, "the campaign's row alone"
+        assert len(self.sent) == 1
+        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, TECHNIQUE_KIND))
+        with caplog.at_level("INFO"):
+            none = sync._create_relationships([dict(self.TECHNIQUE)], "misp")
+        assert int(none) == 0 and isinstance(none, neo4j_client.RelationshipBatchResult)
+        assert len(self.sent) == 1, "no statement more"
         assert [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR", "CRITICAL")] == []
         lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[REL-COMPILED-KIND]")]
         assert lines == [
@@ -220,36 +237,35 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
             "this kind)",
         ]
 
-    def test_a_cve_kind_whose_row_says_vulnerability_is_not_seen_and_not_compiled(self, sync, monkeypatch):
-        """The sync's AFFECTS row says ``Vulnerability``, and the writer writes it on ``CVE`` too, so the entry does not
-        leave it out for the CVE kind. That kind is not compiled today; the change that compiles it fails here until it
-        splits the row (and then takes the kind off this list)."""
-        unseen = (("AFFECTS", "CVE", "Sector"),)
-        assert set(unseen).isdisjoint(link_tlp.COMPILED_KINDS), "split the sync's Vulnerability row first"
-        rows = self._rows(sync)
-        monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, *unseen))
-        assert sync._write_cross_item_relationships(rows["zone"][2:]) == 1
-        assert len(self.sent) == 2 and any("(v:CVE" in q or ":CVE " in q or ":CVE{" in q for q in self.sent), self.sent
-
-    def test_an_indicator_s_cve_tag_row_reaches_no_statement(self, sync, caplog):
-        """2026-12-23: the row says ``Vulnerability`` for both links; both kinds are compiled, so it is left out whole."""
-        assert {("EXPLOITS", "Indicator", end) for end in ("Vulnerability", "CVE")} <= set(link_tlp.COMPILED_KINDS)
-        row = {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
-            "to_type": "Vulnerability",
-            "to_key": {"cve_id": "CVE-2024-0001"},
-            "confidence": 0.7,
-            "match_type": "cve_tag",
-        }
+    @pytest.mark.parametrize("rel_type", ["EXPLOITS", "AFFECTS"])
+    def test_a_row_that_says_vulnerability_for_both_links_reaches_no_statement(self, sync, caplog, rel_type):
+        """2026-12-23: such a row said ``Vulnerability`` for the finding's link and the CVE's; both kinds are compiled, so
+        it is left out whole."""
+        cve = {"cve_id": "CVE-2024-0001"}
+        if rel_type == "EXPLOITS":
+            kinds = {("EXPLOITS", "Indicator", end) for end in ("Vulnerability", "CVE")}
+            row = {
+                "rel_type": "EXPLOITS",
+                "from_type": "Indicator",
+                "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
+                "to_type": "Vulnerability",
+                "to_key": cve,
+                "confidence": 0.7,
+                "match_type": "cve_tag",
+            }
+            line = "EXPLOITS:Indicator->Vulnerability: 1 rows not sent"
+        else:
+            kinds = {("AFFECTS", start, "Sector") for start in ("Vulnerability", "CVE")}
+            (row,) = self._sector_rows("Vulnerability", cve, "energy")
+            line = "AFFECTS:Vulnerability->Sector: 1 rows not sent"
+        assert kinds <= set(link_tlp.COMPILED_KINDS)
         with caplog.at_level("INFO"):
             assert int(sync._create_relationships([row], "misp")) == 0
         assert self.sent == []
-        assert "[REL-COMPILED-KIND]" not in caplog.text or "EXPLOITS:Indicator->Vulnerability: 1 rows" in caplog.text
+        assert line in caplog.text
 
     def test_the_entry_is_the_only_way_to_the_writer(self):
-        """The event rows, the pages of a large event, the zone rows and the single item all go through it."""
+        """The event rows, the pages of a large event and the single item all go through it."""
         text = (ROOT / "src" / "run_misp_to_neo4j.py").read_text(encoding="utf-8")
         assert text.count(".create_misp_relationships_batch(") == 1
         entry = text[text.index("    def _create_relationships(self") :]

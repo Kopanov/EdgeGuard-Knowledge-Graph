@@ -290,7 +290,7 @@ from constraint_shapes import (  # noqa: E402  — 2026-11-28, check 8b
 )
 
 # 2026-10-16: the description ranking (which labels name the source of their description, check 16a),
-# the sector evidence table and the per-sector provenance rule of build_relationships steps 7a-7d
+# the sector evidence table
 # (checks 10d-10k). Standard library and ``source_registry`` only, like the modules above.
 from description_ranking import ranking_for_label  # noqa: E402
 
@@ -308,6 +308,7 @@ from family_resolution import (  # noqa: E402
 # coverage (checks 9c, 10a7-10a9, 10o and 14c); the SOURCED_FROM edges per Source node (checks 12c, 12d and 15).
 # The baseline DAG's postcheck runs the same statements. Standard library and ``relationship_provenance`` only.
 from graph_shape_checks import (  # noqa: E402
+    ALL_ENTRIES_READ,
     CVE_CVSS_COVERAGE_QUERY,
     EMPLOYS_TECHNIQUE_COMPLETE_QUERY,
     FAMILY_INDICATES_COMPLETE_QUERY,
@@ -328,13 +329,13 @@ from graph_shape_checks import (  # noqa: E402
     pulse_indicates_verdict,
     pulse_params,
     sector_links_verdict,
+    sector_owner,
     sector_params,
     subtechnique_of_verdict,
     technique_claims_verdict,
     technique_params,
 )
 from relationship_provenance import as_list as _as_list  # noqa: E402
-from relationship_provenance import zone_prov_with  # noqa: E402
 from report_records import report_uuid  # noqa: E402
 from sector_evidence import (  # noqa: E402
     ADVISORY_SECTOR,
@@ -734,7 +735,7 @@ def _malware_twin_verdict(
 # Labels whose description names its source (2026-10-16, ``description_ranking``): read from the ranking,
 # not listed here, so a label the ranking gains is checked too.
 _RANKED_DESCRIPTION_LABELS = tuple(label for label in EDGEGUARD_LABELS if ranking_for_label(label) is not None)
-# Labels that link to a Sector (build_relationships steps 7a-7d).
+# Labels that link to a Sector.
 _SECTOR_LINKED_LABELS = ("Indicator", "CVE", "Vulnerability", "ThreatActor", "Malware")
 _SECTOR_LINKED_WHERE = "(" + " OR ".join(f"n:{label}" for label in _SECTOR_LINKED_LABELS) + ")"
 # A zone stored as a single string reads as a one-entry list (APOC ``combine`` stores equal values so).
@@ -742,6 +743,18 @@ _N_ZONES = _as_list("n.zone")
 # 2026-10-18: the feeds whose TARGETS statement is ``otx_industries`` (the table: ``alienvault_otx``).
 _OTX_INDUSTRIES_FEEDS = sorted(f for f, label in STATEMENT_LABELS["TARGETS"].items() if label == OTX_INDUSTRIES)
 _TARGETS_START = "(n:Indicator OR n:ThreatActor OR n:Malware)"
+# Checks 10f and 10m (2026-12-23): whether the label of the sector link ``r`` rests on the statement of the edge ``sf``
+# for the sector ``z``. An open link's label follows its open records, and the stating one may be a restricted one among
+# them (2026-12-24: a link open at green carries a ``tlp`` too).
+_RESTS_ON_STATEMENT = (
+    "[_st IN [[_x IN " + _as_list("sf.stated_refs") + " WHERE _x STARTS WITH z + $sep "
+    f"| substring(_x, size(z) + size($sep))]] | NOT coalesce(r.tlp, 'white') IN {sorted(link_tlp.PUBLIC_TLP)} "
+    "OR (size(_st) = 0 AND endNode(sf).source_id IN "
+    + _as_list("r.sources")
+    + ") OR any(_x IN _st WHERE _x IN "
+    + _as_list("r.source_refs")
+    + ")][0]"
+)
 
 
 # Check 10a6 (``indicator_cve_links_are_same_report``): the Indicator -> CVE links, their label and the OTX report each
@@ -768,7 +781,8 @@ def _sector_evidence_checks(
     ``SOURCED_FROM`` edges (``zones``, ``stated_zones``, ``stated_refs``); a graph written before them has
     none, and a graph may have no EdgeGuard link to a Sector (``managed_sector_links``), so the judged checks
     report instead of passing vacuously."""
-    # 10d. A link to a Sector names only the feeds whose SOURCED_FROM zones give the sector. An edge
+    # 10d. A link to a Sector names only the feeds whose SOURCED_FROM zones give the sector (2026-12-23: a finding's
+    #      are its CVE's). A feed whose edge holds a sector tag's fact is not judged: the tag states the sector. An edge
     #      without ``zones`` (written before 2026-10-16, or by a path that records none) is not judged, and
     #      (2026-11-02) a graph without a sector link is not judged either.
     zoned = _one(
@@ -782,9 +796,13 @@ def _sector_evidence_checks(
     )
     wrong = _post(
         "MATCH (n)-[r:AFFECTS|TARGETS]->(s:Sector) WHERE r.edgeguard_managed = true "
-        "UNWIND " + _as_list("r.sources") + " AS f "
-        "MATCH (n)-[sf:SOURCED_FROM]->(:Source {source_id: f}) "
+        + sector_owner("n", "r, s")
+        + "UNWIND "
+        + _as_list("r.sources")
+        + " AS f "
+        "MATCH (o)-[sf:SOURCED_FROM]->(:Source {source_id: f}) "
         "WHERE sf.zones IS NOT NULL AND NOT s.name IN " + _as_list("sf.zones") + " "
+        'AND none(_x IN coalesce(sf.link_facts, []) WHERE toString(_x) CONTAINS \'"to":"Sector"\') '
         "RETURN type(r) AS type, labels(n)[0] AS label, f AS source, count(*) AS c ORDER BY c DESC"
     )
     rep.add(
@@ -799,11 +817,13 @@ def _sector_evidence_checks(
 
     # 10e. ``advisory_sector`` only on AFFECTS from a CVE / Vulnerability to a Sector that CISA's ICS
     #      advisory stated (the cisa_ics SOURCED_FROM ``stated_zones``): never on TARGETS, never on a
-    #      sector CISA did not name. Informational while no link carries the label.
+    #      sector CISA did not name. A finding has the statements of its CVE. Informational while no link carries
+    #      the label.
     r = _one(
         "MATCH (n)-[r]->(s) WHERE r.match_type = $advisory "
-        "WITH n, r, s, type(r) = 'AFFECTS' AND s:Sector AND (n:CVE OR n:Vulnerability) "
-        "AND EXISTS { MATCH (n)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) "
+        + sector_owner("n", "r, s")
+        + "WITH n, r, s, type(r) = 'AFFECTS' AND s:Sector AND (n:CVE OR n:Vulnerability) "
+        "AND EXISTS { MATCH (o)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) "
         "WHERE s.name IN " + _as_list("sf.stated_zones") + " } AS stated "
         "RETURN count(r) AS advisory_links, sum(CASE WHEN stated THEN 0 ELSE 1 END) AS misplaced, "
         "collect(CASE WHEN NOT stated THEN type(r) + ' ' + labels(n)[0] + ' -> ' + coalesce(s.name, '?') END)[..10] "
@@ -827,15 +847,20 @@ def _sector_evidence_checks(
     # 10f. Every sector CISA's ICS advisory stated is linked as ``advisory_sector``. With
     #      ``--require-cisa-ics`` at least one must be stated once the CISA ICS records carry their zones;
     #      without the flag, or on a graph whose CISA ICS records carry none (built before 2026-10-16, or
-    #      kept and not re-read since), no stated sector is informational.
+    #      kept and not re-read since), no stated sector is informational. An open link rests on its open records
+    #      only, so its label is not judged when none of the records it cites openly is a stating one, and an edge with
+    #      an entry the compiler skips is not judged (``ALL_ENTRIES_READ``).
     r = _one(
-        "MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) WHERE c:CVE OR c:Vulnerability "
-        "UNWIND " + _as_list("sf.stated_zones") + " AS z "
+        "MATCH (c)-[sf:SOURCED_FROM]->(:Source {source_id: 'cisa_ics'}) WHERE (c:CVE OR c:Vulnerability) AND "
+        + ALL_ENTRIES_READ
+        + " UNWIND "
+        + _as_list("sf.stated_zones")
+        + " AS z "
         "OPTIONAL MATCH (c)-[r:AFFECTS]->(:Sector {name: z}) "
-        "RETURN count(*) AS stated, sum(CASE WHEN r IS NULL OR r.match_type <> $advisory THEN 1 ELSE 0 END) "
-        "AS not_labelled, collect(CASE WHEN r IS NULL OR r.match_type <> $advisory "
-        "THEN c.cve_id + ' ' + z END)[..10] AS examples",
-        {"advisory": ADVISORY_SECTOR},
+        "WITH c, z, r IS NULL OR (r.match_type <> $advisory AND " + _RESTS_ON_STATEMENT + ") AS missing "
+        "RETURN count(*) AS stated, sum(CASE WHEN missing THEN 1 ELSE 0 END) AS not_labelled, "
+        "collect(CASE WHEN missing THEN c.cve_id + ' ' + z END)[..10] AS examples",
+        {"advisory": ADVISORY_SECTOR, "sep": STATED_REF_SEPARATOR, **link_records.ENTRY_PARAMS},
     )
     stated_ok: Optional[bool]
     if r.get("stated"):
@@ -857,12 +882,13 @@ def _sector_evidence_checks(
     #      ``stated_refs`` record for another sector only (10l judges OTX's statements).
     other_refs = _post(
         "MATCH (n)-[r:AFFECTS|TARGETS]->(s:Sector) WHERE r.edgeguard_managed = true "
-        "MATCH (n)-[sf:SOURCED_FROM]->(src:Source) WHERE sf.stated_refs IS NOT NULL "
+        + sector_owner("n", "r, s")
+        + "MATCH (o)-[sf:SOURCED_FROM]->(src:Source) WHERE sf.stated_refs IS NOT NULL "
         "AND src.source_id IN $stating_feeds "
         "WITH r, s, src, [_x IN " + _as_list("sf.stated_refs") + " WHERE _x STARTS WITH s.name + $sep "
         "| substring(_x, size(s.name) + size($sep))] AS cited "
         "WHERE size(cited) > 0 "
-        "UNWIND [_x IN " + _as_list("r.source_refs") + " WHERE _x STARTS WITH src.source_id + $ref_sep "
+        "UNWIND [_x IN " + link_tlp.cited_refs("r") + " WHERE _x STARTS WITH src.source_id + $ref_sep "
         "AND NOT _x IN cited] AS other "
         "RETURN type(r) AS type, src.source_id AS source, count(*) AS c, "
         "collect(s.name + ' ' + other)[..10] AS examples ORDER BY c DESC",
@@ -883,7 +909,8 @@ def _sector_evidence_checks(
     # 10l. ``otx_industries`` (2026-10-18) only on TARGETS from an Indicator, ThreatActor or Malware to a
     #      Sector that an OTX record stated (the alienvault_otx SOURCED_FROM ``stated_zones``): never on
     #      AFFECTS, never on a sector the report's industries did not name. Where that edge records which
-    #      pulse stated the sector (``stated_refs``), the link cites one of them. Informational while no
+    #      pulse stated the sector (``stated_refs``), the link cites one of them, openly or as a restricted
+    #      report (2026-12-23). Informational while no
     #      link carries the label.
     otx = _one(
         "MATCH (n)-[r]->(s) WHERE r.match_type = $label "
@@ -896,12 +923,12 @@ def _sector_evidence_checks(
         "RETURN count(r) AS otx_links, sum(CASE WHEN type(r) = 'AFFECTS' THEN 1 ELSE 0 END) AS on_affects, "
         "sum(CASE WHEN stated THEN 0 ELSE 1 END) AS misplaced, "
         "sum(CASE WHEN stated AND size(stating_refs) > 0 AND NONE(_x IN stating_refs WHERE _x IN "
-        + _as_list("r.source_refs")
+        + link_tlp.cited_refs("r")
         + ") THEN 1 ELSE 0 END) AS citing_no_stating_report, "
         "collect(CASE WHEN NOT stated THEN type(r) + ' ' + labels(n)[0] + ' -> ' + coalesce(s.name, '?') END)[..10] "
         "AS examples, "
         "collect(CASE WHEN stated AND size(stating_refs) > 0 AND NONE(_x IN stating_refs WHERE _x IN "
-        + _as_list("r.source_refs")
+        + link_tlp.cited_refs("r")
         + ") THEN labels(n)[0] + ' ' + coalesce(n.name, n.value, '?') + ' -> ' + s.name END)[..10] "
         "AS citing_examples",
         {"label": OTX_INDUSTRIES, "feeds": _OTX_INDUSTRIES_FEEDS, "sep": STATED_REF_SEPARATOR},
@@ -926,22 +953,35 @@ def _sector_evidence_checks(
     )
     otx_with_a_sector = otx_records.get("otx_records_with_a_sector") or 0
 
-    # 10m. Every sector an OTX record stated is linked as ``otx_industries`` from the node (TARGETS, steps
-    #      7a / 7c / 7d and the sync's indicator rows). A link whose label is outside the table (a curated or
-    #      partner label, which the writers keep) is not judged. With ``--require-otx-industries`` at least
+    # 10m. Every sector an OTX record stated is linked as ``otx_industries`` from the node (TARGETS). A link
+    #      whose label is outside the table (a partner's link, which the compiler leaves alone) is not judged, and
+    #      neither is an open link that cites no stating record openly or an edge with a skipped entry (as 10f). With ``--require-otx-industries`` at least
     #      one sector must be stated once the OTX records give a sector (a run that lost the pulses'
     #      industries on the way to the sync looks like a graph without statements); without the flag, or
     #      while no OTX record gives a sector, no stated sector is informational (a graph synced before
     #      2026-10-18).
     r = _one(
-        "MATCH (n)-[sf:SOURCED_FROM]->(src:Source) WHERE " + _TARGETS_START + " AND src.source_id IN $feeds "
-        "UNWIND " + _as_list("sf.stated_zones") + " AS z "
+        "MATCH (n)-[sf:SOURCED_FROM]->(src:Source) WHERE "
+        + _TARGETS_START
+        + " AND src.source_id IN $feeds AND "
+        + ALL_ENTRIES_READ
+        + " UNWIND "
+        + _as_list("sf.stated_zones")
+        + " AS z "
         "OPTIONAL MATCH (n)-[r:TARGETS]->(:Sector {name: z}) "
-        "WITH n, z, r, r IS NULL OR (r.match_type IN $labels AND r.match_type <> $label) AS missing "
+        "WITH n, z, r IS NULL OR (r.match_type IN $labels AND r.match_type <> $label AND "
+        + _RESTS_ON_STATEMENT
+        + ") AS missing "
         "RETURN count(*) AS stated, sum(CASE WHEN missing THEN 1 ELSE 0 END) AS otx_not_labelled, "
         "collect(CASE WHEN missing THEN labels(n)[0] + ' ' + coalesce(n.name, n.value, '?') + ' ' + z END)[..10] "
         "AS examples",
-        {"label": OTX_INDUSTRIES, "feeds": _OTX_INDUSTRIES_FEEDS, "labels": sorted(LABEL_CONFIDENCE)},
+        {
+            "label": OTX_INDUSTRIES,
+            "feeds": _OTX_INDUSTRIES_FEEDS,
+            "labels": sorted(LABEL_CONFIDENCE),
+            "sep": STATED_REF_SEPARATOR,
+            **link_records.ENTRY_PARAMS,
+        },
     )
     otx_stated_ok: Optional[bool]
     if r.get("stated"):
@@ -952,8 +992,7 @@ def _sector_evidence_checks(
         otx_stated_ok = None
     rep.add("otx_stated_sectors_linked_as_otx_industries", otx_stated_ok, {**r, **otx_records})
 
-    # 10g. The confidence of a sector link is the table's value of its label (the sync and step 7 write
-    #      the same); a label outside the table (a curated or partner label) is not judged.
+    # 10g. The confidence of a sector link is the table's value of its label; a label outside the table (a curated or partner label) is not judged.
     rows = _post(
         "MATCH ()-[r:AFFECTS|TARGETS]->(:Sector) WHERE r.edgeguard_managed = true AND r.match_type IN $labels "
         "WITH r.match_type AS label, coalesce(r.confidence_score, -1.0) = $conf[r.match_type] AS ok "
@@ -994,14 +1033,17 @@ def _sector_evidence_checks(
     )
     rep.add("cisa_ics_contribution", None, {"by_sector": per_sector, **records})
 
-    # 10j. Node sectors no feed gave (informational): a zone on the node that no SOURCED_FROM edge with
-    #      ``zones`` lists and no legacy edge or feed covers. Steps 7a-7d link none of them (their [SKIP]
-    #      count); the same rule (``zone_prov_with``) over every zone the node holds. And the nodes that
-    #      hold ``global`` next to a sector, which the zone rule of the writers drops.
+    # 10j. Node sectors no source record gave (informational): a sector in the node's ``zone`` that the ``zones`` of
+    #      none of its SOURCED_FROM edges list (a finding's: its CVE's). The link compiler links none of them: the
+    #      sector of an indicator known only from a partner's alert, for one, stays on the node only. And the nodes
+    #      that hold ``global`` next to a sector, which the zone rule of the writers drops.
     without = _post(
         f"MATCH (n) WHERE {_SECTOR_LINKED_WHERE} AND n.zone IS NOT NULL "
-        + zone_prov_with("n", _N_ZONES, feeds_filter="= 0")
-        + "RETURN labels(n)[0] AS label, zone_name AS sector, count(*) AS c ORDER BY label, sector"
+        + sector_owner("n")
+        + f"UNWIND [_z IN {_N_ZONES} WHERE _z IS NOT NULL AND NOT _z IN ['', 'global']] AS zone_name "
+        "WITH n, zone_name WHERE NOT EXISTS { MATCH (o)-[sf:SOURCED_FROM]->(:Source) "
+        "WHERE zone_name IN " + _as_list("sf.zones") + " } "
+        "RETURN labels(n)[0] AS label, zone_name AS sector, count(*) AS c ORDER BY label, sector"
     )
     global_next = _post(
         f"MATCH (n) WHERE n.zone IS NOT NULL WITH n, {_N_ZONES} AS z "
@@ -3229,8 +3271,7 @@ def run_checks(
     )
 
     # 10b. Sector coverage (informational; the "measure" input for demo day): how many nodes of
-    #      each EdgeGuard label are linked to each Sector. 2026-10 sector-focus build adds
-    #      ThreatActor / Malware → Sector TARGETS (Q7c / Q7d).
+    #      each EdgeGuard label are linked to each Sector.
     cov = _post(
         "MATCH (n)-[r:TARGETS|AFFECTS]->(s:Sector) WHERE s.name <> 'global' "
         "RETURN s.name AS sector, labels(n)[0] AS label, count(DISTINCT n) AS nodes ORDER BY sector, label"
@@ -3251,7 +3292,7 @@ def run_checks(
     r = _one(SECTOR_LABELS_CHECK_QUERY, sector_labels_check_params())
     rep.add("sector_labels_follow_zones", sector_labels_verdict(r), r)
 
-    # 10o. Sector links complete (2026-11-02, build_relationships steps 7a-7d): every sector of a node's zone
+    # 10o. Sector links complete (2026-11-02, the link compiler): every sector a source's records gave a node
     #      that one of its feeds gave (the writers' rule; 10j reports the others) has its TARGETS (Indicator,
     #      ThreatActor, Malware) or AFFECTS (CVE, Vulnerability) link to the Sector. Informational without such
     #      a node sector.

@@ -306,23 +306,21 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
         "create_misp_relationships_batch must not reference row.trg_uuid — use bound-var .uuid instead (Mechanism B)"
     )
 
-    # Positive: each of the 11 templates uses bound-var .uuid for src/trg.
+    # Positive: the template uses bound-var .uuid for src/trg.
     # PR (apoc.coll.toSet refactor): the SET-clause was extracted into a
     # local ``_set_clause(src_var, trg_var, ...)`` helper inside
     # create_misp_relationships_batch, so the literal
     # ``coalesce(r.src_uuid, a.uuid)`` strings no longer appear in the
     # function source — they're built at runtime from f-string templates.
-    # We assert the template form instead, plus the per-call-site var
-    # arguments that prove each of the 11 templates routes the right
-    # endpoint variable.
+    # We assert the template form instead, plus the call site's var
+    # arguments that prove it routes the right endpoint variable.
     assert "coalesce(r.src_uuid, {src_var}.uuid)" in block, (
         "_set_clause helper template must build src_uuid from bound var"
     )
     assert "coalesce(r.trg_uuid, {trg_var}.uuid)" in block, (
         "_set_clause helper template must build trg_uuid from bound var"
     )
-    # Spot-check that the 11 _set_clause call sites pass the expected
-    # endpoint variable names — these match the bound vars in each MATCH.
+    # The one _set_clause call site passes the bound variables of its MATCH.
     assert '_set_clause("c", "t", "MERGE (c)-[r:EMPLOYS_TECHNIQUE]->(t)"' in block, (
         "campaign_employs template (c:Campaign → t:Technique)"
     )
@@ -336,19 +334,15 @@ def test_create_misp_relationships_batch_uses_bound_var_uuids_not_row():
     for kind in link_tlp.COMPILED_KINDS:
         statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
         assert "src_uuid: coalesce(_lc_r.src_uuid, n.uuid), trg_uuid: coalesce(_lc_r.trg_uuid, e.uuid)" in statement
-    assert '_set_clause("i", "s", "MERGE (i)-[r:TARGETS]->(s)"' in block, "tgt_ind template (i:Indicator → s:Sector)"
-    assert '_set_clause("v", "s", "MERGE (v)-[r:AFFECTS]->(s)"' in block, (
-        "aff_vuln / aff_cve template (v:Vulnerability/CVE → s:Sector)"
-    )
-    assert "EXPLOITS]" not in block, "an indicator's EXPLOITS is the link compiler's (2026-12-23)"
+    # 2026-12-23: an indicator's EXPLOITS and every sector link are the link compiler's too.
+    assert not [t for t in ("EXPLOITS]", "TARGETS]", "AFFECTS]") if t in block]
 
 
 def test_dispatch_loop_no_longer_precomputes_endpoint_uuids():
     """The dispatch loop in create_misp_relationships_batch should no longer
     call ``edge_endpoint_uuids(...)`` — that's what enabled the precomputation/
-    MATCH mismatch bug. The Sector node uuid IS still pre-computed (separate
-    field, used for the auto-CREATEd Sector node, NOT for the edge endpoint
-    uuid which the template reads off ``s.uuid`` directly)."""
+    MATCH mismatch bug. 2026-12-23: it writes no Sector link, so it computes no
+    uuid at all."""
     import inspect
 
     import neo4j_client
@@ -359,11 +353,7 @@ def test_dispatch_loop_no_longer_precomputes_endpoint_uuids():
         "templates use bound-var .uuid (Mechanism B). The function still imports "
         "edge_endpoint_uuids for OTHER call sites; this test only checks the batch."
     )
-    # But the Sector uuid stamping is still in (used for the Sector node's own uuid).
-    assert 'compute_node_uuid("Sector"' in src, (
-        "Sector node uuid pre-computation should stay — used for the auto-CREATEd "
-        "Sector node, which has no upstream MERGE pass to stamp its uuid."
-    )
+    assert "compute_node_uuid(" not in src
 
 
 # ---------------------------------------------------------------------------
@@ -402,50 +392,6 @@ def test_falsy_numeric_natural_key_values_are_preserved():
 # ---------------------------------------------------------------------------
 # Bugbot 4th-round finding #9 (LOW) — Sector uuid in build_relationships.py
 # ---------------------------------------------------------------------------
-
-
-def test_build_relationships_stamps_sector_uuid():
-    """The 7a (TARGETS) and 7b (AFFECTS) queries in build_relationships.py
-    auto-CREATE Sector nodes. Pre-fix they didn't stamp ``sec.uuid``, leaving
-    the auto-created Sector node with NULL uuid and the connected edge's
-    ``r.trg_uuid = coalesce(..., sec.uuid)`` inheriting NULL.
-
-    Fix: pre-compute the 4 known sector uuids in Python, embed as a Cypher
-    CASE expression in the inner query so ``sec.uuid`` is set on creation."""
-    import build_relationships
-
-    # _SECTOR_UUIDS map exists with the 4 documented sectors.
-    assert hasattr(build_relationships, "_SECTOR_UUIDS"), "_SECTOR_UUIDS map must exist at module level"
-    assert set(build_relationships._SECTOR_UUIDS.keys()) == {
-        "healthcare",
-        "energy",
-        "finance",
-        "global",
-    }, "Sector pre-compute map must cover the 4 documented zones"
-
-    # Each uuid matches what compute_node_uuid produces for Sector(name=...).
-    from node_identity import compute_node_uuid
-
-    for zone, expected_uuid in build_relationships._SECTOR_UUIDS.items():
-        assert expected_uuid == compute_node_uuid("Sector", {"name": zone}), (
-            f"Pre-computed Sector uuid for {zone!r} must match compute_node_uuid"
-        )
-
-    # _SECTOR_UUID_CASE is a non-empty Cypher CASE expression.
-    case_expr = build_relationships._SECTOR_UUID_CASE
-    assert case_expr.startswith("CASE zone_name "), "must be a CASE on zone_name"
-    assert case_expr.endswith(" END"), "must terminate with END"
-    # PR #33 round 6 (bugbot HIGH): CASE uses DOUBLE quotes, not single — single
-    # quotes inside the inner Cypher would terminate the outer
-    # apoc.periodic.iterate('inner', ...) string wrapper.
-    for zone in ("healthcare", "energy", "finance", "global"):
-        assert f'WHEN "{zone}" THEN' in case_expr, f"zone {zone!r} missing from CASE"
-
-    # Every sector step (7a-7d, one builder since 2026-10-16) stamps sec.uuid with the CASE expression.
-    for name in ("_Q7A_STATEMENTS", "_Q7B_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"):
-        inner = getattr(build_relationships, name).inner
-        assert f"ON CREATE SET sec.uuid = {case_expr}" in inner, f"{name} must stamp sec.uuid on create"
-        assert f"SET sec.uuid = coalesce(sec.uuid, {case_expr})" in inner, name
 
 
 # ---------------------------------------------------------------------------
@@ -626,52 +572,6 @@ def test_lowercase_label_uuid_matches_pinned_anchor():
     assert compute_node_uuid("threatactor", {"name": "APT28"}) == expected
     assert compute_node_uuid(" THREATACTOR ", {"name": "APT28"}) == expected
     assert compute_node_uuid("ThreatActor", {"name": "APT28"}) == expected
-
-
-# ---------------------------------------------------------------------------
-# Round-6 finding #6 (HIGH): CASE expression single quotes break apoc.iterate
-# ---------------------------------------------------------------------------
-
-
-def test_sector_uuid_case_uses_double_quotes_not_single(monkeypatch):
-    """``_SECTOR_UUID_CASE`` is f-string-interpolated into ``_q7a_inner`` and
-    ``_q7b_inner``, which are then wrapped in SINGLE quotes by
-    ``_safe_run_batched`` for ``apoc.periodic.iterate('outer', 'inner', ...)``.
-    Embedded single quotes terminate the inner string early and break the
-    rendered Cypher. The CASE must use DOUBLE quotes (Cypher accepts both)."""
-    import importlib
-
-    drop_modules_for_test(monkeypatch, "build_relationships")
-    build_relationships = importlib.import_module("build_relationships")
-
-    case_expr = build_relationships._SECTOR_UUID_CASE
-    assert "'" not in case_expr, (
-        f"_SECTOR_UUID_CASE contains single quotes — would break apoc.periodic.iterate "
-        f"outer string wrapping. Use double quotes for WHEN labels and THEN literals. "
-        f"Got: {case_expr[:200]}"
-    )
-    # Sanity: the CASE must still be a valid Cypher CASE expression with
-    # double-quoted literals.
-    assert '"healthcare"' in case_expr
-    assert '"global"' in case_expr
-    assert "CASE zone_name " in case_expr
-    assert " END" in case_expr
-
-
-@pytest.mark.parametrize("name", ["_Q7A_STATEMENTS", "_Q7B_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"])
-def test_q7_statements_have_no_single_quotes(name, monkeypatch):
-    """The rendered statements of the sector steps (7a TARGETS, 7b AFFECTS, 7c / 7d actor and malware
-    TARGETS) must not contain any single quote: ``apoc.periodic.iterate('outer', 'inner')`` wraps them
-    in single quotes. Since 2026-10-16 they are built by ``_sector_link_statements`` from shared
-    fragments, so the rendered text is checked, not the source literals."""
-    import importlib
-
-    drop_modules_for_test(monkeypatch, "build_relationships")
-    build_relationships = importlib.import_module("build_relationships")
-
-    stmts = getattr(build_relationships, name)
-    for part in (stmts.outer, stmts.inner):
-        assert "'" not in part, f"{name} has a single quote: {part[:200]!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -1029,42 +929,11 @@ def test_strawberry_optional_fields_have_explicit_default(monkeypatch):
             )
 
 
-def test_misp_batch_uses_affects_for_vuln_cve_to_sector(monkeypatch):
-    """Bugbot (round 11, LOW): canonical schema is
-    (Vulnerability|CVE)-[:AFFECTS]->(Sector). TARGETS is reserved for
-    (Indicator)-[:TARGETS]->(Sector). The round-10 q_tgt_vuln/q_tgt_cve
-    in create_misp_relationships_batch produced TARGETS for Vuln/CVE→Sector,
-    creating a duplicate edge type vs the AFFECTS emitted by
-    build_relationships.py 7b. Round 11 renamed both to q_aff_vuln/q_aff_cve
-    and switched to AFFECTS so the graph has one canonical edge type."""
-    import importlib
-    import inspect
-
-    drop_modules_for_test(monkeypatch, "neo4j_client")
-    neo4j_client = importlib.import_module("neo4j_client")
-
-    src = inspect.getsource(neo4j_client.Neo4jClient.create_misp_relationships_batch)
-
-    # Vuln/CVE → Sector queries must use AFFECTS.
-    assert "MERGE (v)-[r:AFFECTS]->(s)" in src, (
-        "Vuln/CVE→Sector edges must MERGE AFFECTS, not TARGETS (TARGETS is reserved for Indicator→Sector)"
-    )
-    # The legacy TARGETS path on Vulnerability/CVE must be gone.
-    # (TARGETS still appears for the Indicator-side q_tgt_ind, which is correct.)
-    assert "MATCH (v:Vulnerability {cve_id: row.cve_id})\n        MERGE (v)-[r:TARGETS]" not in src, (
-        "Vulnerability→Sector must not use TARGETS — switch to AFFECTS"
-    )
-    assert "MATCH (v:CVE {cve_id: row.cve_id})\n        MERGE (v)-[r:TARGETS]" not in src, (
-        "CVE→Sector must not use TARGETS — switch to AFFECTS"
-    )
-
-
 # (Removed) test_backfill_no_longer_lists_targets_for_vuln_or_cve
 # Pinned EDGES_TO_BACKFILL in scripts/backfill_node_uuids.py, deleted in
 # the PR #41 cleanup pass. The canonical write-time guarantee
-# (Vuln/CVE→Sector uses AFFECTS, not TARGETS) is still pinned by
-# test_misp_batch_uses_affects_for_vuln_cve_to_sector below (2026-12-19, S1b: the
-# single-item sector writer is gone).
+# (Vuln/CVE→Sector uses AFFECTS, not TARGETS) is the link compiler's: the sector kinds of
+# ``link_tlp.COMPILED_KINDS`` (tests/test_link_kinds_sectors_neo4j.py).
 
 
 def test_merge_missiondependency_refuses_missing_dependency_id(monkeypatch):
@@ -1216,9 +1085,8 @@ def test_safe_run_batched_does_not_log_skip_when_skip_query_returns_zero(caplog,
 
 def test_the_build_steps_count_their_skips_with_a_query_of_their_own(monkeypatch):
     """PR #34 round 20: a step passes ``skip_query=``, never the ``expected_query=`` of round 13. 2026-12-23: the steps
-    that had one of their own (3a, 3b, 5, 6, 8, 9, 10) are the link compiler's, which counts its own pass; a node its
-    start node names and the graph does not hold is ``target_missing`` of the completeness check. The sector steps
-    7a-7d keep theirs (``test_pre_refeed_audit``)."""
+    that had one of their own (3a, 3b, 5, 6, 7a-7d, 8, 9, 10) are the link compiler's, which counts its own pass; a node
+    its start node names and the graph does not hold is ``target_missing`` of the completeness check."""
     import importlib
     import inspect
     import re
@@ -1227,10 +1095,8 @@ def test_the_build_steps_count_their_skips_with_a_query_of_their_own(monkeypatch
     build_relationships = importlib.import_module("build_relationships")
 
     src = inspect.getsource(build_relationships.build_relationships)
-    assert not re.findall(r"_q(?!7[ab]_)\d+[ab]?_(?:skip|expected|inner|outer)\b", src), (
-        "no statement of a step that moved"
-    )
-    assert src.count("skip_query=") == 4 and "expected_query=" not in src
+    assert not re.findall(r"_q\d+[a-d]?_(?:skip|expected|inner|outer)\b", src), "no statement of a step that moved"
+    assert "skip_query=" not in src and "expected_query=" not in src
 
 
 def test_sync_to_neo4j_logs_when_items_empty(caplog, monkeypatch):
@@ -2208,7 +2074,6 @@ def test_zone_override_global_clause_shape(monkeypatch):
     assert "coalesce(i.zone, []) + item.zone" in clause_i, "source expr must splice into the union"
 
     # Invalid node_var must fail loudly (Cypher-injection guard).
-    import pytest
 
     with pytest.raises(ValueError, match="invalid node_var"):
         neo4j_client._zone_override_global_clause("n; DROP", "$zone")
@@ -2339,50 +2204,6 @@ def test_zone_clause_semantic_matrix_via_ephemeral_cypher(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_build_relationships_sector_uuids_derived_from_valid_zones(monkeypatch):
-    """PR #34 round 24 (bugbot MED): ``_SECTOR_UUIDS`` in build_relationships.py
-    used to hardcode ``("healthcare", "energy", "finance", "global")`` — a
-    parallel copy of ``config.VALID_ZONES``. Adding a 5th zone to
-    VALID_ZONES without updating the hardcoded tuple would silently drop
-    the new zone from the Cypher CASE expression → Sector nodes with NULL
-    uuid. Fix: derive from VALID_ZONES (single source of truth).
-
-    Pin the derivation so a regression that re-hardcodes the tuple fails."""
-    import importlib
-
-    # Reload both modules to clear any cached state, for this test only. Left in ``sys.modules``, a
-    # second ``config`` split later tests in two: code that imports ``config`` at call time read it,
-    # while test files bound to the first copy patched that one.
-    drop_modules_for_test(monkeypatch, "build_relationships", "config")
-    build_relationships = importlib.import_module("build_relationships")
-    from config import VALID_ZONES
-
-    # Cardinality + membership: keys of _SECTOR_UUIDS must equal VALID_ZONES.
-    assert set(build_relationships._SECTOR_UUIDS.keys()) == set(VALID_ZONES), (
-        "_SECTOR_UUIDS keys must match VALID_ZONES exactly — derivation broken or out of sync"
-    )
-
-    # Every sector uuid must be deterministic (uuid5, string form).
-    for zone, uuid in build_relationships._SECTOR_UUIDS.items():
-        assert isinstance(uuid, str) and len(uuid) == 36, f"Sector {zone!r} uuid malformed: {uuid!r}"
-        # And the uuid must match what compute_node_uuid would return now.
-        from node_identity import compute_node_uuid
-
-        assert uuid == compute_node_uuid("Sector", {"name": zone}), (
-            f"_SECTOR_UUIDS[{zone!r}] uuid diverges from compute_node_uuid — derivation broken"
-        )
-
-    # Also pin the derived Cypher fragments: every zone must appear in both
-    # the CASE expression and the IN list.
-    for zone in VALID_ZONES:
-        assert f'"{zone}"' in build_relationships._SECTOR_UUID_CASE, (
-            f"zone {zone!r} missing from _SECTOR_UUID_CASE — derivation broken"
-        )
-        assert f'"{zone}"' in build_relationships._SECTOR_IN_LIST, (
-            f"zone {zone!r} missing from _SECTOR_IN_LIST — derivation broken"
-        )
-
-
 def test_zone_enum_derived_from_valid_zones(monkeypatch):
     """PR #34 round 24: ``ZoneEnum`` in query_api.py used to hardcode the 4
     zones as enum members. Derive from VALID_ZONES so FastAPI query-param
@@ -2458,7 +2279,7 @@ def test_adding_a_fifth_zone_propagates_through_all_derived_sources(monkeypatch)
     import importlib
 
     # Fresh modules for this test only.
-    drop_modules_for_test(monkeypatch, "config", "build_relationships", "query_api")
+    drop_modules_for_test(monkeypatch, "config", "query_api")
 
     import config
 
@@ -2467,32 +2288,18 @@ def test_adding_a_fifth_zone_propagates_through_all_derived_sources(monkeypatch)
     try:
         config.VALID_ZONES = frozenset(set(original) | {"manufacturing"})
 
-        # Re-import the dependents so they pick up the patched VALID_ZONES.
-        for mod in ("build_relationships", "query_api"):
-            if mod in sys.modules:
-                del sys.modules[mod]
-        build_relationships = importlib.import_module("build_relationships")
+        # Re-import the dependent so it picks up the patched VALID_ZONES.
+        sys.modules.pop("query_api", None)
         query_api = importlib.import_module("query_api")
 
         # Every derived structure must now reflect the 5th zone.
-        assert "manufacturing" in build_relationships._SECTOR_UUIDS, (
-            "adding a zone to VALID_ZONES must propagate to _SECTOR_UUIDS"
-        )
-        assert '"manufacturing"' in build_relationships._SECTOR_UUID_CASE, (
-            "adding a zone to VALID_ZONES must propagate to _SECTOR_UUID_CASE"
-        )
-        assert '"manufacturing"' in build_relationships._SECTOR_IN_LIST, (
-            "adding a zone to VALID_ZONES must propagate to _SECTOR_IN_LIST"
-        )
         enum_values = {m.value for m in query_api.ZoneEnum}
         assert "manufacturing" in enum_values, "adding a zone to VALID_ZONES must propagate to ZoneEnum"
     finally:
         # Restore original VALID_ZONES and reload dependents so other tests
         # see the canonical 4-zone set.
         config.VALID_ZONES = original
-        for mod in ("build_relationships", "query_api"):
-            if mod in sys.modules:
-                del sys.modules[mod]
+        sys.modules.pop("query_api", None)
 
 
 # ---------------------------------------------------------------------------

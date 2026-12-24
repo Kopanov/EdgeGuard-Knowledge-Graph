@@ -191,13 +191,16 @@ class TestAllQueriesUseBatched:
             "All queries should use _safe_run_batched()."
         )
 
-    def test_safe_run_batched_called_for_all_queries(self):
-        """The four link statements the build still sends itself (2026-12-23: the link compiler writes the others)."""
+    def test_the_build_sends_no_link_statement_itself(self):
+        """2026-12-23: the link compiler writes the links of every step (step 2d, ``_compile_kinds_step``); the node lists
+        of step 1c are sent by ``_otx_node_lists_step``, batched."""
         source = inspect.getsource(build_relationships.build_relationships)
         import re
 
         batched_calls = re.findall(r"_safe_run_batched\s*\(", source)
-        assert len(batched_calls) == 4, f"Expected 4 _safe_run_batched() calls, found {len(batched_calls)}"
+        assert batched_calls == []
+        assert source.count("_compile_kinds_step(client, link_levels, stats)") == 1
+        assert "_safe_run_batched(" in inspect.getsource(build_relationships._otx_node_lists_step)
 
 
 # ===========================================================================

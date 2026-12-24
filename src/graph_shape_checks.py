@@ -4,7 +4,7 @@
 kill-chain phases (``tactic_phases``, ``IN_TACTIC``, the link compiler), the techniques MITRE says a group or a piece of
 software uses (``uses_techniques``, the link compiler, ``EMPLOYS_TECHNIQUE`` / ``IMPLEMENTS_TECHNIQUE`` with
 ``match_type = 'mitre_explicit'``), the ATT&CK ids of an OTX report on its indicators (``attack_ids``; the link compiler
-builds ``USES_TECHNIQUE`` from the report itself, so such a claim is judged by the reports), a node's sector zones (``zone``, steps 7a-7d ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
+builds ``USES_TECHNIQUE`` from the report itself, so such a claim is judged by the reports), the sectors a node's sources gave it (``SOURCED_FROM.zones``, the link compiler, ``TARGETS`` / ``AFFECTS`` to a ``Sector``) and the
 family label a feed gave an indicator (``malware_family``, step 9 ``INDICATES`` labelled ``malware_family``, to the
 nodes ``family_resolution.resolve_feed_families`` finds for the label).
 A step that matches nothing still reports success, so a graph that lost a whole family of links looks like
@@ -47,7 +47,7 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 from attack_software_names import cypher_family_name_variants
 from link_records import ENTRY_PARAMS, RECORD_TLPS, cypher_entries_of_form
 from link_tlp import COMPILED_KINDS, OTX_FEED, STATING_REPORT_LABEL
-from relationship_provenance import as_list, zone_prov_with
+from relationship_provenance import as_list
 
 # The relationship types of a CVE's CVSS sub-nodes (``cvss_selection.CVSS_VERSIONS``; pinned by a test).
 CVSS_REL_TYPES: Tuple[str, ...] = ("HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40")
@@ -57,7 +57,7 @@ CVE_CVSS_COVERAGE_MIN_SHARE = 0.5
 
 # The sector zones a node can be linked by (``config.VALID_ZONES`` without ``global``; pinned by a test).
 SECTOR_ZONES: Tuple[str, ...] = ("energy", "finance", "healthcare")
-# Steps 7a-7d: the relationship type from each label that links to a Sector (pinned against the steps).
+# The relationship type from each label that links to a Sector (pinned against the link compiler's kinds).
 SECTOR_LINK_TYPES: Dict[str, str] = {
     "Indicator": "TARGETS",
     "CVE": "AFFECTS",
@@ -250,14 +250,35 @@ _SECTOR_LINKED = " OR ".join(f"n:{label}" for label in SECTOR_LINK_TYPES)
 _SECTOR_LINK_TYPE = "CASE " + " ".join(f"WHEN n:{label} THEN '{t}'" for label, t in SECTOR_LINK_TYPES.items()) + " END"
 _SECTOR_LINKED_LABEL = "head([l IN labels(n) WHERE l IN [" + ", ".join(f"'{x}'" for x in SECTOR_LINK_TYPES) + "]])"
 
-# Steps 7a-7d: every sector of a node's ``zone`` that one of its feeds gave (the writers' own rule,
-# ``relationship_provenance.zone_prov_with``; a sector no feed gave is not linked, and check 10j reports it)
-# has its link to the Sector: TARGETS from an Indicator, ThreatActor or Malware, AFFECTS from a CVE or a
-# Vulnerability. ``global`` is never linked.
+
+def sector_owner(node_var: str, carry: str = "") -> str:
+    """Clauses binding ``o``, the node whose ``SOURCED_FROM`` edges give *node_var* its sectors (2026-12-23): the node
+    itself, or the CVE of a ``Vulnerability``, which has no record of its own (null when the CVE is not in the graph).
+    *carry*: the other variables to keep."""
+    n, more = node_var, f", {carry}" if carry else ""
+    return (
+        f"OPTIONAL MATCH (_oc:CVE) WHERE {n}:Vulnerability AND _oc.cve_id = {n}.cve_id "
+        f"WITH {n}{more}, CASE WHEN {n}:Vulnerability THEN _oc ELSE {n} END AS o "
+    )
+
+
+# Cypher boolean of the ``SOURCED_FROM`` edge ``sf``: the link compiler reads every one of its record entries. An edge that
+# holds one it skips keeps the skipped entry's sectors, which no record states, so the sector checks (10f, 10m, 10o) do
+# not judge it; check 18f reports the entry. Takes ``link_records.ENTRY_PARAMS``.
+ALL_ENTRIES_READ = (
+    f"size({cypher_entries_of_form(f'coalesce(sf.{RECORD_TLPS}, [])', '_sz', RECORD_TLPS)}) "
+    f"= size(coalesce(sf.{RECORD_TLPS}, []))"
+)
+
+# Every sector a source's records gave a node (``SOURCED_FROM.zones``; a finding has its CVE's) has its link to the
+# Sector: TARGETS from an Indicator, ThreatActor or Malware, AFFECTS from a CVE or a Vulnerability. ``global`` is never
+# linked. An edge with an entry the link compiler skips is not judged (``ALL_ENTRIES_READ``).
 SECTOR_LINKS_COMPLETE_QUERY = (
-    f"MATCH (n) WHERE ({_SECTOR_LINKED}) AND n.zone IS NOT NULL "
-    + zone_prov_with("n", "$sector_zones")
-    + f"WITH n, zone_name, {_SECTOR_LINK_TYPE} AS link_type "
+    f"MATCH (n) WHERE ({_SECTOR_LINKED}) "
+    + sector_owner("n")
+    + f"MATCH (o)-[sf:SOURCED_FROM]->(:Source) WHERE sf.zones IS NOT NULL AND {ALL_ENTRIES_READ} "
+    f"UNWIND [_z IN {as_list('sf.zones')} WHERE _z IN $sector_zones] AS zone_name "
+    f"WITH DISTINCT n, zone_name, {_SECTOR_LINK_TYPE} AS link_type "
     "WITH n, zone_name, EXISTS { MATCH (n)-[r]->(:Sector {name: zone_name}) WHERE type(r) = link_type } AS linked "
     "RETURN count(DISTINCT n) AS zoned_nodes, count(*) AS node_sectors, "
     "sum(CASE WHEN linked THEN 0 ELSE 1 END) AS sector_link_missing, "
@@ -379,7 +400,7 @@ def technique_params(successors: Mapping[str, str]) -> Dict[str, Any]:
 
 def sector_params() -> Dict[str, Any]:
     """The parameters of ``SECTOR_LINKS_COMPLETE_QUERY``."""
-    return {"sector_zones": list(SECTOR_ZONES)}
+    return {"sector_zones": list(SECTOR_ZONES), **ENTRY_PARAMS}
 
 
 def in_tactic_verdict(row: Mapping[str, Any]) -> Optional[bool]:

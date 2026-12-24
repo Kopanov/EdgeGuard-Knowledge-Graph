@@ -184,44 +184,12 @@ def _run_event(syncer: MISPToNeo4jSync, attrs: List[Dict[str, Any]]) -> None:
     syncer._process_single_event(EVENT["id"], EVENT["info"])
 
 
-def _cve_links(rels: List[Dict[str, Any]]) -> Dict[tuple, Dict[str, Any]]:
-    """The Indicator -> INDICATES -> CVE rows, by (indicator value, CVE id)."""
-    out: Dict[tuple, Dict[str, Any]] = {}
-    for r in rels:
-        if r["rel_type"] == "INDICATES" and r["to_type"] == "CVE":
-            key = (r["from_key"]["value"], r["to_key"]["cve_id"])
-            assert key not in out, f"duplicate row {key}"
-            out[key] = r
-    return out
-
-
-def _cve_item(cve_id: str, pulse: Any = PULSE_A, **extra) -> Dict[str, Any]:
-    item = {"type": "vulnerability", "cve_id": cve_id, "tag": "alienvault_otx", "misp_event_id": "4127"}
-    if pulse is not None:
-        item["pulse_id"] = pulse
-    item.update(extra)
-    return item
-
-
 def _ind(value: str, pulse: Any = PULSE_A, indicator_type: str = "ipv4", **extra) -> Dict[str, Any]:
     item = {"indicator_type": indicator_type, "value": value, "tag": "alienvault_otx", "misp_event_id": "4127"}
     if pulse is not None:
         item["pulse_id"] = pulse
     item.update(extra)
     return item
-
-
-# ================================================================ 1. the builder
-class TestBuilder:
-    """2026-12-19 (S2c, build spec S2-6): the sync's builder writes no Indicator -> CVE row; the link compiler's K7
-    (``link_kinds``) writes the link from the report links (``REPORTS_INDICATOR`` and ``REPORTS_CVE`` of one OTX
-    report node), in the sync's settle and build step 2d."""
-
-    def test_the_builder_writes_no_indicator_cve_row(self):
-        items = [_ind(v) for v in sorted(A_INDICATORS)] + [_cve_item(c) for c in sorted(A_CVES)]
-        rels = MISPToNeo4jSync(neo4j_client=MagicMock())._build_cross_item_relationships(items)
-        assert _cve_links(rels) == {}
-        assert not hasattr(MISPToNeo4jSync, "_MAX_REPORT_CVES")
 
 
 # ================================================================ 2. the CVE attribute carries its pulse
@@ -284,14 +252,6 @@ class TestCveAttributeCarriesItsPulse:
             "69e1f0ddb1aa33b71576ca92",
             "6935407b67495bca10fca81f",
         ]
-        # 2026-12-19 (S2c): the link to an indicator of one of these pulses is the link compiler's (K7, from the
-        # report links); the sync writes no row for it.
-        links = _cve_links(
-            MISPToNeo4jSync(neo4j_client=MagicMock())._build_cross_item_relationships(
-                [parsed, _ind("203.0.113.80", pulse="6a71a6ac7bd8297ea6d2093f", misp_event_id="137")]
-            )
-        )
-        assert links == {}
 
     def test_the_other_pulses_of_the_run_are_read_too(self):
         attr = _attributes([_ind("CVE-2024-21887", indicator_type="cve", report_ids=[PULSE_B], pulse_name="x")])[0]
@@ -331,13 +291,13 @@ class TestSync:
         syncer = _syncer()
         _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))
         assert {i.get("cve_id") for i in syncer.written if i.get("type") == "vulnerability"} >= A_CVES
-        assert _cve_links(syncer.rels) == {}
+        assert syncer.rels == []
 
     def test_the_paged_path_writes_none_either(self, monkeypatch):
         monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 3)
         syncer = _syncer()
         _run_event(syncer, _attributes(_collect(PULSE_WITH_CVES, PULSE_OTHER)))
-        assert _cve_links(syncer.rels) == {}
+        assert syncer.rels == []
 
     def test_the_relationship_writer_has_no_template_for_the_row(self, caplog):
         client = Neo4jClient.__new__(Neo4jClient)

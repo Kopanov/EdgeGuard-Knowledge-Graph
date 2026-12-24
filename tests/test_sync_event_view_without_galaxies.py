@@ -169,7 +169,6 @@ def _processing_syncer(answers: Dict[str, Any]) -> MISPToNeo4jSync:
     syncer = _syncer(answers)
     syncer.written: List[Dict[str, Any]] = []
     syncer.sync_to_neo4j = lambda items: (syncer.written.extend(items), (len(items), 0, []))[1]
-    syncer._write_cross_item_relationships = lambda rels: 0
     syncer._create_relationships = lambda rels, source: 0
     syncer._count_relationship_writes = lambda written: None
     return syncer

@@ -1774,10 +1774,9 @@ def _attribute_report_ids(attribute: Dict[str, Any]) -> List[str]:
     """The source-report ids (OTX pulses) an attribute names in its metadata comment, or ``[]`` (2026-10).
 
     ``OTX_META`` (indicators, CVEs) carries ``pulse_id`` + ``report_ids``; the ``MITRE_USES_TECHNIQUES``
-    block of OTX malware and actors carries ``pid`` + ``rids``. The sync links items per report within one
-    event (``_build_cross_item_relationships``), so a group with any such attribute is never split
-    (``push_items``): a shared malware, actor or CVE item carries the ids of every pulse naming it, which
-    joins nearly all of a day's pulses into one report.
+    block of OTX malware and actors carries ``pid`` + ``rids``. A group with any such attribute is never split
+    (``push_items``), so a report's items stay in one event: a shared malware, actor or CVE item carries the ids of
+    every pulse naming it, which joins nearly all of a day's pulses into one report.
     """
     comment = attribute.get("comment")
     if not isinstance(comment, str) or ":" not in comment:

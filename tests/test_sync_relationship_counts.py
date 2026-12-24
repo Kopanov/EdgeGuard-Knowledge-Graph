@@ -1,18 +1,15 @@
 """What the MISP→Neo4j sync counts for relationships (2026-11-02).
 
-* ``create_misp_relationships_batch`` replays the AFFECTS rows
-  against ``Vulnerability`` and ``CVE`` and counted them once per label, in the rows written and in
-  the failed rows. The 730-day baseline of 2026-11-01 logged ``Relationships created: 394534`` for
-  384,931 definitions (9,603 AFFECTS rows twice). Each replayed row now counts once; ``created`` is
-  what Neo4j's counters report the statements created (the graph had 0 ``Vulnerability`` nodes).
+* ``create_misp_relationships_batch`` counts the rows it wrote and the rows that failed; ``created`` is
+  what Neo4j's counters report the statements created. 2026-12-23: the AFFECTS rows, replayed against
+  ``Vulnerability`` and ``CVE``, are gone (the link compiler writes those links).
 * The sync reports ``Relationship rows written`` and ``Relationships created`` apart.
 * ``run()``'s "Sync totals" counts definitions on both event paths; the paged path returned rows
   written (388,051 logged for 384,931 definitions).
 * The sector-label count is logged once, by ``apply_sector_labels``, under what it counts.
 
-The AFFECTS rows are three CISA ICS links of the 730-day graph (event 69, ``advisory_sector``); the
-EMPLOYS_TECHNIQUE rows (the links the batch writer still writes from a Campaign) two technique links and one to a
-technique the graph lacks; their values are illustrative.
+The EMPLOYS_TECHNIQUE rows (the links the batch writer still writes, from a Campaign) are two technique links and one
+to a technique the graph lacks; their values are illustrative.
 """
 
 from __future__ import annotations
@@ -34,12 +31,6 @@ import run_misp_to_neo4j  # noqa: E402
 from neo4j_client import RelationshipBatchResult  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
 
-# (cve_id, sector, source_refs) of three AFFECTS links of the 730-day graph, all from CISA ICS event 69.
-_AFFECTS = [
-    ("CVE-2023-35827", "energy", "cisa_ics:ICSA-25-226-15"),
-    ("CVE-2026-8479", "energy", "cisa_ics:ICSA-26-155-04"),
-    ("CVE-2026-53148", "energy", "cisa_ics:ICSA-26-295-16"),
-]
 # (campaign, technique, pulse ref) of two EMPLOYS_TECHNIQUE rows (OTX event 55), and one row whose technique is not in
 # the graph.
 _EMPLOYS = [
@@ -50,22 +41,7 @@ _EMPLOYS = [
 
 
 def _definitions() -> List[Dict]:
-    affects = [
-        {
-            "rel_type": "AFFECTS",
-            "from_type": "Vulnerability",
-            "from_key": {"cve_id": cve},
-            "to_type": "Sector",
-            "to_key": {"name": sector},
-            "confidence": 0.9,
-            "match_type": "advisory_sector",
-            "source": "cisa_ics",
-            "source_refs": [ref],
-            "misp_event_id": "69",
-        }
-        for cve, sector, ref in _AFFECTS
-    ]
-    employs = [
+    return [
         {
             "rel_type": "EMPLOYS_TECHNIQUE",
             "from_type": "Campaign",
@@ -80,24 +56,14 @@ def _definitions() -> List[Dict]:
         }
         for value, family, ref in _EMPLOYS
     ]
-    return affects + employs
 
 
 def _group(query: str) -> str:
-    if "[r:AFFECTS]" in query:
-        return "AFFECTS_vulnerability" if "MATCH (v:Vulnerability" in query else "AFFECTS_cve"
-    if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (c:Campaign)" in query:
-        return "EMPLOYS_campaign"
-    return "other"
+    return "EMPLOYS_campaign" if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (c:Campaign)" in query else "other"
 
 
-# What Neo4j reports each statement created on the 730-day graph: no Vulnerability node, three CVE
-# links, two of the three EMPLOYS_TECHNIQUE rows (the third technique is missing).
-_CREATED = {
-    "AFFECTS_vulnerability": 0,
-    "AFFECTS_cve": 3,
-    "EMPLOYS_campaign": 2,
-}
+# What Neo4j reports the statement created: two of the three rows (the third technique is missing).
+_CREATED = {"EMPLOYS_campaign": 2}
 
 
 class _Session:
@@ -130,33 +96,23 @@ def _client(session: _Session):
 
 @pytest.fixture(autouse=True)
 def _no_pause(monkeypatch):
-    monkeypatch.setattr(nc, "query_pause", lambda *a, **k: None)
     monkeypatch.setattr(run_misp_to_neo4j, "query_pause", lambda *a, **k: None)
 
 
-def test_replayed_rows_count_once_and_created_comes_from_the_counters():
+def test_created_comes_from_the_counters():
     session = _Session()
     result = _client(session).create_misp_relationships_batch(_definitions(), source_id="misp")
-    assert session.groups == ["EMPLOYS_campaign", "AFFECTS_vulnerability", "AFFECTS_cve"]
-    # 3 AFFECTS rows once (they counted 6) and 3 EMPLOYS_TECHNIQUE rows; 5 relationships created.
-    assert (int(result), result.failed, result.created) == (6, 0, 5)
+    assert session.groups == ["EMPLOYS_campaign"]
+    assert (int(result), result.failed, result.created) == (3, 0, 2)
 
 
-def test_a_replay_that_fails_counts_its_rows_once_as_failed(caplog):
-    session = _Session(fail={"AFFECTS_vulnerability", "AFFECTS_cve"})
+def test_a_failed_group_counts_its_rows_as_failed(caplog):
+    session = _Session(fail={"EMPLOYS_campaign"})
     with caplog.at_level(logging.WARNING, logger="neo4j_client"):
         result = _client(session).create_misp_relationships_batch(_definitions(), source_id="misp")
-    # Both replays failed: the 3 AFFECTS rows are 3 failed rows (they counted 6), 3 EMPLOYS_TECHNIQUE rows written.
-    assert (int(result), result.failed, result.created) == (3, 3, 2)
+    assert (int(result), result.failed, result.created) == (0, 3, 0)
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Relationship batch: ")]
-    assert "3 of 6 rows not written" in line
-
-
-def test_one_failed_replay_fails_the_rows():
-    result = _client(_Session(fail={"AFFECTS_vulnerability"})).create_misp_relationships_batch(
-        _definitions(), source_id="misp"
-    )
-    assert (int(result), result.failed, result.created) == (3, 3, 5)
+    assert "3 of 3 rows not written" in line
 
 
 def _sync(session: _Session) -> MISPToNeo4jSync:
@@ -166,26 +122,26 @@ def _sync(session: _Session) -> MISPToNeo4jSync:
 def test_the_sync_counts_rows_written_and_relationships_created(caplog):
     sync = _sync(_Session())
     sync._count_relationship_writes(sync._create_relationships(_definitions(), "misp"))
-    assert (sync.stats["relationship_rows_written"], sync.stats["relationships_created"]) == (6, 5)
+    assert (sync.stats["relationship_rows_written"], sync.stats["relationships_created"]) == (3, 2)
 
 
 def test_rows_not_written_never_exceed_the_rows_sent(caplog):
-    """``[REL-ROWS-FAILED] X of Y``: X counted the failed AFFECTS replays twice (6 of 6 here)."""
-    sync = _sync(_Session(fail={"AFFECTS_vulnerability", "AFFECTS_cve"}))
+    """``[REL-ROWS-FAILED] X of Y``."""
+    sync = _sync(_Session(fail={"EMPLOYS_campaign"}))
     with caplog.at_level(logging.WARNING, logger="run_misp_to_neo4j"):
         written = sync._create_relationships(_definitions(), "misp")
-    assert (int(written), written.failed) == (3, 3)
+    assert (int(written), written.failed) == (0, 3)
     assert sync.stats["relationships_failed"] == 3
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[REL-ROWS-FAILED]")]
-    assert line.startswith("[REL-ROWS-FAILED] 3 of 6 relationship rows were not written")
+    assert line.startswith("[REL-ROWS-FAILED] 3 of 3 relationship rows were not written")
 
 
 def test_chunks_add_up(monkeypatch):
     monkeypatch.setenv("EDGEGUARD_REL_BATCH_SIZE", "3")
     sync = _sync(_Session())
-    written = sync._create_relationships(_definitions(), "misp")
-    # chunk 1: the 3 AFFECTS rows (3 created); chunk 2: the 3 EMPLOYS_TECHNIQUE rows (2 created)
-    assert (int(written), written.created) == (6, 5)
+    written = sync._create_relationships(_definitions() * 2, "misp")
+    # two chunks of 3 rows, 2 links created in each
+    assert (int(written), written.created) == (6, 4)
 
 
 def test_the_early_paths_return_a_batch_result():
@@ -216,15 +172,19 @@ def _syncer() -> MISPToNeo4jSync:
 
 
 def _defs(n: int) -> List[Dict]:
-    return [dict(_definitions()[0], from_key={"cve_id": f"CVE-2026-{k:05d}"}) for k in range(n)]
+    return [dict(_definitions()[0], from_key={"name": f"operation {k}"}) for k in range(n)]
 
 
 def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, caplog):
-    """NVD part 8 of the 730-day run: 179 definitions, logged as 358 cross rels and returned as such."""
+    """An event of 179 definitions: returned and logged as such, whatever number of rows the writer reports."""
     monkeypatch.setattr(MISPToNeo4jSync, "_ATTR_PAGE_SIZE", 2)
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, event_tags=None: _defs(179)
-    # a writer that reports more rows than definitions (as the replay did: 358 for 179)
+    given = iter((100, 79, 0, 0, 0))
+    syncer.parse_attribute = lambda attr, event: (
+        {"type": "vulnerability", "cve_id": attr["value"]},
+        _defs(next(given)),
+    )
+    # a writer that reports more rows than definitions
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(5)]
     with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
@@ -232,15 +192,18 @@ def test_the_paged_path_returns_definitions_and_logs_rows_apart(monkeypatch, cap
     assert (parsed, cross, errors) == (5, 179, 0)
     (line,) = [r.getMessage() for r in caplog.records if "large-event streaming complete" in r.getMessage()]
     assert line == (
-        "Event 63: large-event streaming complete — 5 total items, 179 cross-item rel defs "
-        "(358 relationship rows written), 0 errors"
+        "Event 63: large-event streaming complete — 5 total items, 179 link rows read from the attributes, 0 errors"
     )
     assert (syncer.stats["relationship_rows_written"], syncer.stats["relationships_created"]) == (358, 179)
 
 
 def test_the_small_event_path_returns_definitions():
     syncer = _syncer()
-    syncer._build_cross_item_relationships = lambda items, event_tags=None: _defs(7)
+    given = iter((3, 4, 0))
+    syncer.parse_attribute = lambda attr, event: (
+        {"type": "vulnerability", "cve_id": attr["value"]},
+        _defs(next(given)),
+    )
     syncer._create_relationships = lambda rels, source_id: RelationshipBatchResult(2 * len(rels), created=len(rels))
     attributes = [{"value": f"CVE-2026-{k:05d}"} for k in range(3)]
     assert syncer._process_event_attributes("7", {"Event": {"id": "7"}}, attributes) == (3, 7, 0)
@@ -266,7 +229,7 @@ def test_the_run_reports_definitions_rows_and_created_and_the_sector_labels_once
         {"id": "63", "info": "EdgeGuard-nvd-2026-11-01-part8", "attribute_count": "5"},
     ]
     attributes = {"53": 2, "63": 5}
-    defs = {2: 7, 5: 179}
+    defs = {"53": 7, "63": 179}  # on the first attribute of each event
     neo4j = MagicMock()
     neo4j.create_misp_relationships_batch.side_effect = lambda rows, source_id="misp", link_levels=None: (
         RelationshipBatchResult(2 * len(rows), created=len(rows))
@@ -285,17 +248,21 @@ def test_the_run_reports_definitions_rows_and_created_and_the_sector_labels_once
         },
     )
     monkeypatch.setattr(
-        sync, "parse_attribute", lambda attr, event: ({"type": "vulnerability", "cve_id": attr["value"]}, [])
+        sync,
+        "parse_attribute",
+        lambda attr, event: (
+            {"type": "vulnerability", "cve_id": attr["value"]},
+            _defs(defs.pop((event.get("Event") or event)["id"], 0)),
+        ),
     )
     monkeypatch.setattr(sync, "sync_to_neo4j", lambda items: (len(items), 0, []))
-    monkeypatch.setattr(sync, "_build_cross_item_relationships", lambda items, event_tags=None: _defs(defs[len(items)]))
     try:
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             assert sync.run(incremental=False) is True
     finally:
         run_misp_to_neo4j.INDEX_FETCH_STATE["truncated"] = False
     messages = [r.getMessage() for r in caplog.records if r.name == "run_misp_to_neo4j"]
-    assert "Sync totals: 7 parsed items across events; 186 cross-item rel defs built (pre-Neo4j)" in messages
+    assert "Sync totals: 7 parsed items across events; 186 link rows read from the attributes" in messages
     assert any(m.startswith("Relationship rows written: 372 ") for m in messages), messages
     assert any(m.startswith("Relationships created: 186 ") for m in messages), messages
     assert not [m for m in messages if "sector labels" in m.lower()], "the client logs the count, once"

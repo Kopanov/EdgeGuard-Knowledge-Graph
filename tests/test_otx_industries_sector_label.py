@@ -12,13 +12,13 @@ report's statement included. This module follows a pulse from the collector thro
   map and a pulse without industries state nothing, and the mapping has one definition;
 * the industries travel through MISP on every OTX item that links to a Sector by TARGETS (an indicator in
   ``OTX_META.otx_industries``, a malware family and an adversary in ``MITRE_USES_TECHNIQUES.ind``);
-* the sync labels the Indicator TARGETS rows, records on each item the zones its pulse stated and the pulse
-  that stated them (``stated_zones``, ``stated_refs``), in a paged event as in a small one, and the
-  ``SOURCED_FROM`` writers keep them, so build_relationships steps 7a / 7c / 7d label the links alike;
+* the sync records on each item the zones its pulse stated and the pulse that stated them (``stated_zones``,
+  ``stated_refs``), in a paged event as in a small one, and the ``SOURCED_FROM`` writers keep them; the link
+  compiler labels the links from there (here by its reference model, ``link_kinds_model.item_sector_links``);
 * a CVE the pulse names keeps ``zone_classification`` on AFFECTS; CISA ICS is unchanged;
-* a foreign ``sector:`` tag row and the single-link writers follow the table.
+* a foreign ``sector:`` tag follows the table.
 
-The rendered Cypher runs against a real Neo4j in ``tests/test_sector_evidence_neo4j.py``; the acceptance
+The compiler runs against a real Neo4j in ``tests/test_link_kinds_sectors_neo4j.py``; the acceptance
 checks are in ``tests/test_verify_fresh_baseline.py``.
 """
 
@@ -43,10 +43,11 @@ for _p in (TESTS.parent / "src", TESTS):
 os.environ.setdefault("NEO4J_PASSWORD", "test-pw-otx-industries")
 os.environ.setdefault("MISP_API_KEY", "test-key-otx-industries")
 
+from link_kinds_model import item_sector_links  # noqa: E402
 from test_entity_description_source import otx_items  # noqa: E402  (the OTX collector over one run)
 
-import build_relationships  # noqa: E402
 import config  # noqa: E402
+import link_kinds  # noqa: E402
 import sector_evidence as se  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from neo4j_client import Neo4jClient  # noqa: E402
@@ -129,13 +130,11 @@ def _synced(*pulses: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-def _sector_rows(*items: Dict[str, Any]) -> Dict[tuple, tuple]:
-    rows = MISPToNeo4jSync(neo4j_client=MagicMock())._build_cross_item_relationships(list(items))
-    return {
-        (r["rel_type"], r["to_key"]["name"]): (r["match_type"], r["confidence"], r["source"], r["source_refs"])
-        for r in rows
-        if r["to_type"] == "Sector"
-    }
+def _sector_links(*items: Dict[str, Any]) -> Dict[tuple, tuple]:
+    """By ``(type, sector)`` the label, confidence, feed and refs of the links the link compiler gives a node with these
+    items (the reference model of ``link_kinds``)."""
+    links = item_sector_links(*items)
+    return {pair: (label, conf, "+".join(feeds), refs) for pair, (label, conf, feeds, refs) in links.items()}
 
 
 # --------------------------------------------------------------------------- the table
@@ -226,18 +225,26 @@ class TestTable:
         quiet = _pulse(industries=["Pharmaceuticals"], name="Loader campaign", description="A loader drops a RAT.")
         (item,) = [i for i in otx_items(quiet) if _kind(i) == "indicator"]
         assert "healthcare" in item["zone"]
-        assert _sector_rows(_synced(quiet)["indicator"])[("TARGETS", "healthcare")][:2] == ("otx_industries", 0.6)
+        assert _sector_links(_synced(quiet)["indicator"])[("TARGETS", "healthcare")][:2] == ("otx_industries", 0.6)
 
     def test_cypher_params_per_relationship_type(self):
         assert se.cypher_params("TARGETS")["sector_statements"] == {"alienvault_otx": "otx_industries"}
         assert se.cypher_params("AFFECTS")["sector_statements"] == {"cisa_ics": "advisory_sector"}
         assert se.cypher_params("TARGETS")["sector_confidence"]["otx_industries"] == 0.6
 
-    def test_the_build_steps_read_the_table(self):
-        for stmts in (build_relationships._Q7A_STATEMENTS, build_relationships._Q7C_STATEMENTS):
-            assert stmts.params["sector_statements"] == {"alienvault_otx": "otx_industries"}
-        assert build_relationships._Q7D_STATEMENTS.params["sector_statements"] == {"alienvault_otx": "otx_industries"}
-        assert build_relationships._Q7B_STATEMENTS.params["sector_statements"] == {"cisa_ics": "advisory_sector"}
+    def test_the_link_compiler_reads_the_table(self):
+        """Every sector kind names each label the table gives its type, with the table's confidence, and no other."""
+        for spec in (link_kinds.K17_SPEC, link_kinds.K18_SPEC, link_kinds.K19_SPEC, link_kinds.K22_SPEC):
+            (body,) = [g.body for g in spec.generators if g.gid == "zones"]
+            for label, conf in se.LABEL_CONFIDENCE.items():
+                stated = {name: feed for feed, name in se.STATEMENT_LABELS[spec.rel_type].items()}
+                if label in stated:
+                    assert f'.f = "{stated[label]}" THEN "{label}"' in body
+                    assert f'.f = "{stated[label]}" THEN {conf}' in body
+                elif label == se.ZONE_CLASSIFICATION:
+                    assert f'ELSE "{label}" END' in body and f"ELSE {conf} END" in body
+                else:
+                    assert label not in body, (spec.label, label)
 
     @pytest.mark.parametrize(
         "patch, message",
@@ -411,7 +418,7 @@ class TestSyncStatesTheIndustries:
         indicator = _synced(_pulse())["indicator"]
         assert indicator["stated_zones"] == ["energy"]
         assert indicator["stated_refs"] == [f"energy|{PULSE_REF}"]
-        assert _sector_rows(indicator) == {
+        assert _sector_links(indicator) == {
             ("TARGETS", "energy"): ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF]),
             ("TARGETS", "healthcare"): ("zone_classification", 0.5, "alienvault_otx", [PULSE_REF]),
         }
@@ -420,7 +427,7 @@ class TestSyncStatesTheIndustries:
     def test_a_pulse_that_states_no_tracked_sector_gives_only_inferences(self, industries):
         indicator = _synced(_pulse(industries=industries))["indicator"]
         assert "stated_zones" not in indicator and "stated_refs" not in indicator
-        assert _sector_rows(indicator) == {
+        assert _sector_links(indicator) == {
             ("TARGETS", "healthcare"): ("zone_classification", 0.5, "alienvault_otx", [PULSE_REF]),
         }
 
@@ -428,22 +435,26 @@ class TestSyncStatesTheIndustries:
         """A targeted industry is no statement about where a vulnerable product is deployed: the CVE of the
         same pulse is linked by AFFECTS as an inference, also when its item records the statement."""
         cve = _synced(_pulse())["vulnerability"]
-        assert {k: v[:2] for k, v in _sector_rows(cve).items()} == {
+        assert {k: v[:2] for k, v in _sector_links(cve).items()} == {
             ("AFFECTS", "energy"): ("zone_classification", 0.5),
             ("AFFECTS", "healthcare"): ("zone_classification", 0.5),
         }
-        stated = dict(cve, stated_zones=["energy"], stated_refs=[f"energy|{PULSE_REF}"])
-        assert _sector_rows(stated)[("AFFECTS", "energy")][:2] == ("zone_classification", 0.5)
+        stated = dict(cve, records=[dict(r, sz=["energy"], sr=[f"energy|{PULSE_REF}"]) for r in cve["records"]])
+        assert _sector_links(stated)[("AFFECTS", "energy")][:2] == ("zone_classification", 0.5)
 
     @pytest.mark.parametrize("kind", ["malware", "actor"])
     def test_a_family_and_an_adversary_record_the_statement(self, kind):
-        """Malware and ThreatActor link to a Sector in build_relationships steps 7c / 7d, which read the
-        statement from the OTX ``SOURCED_FROM`` edge: the item carries what the writer records there."""
+        """The link compiler reads the statement from the record on the node's edge to OTX: the item carries what the
+        writer puts there."""
         item = _synced(_pulse())[kind]
         assert item["otx_industries"] == ["Energy"]
         assert item["stated_zones"] == ["energy"]
         assert item["stated_refs"] == [f"energy|{PULSE_REF}"]
         assert item["source_refs"] == [PULSE_REF]
+        assert _sector_links(item) == {
+            ("TARGETS", "energy"): ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF]),
+            ("TARGETS", "healthcare"): ("zone_classification", 0.5, "alienvault_otx", [PULSE_REF]),
+        }
 
     def test_a_mitre_entity_states_nothing(self):
         attr = WRITER.create_actor_attribute(
@@ -463,7 +474,7 @@ class TestSyncStatesTheIndustries:
         assert indicator["source_refs"] == [PULSE_REF, SECOND_REF]
         assert indicator["stated_refs"] == [f"energy|{PULSE_REF}"]
         assert "report_stated_zones" not in indicator
-        rows = _sector_rows(indicator)
+        rows = _sector_links(indicator)
         assert rows[("TARGETS", "energy")] == ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF])
         assert rows[("TARGETS", "healthcare")][3] == indicator["source_refs"]
 
@@ -479,7 +490,7 @@ class TestSyncStatesTheIndustries:
         assert sorted(indicator["source_refs"]) == sorted([PULSE_REF, SECOND_REF])
         assert indicator["stated_zones"] == ["energy"]
         assert indicator["stated_refs"] == [f"energy|{PULSE_REF}"]
-        assert _sector_rows(indicator)[("TARGETS", "energy")] == ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF])
+        assert _sector_links(indicator)[("TARGETS", "energy")] == ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF])
         malware = synced["malware"]
         assert malware["stated_zones"] == ["energy"] and malware["stated_refs"] == [f"energy|{PULSE_REF}"]
         # the zones keyword detection found in a later pulse's text are not added: the item keeps the
@@ -501,7 +512,7 @@ class TestSyncStatesTheIndustries:
         indicator = _synced(_pulse(industries=[]), second)["indicator"]
         assert indicator["report_stated_zones"] == [f"finance|{SECOND_ID}"]
         assert indicator["stated_zones"] == ["finance"] and indicator["stated_refs"] == [f"finance|{SECOND_REF}"]
-        assert _sector_rows(indicator) == {
+        assert _sector_links(indicator) == {
             ("TARGETS", "finance"): ("otx_industries", 0.6, "alienvault_otx", [SECOND_REF]),
             ("TARGETS", "healthcare"): ("zone_classification", 0.5, "alienvault_otx", [PULSE_REF, SECOND_REF]),
         }
@@ -509,7 +520,7 @@ class TestSyncStatesTheIndustries:
     def test_a_pulse_stating_the_same_sector_twice_is_cited_with_the_first(self):
         indicator = _synced(_pulse(), _second_pulse(industries=["Utilities"]))["indicator"]
         assert indicator["stated_refs"] == [f"energy|{PULSE_REF}", f"energy|{SECOND_REF}"]
-        assert _sector_rows(indicator)[("TARGETS", "energy")][3] == [PULSE_REF, SECOND_REF]
+        assert _sector_links(indicator)[("TARGETS", "energy")][3] == [PULSE_REF, SECOND_REF]
 
     def test_a_statement_of_a_pulse_the_item_does_not_name_is_ignored(self):
         """A ``rsz`` entry whose pulse is not among the item's pulses (``pid`` + ``rids``) states nothing."""
@@ -546,75 +557,56 @@ class TestSyncStatesTheIndustries:
         assert _item_zone_refs({"pulse_id": PULSE_ID, "zone": ["energy"]}, "alienvault_otx") == {}
         assert _item_zone_refs(item, "threatfox") == {}
 
-    @pytest.mark.parametrize("path", ["_process_event_attributes", "_process_large_event_paged"])
-    def test_an_unchanged_attribute_of_the_same_pulse_writes_no_sector_link(self, monkeypatch, path):
-        """Incremental run: the family's attribute changed, the indicator's did not. Since 2026-12-19 (S2c) the
-        unchanged indicator is not even handed to the event (the report-scoped context went with the sync's report
-        rows; the link compiler's K6 links the family to it from the graph): no row names it."""
-        items = otx_items(_pulse())
-        (malware,) = [_attribute(i) for i in items if _kind(i) == "malware"]
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        rows: List[Dict[str, Any]] = []
-        written: List[Dict[str, Any]] = []
-        monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: written.extend(batch) or (len(batch), 0, 0))
-        monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: 0)
-        monkeypatch.setattr(syncer, "_write_cross_item_relationships", lambda rels: rows.extend(rels) or len(rels))
-        monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", 1)
-        getattr(syncer, path)("34", _EVENT, [malware])
-        assert [i.get("type") for i in written] == ["malware"]
-        assert [r for r in rows if r["from_type"] == "Indicator"] == []
-
-    def test_a_paged_event_gives_the_rows_a_small_event_gives(self, monkeypatch):
+    def test_a_paged_event_gives_the_links_a_small_event_gives(self, monkeypatch):
         attributes = [_attribute(i) for i in otx_items(_pulse())]
         syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        written: Dict[str, List[Any]] = {}
+        written: Dict[str, Dict[str, Any]] = {}
 
         def run(path: str) -> None:
-            rows: List[Dict[str, Any]] = []
-            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda items: (len(items), 0, 0))
-            monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: 0)
-            monkeypatch.setattr(syncer, "_write_cross_item_relationships", lambda rels: rows.extend(rels) or len(rels))
+            items: List[Dict[str, Any]] = []
+            monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
             getattr(syncer, path)("34", _EVENT, copy.deepcopy(attributes))
-            written[path] = sorted(
-                ((r["rel_type"], r["to_key"]["name"]), (r["match_type"], r["confidence"], tuple(r["source_refs"])))
-                for r in rows
-                if r["to_type"] == "Sector"
-            )
+            written[path] = {_kind(i): _sector_links(i) for i in items}
 
         run("_process_event_attributes")
         monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", 1)
         run("_process_large_event_paged")
         assert written["_process_large_event_paged"] == written["_process_event_attributes"]
-        # the CVE attribute of a pulse names the pulse (OTX_META), so its inferred AFFECTS rows cite it
-        assert written["_process_event_attributes"] == [
-            (("AFFECTS", "energy"), ("zone_classification", 0.5, (PULSE_REF,))),
-            (("AFFECTS", "healthcare"), ("zone_classification", 0.5, (PULSE_REF,))),
-            (("TARGETS", "energy"), ("otx_industries", 0.6, (PULSE_REF,))),
-            (("TARGETS", "healthcare"), ("zone_classification", 0.5, (PULSE_REF,))),
-        ]
-
-    def test_a_statement_row_outweighs_an_inference_row_of_the_same_link(self):
-        """The same IOC from the stating pulse and from a feed that infers energy: two rows for one link.
-        The batched writer keeps the label of the row whose confidence reaches the stored one, so the
-        statement's 0.6 keeps ``otx_industries`` whichever row is written last (run on a real Neo4j in
-        ``tests/test_sector_evidence_neo4j.py``)."""
-        indicator = _synced(_pulse())["indicator"]
-        inferred = {
-            "indicator_type": "ipv4",
-            "value": "198.51.100.23",
-            "zone": ["energy"],
-            "tag": "threatfox",
-            "source_refs": ["threatfox:1650000"],
+        inferred = ("zone_classification", 0.5, "alienvault_otx", [PULSE_REF])
+        stated = ("otx_industries", 0.6, "alienvault_otx", [PULSE_REF])
+        targets = {("TARGETS", "energy"): stated, ("TARGETS", "healthcare"): inferred}
+        assert written["_process_event_attributes"] == {
+            "indicator": targets,
+            "malware": targets,
+            "actor": targets,
+            # the CVE attribute of a pulse names the pulse (OTX_META), so its inferred links cite it
+            "vulnerability": {("AFFECTS", "energy"): inferred, ("AFFECTS", "healthcare"): inferred},
         }
-        rows = MISPToNeo4jSync(neo4j_client=MagicMock())._build_cross_item_relationships([indicator, inferred])
-        energy = sorted(
-            (r["confidence"], r["match_type"], r["source"]) for r in rows if r["to_key"].get("name") == "energy"
+
+    def test_a_statement_outweighs_an_inference_of_the_same_link(self):
+        """The same IOC from the stating pulse and from a feed that infers energy: the link has the statement's label and
+        names both feeds (run on a real Neo4j in ``tests/test_link_kinds_sectors_neo4j.py``)."""
+        indicator = _synced(_pulse())["indicator"]
+        attr = _attribute(
+            {
+                "indicator_type": "ipv4",
+                "value": "198.51.100.23",
+                "zone": ["energy"],
+                "tag": "threatfox",
+            }
         )
-        assert energy == [(0.5, "zone_classification", "threatfox"), (0.6, "otx_industries", "alienvault_otx")]
+        inferred, _ = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, _EVENT)
+        assert _sector_links(inferred)[("TARGETS", "energy")][:3] == ("zone_classification", 0.5, "threatfox")
+        assert _sector_links(indicator, inferred)[("TARGETS", "energy")] == (
+            "otx_industries",
+            0.6,
+            "alienvault_otx+threatfox",
+            [PULSE_REF],
+        )
 
     def test_a_foreign_sector_tag_row_follows_the_table(self):
         """A partner's ``target-sector:`` tag with ``confidence:high`` is no statement EdgeGuard tracks: its
-        row is ``zone_classification`` at the table's 0.5, so it cannot take the label of a stated link
+        fact is ``zone_classification`` at the table's 0.5, so it cannot take the label of a stated link
         (at 0.8 it outweighed ``otx_industries``) and the link's confidence follows its label."""
         attr = {
             "uuid": "6a1f0000-0000-4000-8000-000000000777",
@@ -624,9 +616,10 @@ class TestSyncStatesTheIndustries:
             "Tag": [{"name": "target-sector:energy"}, {"name": "zone:energy"}, {"name": "confidence:high"}],
         }
         event = {"id": 77, "info": "Partner event", "date": "2026-10-18", "Tag": []}
-        _item, rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
-        (row,) = [r for r in rels if r["rel_type"] == "TARGETS"]
-        assert (row["match_type"], row["confidence"]) == ("zone_classification", 0.5)
+        item, rels = MISPToNeo4jSync(neo4j_client=MagicMock()).parse_attribute(attr, event)
+        assert rels == []
+        (fact,) = [x for x in item["facts"] if x["t"] == "TARGETS"]
+        assert (fact["k"], fact["m"], fact["c"]) == ("energy", "zone_classification", 0.5)
 
 
 # --------------------------------------------------------------------------- SOURCED_FROM writers

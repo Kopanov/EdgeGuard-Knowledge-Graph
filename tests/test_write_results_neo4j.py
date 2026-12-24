@@ -49,8 +49,7 @@ def raw_driver():
 
 
 @pytest.fixture
-def client(raw_driver, monkeypatch):
-    monkeypatch.setattr(neo4j_client, "query_pause", lambda *_a, **_k: None)
+def client(raw_driver):
     with raw_driver.session() as session:
         session.run(f"MATCH (n:{LABEL}) DETACH DELETE n").consume()
         session.run(FIXTURE).consume()

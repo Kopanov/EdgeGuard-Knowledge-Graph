@@ -5,7 +5,7 @@ EdgeGuard — Zone & Linking Logic Debug Script (standalone)
 Inlines only the exact logic under test — no neo4j driver required.
 
 Run:
-    cd src && python3 debug_zone_check.py
+    python3 scripts/debug_zone_check.py
 """
 
 import os
@@ -14,7 +14,7 @@ import sys
 os.environ.setdefault("NEO4J_PASSWORD", "debug_only")
 os.environ.setdefault("MISP_API_KEY", "debug_only")
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 # ── console logging (no NDJSON / Cursor session files) ────────────────────────
 
@@ -314,77 +314,6 @@ def test_h4():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# H5 — TARGETS silently dropped for items stuck at zone="global"
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-def test_h5():
-    print("\n── H5: TARGETS relationship creation gate ─────────────────────────────")
-    from run_misp_to_neo4j_logic import _build_cross_item_relationships_logic
-
-    # Simulate items that SHOULD have sector zones but end up as "global" due to H1/H3 bugs
-    items_with_broken_zones = [
-        {
-            "type": "indicator",
-            "indicator_type": "ip-dst",
-            "value": "1.2.3.4",
-            "zone": ["global"],  # ← should be ["finance"] but broken zone logic gave "global"
-            "tag": "misp",
-            "cve_id": None,
-        },
-        {
-            "type": "vulnerability",
-            "cve_id": "CVE-2024-1234",
-            "zone": ["global"],  # ← should be ["healthcare"]
-            "tag": "misp",
-        },
-    ]
-    items_with_correct_zones = [
-        {
-            "type": "indicator",
-            "indicator_type": "ip-dst",
-            "value": "5.6.7.8",
-            "zone": ["finance"],
-            "tag": "misp",
-            "cve_id": None,
-        },
-        {"type": "vulnerability", "cve_id": "CVE-2024-5678", "zone": ["healthcare"], "tag": "misp"},
-    ]
-
-    rels_broken = _build_cross_item_relationships_logic(items_with_broken_zones)
-    rels_correct = _build_cross_item_relationships_logic(items_with_correct_zones)
-
-    targets_broken = [r for r in rels_broken if r["rel_type"] == "TARGETS"]
-    targets_correct = [r for r in rels_correct if r["rel_type"] == "TARGETS"]
-
-    if len(targets_broken) == 0 and len(targets_correct) > 0:
-        _log(
-            "H5 FAIL: TARGETS silently dropped when zone='global' (cascades from H1/H3)",
-            {
-                "TARGETS_with_broken_global_zones": len(targets_broken),
-                "TARGETS_with_correct_sector_zones": len(targets_correct),
-                "BUG": "If H1/H3 cause items to land on zone=['global'], ALL TARGETS rels are dropped",
-            },
-            "H5",
-            "FAIL",
-        )
-    elif len(targets_broken) == 0 and len(targets_correct) == 0:
-        _log(
-            "H5 FAIL: TARGETS never created for any input",
-            {"broken": len(targets_broken), "correct": len(targets_correct)},
-            "H5",
-            "FAIL",
-        )
-    else:
-        _log(
-            "H5 PASS: TARGETS correctly gated on non-global zones",
-            {"TARGETS_global_items": len(targets_broken), "TARGETS_sector_items": len(targets_correct)},
-            "H5",
-            "PASS",
-        )
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # BONUS — detect_zones_from_text accuracy
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -420,63 +349,6 @@ def test_zone_detection():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Inline H5's helper (avoids circular import)
-# ─────────────────────────────────────────────────────────────────────────────
-
-import sys as _sys
-import types
-
-
-def _build_cross_item_relationships_logic(items):
-    """Minimal copy of _build_cross_item_relationships sector-targeting block."""
-    relationships = []
-    for item in items:
-        zones = item.get("zone", [])
-        if isinstance(zones, str):
-            zones = [zones]
-        for zone in zones:
-            if zone and zone != "global":  # ← exact gate from line 1097
-                sector_name = zone.lower()
-                item_type = item.get("type", "")
-                source_id = item.get("tag", "misp")
-                if item_type == "vulnerability" or item.get("cve_id"):
-                    cve_id = item.get("cve_id")
-                    if cve_id:
-                        relationships.append(
-                            {
-                                "rel_type": "TARGETS",
-                                "from_type": "Vulnerability",
-                                "from_key": {"cve_id": cve_id, "tag": source_id},
-                                "to_type": "Sector",
-                                "to_key": {"name": sector_name},
-                            }
-                        )
-                elif item.get("indicator_type") or item_type == "indicator":
-                    value = item.get("value")
-                    if value:
-                        relationships.append(
-                            {
-                                "rel_type": "TARGETS",
-                                "from_type": "Indicator",
-                                "from_key": {
-                                    "value": value,
-                                    "indicator_type": item.get("indicator_type", "unknown"),
-                                    "tag": source_id,
-                                },
-                                "to_type": "Sector",
-                                "to_key": {"name": sector_name},
-                            }
-                        )
-    return relationships
-
-
-# register as importable for test_h5
-_mod = types.ModuleType("run_misp_to_neo4j_logic")
-_mod._build_cross_item_relationships_logic = _build_cross_item_relationships_logic
-_sys.modules["run_misp_to_neo4j_logic"] = _mod
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     print("=" * 65)
     print("EdgeGuard — Zone & Linking Logic Debug")
@@ -488,7 +360,6 @@ if __name__ == "__main__":
     test_h3()
     test_zone_detection()
     test_h4()
-    test_h5()
 
     print("\n" + "=" * 65)
     print("Done. Results printed above.")

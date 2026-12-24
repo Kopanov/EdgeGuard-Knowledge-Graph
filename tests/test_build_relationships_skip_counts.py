@@ -4,8 +4,8 @@
   re-bound the UNWIND variable to the translated id (``UNWIND x AS tid WITH coalesce(..., tid) AS
   tid WHERE NOT EXISTS {...}``); on Neo4j 2026.03.1 a subquery in that ``WHERE`` reads the UNWIND
   binding, the untranslated id, so every revoked id whose successor exists counted as a skip. No
-  statement re-binds a name to an expression of itself any more. (2026-12-23: the link compiler writes every
-  technique link; no step translates an id.)
+  statement re-binds a name to an expression of itself any more. (2026-12-23: the link compiler writes the
+  links of every step; its statements run on Neo4j in its own tests.)
 * A ``[SKIP]`` count that fails is logged at WARNING (it was DEBUG, and its line went missing).
 * Step 2 (``Malware.attributed_to``, which no writer produces) keeps its slot and runs no query.
 * The summary line reports the relationships the steps created and the outer rows apart; the outer
@@ -18,6 +18,7 @@ import logging
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -25,6 +26,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 import build_relationships as br  # noqa: E402
+import link_compiler  # noqa: E402
+import link_tlp  # noqa: E402
 
 # --------------------------------------------------------------------------- statements as they run
 
@@ -59,7 +62,7 @@ class _Client:
         ]
 
 
-def _sent_statements(monkeypatch) -> List[Tuple[str, str, Optional[str]]]:
+def _sent_statements(monkeypatch, client=_Client) -> List[Tuple[str, str, str, Optional[str]]]:
     """Every (label, outer, inner, skip) the run hands to ``_safe_run_batched``, without a database."""
     sent: list = []
 
@@ -68,7 +71,7 @@ def _sent_statements(monkeypatch) -> List[Tuple[str, str, Optional[str]]]:
         stats[key] = 0
         return True
 
-    monkeypatch.setattr(br, "Neo4jClient", _Client)
+    monkeypatch.setattr(br, "Neo4jClient", client)
     monkeypatch.setattr(br, "_safe_run_batched", _batched)
     monkeypatch.setattr(br, "query_pause", lambda: None)
     br.build_relationships()
@@ -149,24 +152,26 @@ class TestTheDetector:
         assert _rebinds("WITH r, 'r' AS r2 RETURN r.c AS c") == []
 
 
+class _StaleListsClient(_Client):
+    """Every Malware and ThreatActor node takes new lists, so step 1c sends its two writes."""
+
+    def run(self, query, *args, **kwargs):
+        (row,) = super().run(query)
+        return [{**row, "nodes": 3, "stale": 3}]
+
+
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
-    sent = _sent_statements(monkeypatch)
-    assert len(sent) == 4  # steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
-    found = {
-        (label, kind): names
-        for label, outer, inner, skip in sent
-        for kind, statement in (("outer", outer), ("inner", inner), ("skip", skip))
-        if statement and (names := _rebinds(statement))
-    }
-    assert found == {}
+    sent = _sent_statements(monkeypatch, _StaleListsClient)
+    assert [label for label, *_ in sent] == [br._NODE_LIST_STEP[x] for x in ("ThreatActor", "Malware")]
+    statements = {(label, "outer"): outer for label, outer, _inner, _skip in sent}
+    statements.update({(label, "inner"): inner for label, _outer, inner, _skip in sent})
+    assert len(statements) == 4
+    assert {where: names for where, statement in statements.items() if (names := _rebinds(statement))} == {}
 
 
-def test_no_step_matches_a_technique(monkeypatch):
-    """2026-12-23: every technique link is the link compiler's, which translates the cited ids; no statement of the build
-    matches a Technique, so none takes the revoked-id map."""
-    sent = _sent_statements(monkeypatch)
-    statements = [s for _label, outer, inner, skip in sent for s in (outer, inner, skip) if s]
-    assert not [s for s in statements if ":Technique" in s or "$revoked" in s or "cited_ids" in s]
+def test_no_step_sends_a_link_statement(monkeypatch):
+    """2026-12-23: the links of every step are the link compiler's; the build sends the node lists of step 1c only."""
+    assert _sent_statements(monkeypatch) == []
 
 
 # --------------------------------------------------------------------------- step 2
@@ -175,11 +180,9 @@ def test_no_step_matches_a_technique(monkeypatch):
 def test_step_2_keeps_its_slot_and_runs_no_query(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=br.logger.name):
         sent = _sent_statements(monkeypatch)
-    statements = [s for _label, outer, inner, skip in sent for s in (outer, inner, skip) if s]
-    assert not [s for s in statements if re.search(r"\.attributed_to\b", s)], (
-        "no statement reads a node's attributed_to"
-    )
-    assert "Malware → ThreatActor" not in [label for label, *_ in sent]
+    assert sent == []
+    for spec in map(link_compiler.get_kind, link_tlp.COMPILED_KINDS):
+        assert not re.search(r"\bn\.attributed_to\b", link_compiler.compile_statement(spec)), spec.label
     banners = [r.getMessage() for r in caplog.records if r.getMessage().startswith("[LINK] 2/20 ")]
     assert banners == [
         "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP] no writer produces Malware.attributed_to; "
@@ -250,85 +253,27 @@ def test_a_skip_count_is_logged_with_its_reason(caplog):
 
 # --------------------------------------------------------------------------- the summary line
 
-# The ``[OK]`` lines of build_relationships on the 730-day baseline of 2026-11-01 (task log
-# build_relationships.log): label, outer rows, relationships created. Left out: step 2 ("Malware →
-# ThreatActor", 0 rows, 0 created), which runs no query now, and step 2d's removal and trim (0 rows, 0
-# created each), which ran only when pulses named several actors and the reference was loaded. Since 2026-12-19
-# (S2c) steps 2d, 9 and 9b, and since 2026-12-23 steps 1, 1b, 5, 5b, 6, 6b, 8 and 10 (the lines marked), are the link compiler's; the
-# client here has no strict reads, so the build leaves them out and the summary adds up the other steps.
-OK_LINES_730_DAY = [
-    ("Technique → Tactic", 824, 1024),  # compiled
-    ("Technique → Technique (SUBTECHNIQUE_OF)", 506, 506),  # compiled
-    ("ThreatActor → Malware (USES_MALWARE)", 151, 692),  # compiled
-    ("ThreatActor → Tool (USES_TOOL)", 105, 475),  # compiled
-    ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
-    ("Indicator → Vulnerability (EXPLOITS)", 0, 0),  # compiled
-    ("Indicator → CVE (EXPLOITS)", 0, 0),  # compiled
-    ("ThreatActor → Technique (ATT&CK explicit)", 177, 4854),  # compiled
-    ("ThreatActor → Technique (reported)", 643, 13265),  # compiled
-    ("Malware → Technique (MITRE explicit)", 752, 10895),  # compiled
-    ("Malware → Technique (reported)", 2817, 63103),  # compiled
-    ("Indicator -> Sector (TARGETS)", 274865, 0),
-    ("Vulnerability/CVE -> Sector (AFFECTS)", 152530, 0),
-    ("ThreatActor -> Sector (TARGETS)", 841, 477),
-    ("Malware -> Sector (TARGETS)", 3648, 1905),
-    ("Indicator → Technique (attack_ids)", 130419, 1565094),  # compiled
-    ("Indicator → Malware (family match)", 16886, 13201),  # compiled
-    ("Indicator → Malware (same pulse)", 76406, 17184),  # compiled
-    ("Tool → Technique (MITRE explicit)", 95, 869),  # compiled
-]
+# Outer rows and links created of three kinds, by the figures the former steps 7a, 2b and 8 had on the 730-day baseline
+# of 2026-11-01.
+FIGURES = {
+    ("TARGETS", "Indicator", "Sector"): (274865, 0),
+    ("USES_MALWARE", "ThreatActor", "Malware"): (151, 692),
+    ("USES_TECHNIQUE", "Indicator", "Technique"): (130419, 1565094),
+}
 
 
-class _RunClient:
-    """A database that answers each step's ``apoc.periodic.iterate`` with the 730-day figures of that step."""
+def _run_with_figures(monkeypatch, partial: Tuple[str, ...] = ()):
+    """The build with a step 2d that records :data:`FIGURES`; the kind *partial* fails."""
 
-    def __init__(self, figures: Dict[str, Tuple[int, int]], partial: str = ""):
-        self.figures = figures
-        self.partial = partial
-        self.label = ""
-
-    def connect(self):
-        return True
-
-    def read_link_levels(self):
-        # 2026-11-30: the build reads the levels map of feed links before step 1 (``link_tlp``).
-        import link_tlp
-
-        return link_tlp.EMPTY_LINK_LEVELS
-
-    def close(self):
-        pass
-
-    def run(self, query, *args, **kwargs):
-        if "apoc.periodic.iterate" in query:
-            rows, created = self.figures[self.label]
-            errors = {"MemoryLimitExceededException": 1} if self.label == self.partial else None
-            return [_apoc_row(rows, created, errors=errors)]
-        # (2026-11-30: and the removal count of steps 5b and 6b, nothing to remove)
-        return [
-            {
-                "count": 0,
-                "c": 0,
-                "reports": [],
-                "pulses": [],
-                "indicators": 0,
-                **dict.fromkeys(br._NODE_LIST_COUNT_KEYS, 0),  # 2026-11-30: step 1c's counts
-            }
-        ]
-
-
-def _run_with_figures(monkeypatch, partial: str = ""):
-    figures = {label: (rows, created) for label, rows, created in OK_LINES_730_DAY}
-    client = _RunClient(figures, partial)
-    real = br._safe_run_batched
-
-    def _batched(c, label, *args, **kwargs):
-        client.label = label
-        return real(c, label, *args, **kwargs)
+    def _compiled(_client, _levels, stats) -> int:
+        for kind, (rows, created) in FIGURES.items():
+            result = SimpleNamespace(stats={"nodes": rows, "created": created}, ok=kind != partial)
+            link_compiler.record_step_stats(stats, link_compiler.get_kind(kind), result)
+        return 1 if partial else 0
 
     gauge: Dict[str, int] = {}
-    monkeypatch.setattr(br, "Neo4jClient", lambda: client)
-    monkeypatch.setattr(br, "_safe_run_batched", _batched)
+    monkeypatch.setattr(br, "Neo4jClient", _Client)
+    monkeypatch.setattr(br, "_compile_kinds_step", _compiled)
     monkeypatch.setattr(br, "query_pause", lambda: None)
     monkeypatch.setattr(br, "_METRICS_AVAILABLE", True)
     monkeypatch.setattr(br, "record_neo4j_relationships", lambda stats: gauge.update(stats), raising=False)
@@ -345,30 +290,28 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
         ok, gauge = _run_with_figures(monkeypatch)
     assert ok is True
     line = _summary(caplog)
-    # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the fifteen compiled steps (1,691,268 created, 232,803 rows) 2,382 and 431,884.
-    assert line.startswith("[BUILD_RELATIONSHIPS SUMMARY] relationships_created=2382 outer_rows=431884 failures=0/20 ")
-    assert "total_edges" not in line
-    assert "uses_malware" not in line and "technique" not in line
-    assert "indicator_targets_sector=274865/0" in line
-    assert "[PARTIAL]" not in line
-    # The gauge keeps the outer rows per step key.
-    assert gauge["indicator_targets_sector"] == 274865 and "uses_malware" not in gauge
-    assert "attributed_to" not in gauge and "multi_zone_indicators" not in gauge
+    assert line.startswith(
+        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1565786 outer_rows=405435 failures=0/20 "
+    )
+    assert "total_edges" not in line and "[PARTIAL]" not in line
+    keys = {kind: link_compiler.get_kind(kind).stat_key for kind in FIGURES}
+    for kind, (rows, created) in FIGURES.items():
+        assert f"{keys[kind]}={rows}/{created}" in line
+    # The gauge keeps the outer rows per key.
+    assert gauge == {keys[kind]: rows for kind, (rows, _created) in FIGURES.items()}
 
 
 def test_a_partial_step_is_marked(monkeypatch, caplog):
+    kind = ("TARGETS", "Indicator", "Sector")
+    key = link_compiler.get_kind(kind).stat_key
     with caplog.at_level(logging.INFO, logger=br.logger.name):
-        ok, _gauge = _run_with_figures(monkeypatch, partial="Malware -> Sector (TARGETS)")
+        ok, _gauge = _run_with_figures(monkeypatch, partial=kind)
     assert ok is False
     line = _summary(caplog)
     assert "failures=1/20" in line
-    assert "malware_targets_sector=3648/1905[PARTIAL]" in line
+    assert f"{key}=274865/0[PARTIAL]" in line
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-    assert (
-        "relationships_created includes rolled-back batches of the [PARTIAL] step(s): malware_targets_sector"
-        in warnings
-    )
+    assert f"relationships_created includes rolled-back batches of the [PARTIAL] step(s): {key}" in warnings
 
 
 def test_summary_counts_of_two_730_day_steps():

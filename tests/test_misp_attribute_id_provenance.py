@@ -7,8 +7,6 @@ Covers the 2026-04 fixes that:
   - Stamp ``misp_event_id`` on every relationship dict produced by
     ``parse_attribute`` so the downstream batch merger can accumulate
     ``r.misp_event_ids[]`` on the resulting Neo4j edge.
-  - Stamp ``misp_event_id`` on every relationship produced by
-    ``_build_cross_item_relationships``.
 """
 
 from __future__ import annotations
@@ -116,7 +114,8 @@ def test_missing_uuid_falls_back_to_empty_string(syncer: MISPToNeo4jSync):
 
 
 def test_parse_attribute_indicator_targets_carries_event_id(syncer: MISPToNeo4jSync):
-    """An indicator with a sector tag emits a TARGETS rel stamped with event id."""
+    """An indicator with a sector tag states a TARGETS fact with the event id (2026-12-23: a fact, which the link compiler
+    reads; no row)."""
     attr = {
         "type": "ip-dst",
         "value": "203.0.113.99",
@@ -124,11 +123,10 @@ def test_parse_attribute_indicator_targets_carries_event_id(syncer: MISPToNeo4jS
         "Tag": [{"name": "target-sector:finance"}, {"name": "zone:finance"}],
     }
     full_event = {"id": 5150, "info": "x", "date": "2026-04-01", "Tag": []}
-    _item, rels = syncer.parse_attribute(attr, full_event)
-    targets = [r for r in rels if r.get("rel_type") == "TARGETS"]
-    assert targets, "expected at least one TARGETS rel"
-    for r in targets:
-        assert r.get("misp_event_id") == "5150"
+    item, rels = syncer.parse_attribute(attr, full_event)
+    assert not [r for r in rels if r.get("rel_type") == "TARGETS"]
+    (fact,) = [f for f in item["facts"] if f["t"] == "TARGETS"]
+    assert (fact["to"], fact["k"], fact["e"]) == ("Sector", "finance", "5150")
 
 
 def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4jSync):
@@ -145,38 +143,3 @@ def test_parse_attribute_indicator_exploits_carries_event_id(syncer: MISPToNeo4j
     assert not [r for r in rels if r.get("rel_type") == "EXPLOITS"]
     (fact,) = [f for f in item["facts"] if f["t"] == "EXPLOITS"]
     assert (fact["k"], fact["e"]) == ("CVE-2025-1111", "6260")
-
-
-# ---------------------------------------------------------------------------
-# _build_cross_item_relationships → all rels carry misp_event_id
-# ---------------------------------------------------------------------------
-
-
-def test_cross_item_rels_inherit_event_id(syncer: MISPToNeo4jSync):
-    """Cross-item edges are stamped with the event id pulled from the items themselves. Since 2026-12-19 (S2c) the
-    builder's rows are the zone rows (the report-scoped INDICATES / ATTRIBUTED_TO are the link compiler's)."""
-    items = [
-        {
-            "indicator_type": "ipv4",
-            "value": "203.0.113.5",
-            "type": "indicator",
-            "misp_event_id": "777",
-            "pulse_id": "pulse-1",
-            "zone": ["energy"],
-        },
-        {"type": "malware", "name": "Emotet", "misp_event_id": "777", "pulse_id": "pulse-1"},
-    ]
-    rels = syncer._build_cross_item_relationships(items)
-    assert [(r["rel_type"], r["to_key"]) for r in rels] == [("TARGETS", {"name": "energy"})]
-    assert rels[0]["misp_event_id"] == "777"
-
-
-def test_cross_item_rels_handle_missing_event_id(syncer: MISPToNeo4jSync):
-    """When items carry no event id (legacy code path) the rels still build,
-    just with an empty stamp — the merger's CASE expression will skip the
-    array append."""
-    items = [{"indicator_type": "ipv4", "value": "203.0.113.6", "type": "indicator", "zone": ["finance"]}]
-    rels = syncer._build_cross_item_relationships(items)
-    assert rels, "expected the zone row"
-    for r in rels:
-        assert r.get("misp_event_id") == ""

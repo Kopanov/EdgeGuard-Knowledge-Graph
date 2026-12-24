@@ -295,7 +295,7 @@ This is a **per-source** limit. NVD, MalwareBazaar, ThreatFox, URLhaus, Feodo Tr
 
 After every MISP→Neo4j sync (`edgeguard_neo4j_sync`) the following jobs run automatically in sequence.
 
-**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor), `INDICATES` (Indicator → Malware, Indicator → CVE), `IN_TACTIC`, `SUBTECHNIQUE_OF`, `IMPLEMENTS_TECHNIQUE` (Tool and Malware → Technique), `EMPLOYS_TECHNIQUE` (ThreatActor → Technique), `USES_TECHNIQUE` (Indicator → Technique), `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` (ThreatActor and Malware → CVE, Indicator → CVE and Vulnerability) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
+**Links inside the sync task:** the sync writes no report-scoped relationship rows. It stores each attribute's record and tag facts on the item's `SOURCED_FROM` edge, and after its report phase the same task runs the link compiler's settle, which writes `ATTRIBUTED_TO` (Malware → ThreatActor), `INDICATES` (Indicator → Malware, Indicator → CVE), `IN_TACTIC`, `SUBTECHNIQUE_OF`, `IMPLEMENTS_TECHNIQUE` (Tool and Malware → Technique), `EMPLOYS_TECHNIQUE` (ThreatActor → Technique), `USES_TECHNIQUE` (Indicator → Technique), `USES_MALWARE`, `USES_TOOL`, `EXPLOITS` (ThreatActor and Malware → CVE, Indicator → CVE and Vulnerability), `TARGETS` (Indicator, ThreatActor and Malware → Sector) and `AFFECTS` (CVE and Vulnerability → Sector) for the nodes the run touched; `build_relationships` step 2d compiles them again over every start node ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The link compiler").
 
 **Worker memory:** The sync task calls `run_misp_to_neo4j.sync_to_neo4j()`, which chunks merges by **`EDGEGUARD_NEO4J_SYNC_CHUNK_SIZE`** (default **500**). **`0`** or **`all`** = single Python-side pass (**OOM risk** on huge backfills). See [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) and [CONFIGURATION.md](CONFIGURATION.md#misp--neo4j-sync).
 
@@ -317,6 +317,8 @@ Runs `src/build_relationships.py` to create or refresh all cross-source graph re
 | `(Technique)-[:SUBTECHNIQUE_OF]->(Technique)` | Step 2d, the link compiler (also at the sync's settle): MITRE's dotted id `T1021.006` → `T1021`, from the sub-technique's ATT&CK records | **1.0** (`match_type='mitre_explicit'`) |
 | `(ThreatActor)-[:USES_MALWARE]->(Malware)` | `m.name IN a.uses_malware` (MITRE STIX `uses` group → malware), or a curated claim; step 2d, the link compiler (also at the sync's settle) | **0.95** (`mitre_explicit`) |
 | `(ThreatActor)-[:USES_TOOL]->(Tool)` | `t.mitre_id IN a.uses_tools` (MITRE STIX `uses` group → tool), or a curated claim; step 2d, the link compiler (also at the sync's settle) | **0.95** (`mitre_explicit`) |
+| `(Indicator\|ThreatActor\|Malware)-[:TARGETS]->(Sector)` | Step 2d, the link compiler (also at the sync's settle): the sectors each source record gives the node, and its sector tags | **0.6** (`otx_industries`: an OTX pulse's own industries) / **0.5** (`zone_classification`) |
+| `(CVE\|Vulnerability)-[:AFFECTS]->(Sector)` | As `TARGETS`, from the CVE's source records (a `Vulnerability`: those of its `CVE`) | **0.9** (`advisory_sector`: CISA's ICS advisory) / **0.5** (`zone_classification`) |
 
 **Note on Actor/Malware/Tool → Technique:** All three are sourced from **explicit** STIX **`relationship_type: uses`** objects in the MITRE ATT&CK bundle — **not** from fuzzy text matching and **not** from actor/technique MISP co-occurrence (which is always empty). The MITRE collector populates **`uses_techniques`** on actors directly from the bundle; for **malware** and **tool**, the same list is embedded in MISP as **`MITRE_USES_TECHNIQUES:{...}`** on the attribute comment so `run_misp_to_neo4j` can restore **`uses_techniques`** on **`Malware`** / **`Tool`** nodes. For all three the link compiler (step 2d and the sync's settle) reads that list together with the node's ATT&CK records and writes the edge type of the source label; a node without an ATT&CK record states none.
 
@@ -522,6 +524,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The link compiler's settle also writes the links to the sectors (`TARGETS`, `AFFECTS`); the relationship table lists them.
 - 2026-12-23 — Link compiler: `EXPLOITS` from an Indicator is compiled at the sync's settle and in step 2d (the relationship table names the tag and its confidence).
 - 2026-12-23 — Link compiler: `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from a ThreatActor or a Malware are compiled at the sync's settle and in step 2d.
 - 2026-12-23 — The relationship table: `(Indicator)-[:INDICATES]->(Malware)` also from an OTX report that no longer lists the indicator, while the indicator's own record cites it.

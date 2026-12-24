@@ -126,14 +126,15 @@ def _new_client() -> neo4j_client.Neo4jClient:
     return c
 
 
-def _run(raw_driver, monkeypatch, misp: ReportMisp) -> rm.MISPToNeo4jSync:
-    """One full sync of event 201: every writer real, only the service checks, the event listing and MISP stood in."""
+def _run(raw_driver, monkeypatch, misp: ReportMisp, event: int = 201) -> rm.MISPToNeo4jSync:
+    """One full sync of *event*: every writer real, only the service checks, the event listing and MISP stood in. Of
+    ``connect`` the ``Sector`` nodes are real (``_clean`` creates the ``Source`` nodes)."""
     sync = rm.MISPToNeo4jSync(neo4j_client=_new_client())
     sync.misp_url = MISP_URL
     sync.session = misp
     monkeypatch.setattr(sync, "check_services_available", lambda: (True, "ok"))
-    monkeypatch.setattr(sync, "connect", lambda: True)
-    monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: [index_row(201)])
+    monkeypatch.setattr(sync, "connect", sync.neo4j.ensure_sectors)
+    monkeypatch.setattr(sync, "fetch_edgeguard_events", lambda since=None, sector=None: [index_row(event)])
     try:
         assert sync.run(incremental=False) is True, sync._last_sync_failure_reason
     finally:
@@ -328,6 +329,26 @@ def test_t6_12_a_second_full_run_leaves_the_same_graph(synced, raw_driver, monke
         changed = {k for k in set(props) | set(again[key]) if props.get(k) != again[key].get(k)}
         assert changed <= {"updated_at", "links_write_id"}, (key, changed)
     assert misp.events == synced["before"]
+
+
+def test_the_first_sync_of_an_empty_graph_links_an_otx_report_to_its_stated_sectors(synced, raw_driver, monkeypatch):
+    """2026-12-24: the report phase runs before the first compile, and a report link only matches its ``Sector``: the
+    nodes are there from the connect on. Event 302 (recorded): one of its two pulses states industries."""
+    _clean(raw_driver)
+    sync = _run(raw_driver, monkeypatch, ReportMisp({"302": view_event(302)}), event=302)
+    assert sync.stats["report_errors"] == 0
+    rows = _read(
+        raw_driver,
+        "MATCH (r:ThreatReport)-[e:STATES_TARGETED_SECTOR]->(t:Sector) RETURN r.record_ref AS ref, t.name AS sector",
+    )
+    pulse = "alienvault_otx:6b0570fe5ce90c0db1b3cf42"
+    assert sorted((r["ref"], r["sector"]) for r in rows) == [(pulse, "energy"), (pulse, "finance")]
+    assert sync.stats["report_members_unresolved"]["alienvault_otx"].get("sectors", 0) == 0
+    sectors = _read(raw_driver, "MATCH (t:Sector) RETURN t.name AS name, t.uuid AS uuid, t.edgeguard_managed AS own")
+    names = ("energy", "finance", "healthcare")
+    assert sorted((r["name"], r["uuid"], r["own"]) for r in sectors) == [
+        (z, compute_node_uuid("Sector", {"name": z}), True) for z in names
+    ]
 
 
 # --------------------------------------------------------------------------- §3.2 / C10: an amber advisory end to end

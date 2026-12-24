@@ -561,11 +561,11 @@ def test_an_item_a_white_and_an_amber_pulse_list_carries_no_copy(caplog, amber_f
 
 @pytest.mark.parametrize("level", ["amber", "white"])
 @pytest.mark.parametrize("relation_tag", ['misp-galaxy:malware="TrickMo"', "sector:finance", "exploits:CVE-2024-0001"])
-def test_the_link_rows_of_a_pulse_twin_take_its_level_on_the_real_parse_path(caplog, level, relation_tag):
+def test_the_records_and_facts_of_a_pulse_twin_take_its_level_on_the_real_parse_path(caplog, level, relation_tag):
     """2026-11-29 (``link_tlp``, build spec L1-4): the shape pulse at amber (its twin, the block's TLP set) and at white,
-    from the collector through ``MISPWriter`` to the sync. Its report-scoped rows are R at the pulse's level, from the
-    items' levels after the copy gate (the event carries no ``tlp:`` tag and no report row was read). An attribute that
-    carries a relation tag someone added in MISP gives a per-item R row or fact, at the same level."""
+    from the collector through ``MISPWriter`` to the sync. The record on each item's edge, which the link compiler reads,
+    is at the pulse's level and cites the pulse (the event carries no ``tlp:`` tag). An attribute that carries a relation
+    tag someone added in MISP gives an R fact at the same level."""
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     misp = _Misp()
@@ -578,18 +578,14 @@ def test_the_link_rows_of_a_pulse_twin_take_its_level_on_the_real_parse_path(cap
         item, _rows = sync.parse_attribute({**attribute, "uuid": f"00000000-0000-4000-8000-{n:012d}"}, EVENT)
         if item is not None:
             items.append(item)
-    cross = sync._build_cross_item_relationships(items, event_tags=[])
-    assert cross and {(r["kind"], r["tlp"]) for r in cross} == {("R", level)}
+    records = [r for item in items for r in item["records"]]
+    assert records and {(r["l"], tuple(r["r"])) for r in records} == {(level, (f"{SOURCE}:{SHAPE_PULSE}",))}
     attribute = dict(_indicators_in(misp)[0])
     attribute["Tag"] = list(attribute["Tag"]) + [{"name": relation_tag}]
     item, rows = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
-    named = {"misp-galaxy:malware": "Malware", "exploits": "Vulnerability"}.get(
-        relation_tag.split("=")[0].split(":CVE")[0]
-    )
-    if named:
-        # An indicator's malware tag and (2026-12-23) its CVE tag are facts only: the link compiler writes the links
-        assert rows == []
-        rows = [{"kind": f["q"], "tlp": f["l"], "source_refs": f["r"]} for f in item["facts"] if f["to"] == named]
-    assert rows and {(r["kind"], r["tlp"], tuple(r["source_refs"])) for r in rows} == {
-        ("R", level, (f"{SOURCE}:{SHAPE_PULSE}",))
-    }
+    ends = {"misp-galaxy:malware": "Malware", "exploits": "Vulnerability", "sector": "Sector"}
+    named = ends[relation_tag.split("=")[0].split(":CVE")[0].split(":finance")[0]]
+    # An indicator's malware, CVE and sector tags are facts only (2026-12-23): the link compiler writes the links
+    assert rows == []
+    stated = {(f["q"], f["l"], tuple(f["r"])) for f in item["facts"] if f["to"] == named}
+    assert stated == {("R", level, (f"{SOURCE}:{SHAPE_PULSE}",))}

@@ -652,7 +652,6 @@ def test_an_incomplete_event_fetched_again_on_retry_is_counted_once(monkeypatch,
 
     monkeypatch.setattr(sync, "sync_to_neo4j", sync_to_neo4j)
     monkeypatch.setattr(sync, "_create_relationships", lambda *_a, **_k: 0)
-    monkeypatch.setattr(sync, "_write_cross_item_relationships", lambda *_a, **_k: 0)
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
         assert sync.run(incremental=False) is True
     assert writes == [len(_NVD_138), len(_NVD_138)]

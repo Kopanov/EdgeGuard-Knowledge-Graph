@@ -72,43 +72,6 @@ def _link(src: str, step: str, after: int = 0) -> int:
     return after + m.start() if m else -1
 
 
-def _string_literal_value(src_path: Path, var_name: str) -> str:
-    """Return the concatenated string value of a top-level or nested ``var = (...)``
-    assignment in ``src_path``. Walks the AST so reformatting / line-wrapping
-    doesn't break the lookup.
-
-    Build_relationships.py uses the pattern::
-
-        _q3a_inner = (
-            "WITH $i AS i ..."
-            "MERGE (i)-[r:EXPLOITS]->(v) "
-            ...
-        )
-
-    which the AST normalises into a Constant or a JoinedStr / BinOp tree.
-    ast.unparse + a literal_eval-style probe is robust across Python 3.12+
-    versions and across reformat decisions.
-    """
-    tree = ast.parse(src_path.read_text())
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign):
-            continue
-        for tgt in node.targets:
-            if isinstance(tgt, ast.Name) and tgt.id == var_name:
-                # Try literal evaluation first (works for pure string concat).
-                try:
-                    return str(ast.literal_eval(node.value))
-                except (ValueError, SyntaxError):
-                    # 2026-10 (relationship provenance): the build_relationships queries are
-                    # assembled from shared fragments — evaluate them (the text that runs).
-                    if src_path.name == "build_relationships.py":
-                        from build_rel_queries import assigned_query
-
-                        return assigned_query(var_name)
-                    return ast.unparse(node.value)
-    raise AssertionError(f"variable {var_name!r} not found in {src_path}")
-
-
 # ===========================================================================
 # Section 1 — static text pins on each fixed query in build_relationships.py
 # ===========================================================================
@@ -152,26 +115,17 @@ class TestBuildRelationshipsHasMispEventIdsSetClause:
         assert "eid IN i.misp_event_ids" not in text, "no event-id co-occurrence join may remain"
         assert "_compile_kinds_step(client, link_levels, stats)" in text, "the link compiler's step must exist"
 
-    def test_q7a_targets_propagates_indicator_events(self):
-        body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q7a_inner")
-        assert "r.misp_event_ids" in body, "Q7a must SET r.misp_event_ids (PR-N26)"
-        assert "[(i)-[_sf:SOURCED_FROM]->(_src:Source)" in body and "ev: CASE WHEN _sf.misp_event_ids" in body, (
-            "events come from the subject's per-source SOURCED_FROM edges (2026-10 relationship provenance)"
-        )
-        # 2026-10-16 (sector evidence): only the SOURCED_FROM edges whose zones give the sector
-        assert "reduce(_a = [], _x IN _st | _a + _x.ev)" in body
-        assert "apoc.coll.toSet" in body
+    def test_the_sector_links_carry_the_events_of_their_records(self):
+        """Q7a to Q7d are the link compiler's K17-K19, K21 and K22 (2026-12-23): each assertion carries the events of its
+        record, and the compiled write sets ``misp_event_ids`` from them."""
+        import link_compiler as lc
+        import link_tlp
 
-    def test_q7b_affects_propagates_vulnerability_events(self):
-        body = _string_literal_value(_BUILD_RELATIONSHIPS, "_q7b_inner")
-        assert "r.misp_event_ids" in body, "Q7b must SET r.misp_event_ids (PR-N26)"
-        # Q7b uses ``v`` for the Vulnerability/CVE node, not ``i``.
-        assert "[(v)-[_sf:SOURCED_FROM]->(_src:Source)" in body and "ev: CASE WHEN _sf.misp_event_ids" in body, (
-            "events come from the subject's per-source SOURCED_FROM edges (2026-10 relationship provenance)"
-        )
-        # 2026-10-16 (sector evidence): only the SOURCED_FROM edges whose zones give the sector
-        assert "reduce(_a = [], _x IN _st | _a + _x.ev)" in body
-        assert "apoc.coll.toSet" in body
+        kinds = [kind for kind in link_tlp.COMPILED_KINDS if kind[2] == "Sector"]
+        assert len(kinds) == 5
+        for spec in map(lc.get_kind, kinds):
+            assert spec.generators and all("events: " in g.body for g in spec.generators), spec.label
+            assert "misp_event_ids" in lc.compile_statement(spec), spec.label
 
     def test_q9_indicates_family_propagates_indicator_events(self):
         """Since 2026-12-19 (S2c) Q9 is the link compiler's g9 (K6): each assertion carries the events of its record
@@ -219,7 +173,7 @@ class TestNoNewQueryForgetsToWireMispEventIds:
                 try:
                     body = str(ast.literal_eval(node.value))
                 except (ValueError, SyntaxError):
-                    # 2026-10: evaluate the assembled query (see _string_literal_value).
+                    # 2026-10: evaluate the assembled query (see build_rel_queries).
                     body = eval(compile(ast.Expression(node.value), str(_BUILD_RELATIONSHIPS), "eval"), _br_namespace())  # noqa: S307
 
                 # Does this query MERGE one of the affected edge types?

@@ -112,30 +112,16 @@ def sent(monkeypatch):
 # --------------------------------------------------------------------------- the levels map in every step
 
 
-class TestEveryStepGetsTheLevelsMap:
-    def test_every_step_gets_link_levels(self, monkeypatch):
+class TestTheLevelsMapReachesTheCompiler:
+    def test_step_2d_gets_the_levels_and_no_other_step_sends_a_statement(self, monkeypatch):
+        """2026-12-23: the links of every step are the link compiler's; it reads the revoked-id map, the families and the
+        pair table itself (``LinkKind.read_params``)."""
         levels = link_tlp.LinkLevels({"alienvault_otx:a1": "amber"}, {"alienvault_otx": ["alienvault_otx:gone"]}, ())
+        seen: List[Any] = []
+        monkeypatch.setattr(br, "_compile_kinds_step", lambda client, given, stats: seen.append(given) or 0)
         ok, statements = _run_build(monkeypatch, _Client(levels))
-        assert ok is True
-        # 4; steps 1, 1b, 2b-3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's, which passes the map itself
-        assert len(statements) == 4
-        for s in statements:
-            assert s["params"] is not None, s["label"]
-            assert s["params"]["link_levels"] == {"alienvault_otx:a1": "amber", "alienvault_otx:gone": "amber"}, s[
-                "label"
-            ]
-
-    def test_the_other_params_stay(self, monkeypatch):
-        ok, statements = _run_build(monkeypatch, _Client())
-        by = {s["label"]: s["params"] for s in statements}
-        # 2026-12-23: every technique link is the link compiler's, which reads the revoked-id map itself where a list names
-        # the techniques (``read_params`` of K13, K15 and K16)
-        assert not [label for label in by if "Technique" in label]
-        assert not [label for label, p in by.items() if "revoked" in p]
-        # 2026-12-19 (S2c): the family and pair parameters of steps 9, 9b and 2d are the link compiler's K5 and K6
-        # per-run values (``link_kinds.read_k5_params``, ``read_k6_params``)
-        assert not {"Indicator → Malware (same pulse)", "Indicator → Malware (family match)"} & set(by)
-        assert "Malware → ThreatActor (same pulse)" not in by
+        assert ok is True and statements == []
+        assert seen == [levels]
 
 
 # --------------------------------------------------------------------------- L2-T3: order and a failed levels read
@@ -148,10 +134,7 @@ NUMBERED = [
     "2d",
     "3a",  # 2026-12-23: one line for 3a and 3b, compiled in step 2d
     "5",  # 2026-12-23: one line for 5, 5b, 6 and 6b, compiled in step 2d
-    "7a",
-    "7b",
-    "7c",
-    "7d",
+    "7a",  # 2026-12-23: one line for 7a to 7d, compiled in step 2d
     "8",
     "9",  # 2026-12-19 (S2c): one line for 9 and 9b, both compiled in step 2d
     "10",
@@ -166,10 +149,7 @@ class TestTheOrder:
         events = client.events
         assert events[0] == ("levels", "")
         assert sum(1 for e in events if e[0] == "levels") == 1
-        steps = [e[1] for e in events if e[0] == "step"]
-        assert steps[0].startswith("Indicator"), steps[0]  # step 7a, the first the build still sends itself
-        for s in statements:
-            assert "EMPLOYS_TECHNIQUE" not in s["inner"] and "IMPLEMENTS_TECHNIQUE" not in s["inner"], s["label"]
+        assert statements == []
         source = inspect.getsource(br)
         for gone in ("[OTX-TECHNIQUE-LINKS]", "_removal_outer", "_reported_technique_summary", "otx_node_covered"):
             assert gone not in source, gone

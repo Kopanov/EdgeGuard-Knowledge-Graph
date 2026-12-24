@@ -1,21 +1,11 @@
-"""Sector evidence on a real Neo4j with APOC (2026-10-16).
+"""Sector evidence on a real Neo4j with APOC, from the MISP attribute to the link (2026-10-16).
 
-``build_relationships`` steps 7a-7d link a node to the Sector of each of its zones. Until 2026-10-16 every
-such link named every feed of the node and was reset to ``zone_classification`` at 0.5 on every run: on the
-graph of 2026-10-16, 2,639 of 6,506 AFFECTS links named a feed that never gave their sector (an NVD energy
-guess on a CVE whose CISA advisory named no tracked sector carried ``cisa_ics``), and the 4,126 sectors
-CISA's ICS advisories state looked like keyword guesses. Now each link names only the feeds whose
-``SOURCED_FROM`` zones give its sector, and its label and confidence follow the table of
-``sector_evidence``. What the per-sector selection, the ``reduce`` over the stating feeds, the map lookups
-by parameter and APOC's ``combine`` do cannot be shown with a mocked session, so this module runs the real
-writers (MISPWriter attribute → sync item → ``merge_cve`` and the sync's relationship rows) and the
-statements of steps 7b / 7c through ``_safe_run_batched`` and ``apoc.periodic.iterate``, as production runs
-them, and reads the links afterwards.
-
-Since 2026-10-18 an OTX report's own industries are a statement too (``otx_industries``, 0.6, TARGETS only):
-the OTX indicator, family and adversary go through the same writers and steps 7a / 7c / 7d, a statement and
-an inference of one link keep the statement whichever is written last, a full sync relabels a link written
-before, AFFECTS from an OTX record stays an inference, and the alias merge keeps the statement.
+A link to a Sector names only the feeds whose records give its sector, and its label and confidence follow the table of
+``sector_evidence``: a sector CISA's ICS advisory states is ``advisory_sector`` at 0.9 on AFFECTS, one an OTX pulse's own
+industries state ``otx_industries`` at 0.6 on TARGETS, every other one ``zone_classification`` at 0.5. This module runs
+the real writers (MISPWriter attribute, sync item, the node's merge) and compiles the kind (2026-12-23, ``link_kinds``
+K17, K18, K19 and K22), as the sync's settle and the build do, and reads the links afterwards. The kinds themselves are
+compared with a Python model in ``tests/test_link_kinds_sectors_neo4j.py``.
 
 Same guards as ``tests/test_actor_alias_merge_neo4j.py``: runs only with ``EDGEGUARD_IT_NEO4J_URI``, writes
 only nodes labelled ``EdgeGuardIT`` (every node a writer MERGEs exists beforehand with the label), refuses
@@ -41,6 +31,7 @@ for _p in (TESTS.parent / "src", TESTS):
 
 from test_actor_alias_merge_neo4j import LABEL, URI, open_test_database  # noqa: E402  (same guards)
 from test_cisa_ics_collector import SAMPLE_ADVISORY  # noqa: E402  (the real CSAF 2.0 shape)
+from test_link_kinds_neo4j import compile_  # noqa: E402
 from test_otx_industries_sector_label import (  # noqa: E402
     PULSE_REF,
     SECOND_REF,
@@ -52,9 +43,9 @@ from test_otx_industries_sector_label import (  # noqa: E402
 )
 from test_otx_industries_sector_label import otx_items as _otx_items  # noqa: E402
 
-import build_relationships  # noqa: E402
 import collectors.cisa_ics_collector as ics  # noqa: E402
 import enrichment_jobs  # noqa: E402
+import link_kinds  # noqa: E402
 import neo4j_client  # noqa: E402
 from collectors.misp_writer import MISPWriter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync  # noqa: E402
@@ -132,42 +123,18 @@ def _nvd_item(cve_id: str, zone: List[str]) -> Dict[str, Any]:
 
 def _sync(client, item: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
     """One collector item through MISP and the sync, as production writes it: MISPWriter's attribute, the
-    sync's item, the CVE node with its SOURCED_FROM edge, and the sync's AFFECTS rows."""
+    sync's item and the CVE node with its SOURCED_FROM edge."""
     attribute = MISPWriter.__new__(MISPWriter).create_vulnerability_attribute(item)
     attribute["uuid"] = str(uuid.uuid5(uuid.NAMESPACE_URL, f"edgeguard-it:{item['cve_id']}:{item['tag']}"))
     syncer = MISPToNeo4jSync(neo4j_client=client)
     parsed, _ = syncer.parse_attribute(attribute, event)
     assert parsed is not None
     assert client.merge_cve(parsed, source_id=parsed["tag"])
-    rows = [r for r in syncer._build_cross_item_relationships([parsed]) if r["rel_type"] == "AFFECTS"]
-    if rows:
-        client.create_misp_relationships_batch(rows, source_id=parsed["tag"])
     return parsed
 
 
-def _step(client, statements, stat_key: str) -> Dict[str, Any]:
-    stats: Dict[str, Any] = {}
-    ok = build_relationships._safe_run_batched(
-        client,
-        stat_key,
-        statements.outer,
-        statements.inner,
-        stats,
-        stat_key,
-        skip_query=statements.skip,
-        params=statements.params,
-    )
-    assert ok, f"{stat_key} failed"
-    return stats
-
-
-def _q7b(client) -> None:
-    _step(client, build_relationships._Q7B_STATEMENTS, "vuln_affects_sector")
-
-
-def _skipped(client, statements) -> int:
-    rows = client.run(statements.skip, statements.params)
-    return rows[0]["c"]
+def _compile_affects(client) -> None:
+    compile_(client, link_kinds.K22)
 
 
 def _links(driver, cve_id: str, rel: str = "AFFECTS") -> Dict[str, Dict[str, Any]]:
@@ -202,13 +169,13 @@ def _sourced_from(driver, cve_id: str) -> Dict[str, Dict[str, Optional[List[str]
     return {r["source"]: {"zones": r["zones"], "stated": r["stated"]} for r in rows}
 
 
-# ================================================================ the writers and step 7b
+# ================================================================ the writers and the compiler
 class TestCisaStatementsAndInferences:
     def test_a_sector_only_cisa_states_is_advisory_sector(self, client, raw_driver):
         _cve_node(raw_driver, "CVE-2026-32645")
         _sync(client, _cisa_item("CVE-2026-32645", ["energy"]), CISA_EVENT)
         assert _sourced_from(raw_driver, "CVE-2026-32645") == {"cisa_ics": {"zones": ["energy"], "stated": ["energy"]}}
-        _q7b(client)
+        _compile_affects(client)
         assert _links(raw_driver, "CVE-2026-32645") == {
             "energy": {
                 "label": "advisory_sector",
@@ -228,7 +195,7 @@ class TestCisaStatementsAndInferences:
         ]
         for item, event in writes if cisa_first else reversed(writes):
             _sync(client, item, event)
-        _q7b(client)
+        _compile_affects(client)
         assert _links(raw_driver, "CVE-2026-0002") == {
             "energy": {
                 "label": "advisory_sector",
@@ -249,7 +216,7 @@ class TestCisaStatementsAndInferences:
             "cisa_ics": {"zones": ["global"], "stated": None},
             "nvd": {"zones": ["energy"], "stated": None},
         }
-        _q7b(client)
+        _compile_affects(client)
         assert _links(raw_driver, "CVE-2025-7639") == {
             "energy": {
                 "label": "zone_classification",
@@ -262,7 +229,7 @@ class TestCisaStatementsAndInferences:
 
     def test_each_sector_cites_only_the_advisories_that_name_it(self, client, raw_driver):
         """CVE-2026-32645 as two advisories name it: ICSA-26-281-01 for Energy, ICSMA-26-283-01 for
-        Healthcare. The node is named by both; each sector link (sync row and step 7b) cites only the
+        Healthcare. The node is named by both; each sector link cites only the
         advisory whose sector note names the sector, so its STIX reference leads to that advisory."""
         _cve_node(raw_driver, "CVE-2026-32645")
         item = ics.merge_items_per_cve(
@@ -276,10 +243,8 @@ class TestCisaStatementsAndInferences:
             "energy|cisa_ics:ICSA-26-281-01",
             "healthcare|cisa_ics:ICSMA-26-283-01",
         ]
-        synced = _links(raw_driver, "CVE-2026-32645")
-        _q7b(client)
+        _compile_affects(client)
         built = _links(raw_driver, "CVE-2026-32645")
-        assert built == synced
         assert {s: (v["label"], v["refs"]) for s, v in built.items()} == {
             "energy": ("advisory_sector", ["cisa_ics:ICSA-26-281-01"]),
             "healthcare": ("advisory_sector", ["cisa_ics:ICSMA-26-283-01"]),
@@ -289,9 +254,9 @@ class TestCisaStatementsAndInferences:
         _cve_node(raw_driver, "CVE-2026-0002")
         _sync(client, _cisa_item("CVE-2026-0002", ["energy", "healthcare"]), CISA_EVENT)
         _sync(client, _nvd_item("CVE-2026-0002", ["energy", "finance"]), NVD_EVENT)
-        _q7b(client)
+        _compile_affects(client)
         first = _links(raw_driver, "CVE-2026-0002")
-        _q7b(client)
+        _compile_affects(client)
         assert _links(raw_driver, "CVE-2026-0002") == first
         assert {s: (v["label"], v["sources"]) for s, v in first.items()} == {
             "energy": ("advisory_sector", ["cisa_ics", "nvd"]),
@@ -300,52 +265,34 @@ class TestCisaStatementsAndInferences:
         }
 
 
-# ================================================================ the legacy rule and stored links
+# ================================================================ edges without records and stored links
 def _graph(driver, cypher: str) -> None:
     with driver.session() as session:
         session.run(cypher)
 
 
-class TestLegacyAndStoredLinks:
-    def test_an_edge_without_zones_gives_every_zone_of_the_node(self, client, raw_driver):
+class TestEdgesWithoutRecordsAndStoredLinks:
+    def test_a_sector_no_record_gave_is_not_linked(self, client, raw_driver):
+        """The node's own ``zone`` is not read: an edge that lists no zones gives no sector, and neither does a feed of
+        the node without an edge (an indicator known only from a partner's alert keeps its ``zone`` and has no link)."""
         _graph(
             raw_driver,
             f"""
             MATCH (nvd:Source {{source_id: 'nvd'}}), (kev:Source {{source_id: 'cisa_kev'}})
-            CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0001', uuid: 'u-1', source: ['nvd', 'cisa_kev'], zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'nvd', misp_event_ids: ['5']}}]->(nvd)
-            CREATE (c)-[:SOURCED_FROM {{source: 'cisa_kev', misp_event_ids: ['6']}}]->(kev)
+            CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0002', uuid: 'u-2', source: ['nvd', 'cisa_kev', 'misp'],
+                    zone: ['energy', 'finance', 'healthcare']}})
+            CREATE (c)-[:SOURCED_FROM {{zones: ['finance'], tlp: 'white', misp_event_ids: ['5']}}]->(nvd)
+            CREATE (c)-[:SOURCED_FROM {{tlp: 'white', misp_event_ids: ['6']}}]->(kev)
             """,
         )
-        _q7b(client)
-        assert _links(raw_driver, "CVE-2024-0001") == {
-            "energy": {
-                "label": "zone_classification",
-                "confidence": 0.5,
-                "sources": ["cisa_kev", "nvd"],
-                "refs": [],
-                "events": ["5", "6"],
-            }
-        }
-
-    def test_a_feed_without_a_sourced_from_edge_counts_for_every_zone(self, client, raw_driver):
-        _graph(
-            raw_driver,
-            f"""
-            MATCH (nvd:Source {{source_id: 'nvd'}})
-            CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0002', uuid: 'u-2', source: ['nvd', 'misp'],
-                    zone: ['energy', 'finance']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'nvd', zones: ['finance'], misp_event_ids: ['5']}}]->(nvd)
-            """,
-        )
-        _q7b(client)
+        _compile_affects(client)
         links = _links(raw_driver, "CVE-2024-0002")
-        assert {s: v["sources"] for s, v in links.items()} == {"energy": ["misp"], "finance": ["misp", "nvd"]}
+        assert {s: (v["sources"], v["events"]) for s, v in links.items()} == {"finance": (["nvd"], ["5"])}
 
     @pytest.mark.parametrize(
         "stated_refs, expected",
         [
-            # an edge written before 2026-10-16 records no reference per sector: every link cites all
+            # an edge that records no reference per sector: every link cites all
             (None, {"energy": ["cisa_ics:A", "cisa_ics:B"], "healthcare": ["cisa_ics:A", "cisa_ics:B"]}),
             (["energy|cisa_ics:A", "healthcare|cisa_ics:B"], {"energy": ["cisa_ics:A"], "healthcare": ["cisa_ics:B"]}),
             # a sector without a recorded reference cites all of the edge's references
@@ -360,7 +307,8 @@ class TestLegacyAndStoredLinks:
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0005', uuid: 'u-5', source: ['cisa_ics'],
                     zone: ['energy', 'healthcare']}})
             CREATE (c)-[:SOURCED_FROM {{source: 'cisa_ics', zones: ['energy', 'healthcare'],
-                    stated_zones: ['energy', 'healthcare'], source_refs: ['cisa_ics:A', 'cisa_ics:B']}}]->(src)
+                    stated_zones: ['energy', 'healthcare'], tlp: 'white',
+                    source_refs: ['cisa_ics:A', 'cisa_ics:B']}}]->(src)
             """,
         )
         if stated_refs is not None:
@@ -369,51 +317,43 @@ class TestLegacyAndStoredLinks:
                     "MATCH (:CVE {cve_id: 'CVE-2024-0005'})-[sf:SOURCED_FROM]->() SET sf.stated_refs = $refs",
                     refs=stated_refs,
                 )
-        _q7b(client)
+        _compile_affects(client)
         assert {s: v["refs"] for s, v in _links(raw_driver, "CVE-2024-0005").items()} == expected
-
-    def test_a_node_sector_no_feed_gave_is_counted_not_linked(self, client, raw_driver):
-        _graph(
-            raw_driver,
-            f"""
-            MATCH (nvd:Source {{source_id: 'nvd'}})
-            CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0003', uuid: 'u-3', source: ['nvd'], zone: ['energy', 'healthcare']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'nvd', zones: ['energy']}}]->(nvd)
-            """,
-        )
-        assert _skipped(client, build_relationships._Q7B_STATEMENTS) == 1
-        _q7b(client)
-        assert set(_links(raw_driver, "CVE-2024-0003")) == {"energy"}
 
     @pytest.mark.parametrize(
         "stored, expected",
         [
-            # the old graph: an inference at 1.0 comes back to the table's 0.5
-            ({"match_type": "zone_classification", "confidence_score": 1.0}, ("zone_classification", 0.5)),
-            # a link CISA stated, read with an edge written before stated_zones: the stronger label stays
-            ({"match_type": "advisory_sector", "confidence_score": 0.9}, ("advisory_sector", 0.9)),
-            # a label outside the table (a curated claim) is kept with its confidence
-            ({"match_type": "coreideas_curated", "confidence_score": 0.85}, ("coreideas_curated", 0.85)),
-            # a link written before every edge stated its evidence takes the computed label
-            ({}, ("zone_classification", 0.5)),
+            # EdgeGuard's own link is written from its records, whatever it held
+            (
+                {"match_type": "zone_classification", "confidence_score": 1.0, "edgeguard_managed": True},
+                ("zone_classification", 0.5, ["cisa_ics"]),
+            ),
+            (
+                {"match_type": "advisory_sector", "confidence_score": 0.9, "edgeguard_managed": True},
+                ("zone_classification", 0.5, ["cisa_ics"]),
+            ),
+            # a partner's link is left as it is
+            (
+                {"match_type": "partner_claim", "confidence_score": 0.85},
+                ("partner_claim", 0.85, ["partner"]),
+            ),
         ],
     )
-    def test_a_stored_link_keeps_or_takes_the_label(self, client, raw_driver, stored, expected):
+    def test_a_stored_link_is_rewritten_unless_it_is_a_partner_s(self, client, raw_driver, stored, expected):
         _graph(
             raw_driver,
             f"""
             MATCH (src:Source {{source_id: 'cisa_ics'}}), (s:Sector {{name: 'energy'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2024-0004', uuid: 'u-4', source: ['cisa_ics'], zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'cisa_ics'}}]->(src)
-            CREATE (c)-[:AFFECTS {{sources: ['coreideas']}}]->(s)
+            CREATE (c)-[:SOURCED_FROM {{zones: ['energy'], tlp: 'white'}}]->(src)
+            CREATE (c)-[:AFFECTS {{sources: ['partner']}}]->(s)
             """,
         )
         with raw_driver.session() as session:
             session.run("MATCH (:CVE {cve_id: 'CVE-2024-0004'})-[r:AFFECTS]->() SET r += $props", props=stored)
-        _q7b(client)
+        _compile_affects(client)
         link = _links(raw_driver, "CVE-2024-0004")["energy"]
-        assert (link["label"], link["confidence"]) == expected
-        assert link["sources"] == ["cisa_ics", "coreideas"], "provenance accumulates; no feed erases another's"
+        assert (link["label"], link["confidence"], link["sources"]) == expected
 
 
 # ================================================================ TARGETS and the alias merge
@@ -426,10 +366,11 @@ class TestActorTargetsAndTheAliasMerge:
             zone: ['energy', 'finance']}})
     CREATE (d:ThreatActor:{LABEL} {{name: 'conti team', uuid: 'u-team', source: ['alienvault_otx'],
             zone: $team_zones}})
-    CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['finance'], source_refs: ['alienvault_otx:p1'],
+    CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['finance'], source_refs: ['alienvault_otx:p1'], tlp: 'white',
             stated_refs: ['finance|alienvault_otx:p1']}}]->(otx)
-    CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], source_refs: ['mitre_attck:G0102']}}]->(mitre)
-    CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: $team_zones, source_refs: ['alienvault_otx:p2'],
+    CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], tlp: 'white',
+            source_refs: ['mitre_attck:G0102']}}]->(mitre)
+    CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: $team_zones, source_refs: ['alienvault_otx:p2'], tlp: 'white',
             stated_refs: [z IN $team_zones | z + '|alienvault_otx:p2']}}]->(otx)
     """
 
@@ -444,7 +385,7 @@ class TestActorTargetsAndTheAliasMerge:
     def test_each_sector_names_only_its_feed(self, client, raw_driver):
         with raw_driver.session() as session:
             session.run(self.FIXTURE, team_zones=["healthcare"])
-        _step(client, build_relationships._Q7C_STATEMENTS, "actor_targets_sector")
+        compile_(client, link_kinds.K18)
         assert self._actor_links(raw_driver) == {
             "energy": ("zone_classification", ["mitre_attck"]),
             "finance": ("zone_classification", ["alienvault_otx"]),
@@ -484,7 +425,7 @@ class TestActorTargetsAndTheAliasMerge:
         # which record gave which sector survives the fold, as a sorted list
         assert edge["refs_type"].startswith("LIST")
         assert edge["stated_refs"] == sorted({"finance|alienvault_otx:p1", f"{team_zones[0]}|alienvault_otx:p2"})
-        _step(client, build_relationships._Q7C_STATEMENTS, "actor_targets_sector")
+        compile_(client, link_kinds.K18)
         links = self._actor_links(raw_driver)
         for zone in expected:
             assert "alienvault_otx" in links[zone][1]
@@ -509,8 +450,7 @@ def _otx_nodes(driver) -> None:
 
 def _sync_otx(client, pulse: Dict[str, Any], kinds=("indicator",), *more_pulses: Dict[str, Any]) -> None:
     """The collector's items of ``pulse`` (and ``more_pulses``, the same run) of the given kinds through
-    MISPWriter and the sync, as production writes them: the node with its SOURCED_FROM edge and the sync's
-    sector rows."""
+    MISPWriter and the sync, as production writes them: the node with its SOURCED_FROM edge."""
     syncer = MISPToNeo4jSync(neo4j_client=client)
     for item in _otx_items(pulse, *more_pulses):
         kind = _kind(item)
@@ -524,9 +464,6 @@ def _sync_otx(client, pulse: Dict[str, Any], kinds=("indicator",), *more_pulses:
             assert client.merge_malware(parsed, source_id="alienvault_otx")
         elif kind == "actor":
             assert client.merge_actor(parsed, source_id="alienvault_otx")
-        rows = [r for r in syncer._build_cross_item_relationships([parsed]) if r["to_type"] == "Sector"]
-        if rows:
-            client.create_misp_relationships_batch(rows, source_id="alienvault_otx")
 
 
 def _sync_threatfox(client) -> None:
@@ -548,8 +485,6 @@ def _sync_threatfox(client) -> None:
     parsed, _ = syncer.parse_attribute(attribute, TF_EVENT)
     assert parsed is not None and parsed["tag"] == "threatfox"
     assert client.merge_indicators_batch([parsed], source_id="threatfox") == (1, 0)
-    rows = [r for r in syncer._build_cross_item_relationships([parsed]) if r["to_type"] == "Sector"]
-    client.create_misp_relationships_batch(rows, source_id="threatfox")
 
 
 def _targets(driver, node: str) -> Dict[str, Dict[str, Any]]:
@@ -578,8 +513,8 @@ _INFERRED = {"label": "zone_classification", "confidence": 0.5, "sources": ["ali
 
 class TestOtxIndustriesStatements:
     def test_an_indicator_link_is_the_pulses_statement_where_its_industries_name_the_sector(self, client, raw_driver):
-        """The pulse's industries name Energy, its text names hospitals: the sync writes TARGETS energy as
-        ``otx_industries`` and healthcare as ``zone_classification``, and step 7a computes the same."""
+        """The pulse's industries name Energy, its text names hospitals: TARGETS energy is
+        ``otx_industries`` and healthcare ``zone_classification``."""
         _otx_nodes(raw_driver)
         _sync_otx(client, _pulse())
         assert _otx_edge(raw_driver, _IOC_NODE) == {
@@ -587,16 +522,14 @@ class TestOtxIndustriesStatements:
             "stated": ["energy"],
             "stated_refs": [f"energy|{PULSE_REF}"],
         }
-        synced = _targets(raw_driver, _IOC_NODE)
-        assert synced == {"energy": _STATED, "healthcare": _INFERRED}
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
-        assert _targets(raw_driver, _IOC_NODE) == synced
+        compile_(client, link_kinds.K17)
+        assert _targets(raw_driver, _IOC_NODE) == {"energy": _STATED, "healthcare": _INFERRED}
 
     @pytest.mark.parametrize("industries", [[], ["Government"]])
     def test_a_pulse_that_states_no_tracked_sector_stays_an_inference(self, client, raw_driver, industries):
         _otx_nodes(raw_driver)
         _sync_otx(client, _pulse(industries=industries))
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
+        compile_(client, link_kinds.K17)
         assert _otx_edge(raw_driver, _IOC_NODE)["stated"] is None
         assert _targets(raw_driver, _IOC_NODE) == {"healthcare": _INFERRED}
 
@@ -606,43 +539,34 @@ class TestOtxIndustriesStatements:
         writes = [lambda: _sync_otx(client, _pulse()), lambda: _sync_threatfox(client)]
         for write in writes if otx_first else reversed(writes):
             write()
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
+        compile_(client, link_kinds.K17)
         energy = _targets(raw_driver, _IOC_NODE)["energy"]
         assert (energy["label"], energy["confidence"]) == ("otx_industries", 0.6)
         assert energy["sources"] == ["alienvault_otx", "threatfox"]
         assert PULSE_REF in energy["refs"] and "threatfox:1650000" in energy["refs"]
 
-    def test_a_full_sync_relabels_a_link_written_before(self, client, raw_driver):
-        """A graph synced before 2026-10-18: the OTX edge records no statement and the link is an inference.
-        Step 7a alone keeps it (nothing stated yet); reading the attribute again (a full sync) records the
-        statement, and the batched writer takes the row's label (0.6 reaches the stored 0.5)."""
+    def test_a_sync_that_records_the_statement_relabels_the_link(self, client, raw_driver):
+        """The OTX edge records no statement and the link is an inference; reading the attribute again records the
+        statement, and the next compile takes its label."""
+        _otx_nodes(raw_driver)
+        _sync_otx(client, _pulse(industries=[]))
         _graph(
             raw_driver,
-            f"""
-            MATCH (otx:Source {{source_id: 'alienvault_otx'}}), (s:Sector {{name: 'energy'}})
-            CREATE (i:Indicator:{LABEL} {{indicator_type: 'ipv4', value: '{IOC}', uuid: 'u-ioc',
-                    source: ['alienvault_otx'], zone: ['energy', 'healthcare']}})
-            CREATE (i)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy', 'healthcare'],
-                    source_refs: ['{PULSE_REF}'], misp_event_ids: ['134']}}]->(otx)
-            CREATE (i)-[:TARGETS {{match_type: 'zone_classification', confidence_score: 0.5,
-                    sources: ['alienvault_otx'], source_refs: ['{PULSE_REF}'], misp_event_ids: ['134'],
-                    edgeguard_managed: true}}]->(s)
-            """,
+            "MATCH (:Indicator)-[sf:SOURCED_FROM]->() SET sf.zones = ['energy', 'healthcare'], "
+            "sf.tlp = 'white', sf.record_tlps = null",
         )
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
+        compile_(client, link_kinds.K17)
         assert _targets(raw_driver, _IOC_NODE)["energy"]["label"] == "zone_classification"
         _sync_otx(client, _pulse())
-        assert _targets(raw_driver, _IOC_NODE)["energy"] == _STATED
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
+        compile_(client, link_kinds.K17)
         assert _targets(raw_driver, _IOC_NODE) == {"energy": _STATED, "healthcare": _INFERRED}
 
     def test_family_and_adversary_links_follow_the_statement(self, client, raw_driver):
-        """Malware and ThreatActor link to a Sector in steps 7c / 7d only: from the OTX edge the writers
-        recorded with the industries that travelled in ``MITRE_USES_TECHNIQUES.ind``."""
+        """Malware and ThreatActor link to a Sector from the OTX record the writers stored with the industries that travelled in ``MITRE_USES_TECHNIQUES.ind``."""
         _otx_nodes(raw_driver)
         _sync_otx(client, _pulse(), kinds=("malware", "actor"))
-        _step(client, build_relationships._Q7C_STATEMENTS, "actor_targets_sector")
-        _step(client, build_relationships._Q7D_STATEMENTS, "malware_targets_sector")
+        compile_(client, link_kinds.K18)
+        compile_(client, link_kinds.K19)
         for node in ("(:Malware {name: 'examplelocker'})", "(:ThreatActor {name: 'dragonfly'})"):
             assert _otx_edge(raw_driver, node)["stated_refs"] == [f"energy|{PULSE_REF}"]
             assert _targets(raw_driver, node) == {"energy": _STATED, "healthcare": _INFERRED}, node
@@ -650,16 +574,15 @@ class TestOtxIndustriesStatements:
     def test_a_folded_pulses_statement_is_linked_whichever_pulse_came_first(self, client, raw_driver):
         """A pulse whose text names a power grid utility lists the IOC and the family first; the stating pulse
         (industries Energy) lists them later in the same run. The statement travels with the folded item, so
-        the OTX edges record it with the stating pulse and the sync's indicator row, step 7a and step 7d link
+        the OTX edges record it with the stating pulse and the indicator and the family link
         energy as ``otx_industries`` citing that pulse; the keyword pulse is cited only by an inferred sector."""
         _otx_nodes(raw_driver)
         _sync_otx(client, _second_pulse(), ("indicator", "malware"), _pulse())
         for node in (_IOC_NODE, "(:Malware {name: 'examplelocker'})"):
             edge = _otx_edge(raw_driver, node)
             assert edge["stated"] == ["energy"] and edge["stated_refs"] == [f"energy|{PULSE_REF}"], node
-        assert _targets(raw_driver, _IOC_NODE)["energy"] == _STATED
-        _step(client, build_relationships._Q7A_STATEMENTS, "indicator_targets_sector")
-        _step(client, build_relationships._Q7D_STATEMENTS, "malware_targets_sector")
+        compile_(client, link_kinds.K17)
+        compile_(client, link_kinds.K19)
         for node in (_IOC_NODE, "(:Malware {name: 'examplelocker'})"):
             assert _targets(raw_driver, node) == {"energy": _STATED}, node
         assert SECOND_REF not in _targets(raw_driver, _IOC_NODE)["energy"]["refs"]
@@ -673,18 +596,18 @@ class TestOtxIndustriesStatements:
             MATCH (otx:Source {{source_id: 'alienvault_otx'}})
             CREATE (c:CVE:{LABEL} {{cve_id: 'CVE-2026-11111', uuid: 'u-11111', source: ['alienvault_otx'],
                     zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'],
+            CREATE (c)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
                     stated_refs: ['energy|{PULSE_REF}'], source_refs: ['{PULSE_REF}']}}]->(otx)
             """,
         )
-        _q7b(client)
+        _compile_affects(client)
         link = _links(raw_driver, "CVE-2026-11111")["energy"]
         assert (link["label"], link["confidence"], link["refs"]) == ("zone_classification", 0.5, [PULSE_REF])
 
     def test_the_alias_merge_keeps_the_statement(self, client, raw_driver):
         """An OTX duplicate whose energy link is the pulse's statement folds into the canonical actor, whose
-        energy link is an ATT&CK inference: the collapsed link keeps ``otx_industries`` and the folded OTX edge
-        keeps the statement, so step 7c computes the same afterwards."""
+        energy link is an ATT&CK inference: the folded OTX edge keeps the statement, so the compiled link is
+        ``otx_industries``."""
         _graph(
             raw_driver,
             f"""
@@ -694,8 +617,9 @@ class TestOtxIndustriesStatements:
                     aliases: ['Energetic Bear']}})
             CREATE (d:ThreatActor:{LABEL} {{name: 'energetic bear', uuid: 'u-d', source: ['alienvault_otx'],
                     zone: ['energy']}})
-            CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], source_refs: ['mitre_attck:G0035']}}]->(mitre)
-            CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'],
+            CREATE (c)-[:SOURCED_FROM {{source: 'mitre_attck', zones: ['energy'], tlp: 'white',
+                    source_refs: ['mitre_attck:G0035']}}]->(mitre)
+            CREATE (d)-[:SOURCED_FROM {{source: 'alienvault_otx', zones: ['energy'], stated_zones: ['energy'], tlp: 'white',
                     stated_refs: ['energy|{PULSE_REF}'], source_refs: ['{PULSE_REF}']}}]->(otx)
             CREATE (c)-[:TARGETS {{match_type: 'zone_classification', confidence_score: 0.5, sources: ['mitre_attck'],
                     source_refs: ['mitre_attck:G0035'], edgeguard_managed: true}}]->(s)
@@ -721,9 +645,8 @@ class TestOtxIndustriesStatements:
             )
         assert results["merged"] == 1 and results["errors"] == 0
         node = "(:ThreatActor {name: 'dragonfly'})"
-        merged = _targets(raw_driver, node)["energy"]
-        assert (merged["label"], merged["confidence"]) == ("otx_industries", 0.6)
-        assert merged["sources"] == ["alienvault_otx", "mitre_attck"]
         assert _otx_edge(raw_driver, node)["stated"] == ["energy"]
-        _step(client, build_relationships._Q7C_STATEMENTS, "actor_targets_sector")
-        assert _targets(raw_driver, node)["energy"] == merged
+        compile_(client, link_kinds.K18)
+        link = _targets(raw_driver, node)["energy"]
+        assert (link["label"], link["confidence"]) == ("otx_industries", 0.6)
+        assert link["sources"] == ["alienvault_otx", "mitre_attck"]

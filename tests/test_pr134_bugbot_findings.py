@@ -149,21 +149,6 @@ class TestReportIdsRoundTripThroughMisp:
             "p1 is the kept pulse id and is not repeated"
         )
 
-    def test_cross_item_linking_pairs_on_every_report_id(self):
-        """2026-12-19 (S2c): the sync pairs nothing by report id any more; the link compiler's K6 joins the report
-        links of every pulse an item names (``report_ids`` reach the item's records)."""
-        syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
-        items = [
-            {"type": "malware", "name": "Emotet", "pulse_id": "p1", "report_ids": ["p2"], "misp_event_id": "7"},
-            {"indicator_type": "ipv4", "value": "1.1.1.1", "pulse_id": "p2", "misp_event_id": "7"},
-            {"indicator_type": "ipv4", "value": "2.2.2.2", "pulse_id": "p9", "misp_event_id": "7"},
-        ]
-        rels = syncer._build_cross_item_relationships(items)
-        pairs = {
-            (r["from_key"]["value"], r["to_key"]["name"], r["report_id"]) for r in rels if r["rel_type"] == "INDICATES"
-        }
-        assert pairs == set()
-
 
 # --------------------------------------------------------------------------- 2. evidence labels land
 def _capturing_client():
@@ -191,24 +176,6 @@ def _capturing_client():
 class TestBatchRowsCarryMatchType:
     _RELS = [
         {
-            "rel_type": "TARGETS",
-            "from_type": "Indicator",
-            "from_key": {"value": "1.1.1.1"},
-            "to_type": "Sector",
-            "to_key": {"name": "energy"},
-            "confidence": 0.5,
-            "match_type": "zone_classification",
-        },
-        {
-            "rel_type": "AFFECTS",
-            "from_type": "CVE",
-            "from_key": {"cve_id": "CVE-2026-0001"},
-            "to_type": "Sector",
-            "to_key": {"name": "finance"},
-            "confidence": 0.5,
-            "match_type": "zone_classification",
-        },
-        {
             "rel_type": "EMPLOYS_TECHNIQUE",
             "from_type": "Campaign",
             "from_key": {"name": "Op X"},
@@ -217,40 +184,19 @@ class TestBatchRowsCarryMatchType:
             "confidence": 0.7,
             "match_type": "misp_attribute_tag",
         },
-        # (No ATTRIBUTED_TO, INDICATES, EXPLOITS or report-scoped technique row: the link compiler writes those links)
+        # (No other row: the link compiler writes the other links)
     ]
 
     def test_every_row_of_every_type_carries_the_producers_match_type(self):
         client, captured = _capturing_client()
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
         rows = [r for _, batch in captured for r in batch]
-        # AFFECTS fans out to both the Vulnerability and the CVE start label, so 3 definitions
-        # become 4 rows; every one of them must carry the label.
-        assert len(rows) == 4, f"expected 3 rels → 4 rows, got {len(rows)}"
-        missing = [r for r in rows if not r.get("match_type")]
-        assert not missing, missing
-        labels = sorted({r["match_type"] for r in rows})
-        assert labels == ["misp_attribute_tag", "zone_classification"]
+        assert [r["match_type"] for r in rows] == ["misp_attribute_tag"]
 
     def test_set_clause_reads_the_row_label(self):
         client, captured = _capturing_client()
         client.create_misp_relationships_batch(self._RELS, source_id="misp")
+        assert captured
         for query, _ in captured:
             # 2026-11-29: the label item of the open-view rule reads the row's label.
             assert "THEN coalesce(row.match_type, _old_match_type) ELSE _old_match_type END" in query, query[:200]
-
-    def test_q7_label_edges_the_sync_created_without_a_label(self):
-        """2026-10-16: an edge the sync created first gets the label the step computes when it has none
-        (``ELSE _label``), keeps a stronger label of the table and any label outside it; the old
-        ``coalesce(r.match_type, "zone_classification")`` labelled every such edge an inference."""
-        import build_relationships as br
-
-        for name in ("_Q7A_STATEMENTS", "_Q7B_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"):
-            body = getattr(br, name).inner
-            assert (
-                "WHEN r.match_type IS NOT NULL AND NOT r.match_type IN keys($sector_confidence) THEN r.match_type"
-                in body
-            )
-            assert "THEN r.match_type ELSE _label END AS _kept SET r.match_type = _kept" in body
-            assert 'coalesce(r.match_type, "zone_classification")' not in body
-            assert "r.edgeguard_managed = true" in body

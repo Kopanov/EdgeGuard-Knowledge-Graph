@@ -307,12 +307,12 @@ without claiming STIX standards compatibility. Examples in the codebase:
 ### Labels that auto-CREATE inside other queries
 
 If your label is auto-CREATEd inside someone else's MERGE (e.g. `Sector`
-nodes are auto-created by `build_relationships.py` steps 7a-7d
-(`_sector_link_statements`) and by the sync's sector rows in
-`neo4j_client`), you need to either:
+nodes are auto-created by the link compiler,
+`link_compiler._sector_merge`; the sync also creates them when it
+connects, `Neo4jClient.ensure_sectors`), you need to either:
 
 1. Pre-compute a Python dict of `{key: uuid}` and embed as a Cypher CASE
-   expression literal (the `_SECTOR_UUIDS` pattern), OR
+   expression literal (the `link_compiler._sector_uuids` pattern), OR
 2. Pass the uuid as a Cypher parameter at every MERGE site.
 
 Don't try to `compute_node_uuid` inside Cypher — UUIDv5 is not available
@@ -390,10 +390,11 @@ the input shape already constrains the value space.
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `Sector` nodes of sector links are auto-created by the link compiler only.
 - 2026-11-28 — Changing a constraint's key: add the old shape to `OBSOLETE_CONSTRAINT_SHAPES`; never drop a live key by name.
 - 2026-11-28 — Shared labels: `Vulnerability` joins them; an old constraint whose name another system may reuse is dropped by shape (`src/constraint_shapes.py`).
 - 2026-11-28 — The checklist names 16 touchpoints (the report labels `ThreatReport` and `VulnerabilityAdvisory` showed nine more than the seven listed): the stats labels after `_ALLOWED_NODE_LABELS`, the per-source and per-zone counts, the CLI, health check and DAG quality-check lists, the never-aging list, the guard test and the acceptance lists; plus the removal of stale sector labels by a label that sets its own, and the delivery counts a label with one `SOURCED_FROM` edge per source record must stay out of.

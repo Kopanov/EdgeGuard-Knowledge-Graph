@@ -403,8 +403,11 @@ class TestTheStep:
             ok, client = run()
         assert ok is True
         revoked = [i for i, (q, _) in enumerate(client.calls) if "revoked_ids" in q]
-        first_link = next(i for i, (q, _) in enumerate(client.calls) if "apoc.periodic.iterate" in q)
-        assert len(revoked) == 8 and max(revoked) < first_link, "two statements per label, before step 1"
+        import build_relationships as br
+
+        node_lists = client.calls.index((br._node_list_count_query("Malware"), {"link_levels": {}}))
+        assert len(revoked) == 8 and max(revoked) < node_lists, "two statements per label, before step 1c"
+        assert caplog.text.index("[ATTACK-REVOKED-IDS] set") < caplog.text.index("[LINK] 1/20 ")
         sets = [p for q, p in client.calls if "SET n.revoked_ids" in q]
         assert {p["mitre_source"] for p in sets} == {"mitre_attck"}
         pairs = {pair["successor"]: pair["ids"] for p in sets for pair in p["pairs"]}
@@ -421,8 +424,8 @@ class TestTheStep:
         with caplog.at_level(logging.INFO):
             ok, client = run(answer)
         assert ok is False
-        # 4: steps 1, 1b, 2b-3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's, which this client does not run
-        assert sum(1 for q, _ in client.calls if "apoc.periodic.iterate" in q) == 4, "every link step ran"
+        # every link step is the link compiler's (step 2d), which this client, without strict reads, does not run
+        assert "[LINK] 2d/20 " in caplog.text and "[LINK] 10/20 " in caplog.text, "the build went on to its last step"
         (summary,) = [
             r.getMessage() for r in caplog.records if r.getMessage().startswith("[BUILD_RELATIONSHIPS SUMMARY]")
         ]

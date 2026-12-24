@@ -29,23 +29,25 @@ class TestSectorEdgesNeverTargetGlobalAndAreInferences:
     confidence 1.0 (measured 2026-10-10). `global` means "no sector". Since 2026-10-16 the confidence of
     a sector link follows from its evidence label through one table (``sector_evidence``): a keyword
     inference is ``zone_classification`` at 0.5, never 1.0, and a stated sector keeps its own label and
-    value instead of being reset to 0.5 on every run. Text pins on the rendered statements: they run
-    only through apoc.periodic.iterate on a live graph (behaviour: tests/test_sector_evidence_neo4j.py)."""
+    value instead of being reset to 0.5 on every run. Since 2026-12-23 the link compiler writes the links
+    (behaviour: tests/test_link_kinds_sectors_neo4j.py)."""
 
-    @pytest.mark.parametrize("name", ["_Q7A_STATEMENTS", "_Q7B_STATEMENTS", "_Q7C_STATEMENTS", "_Q7D_STATEMENTS"])
-    def test_global_is_excluded_and_confidence_follows_the_label(self, name):
-        import build_relationships as br
+    def test_global_is_no_sector_and_confidence_follows_the_label(self):
+        import link_compiler
+        import link_tlp
+        import sector_evidence
 
-        body = getattr(br, name).inner
-        assert '_z <> "global"' in body, f"{name} must never link the global pseudo-sector"
-        assert "r.confidence_score = coalesce($sector_confidence[_kept], r.confidence_score)" in body
-        assert "r.confidence_score = 0.5" not in body, "no unconditional reset: it erased a stated sector's 0.9"
-        assert "r.confidence_score = 1.0" not in body
-        assert getattr(br, name).params["sector_confidence"] == {
+        assert sector_evidence.LABEL_CONFIDENCE == {
             "zone_classification": 0.5,
             "otx_industries": 0.6,
             "advisory_sector": 0.9,
         }
+        kinds = [kind for kind in link_tlp.COMPILED_KINDS if kind[2] == "Sector"]
+        assert len(kinds) == 5
+        assert set(link_compiler.SECTOR_ZONES) == {"energy", "finance", "healthcare"}, "global is no sector to link"
+        for kind in kinds:
+            statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+            assert "global" not in statement and "r.confidence_score = 1.0" not in statement, kind
 
     def test_acceptance_script_polices_global_edges(self):
         script = (_REPO / "scripts" / "verify_fresh_baseline.py").read_text()
@@ -314,29 +316,19 @@ class TestBuildRelationshipsWiring:
             ok = br.build_relationships()
         return ok, calls
 
-    def test_twenty_distinct_steps_in_order_with_skip_queries_where_designed(self):
-        # Step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no query; 4 batched steps and
-        # the link compiler's step at step 2d's slot, which stands for the steps
-        # 1, 1b, 2b-3b, 5, 5b, 6, 6b, 8, 9, 9b and 10.
+    def test_every_link_step_is_the_link_compiler_s(self):
+        # Step 2 (Malware.attributed_to, which no writer produces) keeps its slot and runs no query; the link compiler's
+        # step at step 2d's slot stands for every other step.
         ok, calls = self._run()
         assert ok is not False
         keys = [k for _, k, _ in calls]
-        assert len(calls) == 5 and len(set(keys)) == 5, keys
+        assert keys == ["link_compiler"]
         assert "attributed_to" not in keys
         assert keys[0] == "link_compiler", keys
         assert not {"indicates_family", "indicates_pulse", "attributed_to_pulse"} & set(keys)
         assert not {"uses_malware", "uses_tool", "exploits_vuln", "exploits_cve"} & set(keys)
         assert not {"in_tactic", "subtechnique_of", "tool_implements_technique"} & set(keys)
         assert not [k for k in keys if "technique" in k]
-        skip = {k: s for _, k, s in calls}
-        # 2026-10-16: the sector steps count the node sectors no feed gave
-        for key in (
-            "indicator_targets_sector",
-            "vuln_affects_sector",
-            "actor_targets_sector",
-            "malware_targets_sector",
-        ):
-            assert skip[key], key
 
 
 # --------------------------------------------------------------------------- B6: dependency pin parity

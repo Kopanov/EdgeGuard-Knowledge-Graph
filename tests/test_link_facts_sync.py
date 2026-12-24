@@ -182,10 +182,8 @@ class TestTagFacts:
             "INDICATES": "misp_attribute_tag",
             "TARGETS": "zone_classification",
         }
-        # the link rows stay, without the mark; the INDICATES row to Malware (2026-12-19, S2c) and the EXPLOITS row
-        # (2026-12-23) do not (facts only: the link compiler's K6, K8 and K9 write the links)
-        assert {r["rel_type"] for r in rows} == {"TARGETS"}
-        assert not any(rm.TAG_FACT_KEY in r for r in rows)
+        # facts only: the link compiler writes the links (K6; since 2026-12-23 also K8 and K9, and the sectors')
+        assert rows == []
 
     @pytest.mark.parametrize("tag, conf", [("confidence:high", 0.8), ("confidence:low", 0.7), (None, 0.7)])
     def test_a_cve_tag_s_fact_has_its_attribute_s_confidence_at_least_0_7(self, sync, tag, conf):
@@ -312,6 +310,22 @@ class TestToolSectorTag:
         )
         sync._count_record_inputs([item])
         assert sync.stats.get("tool_sector_tag_rows_dropped", 0) == 0
+
+
+class TestUntrackedSectorTag:
+    """A tag of a sector EdgeGuard has no node for (2026-12-23): the fact is stored, no link comes of it, it counts."""
+
+    @pytest.mark.parametrize(
+        "tag, counted",
+        [("target-sector:Water", 1), ("sector:water", 1), ("target-sector:energy", 0), ("target-sector:global", 0)],
+    )
+    @pytest.mark.parametrize("kind, value", [("domain", "x.example"), ("vulnerability", "CVE-2026-0001")])
+    def test_it_counts_when_the_item_is_written(self, sync, kind, value, tag, counted):
+        item, _rows = sync.parse_attribute(_attr(U1, kind, value, tags=[_tag_of("misp"), "tlp:white", tag]), _event())
+        assert [f["k"] for f in item["facts"]] == [tag.split(":")[1].lower()]
+        assert sync.stats.get("sector_tags_untracked", 0) == 0, "a parse writes nothing"
+        sync._count_record_inputs([item])
+        assert sync.stats.get("sector_tags_untracked", 0) == counted
 
 
 # ------------------------------------------------------------------------------------------ S1-4.3-4.5: curated
@@ -489,6 +503,7 @@ class TestFactCounters:
             "curated_claims_unregistered_source",
             "curated_claims_subject_missing",
             "tool_sector_tag_rows_dropped",
+            "sector_tags_untracked",
             "curated_source_items_skipped",
             "curated_facts_failed",
             "curated_events_reread",
@@ -498,14 +513,17 @@ class TestFactCounters:
         sync.neo4j = MagicMock()
         sync.neo4j.take_link_input_counts.return_value = {"link_inputs_large": 0}
         sync.stats.update(
-            curated_claims_unregistered_source=2, curated_claims_subject_missing=3, tool_sector_tag_rows_dropped=4
+            curated_claims_unregistered_source=2,
+            curated_claims_subject_missing=3,
+            tool_sector_tag_rows_dropped=4,
+            sector_tags_untracked=5,
         )
         with caplog.at_level(logging.INFO, logger="run_misp_to_neo4j"):
             sync._log_record_inputs()
         (rec,) = [r for r in caplog.records if "[LINK-FACTS]" in r.getMessage()]
         assert rec.levelno == logging.WARNING and rec.getMessage().endswith(
             ": 2; curated claims whose subject is not in the graph: 3; tool sector tag rows not stored: 4; curated "
-            "source attributes without claims (no node): 0"
+            "source attributes without claims (no node): 0; tags of a sector without a node (no link): 5"
         )
         caplog.clear()
         sync.stats.update(curated_claims_unregistered_source=0)

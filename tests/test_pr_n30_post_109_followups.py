@@ -126,14 +126,9 @@ class TestPRN30CrossCheckerH2EventIdCap:
         assert f"[0..{relationship_provenance.MAX_EVENT_IDS_PER_EDGE}]][0] AS _prov_events" in (
             relationship_provenance.prov_with("i", relationship_provenance.OTX_FEEDS)
         )
-        # 2026-10-16: the sector steps 7a-7d bind the events of the feeds that gave each sector through
-        # ``zone_prov_with`` (one builder: its inner statement and its count), cut by the same constant.
-        zone_sites = text.count("_zone_prov_with(")
-        assert zone_sites == 2, "the sector step builder: inner statement and skip count"
-        # Step 2 runs no query (no writer produces Malware.attributed_to), and steps 1, 1b, 2b-3b, 5, 5b, 6, 6b, 8, 9, 9b
-        # and 10 are the link compiler's: its derive caps the events with ``link_tlp.cap_event_ids``' rule and the same
-        # constant.
-        assert text.count("_prov_with(") - zone_sites == 0, "no other step binds events"
+        # 2026-12-23: every step is the link compiler's (step 2 runs no query): its derive caps the events with
+        # ``link_tlp.cap_event_ids``' rule and the same constant.
+        assert text.count("_prov_with(") == 0, "no step binds events itself"
         import link_tlp
 
         assert link_tlp.MAX_RESTRICTED_EVENT_IDS == build_relationships.CRITICAL_MAX_EVENT_IDS_PER_EDGE

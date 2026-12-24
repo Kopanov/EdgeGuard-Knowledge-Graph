@@ -160,7 +160,7 @@ We tested a hybrid approach (keyword + token overlap fallback) vs. keyword-only:
 
 Malware family names are deliberately **not** sector keywords (`src/config.py`: conservative
 keywords, no malware families). A feed's family links an indicator to its `Malware` node
-(`INDICATES`, `malware_family`, `build_relationships` step 9). A sector comes from sector
+(`INDICATES`, `malware_family`, the link compiler). A sector comes from sector
 keywords in the record's text or from a sector the source states itself (OTX pulse
 `industries` → `otx_industries` on `TARGETS`; CISA ICS advisory sectors → `advisory_sector` on
 `AFFECTS`). Feodo Tracker, SSL Blacklist and
@@ -502,6 +502,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — The links to the sectors are written by the link compiler, from the sectors of each source record; labels and confidences are unchanged.
 - 2026-12-23 — `EXPLOITS` from an Indicator: written by the link compiler from the indicator's own CVE tag.
 - 2026-12-23 — `USES_MALWARE`, `USES_TOOL` and `EXPLOITS` from an actor or a malware: written by the link compiler.
 - 2026-12-23 — `USES_TECHNIQUE` from an Indicator: written by the link compiler from the OTX report links.

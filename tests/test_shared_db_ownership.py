@@ -91,11 +91,10 @@ class TestMarkerOnCreatePathOnly:
                     for c in _CLAUSE.finditer(window, 0, occ.start()):
                         last = c.group(0)
                     assert last == "ON CREATE SET", f"{where} writes the marker outside ON CREATE (after {last!r})"
-        # 28 in neo4j_client (threat-intel, CVSS, Source, 4× Sector, topology, identity, alert path, Alert; 2026-12-19,
-        # S1b: the single-item sector link writer and its Sector MERGE are gone), 1 Sector MERGE in build_relationships
-        # (since 2026-10-16 the one builder of steps 7a-7d, ``_sector_link_statements``; it was 4), 1 Campaign in
-        # enrichment_jobs.
-        assert sites >= 30, f"expected at least 30 node MERGE sites, found {sites}"
+        # neo4j_client (threat-intel, CVSS, Source, topology, identity, alert path, Alert) and 1 Campaign in
+        # enrichment_jobs. The Sector MERGE of the sector links is the link compiler's (2026-12-23), pinned by
+        # test_silent_data_corruption_fixes.
+        assert sites == 26, f"found {sites} node MERGE sites"
 
     def test_edges_keep_the_unconditional_marker(self):
         """Edges are EdgeGuard's whenever EdgeGuard MERGEs them — including INVOLVES (2026-10)."""

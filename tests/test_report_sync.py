@@ -76,7 +76,6 @@ def _syncer(misp: ReportMisp, graph: Any = None) -> rm.MISPToNeo4jSync:
     sync.session = misp
     sync.written = []
     sync.sync_to_neo4j = lambda items: (sync.written.extend(items), (len(items), 0, []))[1]
-    sync._write_cross_item_relationships = lambda rels: 0
     sync._create_relationships = lambda rels, source: 0
     sync._count_relationship_writes = lambda written: None
     return sync

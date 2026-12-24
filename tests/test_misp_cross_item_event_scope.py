@@ -1,9 +1,8 @@
-"""Cross-item relationship building must not mix entities from different source reports.
+"""The items of one event are never linked by belonging to one event or one pulse.
 
-2026-10 (fresh-baseline PR): pairing is scoped by the OTX pulse id
-(``item["pulse_id"]``), not by MISP event membership. Items from two
-different pulses — even inside one event — are never linked, and items
-without a pulse id are never paired at all.
+2026-10 (fresh-baseline PR): the sync paired the items of one OTX pulse, never the items of one MISP event. 2026-12-23:
+it pairs nothing. An attribute gives facts and a record on its own node's edge, and the link compiler writes the links
+from those and from the report links; ``MISPToNeo4jSync`` has no builder that sees two items at once.
 """
 
 from __future__ import annotations
@@ -18,58 +17,52 @@ _SRC = os.path.join(os.path.dirname(__file__), "..", "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-from run_misp_to_neo4j import (  # noqa: E402
-    MISPToNeo4jSync,
-    _dedupe_parsed_items,
-)
+from run_misp_to_neo4j import MISPToNeo4jSync, _dedupe_parsed_items  # noqa: E402
+
+PULSES = {"A": "6ac84a155bb626a3710179b9", "B": "6ac84a155bb626a3710179ba"}
+EVENT = {"id": "55", "info": "EdgeGuard-alienvault_otx-2026-10-18", "date": "2026-10-18", "Tag": []}
 
 
-@pytest.fixture
-def syncer() -> MISPToNeo4jSync:
-    return MISPToNeo4jSync(neo4j_client=MagicMock())
+def _attribute(n: int, attr_type: str, value: str, pulse: str) -> dict:
+    block = "OTX_META" if attr_type == "ip-dst" else "MITRE_USES_TECHNIQUES"
+    key = "pulse_id" if attr_type == "ip-dst" else "pid"
+    return {
+        "type": attr_type,
+        "value": value,
+        "uuid": f"00000000-0000-4000-8000-{n:012d}",
+        "comment": f'{block}:{{"{key}": "{PULSES[pulse]}"}}',
+        "Tag": [{"name": "source:AlienVault-OTX"}, {"name": "tlp:white"}],
+    }
 
 
-def test_cross_item_pairs_only_within_one_pulse_not_across_the_pool(syncer: MISPToNeo4jSync):
-    """Two pulses, each with one malware and one actor → 2 ATTRIBUTED_TO total, not 2×2.
-
-    Pre-2026-10 the builder paired everything in the same MISP event, so a
-    merged pool produced the cross product. Post-change the pulse id is the
-    only pairing scope: merging the pool changes nothing."""
-    mal_a = {"type": "malware", "name": "MalA", "tag": "misp", "pulse_id": "pulse-A"}
-    act_a = {"type": "actor", "name": "ActorA", "tag": "misp", "pulse_id": "pulse-A"}
-    mal_b = {"type": "malware", "name": "MalB", "tag": "misp", "pulse_id": "pulse-B"}
-    act_b = {"type": "actor", "name": "ActorB", "tag": "misp", "pulse_id": "pulse-B"}
-
-    ev1 = _dedupe_parsed_items([mal_a, act_a])
-    ev2 = _dedupe_parsed_items([mal_b, act_b])
-    per_event = len(syncer._build_cross_item_relationships(ev1)) + len(syncer._build_cross_item_relationships(ev2))
-
-    merged = _dedupe_parsed_items([mal_a, act_a, mal_b, act_b])
-    merged_rels = syncer._build_cross_item_relationships(merged)
-
-    # 2026-12-19 (S2c): the builder pairs no pulse any more (the link compiler's K5 writes ATTRIBUTED_TO from the
-    # report links, per pulse); neither the pool nor the events give a row.
-    assert per_event == 0
-    assert merged_rels == []
-
-
-def test_actor_and_technique_in_one_event_no_longer_pair(syncer: MISPToNeo4jSync):
-    """EMPLOYS_TECHNIQUE never comes from co-membership: the link compiler builds these
-    edges from ATT&CK's list of the node, the report links and the facts."""
-    actor = {"type": "actor", "name": "ActorA", "tag": "misp", "pulse_id": "pulse-A"}
-    tech = {"type": "technique", "mitre_id": "T1059", "tag": "misp", "name": "Scripting", "pulse_id": "pulse-A"}
-    rels = syncer._build_cross_item_relationships(_dedupe_parsed_items([actor, tech]))
-    assert rels == []
+@pytest.mark.parametrize("path, page", [("_process_event_attributes", 5000), ("_process_large_event_paged", 2)])
+def test_the_items_of_one_event_give_no_link_row(monkeypatch, path, page):
+    """Two pulses, each with an indicator, a malware and an actor, in one event, by both paths: six items, no row."""
+    attributes = [
+        _attribute(n, attr_type, value + pulse.lower(), pulse)
+        for n, (pulse, attr_type, value) in enumerate(
+            (p, t, v)
+            for p in PULSES
+            for t, v in (("ip-dst", ""), ("malware-type", "family"), ("threat-actor", "group"))
+        )
+    ]
+    for n, attribute in enumerate(a for a in attributes if a["type"] == "ip-dst"):
+        attribute["value"] = f"203.0.113.{n + 1}"
+    syncer = MISPToNeo4jSync(neo4j_client=MagicMock())
+    monkeypatch.setattr(syncer, "_ATTR_PAGE_SIZE", page)
+    items: list = []
+    monkeypatch.setattr(syncer, "sync_to_neo4j", lambda batch: items.extend(batch) or (len(batch), 0, 0))
+    rows: list = []
+    monkeypatch.setattr(syncer, "_create_relationships", lambda rels, source: rows.extend(rels) or len(rels))
+    assert getattr(syncer, path)("55", EVENT, attributes) == (6, 0, 0)
+    assert rows == []
+    assert sorted(i["pulse_id"] for i in items) == sorted(3 * list(PULSES.values()))
+    assert [i["facts"] for i in items] == [[]] * 6, "no item states a link to another"
 
 
-def test_dedupe_parsed_items_keeps_one_row_per_key(syncer: MISPToNeo4jSync):
+def test_dedupe_parsed_items_keeps_one_row_per_key():
     dup_indicators = [
         {"indicator_type": "ipv4", "value": "10.0.0.1", "tag": "misp", "pulse_id": "pulse-A"},
         {"indicator_type": "ipv4", "value": "10.0.0.1", "tag": "misp", "pulse_id": "pulse-A"},
     ]
-    u = _dedupe_parsed_items(dup_indicators)
-    assert len(u) == 1
-    # Single indicator, no malware in the pulse → no pairwise
-    # INDICATES / EMPLOYS_TECHNIQUE / ATTRIBUTED_TO
-    cross = syncer._build_cross_item_relationships(u)
-    assert not any(r.get("rel_type") in ("INDICATES", "EMPLOYS_TECHNIQUE", "ATTRIBUTED_TO") for r in cross)
+    assert len(_dedupe_parsed_items(dup_indicators)) == 1

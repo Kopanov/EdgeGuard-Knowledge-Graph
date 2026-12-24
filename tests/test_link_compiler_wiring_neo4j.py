@@ -311,22 +311,22 @@ def test_18a_fails_an_entry_more_open_than_its_report_on_a_compiled_kind(client,
     ids=["amber-in-red", "amber-in-amber+strict", "equal", "stricter"],
 )
 def test_18a_judges_an_old_writer_kind_one_sided(client, raw_driver, vfb, monkeypatch, entry, report, fails):
-    """An Indicator's ``TARGETS`` link (no compiled kind: the build's sector steps write it) with the entry
+    """A Campaign's ``EMPLOYS_TECHNIQUE`` link (no compiled kind: the sync's writer writes it) with the entry
     ``<entry>|A`` for report A at *report*: 18a fails it only when the entry is more open than the report."""
-    assert ("TARGETS", "Indicator", "Sector") not in link_tlp.COMPILED_KINDS, "a kind of the old writers"
+    assert ("EMPLOYS_TECHNIQUE", "Campaign", "Technique") not in link_tlp.COMPILED_KINDS, "a kind of the old writer"
     world = World()
     world.report(A, report, ["506"])
     build(raw_driver, world)
     _run(
         raw_driver,
-        f"CREATE (i:Indicator:{LABEL} {{uuid: 'i1', value: '198.51.100.1'}}) "
-        f"CREATE (t:Sector:{LABEL} {{uuid: 't1', name: 'energy'}}) "
-        "CREATE (i)-[:TARGETS {edgeguard_managed: true, sources: [], source_refs: [], "
+        f"CREATE (c:Campaign:{LABEL} {{uuid: 'k1', name: 'a campaign'}}) "
+        f"CREATE (t:Technique:{LABEL} {{uuid: 't1', mitre_id: 'T1566'}}) "
+        "CREATE (c)-[:EMPLOYS_TECHNIQUE {edgeguard_managed: true, sources: [], source_refs: [], "
         "restricted_refs: [$e], tlp: $e_level}]->(t)",
         e=f"{entry}|{A}",
         e_level=entry,
     )
-    ok, counts = _18a(vfb, monkeypatch, raw_driver, "TARGETS")
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, "EMPLOYS_TECHNIQUE")
     assert counts["level_mismatch"] == (1 if fails else 0), counts
     assert (ok is False) is fails, (ok, counts)
 
