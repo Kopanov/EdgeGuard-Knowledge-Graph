@@ -11,11 +11,16 @@ Run these in Neo4j Browser (e.g. `http://localhost:7474`).
 > **Restricted data.** Neo4j Browser passes no TLP gate: these queries also return
 > nodes and links that only amber or red records state. Before you pass a result on,
 > keep the open ones: `n.tlp IN ['white', 'clear', 'green']` on every node and
-> `coalesce(r.tlp, 'white') IN ['white', 'clear', 'green']` on every link (a link
-> without `tlp` is open). `sources`, `source_refs` and `misp_event_ids` on a link name
-> open records only, so they are empty on a link only restricted records state; never
-> pass on the lists that name the restricted ones
+> `coalesce(r.tlp, 'white') IN ['white', 'clear', 'green']` on every link and every
+> `Campaign` (one without `tlp` is open; `Sector` and `Source` have no level).
+> `sources`, `source_refs` and `misp_event_ids` on a link name open records only, so
+> they are empty on a link only restricted records state; never pass on the lists that
+> name the restricted ones
 > ([RESILMESH_INTEROPERABILITY.md § 3.3](RESILMESH_INTEROPERABILITY.md)).
+> `SOURCED_FROM` is the exception: it keeps the records of every level, and its `tlp`
+> does not know the level of the reports they cite. For the open sources and events of
+> a node, read `n.source` and `n.misp_event_ids` instead (same document, § 3.4,
+> "Reading open data with Cypher").
 
 ---
 

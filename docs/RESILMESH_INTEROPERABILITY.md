@@ -378,8 +378,9 @@ a value you write counts as yours from then on. When EdgeGuard's last record of 
 again and `edgeguard_enriched` goes. `partner_values` is where EdgeGuard keeps the two apart. EdgeGuard
 never merges your node with another: when the graph holds a second name of the same actor or malware, both nodes stay.
 
-Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values` or
-`merged_from_restricted`: they are EdgeGuard's own bookkeeping and name restricted records.
+Never pass on `record_tlps`, `link_facts`, `restricted_refs`, `restricted_event_ids`, `claim_tlps`, `partner_values`,
+`merged_from_restricted` or a campaign's `shared_malware`: they are EdgeGuard's own bookkeeping and can name what only
+restricted records give.
 
 The `source` and `tag` properties provide finer-grained **intelligence-source-level** provenance (which external feed provided the data), while `edgeguard_managed` provides **system-level** ownership (EdgeGuard wrote this).
 

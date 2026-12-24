@@ -1,0 +1,188 @@
+# TLP levels: how EdgeGuard classifies records
+
+Every record in EdgeGuard has a **TLP level** (Traffic Light Protocol): white, clear, green, amber, amber+strict or red. The level decides who may see what the record says. This page explains who sets the level, how it carries over to the graph, what changes it and what it affects.
+
+## In short
+
+1. **The source sets the level.** EdgeGuard takes the level the source, an analyst or a package states. A record that states none gets the default, which is open (`white`). A report that states none counts as amber.
+2. **White, clear and green are open. Amber, amber+strict and red are restricted.** Open records can be passed on. Restricted records stay inside.
+3. **The level belongs to the record, not to the thing it is about.** One IP address can have an open record from one feed and an amber record from another. EdgeGuard keeps both, and shows only what the open one says.
+4. **When a level cannot be read, closed.** An unknown level, an unreadable entry or a cited report that is missing counts as restricted.
+5. **The level follows MISP.** Change the tag in MISP, and the next sync that reads it changes the graph.
+
+## The levels
+
+| Level | Group | What EdgeGuard does with it |
+|---|---|---|
+| `white`, `clear` | open | Served everywhere. The two names mean the same (TLP 1.0 and TLP 2.0) |
+| `green` | open | Served everywhere; the APIs and the STIX export show the level |
+| `amber` | restricted | Kept in MISP and in the graph's internal lists; not served |
+| `amber+strict` | restricted | As amber; ranks above it |
+| `red` | restricted | As amber; ranks highest |
+
+From least to most restrictive: white = clear < green < amber < amber+strict < red.
+
+"Not served" means that the REST and GraphQL APIs, the STIX export, the Wazuh lists and the alert enrichment do not return it. A request for something only restricted records mention gets the same answer as a request for something EdgeGuard has never seen. The exceptions are reports, and what the STIX export carries with a restricted marking ([below](#what-the-level-affects)).
+
+## Where a record's level comes from
+
+A **record** is one MISP attribute: one source's statement about one indicator, CVE, malware, actor or technique. When a collector writes it, it gets one `tlp:<level>` tag.
+
+| Source | Level of its records |
+|---|---|
+| AlienVault OTX | The level of the pulse. When pulses of one run list the same value, the strictest of them |
+| CISA ICS advisories | The level in the advisory; amber when it states none |
+| NVD, CISA KEV, MITRE ATT&CK, ThreatFox, URLhaus, MalwareBazaar, Feodo Tracker, SSL Blacklist, AbuseIPDB | These are open feeds and state no level: `EDGEGUARD_DEFAULT_TLP` (default `white`) |
+| VirusTotal | The level of the open record that named the hash |
+| Curated packages | The level of the package; a package without one is refused |
+| Records other organisations or analysts add in MISP | Their own `tlp:` tags |
+
+When the sync reads a record from MISP, it takes the **strictest** of:
+
+- the `tlp:` tags on the attribute;
+- the `tlp:` tags on its MISP event.
+
+A `tlp:` tag that names no known level counts as amber. An attribute without a tag of its own gets `EDGEGUARD_DEFAULT_TLP`, and the sync logs it; the event's tag can then only make it stricter. An OTX record also carries the level of its pulse in the attribute's comment (`pulse_tlp`), which counts as one more tag.
+
+**Reports have their own level.** Each OTX pulse and CISA ICS advisory is also stored whole, as a report record. Its level is the strictest of the level the source states (amber when it states none), the tags of the MISP Event Report and those of its event. A record that cites a report is open only when **both** are open: the record itself and every report it cites. A cited report that is missing in the graph counts as amber.
+
+## From records to the graph
+
+```mermaid
+flowchart LR
+  S["Source states a level"] --> A["MISP attribute<br/>tlp: tag"]
+  E["MISP event<br/>tlp: tag"] --> R
+  A --> R["Record's level<br/>strictest of the tags"]
+  P["Cited report's level"] --> O
+  R --> O{"Record and its reports<br/>all open?"}
+  O -->|yes| V["Shown: values, sources,<br/>report ids, links"]
+  O -->|no| I["Kept inside: counted nowhere,<br/>named only in internal lists"]
+```
+
+| In the graph | Its level (`tlp`) | Why |
+|---|---|---|
+| **Node** (indicator, CVE, malware, actor, tool, technique) | With an open record: the *least* restrictive of its open records. With restricted records only: the *strictest* of them | One open record is enough to publish that the thing exists. The node then shows what its open records say, and nothing of the others |
+| **Link** between two nodes | The *least* restrictive of the records that state it. White and clear are stored as no `tlp` | If one open record states the link, it is public knowledge |
+| **Report** (`ThreatReport`, `VulnerabilityAdvisory`) | The report's own level | It is one document |
+| **Campaign** and its links | The *strictest* of the links it rests on, and of their nodes when one is restricted. White and clear are stored as no `tlp` | EdgeGuard builds the campaign itself, so it must not reveal any part it was built from. It rests on the links between its actor and its malware. An indicator above its level is left out and not counted, and does not change it |
+| **`SOURCED_FROM`** (node to source) | The *strictest* of that source's records, without the level of the reports they cite | Internal: it keeps every record, the restricted ones too. Not a filter for open data |
+| **Sector** | None | A word of EdgeGuard's own vocabulary |
+
+A link names its open records in `sources`, `source_refs` and `misp_event_ids`, and the restricted ones only in EdgeGuard's internal lists (`restricted_refs`, `restricted_event_ids`, `claim_tlps`). The internal lists are never served; leave them out of any copy you pass on ([RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md) names them all).
+
+### Examples
+
+An indicator, and its link to the malware family that all the records name. A test runs this table against Neo4j.
+
+<!-- examples: tests/test_tlp_levels_doc_neo4j.py -->
+
+| Records | Node | Link | A reader gets |
+|---|---|---|---|
+| ThreatFox white | white | open | ThreatFox |
+| ThreatFox white, URLhaus amber | white | open | ThreatFox |
+| ThreatFox green, URLhaus amber | green | green | ThreatFox |
+| ThreatFox green, URLhaus white | white | open | ThreatFox, URLhaus |
+| URLhaus amber | amber | amber | nothing |
+| URLhaus amber, MalwareBazaar red | red | amber | nothing |
+| OTX white, its pulse white | white | open | OTX |
+| OTX white, its pulse amber | amber | amber | nothing |
+| OTX amber, its pulse white | amber | amber | nothing |
+| OTX white, its pulse amber, ThreatFox white | white | open | ThreatFox |
+
+## What changes a level
+
+| What happens | Effect | When |
+|---|---|---|
+| A new open record of a restricted value arrives | The node opens and shows the values of that record | The sync that writes it |
+| A new restricted record of an open value arrives | The node and its open links stay as they are. If it states a new link that a campaign rests on, the campaign becomes as restricted as that link | The sync that writes it; the campaign at the enrichment after it |
+| An analyst changes the `tlp:` tag of an attribute, or of a whole event | The record's level changes, and with it its node and links. An OTX record is never more open than the `pulse_tlp` in its comment | The next sync that reads it. An incremental sync reads what MISP marks as changed, and all records of a changed event whose own tags differ; a full sync reads everything |
+| The source makes a pulse or advisory stricter | Its report closes, and every record that cites it closes with it | The next collection that reads it again, then the next sync |
+| The source makes a pulse or advisory more open | The report opens. A record that was written as amber stays amber: EdgeGuard does not rewrite its tag or its comment in MISP | As above |
+| A record or event is deleted in MISP | It no longer counts. If it was the last open record, the node closes; links only it stated are removed | The next sync that reads the event; a full sync for a deleted event. When more than `EDGEGUARD_RECORD_RETRACTION_MAX` records (default 1000) would go at once, the sync closes them instead, fails and says so ([RUNBOOK.md](RUNBOOK.md#what-misp-no-longer-holds)) |
+| A report record (Event Report) is deleted in MISP | Every record that cites it closes, because the report is missing | The next sync that reads the event |
+| `EDGEGUARD_DEFAULT_TLP` is changed | New records without a stated level get the new default. Records already tagged in MISP keep their tag | The next collection |
+
+All of this happens in the same step of the sync: it reads the current levels, recomputes the nodes it touched, then their links. The enrichment that follows rebuilds the campaigns. No manual repair is needed, and a graph updated over time ends up like one built from scratch, apart from the [limits](#limits) below.
+
+## What the level affects
+
+| Where | Open records | Restricted records |
+|---|---|---|
+| MISP | Shared as the event is | EdgeGuard writes attribute and report with distribution 0, "Your organisation only" |
+| Node | Values, sources, sectors, event ids | None of these. Without any open record the lists are empty. The values are removed too, except when only the cited report is restricted: then they stay in the database, unserved, until the report opens |
+| Link | Listed by source and report id | Only in `restricted_refs` / `restricted_event_ids` |
+| REST, GraphQL, Wazuh lists, alert enrichment | Nodes, links and campaigns are served and counted | Neither served nor counted |
+| STIX export | Exported with the matching TLP marking | Nodes are not exported. Exported with their marking: campaigns, and links between two open nodes that only restricted records state, without naming a source or report |
+| Reports | Title, a summary of at most 500 characters and the names the report states | Only ids, source URL, dates and counts. In the graph the node also keeps the ids of the techniques it names, and its links to what it names, marked with its level. The STIX report has its marking, no text, and the open objects it names |
+| Which malware counts as shared by many actors (campaigns) | Counted | Not counted |
+| VirusTotal lookups | Hashes are looked up | Hashes with a restricted tag or `pulse_tlp` are not sent |
+
+**Direct database access is internal.** Whoever can log in to Neo4j, or use the raw query endpoint `/admin/query` where it is enabled, sees the internal lists too and passes no gate. Give that access only to people who may see restricted records, or filter as shown in [RESILMESH_INTEROPERABILITY.md](RESILMESH_INTEROPERABILITY.md), "Reading open data with Cypher".
+
+**Nodes of other systems.** A node another system created in the same database keeps the values its creator gave it. Its level is the stricter of the creator's and EdgeGuard's.
+
+## In practice
+
+**Restrict one record.** In MISP, replace the attribute's `tlp:` tag with `tlp:amber`. Use a normal tag, not a local one: a local tag does not mark the attribute as changed, so an incremental sync misses it. Set the attribute's distribution to "Your organisation only" as well; EdgeGuard sets it only on what it writes itself. To open the record again, put the old tag and distribution back.
+
+**Restrict everything in an event.** Replace the event's `tlp:` tag, or add one: a normal tag here too, since a local one does not mark the event as changed. Set the event's distribution to "Your organisation only" as well: every organisation on the MISP instance can read EdgeGuard's events, and the tag does not change that.
+
+**Add restricted data of your own.** Tag it before the sync reads it: an untagged record gets the default, which is open. The sync reads an event only when its title contains `EdgeGuard` or its organisation is named so, and, when an allowlist of organisations is set, only when its creator is on it ([CONFIGURATION.md](CONFIGURATION.md)).
+
+**Apply a change at once.** Otherwise it waits for the daily sync (03:00 UTC). Start one by hand:
+
+```bash
+docker compose exec airflow airflow dags trigger edgeguard_neo4j_sync --conf '{"force_sync": true}'
+```
+
+Without `force_sync` the run is skipped when a sync has already started since 02:00 UTC. The run is incremental, which is enough for a changed tag. After deleting a whole event, set the Airflow variable `NEO4J_FULL_SYNC` to `true` first: the run then rereads everything, and clears the variable when it succeeds ([RUNBOOK.md](RUNBOOK.md#requesting-a-full-misp--neo4j-sync-neo4j_full_sync)).
+
+**See why a node is restricted.** This lists its sources, the level of each and the reports they cite:
+
+```cypher
+MATCH (n:Indicator {value: '192.0.2.1'})-[r:SOURCED_FROM]->(s:Source)
+UNWIND CASE WHEN size(coalesce(r.source_refs, [])) = 0 THEN [null] ELSE r.source_refs END AS ref
+OPTIONAL MATCH (p:ThreatReport|VulnerabilityAdvisory) WHERE p.record_ref = ref
+RETURN n.tlp AS node, s.source_id AS source, r.tlp AS strictest_record,
+       collect(CASE WHEN ref STARTS WITH 'alienvault_otx:' OR ref STARTS WITH 'cisa_ics:'
+                    THEN ref + ' ' + coalesce(p.tlp, 'no report or no level: counts as amber') END) AS reports;
+```
+
+**Count the levels in the graph:**
+
+```cypher
+MATCH (n) WHERE n.edgeguard_managed = true AND (n.tlp IS NOT NULL OR n:Campaign)
+RETURN labels(n)[0] AS type, coalesce(n.tlp, 'white') AS level, count(*) AS nodes ORDER BY type, level;
+```
+
+**Check the rules.** `scripts/verify_fresh_baseline.py` recomputes the levels of nodes and links from their records and fails when one differs, or when an open list names a restricted record. With `--misp` it also compares the reports with MISP ([BASELINE_LAUNCH_CHECKLIST.md](BASELINE_LAUNCH_CHECKLIST.md)).
+
+## Limits
+
+- **A value can outlive its record.** When a record is made stricter or deleted while its node keeps another open record, the sources, sectors, ids and links follow at once. A single value it gave (a description, a score) stays until a source writes that value again. ATT&CK's technique and software lists are the exception: they go at once.
+- **A merged name can come back late.** Two names of one actor or malware are merged into one node. When the second name came only from a record whose report was restricted, and that report opens later, the node's sources, sectors and ids follow at once. The name, its aliases and its description come with the next full sync and the enrichment after it.
+- **One record per source and value.** A later pulse or advisory of the same source that names a value MISP already holds from it writes no new record: the value keeps the level and the report of its first record. Only pulses read in one run are compared ([COLLECTORS.md](COLLECTORS.md#re-reported-indicators)).
+- **A campaign is all or nothing.** One restricted link among those it rests on makes the whole campaign restricted, also when the others are open. The actor, the malware and their open links stay served.
+- **VirusTotal and a pulse that turned amber.** The lookup reads the record's tag and comment in MISP, not the current level of its pulse. A hash collected while the pulse was open can still be looked up after the pulse became restricted.
+- **Very large events.** MISP returns no tags of the reports in an event read page by page (above 20,000 attributes). A `tlp:` tag an analyst adds to such a report is not seen; the level in the report itself and the event's tags are.
+- **MISP's own log keeps the text.** MISP logs every report edit in full, whatever its distribution. Its site administrators can read it.
+- **`amber+strict` in STIX** is exported as TLP:RED, because STIX 2.1 has no marking for it.
+
+## Exact rules
+
+| Topic | Reference | Code |
+|---|---|---|
+| Record levels, default | [MISP_SOURCES.md](MISP_SOURCES.md), [CONFIGURATION.md](CONFIGURATION.md) | `report_records.py` (`TLP_RANK`, `PUBLIC_TLP`), `run_misp_to_neo4j.py` |
+| Nodes | [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "The open view of a node" | `node_view.py` |
+| Links | [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), "Levels of a link" | `link_tlp.py`, `link_compiler.py` |
+| Campaigns | [KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md), `Campaign` | `campaign_evidence.py` |
+| What MISP no longer holds | [RUNBOOK.md](RUNBOOK.md#what-misp-no-longer-holds) | `record_retraction.py` |
+| STIX markings | [RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md) | `stix_exporter.py` |
+
+---
+
+_Last updated: 2026-12-24_
+
+## History
+
+- 2026-12-24 — First version.
