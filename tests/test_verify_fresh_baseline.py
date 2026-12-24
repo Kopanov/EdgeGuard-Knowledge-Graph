@@ -1295,6 +1295,8 @@ class TestHealthyBaselinePasses:
             "USES_TOOL:ThreatActor->Tool",
             "EXPLOITS:ThreatActor->CVE",
             "EXPLOITS:Malware->CVE",
+            "EXPLOITS:Indicator->Vulnerability",
+            "EXPLOITS:Indicator->CVE",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -1844,7 +1846,6 @@ _SYNC_ROWS = [
         ("EMPLOYS_TECHNIQUE", ("Campaign", {"name": "op x"}), _TECH),
         ("TARGETS", _IND, ("Sector", {"name": "energy"})),
         ("AFFECTS", _CVE, ("Sector", {"name": "energy"})),
-        ("EXPLOITS", _IND, _CVE),
     )
 ]
 _REL_MERGE = re.compile(r"MERGE \(\w+\)-\[(\w+):(\w+)\]->\(\w+\)")
@@ -2070,8 +2071,7 @@ class TestContractIsWhatTheWritersWrite:
         client._connection_healthy = True
         writer = "sync"
         written = client.create_misp_relationships_batch([dict(r) for r in _SYNC_ROWS], source_id="misp")
-        # every row reached its query; the AFFECTS and the indicator EXPLOITS row run against two labels and
-        # count once (2026-11-02)
+        # every row reached its query; the AFFECTS row runs against two labels and counts once (2026-11-02)
         assert (written, written.failed) == (len(_SYNC_ROWS), 0)
         writer = "enrichment"
         enrichment_jobs.build_campaign_nodes(client)
@@ -2135,11 +2135,12 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 6 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2b, 2c, 2d, 5, 5b, 6,
-        # 6b, 8, 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 6
-        assert merged["build_relationships"] >= {"EXPLOITS", "TARGETS"}
+        # 4 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5,
+        # 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 4
+        assert merged["build_relationships"] >= {"TARGETS"}
         assert not merged["build_relationships"] & {
+            "EXPLOITS",
             "IN_TACTIC",
             "SUBTECHNIQUE_OF",
             "EMPLOYS_TECHNIQUE",
@@ -2152,7 +2153,6 @@ class TestContractIsWhatTheWritersWrite:
             "EMPLOYS_TECHNIQUE",  # a Campaign's
             "TARGETS",
             "AFFECTS",
-            "EXPLOITS",  # an Indicator's
         }
         assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}

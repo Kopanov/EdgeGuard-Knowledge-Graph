@@ -60,6 +60,8 @@ REAL_KINDS = [
     ("USES_TOOL", "ThreatActor", "Tool"),
     ("EXPLOITS", "ThreatActor", "CVE"),
     ("EXPLOITS", "Malware", "CVE"),
+    ("EXPLOITS", "Indicator", "Vulnerability"),
+    ("EXPLOITS", "Indicator", "CVE"),
 ]
 
 

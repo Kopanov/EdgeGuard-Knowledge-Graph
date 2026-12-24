@@ -405,16 +405,16 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
     src = inspect.getsource(br.build_relationships)
 
     # Step 2 keeps its slot and number and runs no query (no writer produces Malware.attributed_to). Steps 1, 1b, 2b, 2c,
-    # 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (compiled at step 2d's slot by ``_compile_kinds_step``, each failed
-    # kind counting one failure): 6 batched calls and 13 kinds. The denominator stays the 20 numbered steps, which the
+    # 2d, 3a, 3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (compiled at step 2d's slot by
+    # ``_compile_kinds_step``, each failed kind counting one failure): 4 batched calls and 15 kinds. The denominator stays the 20 numbered steps, which the
     # failures can never exceed.
     import link_tlp
 
     assert src.count("_compile_kinds_step(client, link_levels, stats)") == 1
     batched, kinds = src.count("_safe_run_batched("), len(link_tlp.COMPILED_KINDS)
-    assert (batched, kinds) == (6, 13), (
-        "expected 6 _safe_run_batched calls in build_relationships() (3a, 3b, 7a, 7b, 7c, 7d; step 2 runs no "
-        f"query) and 13 compiled kinds; got {batched} and {kinds}. If you added/removed a link query, also check the "
+    assert (batched, kinds) == (4, 15), (
+        "expected 4 _safe_run_batched calls in build_relationships() (7a, 7b, 7c, 7d; step 2 runs no "
+        f"query) and 15 compiled kinds; got {batched} and {kinds}. If you added/removed a link query, also check the "
         "denominators below."
     )
     steps = 20

@@ -119,7 +119,7 @@ class TestS26TheSyncWritesNoCompiledKind:
 
         client.driver = type("D", (), {"session": lambda self, **k: _Session()})()
         keys = {"Malware": {"name": "emotet"}, "ThreatActor": {"name": "turla"}, "Indicator": {"value": "1.2.3.4"}}
-        keys["CVE"] = {"cve_id": "CVE-2024-0001"}
+        keys["CVE"] = keys["Vulnerability"] = {"cve_id": "CVE-2024-0001"}
         keys["Technique"], keys["Tactic"] = {"mitre_id": "T1059.001"}, {"mitre_id": "TA0002"}
         keys["Tool"] = {"mitre_id": "S0002"}
         row = {"rel_type": rel, "from_type": start, "to_type": end, "from_key": keys[start], "to_key": keys[end]}
@@ -221,15 +221,32 @@ class TestTheSyncLeavesOutTheRowsOfACompiledKindAtOneEntry:
         ]
 
     def test_a_cve_kind_whose_row_says_vulnerability_is_not_seen_and_not_compiled(self, sync, monkeypatch):
-        """The sync's AFFECTS row and an indicator's EXPLOITS row say ``Vulnerability``, and the writer writes each on
-        ``CVE`` too, so the entry does not leave them out for the CVE kind. No such kind is compiled today; the change
-        that compiles one fails here until it splits the row (and then takes the kind off this list)."""
-        unseen = (("AFFECTS", "CVE", "Sector"), ("EXPLOITS", "Indicator", "CVE"))
+        """The sync's AFFECTS row says ``Vulnerability``, and the writer writes it on ``CVE`` too, so the entry does not
+        leave it out for the CVE kind. That kind is not compiled today; the change that compiles it fails here until it
+        splits the row (and then takes the kind off this list)."""
+        unseen = (("AFFECTS", "CVE", "Sector"),)
         assert set(unseen).isdisjoint(link_tlp.COMPILED_KINDS), "split the sync's Vulnerability row first"
         rows = self._rows(sync)
         monkeypatch.setattr(link_tlp, "COMPILED_KINDS", (*link_tlp.COMPILED_KINDS, *unseen))
         assert sync._write_cross_item_relationships(rows["zone"][2:]) == 1
         assert len(self.sent) == 2 and any("(v:CVE" in q or ":CVE " in q or ":CVE{" in q for q in self.sent), self.sent
+
+    def test_an_indicator_s_cve_tag_row_reaches_no_statement(self, sync, caplog):
+        """2026-12-23: the row says ``Vulnerability`` for both links; both kinds are compiled, so it is left out whole."""
+        assert {("EXPLOITS", "Indicator", end) for end in ("Vulnerability", "CVE")} <= set(link_tlp.COMPILED_KINDS)
+        row = {
+            "rel_type": "EXPLOITS",
+            "from_type": "Indicator",
+            "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
+            "to_type": "Vulnerability",
+            "to_key": {"cve_id": "CVE-2024-0001"},
+            "confidence": 0.7,
+            "match_type": "cve_tag",
+        }
+        with caplog.at_level("INFO"):
+            assert int(sync._create_relationships([row], "misp")) == 0
+        assert self.sent == []
+        assert "[REL-COMPILED-KIND]" not in caplog.text or "EXPLOITS:Indicator->Vulnerability: 1 rows" in caplog.text
 
     def test_the_entry_is_the_only_way_to_the_writer(self):
         """The event rows, the pages of a large event, the zone rows and the single item all go through it."""

@@ -105,13 +105,17 @@ class TestFix1QuoteEscapeBugEliminated:
         assert not [q for q in assigned_queries("_outer") if "m.attributed_to" in q]
 
     def test_step3a_3b_cve_no_unsafe_literal(self):
-        """Steps 3a and 3b: Indicator → Vulnerability/CVE. Both
-        outer queries + skip queries must avoid ``<> ''``."""
+        """Steps 3a and 3b: Indicator → Vulnerability/CVE. Since 2026-12-23 they are the link compiler's K8 and K9 (the
+        indicator's CVE-tag facts): both keep their slot, no build query writes the link, and their statements hold no
+        single quote (the PR-N7 concern)."""
+        import link_compiler as lc
+        import link_kinds as lk
+
         src = self._src()
-        # Specifically look for the patterns expected in the fixed form
-        assert "i.cve_id IS NOT NULL AND size(i.cve_id) > 0" in src, "Step 3a/3b outer must use size(i.cve_id) > 0"
-        # And the bad form must not appear in any executable query literal
-        # (checked structurally in the next test too)
+        assert _link(src, "3a") != -1, "the steps keep their slot"
+        assert "r:EXPLOITS" not in src
+        for kind in (lk.K8, lk.K9):
+            assert "'" not in "".join(g.body for g in lc.get_kind(kind).generators), kind
 
     def test_step9_malware_family_no_unsafe_literal(self):
         """Step 9: Indicator → Malware (malware_family match). Since 2026-12-19 (S2c) the step is the link

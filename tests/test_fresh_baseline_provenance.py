@@ -972,11 +972,11 @@ class TestBuildRelationshipsSource:
         # 2026-12-19 (S2c): step 2d compiles the link compiler's kinds (no MERGE inner query; the compiler's
         # statement marks every link it writes), and the banner of steps 9 and 9b says they moved there.
         steps = [s for s in steps if s != "2d"]  # the compile step's two log lines
-        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 2b and 2c, that of steps 5, 5b, 6 and 6b, that of
-        # step 8 and that of step 10.
-        for step in ("9", "1", "2b", "5", "8", "10"):
+        # 2026-12-23: so do the one of steps 1 and 1b, that of steps 2b and 2c, that of steps 3a and 3b, that of
+        # steps 5, 5b, 6 and 6b, that of step 8 and that of step 10.
+        for step in ("9", "1", "2b", "3a", "5", "8", "10"):
             steps.remove(step)
-        assert not {"9b", "1b", "2c", "5b", "6", "6b"} & set(steps)
+        assert not {"9b", "1b", "2c", "3b", "5b", "6", "6b"} & set(steps)
         merges = [(n, ln, b) for n, ln, b in _inner_queries() if "MERGE (" in b and "-[r:" in b]
         assert len(merges) == len(steps), (
             f"{len(steps)} [LINK] steps but {len(merges)} MERGE inner queries — "
@@ -1083,26 +1083,6 @@ class TestBatchRelationshipSetClause:
         assert rows[0]["match_type"] is None, "coalesce(row.match_type, r.match_type) must then keep the old value"
         assert rows[0]["source_refs"] == [], "blank record ids must not be appended to r.source_refs"
         assert rows[0]["source"] == "misp", "a row without a feed falls back to the batch's source id"
-
-    def test_exploits_constant_match_type_still_wins_over_row_match_type(self):
-        rel = {
-            "rel_type": "EXPLOITS",
-            "from_type": "Indicator",
-            "from_key": {"value": "203.0.113.5", "indicator_type": "ipv4"},
-            "to_type": "CVE",
-            "to_key": {"cve_id": "CVE-2021-44228"},
-            "confidence": 0.9,
-            "misp_event_id": "1",
-        }
-        queries = [q for q, _ in self._run([rel], source_id="misp") if "[r:EXPLOITS]" in q]
-        assert queries
-        for q in queries:
-            # 2026-11-29: the constant label is the only label of the template, set by every write that may set it
-            # (the open-view rule); the row's label is not read.
-            assert (
-                'r.match_type = CASE WHEN (_write_open OR NOT _was_open) THEN coalesce("cve_tag", _old_match_type)' in q
-            )
-            assert "coalesce(row.match_type" not in q
 
 
 class TestMergeCvePromotesResilmeshListProps:

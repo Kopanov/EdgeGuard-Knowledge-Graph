@@ -151,7 +151,7 @@ class TestTheDetector:
 
 def test_no_statement_rebinds_a_name_to_an_expression_of_itself(monkeypatch):
     sent = _sent_statements(monkeypatch)
-    assert len(sent) == 6  # steps 1, 1b, 2b, 2c, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
+    assert len(sent) == 4  # steps 1, 1b, 2b, 2c, 2d, 3a, 3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's
     found = {
         (label, kind): names
         for label, outer, inner, skip in sent
@@ -262,8 +262,8 @@ OK_LINES_730_DAY = [
     ("ThreatActor → Malware (USES_MALWARE)", 151, 692),  # compiled
     ("ThreatActor → Tool (USES_TOOL)", 105, 475),  # compiled
     ("Malware → ThreatActor (same pulse)", 3022, 106),  # compiled
-    ("Indicator → Vulnerability (EXPLOITS)", 0, 0),
-    ("Indicator → CVE (EXPLOITS)", 0, 0),
+    ("Indicator → Vulnerability (EXPLOITS)", 0, 0),  # compiled
+    ("Indicator → CVE (EXPLOITS)", 0, 0),  # compiled
     ("ThreatActor → Technique (ATT&CK explicit)", 177, 4854),  # compiled
     ("ThreatActor → Technique (reported)", 643, 13265),  # compiled
     ("Malware → Technique (MITRE explicit)", 752, 10895),  # compiled
@@ -346,7 +346,7 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     # 1,693,650 created and 664,687 outer rows, as the 730-day [OK] lines add up (the line said
-    # total_edges=664687); without the thirteen compiled steps (1,691,268 created, 232,803 rows) 2,382 and 431,884.
+    # total_edges=664687); without the fifteen compiled steps (1,691,268 created, 232,803 rows) 2,382 and 431,884.
     assert line.startswith("[BUILD_RELATIONSHIPS SUMMARY] relationships_created=2382 outer_rows=431884 failures=0/20 ")
     assert "total_edges" not in line
     assert "uses_malware" not in line and "technique" not in line

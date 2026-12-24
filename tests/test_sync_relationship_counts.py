@@ -1,6 +1,6 @@
 """What the MISP→Neo4j sync counts for relationships (2026-11-02).
 
-* ``create_misp_relationships_batch`` replays the AFFECTS rows (and an indicator's EXPLOITS rows)
+* ``create_misp_relationships_batch`` replays the AFFECTS rows
   against ``Vulnerability`` and ``CVE`` and counted them once per label, in the rows written and in
   the failed rows. The 730-day baseline of 2026-11-01 logged ``Relationships created: 394534`` for
   384,931 definitions (9,603 AFFECTS rows twice). Each replayed row now counts once; ``created`` is
@@ -12,9 +12,7 @@
 
 The AFFECTS rows are three CISA ICS links of the 730-day graph (event 69, ``advisory_sector``); the
 EMPLOYS_TECHNIQUE rows (the links the batch writer still writes from a Campaign) two technique links and one to a
-technique the graph lacks; their values are illustrative. The
-EXPLOITS row is an indicator's own CVE tag (``cve_tag``) in the shape ``_build_cross_item_relationships``
-builds it; its values are illustrative (the count does not depend on them).
+technique the graph lacks; their values are illustrative.
 """
 
 from __future__ import annotations
@@ -85,42 +83,20 @@ def _definitions() -> List[Dict]:
     return affects + employs
 
 
-# An indicator's CVE tag, as ``_build_cross_item_relationships`` builds it: replayed against
-# ``Vulnerability`` and ``CVE`` like the AFFECTS rows.
-_EXPLOITS = {
-    "rel_type": "EXPLOITS",
-    "from_type": "Indicator",
-    "from_key": {"value": "203.0.113.17", "indicator_type": "ipv4"},
-    "to_type": "Vulnerability",
-    "to_key": {"cve_id": "CVE-2024-21887"},
-    "confidence": 0.7,
-    "misp_event_id": "55",
-    "match_type": "cve_tag",
-}
-
-
-def _with_exploits() -> List[Dict]:
-    return _definitions() + [dict(_EXPLOITS)]
-
-
 def _group(query: str) -> str:
     if "[r:AFFECTS]" in query:
         return "AFFECTS_vulnerability" if "MATCH (v:Vulnerability" in query else "AFFECTS_cve"
-    if "MATCH (i:Indicator" in query and "[r:EXPLOITS]" in query:
-        return "EXPLOITS_vulnerability" if "MATCH (v:Vulnerability" in query else "EXPLOITS_cve"
     if "[r:EMPLOYS_TECHNIQUE]" in query and "MATCH (c:Campaign)" in query:
         return "EMPLOYS_campaign"
     return "other"
 
 
 # What Neo4j reports each statement created on the 730-day graph: no Vulnerability node, three CVE
-# links, two of the three EMPLOYS_TECHNIQUE rows (the third technique is missing); the EXPLOITS row links its CVE.
+# links, two of the three EMPLOYS_TECHNIQUE rows (the third technique is missing).
 _CREATED = {
     "AFFECTS_vulnerability": 0,
     "AFFECTS_cve": 3,
     "EMPLOYS_campaign": 2,
-    "EXPLOITS_vulnerability": 0,
-    "EXPLOITS_cve": 1,
 }
 
 
@@ -181,36 +157,6 @@ def test_one_failed_replay_fails_the_rows():
         _definitions(), source_id="misp"
     )
     assert (int(result), result.failed, result.created) == (3, 3, 5)
-
-
-def test_an_indicator_exploits_row_counts_once():
-    session = _Session()
-    result = _client(session).create_misp_relationships_batch(_with_exploits(), source_id="misp")
-    assert session.groups == [
-        "EMPLOYS_campaign",
-        "AFFECTS_vulnerability",
-        "AFFECTS_cve",
-        "EXPLOITS_vulnerability",
-        "EXPLOITS_cve",
-    ]
-    # 3 AFFECTS rows, 3 EMPLOYS_TECHNIQUE rows and the EXPLOITS row once each; 6 relationships created.
-    assert (int(result), result.failed, result.created) == (7, 0, 6)
-
-
-@pytest.mark.parametrize(("failing", "created"), [("EXPLOITS_vulnerability", 6), ("EXPLOITS_cve", 5)])
-def test_one_failed_exploits_replay_fails_the_row(failing, created):
-    """The EXPLOITS row counts as written only when both statements succeed."""
-    result = _client(_Session(fail={failing})).create_misp_relationships_batch(_with_exploits(), source_id="misp")
-    assert (int(result), result.failed, result.created) == (6, 1, created)
-
-
-def test_a_failed_exploits_replay_counts_its_row_once_as_failed(caplog):
-    session = _Session(fail={"EXPLOITS_vulnerability", "EXPLOITS_cve"})
-    with caplog.at_level(logging.WARNING, logger="neo4j_client"):
-        result = _client(session).create_misp_relationships_batch(_with_exploits(), source_id="misp")
-    assert (int(result), result.failed, result.created) == (6, 1, 5)
-    (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Relationship batch: ")]
-    assert "1 of 7 rows not written" in line
 
 
 def _sync(session: _Session) -> MISPToNeo4jSync:

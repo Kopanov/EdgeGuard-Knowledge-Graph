@@ -114,7 +114,7 @@ def _invalid_payload_reason(alert_data: Dict) -> Optional[str]:
 
 
 # What each link from an indicator to a CVE says (2026-10-18), by (relationship type, ``match_type``):
-# the indicator's own CVE tag (``build_relationships`` steps 3a / 3b, the sync's ``exploits:`` tag), or
+# the indicator's own CVE tag (the sync's ``exploits:`` tag), or
 # the indicator and the CVE named in the same OTX report (the sync's report-scoped rows).
 CVE_EVIDENCE_MEANINGS: Dict[Tuple[str, str], str] = {
     ("EXPLOITS", "cve_tag"): "the indicator's own CVE tag",
@@ -267,7 +267,7 @@ class AlertProcessor:
       - (Malware)-[:ATTRIBUTED_TO]->(ThreatActor)
       - (ThreatActor)-[:EMPLOYS_TECHNIQUE]->(Technique)
       - (Indicator)-[:EXPLOITS]->(CVE) and (Indicator)-[:EXPLOITS]->(Vulnerability): the CVE
-        the indicator's own CVE tag names (steps 3a / 3b; the query read ``INDICATES`` to a
+        the indicator's own CVE tag names (the query read ``INDICATES`` to a
         ``Vulnerability``, which no code path writes, and found no CVE before 2026-10)
       - (Indicator)-[:INDICATES]->(CVE): a CVE named in the same OTX report as the indicator
         (2026-10-18, the sync's report-scoped rows, ``match_type`` ``otx_pulse``); each CVE entry
@@ -656,7 +656,7 @@ class AlertProcessor:
                 # Also query for CVEs linked to this indicator. 2026-10: the graph links an
                 # indicator to the CVE its own CVE tag names as (Indicator)-[:EXPLOITS]->, to the
                 # ``CVE`` node and, where one exists, the ``Vulnerability`` node of that id
-                # (build_relationships steps 3a / 3b, the sync's EXPLOITS rows). 2026-10-18: and to
+                # (the link compiler, from the tag's fact). 2026-10-18: and to
                 # a CVE named in the same OTX report as (Indicator)-[:INDICATES]->(CVE) (the sync's
                 # report-scoped rows, ``otx_pulse``). No writer links an indicator to a
                 # ``Vulnerability`` by INDICATES (2026-12-19, S1b: the single-item writer is gone).

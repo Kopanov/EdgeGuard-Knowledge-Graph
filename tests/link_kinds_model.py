@@ -527,9 +527,11 @@ def facts(
     levels: Levels,
     exclude: Iterable[str] = (),
     names_of: Optional[Callable[[Node], List[str]]] = None,
+    named: Optional[str] = None,
 ) -> Dict[Pair, List[Dict[str, Any]]]:
-    """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label, the end by name or
-    alias (a technique by its id; *names_of*: by what it gives, 2026-12-23); one assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts
+    """The tag facts of the start nodes (0.5.3): ``t`` the kind's type, ``to`` the end label (*named*: another one the
+    facts hold), the end by name or alias (a technique by its id; *names_of*: by what it gives, 2026-12-23); one
+    assertion per ref, else one keyed by the fact's feed. A ref of *exclude* asserts
     nothing (K5's several-actor set; 2026-12-19, S2c, owner decision). A key of a fact whose edge holds an entry the
     compiler skips is asserted once more, red (``asserted``, ``covered``)."""
     skip = set(exclude)
@@ -537,7 +539,7 @@ def facts(
     for n in world.of(kind[1]):
         for e in n.edges:
             for f in e.facts or []:
-                if f["t"] != kind[0] or f["to"] != kind[2]:
+                if f["t"] != kind[0] or f["to"] != (named or kind[2]):
                     continue
                 for end in world.of(kind[2]):
                     names = [end.props["mitre_id"]] if end.label == "Technique" else [end.name, *end.aliases]
@@ -725,7 +727,8 @@ def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 # --------------------------------------------------------------------------- #
 # The kinds of ATT&CK's own records (K1, K2, K16), those of the techniques of an actor and a malware (K13, K15) and those
-# of an actor's software and of the CVEs a curated package claims (K3, K4, K10, K11)
+# of an actor's software and of the CVEs a curated package claims (K3, K4, K10, K11), and those of the CVE an indicator's
+# own tag names (K8, K9)
 # --------------------------------------------------------------------------- #
 
 
@@ -851,6 +854,16 @@ def claimed(
         for pair, xs in part.items():
             out.setdefault(pair, []).extend(xs)
     return out
+
+
+K8 = ("EXPLOITS", "Indicator", "Vulnerability")
+K9 = ("EXPLOITS", "Indicator", "CVE")
+
+
+def tagged(world: World, kind: link_tlp.Kind, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """K8 and K9: the CVE tags of an indicator's own attribute. A fact says ``Vulnerability`` for both kinds; each end
+    node with the CVE id gets a link, every finding of one CVE too."""
+    return facts(world, kind, levels, names_of=lambda end: [end.props["cve_id"]], named="Vulnerability")
 
 
 def lazy(xs: Iterable[Mapping[str, Any]]) -> List[Dict[str, Any]]:

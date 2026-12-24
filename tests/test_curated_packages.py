@@ -215,7 +215,8 @@ class TestWriter:
         assert captured == [] and (int(result), result.unknown_type) == (0, len(rows))
         assert len([r for r in caplog.records if "[REL-UNKNOWN-TYPE]" in r.getMessage()]) == 5  # EXPLOITS/CVE once
 
-    def test_indicator_exploits_rows_keep_the_cve_tag_path(self):
+    def test_an_indicator_s_exploits_row_has_no_template_either(self, caplog):
+        """2026-12-23: the link compiler writes an indicator's EXPLOITS from its CVE tag's fact."""
         rel = {
             "rel_type": "EXPLOITS",
             "from_type": "Indicator",
@@ -224,8 +225,11 @@ class TestWriter:
             "to_key": {"cve_id": "CVE-2021-44228"},
             "match_type": "cve_tag",
         }
-        _, captured = _client_and_run([rel])
-        assert len(captured) == 2 and all("MATCH (i:Indicator {value: row.value})" in q for q, _ in captured)
+        with caplog.at_level(logging.ERROR, logger="neo4j_client"):
+            client, captured = _capturing_client()
+            result = client.create_misp_relationships_batch([rel], source_id="misp")
+        assert captured == [] and (int(result), result.unknown_type) == (0, 1)
+        assert [r for r in caplog.records if "[REL-UNKNOWN-TYPE] EXPLOITS/Vulnerability" in r.getMessage()]
 
 
 def _client_and_run(rows):

@@ -78,7 +78,7 @@ MATCH (m:Malware {name: mname})
 | Evidence label | Confidence | Basis |
 |----------------|------------|-------|
 | `exact` | 1.0 | The malware's own `attributed_to` claim equals an actor's name or alias (Q2, `ATTRIBUTED_TO`); no collector, sync path or merge writes `Malware.attributed_to`, so `build_relationships.py` step 2 runs no query and no link carries this label |
-| `cve_tag` | 1.0 | A CVE tag on the indicator (`EXPLOITS`) |
+| `cve_tag` | the MISP attribute's, at least 0.7 | A CVE tag on the indicator (`EXPLOITS`) |
 | `kill_chain_phase` | 1.0 | The technique's tactic phase equals the tactic's short name (`IN_TACTIC`) |
 | `mitre_explicit` | 0.95 (1.0 on `SUBTECHNIQUE_OF`) | MITRE ATT&CK's explicit `uses` relationship, or the dotted sub-technique id |
 | `advisory_sector` | 0.9 | CISA's ICS advisory states the sector (`AFFECTS`) |
@@ -132,6 +132,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — `cve_tag`: the link has its MISP attribute's confidence, at least 0.7 (it was 1.0), and the link compiler writes it.
 - 2026-12-23 — `otx_attack_ids`: the link compiler writes the links from the OTX report links.
 - 2026-12-23 — Malware ↔ Technique: the link compiler writes the links from ATT&CK's list, the OTX report links and the curated claims.
 - 2026-12-19 — Write paths: `merge_node_with_source` is the single-item path of the Malware, ThreatActor, Technique, Tactic, Tool and CVE helpers; Indicators are written by `merge_indicators_batch` and the sync's CVEs by `merge_cves_batch`. The statistics example prints an `ATTRIBUTED_TO` average a writer can give (no writer writes 1.0).

@@ -565,7 +565,7 @@ def test_the_link_rows_of_a_pulse_twin_take_its_level_on_the_real_parse_path(cap
     """2026-11-29 (``link_tlp``, build spec L1-4): the shape pulse at amber (its twin, the block's TLP set) and at white,
     from the collector through ``MISPWriter`` to the sync. Its report-scoped rows are R at the pulse's level, from the
     items' levels after the copy gate (the event carries no ``tlp:`` tag and no report row was read). An attribute that
-    carries a relation tag someone added in MISP gives a per-item R row, at the same level."""
+    carries a relation tag someone added in MISP gives a per-item R row or fact, at the same level."""
     from run_misp_to_neo4j import MISPToNeo4jSync
 
     misp = _Misp()
@@ -583,10 +583,13 @@ def test_the_link_rows_of_a_pulse_twin_take_its_level_on_the_real_parse_path(cap
     attribute = dict(_indicators_in(misp)[0])
     attribute["Tag"] = list(attribute["Tag"]) + [{"name": relation_tag}]
     item, rows = sync.parse_attribute({**attribute, "uuid": "00000000-0000-4000-8000-000000000099"}, EVENT)
-    if relation_tag.startswith("misp-galaxy:malware"):
-        # 2026-12-19 (S2c): an indicator's malware tag is a fact only (the link compiler's K6 writes the link)
+    named = {"misp-galaxy:malware": "Malware", "exploits": "Vulnerability"}.get(
+        relation_tag.split("=")[0].split(":CVE")[0]
+    )
+    if named:
+        # An indicator's malware tag and (2026-12-23) its CVE tag are facts only: the link compiler writes the links
         assert rows == []
-        rows = [{"kind": f["q"], "tlp": f["l"], "source_refs": f["r"]} for f in item["facts"] if f["to"] == "Malware"]
+        rows = [{"kind": f["q"], "tlp": f["l"], "source_refs": f["r"]} for f in item["facts"] if f["to"] == named]
     assert rows and {(r["kind"], r["tlp"], tuple(r["source_refs"])) for r in rows} == {
         ("R", level, (f"{SOURCE}:{SHAPE_PULSE}",))
     }

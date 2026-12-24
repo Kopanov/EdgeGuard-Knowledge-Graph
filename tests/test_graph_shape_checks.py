@@ -86,10 +86,10 @@ def writer_steps() -> List[Tuple[str, str]]:
         build_relationships.build_relationships()
     finally:
         mp.undo()
-    # 6 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d,
-    # 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads,
+    # 4 batched steps: step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2b, 2c, 2d,
+    # 3a, 3b, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's (``_compile_kinds_step``), which this double, without strict reads,
     # does not run.
-    assert len(steps) == 6
+    assert len(steps) == 4
     return steps
 
 

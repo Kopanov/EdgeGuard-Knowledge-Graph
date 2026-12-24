@@ -435,13 +435,6 @@ _SYNC_ROWS = [
         "to_type": "Sector",
         "to_key": {"name": "energy"},
     },
-    {
-        "rel_type": "EXPLOITS",
-        "from_type": "Indicator",
-        "from_key": {"value": "x", "indicator_type": "domain"},
-        "to_type": "CVE",
-        "to_key": {"cve_id": "CVE-2024-0001"},
-    },
 ]
 # The rows of the kinds the link compiler writes (2026-12-19, S2c, build spec S2-6): the sync's writer has no template
 # for them.
@@ -537,6 +530,20 @@ _COMPILED_ROWS = [
         "to_type": "CVE",
         "to_key": {"cve_id": "CVE-2024-0001"},
     },
+    {
+        "rel_type": "EXPLOITS",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "Vulnerability",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
+    {
+        "rel_type": "EXPLOITS",
+        "from_type": "Indicator",
+        "from_key": {"value": "x", "indicator_type": "domain"},
+        "to_type": "CVE",
+        "to_key": {"cve_id": "CVE-2024-0001"},
+    },
 ]
 _WRITTEN = (
     "sources",
@@ -571,9 +578,9 @@ class TestEveryTemplateWritesTheLevels:
     def test_every_feed_template(self):
         written, captured = _capture(_SYNC_ROWS, link_levels={"alienvault_otx:p": "amber"})
         assert written.failed == 0
-        # 2026-12-23: 6 statements (a campaign's technique, TARGETS, AFFECTS and an indicator's EXPLOITS twice each); a
-        # curated claim is a fact only
-        assert len(captured) == 6
+        # 2026-12-23: 4 statements (a campaign's technique, TARGETS, AFFECTS twice); a curated claim and a CVE tag are
+        # facts only
+        assert len(captured) == 4
         for query, rows, levels in captured:
             assert levels == {"alienvault_otx:p": "amber"}
             assert "CALL (row, " in query, "each row's write runs in its own subquery"
@@ -1041,6 +1048,8 @@ class TestSettlerStatements:
             ("USES_TOOL", "ThreatActor", "Tool"),
             ("EXPLOITS", "ThreatActor", "CVE"),
             ("EXPLOITS", "Malware", "CVE"),
+            ("EXPLOITS", "Indicator", "Vulnerability"),
+            ("EXPLOITS", "Indicator", "CVE"),
         )
         for rel_type in ("INDICATES", "ATTRIBUTED_TO", "EMPLOYS_TECHNIQUE", "IMPLEMENTS_TECHNIQUE", "USES_TECHNIQUE"):
             read = rp.settle_visit_query(rel_type)
@@ -1052,7 +1061,10 @@ class TestSettlerStatements:
         assert "(s:Indicator AND t:CVE)" in rp.settle_skips_compiled("INDICATES")
         assert rp.settle_skips_compiled("EMPLOYS_TECHNIQUE") == "NOT ((s:ThreatActor AND t:Technique))"
         assert rp.settle_skips_compiled("USES_TECHNIQUE") == "NOT ((s:Indicator AND t:Technique))"
-        assert rp.settle_skips_compiled("EXPLOITS") == "NOT ((s:ThreatActor AND t:CVE) OR (s:Malware AND t:CVE))"
+        assert rp.settle_skips_compiled("EXPLOITS") == (
+            "NOT ((s:ThreatActor AND t:CVE) OR (s:Malware AND t:CVE) OR (s:Indicator AND t:Vulnerability) "
+            "OR (s:Indicator AND t:CVE))"
+        )
         assert rp.settle_skips_compiled("TARGETS") == "true"
 
     @pytest.mark.parametrize("bad", ["", "INDICATES]->() DETACH DELETE r //", "1ABC", "A-B"])
