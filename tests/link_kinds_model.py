@@ -353,8 +353,8 @@ def report_join(
     world: World, kind: link_tlp.Kind, levels: Levels, several: Iterable[str] = ()
 ) -> Dict[Pair, List[Dict[str, Any]]]:
     """One R assertion per OTX report that links both ends (not one of *several*): the map level raised by the
-    records on either end that carry the ref; the report's events; ``stated``. A technique is ``cited`` by the ids the
-    report named it by, its own left out."""
+    records on either end that carry the ref (K12: on the indicator, a technique's records are ATT&CK's); the report's
+    events; ``stated``. A technique is ``cited`` by the ids the report named it by, its own left out."""
     skip = set(several)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for rp in world.reports.values():
@@ -364,13 +364,21 @@ def report_join(
         ends = [world.nodes[u] for u in rp.links if world.nodes[u].label == kind[2]]
         for s in starts:
             for e in ends:
-                m = ord_of(levels.link_levels.get(rp.ref, "white"))
-                carriers = [c for c in records_of(s) + records_of(e) if rp.ref in c["r"]]
-                level = max([m] + [levels.raised(c, rp.ref, m) for c in carriers])
-                events = [str(v) for v in rp.events]
-                cited = sorted({x for x in rp.cited.get(e.uuid, []) if x != e.props.get("mitre_id")})
-                _add(out, s.uuid, e.uuid, {**_a("report_join", "R", rp.ref, level, events, True), "cited": cited})
+                _add(out, s.uuid, e.uuid, _of_report("report_join", kind, levels, rp, s, e, True))
     return out
+
+
+K12 = ("USES_TECHNIQUE", "Indicator", "Technique")
+
+
+def _of_report(g: str, kind: link_tlp.Kind, levels: Levels, rp: Any, s: Node, e: Node, stated: bool) -> Dict[str, Any]:
+    """The assertion of the pair *s* -> *e* by the report *rp* (``report_join``, ``cited_report``)."""
+    m = ord_of(levels.link_levels.get(rp.ref, "white"))
+    carriers = [c for c in records_of(s) + ([] if kind == K12 else records_of(e)) if rp.ref in c["r"]]
+    level = max([m] + [levels.raised(c, rp.ref, m) for c in carriers])
+    cited = sorted({x for x in rp.cited.get(e.uuid, []) if x != e.props.get("mitre_id")})
+    label = {"label": "otx_attack_ids"} if kind == K12 else {}
+    return {**_a(g, "R", rp.ref, level, [str(v) for v in rp.events], stated), "cited": cited, **label}
 
 
 # --------------------------------------------------------------------------- #
@@ -584,10 +592,12 @@ def k5(world: World, levels: Levels, reference: Any) -> Dict[Pair, List[Dict[str
 K7 = ("INDICATES", "Indicator", "CVE")
 
 
-def cited_report(world: World, levels: Levels, joined: Iterable[Pair]) -> Dict[Pair, List[Dict[str, Any]]]:
-    """cited_report (2026-12-22, owner decision): per OTX report that names a CVE and does not list the indicator while a
-    record of the indicator's OTX edge cites it, one R assertion of the pair, unless a report joins it (*joined*): the
-    level and the events are the report join's, ``stated`` false."""
+def cited_report(
+    world: World, kind: link_tlp.Kind, levels: Levels, joined: Iterable[Pair]
+) -> Dict[Pair, List[Dict[str, Any]]]:
+    """cited_report (2026-12-22, owner decision; 2026-12-23 for K6 and K12): per OTX report that names an end of *kind* and does
+    not list the indicator while a record of the indicator's OTX edge cites it, one R assertion of the pair, unless a
+    report joins it (*joined*): the level and the events are the report join's, ``stated`` false."""
     skip = set(joined)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
     for rp in world.reports.values():
@@ -596,20 +606,22 @@ def cited_report(world: World, levels: Levels, joined: Iterable[Pair]) -> Dict[P
         for ind in world.of("Indicator"):
             if ind.uuid in rp.links or not any(c["states"] and rp.ref in c["r"] for c in records_of(ind, OTX)):
                 continue
-            for cve in (world.nodes[u] for u in rp.links if world.nodes[u].label == "CVE"):
-                if (ind.uuid, cve.uuid) in skip:
-                    continue
-                m = ord_of(levels.link_levels.get(rp.ref, "white"))
-                carriers = [c for c in records_of(ind) + records_of(cve) if rp.ref in c["r"]]
-                level = max([m] + [levels.raised(c, rp.ref, m) for c in carriers])
-                _add(out, ind.uuid, cve.uuid, _a("cited_report", "R", rp.ref, level, map(str, rp.events), False))
+            for end in (world.nodes[u] for u in rp.links if world.nodes[u].label == kind[2]):
+                if (ind.uuid, end.uuid) not in skip:
+                    _add(out, ind.uuid, end.uuid, _of_report("cited_report", kind, levels, rp, ind, end, False))
     return out
 
 
 def k7(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
     """The two generators never state one pair: a pair a report joins gets nothing from ``cited_report``."""
     joined = report_join(world, K7, levels)
-    return {**joined, **cited_report(world, levels, joined)}
+    return {**joined, **cited_report(world, K7, levels, joined)}
+
+
+def k12(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
+    """K7's two generators over the techniques the reports name, labelled ``otx_attack_ids``."""
+    joined = report_join(world, K12, levels)
+    return {**joined, **cited_report(world, K12, levels, joined)}
 
 
 # --------------------------------------------------------------------------- #
@@ -675,8 +687,8 @@ def g9(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[P
 
 
 def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
-    """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node
-    (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
+    """g9b (S2-4.3): every OTX record with ``pf`` asserts its refs, or ``alienvault_otx``, to each family's node; a
+    report ref that has a report node is left to the report's own links (2026-12-23) (found by its lower-case trimmed name; no software ids or folded names in these fixtures)."""
     by_name = {n.name: n for n in world.of("Malware")}
     placeholders = set(_REJECTED_PLACEHOLDER_NAMES)
     out: Dict[Pair, List[Dict[str, Any]]] = {}
@@ -685,14 +697,18 @@ def g9b(world: World, levels: Levels) -> Dict[Pair, List[Dict[str, Any]]]:
             names = sorted({f.strip().lower() for f in rec["pf"]} - placeholders - {""})
             ends = [by_name[x] for x in names if x in by_name]
             for pair, xs in _per_record(world, levels, "g9b", ind, rec, ends, "otx_pulse", 0.6).items():
-                out.setdefault(pair, []).extend(xs)
+                left = [x for x in xs if not (x["kind"] == "R" and x["key"] in world.reports)]
+                if left:
+                    out.setdefault(pair, []).extend(left)
     return out
 
 
 def k6(world: World, levels: Levels, targets: Mapping[str, List[str]]) -> Dict[Pair, List[Dict[str, Any]]]:
     out: Dict[Pair, List[Dict[str, Any]]] = {}
+    joined = report_join(world, K6, levels)
     for part in (
-        report_join(world, K6, levels),
+        joined,
+        cited_report(world, K6, levels, joined),
         g9(world, levels, targets),
         g9b(world, levels),
         facts(world, K6, levels),

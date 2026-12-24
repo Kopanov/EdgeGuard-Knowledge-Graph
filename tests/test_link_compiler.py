@@ -8,6 +8,7 @@ answers the compiler's statements. The real kinds ``link_kinds`` registers (2026
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import re
@@ -54,6 +55,7 @@ REAL_KINDS = [
     ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
     ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
     ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+    ("USES_TECHNIQUE", "Indicator", "Technique"),
 ]
 
 
@@ -1016,6 +1018,24 @@ def test_s2_13_the_fuzz_job_runs_200_per_kind_nightly_and_by_hand_never_on_a_pul
             env = s.get("env") or {}
             assert not [name for name in env if name.startswith("EDGEGUARD_LINK_")], "the defaults, every kind"
     assert 0 < ci["jobs"]["neo4j-integration"]["timeout-minutes"] <= 120
+
+
+def test_every_live_test_runs_in_exactly_one_part_of_the_ci_job():
+    """The integration job runs its tests in parts, each with its own ``-k``: whatever a test is called, one part
+    selects it, and one only."""
+    from _pytest.mark.expression import Expression
+
+    job = _workflow("ci.yml")["jobs"]["neo4j-integration"]
+    assert job["strategy"]["fail-fast"] is False
+    parts = job["strategy"]["matrix"]["include"]
+    (step,) = [s for s in job["steps"] if "pytest" in str(s.get("run", ""))]
+    assert step["env"]["PYTEST_ADDOPTS"] == '-k "${{ matrix.select }}"'
+    assert " -k" not in step["run"]
+    names = sorted({w for p in parts for w in p["select"].split()} - {"and", "or", "not"})
+    for named in itertools.product((True, False), repeat=len(names)):
+        has = dict(zip(names, named, strict=True))
+        chosen = [p["part"] for p in parts if Expression.compile(p["select"]).evaluate(has.__getitem__)]
+        assert len(chosen) == 1, (has, chosen)
 
 
 def test_every_live_test_file_runs_in_ci():

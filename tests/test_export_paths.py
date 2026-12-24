@@ -1267,6 +1267,7 @@ class TestDocumentation:
             ("IMPLEMENTS_TECHNIQUE", "Tool", "Technique"),
             ("EMPLOYS_TECHNIQUE", "ThreatActor", "Technique"),
             ("IMPLEMENTS_TECHNIQUE", "Malware", "Technique"),
+            ("USES_TECHNIQUE", "Indicator", "Technique"),
         )
 
     def test_the_stix_export_docstring_names_what_stix_types_returns(self, monkeypatch):

@@ -42,6 +42,8 @@ from build_rel_queries import assigned_queries  # noqa: E402
 
 import attack_revoked  # noqa: E402
 import build_relationships  # noqa: E402
+import link_tlp  # noqa: E402
+import run_misp_to_neo4j  # noqa: E402
 import sector_evidence  # noqa: E402
 import stix_exporter  # noqa: E402
 from run_misp_to_neo4j import MISPToNeo4jSync, _curated_claim_rows  # noqa: E402
@@ -119,24 +121,10 @@ def _full_technique_queries() -> List[Tuple[str, str, str]]:
 
 
 class TestBuildRelationships:
-    def test_every_technique_match_translates_its_id_first(self):
-        # Step 8 and its count; 2026-12-23: the technique links of an actor, a malware and a tool are the link
-        # compiler's (``test_link_kinds_attack.py``).
-        sites = _technique_sites()
-        assert len(sites) == 2, [(n, v) for n, v, _ in sites]
-        for name, var, before in sites:
-            # toString: a map lookup by a number raises and would fail the whole batch. 2026-11-02: the
-            # UNWIND variable is ``_cited`` and the translated id gets its own name, so a subquery in the
-            # WHERE of the same WITH reads the translated id (``tests/test_build_relationships_skip_counts.py``).
-            assert f"coalesce($revoked[toString(_cited)], _cited) AS {var}" in before, (
-                f"{name}: {var} is not translated"
-            )
-            assert f"toString({var})], {var}) AS {var}" not in before, f"{name}: {var} re-bound to itself"
-            if not name.endswith("_skip"):  # a link step keeps the cited id for r.cited_ids
-                assert f", _cited, coalesce($revoked[toString(_cited)], _cited) AS {var}" in before, (
-                    f"{name}: the cited id is not kept"
-                )
-        assert [n for n, _v, _b in sites if n.endswith("_skip")] == ["_q8_skip"], "the orphan count is one of the two"
+    def test_no_statement_of_the_build_matches_a_technique(self):
+        """2026-12-23: every technique link is the link compiler's, which translates the ids a list names
+        (``test_link_kinds_attack.py``)."""
+        assert _technique_sites() == []
 
     @staticmethod
     def _run_build(monkeypatch) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
@@ -177,56 +165,21 @@ class TestBuildRelationships:
         assert build_relationships.build_relationships() is True
         return calls
 
-    def test_the_map_reaches_every_technique_step_and_its_orphan_count(self, monkeypatch):
+    def test_no_step_takes_the_map(self, monkeypatch):
         calls = self._run_build(monkeypatch)
-        # 2026-11-30 (build spec L2-1): every step also takes the levels map of feed links (empty here).
-        levels = {"link_levels": {}}
-        expected = {**levels, "revoked": attack_revoked.technique_successors()}
-        assert expected["revoked"]["T1086"] == "T1059.001"
-        iterate = [(q, p) for q, p in calls if "apoc.periodic.iterate" in q]
-        technique_steps = [(q, p) for q, p in iterate if ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 1
-        assert all(p == {"iterate_params": expected} for _q, p in technique_steps)
-        # Other steps take no map. Steps 9, 9b and 2d took the family and attribution parameters until 2026-12-19;
-        # since S2c they are the link compiler's K5 and K6, which read those values themselves (not run here: the
-        # fake client has no strict reads).
-        others = [(q, p) for q, p in iterate if ":Technique {mitre_id:" not in q]
-        assert all(p is not None and p["iterate_params"]["link_levels"] == {} for _q, p in others)
-        others = [
-            (q, {"iterate_params": {k: v for k, v in p["iterate_params"].items() if k != "link_levels"}})
-            for q, p in others
-        ]
-        seen = {"sector": 0, "plain": 0}
-        sector_params = [{"iterate_params": sector_evidence.cypher_params(t)} for t in ("AFFECTS", "TARGETS")]
-        for _q, p in others:
-            if p["iterate_params"] == {}:
-                seen["plain"] += 1
-            else:
-                # 2026-10-16: steps 7a-7d take the sector evidence table, not the map
-                seen["sector"] += 1
-                assert p in sector_params, "sector step"
-        assert seen == {"sector": 4, "plain": 4}, seen
-        counts = [(q, p) for q, p in calls if "apoc.periodic.iterate" not in q and "$revoked" in q]
-        assert len(counts) == 1 and all(p == expected for _q, p in counts)
+        # 2026-11-30 (build spec L2-1): every step takes the levels map of feed links (empty here); 2026-10-16: steps
+        # 7a-7d also the sector evidence table.
+        iterate = [p["iterate_params"] for q, p in calls if "apoc.periodic.iterate" in q]
+        assert all(p["link_levels"] == {} for p in iterate)
+        others = [{k: v for k, v in p.items() if k != "link_levels"} for p in iterate]
+        sector_params = [sector_evidence.cypher_params(t) for t in ("AFFECTS", "TARGETS")]
+        assert len([p for p in others if p in sector_params]) == 4 and others.count({}) == 4 and len(others) == 8
+        assert not [q for q, _p in calls if "$revoked" in q]
 
-    def test_every_translating_link_step_records_the_cited_id(self):
-        """Explainability (2026-10): the link step that translates (step 8) writes ``r.cited_ids`` with the id the
-        source cited, and only when the map changed it; the link compiler's kinds do so in their generators."""
-        inner = [(n, q) for n, _v, q in _full_technique_queries() if not n.endswith("_skip")]
-        assert [n for n, _q in inner] == ["_q8_inner"]
-        assert build_relationships._cited_set("tech_id") in inner[0][1]
-        fragment = build_relationships._cited_set("tid")
-        assert "CASE WHEN tid = _cited THEN r.cited_ids" in fragment, "an untranslated id leaves the property"
-        assert "[toString(_cited)]" in fragment and '"' not in fragment and "'" not in fragment
-
-    def test_a_missing_map_translates_nothing_and_the_build_goes_on(self, monkeypatch, no_map, caplog):
+    def test_a_missing_map_does_not_stop_the_build(self, monkeypatch, no_map, caplog):
         with caplog.at_level(logging.WARNING, logger="attack_revoked"):
             calls = self._run_build(monkeypatch)
-        technique_steps = [p for q, p in calls if "apoc.periodic.iterate" in q and ":Technique {mitre_id:" in q]
-        assert len(technique_steps) == 1 and all(
-            p == {"iterate_params": {"link_levels": {}, "revoked": {}}} for p in technique_steps
-        )
-        assert sum(1 for r in caplog.records if "not translated" in r.getMessage()) == 1
+        assert sum(1 for q, _p in calls if "apoc.periodic.iterate" in q) == 8
 
 
 # --------------------------------------------------------------------------- the sync: MISP tags
@@ -413,6 +366,21 @@ class TestRevokedTechniqueNodesAreNotRebuilt:
         assert item is None and rels == []
         item, _rels = _syncer().parse_attribute(_technique_attribute("T1059.001: PowerShell"), _EVENT)
         assert item is not None and item["mitre_id"] == "T1059.001"
+
+    @pytest.mark.parametrize("source", ["MITRE", "AlienVault-OTX"])
+    def test_a_technique_attribute_names_no_report(self, source):
+        """The link compiler reads no record of the technique for an indicator's USES_TECHNIQUE link (``link_kinds.K12``,
+        ``end_records=False``): a technique's record cites its ATT&CK id at most, never an OTX report, whatever feed
+        its tag names and whatever its comment carries."""
+        attribute = _technique_attribute("T1059.001: PowerShell")
+        attribute["Tag"] = [{"name": f"source:{source}"}, {"name": "tlp:red"}]
+        attribute["comment"] = (
+            'OTX_META:{"pulse_id": "0123456789abcdef01234567", "report_ids": ["76543210fedcba9876543210"]}'
+        )
+        item, _rels = _syncer().parse_attribute(attribute, _EVENT)
+        assert item is not None and item["type"] == "technique"
+        refs = [ref for feed in item["source"] for ref in run_misp_to_neo4j._item_source_refs(item, feed)]
+        assert not [ref for ref in refs if link_tlp.is_report_ref(ref)], refs
 
     def test_without_the_map_the_sync_keeps_it(self, no_map):
         item, _rels = _syncer().parse_attribute(_technique_attribute("T1086: PowerShell"), _EVENT)

@@ -117,8 +117,8 @@ class TestEveryStepGetsTheLevelsMap:
         levels = link_tlp.LinkLevels({"alienvault_otx:a1": "amber"}, {"alienvault_otx": ["alienvault_otx:gone"]}, ())
         ok, statements = _run_build(monkeypatch, _Client(levels))
         assert ok is True
-        # 9; steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b and 10 are the link compiler's, which passes the map itself
-        assert len(statements) == 9
+        # 8; steps 1, 1b, 2d, 5, 5b, 6, 6b, 8, 9, 9b and 10 are the link compiler's, which passes the map itself
+        assert len(statements) == 8
         for s in statements:
             assert s["params"] is not None, s["label"]
             assert s["params"]["link_levels"] == {"alienvault_otx:a1": "amber", "alienvault_otx:gone": "amber"}, s[
@@ -128,10 +128,10 @@ class TestEveryStepGetsTheLevelsMap:
     def test_the_other_params_stay(self, monkeypatch):
         ok, statements = _run_build(monkeypatch, _Client())
         by = {s["label"]: s["params"] for s in statements}
-        assert "revoked" in by["Indicator → Technique (attack_ids)"]
-        # 2026-12-23: the technique links of an actor, a malware and a tool are the link compiler's (``read_params`` of
-        # K13, K15 and K16)
-        assert [label for label in by if "Technique" in label] == ["Indicator → Technique (attack_ids)"]
+        # 2026-12-23: every technique link is the link compiler's, which reads the revoked-id map itself where a list names
+        # the techniques (``read_params`` of K13, K15 and K16)
+        assert not [label for label in by if "Technique" in label]
+        assert not [label for label, p in by.items() if "revoked" in p]
         # 2026-12-19 (S2c): the family and pair parameters of steps 9, 9b and 2d are the link compiler's K5 and K6
         # per-run values (``link_kinds.read_k5_params``, ``read_k6_params``)
         assert not {"Indicator → Malware (same pulse)", "Indicator → Malware (family match)"} & set(by)

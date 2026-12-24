@@ -311,22 +311,22 @@ def test_18a_fails_an_entry_more_open_than_its_report_on_a_compiled_kind(client,
     ids=["amber-in-red", "amber-in-amber+strict", "equal", "stricter"],
 )
 def test_18a_judges_an_old_writer_kind_one_sided(client, raw_driver, vfb, monkeypatch, entry, report, fails):
-    """An Indicator's ``USES_TECHNIQUE`` link (no compiled kind: the sync and build step 8 write it) with the entry
+    """An Indicator's ``TARGETS`` link (no compiled kind: the build's sector steps write it) with the entry
     ``<entry>|A`` for report A at *report*: 18a fails it only when the entry is more open than the report."""
-    assert ("USES_TECHNIQUE", "Indicator", "Technique") not in link_tlp.COMPILED_KINDS, "a kind of the old writers"
+    assert ("TARGETS", "Indicator", "Sector") not in link_tlp.COMPILED_KINDS, "a kind of the old writers"
     world = World()
     world.report(A, report, ["506"])
     build(raw_driver, world)
     _run(
         raw_driver,
         f"CREATE (i:Indicator:{LABEL} {{uuid: 'i1', value: '198.51.100.1'}}) "
-        f"CREATE (t:Technique:{LABEL} {{uuid: 't1', mitre_id: 'T1001'}}) "
-        "CREATE (i)-[:USES_TECHNIQUE {edgeguard_managed: true, sources: [], source_refs: [], "
+        f"CREATE (t:Sector:{LABEL} {{uuid: 't1', name: 'energy'}}) "
+        "CREATE (i)-[:TARGETS {edgeguard_managed: true, sources: [], source_refs: [], "
         "restricted_refs: [$e], tlp: $e_level}]->(t)",
         e=f"{entry}|{A}",
         e_level=entry,
     )
-    ok, counts = _18a(vfb, monkeypatch, raw_driver, "USES_TECHNIQUE")
+    ok, counts = _18a(vfb, monkeypatch, raw_driver, "TARGETS")
     assert counts["level_mismatch"] == (1 if fails else 0), counts
     assert (ok is False) is fails, (ok, counts)
 
@@ -771,9 +771,10 @@ def test_s2_t13_end_nodes_created_in_the_run(client, raw_driver):
         raw_driver,
         f"MATCH (r:ThreatReport:{LABEL}), (m:Malware:{LABEL}) CREATE (r)-[:REPORTS_MALWARE {{edgeguard_managed: true}}]->(m)",
     )
-    result = settle(client, start)
+    # the report phase notes the report whose links it rebuilt; i4 only cites it
+    result = settle(client, start, report_refs=(W,))
     assert result.ok, result
-    assert set(own(raw_driver, K6)) == {("i1", "m1"), ("i2", "m1"), ("i3", "m1")}
+    assert set(own(raw_driver, K6)) == {("i1", "m1"), ("i2", "m1"), ("i3", "m1"), ("i4", "m1")}
     assert set(own(raw_driver, K5)) == {("m1", "a1")}
     for kind in (K5, K6):
         assert compile_(client, kind).stats["written"] == 0, "the settle's values equal the next build's"

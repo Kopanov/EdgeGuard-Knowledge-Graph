@@ -295,7 +295,7 @@ class TestTheStep:
         assert "must not be logged" not in caplog.text
         summary = _summary(caplog)
         assert " node_lists=failed " in summary and " failures=0/20 " in summary, "every link step still ran"
-        assert ("step", "Indicator → Technique (attack_ids)") in client.events, "the last batched step"
+        assert ("step", "Malware -> Sector (TARGETS)") in client.events, "the last batched step"
 
     def test_a_failed_write_fails_the_run(self, monkeypatch, caplog):
         client = _Client({"ThreatActor": {"nodes": 3, "stale": 3}})

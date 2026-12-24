@@ -71,8 +71,8 @@ OTX_FEEDS = '["alienvault_otx"]'
 # zone detection and ``threat_label`` only), and neither does OTX (2026-10): its collector puts no
 # ``malware_family`` on an indicator, so ``OTX_META.malware_family`` is always empty, and crediting
 # OTX on a Q9 link named a feed that did not state the family. The families an OTX pulse names reach
-# the indicator as ``pulse_malware_families``; build_relationships step 9b links those, with OTX's
-# provenance, to the ``Malware`` node whose name is the family name, that name without an ATT&CK
+# the indicator as ``pulse_malware_families``; the link compiler links those whose report has no
+# report node, with OTX's provenance, to the ``Malware`` node whose name is the family name, that name without an ATT&CK
 # software id, or the node the twin merge folded a node of either name into (``merged_from``). Q9
 # also matches ``m.aliases`` and, when neither the name nor an alias matches, the node name without
 # separators (``family_resolution``): a pulse that names the family only by such another name of the

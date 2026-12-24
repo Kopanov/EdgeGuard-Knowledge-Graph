@@ -1064,7 +1064,10 @@ def _compiled_kind_rows(s: str) -> Optional[List[Dict[str, Any]]]:
     if s in (link_kinds.PAIR_TABLE_QUERY, link_kinds.FAMILY_LABELS_QUERY):
         # Each gives a row with the count of the entries it skipped (none here), also when it finds nothing.
         return [{"malware": None, "family": None, "malformed": 0}]
-    if s in (link_kinds.REPORT_EVENTS_QUERY, link_kinds.K7_CITED_REPORTS_QUERY):
+    if s in (
+        link_kinds.REPORT_EVENTS_QUERY,
+        *map(link_kinds.cited_reports_query, (link_kinds.K6, link_kinds.K7, link_kinds.K12)),
+    ):
         return []
     # 2026-12-19 (S2c): a check's batches count the entries they skipped (none here).
     if s == link_compiler.BATCH_MALFORMED_STATEMENT:
@@ -1202,7 +1205,7 @@ def _healthy_rows(statement: str, params: Dict[str, Any]) -> List[Dict[str, Any]
     if "(g:Sector {name: 'global'})" in s:
         return [{"c": 0}]
     if "pulse_malware_families" in s:
-        return [{"claims": 300, "target_missing": 20, "edge_missing": 0}]
+        return [{"claims": 300, "target_missing": 20, "edge_missing": 0, "not_stated_by_a_report": 2, "linked": 278}]
     if "USES_MALWARE" in s or "USES_TOOL" in s:
         return [{"claims": 120, "target_missing": 3, "edge_missing": 0}]
     if "[:SUBTECHNIQUE_OF]->(p)" in s:
@@ -1285,6 +1288,7 @@ class TestHealthyBaselinePasses:
             "IMPLEMENTS_TECHNIQUE:Tool->Technique",
             "EMPLOYS_TECHNIQUE:ThreatActor->Technique",
             "IMPLEMENTS_TECHNIQUE:Malware->Technique",
+            "USES_TECHNIQUE:Indicator->Technique",
         }
         assert all(k["note"].startswith("not exercised") for k in kinds.values())
 
@@ -2125,15 +2129,16 @@ class TestContractIsWhatTheWritersWrite:
     def test_every_writer_path_was_recorded(self, monkeypatch):
         by_writer = self._writer_queries(monkeypatch)
         merged = {w: set(self._assignments(q)) for w, q in by_writer.items()}
-        # 9 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 9,
-        # 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
-        assert len(by_writer["build_relationships"]) == 9
-        assert merged["build_relationships"] >= {"USES_TECHNIQUE", "TARGETS"}
+        # 8 statements: step 2 runs none (no writer produces Malware.attributed_to); steps 1, 1b, 2d, 5, 5b, 6, 6b, 8,
+        # 9, 9b and 10 are the link compiler's (``test_the_compiled_kinds_write_the_contract``)
+        assert len(by_writer["build_relationships"]) == 8
+        assert merged["build_relationships"] >= {"EXPLOITS", "TARGETS"}
         assert not merged["build_relationships"] & {
             "IN_TACTIC",
             "SUBTECHNIQUE_OF",
             "EMPLOYS_TECHNIQUE",
             "IMPLEMENTS_TECHNIQUE",
+            "USES_TECHNIQUE",
         }
         assert merged["sync"] == {
             "EMPLOYS_TECHNIQUE",  # a Campaign's
@@ -3152,14 +3157,13 @@ class TestRevokedAttackObjects:
         rep = _run_with_graph(vfb, monkeypatch, cited=(0, 0, 0))
         assert _check(rep, "translated_links_record_cited_ids")["ok"] is None
 
-    def test_the_cited_ids_check_receives_the_map(self, vfb, monkeypatch):
-        import attack_revoked
-
+    def test_the_cited_ids_check_reads_the_open_reports_a_link_cites(self, vfb, monkeypatch):
         seen: List[Any] = []
         _run_with_graph(vfb, monkeypatch, seen=seen)
         ((statement, params),) = [(s, p) for s, p in seen if "AS recorded" in s]
-        assert params["revoked"] == dict(attack_revoked.load_revoked_ids().techniques)
-        assert "$revoked[toString(cited)]" in statement and "cited IN coalesce(r.cited_ids, [])" in statement
+        assert not params, "the reports hold the ids they gave: no map is needed"
+        assert "rp.record_ref IN coalesce(r.source_refs, [])" in statement and "attack_ids" not in statement
+        assert "cited IN coalesce(r.cited_ids, [])" in statement
 
     def test_revoked_software_from_mitre_fails(self, vfb, monkeypatch):
         """The hosted graph of 2026-10-15: ``darkmoon`` from MITRE (revoked into PoisonIvy)."""
@@ -3247,7 +3251,6 @@ class TestRevokedAttackObjects:
             "no_revoked_attack_techniques",
             "no_revoked_attack_groups",
             "no_revoked_attack_software",
-            "translated_links_record_cited_ids",
             # 2026-11-28 (17w7): the nodes' revoked_ids have no map to be judged by either
             "attack_revoked_ids_match_map",
         }
@@ -3344,6 +3347,7 @@ class TestMalwareTwinsFolded:
         assert not any("AS attack_raw" in st for st in seen)
 
     def test_query_shape(self, vfb, monkeypatch):
+        import link_records
         from attack_software_names import (
             CYPHER_BASE_NODES_READ,
             CYPHER_FOLDED_FAMILIES_READ,
@@ -3376,6 +3380,7 @@ class TestMalwareTwinsFolded:
         assert pulse_params == {
             "software_id_suffix": CYPHER_SOFTWARE_ID_SUFFIX,
             "folded_families": {"agenttesla": "agent tesla", "cobalt strike - s0154": "cobalt strike"},
+            **link_records.ENTRY_PARAMS,
         }
         assert "OPTIONAL MATCH (m:Malware) WHERE m.name IN " + cypher_family_name_variants("f") + " " in pulse_st
 

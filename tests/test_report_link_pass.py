@@ -273,6 +273,7 @@ class TestLinkPass:
         assert {rebuild[ref] for ref in ICS_REFS} == {rl.VULNERABILITY_ADVISORY_LINK_TYPES}
 
         sync = _phase(_events(201, 302), graph, "incremental")
+        assert sync._report_nodes_changed == set(), "no node is new"
         assert len(graph.link_writes) == 1, "nothing is due: no link write"
         assert sync.stats["report_errors"] == 0 and sync.stats["report_link_rows_written"] == 0
 
@@ -449,6 +450,7 @@ class TestLinkPass:
         sync = _phase(_events(201, 302), graph, "incremental")
         assert graph.joins == [(OTX_REFS[0],)], "REPORTS_INDICATOR of the pending record was rebuilt (mode i)"
         assert sync.stats["report_links_beyond_list"] == 4 and sync.stats["report_links_created"] == 4
+        assert sync._report_refs_relinked == set(OTX_REFS[:2]), "the settle visits the joined report too (2026-12-23)"
         graph.join_result = nc.CappedJoinResult(False, 0, ())
         sync = _phase(_events(201, 302), graph, "incremental")
         assert sync.stats["report_errors"] == 1

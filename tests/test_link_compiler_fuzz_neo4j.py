@@ -28,7 +28,8 @@ withdrew stays on the node), is drawn for them and judged the same way.
 Malware->Technique draw each of their inputs: ATT&CK's list of the node, reports that name the node and techniques
 (some by a revoked id), a technique tag on the actor's own attributes, and curated claims, re-tagged, changed and
 withdrawn. An OTX attribute carries its pulse's techniques too (``rt`` in its comment, and at times a list under
-ATT&CK's own key ``t``), which states nothing.
+ATT&CK's own key ``t``), which states nothing. K12 ``USES_TECHNIQUE`` Indicator->Technique draws reports that list
+indicators and name techniques; the indicators' own ``attack_ids`` state nothing.
 
 Then, after one clean pass (share 1, no fault):
 
@@ -49,9 +50,9 @@ already reach most of these changes, so at the per-PR size (20 scenarios) the fu
 no longer visits the whole kind (the nightly 200 does): the deterministic tests below (B4, B5, the whole-kind-only
 test, the source-tag edits) guard that class on every PR.
 
-K7 draws one more change (2026-12-22): a pulse's list drops an indicator whose record still cites it, as OTX drops an
-IPv4 address about 30 days after publication; the link to the pulse's CVEs stays (``cited_report``). While no pass has
-failed since the last build, every link of K7, K13 and K15 is fresh after a clean settle, visited or not (the scenarios
+K7 draws one more change (2026-12-22; K12 too, 2026-12-23): a pulse's list drops an indicator whose record still cites it,
+as OTX drops an IPv4 address about 30 days after publication; the links to the pulse's CVEs and techniques stay
+(``cited_report``). While no pass has failed since the last build, every link of K7, K12, K13 and K15 is fresh after a clean settle, visited or not (the scenarios
 hold no entry a read skips; ``test_link_compiler_model_neo4j`` draws such entries). The test after the scenarios
 requires that they drew such indicators.
 
@@ -143,18 +144,20 @@ G1_MIXED_SCENARIOS = 40  # the nightly job's mixed scenarios: each failure class
 # job keeps it).
 OCCURRED: Dict[str, Dict[str, Set[int]]] = {}
 GAP13: Dict[str, Dict[str, Set[int]]] = {}
-# Per K7 scenario (2026-12-22), the changes that took an indicator off a pulse its record cites, and the levels its links
-# to that pulse's CVEs read at (``cited_report``).
-LET_GO: Dict[int, List[str]] = {}
-LET_GO_LEVELS: Dict[int, Set[str]] = {}
+# Per scenario of K7 and of K12 (2026-12-22), the changes that took an indicator off a pulse its record cites, and the
+# levels its links to that pulse's CVEs or techniques read at (``cited_report``).
+LET_GO: Dict[str, Dict[int, List[str]]] = {}
+LET_GO_LEVELS: Dict[str, Dict[int, Set[str]]] = {}
 GAP13_CLASSES = ("attribute deleted", "event tag edited")
 WITHDRAWN = "node list claim withdrawn"  # the third class: the kinds that read a node list (``hist.NODE_LIST_KINDS``)
 KINDS = hist.named("K5", "K6", "K7")  # the kinds of the tests with a world of their own (below the scenarios)
 K5, K6, K7 = KINDS
 K1, K2, K16 = hist.named("K1", "K2", "K16")  # stated by ATT&CK's own records alone
 K13, K15 = TECHNIQUE_KINDS = hist.named("K13", "K15")  # by ATT&CK's list, the OTX reports and the node's facts
+(K12,) = hist.named("K12")  # by the OTX reports alone, with ``cited_report`` as K7
 ATTACK_KINDS = (K1, K2, K16, K13, K15)  # the kinds that read a record of ATT&CK
-PULSE_KINDS = (K5, K6, K7, K13, K15)  # the kinds whose world holds OTX reports
+PULSE_KINDS = (K5, K6, K7, K13, K15, K12)  # the kinds whose world holds OTX reports
+CITING_KINDS = (K7, K12)  # the kinds that link an indicator a report let go of (``cited_report``)
 # The mixed scenarios (2026-12-22): the inputs of every kind in one graph, every kind built, settled as the sync calls
 # the settle and judged. ``EDGEGUARD_LINK_FUZZ_SETS`` selects scenario sets by name (a shard of the nightly job): the
 # kinds of ``hist.NAMES`` and ``mixed``; all of them by default.
@@ -315,6 +318,8 @@ def _otx_ind_meta(rng: random.Random, kinds: hist.Kinds) -> Dict[str, Any]:
             meta["pa"] = pairs
         if rng.random() < 0.15:
             meta["sap"] = [rng.choice(PIDS)]
+    if K12 in kinds:
+        meta["attack_ids"] = _named_techniques(rng, 0)  # the node's list, which states nothing
     return meta
 
 
@@ -393,6 +398,9 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
             add("otx_ind", v)
         for c in CVES:
             add("otx_cve", c)
+    if K12 in kinds and K7 not in kinds:
+        for v in DOMAINS:
+            add("otx_ind", v)
     if K6 in kinds:
         for v in DOMAINS:
             for what in ("otx_ind", "tf_ind", "misp_ind"):
@@ -418,7 +426,7 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
         for i, v in enumerate([*SUBS, *PARENTS]):
             if i == 0 or v == PARENTS[0] or rng.random() < 0.8:
                 add("mit_tec", v)
-    if {K16, *TECHNIQUE_KINDS} & set(kinds):
+    if {K16, K12, *TECHNIQUE_KINDS} & set(kinds):
         for v in IMPLEMENTED:
             add("mit_tec", v)
     if K16 in kinds:
@@ -438,7 +446,7 @@ def _inputs(rng: random.Random, kinds: hist.Kinds, inputs: Optional[Inputs] = No
 
 def _pulse(rng: random.Random, kinds: hist.Kinds, pid: str) -> Pulse:
     pulse = Pulse(pid, rng.choice(REPORT_LEVELS))
-    if K6 in kinds or K7 in kinds:
+    if {K6, K7, K12} & set(kinds):
         pulse.indicators = rng.sample(DOMAINS, rng.randint(1, 3))
     if K7 in kinds:
         pulse.cves = rng.sample(CVES, rng.randint(1, 2))
@@ -446,7 +454,7 @@ def _pulse(rng: random.Random, kinds: hist.Kinds, pid: str) -> Pulse:
         pulse.malware = rng.sample(FAMILIES, rng.randint(1, 2))
     if {K5, K13} & set(kinds):
         pulse.adversary = rng.choice(ACTORS)
-    if set(kinds) & set(TECHNIQUE_KINDS):
+    if {K12, *TECHNIQUE_KINDS} & set(kinds):
         pulse.techniques = _named_techniques(rng)
     return pulse
 
@@ -457,7 +465,7 @@ class Change:
     pulses: Set[str] = field(default_factory=set)
     deleted: Set[str] = field(default_factory=set)
     gap13: Set[str] = field(default_factory=set)  # the GAP-13 input classes of this change
-    let_go: List[str] = field(default_factory=list)  # K7: the pulses that dropped an indicator citing them
+    let_go: List[str] = field(default_factory=list)  # K7, K12: the pulses that dropped an indicator citing them
 
 
 def _lose(rng: random.Random, inputs: Inputs, change: Change) -> None:
@@ -533,13 +541,16 @@ def _move_actor(rng: random.Random, inputs: Inputs, change: Change) -> bool:
 
 
 def _let_go(rng: random.Random, inputs: Inputs, change: Change) -> bool:
-    """K7 (2026-12-22): a pulse that names a CVE drops from its list an indicator whose own OTX record cites it. False
-    when no pulse lists such an indicator."""
+    """K7 and K12 (2026-12-22): a pulse that names a CVE or a technique drops from its list an indicator whose own OTX
+    record cites it. False when no pulse lists such an indicator."""
     held = [
         (pid, attr.value)
         for pid, pulse in sorted(inputs.pulses.items())
         for attr in inputs.attrs.values()
-        if attr.kind == "otx_ind" and pulse.cves and attr.value in pulse.indicators and pid in _pids_of(attr)
+        if attr.kind == "otx_ind"
+        and (pulse.cves or pulse.techniques)
+        and attr.value in pulse.indicators
+        and pid in _pids_of(attr)
     ]
     if not held:
         return False
@@ -586,7 +597,7 @@ def _mutate(rng: random.Random, inputs: Inputs, kinds: hist.Kinds, change: Chang
         ops += ["source"]
     if K5 in kinds:
         ops += ["drop_pairs", "move_actor"]  # 2026-12-19 (S2c): the inputs of K5's whole-kind settle
-    if K7 in kinds:
+    if set(CITING_KINDS) & set(kinds):
         ops += ["let_go", "let_go"]  # 2026-12-22: a report whose list drops an indicator that cites it
     op = rng.choice(ops)
     if op == "let_go" and _let_go(rng, inputs, change):
@@ -800,6 +811,7 @@ _VALUES = {
     K16: (TOOLS, IMPLEMENTED),
     K13: (ACTORS, IMPLEMENTED),
     K15: (FAMILIES, IMPLEMENTED),
+    K12: (DOMAINS, IMPLEMENTED),
 }
 
 
@@ -899,7 +911,7 @@ def _visit(sync, client, driver, kinds: hist.Kinds) -> Dict[link_tlp.Kind, Set[s
     levels = client.read_link_levels()
     changed = client.read_link_tlp_changed()
     missing = {ref for refs in levels.missing.values() for ref in refs}
-    refs = sorted(set(changed) | missing)
+    refs = sorted(set(changed) | missing | set(sync.__dict__.get("_report_nodes_changed") or ()))
     report_refs = sorted(set(changed) | set(refs) | set(sync.__dict__.get("_report_refs_relinked") or ()))
     return hist.visit_uuids(client, driver, sync._run_start, refs, report_refs, kinds)
 
@@ -916,9 +928,9 @@ def _k5_starts(post: hist.Links, fresh: hist.Links) -> Set[str]:
     return {s for s, _e in set(post[K5]) | set(fresh[K5])}
 
 
-def _let_go_levels(client) -> Set[str]:
-    """The levels of the assertions ``cited_report`` gives on the current graph."""
-    rows = lc.debug_kind(client, K7, {"link_levels": client.read_link_levels()})
+def _let_go_levels(client, kind: link_tlp.Kind) -> Set[str]:
+    """The levels of the assertions ``cited_report`` of *kind* gives on the current graph."""
+    rows = lc.debug_kind(client, kind, {"link_levels": client.read_link_levels()})
     return {a["level"] for row in rows for a in row["assertions"] if a["g"] == "cited_report"}
 
 
@@ -977,8 +989,8 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             for _ in range(2):
                 _lose(rng, inputs, change)
         gap13 |= change.gap13
-        if name == "K7":
-            LET_GO.setdefault(n, []).extend(change.let_go)
+        if drawn[0] in CITING_KINDS:
+            LET_GO.setdefault(name, {}).setdefault(n, []).extend(change.let_go)
         sync = _sync(client)
         _write(sync, raw_driver, inputs, sorted(change.attrs), sorted(change.pulses), sorted(change.deleted))
         pre, fresh = hist.own_links(raw_driver, kinds), hist.fresh_links(client, kinds)
@@ -1006,7 +1018,7 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
                 "no link more open than fresh after a clean settle",
                 fault,
             )
-            for k in {K7, *TECHNIQUE_KINDS} & set(kinds) if exact else ():
+            for k in {*CITING_KINDS, *TECHNIQUE_KINDS} & set(kinds) if exact else ():
                 # 2026-12-22: no change drawn here is one the settle of these kinds misses: every link is fresh, visited
                 # or not.
                 assert hist.differing({k: post[k]}, {k: fresh[k]}) == {}, ("the settle gives the build's links", k)
@@ -1016,8 +1028,8 @@ def _scenario(client, raw_driver, monkeypatch, name: str, n: int) -> None:
             beside = _passed_beside(fault, results, kinds)
             starts = {k: visit[k] | written[k] for k in beside}
             assert hist.settled(post, fresh, starts, beside) == [], ("a kind beside a failed one settles", fault)
-        if name == "K7":
-            LET_GO_LEVELS.setdefault(n, set()).update(_let_go_levels(client))
+        if drawn[0] in CITING_KINDS:
+            LET_GO_LEVELS.setdefault(name, {}).setdefault(n, set()).update(_let_go_levels(client, drawn[0]))
         exact = exact and ok
         if rng.random() < 0.25:
             _partner(rng, raw_driver, inputs, _one_of(rng, drawn))
@@ -1141,15 +1153,18 @@ def test_s2_t6_the_technique_worlds_state_pairs_by_every_input(client, raw_drive
     assert by_id <= cited
 
 
-def test_s2_t6_the_k7_scenarios_drew_indicators_their_report_let_go_of():
-    """After the scenarios (file order; 2026-12-22): pulses dropped indicators that still cite them in at least a quarter
-    of K7's scenarios, and links that rest on such a record were read open and closed."""
-    ran = sorted(LET_GO_LEVELS)
+@pytest.mark.parametrize("name", [name for name in FUZZED if hist.NAMES[name] in CITING_KINDS])
+def test_s2_t6_the_scenarios_drew_indicators_their_report_let_go_of(name):
+    """After the scenarios (file order; 2026-12-22, 2026-12-23 for K12): pulses dropped indicators that still cite them in
+    at least a quarter of the kind's scenarios, and links that rest on such a record were read open and closed."""
+    ran = sorted(LET_GO_LEVELS.get(name) or ())
     if not ran:
-        pytest.skip("no K7 scenario ran")
-    dropped = [n for n in ran if LET_GO.get(n)]
-    levels = set().union(*LET_GO_LEVELS.values())
-    print(f"K7: {len(ran)} scenarios, {len(dropped)} with a pulse that let go of a citing indicator, levels {levels}")
+        pytest.skip(f"no {name} scenario ran")
+    dropped = [n for n in ran if LET_GO[name].get(n)]
+    levels = set().union(*LET_GO_LEVELS[name].values())
+    print(
+        f"{name}: {len(ran)} scenarios, {len(dropped)} with a pulse that let go of a citing indicator, levels {levels}"
+    )
     if len(ran) >= 10:
         assert len(dropped) * 4 >= len(ran), dropped
         assert levels & link_tlp.PUBLIC_TLP and levels - link_tlp.PUBLIC_TLP, levels
@@ -1304,6 +1319,40 @@ def test_the_report_phase_notes_the_refs_it_relinked_and_deleted(client, raw_dri
     assert ok
     assert hist.own_links(raw_driver, KINDS)[K7] == {}, "the settle visited d0 through P"
     assert hist.written(hist.build(client, KINDS)) == 0, "the settle's values equal the next build's"
+
+
+def test_a_new_report_node_reaches_the_records_that_cite_it(client, raw_driver, monkeypatch):
+    """d0's one amber record cites P and Q. P is white and names c0 and the technique; Q has no node, so it reads amber
+    and explains the record's level: the links to both are open. Then Q's node comes, white, listing another indicator
+    and naming nothing: nothing explains the record any more, so P's ref is raised to amber. The settle of that run
+    writes no item edge of d0 and no link leads from Q to it; it visits d0 because d0's record cites Q."""
+    p, q = PIDS[0], PIDS[1]
+    kinds = hist.named("K7", "K12")
+    inputs = Inputs()
+    _add(inputs, "mit_tec", IMPLEMENTED[0], "white", {})
+    _add(inputs, "otx_cve", CVES[0], "white", {"pulse_id": p})
+    _add(inputs, "otx_ind", DOMAINS[0], "amber", {"pulse_id": p, "report_ids": [q]})
+    named = {"cves": [CVES[0]], "techniques": [IMPLEMENTED[0]]}
+    inputs.pulses[p] = Pulse(p, "white", indicators=[DOMAINS[0]], **named)
+    sync = _sync(client)
+    _write(sync, raw_driver, inputs, sorted(inputs.attrs), [p], [])
+    assert _settle(sync, client, monkeypatch, None, kinds)[0]
+    assert all(r.ok for r in hist.build(client, kinds))
+
+    def links() -> List[Tuple[Any, Any]]:
+        own = hist.own_links(raw_driver, kinds)
+        assert [len(own[k]) for k in kinds] == [1, 1]
+        return [(x["source_refs"], x.get("restricted_refs")) for k in kinds for x in own[k].values()]
+
+    ref = f"alienvault_otx:{p}"
+    assert links() == [([ref], None)] * 2, "open: Q explains the record's level"
+    sync = _sync(client)
+    inputs.pulses[q] = Pulse(q, "white", indicators=[DOMAINS[3]])
+    _write(sync, raw_driver, inputs, [], [q], [])
+    assert hist.written_starts(raw_driver, sync._run_start, kinds) == dict.fromkeys(kinds, set())
+    assert _settle(sync, client, monkeypatch, None, kinds)[0]
+    assert links() == [([], [f"amber|{ref}"])] * 2, "the settle visited d0"
+    assert hist.written(hist.build(client, kinds)) == 0, "the settle's values equal the next build's"
 
 
 # --------------------------------------------------------------------------- #
@@ -2417,19 +2466,18 @@ def test_a_joined_entry_hiding_a_mark_keeps_the_attribution_closed_and_13b_agree
     ],
 )
 def test_an_entry_not_of_the_form_reads_the_same_whatever_the_batch_holds(client, raw_driver, monkeypatch, how):
-    """Indicator d0's OTX record names family fuzzfam-a (``mf``; K6's g9), indicator d1's ThreatFox record names
-    fuzzfam-b. d0's entry is replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on
-    the second), and d1's by text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP
-    record of its value): the settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in
-    both passes, so d0's links as the settle stored them equal fresh, the build leaves them as they are (it settles
-    only d1's hand edit), and a second build writes nothing (before, the settle parsed a nested object the build's
-    batch skipped next to d1's entry)."""
+    """Indicator d0's OTX record names pulse family fuzzfam-a (``pf``; K6's g9b: the pulse it cites has no report node,
+    so the record alone states the pair), indicator d1's ThreatFox record names fuzzfam-b (``mf``; g9). d0's entry is
+    replaced by one not of the entry form (*how*: APOC parses the first and the third, fails on the second), and d1's by
+    text APOC cannot parse (by hand: no run visits d1). A run then touches d0 alone (a MISP record of its value): the
+    settle visits d0 without d1. A build visits both in one batch. The entry is corrupt in both passes, so d0's links as
+    the settle stored them equal fresh, the build leaves them as they are (it settles only d1's hand edit), and a second
+    build writes nothing (before, the settle parsed a nested object the build's batch skipped next to d1's entry)."""
     inputs = Inputs()
     _add(inputs, "otx_mal", FAMILIES[0], "white", {"pid": PIDS[1]})
     _add(inputs, "otx_mal", FAMILIES[1], "white", {"pid": PIDS[1]})
     _add(inputs, "otx_ind", DOMAINS[0], "white", {"pulse_id": PIDS[0], "mf": [FAMILIES[0]]})
     _add(inputs, "tf_ind", DOMAINS[1], "white", {"malware_family": FAMILIES[1].upper()})
-    inputs.pulses[PIDS[0]] = Pulse(PIDS[0], "white")
     inputs.pulses[PIDS[1]] = Pulse(PIDS[1], "white")
     assert _sync_run(client, raw_driver, monkeypatch, inputs)[0]
     assert all(r.ok for r in hist.build(client, KINDS))

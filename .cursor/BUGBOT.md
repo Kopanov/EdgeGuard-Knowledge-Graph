@@ -280,9 +280,9 @@ else:
 
 Flag any version that checks only `event_info.get("info")` (event name) as fallback without also consulting `event_info.get("Tag")`. Example failure: attribute with no zone tag, event has `Tag: [{"name":"zone:healthcare"}]`, event name is `GLOBAL` → should produce `['healthcare']`, not `['global']`.
 
-### Technique links of actors and malware: the link compiler only, from exact ids, never co-occurrence
+### Technique links: the link compiler only, from exact ids, never co-occurrence
 
-`EMPLOYS_TECHNIQUE` from a `ThreatActor` (who uses it) and `IMPLEMENTS_TECHNIQUE` from a `Malware` or a `Tool` (what the code can do) are written by the link compiler alone (`src/link_kinds.py`; see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)). Its ATT&CK generator matches `Technique.mitre_id` with the node's `uses_techniques`, an id ATT&CK revoked read as its successor.
+`EMPLOYS_TECHNIQUE` from a `ThreatActor` (who uses it), `IMPLEMENTS_TECHNIQUE` from a `Malware` or a `Tool` (what the code can do) and `USES_TECHNIQUE` from an `Indicator` (its OTX report lists the technique) are written by the link compiler alone (`src/link_kinds.py`; see [`docs/KNOWLEDGE_GRAPH.md`](../docs/KNOWLEDGE_GRAPH.md#technique-edges-attribution-vs-capability-vs-report)). Its ATT&CK generator matches `Technique.mitre_id` with the node's `uses_techniques`, an id ATT&CK revoked read as its successor; an indicator's links come from the OTX report links alone, never from its `attack_ids`.
 
 Flag:
 
@@ -404,7 +404,7 @@ Incorrect edge direction silently produces wrong graph traversals. The canonical
 (Campaign)    -[:EMPLOYS_TECHNIQUE]->  (Technique)          # campaign-level attribution (future)
 (Malware)     -[:IMPLEMENTS_TECHNIQUE]->(Technique)         # capability: malware implements TTP
 (Tool)        -[:IMPLEMENTS_TECHNIQUE]->(Technique)         # capability: tool implements TTP
-(Indicator)   -[:USES_TECHNIQUE]->     (Technique)          # report: the IOC's OTX report lists the TTP (OTX attack_ids)
+(Indicator)   -[:USES_TECHNIQUE]->     (Technique)          # report: the IOC's OTX report lists the TTP (link compiler)
 (Technique)   -[:IN_TACTIC]->          (Tactic)             # kill-chain phase, within one ATT&CK domain (link compiler)
 (Technique)   -[:SUBTECHNIQUE_OF]->    (Technique)          # sub-technique to its parent, from the dotted id (link compiler)
 (ThreatActor) -[:RUNS]->               (Campaign)
@@ -1095,10 +1095,11 @@ When code changes affect user-visible behavior (CLI commands, env vars, DAG sett
 
 ---
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Technique links: an indicator's `USES_TECHNIQUE` is the link compiler's too, from the OTX report links; flag a writer that reads `Indicator.attack_ids`.
 - 2026-12-22 — "Feed links keep open and restricted records apart": flag a settler change that opens a restricted entry whose report node does not exist.
 - 2026-12-19 — `SOURCED_FROM`: an item edge with record entries takes its `tlp` and lists from them (`tlp` no longer only tightens); new rule "Record inputs on `SOURCED_FROM`" (one encoder, the strip in the same statement, null not `[]`, no size cut, no entry in logs or exits, the curated claim edge creates nothing).
 - 2026-11-30 — New rule "OTX node lists have one writer" (build step 1c recomputes `pulse_ids` and `reported_techniques` from the open reports, held nodes too; flag a second writer, a recompute of a restricted report or a tactic id, a step that keeps a held node's lists or writes lists while the OTX feed has no report node, a check that does not share step 1c's statement, and a reader that takes `pulse_ids` as every pulse).

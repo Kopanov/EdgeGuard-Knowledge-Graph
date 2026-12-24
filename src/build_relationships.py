@@ -67,23 +67,13 @@ CRITICAL_MAX_EVENT_IDS_PER_EDGE = 200
 # was built from (``r.sources``), their record ids (``r.source_refs``) and the MISP events
 # that carried them (``r.misp_event_ids``), read from the subject node's per-source
 # ``SOURCED_FROM`` edges. Contract and fragments: ``relationship_provenance``.
-# Revoked ATT&CK technique ids (2026-10): every step that MATCHes a Technique by an id a feed names
-# translates the id to its successor first, ``coalesce($revoked[toString(tid)], tid)`` — OTX pulses
-# still cite ids ATT&CK has replaced (``T1086`` → ``T1059.001``). ``toString`` keeps a non-string
-# list entry from failing the batch (a map lookup by a number raises). The map is read once per run
-# and passed to those steps (and to their orphan counts) as the ``$revoked`` parameter; see
-# ``attack_revoked``. The link compiler translates the ids of its technique links itself (``link_kinds``).
-# Explainability (2026-10): a link reached through a translated id records the id the source cited,
-# ``r.cited_ids`` (accumulating, de-duplicated); a link every source made to the technique's own id
-# carries none. With ``r.sources`` / ``r.source_refs`` it answers "this pulse cited T1562, which ATT&CK
-# revoked into T1685".
+# Revoked ATT&CK technique ids: no step here matches a Technique by an id a feed names. The link compiler does, reads a
+# revoked id as its successor and keeps the cited id in ``r.cited_ids`` (``link_kinds``).
 
 
 import link_tlp  # noqa: E402
 from attack_revoked import load_revoked_ids as _load_revoked_ids  # noqa: E402
-from attack_revoked import technique_successors as _technique_successors  # noqa: E402
 from relationship_provenance import MITRE_FEEDS as _MITRE_FEEDS  # noqa: E402
-from relationship_provenance import OTX_FEEDS as _OTX_FEEDS  # noqa: E402
 from relationship_provenance import PROV_VARS as _PROV_VARS  # noqa: E402
 from relationship_provenance import node_feeds as _node_feeds  # noqa: E402
 from relationship_provenance import prov_set as _prov_set  # noqa: E402
@@ -175,15 +165,6 @@ def _revoked_ids_step(client) -> str:
             failed = True
     logger.info("[ATTACK-REVOKED-IDS] set %d, removed %d (map %s)", set_total, removed_total, revoked.version)
     return "failed" if failed else "ok"
-
-
-def _cited_set(var: str) -> str:
-    """``SET`` fragment: add the cited id (``_cited``) to ``r.cited_ids`` when the map moved it to ``var``
-    (explainability, see the note above the imports)."""
-    return (
-        f", r.cited_ids = CASE WHEN {var} = _cited THEN r.cited_ids "
-        "ELSE apoc.coll.toSet(coalesce(r.cited_ids, []) + [toString(_cited)]) END"
-    )
 
 
 def _read_link_levels(client) -> Optional[link_tlp.LinkLevels]:
@@ -610,8 +591,7 @@ def _safe_run_batched(
 
     ``params`` (optional dict) is passed to ``apoc.periodic.iterate`` as its
     ``params`` config, so both the outer and inner query can read ``$<key>``.
-    The pre-count and ``skip_query`` receive the same parameters (2026-10: the
-    technique steps' orphan counts read ``$revoked`` like their inner queries).
+    The pre-count and ``skip_query`` receive the same parameters.
 
     If ``skip_query`` is provided (a Cypher string returning a single
     column ``c``), it is run BEFORE the apoc batch and is expected to
@@ -850,10 +830,6 @@ def build_relationships():
         client.close()
         return False
     link_params = {"link_levels": link_levels.as_param()}
-    # 2026-10: ``$revoked`` for the step that MATCHes a Technique by id (8).
-    # A missing or invalid map is an empty map there: ids are matched as given (the link compiler's technique links of
-    # actors, malware and tools fail instead and none is deleted, ``link_kinds``).
-    revoked_params = {**link_params, "revoked": _technique_successors()}
     # 2026-11-28: MITRE's nodes name the ids ATT&CK revoked in favour of theirs (``revoked_ids``), from the same map.
     try:
         revoked_ids_status = _revoked_ids_step(client)
@@ -974,14 +950,14 @@ def build_relationships():
         # 2d. The kinds of the link compiler (2026-12-19, S2c, build spec S2-9), in the order of
         # ``link_tlp.COMPILED_KINDS``: Malware → ThreatActor (ATTRIBUTED_TO), Indicator → Malware and Indicator → CVE
         # (INDICATES), Technique → Tactic (IN_TACTIC), Technique → Technique (SUBTECHNIQUE_OF), Tool → Technique
-        # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE) and Malware → Technique
-        # (IMPLEMENTS_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every
+        # (IMPLEMENTS_TECHNIQUE), ThreatActor → Technique (EMPLOYS_TECHNIQUE), Malware → Technique
+        # (IMPLEMENTS_TECHNIQUE) and Indicator → Technique (USES_TECHNIQUE), after step 1c (the OTX node lists the pair table reads). Each is compiled over every
         # start node from the report links, the records on the items' edges to their feeds and the facts
         # (``link_kinds``), with the levels
         # map; the compiler writes only what changed, deletes or closes what no longer holds (with the partner and
         # removal guards) and logs one ``[LINK-COMPILE]`` line per kind. They replace the former step 2d (with its
         # removal and trim of the attributions of pulses naming several actors), step 9 (the family label),
-        # step 9b (the pulse's families), ATT&CK's steps 1, 1b and 10, and the technique steps 5, 5b, 6 and 6b. Each
+        # step 9b (the pulse's families), ATT&CK's steps 1, 1b and 10, and the technique steps 5, 5b, 6, 6b and 8. Each
         # kind that fails counts once in ``failures``.
         failures += _compile_kinds_step(client, link_levels, stats)
         query_pause()
@@ -1167,43 +1143,10 @@ def build_relationships():
             failures += 1
         query_pause()
 
-        # 8. Indicator → Technique (USES_TECHNIQUE) — OTX attack_ids
-        # The ids are the pulse's, inherited by each of its indicators: a report-level association,
-        # created at 0.6 as the compiler's links from a report (``otx_pulse``), with its own
-        # evidence label ``otx_attack_ids``. ON CREATE only, like the other report-scoped links.
-        # PR #34 round 20: skip_query counts orphan (indicator, attack_id)
-        # pairs whose Technique node does NOT exist — direct skip count.
-        logger.info("[LINK] 8/20 Indicator → Technique (OTX attack_ids)...")
-        _q8_outer = "MATCH (i:Indicator) WHERE size(coalesce(i.attack_ids, [])) > 0 RETURN i"
-        _q8_inner = (
-            "WITH $i AS i "
-            + _prov_with("i", _OTX_FEEDS)
-            + "UNWIND i.attack_ids AS _cited WITH i, _cited, coalesce($revoked[toString(_cited)], _cited) AS tech_id, "
-            + _PROV_VARS
-            + ' MATCH (t:Technique {mitre_id: tech_id}) MERGE (i)-[r:USES_TECHNIQUE]->(t) ON CREATE SET r.confidence_score = 0.6, r.match_type = "otx_attack_ids", r.created_at = datetime() SET r.updated_at = datetime(), r.edgeguard_managed = true, '
-            + _prov_set()
-            + _cited_set("tech_id")
-            + ", r.src_uuid = coalesce(r.src_uuid, i.uuid), r.trg_uuid = coalesce(r.trg_uuid, t.uuid)"
-        )
-        _q8_skip = (
-            "MATCH (i:Indicator) WHERE size(coalesce(i.attack_ids, [])) > 0 "
-            "UNWIND i.attack_ids AS _cited "
-            "WITH coalesce($revoked[toString(_cited)], _cited) AS tech_id "
-            "WHERE NOT EXISTS { MATCH (t:Technique {mitre_id: tech_id}) } "
-            "RETURN count(*) AS c"
-        )
-        if not _safe_run_batched(
-            client,
-            "Indicator → Technique (attack_ids)",
-            _q8_outer,
-            _q8_inner,
-            stats,
-            "indicator_uses_technique",
-            skip_query=_q8_skip,
-            params=revoked_params,
-        ):
-            failures += 1
-        query_pause()
+        # 8. Indicator → Technique (USES_TECHNIQUE): 2026-12-23 (slice S3), compiled in step 2d (``link_kinds``, from the
+        # OTX reports' links, exact per report, and the reports an indicator's own record still cites). The indicator's
+        # ``attack_ids`` list is not read.
+        logger.info("[LINK] 8/20 Indicator → Technique: compiled in step 2d (link compiler)")
 
         # 9 / 9b. Indicator → Malware (INDICATES): 2026-12-19 (S2c), compiled in step 2d (``link_kinds``, the family
         # label ``mf`` and the pulse's families ``pf`` of the indicators' records). The slots keep their numbers so

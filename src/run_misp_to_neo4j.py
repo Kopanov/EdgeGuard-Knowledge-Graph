@@ -6170,6 +6170,14 @@ class MISPToNeo4jSync:
         kept: Set[str] = self.__dict__.setdefault("_report_refs_relinked", set())
         kept.update(str(r) for r in refs if r)
 
+    def _note_report_nodes_changed(self, refs: Iterable[str]) -> None:
+        """Keep the refs of the reports whose node this run created or deleted (2026-12-23). A ref without a node reads
+        the level of a missing report, may explain the level of a record that cites it, and leaves the record's own
+        families to the record; so the settle visits every node whose records cite one, whatever the report names
+        (``_settle_compiled_kinds``)."""
+        kept: Set[str] = self.__dict__.setdefault("_report_nodes_changed", set())
+        kept.update(str(r) for r in refs if r)
+
     def _link_tlp_failed(self, stage: str, error_type: str, rel_type: Optional[str] = None) -> None:
         """Count one failed step of the feed-link levels (``link_tlp_errors``, which fails the run) and log it:
         ``[LINK-TLP-FAILED] stage=<run_start|levels|visit|stamp> <error type>`` (and the link type of a visit), never a
@@ -6380,8 +6388,8 @@ class MISPToNeo4jSync:
         links of its visit set), the run start (``_run_start``), *refs* (the changed and missing report refs; when the
         changed refs could not be read, every report ref above white and the missing refs) and, as the report refs
         whose own links are visited, *changed* (the refs whose level changed, or what stands in for them), the missing
-        refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); input health from this
-        run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
+        refs and the refs whose links the run wrote or deleted (``_report_refs_relinked``); the refs of the reports whose
+        node the run created or deleted (``_report_nodes_changed``, 2026-12-23) join *refs*; input health from this run's report phase. A failed touched read or a failed kind counts ``link_tlp_errors`` (``stage=touched`` /
         ``stage=compile`` with the link type) and blocks the stamp (``_compiled_settle_ok``). Returns the links
         written, deleted or closed per kind (``link_tlp.kind_label``). A Neo4j client without strict reads (a test double) compiles
         nothing."""
@@ -6389,6 +6397,7 @@ class MISPToNeo4jSync:
         neo4j = getattr(self, "neo4j", None)
         if not callable(getattr(neo4j, "run_strict", None)):
             return {}
+        refs = sorted(set(refs) | set(self.__dict__.get("_report_nodes_changed") or ()))
         # The missing refs (in *refs*) too: a report deleted outside this run's memory leaves own links that cite it.
         report_refs = sorted(set(changed) | set(refs) | set(self.__dict__.get("_report_refs_relinked") or ()))
         try:
@@ -7084,6 +7093,9 @@ class MISPToNeo4jSync:
         out["relink"] = relink
         out["deferred"] = relink["deferred"]
         candidates = [a for a in list(accepted) + relinked if a.written or not a.selected]
+        self._note_report_nodes_changed(
+            a.record_ref for a in candidates if a.written and (a.state or {}).get("edgeguard_managed") is not True
+        )
         neo4j = getattr(self, "neo4j", None)
         rebuilt_indicators: set = set()
         if candidates:
@@ -7116,6 +7128,7 @@ class MISPToNeo4jSync:
             else:
                 out["created"] += int(joined.created)
                 out["beyond_list"] += int(joined.created)
+                self._note_report_refs_relinked(joined.reports)
         return out
 
     def _write_planned_report_links(
@@ -8034,6 +8047,7 @@ class MISPToNeo4jSync:
         for (label, reason, event_id), refs in sorted(groups.items()):
             result = neo4j.delete_report_nodes(label, refs, reason, event_id=event_id)  # type: ignore[union-attr]
             self._note_report_refs_relinked(result.deleted)
+            self._note_report_nodes_changed(result.deleted)
             source = source_of[label]
             deleted_by = stats["report_nodes_deleted"].setdefault(source, dict.fromkeys(REPORT_DELETE_REASONS, 0))
             deleted_by[reason] = deleted_by.get(reason, 0) + len(result.deleted)

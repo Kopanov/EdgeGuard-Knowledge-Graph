@@ -2,7 +2,7 @@
 
 K5 ``ATTRIBUTED_TO`` Malware->ThreatActor (generators ``report_join``, ``g2d``, ``facts``) and K7 ``INDICATES``
 Indicator->CVE (``report_join``; ``cited_report``, 2026-12-22, whose own cases are in
-``test_expired_indicator_cve_links_neo4j.py``), compiled with ``link_compiler.compile_kind`` directly (nothing else
+``test_expired_indicator_links_neo4j.py``), compiled with ``link_compiler.compile_kind`` directly (nothing else
 calls it for them before slice S2c):
 
 * S2-T1: the batch statement's plan (``EXPLAIN`` and ``PROFILE`` with the pass's parameters) binds the start nodes by
@@ -276,7 +276,7 @@ TWIN_VALUE = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"
 
 def gc_id_twin() -> World:
     """GC-ID-TWIN (2026-12-19, S2c, follow-up i): three Indicators share one 40-hex value: ``hash`` (i1) with an OTX
-    record whose ``pf`` names emotet and whose ref is W, which report W lists with CVE C; ``x509-fingerprint-sha1``
+    record whose ``pf`` names emotet and whose ref is W, which report W lists with emotet and CVE C; ``x509-fingerprint-sha1``
     (i2) with an SSLBL record; an alert-created ``unknown`` (i3) without a record. Only the hash node is linked."""
     world = World()
     world.add("Indicator", "i1", TWIN_VALUE, edges=[otx(record("501", "white", [W], pf=["emotet"]))])
@@ -284,7 +284,7 @@ def gc_id_twin() -> World:
     world.add("Indicator", "i3", TWIN_VALUE)
     world.add("Malware", "m1", "emotet")
     world.add("CVE", "c1", "CVE-2024-0001")
-    world.report(W, "white", ["501"], ["i1", "c1"])
+    world.report(W, "white", ["501"], ["i1", "m1", "c1"])
     return world
 
 

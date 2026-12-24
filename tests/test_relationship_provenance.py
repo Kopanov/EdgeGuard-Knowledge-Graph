@@ -367,9 +367,9 @@ class TestWriters:
 class TestBuildSteps:
     def test_every_step_writes_all_three_lists(self, monkeypatch):
         steps = _render_build_steps(monkeypatch)
-        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 5, 5b, 6, 6b, 9, 9b
-        # and 10 are compiled by the link compiler (no APOC statement).
-        assert len(steps) == 9
+        # Step 2 (Malware.attributed_to, which no writer produces) runs no query; steps 1, 1b, 2d, 5, 5b, 6, 6b, 8,
+        # 9, 9b and 10 are compiled by the link compiler (no APOC statement).
+        assert len(steps) == 8
         for label, _outer, inner in steps:
             assert ".sources = apoc.coll.toSet(" in inner, label
             assert ".source_refs = apoc.coll.toSet(" in inner, label
@@ -380,14 +380,11 @@ class TestBuildSteps:
     def test_steps_name_the_feed_that_asserts_them(self, monkeypatch):
         steps = {label: inner for label, _o, inner in _render_build_steps(monkeypatch)}
         mitre = [k for k in steps if "USES_MALWARE" in k or "USES_TOOL" in k]
-        otx = [k for k in steps if "attack_ids" in k]
-        # The same-pulse, family, reported and ATT&CK technique links are the link compiler's.
-        assert len(mitre) == 2 and len(otx) == 1, (mitre, otx)
-        assert not [k for k in steps if "reported" in k or "explicit" in k or "same pulse" in k]
+        # The same-pulse and family links and every technique link are the link compiler's.
+        assert len(mitre) == 2, mitre
+        assert not [k for k in steps if "Technique" in k or "same pulse" in k or '["alienvault_otx"]' in steps[k]]
         for k in mitre:
             assert '["mitre_attck"] AS _feeds' in steps[k], k
-        for k in otx:
-            assert '["alienvault_otx"]' in steps[k] and "AS _feeds" in steps[k], k
         for k in ("Indicator → Vulnerability (EXPLOITS)", "Indicator → CVE (EXPLOITS)"):
             assert "i.source" in steps[k], k
 

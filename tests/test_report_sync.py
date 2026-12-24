@@ -502,6 +502,7 @@ class TestReconcile:
         events[ICS_EVENT]["EventReport"][0]["deleted"] = True
         sync = _phase(events, graph, "incremental")
         assert ref not in graph.nodes and len(graph.nodes) == 4
+        assert sync._report_nodes_changed == {ref}, "2026-12-23: the settle visits the records that cite it"
         assert graph.deletes[-1][2:4] == ("row_deleted", ICS_EVENT)
         assert sync.stats["report_records"]["cisa_ics"]["deleted_in_misp"] == 1
         assert sync.stats["report_nodes_deleted"]["cisa_ics"]["row_deleted"] == 1
@@ -510,6 +511,7 @@ class TestReconcile:
 
         sync = _phase(_events(201), graph, "incremental")
         assert ref in graph.nodes and sync.stats["report_records"]["cisa_ics"]["written"] == 1
+        assert sync._report_nodes_changed == {ref}, "2026-12-23: a new node, as for a record listed for the first time"
 
     def test_a_deleted_row_without_a_node_is_seen_not_deleted(self):
         events = _events(201)

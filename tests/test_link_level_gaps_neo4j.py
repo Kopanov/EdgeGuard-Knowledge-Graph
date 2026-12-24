@@ -303,33 +303,30 @@ def test_a_failed_read_of_the_report_nodes_opens_nothing_and_fails_the_settle(cl
 
 @pytest.mark.parametrize("level", CLOSED)
 @pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside W"])
-@pytest.mark.parametrize("rel_type, end", [("TARGETS", "Sector"), ("USES_TECHNIQUE", "Technique")])
-def test_every_other_type_the_settler_writes_keeps_the_entry_too(client, raw_driver, rel_type, end, beside, level):
+def test_another_type_the_settler_writes_keeps_the_entry_too(client, raw_driver, beside, level):
     """A link whose item's edge no longer names the record it was written from (a record given another ref, or moved to
     another feed): once the record's report is deleted, the settler keeps the entry. ``tlp`` is computed from the
-    lists, so a link that rests on the entry alone stays at its level; USES_TECHNIQUE is a kind whose level comes from
-    the report that states it, and R's report is gone, so beside an open pulse that does not state it the strictest
-    cited level counts."""
+    lists, so a link that rests on the entry alone stays at its level."""
     world = campaign_world([W], [W])
     world.report(R, level, [EVENTS[R]], ["i1"])
     write(raw_driver, world)
     # The kept entry does not depend on how the link was written: the shape the writers leave.
     _run(
         raw_driver,
-        f"MATCH (i:Indicator:{LABEL}) CREATE (t:{end}:{LABEL} {{uuid: 't1', name: 'energy', mitre_id: 'T1001'}}) "
-        f"CREATE (i)-[r:{rel_type} {{edgeguard_managed: true, sources: $s, source_refs: $refs, "
+        f"MATCH (i:Indicator:{LABEL}) CREATE (t:Sector:{LABEL} {{uuid: 't1', name: 'energy'}}) "
+        f"CREATE (i)-[r:TARGETS {{edgeguard_managed: true, sources: $s, source_refs: $refs, "
         "misp_event_ids: $events, restricted_refs: [$e], restricted_event_ids: ['502'], tlp: $tlp}]->(t)",
         s=[OTX] if beside else [],
         refs=[W] if beside else [],
         events=["501"] if beside else [],
         e=f"{level}|{R}",
-        tlp=None if beside and rel_type == "TARGETS" else level,
+        tlp=None if beside else level,
     )
-    where = f"{rel_type} Indicator"
-    before = links(raw_driver, rel_type)[where]
+    where = "TARGETS Indicator"
+    before = links(raw_driver, "TARGETS")[where]
     for step in ("the deletion's settle", "a second settle"):
         settle(client, delete=[R] if step == "the deletion's settle" else ())
-        after = links(raw_driver, rel_type)[where]
+        after = links(raw_driver, "TARGETS")[where]
         assert_kept(after, R, level, step)
         assert after == before, step
 

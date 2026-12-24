@@ -89,7 +89,7 @@ Planned work is listed in [ROADMAP.md](ROADMAP.md).
 - **Metrics port:** 8001 (the REST API holds 8000); `EDGEGUARD_ENABLE_METRICS` matters only for the in-process server of a bare-metal single-process install.
 - **Logging:** the collectors use the `logging` module and configure no module-level `logging.basicConfig`.
 - **Sync state file:** the state directory (`EDGEGUARD_STATE_DIR`, default `state/` under the project root) is created with mode 0o700.
-- **Dependencies:** every package in `requirements.txt` is pinned (`~=`, or a bounded range for `fastapi`); `pip-audit -r requirements.txt` is a blocking CI check with one exception, `GHSA-59x3-x3hh-x23q` in Airflow 3.3.x (an "apprise" connection's credentials readable through the connections API; EdgeGuard defines no such connection), until the stack moves to Airflow 3.4.
+- **Dependencies:** every package in `requirements.txt` is pinned (`~=`, or a bounded range for `fastapi`); `pip-audit -r requirements.txt` is a blocking CI check with two exceptions in Airflow 3.3.x, `GHSA-59x3-x3hh-x23q` and `GHSA-wh26-m7f7-f77g` (some credentials of a stored Airflow connection readable through the connections API; EdgeGuard stores no connection), until the stack moves to Airflow 3.4.1.
 - **Monitoring containers:** memory limits of 1 GB for Prometheus, 512 MB for Grafana and 256 MB for Alertmanager; healthchecks with `start_period` on every healthchecked service of `docker-compose.yml` and `docker-compose.monitoring.yml`, node-exporter, cAdvisor and Alertmanager included.
 
 ---

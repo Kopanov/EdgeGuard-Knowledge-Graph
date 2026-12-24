@@ -92,10 +92,22 @@ jobs:
   # stored graph.
   # This job runs them on a throwaway Neo4j with APOC, from the image
   # docker-compose.yml deploys. The password exists only inside this job's container.
+  # The tests run in three parts side by side, each on its own database: ``select`` is the part's pytest ``-k``,
+  # and every test is in exactly one part (pinned in tests/test_link_compiler.py).
   neo4j-integration:
-    name: Neo4j integration
+    name: Neo4j integration (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: link histories
+            select: s2_t6
+          - part: links
+            select: test_link and not s2_t6
+          - part: graph
+            select: not test_link and not s2_t6
     services:
       neo4j:
         image: neo4j:2026.03.1-community
@@ -125,6 +137,7 @@ jobs:
 
       - name: Run the integration tests
         env:
+          PYTEST_ADDOPTS: -k "${{ matrix.select }}"
           NEO4J_URI: bolt://localhost:7687
           NEO4J_USER: neo4j
           NEO4J_PASSWORD: edgeguard-ci-only
@@ -134,7 +147,7 @@ jobs:
           EDGEGUARD_IT_NEO4J_USER: neo4j
           EDGEGUARD_IT_NEO4J_PASSWORD: edgeguard-ci-only
           EDGEGUARD_IT_NEO4J_REQUIRED: "1"
-        run: pytest tests/test_actor_alias_merge_neo4j.py tests/test_attack_revoked_ids_neo4j.py tests/test_cve_attack_source_facts_neo4j.py tests/test_explainability_neo4j.py tests/test_cve_epss_ssvc_neo4j.py tests/test_attribution_single_actor_reports_neo4j.py tests/test_export_paths_neo4j.py tests/test_malware_twin_merge_neo4j.py tests/test_reobserved_indicator_neo4j.py tests/test_node_counts_neo4j.py tests/test_entity_description_neo4j.py tests/test_description_ranking_neo4j.py tests/test_indicator_aging_neo4j.py tests/test_sector_evidence_neo4j.py tests/test_technique_flag_and_family_credit_neo4j.py tests/test_kev_update_neo4j.py tests/test_write_results_neo4j.py tests/test_cve_nvd_precedence_neo4j.py tests/test_indicator_cve_report_links_neo4j.py tests/test_clear_neo4j_script_neo4j.py tests/test_campaign_seen_dates_neo4j.py tests/test_cve_batch_sync_neo4j.py tests/test_campaign_sector_labels_neo4j.py tests/test_graph_shape_checks_neo4j.py tests/test_build_relationships_skip_counts_neo4j.py tests/test_url_identity_neo4j.py tests/test_feed_family_resolution_neo4j.py tests/test_baseline_postcheck_neo4j.py tests/test_campaign_shared_malware_neo4j.py tests/test_feed_facts_neo4j.py tests/test_report_nodes_neo4j.py tests/test_report_sync_neo4j.py tests/test_report_graph_checks_neo4j.py tests/test_report_link_writer_neo4j.py tests/test_report_link_pass_neo4j.py tests/test_report_link_checks_neo4j.py tests/test_advisory_links_neo4j.py tests/test_advisory_checks_neo4j.py tests/test_advisory_end_to_end_neo4j.py tests/test_curated_event_order_neo4j.py tests/test_daily_sync_schedule_neo4j.py tests/test_vulnerability_findings_neo4j.py tests/test_api_restricted_links_gate_neo4j.py tests/test_link_tlp_sync_neo4j.py tests/test_link_tlp_settler_neo4j.py tests/test_link_tlp_sourced_from_neo4j.py tests/test_otx_technique_links_neo4j.py tests/test_otx_technique_removal_neo4j.py tests/test_otx_node_lists_neo4j.py tests/test_link_records_neo4j.py tests/test_link_derive_with_neo4j.py tests/test_link_levels_inputs_neo4j.py tests/test_report_phase_result_neo4j.py tests/test_link_records_writers_neo4j.py tests/test_link_facts_neo4j.py tests/test_link_held_probe_neo4j.py tests/test_link_inputs_merge_neo4j.py tests/test_link_compiler_neo4j.py tests/test_link_kinds_neo4j.py tests/test_link_kinds_attack_neo4j.py tests/test_link_kinds_techniques_neo4j.py tests/test_link_kind_k6_neo4j.py tests/test_expired_indicator_cve_links_neo4j.py tests/test_links_match_records_neo4j.py tests/test_link_compiler_wiring_neo4j.py tests/test_link_level_gaps_neo4j.py tests/test_link_merge_compile_neo4j.py tests/test_link_compiler_followups_neo4j.py tests/test_link_compiler_real_kinds_neo4j.py tests/test_link_compiler_model_neo4j.py tests/test_link_compiler_fuzz_neo4j.py -v -rs
+        run: pytest tests/test_actor_alias_merge_neo4j.py tests/test_attack_revoked_ids_neo4j.py tests/test_cve_attack_source_facts_neo4j.py tests/test_explainability_neo4j.py tests/test_cve_epss_ssvc_neo4j.py tests/test_attribution_single_actor_reports_neo4j.py tests/test_export_paths_neo4j.py tests/test_malware_twin_merge_neo4j.py tests/test_reobserved_indicator_neo4j.py tests/test_node_counts_neo4j.py tests/test_entity_description_neo4j.py tests/test_description_ranking_neo4j.py tests/test_indicator_aging_neo4j.py tests/test_sector_evidence_neo4j.py tests/test_technique_flag_and_family_credit_neo4j.py tests/test_kev_update_neo4j.py tests/test_write_results_neo4j.py tests/test_cve_nvd_precedence_neo4j.py tests/test_indicator_cve_report_links_neo4j.py tests/test_clear_neo4j_script_neo4j.py tests/test_campaign_seen_dates_neo4j.py tests/test_cve_batch_sync_neo4j.py tests/test_campaign_sector_labels_neo4j.py tests/test_graph_shape_checks_neo4j.py tests/test_url_identity_neo4j.py tests/test_feed_family_resolution_neo4j.py tests/test_baseline_postcheck_neo4j.py tests/test_campaign_shared_malware_neo4j.py tests/test_feed_facts_neo4j.py tests/test_report_nodes_neo4j.py tests/test_report_sync_neo4j.py tests/test_report_graph_checks_neo4j.py tests/test_report_link_writer_neo4j.py tests/test_report_link_pass_neo4j.py tests/test_report_link_checks_neo4j.py tests/test_advisory_links_neo4j.py tests/test_advisory_checks_neo4j.py tests/test_advisory_end_to_end_neo4j.py tests/test_curated_event_order_neo4j.py tests/test_daily_sync_schedule_neo4j.py tests/test_vulnerability_findings_neo4j.py tests/test_api_restricted_links_gate_neo4j.py tests/test_link_tlp_sync_neo4j.py tests/test_link_tlp_settler_neo4j.py tests/test_link_tlp_sourced_from_neo4j.py tests/test_otx_technique_links_neo4j.py tests/test_otx_technique_removal_neo4j.py tests/test_otx_node_lists_neo4j.py tests/test_link_records_neo4j.py tests/test_link_derive_with_neo4j.py tests/test_link_levels_inputs_neo4j.py tests/test_report_phase_result_neo4j.py tests/test_link_records_writers_neo4j.py tests/test_link_facts_neo4j.py tests/test_link_held_probe_neo4j.py tests/test_link_inputs_merge_neo4j.py tests/test_link_compiler_neo4j.py tests/test_link_kinds_neo4j.py tests/test_link_kinds_attack_neo4j.py tests/test_link_kinds_techniques_neo4j.py tests/test_link_kinds_indicator_techniques_neo4j.py tests/test_link_kind_k6_neo4j.py tests/test_expired_indicator_links_neo4j.py tests/test_links_match_records_neo4j.py tests/test_link_compiler_wiring_neo4j.py tests/test_link_level_gaps_neo4j.py tests/test_link_merge_compile_neo4j.py tests/test_link_compiler_followups_neo4j.py tests/test_link_compiler_real_kinds_neo4j.py tests/test_link_compiler_model_neo4j.py tests/test_link_compiler_fuzz_neo4j.py -v -rs
 
   # ── Docker build + image vulnerability scan ───────────────────────────────
   docker:
@@ -276,13 +289,19 @@ jobs:
           # found"). The json format always writes the file, including the
           # full dependency listing on a clean run.
           #
-          # The one exception (2026-12-23), until the stack moves to Airflow 3.4: GHSA-59x3-x3hh-x23q
-          # (CVE-2026-107474, moderate), in apache-airflow-core below 3.4.0. The connections API does not
-          # mask the `config` extra of an "apprise" connection. EdgeGuard does not use the apprise provider
-          # and defines no such connection, and no 3.3.x release has the fix. The upgrade changes the image
-          # and the packages that come with it, so it is a change of its own; it removes this exception.
+          # Two exceptions (2026-12-23), until the stack moves to Airflow 3.4, both moderate and both in the
+          # connections API of apache-airflow-core, which shows some credentials of a stored connection to a
+          # user who may read connections:
+          #   GHSA-59x3-x3hh-x23q (CVE-2026-107474, fixed in 3.4.0): the `config` extra of an "apprise"
+          #     connection;
+          #   GHSA-wh26-m7f7-f77g (CVE-2026-101030, fixed in 3.4.1): secret extras that providers declare
+          #     (`kube_config`, `keytab`, `certificate`, ...).
+          # EdgeGuard stores no Airflow connection (its tasks read their credentials from the environment),
+          # and no 3.3.x release has the fixes. The upgrade changes the image and the packages that come with
+          # it, so it is a change of its own; it removes both exceptions.
           pip-audit -r requirements.txt --format json --output pip-audit.json \
-            --ignore-vuln GHSA-59x3-x3hh-x23q
+            --ignore-vuln GHSA-59x3-x3hh-x23q \
+            --ignore-vuln GHSA-wh26-m7f7-f77g
 
       - name: Upload audit results
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1 (node24)
