@@ -9,7 +9,9 @@ task started and a DAG run stayed ``running`` (``dagrun_timeout`` is enforced by
 The fixtures are the real answers of an Airflow 3.3.2 standalone install on 2026-11-01: the scheduler
 and triggerer stopped on a metadata database error while the DAG processor kept running
 (``airflow_health_unhealthy_2026_11_01.json``), and the same install after a restart
-(``airflow_health_healthy_2026_11_01.json``).
+(``airflow_health_healthy_2026_11_01.json``). ``airflow_3_4_1_health_*.json`` are the answers of an Airflow
+3.4.1 standalone install, before and after its scheduler process was killed; 3.4 adds ``detailed_status``
+and ``instances`` to every component.
 
 Two shapes are derived from Airflow 3.3.2's ``airflow/api/common/airflow_health.py``: a metadata database
 that the API server cannot read (every component then reports ``unhealthy``) and a deployment whose
@@ -51,6 +53,8 @@ _ROOT = Path(__file__).resolve().parent.parent
 _FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HEALTHY = json.loads((_FIXTURES / "airflow_health_healthy_2026_11_01.json").read_text())
 UNHEALTHY = json.loads((_FIXTURES / "airflow_health_unhealthy_2026_11_01.json").read_text())
+HEALTHY_3_4 = json.loads((_FIXTURES / "airflow_3_4_1_health_healthy.json").read_text())
+UNHEALTHY_3_4 = json.loads((_FIXTURES / "airflow_3_4_1_health_unhealthy.json").read_text())
 SCHEDULER_HEARTBEAT = "2026-11-01T08:32:14.421196+00:00"  # last heartbeat in UNHEALTHY
 # The API server's job queries fail: metadatabase "unhealthy", and every component keeps its "unhealthy"
 # default without a heartbeat (get_airflow_health sets nothing else when the queries raise).
@@ -102,6 +106,13 @@ class TestComponentHealth:
         assert health.reachable
         assert health.not_healthy() == []
         assert list(health.statuses) == list(airflow_client.AIRFLOW_HEALTH_COMPONENTS)
+
+    def test_the_answers_of_airflow_3_4_read_the_same(self):
+        assert HEALTHY_3_4["scheduler"]["instances"] and UNHEALTHY_3_4["scheduler"]["detailed_status"] == "down"
+        assert airflow_client.component_health(HEALTHY_3_4).not_healthy() == []
+        health = airflow_client.component_health(UNHEALTHY_3_4)
+        assert health.not_healthy() == ["scheduler"]
+        assert health.latest_heartbeat("scheduler") == UNHEALTHY_3_4["scheduler"]["latest_scheduler_heartbeat"]
 
     def test_a_missing_scheduler_is_not_healthy(self):
         payload = {name: entry for name, entry in HEALTHY.items() if name != "scheduler"}
@@ -926,6 +937,8 @@ class TestCompose:
         assert run_healthcheck(dict(UNHEALTHY, scheduler=HEALTHY["scheduler"])) == 0, "a dead triggerer alone"
         assert run_healthcheck({k: v for k, v in HEALTHY.items() if k != "scheduler"}) != 0
         assert run_healthcheck(dict(HEALTHY, scheduler={"status": None})) != 0
+        assert run_healthcheck(HEALTHY_3_4) == 0
+        assert run_healthcheck(UNHEALTHY_3_4) != 0
         assert run_healthcheck("<html>proxy error</html>") != 0
         assert run_healthcheck(None) != 0, "curl fails"
 
@@ -1068,6 +1081,14 @@ class TestPreflightScriptCheck13:
         assert lines[1].startswith("FAIL|Airflow scheduler: unhealthy")
         assert "no task starts and DAG runs do not progress" in lines[1]
         assert not (tmp_path / "docker_args").exists()
+
+    def test_the_answers_of_airflow_3_4(self, run_check):
+        conn = "postgresql://airflow@db/airflow"
+        assert self._kinds(run_check(HEALTHY_3_4, conn_env=conn)) == ["PASS"] * 5
+        lines = run_check(UNHEALTHY_3_4, conn_env=conn)
+        assert self._kinds(lines) == ["PASS", "FAIL", "PASS", "PASS", "PASS"]
+        heartbeat = UNHEALTHY_3_4["scheduler"]["latest_scheduler_heartbeat"]
+        assert lines[1].startswith(f"FAIL|Airflow scheduler: unhealthy (last heartbeat {heartbeat})")
 
     def test_healthy_airflow_passes(self, run_check):
         lines = run_check(HEALTHY, url="http://airflow.test:8082/")

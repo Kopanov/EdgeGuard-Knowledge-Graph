@@ -1,8 +1,8 @@
 # EdgeGuard Production Readiness Assessment
 
-**Before a deployment test:** run the ordered gates in [**Deployment readiness checklist**](DEPLOYMENT_READINESS_CHECKLIST.md) (logic + wiring). `./scripts/deployment_wiring_check.sh` and `make deploy-check` run `scripts/preflight_ci.sh` first, which stops at its DAG parse step on Airflow 3.3 (`DagBag` has no `include_examples` argument there), so their live checks (`EDGEGUARD_DEPLOY_CHECK_LIVE=1`) are not reached ([CLI.md § Operator scripts](CLI.md#operator-scripts)).
+**Before a deployment test:** run the ordered gates in [**Deployment readiness checklist**](DEPLOYMENT_READINESS_CHECKLIST.md) (logic + wiring). `./scripts/deployment_wiring_check.sh` and `make deploy-check` run `scripts/preflight_ci.sh` first and, with `EDGEGUARD_DEPLOY_CHECK_LIVE=1`, the live checks after it ([CLI.md § Operator scripts](CLI.md#operator-scripts)).
 
-**Local verification:** in a Python **3.12** venv with `requirements-dev.txt`, run **`make ci`** (ruff, ruff format, mypy, pytest with coverage), and **`airflow db migrate`** on an ephemeral `AIRFLOW_HOME` followed by **`airflow dags list-import-errors`** (with `MISP_API_KEY` / `MISP_URL` set; it must report no import errors), which checks the DAG parse that `preflight_ci.sh` cannot run on Airflow 3.3. **Docker image builds** and **live** `health_check.py` / API curls need the host that has Docker and a running stack: run them there before production.
+**Local verification:** in a Python **3.12** venv with `requirements-dev.txt`, run **`make ci`** (ruff, ruff format, mypy, pytest with coverage), and **`airflow db migrate`** on an ephemeral `AIRFLOW_HOME` followed by **`airflow dags list-import-errors`** (with `MISP_API_KEY` / `MISP_URL` set; it must report no import errors). **Docker image builds** and **live** `health_check.py` / API curls need the host that has Docker and a running stack: run them there before production.
 
 ---
 
@@ -89,7 +89,7 @@ Planned work is listed in [ROADMAP.md](ROADMAP.md).
 - **Metrics port:** 8001 (the REST API holds 8000); `EDGEGUARD_ENABLE_METRICS` matters only for the in-process server of a bare-metal single-process install.
 - **Logging:** the collectors use the `logging` module and configure no module-level `logging.basicConfig`.
 - **Sync state file:** the state directory (`EDGEGUARD_STATE_DIR`, default `state/` under the project root) is created with mode 0o700.
-- **Dependencies:** every package in `requirements.txt` is pinned (`~=`, or a bounded range for `fastapi`); `pip-audit -r requirements.txt` is a blocking CI check with two exceptions in Airflow 3.3.x, `GHSA-59x3-x3hh-x23q` and `GHSA-wh26-m7f7-f77g` (some credentials of a stored Airflow connection readable through the connections API; EdgeGuard stores no connection), until the stack moves to Airflow 3.4.1.
+- **Dependencies:** every package in `requirements.txt` is pinned (`~=`, or a bounded range for `fastapi`); `pip-audit -r requirements.txt` is a blocking CI check without exceptions.
 - **Monitoring containers:** memory limits of 1 GB for Prometheus, 512 MB for Grafana and 256 MB for Alertmanager; healthchecks with `start_period` on every healthchecked service of `docker-compose.yml` and `docker-compose.monitoring.yml`, node-exporter, cAdvisor and Alertmanager included.
 
 ---
@@ -192,10 +192,11 @@ For the **launch-day pre-flight pass** that the operator must walk through befor
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.4.1: both exceptions of the dependency audit are gone, and `preflight_ci.sh` runs its DAG parse step again.
 - 2026-12-23 — Five enrichment jobs after every sync and baseline.
 - 2026-12-23 — Dependency audit: one exception, an Airflow 3.3.x advisory whose fix exists only from 3.4.0.
 - 2026-12-19 — Data collectors: VirusTotal looks up only the open-TLP (white, clear, green) hashes in MISP.

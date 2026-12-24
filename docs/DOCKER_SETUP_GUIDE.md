@@ -11,7 +11,7 @@ This guide is an **operator checklist** for running the full EdgeGuard Compose s
 - **Docker Desktop** (or Docker Engine + Compose v2) with enough **RAM allocated to the Docker VM** for Neo4j + Airflow + anything else you run.
 - **Disk:** tens of GB free for images and volumes (Neo4j grows with data).
 - **RAM:** there is no single magic number. If you give Neo4j a **12g heap and 8g pagecache** (the baseline-capable profile below: ~25g typical RSS in a **32g** container), the container limits of Neo4j (32g), Airflow (12g), its Postgres (2g) and the API and GraphQL services (512m each) add up to about **47g**: plan about **48g** for the host (and Docker VM), more if MISP runs on the same host. Smaller hosts should use smaller `NEO4J_*` values (see "If your host has < 32g RAM" below) or accept slower baselines.
-- **Airflow image:** the repo’s **`Dockerfile.airflow`** extends **`apache/airflow:3.3.2-python3.12`** (see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md)) — task code runs on **Python 3.12**. After changing the base tag, rebuild the **`edgeguard-airflow`** image (see [SETUP_GUIDE.md](SETUP_GUIDE.md)).
+- **Airflow image:** the repo’s **`Dockerfile.airflow`** extends **`apache/airflow:3.4.1-python3.12`** (see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md)) — task code runs on **Python 3.12**. After changing the base tag, rebuild the **`edgeguard-airflow`** image (see [SETUP_GUIDE.md](SETUP_GUIDE.md)).
 
 **Security:** put real passwords and API keys only in **`.env`** (never committed). Copy from [`.env.example`](../.env.example). Do not paste production secrets into chat or docs.
 
@@ -67,7 +67,7 @@ EDGEGUARD_BASELINE_COLLECTION_LIMIT=0
 # AIRFLOW__SCHEDULER__TASK_INSTANCE_HEARTBEAT_TIMEOUT_DETECTION_INTERVAL=60 (Airflow default 10).
 # Airflow 3 ignores the Airflow 2 names (SCHEDULER_ZOMBIE_TASK_THRESHOLD,
 # LOCAL_TASK_JOB_HEARTBEAT_SEC, ZOMBIE_DETECTION_INTERVAL), which it renamed without an alias.
-# No Airflow 3.3.2 code reads task_instance_heartbeat_sec, the successor of
+# No Airflow 3.4.1 code reads task_instance_heartbeat_sec, the successor of
 # LOCAL_TASK_JOB_HEARTBEAT_SEC, so compose does not set it. See HEARTBEAT.md.
 
 # Airflow memory: default 12g for production (100K+ attribute events need 8-12GB).
@@ -285,10 +285,11 @@ docker exec misp_misp_1 php -i | grep "Scan this dir"
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow image 3.3.2 → 3.4.1.
 - 2026-11-28 — `EDGEGUARD_MAX_EVENT_ATTRIBUTES`: curated package events are synced after the deferred large events and the retry of the events that failed.
 - 2026-11-03 — MISP performance tuning, retry backoff: a push batch has three retries (10, 20 and 40 s; it had four), the event lookups four, and a push stops once MISP has kept failing for `EDGEGUARD_MISP_PUSH_MAX_FAILING_SEC`.
 - 2026-10-25 — MISP performance tuning: the OTX event (about 150,000 attributes in a 730-day baseline) is the example of a large event, since the writer splits other sources' events at `EDGEGUARD_MISP_EVENT_SPLIT_ABOVE` (the text named an NVD event of about 95K CVEs).

@@ -434,7 +434,7 @@ Each entry: symptom → detection signal → remediation.
 
 - **Applies to.** Only an Airflow 2 deployment, whose task instance has
   `get_dagrun()`. EdgeGuard runs on Airflow 3 (`requirements.txt` pins
-  `apache-airflow~=3.3.2`; the image, `Dockerfile.airflow`, runs 3.3.2), where
+  `apache-airflow~=3.4.1`; the image, `Dockerfile.airflow`, runs 3.4.1), where
   this path cannot run: the postcheck fails the run as described in 7b.
 - **Symptom.** Airflow `baseline_postcheck` task log contains a
   `[BASELINE-POSTCHECK-SKIPPED]` ERROR line; postcheck task state =
@@ -1928,6 +1928,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — 7c: Airflow 3.4.1.
 - 2026-12-24 — The sync's run summary has no relationship lines any more, and the 600 s statement limit of its relationship batches is gone: the link compiler writes the links (`[LINK-COMPILE]`).
 - 2026-12-24 — Removing a curated package: delete its event and run a full sync; the statements to run by hand are gone.
 - 2026-12-24 — The log lines of the actor and malware merges name open nodes only; a restricted one is written by its uuid.

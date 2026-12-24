@@ -11,17 +11,18 @@ echo "== pytest =="
 export PYTHONPATH="${ROOT}/src:${PYTHONPATH:-}"
 python3 -m pytest tests/ -q --tb=short
 
-echo "== DagBag (set NEO4J_PASSWORD for clean config import) =="
+echo "== DagBag (dummy credentials: the DAG import reads them and connects to nothing) =="
 export NEO4J_PASSWORD="${NEO4J_PASSWORD:-preflight_dummy_not_used}"
+export MISP_API_KEY="${MISP_API_KEY:-preflight_dummy_not_used}"
+export MISP_URL="${MISP_URL:-https://misp.invalid}"
 export AIRFLOW_HOME="${AIRFLOW_HOME:-/tmp/edgeguard_preflight_airflow}"
 export AIRFLOW__CORE__LOAD_EXAMPLES="${AIRFLOW__CORE__LOAD_EXAMPLES:-false}"
 python3 <<'PY'
 import os
 from airflow.models import DagBag
 
-os.environ.setdefault("NEO4J_PASSWORD", "preflight_dummy")
 dag_folder = os.path.join(os.getcwd(), "dags")
-bag = DagBag(dag_folder=dag_folder, include_examples=False)
+bag = DagBag(dag_folder=dag_folder)  # no example DAGs: AIRFLOW__CORE__LOAD_EXAMPLES above
 if bag.import_errors:
     for path, err in bag.import_errors.items():
         print(f"ERROR {path}:\n{err}")

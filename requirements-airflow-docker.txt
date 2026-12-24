@@ -12,7 +12,7 @@
 # apache-airflow-providers-standard is listed below because in Airflow 3.x
 # the formerly-bundled operators (BashOperator, PythonOperator,
 # ShortCircuitOperator, ...) live in that provider package. The base
-# apache/airflow:3.3.x image should already include it, but listing it here
+# apache/airflow:3.4.x image should already include it, but listing it here
 # makes the dependency explicit and matches requirements.txt.
 apache-airflow-providers-standard~=1.5
 
@@ -23,7 +23,7 @@ requests~=2.32
 # against this bundle; the floor also invalidates a cached requirements layer, so a
 # rebuild resolves the fixed bundle.
 certifi>=2026.10.19
-# The apache/airflow:3.3.2 base ships pandas 3.0.5; this pin deliberately
+# The apache/airflow:3.4.1 base ships pandas 3.1.2; this pin deliberately
 # brings the image back to the 2.x line that requirements.txt and the test
 # suite use (the DAGs store no DataFrame XComs, so the 3.3.1 pandas-3 XCom
 # format note does not apply).
@@ -41,19 +41,16 @@ prometheus-client~=0.21
 
 nats-py~=2.9
 
-# Aligned with requirements.txt (SECURITY MAL-2026-4750): the apache/airflow
-# 3.3.2 base ships fastapi 0.136.3, the flagged supply-chain release that the
-# root manifest already excludes — without the same exclusion here the image
-# would keep it. pip steps the bundled copy down to 0.136.1 (airflow-core 3.3
-# allows fastapi>=0.129,<0.137).
+# Aligned with requirements.txt (SECURITY MAL-2026-4750): 0.136.3 is the flagged
+# supply-chain release. The apache/airflow:3.4.1 base ships 0.165.2, which stays.
 fastapi>=0.115,!=0.136.3,<1.0
 uvicorn~=0.34
 slowapi~=0.1
 strawberry-graphql~=0.283
 
 # PR-B audit fix (Dependency MED-2): align with root requirements.txt
-# (which pins ~=1.41 / ~=0.62b0 for Airflow 3.x compatibility, 3.3 today — see the
-# comment block at requirements.txt:97-101 for the full rationale on why
+# (which pins ~=1.41 / ~=0.62b0 for Airflow 3.x compatibility, 3.4 today — see the
+# comment above the same pins in requirements.txt for the full rationale on why
 # 1.41 is required). Previous values (~=1.29 / ~=0.50b0) drifted; the
 # Airflow worker may have shipped working only because the airflow base
 # image's constraints overrode the older pins, but having one version of
@@ -63,23 +60,3 @@ opentelemetry-api~=1.41
 opentelemetry-sdk~=1.41
 opentelemetry-instrumentation-fastapi~=0.62b0
 opentelemetry-exporter-otlp~=1.41
-
-# PR-B audit fix (Trivy CRITICAL on commit 3ed83be): litellm 1.82.6 is a
-# transitive dep pulled by apache/airflow:3.2.0's bundled providers. It's
-# vulnerable to CVE-2026-35030 (CRITICAL — authentication bypass and
-# privilege escalation). Override to 1.83.0 which has the fix. When
-# apache/airflow refreshes the base with a patched litellm, this pin can
-# be removed.
-# TODO(issue #52): remove this override once the upstream Trivy watch
-# (see .github/workflows/ci.yml:131) confirms apache/airflow ships a
-# base image with litellm>=1.83.0. (The 3.3.2 base ships 1.85.7, so this is
-# a no-op there; kept so a rollback to the 3.2.x base stays protected.)
-litellm>=1.83.0
-
-# Same pattern (Trivy CRITICAL on PR #125, 2026-06-11): redshift-connector
-# 2.1.7 ships with apache/airflow:3.2.0's bundled amazon provider and is
-# vulnerable to CVE-2026-8838 (CRITICAL — RCE via eval() injection).
-# EdgeGuard never talks to Redshift; the pin only upgrades the bundled
-# copy so the image scan gate stays meaningful. Tracked with the other
-# base-image CVEs in issue #124; remove when the base image catches up.
-redshift-connector>=2.1.14

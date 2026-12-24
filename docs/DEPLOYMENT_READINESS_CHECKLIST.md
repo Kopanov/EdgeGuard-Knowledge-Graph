@@ -2,7 +2,7 @@
 
 Use this runbook **in order** before a deployment or production test. Deep dives stay in linked docs; this page is the single ordered gate.
 
-**Quick automation:** from repo root, `./scripts/deployment_wiring_check.sh` or `make deploy-check` (Layer 1 always; Layer 3 + optional HTTP health if `EDGEGUARD_DEPLOY_CHECK_LIVE=1`). Both run `scripts/preflight_ci.sh` first, which currently stops at its DagBag step on Airflow 3.3 (`TypeError`: Airflow 3.3's `DagBag` has no `include_examples` argument), so they stop there as well.
+**Quick automation:** from repo root, `./scripts/deployment_wiring_check.sh` or `make deploy-check` (Layer 1 always; Layer 3 + optional HTTP health if `EDGEGUARD_DEPLOY_CHECK_LIVE=1`). Both run `scripts/preflight_ci.sh` first and stop when it fails.
 
 **Canonical assessment:** [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md)
 
@@ -24,16 +24,16 @@ Sign off on the **same git commit** you will deploy.
 
 | Done | Check | Command / source | Pass |
 |------|--------|------------------|------|
-| [ ] | Syntax + collectors compile + pytest | `./scripts/preflight_ci.sh` | Passes up to its DagBag step |
+| [ ] | Syntax + collectors compile + pytest + DAG parse | `./scripts/preflight_ci.sh` | Passes; the last lines name the DAGs |
 | [ ] | DAG parse | `airflow dags list-import-errors` (below) | Empty |
 | [ ] | Lint + format + mypy (matches CI) | `make lint` and `make type-check` | Clean |
 | [ ] | Full CI parity (optional) | `make ci` | Exit 0 |
 
 References: [preflight_ci.sh](../scripts/preflight_ci.sh), [.github/workflows/ci.yml](../.github/workflows/ci.yml), [Makefile](../Makefile).
 
-**Python:** Use **3.12+** for local `make ci` / `preflight_ci.sh` parity with CI ([`pyproject.toml`](../pyproject.toml) `requires-python`). The repository runs Apache Airflow **3.3.2** (base image `apache/airflow:3.3.2-python3.12`), which supports Python **3.10–3.14** upstream; this repository standardizes on **3.12**.
+**Python:** Use **3.12+** for local `make ci` / `preflight_ci.sh` parity with CI ([`pyproject.toml`](../pyproject.toml) `requires-python`). The repository runs Apache Airflow **3.4.1** (base image `apache/airflow:3.4.1-python3.12`), which supports Python **3.11–3.14** upstream; this repository standardizes on **3.12**.
 
-`preflight_ci.sh` sets a dummy `NEO4J_PASSWORD` for DagBag import — see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) troubleshooting. Its DagBag step currently fails on Airflow 3.3, so check the DAG parse with `docker compose exec airflow airflow dags list-import-errors` on the stack, or with `airflow dags list-import-errors` after `airflow db migrate` in a local Airflow.
+`preflight_ci.sh` sets a dummy `NEO4J_PASSWORD`, `MISP_API_KEY` and `MISP_URL` for the DagBag import where they are not set — see [AIRFLOW_DAGS.md](AIRFLOW_DAGS.md) troubleshooting. On the running stack, check the DAG parse with `docker compose exec airflow airflow dags list-import-errors`.
 
 ---
 
@@ -122,10 +122,11 @@ Execute from the **same network context** as Airflow tasks (e.g. `docker exec` i
 
 ---
 
-_Last updated: 2026-11-28_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Airflow 3.4.1; `preflight_ci.sh` loads the DAGs again, so `deployment_wiring_check.sh` and `make deploy-check` reach their live checks.
 - 2026-11-28 — Neo4j sync gate: the guard of the daily sync (the last sync started at or after the latest 02:00 UTC), not 24 h.
 - 2026-11-02 — Layer 5 Alerts row: the Airflow health rules (`EdgeGuardAirflowSchedulerDown`, `EdgeGuardAirflowComponentUnhealthy`, `EdgeGuardAirflowHealthUnreachable`) and the `edgeguard_airflow_health_up` gauge they need, read on the metrics endpoint (the row named the two DAG-run rules only).
 - 2026-11-01 — Layer 3 Airflow row: the pass criterion is a healthy scheduler (`edgeguard dag status` exit 0, the `airflow` service healthy), not a reachable UI or health endpoint.

@@ -10,7 +10,7 @@
 #   - "~=X.Y.Z" (three parts) admits only X.Y patch releases. It is used where a
 #     minor release is not compatible with this code: apache-airflow, whose minor
 #     releases migrate the metadata database and change internals the DAGs and
-#     tests use (Airflow 3.4.0 broke tests/test_monitoring_signals.py).
+#     tests use.
 #
 # To upgrade past a pin, update it and re-test.
 # Airflow was bumped 2.11 → 3.2 in a deliberate upgrade (see Airflow block
@@ -45,7 +45,7 @@ OTXv2~=1.5
 stix2~=3.0
 
 # ── Airflow orchestration ────────────────────────────────────────────────────
-# Apache Airflow 3.3.x (October 2026; 3.2.x since April 2026). Upgraded from
+# Apache Airflow 3.4.x (December 2026; 3.3.x since October, 3.2.x since April 2026). Upgraded from
 # 2.11 to clear a stack of unpatched CVEs whose fix versions only exist in
 # the 3.x line:
 #   - flask-appbuilder CVE-2025-32962 / 58065 (fix: 4.6.2 / 4.8.1)
@@ -55,14 +55,16 @@ stix2~=3.0
 # and CVE-2026-42252 (fix 3.2.2), together with four CRITICALs in packages
 # the apache/airflow:3.2.0 Docker base bundled (PyJWT, anyio, the sftp
 # provider, snowflake-connector-python) — see Dockerfile.airflow.
+# Bumped 3.3 → 3.4.1 in December 2026 for two advisories of the connections API,
+# CVE-2026-107474 (fix 3.4.0) and CVE-2026-101030 (fix 3.4.1).
 #
 # Flask CVE-2026-27205 history: on the 3.2.0 base image the CVE was NOT
 # cleared in the Docker deployment path — apache-airflow-providers-fab (the
 # web-UI auth provider) hard-pinned flask<2.3, so the container ran Flask
 # 2.2.5 and the CVE was accepted operationally because docker-compose.yml
 # binds the Airflow API server to 127.0.0.1 only. The pip-install path from
-# this file never pulled FAB, so pip-audit was clean either way. The 3.3.2
-# base ships providers-fab 3.9.0 → Flask 3.1.3, which retires that
+# this file never pulled FAB, so pip-audit was clean either way. The base
+# ships Flask 3.1.3 since 3.3.2, which retires that
 # exception (docs/AIRFLOW_DAGS.md § "Airflow version and image"). Keep the
 # loopback-only binding regardless.
 #
@@ -85,9 +87,9 @@ stix2~=3.0
 #
 # [postgres] still pulls psycopg + the postgres provider for LocalExecutor
 # against airflow_postgres. Production metadata is PostgreSQL only.
-# Three parts on purpose: "~=3.3" admits every 3.x release (Airflow 3.4.0 reached CI on
-# 2026-11-06), "~=3.3.2" only 3.3.x from the 3.3.2 the image runs (Dockerfile.airflow).
-apache-airflow[postgres]~=3.3.2
+# Three parts on purpose: "~=3.4" admits every later 3.x release, "~=3.4.1" only 3.4.x from
+# the 3.4.1 the image runs (Dockerfile.airflow).
+apache-airflow[postgres]~=3.4.1
 # Ships BashOperator / PythonOperator / ShortCircuitOperator and the other
 # formerly-bundled operators. Required on Airflow 3.x — in 2.x they were
 # built into the core package.

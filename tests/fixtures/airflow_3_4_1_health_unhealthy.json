@@ -1,0 +1,35 @@
+{
+  "metadatabase": {
+    "status": "healthy"
+  },
+  "scheduler": {
+    "status": "unhealthy",
+    "latest_scheduler_heartbeat": "2026-12-24T17:52:35.984357+00:00",
+    "detailed_status": "down",
+    "instances": null
+  },
+  "triggerer": {
+    "status": "healthy",
+    "latest_triggerer_heartbeat": "2026-12-24T17:53:23.952460+00:00",
+    "detailed_status": "healthy",
+    "instances": [
+      {
+        "hostname": "airflow-host",
+        "latest_triggerer_heartbeat": "2026-12-24T17:53:23.952460+00:00",
+        "team_names": []
+      }
+    ]
+  },
+  "dag_processor": {
+    "status": "healthy",
+    "latest_dag_processor_heartbeat": "2026-12-24T17:53:24.629529+00:00",
+    "detailed_status": "healthy",
+    "instances": [
+      {
+        "hostname": "airflow-host",
+        "latest_dag_processor_heartbeat": "2026-12-24T17:53:24.629529+00:00",
+        "bundle_names": null
+      }
+    ]
+  }
+}

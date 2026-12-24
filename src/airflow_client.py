@@ -11,7 +11,7 @@ API versions
 Airflow 3.x serves its public API at ``/api/v2`` behind JWT bearer tokens
 issued by ``POST /auth/token``. Airflow 2.x serves ``/api/v1`` with HTTP
 Basic authentication. The client speaks ``v2`` by default (the pinned image
-is ``apache/airflow:3.3.2``); set ``AIRFLOW_API_VERSION=v1`` for an Airflow
+is ``apache/airflow:3.4.1``); set ``AIRFLOW_API_VERSION=v1`` for an Airflow
 2.x deployment.
 
 Environment

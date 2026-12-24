@@ -6,12 +6,19 @@
 * The DAG imports ``TriggerRule`` from ``airflow.task.trigger_rule`` and the Airflow exceptions
   from ``airflow.sdk.exceptions`` (Airflow 3.3) with ``ImportError`` fallbacks to the old paths
   (2.x / 3.2) — no ``DeprecatedImportWarning`` on DAG parse.
-* ``Dockerfile.airflow`` no longer carries the GitPython override — the 3.3.2 base ships
-  ``GitPython==3.1.62`` (airflow-core pins it exactly), so the line was a no-op.
+* ``Dockerfile.airflow`` no longer carries the GitPython override: the base ships a fixed
+  GitPython, so the line was a no-op.
+* The DAG parse step of ``scripts/preflight_ci.sh`` loads every DAG without an import error (it called
+  ``DagBag`` with an argument Airflow 3.3 removed, and nothing ran it).
 """
 
 from __future__ import annotations
 
+import ast
+import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -44,4 +51,32 @@ def test_dag_imports_exceptions_from_the_task_sdk_with_fallback():
 def test_dockerfile_has_no_redundant_gitpython_override():
     df = (_ROOT / "Dockerfile.airflow").read_text()
     assert "GitPython" not in df
-    assert "FROM apache/airflow:3.3.2-python3.12" in df
+    assert "FROM apache/airflow:3.4.1-python3.12" in df
+
+
+def test_the_preflight_loads_every_dag(tmp_path):
+    """The step as the script runs it: a fresh ``AIRFLOW_HOME``, no database and no credentials in the environment."""
+    script = (_ROOT / "scripts" / "preflight_ci.sh").read_text()
+    step = "set -euo pipefail\n" + script[script.index('echo "== DagBag') :]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (bin_dir / "python3").chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(_ROOT / "src"),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "AIRFLOW_HOME": str(tmp_path / "airflow"),
+    }
+    done = subprocess.run(["bash", "-c", step], cwd=_ROOT, env=env, capture_output=True, text=True, timeout=240)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    loaded = ast.literal_eval(re.search(r"^DagBag OK: (\[.*\])$", done.stdout, re.M).group(1))
+    assert {
+        "edgeguard_baseline",
+        "edgeguard_daily",
+        "edgeguard_low_freq",
+        "edgeguard_medium_freq",
+        "edgeguard_neo4j_sync",
+        "edgeguard_pipeline",
+    } <= set(loaded)

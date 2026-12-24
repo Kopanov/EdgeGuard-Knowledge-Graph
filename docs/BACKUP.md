@@ -165,7 +165,8 @@ volumes:
 The host directory must be writable by the container's `neo4j` user
 (uid 7474), e.g. `mkdir -p backups/neo4j && sudo chown 7474:7474 backups/neo4j`.
 The MISP dumps and checkpoint copies of this document go to `backups/`
-itself, which stays writable by your own user.
+itself, which stays writable by your own user. Git ignores that folder and
+the image builds leave it out.
 
 ```bash
 # Stop the writers and Neo4j, dump offline, start again
@@ -341,10 +342,11 @@ update into a wrapper.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Git and the image builds ignore the folder `backups/`; before, a dump there could be committed and was sent to every image build.
 - 2026-12-19 — The note on the DAG-side gate states the clean-install rule of the default scope (no EdgeGuard node and no EdgeGuard event; partner nodes may remain), as the section on the auto-skip does.
 - 2026-12-03 — Under `--wipe-all` (`wipe_scope` `all`) the clean-install auto-skip needs the whole Neo4j database to be empty (a readable total node count of 0), not only no EdgeGuard node: a database holding only partner nodes was wiped without a backup. An unreadable total (a count query without a row included) enforces the gate, a failed EdgeGuard count without a row no longer reads as 0, and the DAG accepts the CLI's attestation for `wipe_scope` `all` only with `backup_check_wipe_scope` `all`.
 - 2026-10-25 — Audit trail: `ensure_sources` writes a line when it deletes `Source` nodes keyed by a registry alias that have no relationship (`source_alias_cleanup`).

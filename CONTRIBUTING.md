@@ -29,7 +29,7 @@ CI names each integration test file on the pytest line of the `Run the integrati
 Every document in the repository follows one convention:
 
 - **Main text: current behavior, present tense.** The body of a document is a guide to how the system works today: settings, defaults, limits, commands, procedures, known limits, and the rationale for them ("because …"). It carries no pull request or issue numbers, no change dates, and no before/after narration.
-- **Dates that are data stay.** A measurement stated with the dataset it came from, an external version (for example Airflow 3.3.2 or MISP 2.4.177), and a reference-data version are part of the main text.
+- **Dates that are data stay.** A measurement stated with the dataset it came from, an external version (for example Airflow 3.4.1 or MISP 2.4.177), and a reference-data version are part of the main text.
 - **Changes go to History.** Each change is recorded as a dated entry, newest first, one line each (`- YYYY-MM-DD — <what changed and why>`), in the document's `## History` section at the end, directly below a single `_Last updated: YYYY-MM-DD_` line. An entry whose day is not known carries `YYYY-MM` and follows the dated entries of that month.
 - **The README has no History.** `README.md` ends with its single `_Last updated: YYYY-MM-DD_` line and carries no `## History` section; every other document keeps its History.
 - **Planned work lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).** Other documents describe the current behavior and state its limits; the roadmap is the one document whose main text may link the open GitHub issue that tracks an item.

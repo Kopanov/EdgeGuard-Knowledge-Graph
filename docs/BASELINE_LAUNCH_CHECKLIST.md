@@ -320,7 +320,7 @@ clearing:
    steps 1–5 here (snapshot, wipe and re-feed in one command).
    With the monitoring stack running, restart Prometheus after an update that changes `prometheus/alerts.yml`: `docker compose -f docker-compose.yml -f docker-compose.monitoring.yml restart prometheus`. The file is mounted on its own, so neither the recreate above nor `/-/reload` loads the new rules ([docs/PROMETHEUS_SETUP.md](PROMETHEUS_SETUP.md)).
    The `api` and `graphql` images contain `src/` (the `Dockerfile` copies it at build
-   time), so rebuilding only the Airflow image (built on `apache/airflow:3.3.2-python3.12`)
+   time), so rebuilding only the Airflow image (built on `apache/airflow:3.4.1-python3.12`)
    would leave REST, GraphQL and STIX serving the old code. `EDGEGUARD_GIT_SHA` stays in
    `.env`, so every later `docker compose` command, from any shell, sees the same value
    and recreates no container because of it. Compose forwards it to `api` and `graphql`
@@ -341,7 +341,7 @@ clearing:
    `git merge-base --is-ancestor eef87be HEAD && echo ok` must print `ok`, and so must
    `test -f tests/test_cve_nvd_precedence.py && echo ok` (the CVE NVD-precedence change). `edgeguard version` also prints the git
    short SHA of the checkout.
-   `edgeguard doctor` must report Airflow `3.3.x` with no drift warning; the DAG list must
+   `edgeguard doctor` must report Airflow `3.4.x` with no drift warning; the DAG list must
    load with zero parse errors.
 
    Check the MISP writer key for report records (one MISP Event Report per OTX pulse and per CISA ICS advisory). The check only reads from MISP and writes nothing. It runs in the recreated `airflow` container with the deployment's MISP URL and key:
@@ -807,6 +807,7 @@ _Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — Item [6]: Airflow 3.4.1.
 - 2026-12-24 — Campaigns: a campaign with an open link is open and built from its open links only. Check 18d also judges `active`, `malware_count`, `tags`, `aliases` and what the campaign's `RUNS` and malware links name, `campaign_malware_has_evidence` and `campaign_indicators_have_evidence` fail on a link EdgeGuard wrote to another system's campaign, and no check judges a campaign or campaign link another system created.
 - 2026-12-24 — `ownership_marker_on_edges` lists a partner's links apart and does not fail on them.
 - 2026-12-24 — `campaign_seen_dates_cover_members` takes a value of another system that is no date with a time zone as no date, as the build does.
