@@ -100,6 +100,7 @@ def _rendered(node: ast.AST) -> str:
             and isinstance(expr.func, ast.Attribute)
             and isinstance(expr.func.value, ast.Name)
             and expr.func.value.id == "indicator_seen_dates"
+            and expr.func.attr != "served_dates"  # reads the entries: judged by its own test
             and all(isinstance(a, ast.Constant) for a in expr.args)
         ):
             parts.append(getattr(indicator_seen_dates, expr.func.attr)(*[a.value for a in expr.args]))
@@ -200,8 +201,9 @@ def _sourced_from_statements(paths=None) -> List[Tuple[str, int, str]]:
 
 def test_item_2_exit_statements_read_only_the_seen_dates_of_sourced_from():
     statements = _sourced_from_statements()
-    # today: the STIX source-date aggregate. The alert enrichment's seen dates come from ``node_view.served_dates``
-    # (2026-12-24, S5), which reads the entries of the open records and returns two dates of each: next test.
+    # today: the STIX source-date aggregate. The alert enrichment's seen dates come from
+    # ``indicator_seen_dates.served_dates`` (2026-12-24, S5), which reads the entries of the open records and returns two
+    # dates of each: next test.
     assert {p for p, _line, _text in statements} >= {"src/stix_exporter.py"}
     assert all(f.endswith(("_at", "_at_source")) for f in ALLOWED), ALLOWED
     assert not set(NAMES) & ALLOWED
@@ -210,14 +212,13 @@ def test_item_2_exit_statements_read_only_the_seen_dates_of_sourced_from():
 
 
 def test_item_2_the_alert_takes_two_dates_of_each_open_record_and_nothing_else_of_an_entry():
-    """``node_view.served_dates`` reads the entries, so the rule above cannot judge its text: every list it builds holds
-    maps of ``f`` and ``l`` only, and the enrichment's statement uses the list for their ``min`` and ``max``."""
+    """``indicator_seen_dates.served_dates`` reads the entries, so the rule above cannot judge its text: every list it
+    builds holds maps of ``f`` and ``l`` only, and the enrichment's statement uses the list for their ``min`` and ``max``."""
     import inspect
 
     import alert_processor
-    import node_view
 
-    dates = node_view.served_dates("i")
+    dates = indicator_seen_dates.served_dates("i")
     assert dates.count("{f: ") == dates.count(", l: ") == 2, "one map per record, one for an edge without records"
     assert "| {f: datetime(_sd_m.fs), l: datetime(_sd_m.ls)}]" in dates
     used = [
@@ -226,7 +227,7 @@ def test_item_2_the_alert_takes_two_dates_of_each_open_record_and_nothing_else_o
         if re.search(r"\bdates\b", line) and not line.strip().startswith("#")
     ]
     assert used == [
-        'WITH i, {node_view.served_dates("i")} AS dates',
+        'WITH i, {indicator_seen_dates.served_dates("i")} AS dates',
         "CALL (dates) {{",
         "UNWIND dates AS d",
     ], used

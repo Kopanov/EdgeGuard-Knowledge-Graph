@@ -762,7 +762,7 @@ class TestPRN31BuildCampaignNodesHappyPath:
             # are refreshed, so no step links a campaign that goes
             "DETACH DELETE c",
             # (4) Step 2 link_malware — Malware -> Campaign PART_OF
-            "MERGE (m)-[r:PART_OF_CAMPAIGN]->(c)",
+            "MERGE (m)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)",
             # (5) Step 2b prune_malware — membership without evidence (2026-10)
             "MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c:Campaign)",
             # (5b) Step 2c settle_runs — RUNS follows the evidence (2026-10)
@@ -848,17 +848,20 @@ class TestPRN31BuildCampaignNodesHappyPath:
         links, in the same run; the run reports how many and names them."""
         import logging
 
-        deleted = {"deleted": 2, "runs_removed": 2, "members_removed": 7, "names": ["snake campaign", "unc1 campaign"]}
+        deleted = {"deleted": 2, "runs_removed": 2, "members_removed": 7, "partner_links_removed": 1}
+        deleted["names"] = ["snake campaign", "unc1 campaign"]
         with caplog.at_level(logging.INFO, logger="enrichment_jobs"):
             _ej, _sess, captured, results = self._run_capturing(monkeypatch, deleted=deleted)
         assert results["campaigns_deleted"] == 2
         assert "[CAMPAIGN] deleted 2 campaigns whose actor has no campaign evidence left" in caplog.text
-        assert "with 2 RUNS and 7 PART_OF_CAMPAIGN links" in caplog.text and "snake campaign" in caplog.text
+        assert "with 2 RUNS and 7 PART_OF_CAMPAIGN links, 1 links of a partner" in caplog.text
+        assert "snake campaign" in caplog.text
         statement = captured[6]
         # Only campaigns EdgeGuard created; the node goes with every link it has.
         assert "WHERE c.edgeguard_managed = true" in statement and "DETACH DELETE c" in statement
         # Ordered by name before the sample is taken, so the logged names do not depend on row order.
-        assert statement.index("ORDER BY name") < statement.index("collect(name)[0..20]")
+        # 2026-12-24: of the open campaigns only.
+        assert statement.index("ORDER BY name") < statement.index("collect(CASE WHEN open THEN name END)[0..20]")
 
     def test_no_deletion_is_reported_as_zero(self, monkeypatch):
         _ej, _sess, _captured, results = self._run_capturing(monkeypatch)
@@ -894,8 +897,9 @@ class TestPRN31BuildCampaignNodesHappyPath:
         assert ce.has_evidence("a") in delete
         assert ce.member_malware("a") in link_malware and ce.evidence_links("a", "m") in link_malware
         assert ce.has_evidence("a", "m") in prune_malware
-        assert ce.evidence_links("a") in settle_runs and "coalesce(a.name = c.actor_name, false)" in settle_runs
-        assert ce.member_malware("a") in link_indicators and ce.indicator_paths("i", "a") in link_indicators
+        assert ce.evidence_links("a") in settle_runs and ce.own_campaign_of("a", "c") in settle_runs
+        assert ce.member_malware("a") in link_indicators
+        assert ce.indicator_paths("i", "a", level="_level") in link_indicators
         # Both directions, each the way its claim is made.
         assert "(a)<-[_ev:ATTRIBUTED_TO]-(m)" in link_malware and "(a)-[_ev:USES_MALWARE]->(m)" in link_malware
         for statement in (create, link_malware, settle_runs, link_indicators):

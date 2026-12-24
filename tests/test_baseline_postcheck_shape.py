@@ -38,6 +38,7 @@ for _p in (_DAGS, _SRC):
 import graph_shape_checks as gsc  # noqa: E402
 import link_tlp  # noqa: E402
 from campaign_evidence import QUALIFYING_ACTORS_QUERY, SHARED_MALWARE_QUERY  # noqa: E402
+from campaign_evidence import params as campaign_params  # noqa: E402
 
 RUN = "manual__2026-11-01T08:30:35.559036+00:00"
 CHAIN = ("full_neo4j_sync", "build_relationships", "run_enrichment_jobs")
@@ -504,7 +505,7 @@ class TestThe730DayRun:
         # qualifying actors judged with them. The technique statements carry the revoked-id map the writers read.
         assert out.session.statements[:2] == [SHARED_MALWARE_QUERY, QUALIFYING_ACTORS_QUERY]
         assert out.session.parameters[SHARED_MALWARE_QUERY] == {"min_actors": 7}
-        assert out.session.parameters[QUALIFYING_ACTORS_QUERY] == {"shared_malware": ["cobalt strike", "plugx"]}
+        assert out.session.parameters[QUALIFYING_ACTORS_QUERY] == campaign_params(["cobalt strike", "plugx"])
         from attack_revoked import technique_successors
 
         assert out.session.parameters[gsc.EMPLOYS_TECHNIQUE_COMPLETE_QUERY] == gsc.technique_params(

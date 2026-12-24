@@ -40,6 +40,7 @@ if any(isinstance(m, MagicMock) for k, m in list(sys.modules.items()) if k == "n
     clear_graphql_api_magicmock_stubs()
     sys.modules.pop("enrichment_jobs", None)
 
+import campaign_evidence  # noqa: E402
 import indicator_seen_dates  # noqa: E402
 
 FIRST_CLAIM = "coalesce(r.source_reported_first_at, r.last_reported_at)"
@@ -136,15 +137,17 @@ class TestCampaignBuild:
         enrichment_jobs.build_campaign_nodes(client)
         (create,) = [s for s in statements if "MERGE (c:Campaign" in s]
         flat = _flat(create)
-        per_indicator = (
-            "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source) WITH a, malware_list, i, "
-            f"min({FIRST_CLAIM}) AS i_edges_first, max({LAST_DATE}) AS i_edges_last"
+        # 2026-12-24: over the indicator's records within the campaign's level (``campaign_evidence.dated``).
+        per_indicator = _flat(campaign_evidence.dated("a, malware_list, _sc", "_level"))
+        assert per_indicator.endswith(
+            "WITH a, malware_list, _sc, i, CASE WHEN _rf IS NULL OR i.first_imported_at < _rf "
+            "THEN i.first_imported_at ELSE _rf END AS i_first, coalesce(_rl, i.last_updated) AS i_last"
         )
+        edge = [d.replace("r.", "_sd_e.") for d in (FIRST_CLAIM, LAST_DATE)]
+        assert f"THEN [{{f: {edge[0]}, l: {edge[1]}}}] ELSE [] END" in per_indicator, "an edge without record entries"
         per_campaign = (
-            "WITH a, malware_list, count(DISTINCT i) AS indicator_total, collect(DISTINCT i) AS all_indicators, "
-            "min(CASE WHEN i_edges_first IS NULL OR i.first_imported_at < i_edges_first "
-            "THEN i.first_imported_at ELSE i_edges_first END) AS first_seen, "
-            "max(coalesce(i_edges_last, i.last_updated)) AS last_seen"
+            "min(CASE WHEN _active THEN i_first END) AS first_seen, max(CASE WHEN _active THEN i_last END) AS last_seen, "
+            "min(i_first) AS earliest, max(i_last) AS latest"
         )
         assert per_indicator in flat
         assert per_campaign in flat
@@ -154,9 +157,9 @@ class TestCampaignBuild:
         # No aggregate reads the claims alone any more.
         assert re.search(r"min\(\s*r\.source_reported_first_at\s*\)", create) is None
         assert re.search(r"max\(\s*r\.source_reported_last_at\s*\)", create) is None
-        # The stored values still only move earlier / later.
-        assert "AND (c.first_seen IS NULL OR first_seen < c.first_seen)" in flat
-        assert "AND (c.last_seen IS NULL OR last_seen > c.last_seen)" in flat
+        # The stored values only move earlier / later, while an indicator of the campaign still gives them.
+        assert "c.first_seen = CASE WHEN c.first_seen IS NULL OR first_seen < c.first_seen THEN first_seen" in flat
+        assert "c.last_seen = CASE WHEN c.last_seen IS NULL OR last_seen > c.last_seen THEN last_seen" in flat
 
     def test_step_3a_takes_the_sample_by_the_same_last_date(self, monkeypatch):
         """2026-11-02: the sample of up to 100 indicators is ordered by the latest last date of the
@@ -185,11 +188,11 @@ class TestCampaignBuild:
         (link,) = [s for s in statements if "collect(i)[0..100] AS _top" in s]
         flat = _flat(link)
         sample = (
-            "WITH DISTINCT c, a, i OPTIONAL MATCH (i)-[_sf:SOURCED_FROM]->(:Source) "
-            f"WITH c, a, i, max({LAST_DATE.replace('r.', '_sf.')}) AS _edges_last "
-            "WITH c, a, i, coalesce(_edges_last, i.first_imported_at) AS _sample_date "
+            "WITH DISTINCT c, a, _level, i WITH c, a, _level, i, "
+            f"apoc.coll.max([_d IN {campaign_evidence.seen_dates('i', '_level')} | _d.l]) AS _records_last "
+            "WITH c, a, _level, i, coalesce(_records_last, i.first_imported_at) AS _sample_date "
             "ORDER BY _sample_date DESC, i.value ASC, i.indicator_type ASC "
-            "WITH c, a, collect(i)[0..100] AS _top"
+            "WITH c, a, _level, collect(i)[0..100] AS _top"
         )
         assert sample in flat
         # The node's report time no longer orders the sample.
@@ -197,9 +200,9 @@ class TestCampaignBuild:
         # The inner statement is one double-quoted string: the fragments add no quote to it.
         inner = flat.split('"MATCH (c:Campaign) RETURN c", "', 1)[1].split('", {batchSize', 1)[0]
         assert '"' not in inner and sample in inner
-        # One definition: Step 1 reads the same last date per edge.
+        # One definition: Step 1 reads the same dates of the same records.
         (create,) = [s for s in statements if "MERGE (c:Campaign" in s]
-        assert f"max({LAST_DATE}) AS i_edges_last" in _flat(create)
+        assert campaign_evidence.seen_dates("i", "_level") in _flat(create)
 
 
 class TestAlertEnrichment:
@@ -229,7 +232,7 @@ class TestAlertEnrichment:
         _, statements, session_kwargs = self._enrich(None)
         (query,) = [s for s in statements if "RETURN i {" in s]
         flat = _flat(query)
-        # 2026-12-24 (S5): of the indicator's open records, each with its own dates (``node_view.served_dates``); an
+        # 2026-12-24 (S5): of the indicator's open records, each with its own dates (``indicator_seen_dates.served_dates``); an
         # item edge without records counts with the edge's, as before.
         assert f"{{f: {FIRST_CLAIM}, l: {LAST_DATE}}}".replace("r.", "_sd_e.") in flat
         assert "UNWIND dates AS d RETURN min(d.f) AS edges_first, max(d.l) AS edges_last" in flat

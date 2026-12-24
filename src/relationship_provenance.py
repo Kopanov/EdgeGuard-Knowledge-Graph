@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from typing import Callable, Dict, Iterable, Optional, Sequence, Tuple, Union
 
+from link_records import cypher_entry_closed
 from link_tlp import (
     ASSERTION_KINDS,
     CAMPAIGN_LINK_TYPES,
@@ -266,6 +267,13 @@ def entry_level(entry: str) -> str:
 def entry_key(entry: str) -> str:
     """Cypher: the key of a ``"<level>|<key>"`` entry (everything after its first ``|``)."""
     return f"substring({entry}, size(split({entry}, {_SEP})[0]) + 1)"
+
+
+def record_entry_rank(entry: str) -> str:
+    """Cypher: the rank of the level of the parsed record entry ``entry`` (a map of ``SOURCED_FROM.record_tlps``): its
+    ``l``, at least amber when the entry is closed (``link_records.cypher_entry_closed``)."""
+    level = level_rank(f"{entry}.l")
+    return f"CASE WHEN {cypher_entry_closed(entry)} AND {level} < {_UNKNOWN_RANK} THEN {_UNKNOWN_RANK} ELSE {level} END"
 
 
 def is_report_ref(expr: str, var: str = "_rr_p") -> str:

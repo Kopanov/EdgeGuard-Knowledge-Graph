@@ -146,18 +146,18 @@ class TestPartOfEdgesDeterministic:
         assert "ORDER BY _sample_date DESC, i.value ASC" in link_block, (
             "Step 3 must sort deterministically before the 100-slice"
         )
-        assert "OPTIONAL MATCH (i)-[_sf:SOURCED_FROM]->(:Source)" in link_block
-        assert "WITH c, a, i, max(__EDGE_LAST__) AS _edges_last" in link_block
-        assert "WITH c, a, i, __SAMPLE_DATE__ AS _sample_date" in link_block
-        assert 'indicator_seen_dates.edge_last("_sf")' in body
-        assert 'indicator_seen_dates.sample_date("_edges_last", "i")' in body
+        # 2026-12-24: over the indicator's records within the campaign's level (``campaign_evidence.seen_dates``).
+        assert "WITH c, a, _level, i, apoc.coll.max([_d IN __SEEN_DATES__ | _d.l]) AS _records_last" in link_block
+        assert "WITH c, a, _level, i, __SAMPLE_DATE__ AS _sample_date" in link_block
+        assert 'campaign_evidence.seen_dates("i", "_level")' in body
+        assert 'indicator_seen_dates.sample_date("_records_last", "i")' in body
         # Ensure the ORDER BY comes BEFORE the collect
         order_idx = link_block.find("ORDER BY _sample_date")
         # 2026-10-16: the slice takes 100 distinct indicators (it took 100 paths, so an indicator
         # reached through two member malware took two places); the provenance and evidence are read
         # from every path of each indicator afterwards.
-        distinct_idx = link_block.find("WITH DISTINCT c, a, i")
-        dates_idx = link_block.find("OPTIONAL MATCH (i)-[_sf:SOURCED_FROM]->(:Source)")
+        distinct_idx = link_block.find("WITH DISTINCT c, a, _level, i")
+        dates_idx = link_block.find("__SEEN_DATES__")
         collect_idx = link_block.find("collect(i)[0..100]")
         assert 0 <= distinct_idx < dates_idx < order_idx < collect_idx, (
             "DISTINCT, then the dates per indicator, then ORDER BY, then the 100-indicator slice"

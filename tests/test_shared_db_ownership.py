@@ -86,8 +86,8 @@ class TestMarkerOnCreatePathOnly:
                 assert f"{var}.edgeguard_managed = true" in window, f"{where} never stamps the ownership marker"
                 assert nc._enriched_on_match_clause(var) in window, f"{where} lacks the ON MATCH enriched clause"
                 for occ in re.finditer(re.escape(f"{var}.edgeguard_managed = true"), window):
-                    if window[: occ.start()].endswith("CASE WHEN "):
-                        continue  # the comparison inside the ON MATCH clause, not a write
+                    if window[: occ.start()].endswith("WHEN "):
+                        continue  # a comparison (the ON MATCH clause, a campaign's tags and dates), not a write
                     last = None
                     for c in _CLAUSE.finditer(window, 0, occ.start()):
                         last = c.group(0)

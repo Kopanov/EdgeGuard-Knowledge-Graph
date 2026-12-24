@@ -91,7 +91,7 @@ class TestFix2EnrichmentEdgeTimestamps:
         src = self._src()
         # Find the RUNS MERGE block; scan until the RETURN to capture
         # full MERGE + ON CREATE + SET clauses.
-        idx = src.find("MERGE (a)-[r_runs:RUNS]")
+        idx = src.find("MERGE (a)-[r_runs:RUNS {{edgeguard_managed: true}}]")
         assert idx != -1
         end = src.find("RETURN count(DISTINCT c)", idx)
         assert end != -1, "could not find end of RUNS MERGE block"

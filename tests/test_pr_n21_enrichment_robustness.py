@@ -219,7 +219,7 @@ class TestFix6BaselinePostcheck:
 
         post_body = _function_body(src, "assert_baseline_postconditions")
         # 2026-11-06: with the shared malware of the builder's setting.
-        assert "session.run(QUALIFYING_ACTORS_QUERY, shared_malware=shared_malware)" in post_body, (
+        assert "session.run(QUALIFYING_ACTORS_QUERY, **campaign_params(shared_malware))" in post_body, (
             "INV-1 must count the qualifying actors"
         )
         assert "ATTRIBUTED_TO" in QUALIFYING_ACTORS_QUERY, "INV-1 must check ATTRIBUTED_TO edges"
@@ -486,9 +486,9 @@ class TestBugbotRound1Fixes:
         # 2026-10-16: INV-1 runs the builder's qualifying-actor definition (``campaign_evidence``):
         # an ATTRIBUTED_TO or a USES_MALWARE link to a malware an active indicator INDICATES (2026-11-06:
         # through a shared malware only for an indicator the link's record reported).
-        assert "session.run(QUALIFYING_ACTORS_QUERY, shared_malware=shared_malware)" in post_body
+        assert "session.run(QUALIFYING_ACTORS_QUERY, **campaign_params(shared_malware))" in post_body
         # Positive: must reference INDICATES + active filter (qualifying-actor logic)
-        assert QUALIFYING_ACTORS_QUERY.count("<-[:INDICATES]-(i:Indicator) WHERE i.active = true") == 2, (
+        assert QUALIFYING_ACTORS_QUERY.count("<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true") == 2, (
             "INV-1 must include INDICATES traversal and the i.active filter of build_campaign_nodes, for both links"
         )
         assert "(a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)" in QUALIFYING_ACTORS_QUERY

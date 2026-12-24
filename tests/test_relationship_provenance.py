@@ -402,10 +402,11 @@ class TestEnrichment:
         # 2026-10: replaced on every run, so campaign links name no evidence step 2d removed or trimmed;
         # 2026-10-16: from the links the campaign rests on (ATTRIBUTED_TO and USES_MALWARE), collected
         # once per link (RUNS: the actor's; a malware member: its own; an indicator: every path's).
-        assert 'aggregated_prov_set(rel_var, f"_e IN {links}", "_e", replace=True)' in src
+        # 2026-12-24: with the restricted lists, so a restricted record is named in ``restricted_refs`` only.
+        assert 'aggregated_prov_set(rel_var, f"_e IN {links}", "_e", replace=True, restricted=True)' in src
         assert '_links_evidence("r_runs", "actor_evidence")' in src
         assert '_links_evidence("r", "member_evidence")' in src
-        assert 'aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True)' in src
+        assert 'aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True, restricted=True)' in src
         # The list form renders as a list comprehension over the collected links.
         rendered = rp.aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True)
         assert (
@@ -439,10 +440,7 @@ class TestEnrichment:
             "reduce(_best = null, _v IN [_e IN actor_evidence | _e.confidence_score] |"
         )
         assert "r_runs.evidence_types = " + campaign_evidence.evidence_types("actor_evidence") in links
-        assert (
-            "r_runs.sources = apoc.coll.sort(apoc.coll.toSet([_sv IN reduce(_acc = [], _x IN [_e IN actor_evidence |"
-            in links
-        )
+        assert rp.aggregated_prov_set("r_runs", "_e IN actor_evidence", "_e", replace=True, restricted=True) in links
         assert campaign_evidence.evidence_types("x") == "apoc.coll.sort(apoc.coll.toSet([_et IN x | type(_et)]))"
 
     def test_campaigns_and_their_links_carry_the_evidence_tlp(self, monkeypatch):
@@ -461,9 +459,11 @@ class TestEnrichment:
             return found
 
         create = one("MERGE (c:Campaign")  # Step 1
-        members = one("MERGE (m)-[r:PART_OF_CAMPAIGN]->(c)")  # Step 2
+        members = one("MERGE (m)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)")  # Step 2
         settle = one("MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)")  # Step 2c
-        indicators = one("apoc.periodic.iterate", "MERGE (i)-[r:PART_OF_CAMPAIGN]->(c)")  # Step 3a
+        indicators = one(
+            "apoc.periodic.iterate", "MERGE (i)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)"
+        )  # Step 3a
         # Step 1 and Step 2c (which also reaches a campaign without an active indicator) set the
         # campaign's and the RUNS level, Step 2 a malware's link, Step 3a an indicator's.
         for statement, items in (
@@ -478,10 +478,11 @@ class TestEnrichment:
         # (the call's two statements are its only double-quoted strings).
         assert re.search(r"__[A-Z_]+__", indicators) is None
         assert indicators.count('"') == 4
-        # Step 2c stamps a level it changes before the items that change it: the items of a SET apply in
-        # order, so the stamps compare the levels from before the run.
-        stamps = max(settle.index("r_runs.updated_at = CASE WHEN"), settle.index("c.last_updated = CASE WHEN"))
-        assert stamps < settle.index("r_runs.tlp = ") and stamps < settle.index("c.tlp = ")
+        # Step 2c stamps the campaign before the item that changes its level: the items of a SET apply in order, so the
+        # stamp compares the level from before the run. RUNS is stamped after its items, by its values from before.
+        assert settle.index("c.last_updated = CASE WHEN") < settle.index("c.tlp = ")
+        assert settle.index("properties(r_runs) AS _before") < settle.index("r_runs.tlp = ")
+        assert settle.index("r_runs.tlp = ") < settle.index("SET r_runs.updated_at = datetime()")
 
     def test_alias_merge_keeps_lists_as_lists(self):
         node_props = enrichment_jobs._ACTOR_ALIAS_MERGE_LIST_PROPS

@@ -42,15 +42,11 @@ import feed_facts
 import indicator_aging
 import link_tlp
 import report_links
-from indicator_seen_dates import edge_first, edge_last
 from link_records import (
     ENTRY_PARAMS,
     MERGED_FROM_RESTRICTED,
-    RECORD_TLPS,
     REPORT_LINK_REMOVED_AT,
     SOURCED_REMOVED_AT,
-    cypher_entries_of_form,
-    cypher_entry_closed,
 )
 from relationship_provenance import capped_event_ids, level_ord, native_as_list
 from report_records import PUBLIC_TLP
@@ -70,7 +66,6 @@ __all__ = [
     "derived_properties",
     "judged",
     "open_links_statement",
-    "served_dates",
     "values_open",
 ]
 
@@ -257,7 +252,8 @@ LOCAL_PROPERTIES: Dict[str, Tuple[str, ...]] = {
 
 
 # Properties no surface shows: an answer made of a node's raw properties leaves them out (``query_api._node_props``).
-INTERNAL_PROPERTIES = frozenset({MERGED_FROM_RESTRICTED, PARTNER_VALUES})
+# The last two are the shared-malware rule a campaign was built with, whose names may be restricted spellings.
+INTERNAL_PROPERTIES = frozenset({MERGED_FROM_RESTRICTED, PARTNER_VALUES, "shared_malware", "shared_malware_actors"})
 
 
 def derived_properties(label: str) -> Tuple[str, ...]:
@@ -313,35 +309,6 @@ def judged(node: str) -> str:
 
 def _union(key: str) -> str:
     return f"reduce(_nv_u = [], _nv_x IN _nv_o | _nv_u + coalesce(_nv_x.{key}, []))"
-
-
-def served_dates(node: str) -> str:
-    """Cypher list of maps ``{f, l}``: the first and last seen date of each open record of the indicator *node*, for a
-    reader without the levels map (build spec S5-11). A record is open at its own level when it is not closed and each
-    report it cites has an open report node (or its feed has no report node at all). An item edge without entries
-    counts as one record at the edge's level, with the dates of ``indicator_seen_dates``. Binds ``ENTRY_PARAMS``."""
-    levels = "[" + ", ".join(f'"{level}"' for level in sorted(PUBLIC_TLP)) + "]"
-    is_open = "toLower(trim(toString({x}.tlp))) IN " + levels
-    label = link_tlp.REPORT_LABELS[link_tlp.OTX_FEED]  # the one report feed that names indicators
-    held_back = (
-        f'_sd_f STARTS WITH "{link_tlp.OTX_REF_PREFIX}" '
-        f"AND NOT EXISTS {{ MATCH (_sd_p:{label}) WHERE _sd_p.record_ref = _sd_f AND {is_open.format(x='_sd_p')} }} "
-        f"AND EXISTS {{ MATCH (_sd_n:{label}) }}"
-    )
-    entries = cypher_entries_of_form(f"_sd_e.{RECORD_TLPS}", "_sd_q", RECORD_TLPS)
-    dated = (
-        f"[_sd_m IN [_sd_t IN {entries} | apoc.convert.fromJsonMap(_sd_t)] WHERE _sd_m.l IN {levels} "
-        f"AND NOT {cypher_entry_closed('_sd_m')} AND none(_sd_f IN _sd_m.r WHERE {held_back}) "
-        "| {f: datetime(_sd_m.fs), l: datetime(_sd_m.ls)}]"
-    )
-    bare = (
-        f"CASE WHEN _sd_e.link_facts IS NULL AND {is_open.format(x='_sd_e')} "
-        f"THEN [{{f: {edge_first('_sd_e')}, l: {edge_last('_sd_e')}}}] ELSE [] END"
-    )
-    return (
-        f"reduce(_sd_a = [], _sd_e IN [({node})-[_sd_s:SOURCED_FROM]->(:Source) | _sd_s] | _sd_a + "
-        f"CASE WHEN _sd_e.{RECORD_TLPS} IS NOT NULL THEN {dated} ELSE {bare} END)"
-    )
 
 
 def _partner_own(label: str, node: str, held: str) -> str:

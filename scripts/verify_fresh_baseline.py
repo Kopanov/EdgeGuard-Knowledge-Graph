@@ -55,7 +55,7 @@ campaign is first seen later than the first date of one of its indicator members
 claim, else its latest report, never after the member's first import) or last seen earlier than a
 member's latest dated report. Since the shared-malware rule of 2026-11-06 the campaign evidence checks
 take an indicator of a malware that at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS`` (default 7)
-actors share (since 2026-11-28 counted over open links only, ``campaign_evidence.open_link``) as evidence
+actors share (since 2026-11-28 counted over open links only, ``campaign_evidence.open_tlp``) as evidence
 only through a link a record reporting it cites, each campaign judged with the list of shared malware its
 build recorded, and the script fails when an indicator member of a campaign has no path to the campaign's
 actor through such evidence. Since 2026-11-02 it fails when an EdgeGuard
@@ -206,6 +206,8 @@ Usage, the Compose Neo4j (http://127.0.0.1:7474) with the credentials of .env:
   python scripts/verify_fresh_baseline.py --require-cisa-ics --require-otx-reports \
       --report-state checkpoints/baseline_checkpoint.json --sync-state <sync state file> --misp --json
 
+Since 2026-12-24 it fails when a campaign's level, indicator count, zones or dates are not those its evidence gives
+(18d, ``campaigns_state_what_they_rest_on``), or when an indicator member is above its campaign's level (13f).
 Since 2026-12-24 two warnings follow the sync's removal of what MISP no longer holds: 18f's (``link_input_events_in_misp``,
 with ``--misp``) counts the entries whose MISP event is not in MISP's event listing (a full sync removes them), and 20
 (``sync_read_events_completely``, with ``--sync-state``) is hit when the last sync read more than 1% of its events
@@ -268,16 +270,20 @@ from attack_software_names import (  # noqa: E402
     twin_base_names,
 )
 from campaign_evidence import (  # noqa: E402
+    CAMPAIGN_AGGREGATES_CHECK_QUERY,
     CAMPAIGN_EVIDENCE_CHECK_QUERY,
     INDICATOR_MEMBERSHIP_CHECK_QUERY,
     MALWARE_MEMBERSHIP_CHECK_QUERY,
     RECORDED_SHARED_MALWARE_QUERY,
     SHARED_MALWARE_ACTORS_SETTING,
     SHARED_MALWARE_QUERY,
+    edge_within,
+    level_of,
     open_tlp,
     shared_malware_actors,
     shared_malware_names,
 )
+from campaign_evidence import params as campaign_params  # noqa: E402
 from canonical_threat_actors import (  # noqa: E402
     ATTRIBUTION_CHECK_QUERY,
     INDICATOR_MARKED_RECORDS_QUERY,
@@ -567,26 +573,35 @@ _CVE_BEST_CVSS = (
 # edges is left dates only by its first import, which a build that stored the import time also covers,
 # so the check passes only when some member is dated by an edge; ``campaigns_without_edge_dated_member``
 # counts (and names up to five of) the campaigns the import-time comparison therefore did not reach.
+# 2026-12-24: a campaign takes no date of a record above its level (``campaign_evidence.level_of``), so an edge that
+# holds one is not judged (``campaign_evidence.edge_within``, which reads no date); ``edges_above_level`` counts these edges, and
+# check 18d judges the dates of such members by their records. A record entry holds its dates to the second, an edge
+# with the source's fraction of one, so the last date is compared to the second.
 CAMPAIGN_SEEN_DATES_CHECK_QUERY = (
     "MATCH (c:Campaign) WHERE c.edgeguard_managed = true "
     "MATCH (i:Indicator)-[m:PART_OF_CAMPAIGN]->(c) "
+    "WITH c, i, m, " + level_of("c") + " AS level "
     "OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source) "
     "WHERE r.updated_at <= m.updated_at AND r.updated_at <= c.last_updated "
-    "WITH c, i, collect(coalesce(r.source_reported_first_at, r.last_reported_at)) AS edge_firsts, "
+    "WITH c, i, r, r IS NOT NULL AND NOT coalesce(" + edge_within("r", "level") + ", false) AS above "
+    "WITH c, i, CASE WHEN above THEN null ELSE r END AS r, above "
+    "WITH c, i, sum(CASE WHEN above THEN 1 ELSE 0 END) AS above, "
+    "collect(coalesce(r.source_reported_first_at, r.last_reported_at)) AS edge_firsts, "
     "max(coalesce(r.source_reported_last_at, "
     "CASE WHEN r.last_reported_at < r.last_recorded_at THEN r.last_reported_at END, "
     "r.source_reported_first_at, r.last_reported_at)) AS member_last "
-    "WITH c, i, member_last, size(edge_firsts) > 0 OR member_last IS NOT NULL AS edge_dated, "
+    "WITH c, i, above, member_last, size(edge_firsts) > 0 OR member_last IS NOT NULL AS edge_dated, "
     "[d IN edge_firsts + [i.first_imported_at] WHERE d IS NOT NULL] AS firsts "
-    "WITH c, i, member_last, edge_dated, "
+    "WITH c, i, above, member_last, edge_dated, "
     "reduce(e = head(firsts), d IN tail(firsts) | CASE WHEN d < e THEN d ELSE e END) AS member_first "
-    "WITH c, count(i) AS members, sum(CASE WHEN edge_dated THEN 1 ELSE 0 END) AS edge_dated_members, "
+    "WITH c, count(i) AS members, sum(above) AS above, sum(CASE WHEN edge_dated THEN 1 ELSE 0 END) AS edge_dated_members, "
     "min(member_first) AS earliest, max(member_last) AS latest "
-    "WITH c, members, edge_dated_members, earliest, latest, "
+    "WITH c, members, above, edge_dated_members, earliest, latest, "
     "earliest IS NOT NULL AND NOT coalesce(c.first_seen <= earliest, false) AS first_late, "
-    "latest IS NOT NULL AND NOT coalesce(c.last_seen >= latest, false) AS last_early "
+    "latest IS NOT NULL AND NOT coalesce(c.last_seen >= datetime.truncate('second', latest), false) AS last_early "
     "ORDER BY c.name "
     "RETURN count(c) AS campaigns, sum(members) AS members, sum(edge_dated_members) AS edge_dated_members, "
+    "sum(above) AS edges_above_level, "
     "sum(CASE WHEN edge_dated_members = 0 THEN 1 ELSE 0 END) AS campaigns_without_edge_dated_member, "
     "[x IN collect(CASE WHEN edge_dated_members = 0 THEN c.name END) WHERE x IS NOT NULL][0..5] "
     "AS campaigns_without_edge_dated_member_names, "
@@ -698,7 +713,16 @@ def _shared_malware_rule(setting: Optional[str]) -> Tuple[Dict[str, Any], Dict[s
                 "added": sorted(set(now) - built)[:10],
                 "removed": sorted(built - set(now))[:10],
             }
-    return {"shared_malware": current}, detail
+    return campaign_params(current), detail
+
+
+def campaign_aggregates_verdict(row: Mapping[str, Any]) -> Optional[bool]:
+    """18d ``campaigns_state_what_they_rest_on`` (2026-12-24): ``CAMPAIGN_AGGREGATES_CHECK_QUERY``'s row. A differing
+    campaign fails, and so does a missing count; None while no campaign is judged."""
+    campaigns, changed, differing = (_count(row, k) for k in ("campaigns", "changed_since", "differing"))
+    if campaigns is None or changed is None or differing is None:
+        return False
+    return _judged(differing, campaigns - changed)
 
 
 def _judged(defects: Any, judged: Any) -> Optional[bool]:
@@ -3679,7 +3703,7 @@ def run_checks(
     #      by an edge: no member at all, every member edge written after the build, or no member edge
     #      with a report date and an update time (after a baseline, a writer defect). Without a member
     #      the verdict does not read the defect counts at all.
-    r = _one(CAMPAIGN_SEEN_DATES_CHECK_QUERY)
+    r = _one(CAMPAIGN_SEEN_DATES_CHECK_QUERY, dict(link_records.ENTRY_PARAMS))
     seen_dates_ok: Optional[bool] = None
     if r.get("members"):
         if r.get("first_seen_after_members") != 0 or r.get("last_seen_before_members") != 0:
@@ -3692,13 +3716,21 @@ def run_checks(
     #      has a path to the campaign's actor through a member malware whose link counts for it
     #      (``campaign_evidence.indicator_paths``: an indicator of a shared malware only through a link
     #      a record reporting it cites; build_campaign_nodes step 3a links only such indicators and
-    #      step 3b removes the rest). Informational without indicator members.
+    #      step 3b removes the rest). 2026-12-24: and none is above the campaign's level (``above_level``: by its own
+    #      TLP, or with no ``INDICATES`` link within the level). Informational without indicator members.
     r = dict(_one(INDICATOR_MEMBERSHIP_CHECK_QUERY, shared_params), **shared_detail)
     rep.add(
         "campaign_indicators_have_evidence",
-        None if not r.get("indicator_links") else r.get("without_evidence") == 0,
+        None if not r.get("indicator_links") else r.get("without_evidence") == 0 and r.get("above_level") == 0,
         r,
     )
+
+    # 18d. A campaign states what it rests on (2026-12-24): its TLP is the level of its evidence, its count and zones are
+    #      those of the active indicators that count for it, and its dates lie within those of its indicators, from
+    #      records within its level (``CAMPAIGN_AGGREGATES_CHECK_QUERY``). A campaign with an indicator written after the
+    #      build (a later sync) is counted, not judged; informational while none is judged.
+    r = _one(CAMPAIGN_AGGREGATES_CHECK_QUERY, shared_params)
+    rep.add("campaigns_state_what_they_rest_on", campaign_aggregates_verdict(r), r)
 
     # 14. CVE scores (2026-10): a CVE takes ``cvss_score`` / ``cvss_version`` / ``severity`` from
     #     its CVSS sub-nodes (``_CVSS_SELECTION_ORDER``): with a valid sub-node, the score and

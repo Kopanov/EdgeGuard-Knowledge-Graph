@@ -2,19 +2,22 @@
 
 ``src/campaign_evidence.py`` is read by ``build_campaign_nodes``, the baseline postcheck (INV-1) and
 the acceptance checks. The fragments must read each link in the direction its claim is made, carry no
-quotes (they run inside double-quoted ``apoc.periodic.iterate`` statements) and need nothing but the
-standard library (the acceptance script imports the module without the driver or the configuration;
-since 2026-11-28 it reads the open TLP levels from ``report_records`` and the curated sources from
-``source_registry``, which import the standard library only). Behaviour on a real graph:
+double quote (they run inside double-quoted ``apoc.periodic.iterate`` statements) and need nothing but the
+standard library (the acceptance script imports the module without the driver or the configuration; the
+modules it reads the levels, the record entries and the seen dates from import the standard library only when
+they are loaded). Behaviour on a real graph:
 ``tests/test_explainability_neo4j.py``; the shared-malware rule (2026-11-06): ``tests/test_campaign_shared_malware.py``
-and ``tests/test_campaign_shared_malware_neo4j.py``.
+and ``tests/test_campaign_shared_malware_neo4j.py``; levels (2026-12-24): ``tests/test_campaign_levels_neo4j.py``.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
+
+import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "src"
 if str(SRC) not in sys.path:
@@ -47,7 +50,9 @@ def test_both_links_in_the_direction_of_their_claim():
     assert paths.count(" | [_xi, _xa]]") == 2
 
 
-def test_fragments_carry_no_quotes():
+def test_fragments_carry_no_double_quote():
+    """2026-12-24: the levels are string literals, in single quotes (``single_quoted``); the names of the shared malware
+    stay parameters."""
     for fragment in (
         ce.evidence_links("a"),
         ce.evidence_links("a", "m"),
@@ -59,21 +64,32 @@ def test_fragments_carry_no_quotes():
         ce.counts_for("l", "i"),
         ce.evidence_types("links"),
         ce.recorded_shared_malware("c"),
+        ce.links_level(ce.evidence_links("a")),
+        ce.level_of("c"),
+        ce.restricted_level_name("_l"),
+        ce.partner_holds("i", "PART_OF_CAMPAIGN", "c"),
+        ce.own_campaign_of("a", "c"),
+        ce.indicator_within("i", "_ix", "_l"),
+        ce.report_scoped("l", "i"),
+        ce.candidates("ms", "a", "_l"),
+        ce.dated("c", "_l"),
+        ce.edge_within("r", "_l"),
+        ce.open_tlp("l"),
+        ce.SHARED_MALWARE_QUERY,
         ce.SHARED_LINKS_QUERY,
         ce.QUALIFYING_ACTORS_QUERY,
         ce.RECORDED_SHARED_MALWARE_QUERY,
         ce.MALWARE_MEMBERSHIP_CHECK_QUERY,
         ce.INDICATOR_MEMBERSHIP_CHECK_QUERY,
         ce.CAMPAIGN_EVIDENCE_CHECK_QUERY,
+        ce.CAMPAIGN_AGGREGATES_CHECK_QUERY,
     ):
-        assert '"' not in fragment and "'" not in fragment, fragment
-    # 2026-11-06: the name key of the shared-malware count holds quotes; only that query, which never runs
-    # inside apoc.periodic.iterate, reads it. 2026-11-28: so does the open-link predicate.
-    assert ce.malware_key("name") in ce.SHARED_MALWARE_QUERY and '"' not in ce.SHARED_MALWARE_QUERY
-    assert ce.open_link("_sl") in ce.SHARED_MALWARE_QUERY and '"' not in ce.open_link("_sl")
-    for fragment in (ce.SHARED_LINKS_QUERY, ce.QUALIFYING_ACTORS_QUERY, ce.has_evidence("a"), ce.member_malware("a")):
-        assert ".tlp" not in fragment, "only the shared-malware count reads a link's TLP"
-        assert ".sources" not in fragment, "only the shared-malware count reads a link's sources"
+        assert '"' not in fragment, fragment
+        assert set(re.findall(r"\$(\w+)", fragment)) <= {*ce.params([]), "min_actors"}, "no parameter of ``params``"
+    assert ce.single_quoted('a = "white"') == "a = 'white'"
+    with pytest.raises(ValueError):
+        ce.single_quoted("""a = "it's\"""")
+    assert ce.malware_key("name") in ce.SHARED_MALWARE_QUERY
 
 
 def test_the_checks_and_the_postcheck_read_the_same_definition():
@@ -85,20 +101,46 @@ def test_the_checks_and_the_postcheck_read_the_same_definition():
     assert ce.CAMPAIGN_EVIDENCE_CHECK_QUERY.count(ce.has_evidence("a", shared=ce.recorded_shared_malware("rc"))) == 1
     for name in ("campaigns", "without_evidence", "without_runs", "runs_without_evidence"):
         assert f"AS {name}" in ce.CAMPAIGN_EVIDENCE_CHECK_QUERY
-    # INV-1: either link, to a malware an active indicator indicates, counting for that indicator.
+    # INV-1: either link, to a malware an active indicator indicates, counting for that indicator, within the level of
+    # the actor's evidence (2026-12-24).
     query = ce.QUALIFYING_ACTORS_QUERY
+    assert ce.links_level("(" + ce.evidence_links("a") + ")") + " AS _ql_l " in query
     assert (
-        "MATCH (a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)<-[:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-        + ce.counts_for("_ql", "i")
+        "MATCH (a)<-[_ql:ATTRIBUTED_TO]-(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
+        + ce.indicator_within("i", "_qi", "_ql_l")
+        + " AND "
+        + ce.counts_for("_ql", "i", level="_ql_l")
     ) in query
     assert (
-        "MATCH (a)-[_ql:USES_MALWARE]->(m:Malware)<-[:INDICATES]-(i:Indicator) WHERE i.active = true AND "
-        + ce.counts_for("_ql", "i")
+        "MATCH (a)-[_ql:USES_MALWARE]->(m:Malware)<-[_qi:INDICATES]-(i:Indicator) WHERE i.active = true AND "
+        + ce.indicator_within("i", "_qi", "_ql_l")
+        + " AND "
+        + ce.counts_for("_ql", "i", level="_ql_l")
     ) in query
     # 2026-11-06: the indicator membership check reads the builder's paths.
-    assert ce.indicator_paths("i", "a", recorded) in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
-    for name in ("indicator_links", "without_evidence"):
+    assert ce.indicator_paths("i", "a", recorded, "_cl") in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
+    for name in ("indicator_links", "without_evidence", "above_level"):
         assert f"AS {name}" in ce.INDICATOR_MEMBERSHIP_CHECK_QUERY
+    # 2026-12-24: check 18d reads the builder's candidates and dates, with the campaign's recorded list.
+    aggregates = ce.CAMPAIGN_AGGREGATES_CHECK_QUERY
+    assert ce.candidates(ce.member_malware("a", recorded), "a", "_level", recorded) in aggregates
+    assert ce.dated("c, _level", "_level") in aggregates
+    for name in ("campaigns", "changed_since", "differing", "examples"):
+        assert f"AS {name}" in aggregates
+
+
+def test_the_levels():
+    """2026-12-24: the level of a campaign is never below open (white, clear and green, one step) and a value that is
+    no level counts as amber."""
+    assert ce.OPEN_RANK == 2
+    assert ce.level_of("c") == f"apoc.coll.max([2, {ce.rank('c.tlp')}])"
+    bare = "replace(toLower(toString(coalesce(c.tlp, 'white'))), 'tlp:', '')"
+    assert ce.rank("c.tlp").startswith(f"CASE toLower(trim(toString({bare}))) ")
+    assert ce.rank("c.tlp").endswith(" ELSE 3 END")
+    assert ce.restricted_level_name("_l") == "CASE WHEN _l > 2 THEN ['amber', 'amber+strict', 'red'][_l - 3] END"
+    level = ce.links_level("links")
+    for part in ("_ll", "startNode(_ll)", "endNode(_ll)"):
+        assert ce.rank(f"{part}.tlp") in level, "a link is as restricted as its nodes"
 
 
 def _module_imports(name: str, top_level_only: bool = False) -> set:
@@ -111,9 +153,19 @@ def _module_imports(name: str, top_level_only: bool = False) -> set:
 
 def test_standard_library_only():
     # 2026-11-28: the open TLP levels come from ``report_records`` (one list) and the curated sources from
-    # ``source_registry`` (the registry), which import the standard library only when they are loaded. 2026-11-29:
-    # the curated sources are defined in ``link_tlp``, which imports those two only.
-    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records", "link_tlp"}
+    # ``link_tlp`` (2026-11-29). 2026-12-24: the record entries, their levels and the seen dates come from the modules the
+    # sync and the node view read, which import the standard library only when they are loaded.
+    helpers = {"indicator_seen_dates", "link_records", "link_tlp", "relationship_provenance"}
+    assert _module_imports("campaign_evidence") <= {"__future__", "typing", "report_records"} | helpers
+    ours = {path.stem for path in SRC.glob("*.py")}
+    loaded, todo = set(), {"campaign_evidence"}
+    while todo:
+        name = todo.pop()
+        loaded.add(name)
+        imported = _module_imports(name, top_level_only=True)
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"} | ours, name
+        todo |= (imported & ours) - loaded
+    assert not loaded & {"config", "neo4j_client", "metrics_server"}, loaded
     # 2026-12-19 (S2c): ``link_tlp`` reads the entry form from ``link_records`` (standard library and
     # ``report_records`` only) and logs malformed entries; the metric is imported inside the function that records
     # it, in a ``try`` (a metric never fails a read), so loading the module still needs no driver or configuration.

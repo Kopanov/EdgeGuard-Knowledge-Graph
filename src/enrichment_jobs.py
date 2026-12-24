@@ -76,7 +76,6 @@ from neo4j_client import (  # noqa: E402
     _log_if_timed_out,
     _sourced_entry_fold,
     _tlp_most_restrictive_clause,
-    _tlp_rank_case,
     apoc_iterate_failures,
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES, compute_node_uuid  # noqa: E402
@@ -285,36 +284,31 @@ def _campaign_evidence(rel_var: str, confidence: str, types: str, quote: str = '
 
 
 def _links_tlp(links: str) -> str:
-    """Cypher: the most restrictive ``tlp`` of the links in the list ``links`` (null when none has one).
+    """Cypher: the ``tlp`` of what rests on the list of links ``links`` (a campaign, a campaign link): the most
+    restrictive level of the links and (2026-12-24) of their two nodes when that is not open
+    (``campaign_evidence.links_level``), else the most restrictive ``tlp`` the links have; null when none has one.
 
-    2026-10: a campaign and its links are as restricted as the links they rest on. A curated-package
-    link carries the package's level in ``r.tlp``; the campaign builder copied its provenance (the
-    package's source, claim ids and MISP event) onto RUNS and PART_OF_CAMPAIGN but not its level, so
-    the STIX export marked those links and the Campaign with the deployment default (TLP:WHITE) while
-    they cite the package. The fragment uses single quotes only, so it also runs inside the
-    double-quoted statements of ``apoc.periodic.iterate``."""
-    return f"reduce(_t = null, _e IN {links} | {_tlp_most_restrictive_clause('_t', '_e.tlp')})"
+    2026-10: a campaign and its links are as restricted as the links they rest on, or the STIX export would mark them
+    with the deployment default while they cite a restricted record. The fragment uses single quotes only, so it also
+    runs inside the double-quoted statements of ``apoc.periodic.iterate``."""
+    open_level = f"reduce(_t = null, _e IN {links} | {_tlp_most_restrictive_clause('_t', '_e.tlp')})"
+    level = campaign_evidence.links_level(links)
+    return f"[_ll_r IN [{level}] | coalesce({campaign_evidence.restricted_level_name('_ll_r')}, {open_level})][0]"
+
+
+def _campaign_level(campaign: str, links: str) -> str:
+    """Cypher: the ``tlp`` the campaign gets: the level of the links ``links`` it rests on (``_links_tlp``; null when
+    none has one), so it follows a claim that is withdrawn. A campaign a partner created keeps its own level, as it is
+    written, unless the links' is stricter; a text that is no level counts as amber (``campaign_evidence.rank``)."""
+    incoming = _links_tlp(links)
+    stricter = f"{campaign_evidence.rank('_ct')} > {campaign_evidence.rank(f'{campaign}.tlp')}"
+    kept = f"[_ct IN [{incoming}] | CASE WHEN {stricter} THEN _ct ELSE {campaign}.tlp END][0]"
+    return f"CASE WHEN {campaign}.edgeguard_managed = true THEN {incoming} ELSE {kept} END"
 
 
 def _campaign_tlp(campaign: str, links: str) -> str:
-    """``SET`` item: the campaign's ``tlp``, the most restrictive level of the links ``links`` it rests
-    on (null when none has one), replaced on every run, so it follows a claim that is withdrawn.
-    ``Campaign`` is EdgeGuard's own label (this builder is its only writer; ResilMesh's schema has no
-    campaign), so there is no other level on the node to keep."""
-    return f"{campaign}.tlp = {_links_tlp(links)}"
-
-
-def _campaign_tlp_lowered(campaign: str, links: str) -> str:
-    """Cypher predicate (2026-11-28): the campaign ``campaign`` is at a restricted level (not open,
-    ``campaign_evidence.open_tlp``) and the links ``links`` it rests on now give a lower one (``_links_tlp``;
-    ranked as ``neo4j_client._tlp_rank_case``). Its dates only widen, so without a reset an amber claim that
-    stops being evidence (its malware became shared, or it was withdrawn) left the dates of its indicators on
-    a campaign that then carries no TLP. Read before ``_campaign_tlp`` replaces the level. It holds quotes, so
-    no statement of ``apoc.periodic.iterate`` reads it."""
-    return (
-        f"(NOT {campaign_evidence.open_tlp(campaign)} AND "
-        f"{_tlp_rank_case(f'{campaign}.tlp')} > {_tlp_rank_case(_links_tlp(links))})"
-    )
+    """``SET`` item: the campaign's ``tlp`` (``_campaign_level``), replaced on every run."""
+    return f"{campaign}.tlp = {_campaign_level(campaign, links)}"
 
 
 def _links_evidence(rel_var: str, links: str, quote: str = '"') -> str:
@@ -329,7 +323,7 @@ def _links_evidence(rel_var: str, links: str, quote: str = '"') -> str:
             quote,
         )
         + ", "
-        + aggregated_prov_set(rel_var, f"_e IN {links}", "_e", replace=True)
+        + aggregated_prov_set(rel_var, f"_e IN {links}", "_e", replace=True, restricted=True)
         + f", {rel_var}.tlp = {_links_tlp(links)}"
     )
 
@@ -340,8 +334,8 @@ def _shared_malware_summary(
     """The log line and the counts of the shared-malware rule of one run (2026-11-06,
     ``campaign_evidence``): ``shared`` is the row of ``SHARED_MALWARE_QUERY`` (``{name, names, actors}``,
     most shared first), ``link_rows`` those of ``SHARED_LINKS_QUERY`` (one per link type). Both lines start
-    with ``[CAMPAIGN] shared malware:``. The actors are counted over links an open source asserts only
-    (2026-11-28, ``campaign_evidence.open_link``); the link counts are over every link."""
+    with ``[CAMPAIGN] shared malware:``. The actors are counted over open links between open
+    nodes only (``campaign_evidence.open_tlp``); the link counts are over every link."""
     setting = campaign_evidence.SHARED_MALWARE_ACTORS_SETTING
     if min_actors <= 0:
         line = f"[CAMPAIGN] shared malware: rule off ({setting}=0): every linked malware counts for all its indicators"
@@ -369,9 +363,8 @@ def _shared_malware_summary(
     if per_type:
         line += f" ({'; '.join(per_type)})"
     if shared:
-        line += "; most shared: " + ", ".join(
-            f"{'/'.join(m.get('names') or [m.get('name')])} ({m.get('actors')})" for m in shared[:10]
-        )
+        # Only the spellings open nodes have (an open actor counts by an open node, so each family has one).
+        line += "; most shared: " + ", ".join(f"{'/'.join(m['open_names'])} ({m.get('actors')})" for m in shared[:10])
     return line, {
         "shared_malware": len(shared),
         "shared_malware_names": len(names),
@@ -423,16 +416,17 @@ def build_campaign_nodes(neo4j_client) -> Dict:
 
     A malware that many actors share (2026-11-06: at least ``EDGEGUARD_CAMPAIGN_SHARED_MALWARE_ACTORS``,
     default 7, distinct actors with either link, spellings of one name together; ``campaign_evidence``;
-    2026-11-28: only links an open source asserts, at an open TLP or from a source that is not curated beside
-    a curated claim, so a restricted claim does not change the list; every node of a shared name's spellings
-    is shared)
+    only open links between open nodes, so a restricted record does not change the list; every node of a shared
+    name's spellings is shared)
     is not evidence for all its indicators: an indicator a source tagged with it joins a campaign only
     through a link of the actor that a record reporting it cites (an OTX pulse that attributes the
     malware to the actor and lists the indicator), whichever member it reaches, and the shared malware
     is a member only while it has such an indicator. The list is read once per run, before Step 1, every
     step judges by it, and Step 7 records it on the campaigns for the acceptance checks; an ATT&CK
     ``uses`` or a curated claim of such a malware is no campaign evidence. A restricted claim of a malware
-    that is not shared is campaign evidence, and the campaign that rests on it takes its level.
+    that is not shared is campaign evidence, and the campaign that rests on it takes its level. What a campaign
+    counts, dates and lists is within its level (2026-12-24, ``campaign_evidence``, "Levels"). A partner's ``RUNS``
+    or ``PART_OF_CAMPAIGN`` is never written, doubled or deleted.
 
     The links follow the evidence (2026-10): a campaign whose actor has no campaign evidence left is
     deleted with its links (Step 1b, 2026-10-16), a malware link that is no evidence is pruned
@@ -459,17 +453,15 @@ def build_campaign_nodes(neo4j_client) -> Dict:
       first_seen      — the earliest first seen date of its active indicators
                         (``indicator_seen_dates``: per source, the first-seen
                         claim, else the source's latest report; never later
-                        than the indicator's first import); only moves earlier
+                        than the indicator's first import); moves earlier
       last_seen       — the latest last seen date of its active indicators
                         (per source, the source's own date: the last-seen
                         claim, else the latest report when the source dated
                         it, else the first-seen claim, else the MISP record
-                        time); only moves later
-                        (2026-11-28: both are taken from the indicators it
-                        counts now, not widened, when its ``tlp`` falls from a
-                        restricted level, and removed when no active indicator
-                        counts then: dates a restricted claim gave do not stay
-                        on a campaign of a lower level, Step 1 and Step 2c)
+                        time); moves later
+                        (2026-12-24: an indicator that expires leaves its
+                        dates on the campaign; a date no indicator of the
+                        campaign gives any more goes, Steps 1 and 3c)
       zone            — union of all indicator zones; each sector zone is also a label
                         (``:Finance`` …, Step 6, ``sector_labels``)
       tag             — actor tag (for UNIQUE constraint key)
@@ -514,7 +506,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # 2026-11-03), and a curated claim that an actor uses such a malware gives its campaign the
             # family's dates and zones the same way. An indicator of such a malware now counts only
             # through a link of the actor that a record reporting it cites. 2026-11-28: the actors are
-            # counted over links an open source asserts only (``campaign_evidence.open_link``): the list
+            # counted over open links only (``campaign_evidence.open_tlp``): the list
             # decides the members of the campaigns that carry no TLP, so an amber or red claim must not change it.
             min_actors = config.campaign_shared_malware_actors()
             shared_record = session.run(
@@ -522,11 +514,10 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             ).single()
             shared_rows = [dict(m) for m in ((shared_record["malware"] if shared_record else None) or [])]
             shared_malware = campaign_evidence.shared_malware_names(shared_rows)
+            # 2026-12-24: the parameters of every statement that reads the definition (``campaign_evidence.params``).
+            rules = campaign_evidence.params(shared_malware)
             link_rows = [
-                dict(r)
-                for r in session.run(
-                    campaign_evidence.SHARED_LINKS_QUERY, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT
-                )
+                dict(r) for r in session.run(campaign_evidence.SHARED_LINKS_QUERY, **rules, timeout=NEO4J_READ_TIMEOUT)
             ]
             shared_line, shared_counts = _shared_malware_summary(min_actors, shared_rows, link_rows)
             logger.info(shared_line)
@@ -546,7 +537,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             """
             actor_names = [
                 r["name"]
-                for r in session.run(qualifying_actors_query, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT)
+                for r in session.run(qualifying_actors_query, **rules, timeout=NEO4J_READ_TIMEOUT)
                 if r["name"]
             ]
             campaign_uuids = {name: compute_node_uuid("Campaign", {"name": f"{name} Campaign"}) for name in actor_names}
@@ -574,64 +565,37 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # 2026-11-06: an indicator of a shared malware only when a link of the actor to the member
             # counts for it (``campaign_evidence.indicator_joins``), so the counts, dates and zones read
             # the indicators the sample (Step 3a) is taken from.
+            # 2026-12-24 (levels, ``campaign_evidence``): an indicator counts only within the level of the actor's
+            # evidence, and so do the records that date it (``campaign_evidence.dated``). The statement reads every indicator
+            # of the members, expired ones too: the counts and zones are those of the active ones, and the dates of all
+            # bound the stored ones (below).
             create_cypher = f"""
             MATCH (a:ThreatActor)
             WHERE {campaign_evidence.has_evidence("a")}
               AND a.name IN keys($campaign_uuids)
-            WITH a, {campaign_evidence.member_malware("a")} AS malware_list
-            UNWIND malware_list AS _member
-            OPTIONAL MATCH (_member)<-[:INDICATES]-(i:Indicator)
-            WHERE i.active = true AND {campaign_evidence.indicator_joins("i", "_member", "a")}
-            // PR (S5) (bugbot c9bb277 MED + architecture redesign):
-            // per-source timestamps live on SOURCED_FROM edges, not on
-            // the node. We want "earliest claim across ALL sources for
-            // this indicator" per indicator, THEN aggregate across
-            // indicators for the campaign.
-            //
-            // The previous shape `min/max(coalesce(r.X, i.Y))` had a
-            // row-multiplication bug (bugbot c9bb277 MED): for an
-            // indicator with N edges, the OPTIONAL MATCH produces N
-            // rows. If any edge had NULL source_reported_last_at, that
-            // row's coalesce fell back to `i.last_updated` (a recent
-            // sync wall-clock), and the outer `max()` would pick the
-            // wall-clock over the real older source claims from OTHER
-            // edges. Campaign `c.last_seen` would reflect EdgeGuard's
-            // sync time instead of the source's actual last-reported
-            // claim.
-            //
-            // Fix: aggregate edges per-indicator FIRST (ignoring NULL
-            // claims — that's what min/max do natively), THEN apply the
-            // node-level DB-local fallback to the per-indicator result.
-            //
-            // 2026-10-25: each edge gives the source's claim, else the source's latest report
-            // (``r.last_reported_at``, on the edges the MISP -> Neo4j sync writes): OTX gives no
-            // claims, so a campaign whose indicators all came from OTX took EdgeGuard's import time as
-            // its first and last seen. The first seen date of an indicator is never later than its
-            // first import (``indicator_seen_dates``, shared with the alert enrichment).
-            // 2026-11-02: an edge's last date is the source's own date first; the MISP record time
-            // (the time of the push) only when the source gave none (``edge_last``).
-            OPTIONAL MATCH (i)-[r:SOURCED_FROM]->(:Source)
-            WITH a, malware_list, i,
-                 min({indicator_seen_dates.edge_first("r")}) AS i_edges_first,
-                 max({indicator_seen_dates.edge_last("r")})  AS i_edges_last
-            // PR-M3d §5-MD-C2 (CRITICAL): ``all_zones`` (below) used to be
-            // computed from ``collect(DISTINCT i)[0..100]``, a 100-sample
-            // in Neo4j's internal (non-deterministic) iteration order. On
-            // a Campaign with 500 associated indicators spanning multiple
-            // zones, ``c.zone`` would flap between different subsets of
-            // the full zone set across enrichment runs (e.g. ``["healthcare"]``
-            // on run 1, ``["healthcare","energy"]`` on run 2). Dashboards
-            // filtering ``WHERE 'healthcare' IN c.zone`` saw the campaign
-            // flicker in/out. Fix: compute zones from the FULL active-
-            // indicator set (no slice) — deterministic + semantically
-            // correct (Campaign's zones shouldn't depend on sample size).
-            // The slice was cheap compute defense; the full reduce is O(N)
-            // and trivial even for 10k-indicator campaigns.
-            WITH a, malware_list,
-                 count(DISTINCT i) AS indicator_total,
-                 collect(DISTINCT i) AS all_indicators,
-                 min({indicator_seen_dates.first_seen("i_edges_first", "i")}) AS first_seen,
-                 max({indicator_seen_dates.last_seen("i_edges_last", "i")})   AS last_seen
+            WITH a, {campaign_evidence.member_malware("a")} AS malware_list,
+                 {campaign_evidence.links_level("(" + campaign_evidence.evidence_links("a") + ")")} AS _level
+            OPTIONAL MATCH (_sc:Campaign {{name: a.name + ' Campaign'}})
+            {campaign_evidence.candidates("malware_list", "a", "_level")}
+            WITH DISTINCT a, malware_list, _level, _sc, i
+            // Per-source timestamps live on the SOURCED_FROM edges, not on the node: each indicator's dates are taken
+            // over its records FIRST (a record without a claim never replaces another one's), then the node-level
+            // fallback, then the campaign's (``campaign_evidence.dated``, shared with check 18d).
+            // 2026-10-25: a record gives the source's claim, else the source's latest report; the first seen date
+            // of an indicator is never later than its first import. 2026-11-02: its last date is the source's own
+            // date first; the MISP record time (the time of the push) only when the source gave none.
+            {campaign_evidence.dated("a, malware_list, _sc", "_level")}
+            WITH a, malware_list, _sc, i, i_first, i_last, coalesce(i.active = true, false) AS _active
+            // PR-M3d §5-MD-C2 (CRITICAL): the zones come from the FULL active-indicator set, never from a slice of it:
+            // a 100-sample in Neo4j's internal order made ``c.zone`` flap between runs.
+            WITH a, malware_list, _sc,
+                 count(DISTINCT CASE WHEN _active THEN i END) AS indicator_total,
+                 collect(DISTINCT CASE WHEN _active THEN i END) AS all_indicators,
+                 min(CASE WHEN _active THEN i_first END) AS first_seen,
+                 max(CASE WHEN _active THEN i_last END)  AS last_seen,
+                 min(i_first) AS earliest, max(i_last) AS latest,
+                 {campaign_evidence.date_given("_sc", "first_seen", "i_first")} AS first_given,
+                 {campaign_evidence.date_given("_sc", "last_seen", "i_last")} AS last_given
             WHERE size(malware_list) > 0 AND indicator_total > 0
             // PR-N5 C5 (Devil's Advocate F3, audit 09): deterministic
             // zone ordering. ``apoc.coll.toSet()`` dedupes but preserves
@@ -648,7 +612,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             // and dashboards/queries doing ``c.zone[0]`` would see the
             // "primary" zone flicker. Wrapping in ``apoc.coll.sort()``
             // pins the list to a stable alphabetical order.
-            WITH a, malware_list, indicator_total, first_seen, last_seen,
+            WITH a, malware_list, indicator_total, first_seen, last_seen, earliest, latest, first_given, last_given,
                  apoc.coll.sort(
                      apoc.coll.toSet(
                          reduce(z=[], ind IN all_indicators | z + coalesce(ind.zone, []))
@@ -661,51 +625,33 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                           c.uuid = $campaign_uuids[a.name],
                           c.edgeguard_managed = true
             ON MATCH SET c.edgeguard_enriched = CASE WHEN c.edgeguard_managed = true THEN c.edgeguard_enriched ELSE true END
-            // 2026-11-28: the campaign was at a restricted level and its links now give a lower one
-            // (``_campaign_tlp_lowered``): its dates are those of the indicators it counts now, not widened.
-            WITH a, c, malware_list, indicator_total, first_seen, last_seen, all_zones, actor_evidence,
-                 {_campaign_tlp_lowered("c", "actor_evidence")} AS lowered
-            SET c.tags = {_dedup_concat_clause("c.tags", "coalesce(a.tags, [])")},
+            WITH a, c, malware_list, indicator_total, first_seen, last_seen, earliest, latest, first_given, last_given, all_zones, actor_evidence
+            // 2026-12-24: the tags are the actor's own now (they only grew, so a feed that left the actor stayed).
+            SET c.tags = CASE WHEN c.edgeguard_managed = true THEN coalesce(a.tags, [])
+                              ELSE {_dedup_concat_clause("c.tags", "coalesce(a.tags, [])")} END,
                 c.aliases          = apoc.coll.toSet(coalesce(a.aliases, [])),
                 c.active           = CASE WHEN indicator_total > 0 THEN true ELSE c.active END,
                 c.last_updated     = datetime(),
                 c.indicator_count  = indicator_total,
                 c.malware_count    = size(malware_list),
-                // PR (S5) (bugbot LOW): the AND-guard on the
-                // incoming aggregate prevents a transient NULL aggregate
-                // (e.g. brand-new campaign with zero active indicators)
-                // from overwriting an existing non-NULL c.first_seen.
-                // Same defensive shape on c.last_seen below.
-                // 2026-11-28: no widening when the level fell from a restricted one (``lowered``): the
-                // dates the restricted evidence gave go with it.
-                c.first_seen       = CASE WHEN lowered THEN first_seen
-                                       WHEN first_seen IS NOT NULL
-                                       AND (c.first_seen IS NULL OR first_seen < c.first_seen)
-                                       THEN first_seen ELSE c.first_seen END,
-                // PR (S5) (bugbot MED): MAX-guard c.last_seen
-                // symmetrically with c.first_seen. Rationale: the
-                // aggregation reads the sources' dates, which can be much
-                // OLDER than EdgeGuard's own times (e.g. source claims 2020,
-                // EdgeGuard last sync'd in 2026), and indicators that expire
-                // leave the aggregate. Without the MAX-guard, ``c.last_seen``
-                // would regress backwards. The CASE mirrors the
-                // first_seen pattern and is safe against both baseline
-                // and incremental (MAX preserves the newest observation).
-                // 2026-10-25: for the same reason a stored value later than
-                // every source date (an import time, which the build stored
-                // for indicators without a claim before the seen dates read
-                // the reports) stays; a rebuilt graph does not have it.
-                // bugbot LOW: same NULL-aggregate defensive guard.
-                c.last_seen        = CASE WHEN lowered THEN last_seen
-                                       WHEN last_seen IS NOT NULL
-                                       AND (c.last_seen IS NULL OR last_seen > c.last_seen)
-                                       THEN last_seen ELSE c.last_seen END,
+                // The dates only widen, so an indicator that expires keeps its dates on the campaign, but only while
+                // an indicator of the campaign, expired or not, gives them (2026-12-24, ``campaign_evidence.date_given``):
+                // a date whose indicator is no longer one (its record was deleted or is now restricted, its link or its
+                // malware is no evidence any more) goes. A campaign a partner created keeps its own dates.
+                c.first_seen       = CASE WHEN c.first_seen IS NULL OR first_seen < c.first_seen THEN first_seen
+                                       WHEN c.edgeguard_managed = true AND NOT first_given THEN earliest
+                                       ELSE c.first_seen END,
+                c.last_seen        = CASE WHEN c.last_seen IS NULL OR last_seen > c.last_seen THEN last_seen
+                                       WHEN c.edgeguard_managed = true AND NOT last_given THEN latest
+                                       ELSE c.last_seen END,
                 c.zone             = all_zones,
                 c.uuid             = coalesce(c.uuid, $campaign_uuids[a.name])
             WITH a, c, actor_evidence
             // 2026-10: the campaign is as restricted as the links it rests on (``_campaign_tlp``).
             SET {_campaign_tlp("c", "actor_evidence")}
-            MERGE (a)-[r_runs:RUNS]->(c)
+            // 2026-12-24: a RUNS a partner wrote is left to the partner (``campaign_evidence.partner_holds``).
+            FOREACH (_ IN CASE WHEN {campaign_evidence.partner_holds("a", "RUNS", "c")} THEN [] ELSE [1] END |
+            MERGE (a)-[r_runs:RUNS {{edgeguard_managed: true}}]->(c)
             // PR-N8 HIGH (audit Cross-Checker, 2026-04-21): stamp
             // created_at / updated_at so this edge is visible to cloud
             // delta-sync + STIX incremental export (both filter by
@@ -724,13 +670,13 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                 // so RUNS carries the strongest link's confidence, their relationship types, and
                 // their feeds, record ids and MISP events: those of the current links (replaced,
                 // not added to, so RUNS names no pulse build_relationships step 2d removed or trimmed).
-                {_links_evidence("r_runs", "actor_evidence")}
+                {_links_evidence("r_runs", "actor_evidence")})
             RETURN count(DISTINCT c) AS campaigns
             """
             result = session.run(
                 create_cypher,
                 campaign_uuids=campaign_uuids,
-                shared_malware=shared_malware,
+                **rules,
                 timeout=NEO4J_READ_TIMEOUT,
             )
             record = result.single()
@@ -775,23 +721,25 @@ def build_campaign_nodes(neo4j_client) -> Dict:
               }}
             WITH c, c.name AS name,
                  COUNT {{ (c)<-[:RUNS]-() }} AS runs,
-                 COUNT {{ (c)<-[:PART_OF_CAMPAIGN]-() }} AS members
+                 COUNT {{ (c)<-[:PART_OF_CAMPAIGN]-() }} AS members,
+                 COUNT {{ (c)-[_o]-() WHERE coalesce(_o.edgeguard_managed, false) <> true }} AS partner_links,
+                 {campaign_evidence.open_tlp("c")} AS open
             ORDER BY name
             DETACH DELETE c
             RETURN count(*) AS deleted, sum(runs) AS runs_removed, sum(members) AS members_removed,
-                   collect(name)[0..20] AS names
+                   sum(partner_links) AS partner_links_removed,
+                   collect(CASE WHEN open THEN name END)[0..20] AS names
             """
-            deleted_record = session.run(
-                delete_without_evidence, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT
-            ).single()
+            deleted_record = session.run(delete_without_evidence, **rules, timeout=NEO4J_READ_TIMEOUT).single()
             campaigns_deleted = int((deleted_record["deleted"] if deleted_record else 0) or 0)
             if campaigns_deleted:
                 logger.info(
                     "[CAMPAIGN] deleted %d campaigns whose actor has no campaign evidence left "
-                    "(with %s RUNS and %s PART_OF_CAMPAIGN links); first names: %s",
+                    "(with %s RUNS and %s PART_OF_CAMPAIGN links, %s links of a partner); first names of the open ones: %s",
                     campaigns_deleted,
                     deleted_record["runs_removed"],
                     deleted_record["members_removed"],
+                    deleted_record["partner_links_removed"],
                     list(deleted_record["names"] or []),
                 )
             results["campaigns_deleted"] = campaigns_deleted
@@ -809,7 +757,8 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             MATCH (a:ThreatActor {{name: c.actor_name}})
             UNWIND {campaign_evidence.member_malware("a")} AS m
             WITH c, a, m, {campaign_evidence.evidence_links("a", "m")} AS member_evidence
-            MERGE (m)-[r:PART_OF_CAMPAIGN]->(c)
+            WHERE NOT {campaign_evidence.partner_holds("m", "PART_OF_CAMPAIGN", "c")}
+            MERGE (m)-[r:PART_OF_CAMPAIGN {{edgeguard_managed: true}}]->(c)
             // PR-N8 HIGH (audit Cross-Checker): stamp created_at /
             // updated_at so PART_OF_CAMPAIGN(malware) edges are visible to
             // cloud delta-sync. See RUNS comment above for rationale.
@@ -825,7 +774,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                 {_links_evidence("r", "member_evidence")}
             RETURN count(*) AS links
             """
-            result = session.run(link_malware, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT)
+            result = session.run(link_malware, **rules, timeout=NEO4J_READ_TIMEOUT)
             record = result.single()
             results["links_created"] += record["links"] if record else 0
             query_pause()
@@ -836,18 +785,18 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # actor is gone), or (2026-11-06) it is shared and no indicator of it was reported in a
             # record its links cite. Judged by the same definition as Step 2 (``campaign_evidence``),
             # not by the time Step 2 last touched the link.
+            # 2026-12-24: only links EdgeGuard wrote (here, in Steps 2c and 3b); one a partner's link joins goes too.
             prune_malware = f"""
             MATCH (m:Malware)-[r:PART_OF_CAMPAIGN]->(c:Campaign)
-            WHERE NOT EXISTS {{
+            WHERE r.edgeguard_managed = true AND ({campaign_evidence.partner_holds("m", "PART_OF_CAMPAIGN", "c")}
+              OR NOT EXISTS {{
               MATCH (a:ThreatActor {{name: c.actor_name}})
               WHERE {campaign_evidence.has_evidence("a", "m")}
-            }}
+            }})
             DELETE r
             RETURN count(r) AS pruned
             """
-            prune_record = session.run(
-                prune_malware, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT
-            ).single()
+            prune_record = session.run(prune_malware, **rules, timeout=NEO4J_READ_TIMEOUT).single()
             malware_pruned = prune_record["pruned"] if prune_record else 0
             if malware_pruned:
                 logger.info(
@@ -863,35 +812,47 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # removed when its actor is not the campaign's actor or has no campaign evidence left (after
             # Step 1b, a campaign EdgeGuard did not create, or the RUNS the alias merge moved onto
             # another actor), otherwise its evidence and provenance are recomputed from the actor's
-            # current links. Either way RUNS names no link step 2d removed or trimmed.
+            # current links. Either way RUNS names no link step 2d removed or trimmed. 2026-12-24: also from the
+            # campaigns, not only through their RUNS: one with evidence and no active indicator gets the RUNS it lacks
+            # (its actor's node was removed and came back, or a partner's RUNS was) and its level, with a partner's RUNS too.
+            # So does a partner's campaign EdgeGuard enriched: it holds values of the actor and its indicators.
             settle_runs = f"""
-            MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign)
-            WITH a, c, r_runs, {campaign_evidence.evidence_links("a")} AS actor_evidence
-            WITH a, c, r_runs, actor_evidence,
-                 coalesce(a.name = c.actor_name, false) AND size(actor_evidence) > 0 AS evidenced
-            // 2026-11-28: a campaign EdgeGuard created whose level falls from a restricted one here was not
-            // reached by Step 1 (no active indicator counts for it; Step 1 already settled the level of the
-            // others): no indicator dates it now, so it keeps no date its restricted evidence gave.
-            WITH a, c, r_runs, actor_evidence, evidenced,
-                 evidenced AND coalesce(c.edgeguard_managed = true, false)
-                     AND {_campaign_tlp_lowered("c", "actor_evidence")} AS undated
-            FOREACH (_ IN CASE WHEN evidenced THEN [] ELSE [1] END | DELETE r_runs)
-            // 2026-10: a level that changes here is stamped (``updated_at`` / ``last_updated``), because
-            // Step 1 does not reach a campaign without an active indicator and the delta exports select
-            // on those times; the stamps come first, so they compare the levels before the change.
-            FOREACH (_ IN CASE WHEN evidenced THEN [1] ELSE [] END |
-                SET r_runs.updated_at = CASE WHEN coalesce(r_runs.tlp, '') <>
-                                            coalesce({_links_tlp("actor_evidence")}, '')
-                                        THEN datetime() ELSE r_runs.updated_at END,
-                    c.last_updated = CASE WHEN coalesce(c.tlp, '') <>
-                                         coalesce({_links_tlp("actor_evidence")}, '')
+            CALL {{
+                MATCH (a:ThreatActor)-[r_runs:RUNS]->(c:Campaign) WHERE r_runs.edgeguard_managed = true
+                RETURN a, c
+                UNION
+                MATCH (c:Campaign) WHERE c.edgeguard_managed = true OR c.edgeguard_enriched = true
+                MATCH (a:ThreatActor {{name: {campaign_evidence.actor_name_of("c")}}})
+                RETURN a, c
+            }}
+            WITH a, c, {campaign_evidence.evidence_links("a")} AS actor_evidence,
+                 [(a)-[_or:RUNS]->(c) WHERE _or.edgeguard_managed = true | _or] AS own_runs,
+                 {campaign_evidence.partner_holds("a", "RUNS", "c")} AS partner
+            WITH a, c, actor_evidence, own_runs, partner,
+                 {campaign_evidence.own_campaign_of("a", "c")} AND size(actor_evidence) > 0 AS evidenced
+            FOREACH (r_runs IN CASE WHEN evidenced AND NOT partner THEN [] ELSE own_runs END | DELETE r_runs)
+            // 2026-10: what changes here is stamped (the campaign's level by ``last_updated``, a value of RUNS by
+            // ``updated_at``), because Step 1 does not reach a campaign without an active indicator and the delta
+            // exports select on those times; the campaign's stamp comes first, so it compares the level before.
+            FOREACH (_ IN CASE WHEN evidenced AND (c.edgeguard_managed = true OR c.edgeguard_enriched = true
+                                                  OR NOT partner) THEN [1] ELSE [] END |
+                SET c.last_updated = CASE WHEN coalesce(c.tlp, '') <>
+                                         coalesce({_campaign_level("c", "actor_evidence")}, '')
                                      THEN datetime() ELSE c.last_updated END,
-                    c.first_seen = CASE WHEN undated THEN null ELSE c.first_seen END,
-                    c.last_seen = CASE WHEN undated THEN null ELSE c.last_seen END,
-                    {_links_evidence("r_runs", "actor_evidence")}, {_campaign_tlp("c", "actor_evidence")})
-            RETURN sum(CASE WHEN evidenced THEN 0 ELSE 1 END) AS removed
+                    {_campaign_tlp("c", "actor_evidence")})
+            WITH *
+            CALL (a, c, actor_evidence, evidenced, partner) {{
+                WITH * WHERE evidenced AND NOT partner
+                MERGE (a)-[r_runs:RUNS {{edgeguard_managed: true}}]->(c)
+                ON CREATE SET r_runs.src_uuid = a.uuid, r_runs.trg_uuid = c.uuid, r_runs.created_at = datetime()
+                WITH r_runs, actor_evidence, properties(r_runs) AS _before
+                SET {_links_evidence("r_runs", "actor_evidence")}
+                WITH r_runs, _before WHERE r_runs.updated_at IS NULL OR properties(r_runs) <> _before
+                SET r_runs.updated_at = datetime()
+            }}
+            RETURN sum(CASE WHEN evidenced AND NOT partner THEN 0 ELSE size(own_runs) END) AS removed
             """
-            runs_record = session.run(settle_runs, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT).single()
+            runs_record = session.run(settle_runs, **rules, timeout=NEO4J_READ_TIMEOUT).single()
             runs_removed = runs_record["removed"] if runs_record else 0
             if runs_removed:
                 logger.info(
@@ -970,18 +931,19 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             CALL apoc.periodic.iterate(
               "MATCH (c:Campaign) RETURN c",
               "MATCH (a:ThreatActor {name: c.actor_name})
+               WITH c, a, __LEVEL__ AS _level
                UNWIND __MEMBERS__ AS m
-               MATCH (m)<-[:INDICATES]-(i:Indicator)
-               WHERE i.active = true AND __JOINS__
-               WITH DISTINCT c, a, i
-               OPTIONAL MATCH (i)-[_sf:SOURCED_FROM]->(:Source)
-               WITH c, a, i, max(__EDGE_LAST__) AS _edges_last
-               WITH c, a, i, __SAMPLE_DATE__ AS _sample_date
+               MATCH (m)<-[_ix:INDICATES]-(i:Indicator)
+               WHERE i.active = true AND __WITHIN__ AND __JOINS__
+               WITH DISTINCT c, a, _level, i
+               WITH c, a, _level, i, apoc.coll.max([_d IN __SEEN_DATES__ | _d.l]) AS _records_last
+               WITH c, a, _level, i, __SAMPLE_DATE__ AS _sample_date
                ORDER BY _sample_date DESC, i.value ASC, i.indicator_type ASC
-               WITH c, a, collect(i)[0..100] AS _top
+               WITH c, a, _level, collect(i)[0..100] AS _top
                UNWIND _top AS i
                WITH c, a, i, __PATHS__ AS _paths
-               MERGE (i)-[r:PART_OF_CAMPAIGN]->(c)
+               WHERE NOT __PARTNER_HOLDS__
+               MERGE (i)-[r:PART_OF_CAMPAIGN {edgeguard_managed: true}]->(c)
                ON CREATE SET r.created_at = datetime(),
                              r.src_uuid = i.uuid,
                              r.trg_uuid = c.uuid
@@ -992,13 +954,23 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                    __CAMPAIGN_EVIDENCE__,
                    __INHERITED_PROV__,
                    r.tlp = __TLP_OF_PATHS__",
-              {batchSize: 25, parallel: false, retries: 2, params: {shared_malware: $shared_malware}}
+              {batchSize: 25, parallel: false, retries: 2, params: {__PARAMS__}}
             )
             YIELD batches, total, errorMessages, failedBatches, failedOperations, wasTerminated,
                   batch, operations, updateStatistics
             RETURN batches, total, errorMessages, failedBatches, failedOperations, wasTerminated,
                    batch, operations, updateStatistics
-            """.replace(
+            """.replace("__PARAMS__", ", ".join(f"{name}: ${name}" for name in rules))
+                .replace(
+                    # 2026-12-24: the campaign's level, set in Steps 1 and 2c of this run; its indicators, their
+                    # ``INDICATES`` links and the records that date them are within it (``campaign_evidence``).
+                    "__LEVEL__",
+                    campaign_evidence.level_of("c"),
+                )
+                .replace("__WITHIN__", campaign_evidence.indicator_within("i", "_ix", "_level"))
+                .replace("__SEEN_DATES__", campaign_evidence.seen_dates("i", "_level"))
+                .replace("__PARTNER_HOLDS__", campaign_evidence.partner_holds("i", "PART_OF_CAMPAIGN", "c"))
+                .replace(
                     # 2026-10-16: the campaign's members and the indicator's paths to the actor through
                     # them, each ``[INDICATES, ATTRIBUTED_TO or USES_MALWARE]`` (``campaign_evidence``).
                     "__MEMBERS__",
@@ -1008,26 +980,24 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                     # 2026-11-06: an indicator of a shared malware joins only through a link of the actor
                     # that counts for it, as in Step 1 (``campaign_evidence.indicator_joins``).
                     "__JOINS__",
-                    campaign_evidence.indicator_joins("i", "m", "a"),
+                    campaign_evidence.indicator_joins("i", "m", "a", level="_level"),
                 )
                 .replace(
                     # 2026-11-02: the sample's order, by the sources' own dates (``indicator_seen_dates``).
-                    "__EDGE_LAST__",
-                    indicator_seen_dates.edge_last("_sf"),
-                )
-                .replace(
                     "__SAMPLE_DATE__",
-                    indicator_seen_dates.sample_date("_edges_last", "i"),
+                    indicator_seen_dates.sample_date("_records_last", "i"),
                 )
                 .replace(
                     "__PATHS__",
-                    campaign_evidence.indicator_paths("i", "a"),
+                    campaign_evidence.indicator_paths("i", "a", level="_level"),
                 )
                 .replace(
                     # 2026-10 (relationship provenance): that of both links of every path from the
                     # indicator to the campaign's actor, replaced on each run.
                     "__INHERITED_PROV__",
-                    aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True),
+                    campaign_evidence.single_quoted(
+                        aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True, restricted=True)
+                    ),
                 )
                 .replace(
                     # 2026-10: the most restrictive TLP of every link of every path (a curated
@@ -1050,7 +1020,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
                     ),
                 )
             )
-            result = session.run(link_indicators_batched, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT)
+            result = session.run(link_indicators_batched, **rules, timeout=NEO4J_READ_TIMEOUT)
             record = result.single()
             if record:
                 # Fail loudly: any per-batch failure counts as a partial
@@ -1080,7 +1050,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # (same freshness marker Step 3b uses to prune).
             links_count_query = """
             MATCH (:Indicator)-[r:PART_OF_CAMPAIGN]->(:Campaign)
-            WHERE r.updated_at >= datetime($run_start_at)
+            WHERE r.edgeguard_managed = true AND r.updated_at >= datetime($run_start_at)
             RETURN count(r) AS links
             """
             links_result = session.run(
@@ -1111,7 +1081,8 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # run reconciles.
             prune_indicators = """
             MATCH (i:Indicator)-[r:PART_OF_CAMPAIGN]->(c:Campaign)
-            WHERE r.updated_at IS NULL OR r.updated_at < datetime($run_start_at)
+            WHERE r.edgeguard_managed = true
+              AND (r.updated_at IS NULL OR r.updated_at < datetime($run_start_at))
             DELETE r
             RETURN count(r) AS pruned
             """
@@ -1137,31 +1108,49 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # (on the 730-day graph of 2026-11-03, 19 campaigns that the rule leaves without candidates
             # kept up to 4,668 indicators and, all but two, all four zones). It gets ``indicator_count`` 0, the
             # ``malware_count`` of its members and no zone, so Step 6 removes its sector labels; Step 4
-            # marks it inactive. Its dates stay: they only widen (Step 1).
+            # marks it inactive. 2026-12-24: it keeps a date one of its indicators, all expired, gives, as in
+            # Step 1, else it takes theirs; one without any indicator keeps none. Its tags and aliases are the actor's.
             settle_without_candidates = f"""
             MATCH (c:Campaign)
             WHERE c.edgeguard_managed = true
             MATCH (a:ThreatActor {{name: c.actor_name}})
             WHERE {campaign_evidence.has_evidence("a")}
-            WITH DISTINCT c, a, {campaign_evidence.member_malware("a")} AS malware_list
+            WITH DISTINCT c, a, {campaign_evidence.member_malware("a")} AS malware_list,
+                 {campaign_evidence.level_of("c")} AS _level
             WHERE NOT any(_m IN malware_list WHERE EXISTS {{
-                MATCH (_m)<-[:INDICATES]-(_ci:Indicator)
-                WHERE _ci.active = true AND {campaign_evidence.indicator_joins("_ci", "_m", "a")}
+                MATCH (_m)<-[_cx:INDICATES]-(_ci:Indicator)
+                WHERE _ci.active = true AND {campaign_evidence.indicator_within("_ci", "_cx", "_level")}
+                  AND {campaign_evidence.indicator_joins("_ci", "_m", "a", level="_level")}
             }})
-            WITH c, size(malware_list) AS members,
-                 NOT coalesce(c.indicator_count = 0 AND c.malware_count = size(malware_list) AND c.zone = [], false)
-                     AS changed
+            {campaign_evidence.candidates("malware_list", "a", "_level")}
+            WITH DISTINCT c, a, malware_list, _level, i
+            {campaign_evidence.dated("c, a, malware_list", "_level")}
+            WITH c, coalesce(a.tags, []) AS tags, apoc.coll.toSet(coalesce(a.aliases, [])) AS aliases,
+                 size(malware_list) AS members,
+                 min(i_first) AS earliest, max(i_last) AS latest,
+                 {campaign_evidence.date_given("c", "first_seen", "i_first")} AS first_given,
+                 {campaign_evidence.date_given("c", "last_seen", "i_last")} AS last_given
+            WITH c, tags, aliases, members,
+                 CASE WHEN first_given THEN c.first_seen ELSE earliest END AS first_seen,
+                 CASE WHEN last_given THEN c.last_seen ELSE latest END AS last_seen
+            WITH c, tags, aliases, members, first_seen, last_seen,
+                 NOT coalesce(c.indicator_count = 0 AND c.malware_count = members AND c.zone = [], false)
+                 OR NOT coalesce(c.tags = tags AND c.aliases = aliases, false)
+                 OR NOT coalesce(c.first_seen = first_seen, c.first_seen IS NULL AND first_seen IS NULL)
+                 OR NOT coalesce(c.last_seen = last_seen, c.last_seen IS NULL AND last_seen IS NULL) AS changed
             // The stamp comes first, so it compares the values before the change (delta exports select
             // on ``last_updated``).
             SET c.last_updated = CASE WHEN changed THEN datetime() ELSE c.last_updated END,
                 c.indicator_count = 0,
                 c.malware_count = members,
+                c.first_seen = first_seen,
+                c.last_seen = last_seen,
+                c.tags = tags,
+                c.aliases = aliases,
                 c.zone = []
             RETURN count(c) AS campaigns, sum(CASE WHEN changed THEN 1 ELSE 0 END) AS changed
             """
-            settle_record = session.run(
-                settle_without_candidates, shared_malware=shared_malware, timeout=NEO4J_READ_TIMEOUT
-            ).single()
+            settle_record = session.run(settle_without_candidates, **rules, timeout=NEO4J_READ_TIMEOUT).single()
             settled = int((settle_record["changed"] if settle_record else 0) or 0)
             if settled:
                 logger.info(
@@ -1188,7 +1177,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             logger.info("[DECAY] Deactivating campaigns with no active indicators...")
             cleanup_query = """
                 MATCH (c:Campaign)
-                WHERE c.active IS NULL OR c.active = true
+                WHERE c.edgeguard_managed = true AND (c.active IS NULL OR c.active = true)
                 OPTIONAL MATCH (c)<-[:PART_OF_CAMPAIGN]-(i:Indicator {active: true})
                 WITH c, count(i) AS active_links
                 WHERE active_links = 0
