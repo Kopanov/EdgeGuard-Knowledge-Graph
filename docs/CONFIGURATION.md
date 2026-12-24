@@ -340,7 +340,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 | `EDGEGUARD_GRAPHQL_PORT` | `4001` | GraphQL port (fixed on Compose) |
 | `EDGEGUARD_GRAPHQL_WORKERS` | `1` | GraphQL worker processes (`2` on Compose) |
 | `EDGEGUARD_GRAPHQL_PLAYGROUND` | `false` | Serve GraphiQL at `/graphql` |
-| `EDGEGUARD_MAX_BODY_BYTES` | `1048576` | Largest request body; larger answers 413 |
+| `EDGEGUARD_MAX_BODY_BYTES` | `1048576` | Largest request body, counted as it arrives (a chunked request too); larger answers 413 before the key check. The APIs offer no websocket |
 | `EDGEGUARD_GRAPHQL_MAX_DEPTH` | `8` | GraphQL query depth limit |
 | `EDGEGUARD_GRAPHQL_MAX_ALIASES` | `15` | Root fields one operation executes |
 | `EDGEGUARD_GRAPHQL_MAX_SELECTIONS` | `2000` | Expanded selection budget of an operation |
@@ -356,7 +356,7 @@ Every EdgeGuard setting is an environment variable; a few baseline and sync cont
 - `./install.sh` generates `EDGEGUARD_API_KEY` when it is blank. `GET /health` needs no key.
 - The CORS default is `http://localhost,http://localhost:3000`; append an origin exactly as the browser shows it, never `*`, and recreate both APIs (`docker compose up -d api graphql`). The Graph Explorer depends on it ([GRAPH_EXPLORER.md](GRAPH_EXPLORER.md)). A browser client on an allowed origin may read the REST headers `X-EdgeGuard-Report-Unlinked` and `X-EdgeGuard-Git-Sha` (exposed through CORS).
 - The rate limits count per client address; behind a reverse proxy every client shares the proxy's address, so raise `EDGEGUARD_RATE_LIMIT_GRAPHQL` (for example to `600/minute`) for integrations. An empty or invalid limit falls back to the default.
-- `POST /admin/query` refuses write clauses and needs the `X-Admin-Token` header and, when it is set, the API key; enabled without a token it answers 503.
+- `POST /admin/query` refuses write and server commands, `LOAD CSV`, any name of `apoc`, `dbms`, `genai` or `ai`, the call of a procedure that does not only read (allowed are `db.labels`, `db.propertyKeys`, `db.relationshipTypes`, `db.info`, `db.ping`, `db.schema.*` and the queries of full-text and vector indexes), comments and unicode escapes (pass a text value that holds one of them as a parameter), and needs the `X-Admin-Token` header and, when it is set, the API key; enabled without a token it answers 503.
 - `EDGEGUARD_GIT_SHA` is written into `.env` by `scripts/record_deployed_commit.sh`, which `./install.sh` runs; set it there, not as a shell export. Compose forwards it to `api` and `graphql` only. The REST and GraphQL `/health` responses report it as `git_sha` (null when unset) and STIX exports as the `X-EdgeGuard-Git-Sha` header ([DOCKER_SETUP_GUIDE.md](DOCKER_SETUP_GUIDE.md)).
 - `EDGEGUARD_MISP_PUBLIC_URL` is optional (a trailing slash is dropped); unset, no API gives a report link and the GraphQL indicator links keep `MISP_URL` as their base. The value must be an `http://` or `https://` address with a host and, optionally, a port and path, without a user name, password, query string or fragment; any other value counts as unset, and the API logs one WARNING that names the variable, not the value. Set it before consumers first ingest the STIX reports: setting or changing it changes every `report`'s `misp` reference without moving the report's `modified` ([RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md) § 4). `MISP_URL` is not used for the report link, because it is often an address only the pipeline reaches. Opening the link needs a MISP account, and an amber or red report opens only inside EdgeGuard's own MISP organisation. Compose forwards it to `api` and `graphql` only, as `EDGEGUARD_GIT_SHA`. A report node leaves every REST route but the admin-only `/admin/query`, the GraphQL report types and the STIX `report` only through its projection: its API fields, `node_label` and `text_withheld`, and no title, summary or other stated text unless its TLP is white, clear or green ([KNOWLEDGE_GRAPH.md § Report nodes](KNOWLEDGE_GRAPH.md#report-nodes)).
 
@@ -441,14 +441,14 @@ Set on the `airflow` service of `docker-compose.yml`; a pip-installed Airflow se
 | `EDGEGUARD_SSL_VERIFY` | `true` | Verify HTTPS certificates (MISP and the feeds): `true`, `1`, `yes`, `on` verify; `false`, `0`, `no`, `off` do not |
 | `SSL_VERIFY` | unset | The same values; read only when `EDGEGUARD_SSL_VERIFY` is unset or blank |
 | `REQUESTS_CA_BUNDLE` | unset | CA bundle of `requests` (pip installs) |
-| `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` | unset | MISP organisations trusted for source-stated timestamps |
+| `EDGEGUARD_TRUSTED_MISP_ORG_UUIDS` | unset | MISP organisations whose events the sync reads; unset: every organisation's. Set it to the organisation of the collectors' key on a MISP other organisations write to |
 | `EDGEGUARD_TRUSTED_MISP_ORG_NAMES` | unset | The same by organisation name |
 
 - The value is read case-insensitively, ignoring spaces, tabs and line breaks (ASCII whitespace) around it. Unset or blank means `true`. Any other value, a typo or a value with another character around it (a non-breaking space pasted from a web page) included, keeps verification on: each process that reads it logs one warning naming the variable and the value, and `edgeguard validate` and `scripts/preflight_baseline.sh` report it. Turning verification off (`false`) is for a development MISP with a self-signed certificate; `edgeguard validate` and the preflight report that as well.
 - One rule (`src/tls_verify.py`) reads it for every caller: `config.SSL_VERIFY`, which the collectors, the MISP clients, the sync and the health checks take, the fresh-baseline probe and wipe, `scripts/clear_misp.py`, `scripts/import_curated_package.py --push`, and `scripts/preflight_baseline.sh`, which applies the same rule in the shell, byte-wise in the C locale, so it judges a value as the services do in any locale.
 - On Compose, `EDGEGUARD_SSL_VERIFY` is always set (default `true`) and reaches every service; `SSL_VERIFY` is not forwarded. Without Compose, set it in the environment of every Airflow process that runs tasks. `SSL_CERT_VERIFY` is not read.
 - `requests` and PyMISP verify against the `certifi` bundle (`certifi>=2026.10.19` in every dependency list), not the system store. A private CA goes into a bundle named by `REQUESTS_CA_BUNDLE` on a pip install; `docker-compose.yml` does not forward it. The Neo4j driver's `+s` schemes use the system CAs ([AIRFLOW_DAGS.md](AIRFLOW_DAGS.md)).
-- The trust allowlists name the creator organisations whose source-stated timestamps are accepted; names are compared case-insensitively after Unicode normalisation. The UUID is checked first and the name next, so a creator whose UUID is not in the UUID list is still trusted when its name is listed: leave the name list empty when only UUIDs should match. While both are empty, every claim is accepted, a startup warning is logged and the gauge `edgeguard_misp_tag_impersonation_defense_disabled` reports it ([SECURITY_ROADMAP.md](SECURITY_ROADMAP.md)).
+- The trust allowlists name the creator organisations whose events the sync reads; an event of any other creator is counted (`edgeguard_sync_events_untrusted_creator`) and its id logged. The collectors follow them too: they write into no such event, and with a list only the copies of the writer's own organisation count as stored. Names are compared case-insensitively after Unicode normalisation. The UUID is checked first and the name next, so a creator whose UUID is not in the UUID list is still trusted when its name is listed: leave the name list empty when only UUIDs should match. While both are empty, every event is read, a startup warning is logged and the gauge `edgeguard_misp_tag_impersonation_defense_disabled` reports it ([SECURITY_ROADMAP.md](SECURITY_ROADMAP.md)).
 
 ---
 
@@ -496,10 +496,11 @@ When to set it, and when to lower `EDGEGUARD_EARLIEST_IOC_DATE` for historical c
 
 ---
 
-_Last updated: 2026-12-23_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — `EDGEGUARD_TRUSTED_MISP_ORG_*` decides which events the sync reads; `EDGEGUARD_MAX_BODY_BYTES` counts the bytes of a chunked request too, and `/admin/query` refuses more than write clauses.
 - 2026-12-23 — `EDGEGUARD_OTX_TECHNIQUE_REMOVAL_MAX_SHARE` is only the former name of `EDGEGUARD_LINK_REMOVAL_MAX_SHARE` (one release): the technique links of actors and malware are the link compiler's, under its removal guard.
 - 2026-12-23 — Link compiler: the removal guard's settings also apply to `IN_TACTIC`, `SUBTECHNIQUE_OF` and `IMPLEMENTS_TECHNIQUE` from a Tool.
 - 2026-12-21 — `EDGEGUARD_BASELINE_SYNC_TIMEOUT_HOURS` (6, at most 12): the limit of the baseline's `full_neo4j_sync`, a fixed 6 h before. `EDGEGUARD_CANONICAL_THREAT_ACTORS`: a sync and a baseline refuse to start without the reference (a sync went on and failed at its settle).

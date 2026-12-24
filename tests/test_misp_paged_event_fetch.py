@@ -625,6 +625,17 @@ def test_a_run_that_fails_after_an_incomplete_paged_event_still_exports_it(monke
     assert exported[-1]["events_processed"] == 1
 
 
+def test_a_run_exports_the_events_it_left_out_for_their_creator(monkeypatch, run_env):
+    """The finally block hands the count of ``_of_trusted_creators`` to the gauge the impersonation alert reads."""
+    sync = _run_sync(monkeypatch, [{"id": EVENT_ID, "info": EVENT_FIELDS["info"], "attribute_count": "30000"}])
+    monkeypatch.setattr(sync, "_misp_post_json", _FakeMisp([_search_rows()[-1]]))
+    sync.neo4j.apply_sector_labels.side_effect = lambda *a, **k: sync.stats.update(events_untrusted_creator=2)
+    exported: list = []
+    monkeypatch.setattr(run_misp_to_neo4j, "record_sync_event_accounting", lambda **kw: exported.append(kw))
+    sync.run(incremental=False)
+    assert exported and exported[-1]["events_untrusted_creator"] == 2
+
+
 @pytest.mark.parametrize("attribute_count", ["30000", "145261"])
 def test_an_incomplete_event_fetched_again_on_retry_is_counted_once(monkeypatch, run_env, caplog, attribute_count):
     """The Neo4j write fails after the fetch; the retry pass fetches the event again (first pass and deferred)."""

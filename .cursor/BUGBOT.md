@@ -66,9 +66,20 @@ Flag any code that writes a zone value without validation.
 Credentials must be injected at runtime via `--env-file` or Docker secrets.
 
 ### Admin Cypher endpoint
-The `/admin/query` endpoint must always use `default_access_mode="READ"` and must block write keywords
-(CREATE, MERGE, DELETE, DETACH, SET, REMOVE, DROP, CALL apoc.*).
-Flag any change that weakens these guards.
+The `/admin/query` endpoint must always use `default_access_mode="READ"` and must refuse what
+`api_guard.is_refused_cypher` finds: write and server commands (`TERMINATE` runs in a read-only session), `LOAD CSV`,
+every name of `apoc`, `dbms` and `genai` (in backticks or with spaces too), comments and unicode escapes, which hide
+such a name. Flag any change that weakens these guards.
+
+### Request guards of the two APIs
+Both APIs hold a request body to `EDGEGUARD_MAX_BODY_BYTES` with `api_guard.BodySizeLimit`, which counts the bytes: flag
+a limit that trusts `Content-Length` (a chunked request sends none). A key or token from a header is compared with
+`hmac.compare_digest` on bytes: flag `==` / `!=` on it.
+
+### MISP: whose events are read and who reads a restricted attribute
+`fetch_edgeguard_events` returns only events `_of_trusted_creators` keeps: flag a listing path that skips it.
+`MISPWriter._push_batch` gives an attribute tagged amber, amber+strict or red the distribution 0
+(`_keep_restricted_in_own_organisation`): flag a write of attributes to MISP that does not.
 
 ### New API endpoint missing authentication
 Every new `@app.get` or `@app.post` route (except `/health`) must include `dependencies=[Depends(_verify_api_key)]`.

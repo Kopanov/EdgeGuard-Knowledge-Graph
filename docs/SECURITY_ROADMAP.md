@@ -33,8 +33,10 @@ two environment variables:
 When at least one of these is populated, every MISP attribute that
 carries a `original_source:*` or `edgeguard:source:*` tag has its
 **parent event's `Orgc` (creator organization)** checked against the
-allowlist. Non-matching events' claims are dropped and counted via
-`edgeguard_source_truthful_creator_rejected_total`.
+allowlist. The sync does not read a non-matching event at all: it
+counts it in `edgeguard_sync_events_untrusted_creator` and names its id
+in a `[FETCH]` warning. The collectors write into no such event, and a
+value held only there does not count as stored.
 
 When **both** env vars are empty, the defense is **DISABLED** — all
 claims are accepted. This keeps a deployment that has not configured
@@ -189,10 +191,11 @@ operator exposure to surface any unexpected interaction.
 
 ---
 
-_Last updated: 2026-10-18_
+_Last updated: 2026-12-24_
 
 ## History
 
+- 2026-12-24 — With an allowlist, the sync leaves out the events of every other creator, and the collectors follow the same list (it dropped only the dates such an event stated).
 - 2026-10-18 — The cross-references no longer list the read-only audit `scripts/audit_legacy_unicode_bypass_nodes.py` and its launch-checklist item, both removed: a fresh baseline holds no node the character strip would have rejected.
 - 2026-10-18 — Removed the procedures for data written by earlier versions (the project re-baselines after larger changes).
 - 2026-10-17 — Corrected the character table (37 characters, stripped before the placeholder-name check and in the read-side IOC refang, not in natural-key canonicalization), the `EDGEGUARD_ENV=unset` warning and the gauge writers (every Airflow task process that loads `metrics_server`, served by the `metrics` service, so an allowlist change needs `docker compose up -d airflow`); the main text describes current behavior only, the legacy-node audit moved to the appendix, and Tier 2 is marked as in place.

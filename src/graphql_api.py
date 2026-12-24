@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import access_log
 import report_nodes
 import report_queries
+from api_guard import BodySizeLimit, max_body_bytes
 from campaign_evidence import open_tlp
 from graphql_schema import (
     CVE,
@@ -167,14 +168,12 @@ def _verify_api_key(x_api_key: Optional[str] = Header(None, alias="X-API-Key")) 
     Edge cases:
       * ``x_api_key is None`` — header missing; reject without invoking
         compare_digest (which would crash on None).
-      * ``x_api_key`` is a string but type-mismatched in an exotic way
-        (e.g. bytes from a misbehaving client) — wrapped in str() to
-        keep ``compare_digest`` happy; still constant-time vs the
-        reference value.
+      * both sides are compared as bytes: ``compare_digest`` raises on a
+        string with a character outside ASCII, which a header may hold.
     """
     if not EDGEGUARD_API_KEY:
         return
-    if x_api_key is None or not hmac.compare_digest(str(EDGEGUARD_API_KEY), str(x_api_key)):
+    if x_api_key is None or not hmac.compare_digest(str(EDGEGUARD_API_KEY).encode(), str(x_api_key).encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Api-Key header")
 
 
@@ -1302,7 +1301,7 @@ _MAX_GRAPHQL_OFFSET = 100_000  # same ceiling as the REST API
 _GRAPHQL_MAX_SELECTIONS = _env_positive_int("EDGEGUARD_GRAPHQL_MAX_SELECTIONS", 2000)
 _GRAPHQL_MAX_FRAGMENT_DEPTH = 16
 _GRAPHQL_MAX_FIELD_NESTING = 64  # plain field nesting; the depth limiter (8) still applies after validation
-_MAX_BODY_BYTES = _env_positive_int("EDGEGUARD_MAX_BODY_BYTES", 1 * 1024 * 1024)
+_MAX_BODY_BYTES = max_body_bytes()
 # Note: ``_IS_PROD`` is defined at the top of this module (line ~70)
 # alongside the API-key auth check. The single source of truth is
 # ``_is_prod_env()`` so the introspection-enable check below and the
@@ -1533,15 +1532,7 @@ if _IS_PROD:
         return app.openapi()
 
 
-@app.middleware("http")
-async def enforce_body_size(request: Request, call_next):
-    """Reject requests whose Content-Length exceeds the configured maximum (same cap as the REST API)."""
-    content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
-        return JSONResponse({"detail": f"Request body too large (max {_MAX_BODY_BYTES} bytes)"}, status_code=413)
-    return await call_next(request)
-
-
+app.add_middleware(BodySizeLimit, limit=lambda: _MAX_BODY_BYTES)
 app.add_middleware(SlowAPIMiddleware)
 
 allowed_origins = os.getenv("EDGEGUARD_CORS_ORIGINS", "http://localhost,http://localhost:3000").split(",")
@@ -1602,4 +1593,4 @@ if __name__ == "__main__":
     # so uvicorn's worker reimport resolves regardless of PYTHONPATH. Same
     # reasoning as src/query_api.py:1170 — the bare ``"graphql_api:app"``
     # only works when PYTHONPATH includes /app/src.
-    uvicorn.run("src.graphql_api:app", host=host, port=port, reload=False, workers=workers)
+    uvicorn.run("src.graphql_api:app", host=host, port=port, reload=False, workers=workers, ws="none")

@@ -58,6 +58,11 @@ class FakeMisp:
         self.listing_status = None  # HTTP status of every attribute listing request
         self.rows_without_event = False  # listing rows without their ``Event`` (as a reduced answer)
         self.event_lookup_status = None  # HTTP status of every event lookup (``/events/restSearch``)
+        self.own_org: Optional[dict] = None  # the writer key's organisation (id, uuid, name); None: not answered
+        self.creators: dict = {}  # event id -> creator organisation, for events that are not the writer's
+
+    def _creator(self, event_id: str) -> Optional[dict]:
+        return self.creators.get(event_id, self.own_org)
 
     def _now(self, at_least: float = 0.0) -> str:
         now = self.clock() if self.clock is not None else at_least
@@ -78,7 +83,12 @@ class FakeMisp:
                 200,
                 {
                     "response": [
-                        {"Event": {"id": i, "info": n, "attribute_count": str(self._count(i))}}
+                        {
+                            "Event": {
+                                **{"id": i, "info": n, "attribute_count": str(self._count(i))},
+                                **({"Orgc": self._creator(i)} if self._creator(i) else {}),
+                            }
+                        }
                         for i, n in self.events.items()
                         if n == info
                     ]
@@ -95,6 +105,8 @@ class FakeMisp:
         return Response(404, {})
 
     def get(self, url, **_kwargs):
+        if url.endswith("/users/view/me") and self.own_org is not None:
+            return Response(200, {"User": {"org_id": self.own_org["id"]}, "Organisation": self.own_org})
         return Response(404, {})
 
     # ------------------------------------------------------------------ what the run did
@@ -134,6 +146,8 @@ class FakeMisp:
         row = copy.deepcopy(attr)
         if not self.rows_without_event:
             row["Event"] = {"id": attr["event_id"], "info": self.events.get(attr["event_id"], "")}
+            if self._creator(attr["event_id"]):
+                row["Event"]["orgc_id"] = self._creator(attr["event_id"])["id"]
         return row
 
     def _rest_search(self, body: dict):
@@ -179,7 +193,7 @@ class FakeMisp:
         if attr is None:
             return Response(404, {"name": "Invalid attribute"})
         if attr_uuid not in self.edits_not_stored:
-            for key in ("comment", "first_seen", "last_seen"):
+            for key in ("comment", "first_seen", "last_seen", "distribution"):
                 if key in changes:
                     attr[key] = changes[key]
             for tag in changes.get("Tag", []):

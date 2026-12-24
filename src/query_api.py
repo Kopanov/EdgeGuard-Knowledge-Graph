@@ -7,7 +7,6 @@ import asyncio
 import hmac
 import logging
 import os
-import re
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -35,6 +34,7 @@ import access_log
 import report_links
 import report_queries
 import text_search
+from api_guard import BodySizeLimit, is_refused_cypher, max_body_bytes
 from campaign_evidence import open_tlp
 from description_ranking import CVE_DESCRIPTIONS
 from ioc_normalize import (
@@ -178,14 +178,12 @@ def _verify_api_key(x_api_key: Optional[str] = Header(None, alias="X-API-Key")) 
     Edge cases:
       * ``x_api_key is None`` — header missing; reject without invoking
         compare_digest (which would crash on None).
-      * ``x_api_key`` is a string but type-mismatched in an exotic way
-        (e.g. bytes from a misbehaving client) — wrapped in str() to
-        keep ``compare_digest`` happy; still constant-time vs the
-        reference value.
+      * both sides are compared as bytes: ``compare_digest`` raises on a
+        string with a character outside ASCII, which a header may hold.
     """
     if not _API_KEY:
         return
-    if x_api_key is None or not hmac.compare_digest(str(_API_KEY), str(x_api_key)):
+    if x_api_key is None or not hmac.compare_digest(str(_API_KEY).encode(), str(x_api_key).encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
@@ -310,22 +308,8 @@ _TWIN_DESCRIPTION = (
 )
 
 
-try:
-    _MAX_BODY_BYTES = int(os.getenv("EDGEGUARD_MAX_BODY_BYTES", str(1 * 1024 * 1024)))
-except (ValueError, TypeError):
-    _MAX_BODY_BYTES = 1 * 1024 * 1024  # 1 MB default
-
-
-@app.middleware("http")
-async def enforce_body_size(request: Request, call_next):
-    """Reject requests whose Content-Length exceeds the configured maximum."""
-    content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > _MAX_BODY_BYTES:
-        return JSONResponse(
-            {"detail": f"Request body too large (max {_MAX_BODY_BYTES} bytes)"},
-            status_code=413,
-        )
-    return await call_next(request)
+_MAX_BODY_BYTES = max_body_bytes()
+app.add_middleware(BodySizeLimit, limit=lambda: _MAX_BODY_BYTES)
 
 
 # Instrument FastAPI with OpenTelemetry
@@ -2783,20 +2767,17 @@ async def admin_query(
             detail="Admin query endpoint is enabled but EDGEGUARD_ADMIN_TOKEN is not set. "
             "Configure the token before using this endpoint.",
         )
-    if not x_admin_token or x_admin_token != ADMIN_QUERY_TOKEN:
+    if not x_admin_token or not hmac.compare_digest(ADMIN_QUERY_TOKEN.encode(), x_admin_token.encode()):
         raise HTTPException(status_code=401, detail="Invalid or missing admin token")
 
     _require_neo4j()
 
-    # Block any write/destructive Cypher operations — this endpoint is read-only.
-    _WRITE_PATTERN = re.compile(
-        r"\b(CREATE|MERGE|DELETE|DETACH\s+DELETE|SET|REMOVE|DROP|CALL\s+apoc\.)\b",
-        re.IGNORECASE,
-    )
-    if _WRITE_PATTERN.search(query.cypher):
+    # This endpoint is read-only and opens no URL.
+    if is_refused_cypher(query.cypher):
         raise HTTPException(
             status_code=400,
-            detail="Write operations (CREATE/MERGE/DELETE/SET/REMOVE/DROP/CALL apoc.*) are not permitted.",
+            detail="Not permitted: a write or server command, LOAD CSV, a name of apoc, dbms or genai, a comment or a "
+            "unicode escape. Pass a text value that holds one of them as a parameter.",
         )
 
     # Validate parameter values — prevent deeply nested dicts that exhaust the parser.
@@ -2933,4 +2914,4 @@ if __name__ == "__main__":
     # reimport raises ``ModuleNotFoundError: query_api``. ``"src.query_api:app"``
     # works regardless of PYTHONPATH because it matches the actual module
     # path under the project root.
-    uvicorn.run("src.query_api:app", host=host, port=port, reload=reload, workers=workers, log_level="info")
+    uvicorn.run("src.query_api:app", host=host, port=port, reload=reload, workers=workers, log_level="info", ws="none")
