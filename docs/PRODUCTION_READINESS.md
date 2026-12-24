@@ -23,7 +23,7 @@ The core pipeline is functional, well-documented, and CI-verified. All CI jobs p
 | MISP integration | Ready | Sanitised writes, retries, adaptive batches |
 | MISP → Neo4j sync | Ready | Paged event listing, chunked writes |
 | Knowledge graph schema | Ready | Constraints, provenance on every source-built link |
-| Post-sync enrichment | Ready | Six jobs after every sync and baseline |
+| Post-sync enrichment | Ready | Five jobs after every sync and baseline |
 | Airflow DAGs | Ready | Baseline and five scheduled DAGs |
 | Baseline safety | Ready | Baseline lock, trigger check, backup gate, audit trail |
 | REST API | Ready | Queries, STIX 2.1 and Wazuh CDB exports |
@@ -40,7 +40,7 @@ The core pipeline is functional, well-documented, and CI-verified. All CI jobs p
 - **Data collectors.** OTX, NVD, CISA KEV, MITRE ATT&CK, VirusTotal (lookups of open-TLP hashes already in MISP), AbuseIPDB, ThreatFox, URLhaus, Feodo Tracker, SSL Blacklist and CISA ICS write to MISP (CISA ICS unless `EDGEGUARD_ENABLE_CISA_ICS=false`); ATT&CK for ICS and MalwareBazaar are off by default; FIRST EPSS scores go to the `CVE` nodes directly. Curated packages are imported through MISP.
 - **MISP integration.** MISP is the single source of truth for collected data; `OTX_META` / `TF_META` / `NVD_META` comment blocks and `alias:<name>` tags carry metadata and aliases to Neo4j. MISP also keeps one Event Report per OTX pulse and per CISA ICS advisory, the source record as the source states it; the MISP → Neo4j sync turns each record that binds to its event into a report node, `ThreatReport` or `VulnerabilityAdvisory` ([MISP_SOURCES.md § Report records](MISP_SOURCES.md#report-records-event-reports), [RUNBOOK.md](RUNBOOK.md)).
 - **Knowledge graph schema.** Single-key `MERGE` deduplication across sources; every relationship built from the sources names its sources, their record ids and the MISP events (`sources[]`, `source_refs[]`, `misp_event_ids[]`), and the linking ones carry `match_type` and a confidence. The shared-database contract marks nodes EdgeGuard creates with `edgeguard_managed` and partner nodes it writes to with `edgeguard_enriched`; `CVE` and its CVSS sub-nodes follow the ResilMesh data model, and partner-owned labels get no UNIQUE constraint.
-- **Post-sync enrichment.** Vulnerability–CVE bridge, actor alias merge, Malware ATT&CK-id twin merge, indicator aging, campaigns and FIRST EPSS ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)).
+- **Post-sync enrichment.** Actor alias merge, Malware ATT&CK-id twin merge, indicator aging, campaigns and FIRST EPSS ([KNOWLEDGE_GRAPH.md](KNOWLEDGE_GRAPH.md)).
 - **Airflow DAGs.** `max_active_runs=1` and a `dagrun_timeout` on the baseline and the five scheduled DAGs (the metrics DAGs of `dags/edgeguard_metrics_server.py` have no `dagrun_timeout`), `execution_timeout` on every task, failure and success callbacks; the baseline DAG is created unpaused, the five scheduled DAGs paused. The sync runs daily at 03:00 UTC, one hour after the daily collectors; a task of it that fails on its last attempt raises `EdgeGuardNeo4jSyncRunFailed`.
 - **Baseline safety.** The baseline DAG holds the baseline lock for the whole run, so the scheduled DAGs skip; `edgeguard baseline` and `edgeguard fresh-baseline` refuse to trigger while the Airflow scheduler or metadata database is not healthy, while an `edgeguard_baseline` run is queued or running, or when Airflow cannot be read ([CLI.md § Baseline triggers](CLI.md#baseline-triggers)); a destructive baseline passes the backup gate, and its Neo4j wipe, like those of `edgeguard clear` and `scripts/clear_neo4j.py`, is recorded in `logs/destructive_ops.jsonl` and the counter `edgeguard_destructive_ops_total` ([BACKUP.md](BACKUP.md)).
 - **REST and GraphQL APIs.** `X-API-Key` authentication (required in production), rate limits, a request-body cap and `GET /health` with HTTP 503 while Neo4j is degraded. STIX 2.1 bundles are deterministic and parse under strict `stix2.parse` ([RESILMESH_QUICKSTART_STIX.md](RESILMESH_QUICKSTART_STIX.md)); the Graph Explorer reads `GET /graph/explore` ([GRAPH_EXPLORER.md](GRAPH_EXPLORER.md)).
@@ -196,6 +196,7 @@ _Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — Five enrichment jobs after every sync and baseline.
 - 2026-12-23 — Dependency audit: one exception, an Airflow 3.3.x advisory whose fix exists only from 3.4.0.
 - 2026-12-19 — Data collectors: VirusTotal looks up only the open-TLP (white, clear, green) hashes in MISP.
 - 2026-11-28 — Graph keys: 20 UNIQUE constraints, none on the partner-owned labels; `Vulnerability`, ResilMesh's scanner finding, has none.

@@ -836,7 +836,6 @@ class TestRunnerRegistration:
         )
         # The other jobs keep their relative order.
         assert order == [
-            "bridge_vulnerability_cve",
             "merge_alias_duplicate_actors",
             "merge_malware_attack_twins",  # 2026-10: the Malware ATT&CK-id twin merge
             "decay_ioc_confidence",  # 2026-10-16: before the campaigns, which link active indicators only
@@ -854,7 +853,6 @@ class TestRunnerRegistration:
 
             return _job
 
-        monkeypatch.setattr(enrichment_jobs, "bridge_vulnerability_cve", _rec("bridge"))
         monkeypatch.setattr(enrichment_jobs, "merge_alias_duplicate_actors", _rec("actor_alias_merge"))
         monkeypatch.setattr(enrichment_jobs, "merge_malware_attack_twins", _rec("malware_twin_merge"))
         monkeypatch.setattr(enrichment_jobs, "build_campaign_nodes", _rec("campaigns"))
@@ -863,7 +861,6 @@ class TestRunnerRegistration:
 
         summary = enrichment_jobs.run_all_enrichment_jobs(MagicMock())
         assert seen == [
-            "bridge",
             "actor_alias_merge",
             "malware_twin_merge",
             "decay",

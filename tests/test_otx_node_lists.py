@@ -238,7 +238,7 @@ class TestTheStep:
         count_params = [p for q, p in client.params if q == br._node_list_count_query("Malware")]
         assert count_params == [{"link_levels": {"alienvault_otx:a1": "amber"}}]
         summary = _summary(caplog)
-        assert " node_lists=ok revoked_ids=" in summary and " failures=0/20 " in summary
+        assert " node_lists=ok revoked_ids=" in summary and " failures=0/22 " in summary
         assert "malware_node_lists" not in summary and "threatactor_node_lists" not in summary
         assert "[OTX-NODE-LISTS] Malware: 4 node(s) judged; 2 take new lists from the report links" in caplog.text
 
@@ -293,7 +293,7 @@ class TestTheStep:
         assert f"[OTX-NODE-LISTS] {other}: 2 node(s) judged; 2 take new lists from the report links" in caplog.text
         assert "must not be logged" not in caplog.text
         summary = _summary(caplog)
-        assert " node_lists=failed " in summary and " failures=0/20 " in summary, "every link step still ran"
+        assert " node_lists=failed " in summary and " failures=0/22 " in summary, "every link step still ran"
         assert "[LINK] 2d/20 " in caplog.text and "[LINK] 10/20 " in caplog.text, "the build went on to its last step"
 
     def test_a_failed_write_fails_the_run(self, monkeypatch, caplog):

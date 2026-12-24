@@ -1300,6 +1300,8 @@ class TestHealthyBaselinePasses:
             "TARGETS:Indicator->Sector",
             "TARGETS:ThreatActor->Sector",
             "TARGETS:Malware->Sector",
+            "REFERS_TO:Vulnerability->CVE",
+            "REFERS_TO:CVE->Vulnerability",
             "AFFECTS:CVE->Sector",
             "AFFECTS:Vulnerability->Sector",
         }
@@ -2026,7 +2028,7 @@ class TestContractIsWhatTheWritersWrite:
     """The script's contract must equal what the writers of the baseline DAG put on each type:
     stricter fails a correct graph, looser misses a defect. Derived from the writers' own Cypher —
     every ``build_relationships`` step (rendered without a database), the sync's batch writer, the
-    campaign and Vulnerability ↔ CVE jobs, the CVSS sub-node writer and the ``SOURCED_FROM``
+    campaign job, the CVSS sub-node writer and the ``SOURCED_FROM``
     writers of the items (2026-11-28: no Vulnerability batch writer), and (2026-11-28) the report node writes of both labels, which give a report
     node its ``SOURCED_FROM``. A property counts for a type when every writer of that type assigns it
     after its MERGE. Single-pair writers outside the baseline DAG are left out. The report link types
@@ -2076,7 +2078,6 @@ class TestContractIsWhatTheWritersWrite:
         assert (written, written.failed) == (len(_SYNC_ROWS), 0)
         writer = "enrichment"
         enrichment_jobs.build_campaign_nodes(client)
-        enrichment_jobs.bridge_vulnerability_cve(client)
         writer = "cvss"
         for rel_type, label in (
             ("HAS_CVSS_v2", "CVSSv2"),
@@ -2140,7 +2141,7 @@ class TestContractIsWhatTheWritersWrite:
         # compiler's (``test_the_compiled_kinds_write_the_contract``)
         assert "build_relationships" not in by_writer
         assert merged["sync"] == {"EMPLOYS_TECHNIQUE"}, "a Campaign's"
-        assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN", "REFERS_TO"}
+        assert merged["enrichment"] == {"RUNS", "PART_OF_CAMPAIGN"}
         assert merged["cvss"] == {"HAS_CVSS_v2", "HAS_CVSS_v30", "HAS_CVSS_v31", "HAS_CVSS_v40"}
         assert merged["sourced_from"] == {"SOURCED_FROM"}
         assert len(self._assignments(by_writer["sourced_from"])["SOURCED_FROM"]) == 4, (

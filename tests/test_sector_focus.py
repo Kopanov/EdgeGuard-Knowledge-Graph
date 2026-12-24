@@ -54,7 +54,7 @@ class TestActorAndMalwareTargetSector:
         # 1 and 1b share a line, 2b and 2c, 3a and 3b, 7a to 7d, 9 and 9b too; 2d has two; the regex does not match that
         # of 5, 5b, 6 and 6b
         assert [s for s, _ in banners] == ["2d", "2d", "1", "2", "2b", "3a", "7a", "8", "9", "10"]
-        assert "failures=%d/20" in text
+        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 # --------------------------------------------------------------------------- L1: CPE vocabulary

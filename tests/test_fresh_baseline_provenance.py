@@ -1190,14 +1190,6 @@ class TestOwnershipMarkerOnOtherWriters:
         assert "r_runs.edgeguard_managed = true" in body, "RUNS edge"
         assert body.count("r.edgeguard_managed = true") >= 2, "PART_OF (malware) + PART_OF (indicator) edges"
 
-    def test_enrichment_refers_to_bridge_marked(self):
-        text = _ENRICHMENT.read_text()
-        start = text.find("def bridge_vulnerability_cve")
-        end = text.find("\ndef ", start + 1)
-        body = text[start:end]
-        assert "r1.edgeguard_managed = true" in body
-        assert "r2.edgeguard_managed = true" in body
-
 
 # ===========================================================================
 # 9. CLI — edgeguard clear neo4j --edgeguard-only

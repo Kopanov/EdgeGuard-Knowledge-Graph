@@ -412,7 +412,7 @@ class TestBuildSteps:
 
 # --------------------------------------------------------------------------- enrichment
 class TestEnrichment:
-    def test_campaign_and_bridge_links_inherit_provenance(self):
+    def test_campaign_links_inherit_provenance(self):
         src = Path(enrichment_jobs.__file__).read_text()
         # 2026-10: replaced on every run, so campaign links name no evidence step 2d removed or trimmed;
         # 2026-10-16: from the links the campaign rests on (ATTRIBUTED_TO and USES_MALWARE), collected
@@ -421,7 +421,6 @@ class TestEnrichment:
         assert '_links_evidence("r_runs", "actor_evidence")' in src
         assert '_links_evidence("r", "member_evidence")' in src
         assert 'aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True)' in src
-        assert 'prov_with("v", node_feeds("v"))' in src
         # The list form renders as a list comprehension over the collected links.
         rendered = rp.aggregated_prov_set("r", "_p IN _paths", ["_p[0]", "_p[1]"], replace=True)
         assert (

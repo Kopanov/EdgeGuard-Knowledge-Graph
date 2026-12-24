@@ -13,7 +13,7 @@ EdgeGuard never declared is logged at INFO.
 ``Vulnerability`` is the ResilMesh scanner finding. A scanner reports the same CVE on several hosts or software
 versions, each as a finding of its own, so several findings share one ``cve_id``. EdgeGuard declares no constraint on
 the label, writes no node of it and indexes ``cve_id`` (``vulnerability_cve``), which the job that links each finding
-to its CVE reads (``enrichment_jobs.bridge_vulnerability_cve``). ResilMesh sets and declares the key of its findings.
+to its CVE reads (``link_kinds``, K23 and K24). ResilMesh sets and declares the key of its findings.
 EdgeGuard's old key ``vulnerability_key`` (UNIQUE on ``cve_id``; before 2026-03-31 on ``(cve_id, tag)``) allowed one
 finding per CVE. The drop has one limit: a constraint ResilMesh might name ``vulnerability_key`` with exactly UNIQUE on
 ``cve_id`` is dropped too, a shape that allows one finding per CVE.

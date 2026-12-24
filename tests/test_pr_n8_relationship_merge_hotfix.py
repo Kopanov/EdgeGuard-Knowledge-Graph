@@ -124,20 +124,14 @@ class TestFix2EnrichmentEdgeTimestamps:
         assert "r.updated_at = datetime()" in block, "PART_OF(malware) SET must stamp updated_at"
 
     def test_refers_to_stamps_both_timestamps_both_directions(self):
-        """bridge_vulnerability_cve creates REFERS_TO in BOTH directions
-        (Vuln→CVE and CVE→Vuln). Both must stamp timestamps."""
-        src = self._src()
-        # Find the bridge_vulnerability_cve query
-        idx = src.find("def bridge_vulnerability_cve")
-        assert idx != -1
-        # Next def
-        next_def = src.find("\ndef ", idx + 10)
-        block = src[idx : next_def if next_def != -1 else len(src)]
-        # Both r1 (Vuln→CVE) and r2 (CVE→Vuln) must have timestamps
-        assert "r1.created_at = datetime()" in block, "REFERS_TO Vuln→CVE must stamp created_at"
-        assert "r1.updated_at = datetime()" in block, "REFERS_TO Vuln→CVE must stamp updated_at"
-        assert "r2.created_at = datetime()" in block, "REFERS_TO CVE→Vuln must stamp created_at"
-        assert "r2.updated_at = datetime()" in block, "REFERS_TO CVE→Vuln must stamp updated_at"
+        """The link compiler writes ``REFERS_TO`` in both directions (2026-12-23), each with its timestamps."""
+        import link_compiler
+        import link_kinds
+
+        for kind in (link_kinds.K23, link_kinds.K24):
+            statement = link_compiler.compile_statement(link_compiler.get_kind(kind))
+            assert "[_lc_r:REFERS_TO {edgeguard_managed: true}]" in statement, kind
+            assert "created_at: CASE WHEN" in statement and "updated_at: CASE WHEN" in statement, kind
 
 
 # ===========================================================================

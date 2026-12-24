@@ -291,7 +291,7 @@ def test_the_summary_names_created_relationships_and_outer_rows(monkeypatch, cap
     assert ok is True
     line = _summary(caplog)
     assert line.startswith(
-        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1565786 outer_rows=405435 failures=0/20 "
+        "[BUILD_RELATIONSHIPS SUMMARY] relationships_created=1565786 outer_rows=405435 failures=0/22 "
     )
     assert "total_edges" not in line and "[PARTIAL]" not in line
     keys = {kind: link_compiler.get_kind(kind).stat_key for kind in FIGURES}
@@ -308,7 +308,7 @@ def test_a_partial_step_is_marked(monkeypatch, caplog):
         ok, _gauge = _run_with_figures(monkeypatch, partial=kind)
     assert ok is False
     line = _summary(caplog)
-    assert "failures=1/20" in line
+    assert "failures=1/22" in line
     assert f"{key}=274865/0[PARTIAL]" in line
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert f"relationships_created includes rolled-back batches of the [PARTIAL] step(s): {key}" in warnings

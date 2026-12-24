@@ -26,7 +26,6 @@ import enrichment_jobs  # noqa: E402
 from enrichment_jobs import LinkCompileFailed  # noqa: E402
 
 JOBS = {
-    "bridge": "bridge_vulnerability_cve",
     "actor_alias_merge": "merge_alias_duplicate_actors",
     "malware_twin_merge": "merge_malware_attack_twins",
     "decay": "decay_ioc_confidence",
@@ -42,7 +41,7 @@ class _TaskTimeout(BaseException):
 
 @pytest.fixture
 def jobs(monkeypatch):
-    """The six jobs as stand-ins: ``results[job]`` is what a job returns, or raises; ``ran`` lists the calls."""
+    """The five jobs as stand-ins: ``results[job]`` is what a job returns, or raises; ``ran`` lists the calls."""
     results = {job: {"errors": 0} for job in JOBS}
     ran = []
 

@@ -54,6 +54,7 @@ __all__ = [
     "COMPILED_KINDS",
     "CURATED_SOURCES",
     "DERIVED_FIELDS",
+    "EDGEGUARD_MATCH",
     "ENTRY_SEPARATOR",
     "F_TLP_KEY",
     "FEEDS_WITH_NODES_QUERY",
@@ -139,6 +140,10 @@ REPORT_REF_PREFIXES: Tuple[str, ...] = tuple(f"{feed}:" for feed in REPORT_FEEDS
 # ``CURATED_OTHER_LABEL`` (a claim from a source that is not registered). ``campaign_evidence`` re-exports it.
 CURATED_SOURCES: Tuple[str, ...] = tuple(sorted(set(curated_source_ids()) | {CURATED_OTHER_LABEL}))
 
+# The source of a link EdgeGuard states itself, by an id two nodes share (2026-12-23, owner decision): ``REFERS_TO`` between
+# a scanner's finding and its CVE. No feed: it has no ``Source`` node and cites no record.
+EDGEGUARD_MATCH = "edgeguard"
+
 # The separator of a ``"<level>|<key>"`` entry; an entry is split on its first one.
 ENTRY_SEPARATOR = "|"
 # At most this many ``restricted_event_ids`` per link (``relationship_provenance.MAX_EVENT_IDS_PER_EDGE``, the cap of
@@ -214,6 +219,8 @@ COMPILED_KINDS: Tuple[Kind, ...] = (
     ("TARGETS", "Malware", "Sector"),
     ("AFFECTS", "CVE", "Sector"),
     ("AFFECTS", "Vulnerability", "Sector"),
+    ("REFERS_TO", "Vulnerability", "CVE"),
+    ("REFERS_TO", "CVE", "Vulnerability"),
 )
 
 # The defect classes of check 18e, in report order (2026-12-22: the one list, read by ``link_compiler.check_kind`` and

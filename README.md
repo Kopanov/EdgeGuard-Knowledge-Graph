@@ -41,7 +41,7 @@ EdgeGuard Knowledge Graph collects public threat intelligence (eleven sources by
 - **Stages** every collected record in MISP, tagged with its source, sector, TLP level and confidence.
 - **Keeps** each AlienVault OTX pulse and CISA ICS advisory as the source states it in one MISP Event Report, a report record, in the source's day event or, once that event is full, in its `EdgeGuard-<source>-<date>-reports` companion event. The text of an amber or red pulse is kept only there. The sync makes each record one graph node, a `ThreatReport` (pulse) or `VulnerabilityAdvisory` (advisory), whose text an amber or red record leaves out ([docs/MISP_SOURCES.md § Report records](docs/MISP_SOURCES.md#report-records-event-reports), [docs/KNOWLEDGE_GRAPH.md § Report nodes](docs/KNOWLEDGE_GRAPH.md#report-nodes)).
 - **Builds** the Neo4j graph from MISP and links it on exact keys: actors, malware and tools to techniques, indicators to malware and CVEs, everything to its sectors.
-- **Enriches** the graph after every sync: indicator aging, actor merges (ATT&CK aliases and a shipped canonical threat-actor reference), ATT&CK malware twin merges, campaigns, the Vulnerability–CVE bridge and FIRST EPSS scores.
+- **Enriches** the graph after every sync: indicator aging, actor merges (ATT&CK aliases and a shipped canonical threat-actor reference), ATT&CK malware twin merges, campaigns and FIRST EPSS scores.
 - **Serves** it through REST and GraphQL, and **exports** STIX 2.1 bundles and Wazuh CDB lists.
 - **Imports** curated claim packages through MISP, so they carry the same provenance as the feeds.
 
@@ -72,7 +72,7 @@ flowchart LR
     MISP[("MISP<br/>single source of truth")]
     SYNC["MISP → Neo4j sync"]
     NEO[("Neo4j<br/>knowledge graph")]
-    ENR["Relationship build<br/>+ 6 enrichment jobs"]
+    ENR["Relationship build<br/>+ 5 enrichment jobs"]
     EPSS["FIRST EPSS"]
     REST["REST API :8000<br/>STIX 2.1 · Wazuh CDB"]
     GQL["GraphQL API :4001"]
@@ -143,12 +143,11 @@ Per-source detail: [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) and [docs/COLLEC
 - **Relationships:** attribution and use (`ATTRIBUTED_TO`, `USES_MALWARE`, `USES_TOOL`), techniques (`EMPLOYS_TECHNIQUE` for actors, `IMPLEMENTS_TECHNIQUE` for malware and tools, `USES_TECHNIQUE` for an indicator's report, `IN_TACTIC`, `SUBTECHNIQUE_OF`), indicators (`INDICATES`, `EXPLOITS`), sectors (`TARGETS`, `AFFECTS`), campaigns (`RUNS`, `PART_OF_CAMPAIGN`), CVSS (`HAS_CVSS_*`), report links (`REPORTS_INDICATOR`, `REPORTS_CVE`, `REPORTS_MALWARE`, `REPORTS_ACTOR`, `REPORTS_TECHNIQUE`, `STATES_TARGETED_SECTOR` from a `ThreatReport`; `ADVISES_ON_CVE`, `STATES_DEPLOYMENT_SECTOR` from a `VulnerabilityAdvisory`) and provenance (`SOURCED_FROM`).
 - **Sectors:** every item carries one or more sectors in its `zone` list (for example `['finance', 'healthcare']`), nodes also carry the sector as a label (`:Healthcare`, `:Energy`, `:Finance`), and sector links say whether the source stated the sector or keyword detection assigned it.
 - **Enrichment jobs** run after every sync and after the baseline, in this order:
-  1. Vulnerability–CVE bridge: `REFERS_TO` between a ResilMesh `Vulnerability` and its `CVE`.
-  2. Actor alias merge: folds a duplicate actor into its canonical actor (ATT&CK aliases and the canonical threat-actor reference).
-  3. Malware twin merge: folds a malware node named after an ATT&CK software id into the ATT&CK node.
-  4. Indicator aging: confidence decays from the latest report; an indicator is retired after 730 days without one.
-  5. Campaign builder: campaigns from actor → malware → indicator chains.
-  6. FIRST EPSS: the day's score and percentile on existing `CVE` nodes.
+  1. Actor alias merge: folds a duplicate actor into its canonical actor (ATT&CK aliases and the canonical threat-actor reference).
+  2. Malware twin merge: folds a malware node named after an ATT&CK software id into the ATT&CK node.
+  3. Indicator aging: confidence decays from the latest report; an indicator is retired after 730 days without one.
+  4. Campaign builder: campaigns from actor → malware → indicator chains.
+  5. FIRST EPSS: the day's score and percentile on existing `CVE` nodes.
 
 Schema and rules: [docs/KNOWLEDGE_GRAPH.md](docs/KNOWLEDGE_GRAPH.md); Cypher specification: [docs/TECHNICAL_SPEC.md](docs/TECHNICAL_SPEC.md).
 

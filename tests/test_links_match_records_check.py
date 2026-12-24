@@ -116,6 +116,28 @@ def test_a_kind_without_input_or_own_link_is_not_exercised(vfb):
     assert ok is False
 
 
+def test_a_finding_that_waits_for_the_next_build_fails_with_what_to_do(vfb):
+    """2026-12-24: a finding has no time, so the check cannot tell a waiting one from a defect: it stays strict."""
+    ok, detail = judge(
+        vfb, row("REFERS_TO:Vulnerability->CVE", missing=1), row(missing=1), row("EXPLOITS:Indicator->CVE")
+    )
+    assert ok is False
+    kinds = detail["kinds"]
+    assert kinds["REFERS_TO:Vulnerability->CVE"]["note"] == vfb.FINDINGS_WAIT_NOTE
+    assert "build_relationships" in vfb.FINDINGS_WAIT_NOTE
+    assert "note" not in kinds["INDICATES:Indicator->Malware"], "no finding at an end"
+    assert (
+        "note"
+        not in judge(vfb, row("REFERS_TO:Vulnerability->CVE", differs=1))[1]["kinds"]["REFERS_TO:Vulnerability->CVE"]
+    ), "a wrong value is no waiting finding"
+    assert vfb._FINDING_KINDS == {
+        "EXPLOITS:Indicator->Vulnerability",
+        "AFFECTS:Vulnerability->Sector",
+        "REFERS_TO:Vulnerability->CVE",
+        "REFERS_TO:CVE->Vulnerability",
+    }
+
+
 def test_no_kind_fails(vfb):
     ok, detail = vfb.links_match_records_verdict({})
     assert ok is False and detail["note"] == "no compiled kind was judged"

@@ -151,7 +151,7 @@ def test_a_failed_compile_fails_the_enrichment_run_and_a_second_run_would_hide_i
     """2026-12-21: why the DAG tasks fail without a retry (``enrichment_jobs.LinkCompileFailed``): a second run, with
     the cause fixed, finds no pair to merge, compiles nothing and succeeds, and the link stays closed."""
     _alias_compiled(client, raw_driver)
-    for job in ("bridge_vulnerability_cve", "decay_ioc_confidence", "build_campaign_nodes"):
+    for job in ("decay_ioc_confidence", "build_campaign_nodes"):
         monkeypatch.setattr(enrichment_jobs, job, lambda _client: {})
     monkeypatch.setattr(enrichment_jobs.config, "ENABLE_EPSS", False)
 

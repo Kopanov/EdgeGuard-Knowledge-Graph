@@ -55,7 +55,7 @@ class TestBuildSteps:
         assert {t for _, t in banners} == {"20"} and len(banners) == 10, (
             "one line for 1 and 1b, 2b and 2c, 3a and 3b, 5, 5b, 6 and 6b, 7a to 7d, 9 and 9b"
         )
-        assert "failures=%d/20" in text
+        assert 'failures=%d/%d "' in text, "the summary counts the compiled kinds"
 
 
 class TestAcceptanceScript:

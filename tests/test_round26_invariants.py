@@ -405,23 +405,20 @@ def test_build_relationships_summary_denominator_matches_query_count(monkeypatch
     src = inspect.getsource(br.build_relationships)
 
     # Step 2 keeps its slot and number and runs no query (no writer produces Malware.attributed_to). The other steps are
-    # the link compiler's (compiled at step 2d's slot by ``_compile_kinds_step``, each failed kind counting one failure):
-    # no batched call and 20 kinds. The denominator stays the 20 numbered steps, which the failures can never exceed.
+    # the link compiler's (``_compile_kinds_step`` at step 2d's slot): no batched call, and each kind that fails counts
+    # one failure, so the denominator is the number of kinds (2026-12-23; it was the 20 numbered steps).
     import link_tlp
 
     assert src.count("_compile_kinds_step(client, link_levels, stats)") == 1
     batched, kinds = src.count("_safe_run_batched("), len(link_tlp.COMPILED_KINDS)
-    assert (batched, kinds) == (0, 20), (
-        "expected no _safe_run_batched call in build_relationships() and 20 compiled kinds; got "
+    assert (batched, kinds) == (0, 22), (
+        "expected no _safe_run_batched call in build_relationships() and 22 compiled kinds; got "
         f"{batched} and {kinds}. If you added/removed a link query or kind, also check the denominators below."
     )
-    steps = 20
-    assert batched + kinds <= steps, "failures=N/20 must stay a valid fraction"
     assert "[LINK] 2/20 Malware → ThreatActor (exact name match): [SKIP]" in src, "step 2 keeps its slot"
-    assert f"failures=%d/{steps}" in src, (
-        f"[BUILD_RELATIONSHIPS SUMMARY] format must use /{steps} denominator (not a stale number)"
-    )
-    assert f"%d/{steps} — partial success" in src, f"warning format must use /{steps}"
+    assert re.search(r'failures=%d/%d "', src), "[BUILD_RELATIONSHIPS SUMMARY]"
+    assert '"Relationship types failed: %d/%d — partial success", failures, len(link_tlp.COMPILED_KINDS)' in src
+    assert re.search(r"failures,\n\s+len\(link_tlp\.COMPILED_KINDS\),", src)
 
 
 # ---------------------------------------------------------------------------

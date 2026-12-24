@@ -5,8 +5,8 @@ Root-caused via 4-agent audit on 2026-04-22 of the Campaign = 0 outcome
 in cloud Neo4j after a "successful" baseline. Three problems found:
 
 1. **Silent-failure swallowers** in the enrichment jobs
-   (``decay_ioc_confidence``, ``build_campaign_nodes``,
-   ``bridge_vulnerability_cve``).
+   (``decay_ioc_confidence``, ``build_campaign_nodes`` and
+   the Vulnerability-CVE job of that time).
    The pre-N21 ``except Exception: logger.error(...)`` (no raise) ate
    real Cypher errors (timeouts, schema drift, OOM) and let each job
    return zero results. Airflow saw a clean dict and marked the task
@@ -67,8 +67,8 @@ def _function_body(src: str, fn_name: str) -> str:
 
 
 class TestFix1234SwallowersReraise:
-    """Each of these enrichment jobs (decay_ioc_confidence, build_campaign_nodes,
-    bridge_vulnerability_cve) must re-raise on outer except instead of
+    """Each of these enrichment jobs (decay_ioc_confidence, build_campaign_nodes)
+    must re-raise on outer except instead of
     silently returning zero results. Pin via AST-walk of each function."""
 
     def _src(self) -> str:
@@ -110,14 +110,6 @@ class TestFix1234SwallowersReraise:
             "except Exception handler. The pre-N21 swallower returned "
             "{campaigns_created: 0, links_created: 0} on any error, "
             "producing the silent Campaign = 0 outcome in the cloud baseline."
-        )
-
-    def test_bridge_vulnerability_cve_reraises(self):
-        assert self._outer_except_reraises("bridge_vulnerability_cve"), (
-            "bridge_vulnerability_cve must ``raise`` after logging. "
-            "Pre-N21 it downgraded to WARNING and bumped results['errors'], "
-            "but no caller ever read results['errors'] — effectively "
-            "invisible to Airflow."
         )
 
 

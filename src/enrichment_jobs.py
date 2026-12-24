@@ -2,7 +2,7 @@
 """
 EdgeGuard — Post-Sync Enrichment Jobs
 ======================================
-Six graph-quality jobs that run AFTER every MISP→Neo4j sync.
+Five graph-quality jobs that run AFTER every MISP→Neo4j sync.
 They are designed to be idempotent — safe to re-run at any time.
 
 Jobs
@@ -11,13 +11,12 @@ Jobs
                             indicator_aging): confidence by age since the last report, retirement
                             after 730 days without one
 2. build_campaign_nodes   — Group ThreatActor / Malware / Indicator into Campaigns
-3. bridge_vulnerability_cve — Create REFERS_TO between Vulnerability and CVE nodes
-4. merge_alias_duplicate_actors — Fold duplicate ThreatActors into their canonical actor (ATT&CK
+3. merge_alias_duplicate_actors — Fold duplicate ThreatActors into their canonical actor (ATT&CK
    aliases and the canonical threat-actor reference, src/reference/canonical_threat_actors.json)
-5. merge_malware_attack_twins — Fold Malware nodes named "<family> - S####" (the ATT&CK software id
+4. merge_malware_attack_twins — Fold Malware nodes named "<family> - S####" (the ATT&CK software id
    of the MISP galaxy naming) into the MITRE Malware node of that id, or, for software without one,
    into the node of the base name (2026-10)
-6. enrich_cve_epss          — FIRST EPSS scores onto CVE nodes (cve_feed_enrichment.py; CISA's SSVC
+5. enrich_cve_epss          — FIRST EPSS scores onto CVE nodes (cve_feed_enrichment.py; CISA's SSVC
                                comes with the NVD records, not from a job)
 """
 
@@ -81,7 +80,7 @@ from neo4j_client import (  # noqa: E402
 )
 from node_identity import _REJECTED_PLACEHOLDER_NAMES, compute_node_uuid  # noqa: E402
 from query_pause import query_pause
-from relationship_provenance import aggregated_prov_set, node_feeds, prov_set, prov_with  # noqa: E402
+from relationship_provenance import aggregated_prov_set  # noqa: E402
 from sector_labels import CAMPAIGN_SECTOR_LABELS_CYPHER, SECTOR_LABELS  # noqa: E402
 
 try:
@@ -963,8 +962,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
             # 2026-04-22 Campaign = 0 incident was almost certainly this
             # query timing out / OOMing inside a single TX, then the
             # broad ``except Exception`` (now removed) swallowing the
-            # raise. Same shape ``bridge_vulnerability_cve`` already
-            # uses for symmetric scale safety.
+            # raise.
             link_indicators_batched = (
                 """
             CALL apoc.periodic.iterate(
@@ -1265,120 +1263,7 @@ def build_campaign_nodes(neo4j_client) -> Dict:
 
 
 # ---------------------------------------------------------------------------
-# JOB 3: Vulnerability ↔ CVE REFERS_TO Bridge
-# ---------------------------------------------------------------------------
-# The ResilMesh data model defines bidirectional REFERS_TO relationships
-# between Vulnerability and CVE nodes (neo4j_relationships_properties.csv).
-# EdgeGuard writes both node types but populates cve_id on both sides —
-# the relationship itself is not created during the per-item sync.
-# This job closes the gap in a single idempotent Cypher pass.
-# ---------------------------------------------------------------------------
-
-
-def bridge_vulnerability_cve(neo4j_client) -> Dict:
-    """
-    Create bidirectional REFERS_TO relationships between Vulnerability and
-    CVE nodes that share the same cve_id value.
-
-    ResilMesh schema (neo4j_relationships_properties.csv):
-        (Vulnerability)-[:REFERS_TO]->(CVE)
-        (CVE)-[:REFERS_TO]->(Vulnerability)
-
-    Both directions are MERGEd so the job is safe to run repeatedly.
-    """
-    results: Dict = {"linked": 0, "errors": 0}
-
-    # Both REFERS_TO edges carry src_uuid + trg_uuid for cross-environment
-    # traceability: the CVE's uuid from merge_cve, the finding's when ResilMesh
-    # stamped one. EdgeGuard writes no Vulnerability (2026-11-28: ResilMesh's
-    # scanner finding, several per cve_id), so a finding without a uuid leaves its
-    # end null. The job MERGEs one pair per finding and sets nothing on the finding.
-    #
-    # The inner apoc.periodic.iterate action MUST be a single Cypher string
-    # literal. Python implicit-concat does NOT apply inside a triple-quoted
-    # outer string — adjacent ``'...' '...'`` fragments would be sent to
-    # Neo4j as separate quoted tokens and produce a syntax error. Bugbot
-    # caught this on PR #33 round 3. Keep the inner action on a single
-    # logical line (long but unambiguous).
-    # PR-N8 HIGH (audit Cross-Checker, 2026-04-21): stamp ON CREATE
-    # ``r.created_at`` + SET ``r.updated_at`` on BOTH directions of
-    # the bidirectional REFERS_TO. Pre-fix these edges had neither,
-    # so every bridge-job re-run was invisible to cloud delta-sync +
-    # STIX incremental export (both filter by ``r.updated_at >= cutoff``).
-    # Same omission was patched on RUNS + PART_OF_CAMPAIGN(malware) in
-    # build_campaign_nodes above.
-    query = (
-        """
-    CALL apoc.periodic.iterate(
-        'MATCH (v:Vulnerability) WHERE v.cve_id IS NOT NULL RETURN v',
-        'WITH $v AS v __PROV_WITH__MATCH (c:CVE {cve_id: v.cve_id}) MERGE (v)-[r1:REFERS_TO]->(c) ON CREATE SET r1.created_at = datetime() SET r1.src_uuid = coalesce(r1.src_uuid, v.uuid), r1.trg_uuid = coalesce(r1.trg_uuid, c.uuid), r1.updated_at = datetime(), r1.edgeguard_managed = true, __PROV_SET_R1__ MERGE (c)-[r2:REFERS_TO]->(v) ON CREATE SET r2.created_at = datetime() SET r2.src_uuid = coalesce(r2.src_uuid, c.uuid), r2.trg_uuid = coalesce(r2.trg_uuid, v.uuid), r2.updated_at = datetime(), r2.edgeguard_managed = true, __PROV_SET_R2__',
-        {batchSize: 5000, parallel: false}
-    )
-    YIELD batches, total, errorMessages, failedBatches, failedOperations, wasTerminated,
-          batch, operations, updateStatistics
-    RETURN total AS linked, batches, errorMessages, failedBatches, failedOperations, wasTerminated,
-           batch, operations, updateStatistics
-    """.replace(
-            # 2026-10 (relationship provenance): the link is asserted by the vulnerability record
-            # itself (its cve_id), so both directions carry that record's feeds, ids and events.
-            "__PROV_WITH__",
-            prov_with("v", node_feeds("v")),
-        )
-        .replace("__PROV_SET_R1__", prov_set("r1"))
-        .replace("__PROV_SET_R2__", prov_set("r2"))
-    )
-
-    # PR #34 round 20: count Vulnerability orphans directly with NOT EXISTS.
-    # Replaces the broken round-18 ``expected_query`` design — that compared
-    # ``expected > results["linked"]`` where ``expected`` was pairs-with-CVE
-    # (subset) and ``results["linked"]`` was the apoc ``total`` (count of
-    # OUTER-query rows processed, regardless of inner MATCH success — a
-    # superset). The comparison was therefore always false (subset ≤ superset)
-    # and the orphan log NEVER fired. The new ``skip_query`` counts orphans
-    # directly: Vulnerabilities with cve_id but no matching CVE node — every
-    # one is an edge silently dropped by the bridge.
-    skip_query = (
-        "MATCH (v:Vulnerability) WHERE v.cve_id IS NOT NULL "
-        "AND NOT EXISTS { MATCH (c:CVE {cve_id: v.cve_id}) } "
-        "RETURN count(v) AS c"
-    )
-
-    try:
-        with neo4j_client.driver.session() as session:
-            try:
-                skip_rec = session.run(skip_query, timeout=NEO4J_READ_TIMEOUT).single()
-                skip_count = skip_rec["c"] if skip_rec else 0
-            except Exception as exp_err:
-                logger.debug("bridge_vulnerability_cve skip_query failed: %s", exp_err)
-                skip_count = 0
-            record = session.run(query, timeout=NEO4J_READ_TIMEOUT).single()
-            failures = apoc_iterate_failures(record) if record else []
-            if failures:
-                raise RuntimeError(f"[BRIDGE] Vulnerability↔CVE apoc.periodic.iterate batch failures: {failures}")
-            results["linked"] = record["linked"] if record else 0
-        logger.info(f"[BRIDGE] Vulnerability↔CVE REFERS_TO: {results['linked']} pairs linked")
-        if skip_count > 0:
-            logger.info(
-                "[BRIDGE] %d Vulnerability nodes have no matching CVE — likely missing NVD ingestion",
-                skip_count,
-            )
-    except Exception as e:
-        # PR-N21 BLOCKER: see decay_ioc_confidence + build_campaign_nodes
-        # for full rationale. The pre-N21 swallower downgraded to
-        # WARNING + incremented results["errors"], but neither Airflow
-        # nor any post-baseline assertion read results["errors"], so
-        # the failure was effectively invisible.
-        # Re-raise so the DAG task FAILS loudly. Operators see the
-        # actual exception in the Airflow log on the FIRST failed run
-        # instead of debugging stale REFERS_TO counts days later.
-        logger.error(f"[BRIDGE] Vulnerability↔CVE bridge FAILED: {e}", exc_info=True)
-        raise
-
-    return results
-
-
-# ---------------------------------------------------------------------------
-# JOB 4: ThreatActor alias-duplicate merge
+# JOB 3: ThreatActor alias-duplicate merge
 # ---------------------------------------------------------------------------
 # OTX pulses and MISP galaxy tags name the same actor under several labels
 # (``reddelta`` / ``twill typhoon`` / ``unc6384`` next to the MITRE node
@@ -2553,7 +2438,7 @@ def merge_alias_duplicate_actors(neo4j_client) -> Dict:
 
 
 # ---------------------------------------------------------------------------
-# JOB 5: Malware ATT&CK-id twin merge (2026-10)
+# JOB 4: Malware ATT&CK-id twin merge (2026-10)
 # ---------------------------------------------------------------------------
 # OTX pulses name malware families as the MISP ATT&CK galaxy does, with the ATT&CK software id as
 # a suffix ("Cobalt Strike - S0154"). Until 2026-10 the collector passed such a name through and it
@@ -2821,7 +2706,7 @@ def merge_malware_attack_twins(neo4j_client) -> Dict:
 
 def run_all_enrichment_jobs(neo4j_client) -> Dict:
     """
-    Run all six post-sync enrichment jobs in sequence.
+    Run all five post-sync enrichment jobs in sequence.
 
     Order matters: ``merge_alias_duplicate_actors`` and ``merge_malware_attack_twins`` run
     BEFORE ``build_campaign_nodes`` so campaigns are built on merged actors and malware. Since
@@ -2849,27 +2734,24 @@ def run_all_enrichment_jobs(neo4j_client) -> Dict:
         return result
 
     try:
-        logger.info("\n[1/6] Vulnerability↔CVE REFERS_TO Bridge...")
-        summary["bridge"] = _timed("bridge", bridge_vulnerability_cve, neo4j_client)
-
         # Must precede build_campaign_nodes: campaigns are keyed on actor name.
-        logger.info("\n[2/6] ThreatActor Alias-Duplicate Merge...")
+        logger.info("\n[1/5] ThreatActor Alias-Duplicate Merge...")
         summary["actor_alias_merge"] = _timed("actor_alias_merge", merge_alias_duplicate_actors, neo4j_client)
 
         # 2026-10: also before build_campaign_nodes, so a campaign links the ATT&CK malware node, not a twin.
-        logger.info("\n[3/6] Malware ATT&CK-id Twin Merge...")
+        logger.info("\n[2/5] Malware ATT&CK-id Twin Merge...")
         summary["malware_twin_merge"] = _timed("malware_twin_merge", merge_malware_attack_twins, neo4j_client)
 
         # 2026-10-16: before build_campaign_nodes, which links only active indicators.
-        logger.info("\n[4/6] Indicator Aging...")
+        logger.info("\n[3/5] Indicator Aging...")
         summary["decay"] = _timed("decay", decay_ioc_confidence, neo4j_client)
 
-        logger.info("\n[5/6] Campaign Node Builder...")
+        logger.info("\n[4/5] Campaign Node Builder...")
         summary["campaigns"] = _timed("campaigns", build_campaign_nodes, neo4j_client)
 
         # FIRST EPSS, the one feed written straight to Neo4j. Flag-off = INFO line, no network call.
         # A feed outage is logged and skipped inside the job (never raises).
-        logger.info("\n[6/6] EPSS scores...")
+        logger.info("\n[5/5] EPSS scores...")
         if config.ENABLE_EPSS:
             summary["epss"] = _timed("epss", enrich_cve_epss, neo4j_client)
         else:
@@ -2880,7 +2762,7 @@ def run_all_enrichment_jobs(neo4j_client) -> Dict:
         raise
 
     # PR #33 round 13: explicit aggregated summary so an operator scanning logs
-    # sees totals from all 6 jobs without grepping each function's output.
+    # sees totals from all 5 jobs without grepping each function's output.
     logger.info("[ENRICHMENT SUMMARY] %s", enrichment_summary_line(summary))
     _raise_link_compile_failure(summary)
     logger.info("[DONE] All enrichment jobs complete")
@@ -2889,11 +2771,10 @@ def run_all_enrichment_jobs(neo4j_client) -> Dict:
 
 # The numbers of the [ENRICHMENT SUMMARY] line, in order: (job, key of its result, name in the line).
 # 2026-11-02: one named number per job (two for the campaign builder). Until then the line added up every
-# number of a job's result for the bridge, the alias merge and the campaign builder: the 730-day baseline
+# number of a job's result for the alias merge and the campaign builder: the 730-day baseline
 # of 2026-11-01 logged actor_alias_merge=2265 for 79 merges (candidates, merges, restamped edges and
 # reference candidates added up) and campaigns=44595 for 533 campaigns and 44,062 links.
 _SUMMARY_NUMBERS = (
-    ("bridge", "linked", "bridge_linked"),
     ("actor_alias_merge", "merged", "actor_alias_merged"),
     ("malware_twin_merge", "merged", "malware_twins_merged"),
     # ``campaigns_created`` counts every campaign the run built, new or existing.
@@ -2902,7 +2783,7 @@ _SUMMARY_NUMBERS = (
     ("decay", "changed", "decay_changed"),
     ("epss", "cves_updated", "epss_cves_updated"),
 )
-_SUMMARY_JOBS = ("bridge", "actor_alias_merge", "malware_twin_merge", "decay", "campaigns", "epss")
+_SUMMARY_JOBS = ("actor_alias_merge", "malware_twin_merge", "decay", "campaigns", "epss")
 
 
 def _summary_number(result: Any, key: str) -> int:

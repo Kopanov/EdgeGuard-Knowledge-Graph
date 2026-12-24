@@ -35,7 +35,7 @@ graph TB
         SYNC[MISP-to-Neo4j Sync<br/>Paged streaming + OOM-safe chunking<br/>+ _MispFallbackHardError sentinel<br/>+ MISP_FETCH_FALLBACK_ACTIVE Counter]
         NEO4J[(Neo4j 2026.03<br/>Knowledge Graph<br/>ports 7474 / 7687)]
         BREL["build_relationships<br/>20 link steps → many edge types<br/>incl. INDICATES, EXPLOITS, TARGETS, AFFECTS<br/>+ provenance on every edge: sources, source_refs, misp_event_ids"]
-        ENRICH[Enrichment Jobs<br/>Bridge / Actor alias merge /<br/>Malware twin merge / Indicator aging /<br/>Campaigns / EPSS]
+        ENRICH[Enrichment Jobs<br/>Actor alias merge /<br/>Malware twin merge / Indicator aging /<br/>Campaigns / EPSS]
     end
 
     subgraph APIs
@@ -238,7 +238,7 @@ flowchart LR
     A[check_sync_needed<br/>ShortCircuitOperator] -->|sync needed| B[neo4j_health_check<br/>Health check]
     B --> C[run_neo4j_sync<br/>MISP to Neo4j<br/>default 8h timeout]
     C --> D["build_relationships<br/>20 link steps → many edge types incl. INDICATES (family + same-pulse), EXPLOITS, TARGETS, AFFECTS, SUBTECHNIQUE_OF, USES_MALWARE / USES_TOOL"]
-    D --> E[run_enrichment_jobs<br/>6 post-sync jobs]
+    D --> E[run_enrichment_jobs<br/>5 post-sync jobs]
     E --> F[check_neo4j_quality<br/>Node counts]
 
     A -->|"skip: a baseline holds the lock, or the last sync started at or after the latest 02:00 UTC (force_sync bypasses the guard)"| SKIP[All downstream<br/>SKIPPED]
@@ -318,18 +318,13 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    subgraph "Job 1/6: CVE Bridge"
-        BR1[Vulnerability] -->|matching cve_id| BR2[CVE]
-        BR2 -->|REFERS_TO| BR1
-    end
-
-    subgraph "Job 5/6: Campaign Builder"
+    subgraph "Job 4/5: Campaign Builder"
         CB1[ThreatActor] --> CB2{"Actor has ATTRIBUTED_TO or USES_MALWARE malware<br/>with an active INDICATES indicator?"}
         CB2 -->|Yes| CB3[Create/reactivate Campaign]
         CB3 --> CB4["Link: RUNS + PART_OF_CAMPAIGN (r.evidence_types)<br/>No evidence left: delete campaign + links<br/>Evidence but no active indicator: inactive"]
     end
 
-    subgraph "Job 4/6: Indicator aging (before the campaigns)"
+    subgraph "Job 3/5: Indicator aging (before the campaigns)"
         D1[Every Indicator,<br/>whoever supplied it] --> D2{Days since the<br/>latest report}
         D2 -->|from 90d| D3[source_confidence x 0.85]
         D2 -->|from 180d| D4[source_confidence x 0.70]
@@ -338,9 +333,9 @@ flowchart LR
     end
 ```
 
-`run_all_enrichment_jobs` (`src/enrichment_jobs.py`) runs six jobs in this order: 1/6 the CVE bridge,
-2/6 the actor alias merge, 3/6 the Malware ATT&CK-id twin merge, 4/6 the indicator aging, 5/6 the
-campaign builder and 6/6 FIRST EPSS. Jobs 2/6, 3/6 and 6/6 are not drawn above.
+`run_all_enrichment_jobs` (`src/enrichment_jobs.py`) runs five jobs in this order: 1/5 the actor
+alias merge, 2/5 the Malware ATT&CK-id twin merge, 3/5 the indicator aging, 4/5 the campaign builder
+and 5/5 FIRST EPSS. Jobs 1/5, 2/5 and 5/5 are not drawn above.
 
 ---
 
@@ -361,10 +356,11 @@ campaign builder and 6/6 FIRST EPSS. Jobs 2/6, 3/6 and 6/6 are not drawn above.
 
 ---
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-23_
 
 ## History
 
+- 2026-12-23 — § 8: five enrichment jobs; `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-19 — Link compiler (S2c): the large-event and normal-event paths build zone relationships only (the report-scoped rows and their per-pulse caps are gone; the link compiler writes `ATTRIBUTED_TO` and `INDICATES` at the settle); `INDICATES` Indicator → CVE is written by the link compiler.
 - 2026-12-19 — Knowledge graph schema: the report layer (`ThreatReport`, `VulnerabilityAdvisory` and their links) and a legend line on `SOURCED_FROM`.
 - 2026-11-28 — The sync DAG runs daily at 03:00 UTC (was every 72 hours) and skips its chain when the last sync started at or after the latest 02:00 UTC (was less than 24 hours ago).

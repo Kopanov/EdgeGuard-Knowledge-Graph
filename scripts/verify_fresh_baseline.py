@@ -423,13 +423,13 @@ PROVENANCE_REL_TYPES = tuple(t for t in EDGEGUARD_REL_TYPES if t not in ("SOURCE
 # keyed by the value itself — so the contract is presence; ``relationships_name_their_source``
 # additionally requires ``sources`` to be non-empty.
 _PROVENANCE_LISTS = ("sources", "source_refs", "misp_event_ids")
-# ``enrichment_jobs``: the Vulnerability ↔ CVE bridge (REFERS_TO) takes the vulnerability record's
-# lists and states no evidence label. The campaign links (RUNS, PART_OF_CAMPAIGN) inherit the lists
-# of the links they are built from and, since 2026-10-15, state their evidence
+# ``link_kinds``, K23 and K24: the links between a scanner's finding and its CVE (REFERS_TO) name EdgeGuard itself as
+# their source (``link_tlp.EDGEGUARD_MATCH``), cite no record and state no evidence label. The campaign links (RUNS,
+# PART_OF_CAMPAIGN) inherit the lists of the links they are built from and, since 2026-10-15, state their evidence
 # (``campaign_grouping``), so they are held to the full contract below; since 2026-10-16 they also
 # name the relationship types they rest on (``evidence_types``: ATTRIBUTED_TO, USES_MALWARE and, on
 # an indicator's link, INDICATES).
-_INHERITED_REL_TYPES = ("REFERS_TO",)
+_MATCHED_REL_TYPES = ("REFERS_TO",)
 _CAMPAIGN_REL_TYPES = ("RUNS", "PART_OF_CAMPAIGN")
 # ``Neo4jClient._merge_cvss_node``: the feed and the MISP event of the score; no record id (the CVE
 # is the record) and no evidence label.
@@ -441,7 +441,7 @@ REL_PROVENANCE_CONTRACT: Dict[str, Tuple[str, ...]] = {
     **{
         t: _PROVENANCE_LISTS + ("match_type",)
         for t in PROVENANCE_REL_TYPES
-        if t not in _INHERITED_REL_TYPES + _CVSS_REL_TYPES + _CAMPAIGN_REL_TYPES + _REPORT_LINK_REL_TYPES
+        if t not in _MATCHED_REL_TYPES + _CVSS_REL_TYPES + _CAMPAIGN_REL_TYPES + _REPORT_LINK_REL_TYPES
     },
     # 2026-11-28: a report link states its record's evidence, confidence, TLP and link version (build spec §3.5;
     # ``Neo4jClient.write_report_links`` and the capped join).
@@ -449,7 +449,7 @@ REL_PROVENANCE_CONTRACT: Dict[str, Tuple[str, ...]] = {
         t: _PROVENANCE_LISTS + ("match_type", "confidence_score", "tlp", "link_version") for t in _REPORT_LINK_REL_TYPES
     },
     **{t: _PROVENANCE_LISTS + ("match_type", "evidence_types") for t in _CAMPAIGN_REL_TYPES},
-    **{t: _PROVENANCE_LISTS for t in _INHERITED_REL_TYPES},
+    **{t: _PROVENANCE_LISTS for t in _MATCHED_REL_TYPES},
     **{t: ("sources", "misp_event_ids") for t in _CVSS_REL_TYPES},
     # The per-source edge of a node: the source id (``source``, a string), the source's record ids
     # and the MISP events that carried the node.
@@ -2489,6 +2489,15 @@ LINKS_MATCH_BUDGET_SECONDS = 600
 LINKS_MATCH_STATEMENT_TIMEOUT_SECONDS = 600
 
 
+# 2026-12-24: a finding of ResilMesh's scanner carries no time EdgeGuard could read, so 18e cannot tell one written or
+# changed after the last build from a link the compiler left out: it fails, and says what to do.
+_FINDING_KINDS = frozenset(link_tlp.kind_label(k) for k in link_tlp.COMPILED_KINDS if "Vulnerability" in k[1:])
+FINDINGS_WAIT_NOTE = (
+    "a finding the scanner wrote or changed after the last build waits for the next one: run build_relationships, then "
+    "check again"
+)
+
+
 def links_match_records_verdict(
     kinds: Mapping[str, Optional[Mapping[str, Any]]],
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
@@ -2537,6 +2546,8 @@ def links_match_records_verdict(
             detail["note"] = "a count is missing"
         elif nodes == 0 and own == 0:
             detail["note"] = "not exercised: no generator input and no own link"
+        elif label in _FINDING_KINDS and (counts["missing"] or counts["stale"]):
+            detail["note"] = FINDINGS_WAIT_NOTE
         verdict = rgc.set_verdict(defects, nodes)
         verdicts.append(verdict)
         per_kind[label] = detail

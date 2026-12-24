@@ -67,6 +67,8 @@ REAL_KINDS = [
     ("TARGETS", "Malware", "Sector"),
     ("AFFECTS", "CVE", "Sector"),
     ("AFFECTS", "Vulnerability", "Sector"),
+    ("REFERS_TO", "Vulnerability", "CVE"),
+    ("REFERS_TO", "CVE", "Vulnerability"),
 ]
 
 

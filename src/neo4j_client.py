@@ -4417,7 +4417,7 @@ class Neo4jClient:
 
         indexes = [
             "CREATE INDEX source_id_idx IF NOT EXISTS FOR (s:Source) ON (s.source_id)",
-            # 2026-11-28: the ResilMesh findings' cve_id, read by the REFERS_TO bridge (bridge_vulnerability_cve)
+            # 2026-11-28: the ResilMesh findings' cve_id, read by the finding links (link_kinds, K8, K21, K23 and K24)
             # and every lookup of a CVE's findings; a plain index, since several findings share one cve_id. While
             # an index of the same schema exists under another name (a partner's, or a constraint's own), IF NOT
             # EXISTS creates nothing; create_constraints drops EdgeGuard's old key on that schema first.
@@ -8778,7 +8778,7 @@ class Neo4jClient:
     # 2026-11-28: no writer of ``Vulnerability``, ResilMesh's scanner finding, of which several share one cve_id
     # (one per host or software version; ResilMesh sets their key). The writers keyed on cve_id
     # (merge_vulnerability, merge_vulnerabilities_batch, merge_resilmesh_vulnerability) and the single-pair IN /
-    # REFERS_TO helpers that matched a finding by cve_id are gone; enrichment_jobs.bridge_vulnerability_cve links
+    # REFERS_TO helpers that matched a finding by cve_id are gone; the link compiler (link_kinds, K23 and K24) links
     # every finding to its CVE.
 
     def merge_resilmesh_cve(self, data: dict) -> bool:

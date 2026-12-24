@@ -186,7 +186,7 @@ class TestTheOrder:
         assert ok is True
         numbers = re.findall(r"\[LINK\] (\w+)/20\b", caplog.text)
         assert numbers == NUMBERED
-        assert "failures=0/20" in caplog.text
+        assert "failures=0/22" in caplog.text
         assert "[LINK] 5/20, 5b/20, 6/20 and 6b/20" in caplog.text
 
     def test_the_levels_log_line_holds_counts_only(self, monkeypatch, caplog):

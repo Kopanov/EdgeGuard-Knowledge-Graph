@@ -667,7 +667,6 @@ class TestTheJob:
     def test_the_runner_passes_no_time_and_ages_before_the_campaigns(self, monkeypatch):
         seen: list = []
         for name in (
-            "bridge_vulnerability_cve",
             "merge_alias_duplicate_actors",
             "merge_malware_attack_twins",
             "build_campaign_nodes",
