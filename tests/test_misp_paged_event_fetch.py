@@ -301,6 +301,26 @@ def _synthetic_rows(n: int) -> list:
     ]
 
 
+@pytest.mark.parametrize("field, value", [("timestamp", "9999999999"), ("attribute_count", "7"), (None, None)])
+def test_an_event_that_changes_while_its_pages_are_read_is_marked(caplog, field, value):
+    """Offset paging skips a live row for each row deleted from an earlier page; rows added make up the count."""
+    fake = _FakeMisp(_synthetic_rows(6))
+    syncer = _paged_syncer(fake)
+
+    def answer(path, body):
+        out = fake(path, body)
+        if field and path == "/attributes/restSearch" and body["page"] == 1:
+            fake.meta["response"][0]["Event"][field] = value
+        return out
+
+    syncer._misp_post_json = answer
+    event = syncer.fetch_event_details_paged(EVENT_ID, 6)
+    assert event.get(run_misp_to_neo4j.CHANGED_WHILE_READ_KEY, False) is bool(field)
+    syncer._event_index_rows = {EVENT_ID: {"attribute_count": "6"}}
+    assert syncer._note_event_read(EVENT_ID, event, event["Attribute"]).complete is not bool(field)
+    assert ("changed in MISP while its pages were read" in caplog.text) is bool(field)
+
+
 # ---------------------------------------------------------------------------
 # The paged event reads as the /events/view event does
 # ---------------------------------------------------------------------------
@@ -432,7 +452,7 @@ def test_paging_stops_when_misp_ignores_the_page_parameter():
     fake = _FakeMisp(_synthetic_rows(2), ignores_page=True)
     event = _paged_syncer(fake, page_size=2).fetch_event_details_paged(EVENT_ID, 2)
     assert [a["uuid"] for a in event["Attribute"]] == ["u1", "u2"]
-    assert len(fake.calls) == 3  # metadata, page 1, page 2 (nothing new: stop)
+    assert len(fake.calls) == 4  # metadata, page 1, page 2 (nothing new: stop), metadata again
 
 
 def test_paged_fetch_returns_none_when_misp_lists_no_event():
@@ -583,6 +603,13 @@ def _paged_incomplete_gauge():
     return REGISTRY.get_sample_value("edgeguard_sync_events_paged_incomplete")
 
 
+def test_each_run_reads_the_saved_event_tags_anew(monkeypatch, run_env):
+    sync = _run_sync(monkeypatch, [])
+    sync._saved_event_tags = {EVENT_ID: "of an earlier run"}
+    sync.run(incremental=False)
+    assert sync._saved_event_tags is None
+
+
 def test_an_incomplete_paged_event_sets_the_gauge_the_alert_reads(monkeypatch, run_env):
     """End to end: the real paged fetch counts the event, run() exports the count through
     record_sync_event_accounting, and edgeguard_sync_events_paged_incomplete (EdgeGuardSyncPagedFetchIncomplete)
@@ -655,7 +682,7 @@ def test_an_incomplete_event_fetched_again_on_retry_is_counted_once(monkeypatch,
     with caplog.at_level(logging.WARNING, logger=SYNC_LOGGER):
         assert sync.run(incremental=False) is True
     assert writes == [len(_NVD_138), len(_NVD_138)]
-    assert [path for path, _body in fake.calls].count("/events/restSearch") == 2
+    assert [path for path, _body in fake.calls].count("/events/restSearch") == 4
     assert len(_incomplete_records(caplog)) == 2  # one warning per fetch
     assert sync.stats["events_paged_incomplete"] == 1
     assert sync.stats["events_processed"] == 1 and sync.stats["events_failed"] == 0

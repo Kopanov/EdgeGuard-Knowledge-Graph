@@ -35,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import report_records
 import source_trust
@@ -118,6 +118,7 @@ class MispReportReader:
         self.settings = settings
         self._open = opener or _urlopen
         self.requests = 0
+        self.listed_event_ids: Optional[FrozenSet[str]] = None
         context: Optional[ssl.SSLContext] = None
         if settings.url.startswith("https://") and not settings.verify:
             context = ssl.create_default_context()
@@ -164,7 +165,8 @@ class MispReportReader:
         return org
 
     def report_events(self) -> List[ReportEvent]:
-        """The events whose ``info`` names a report source's event, from the paged ``/events/index``, by id."""
+        """The events whose ``info`` names a report source's event, from the paged ``/events/index``, by id. The ids of
+        every event of the (complete) listing are kept in ``listed_event_ids`` (2026-12-24)."""
         seen: Dict[str, Mapping[str, Any]] = {}
         for page in range(1, INDEX_MAX_PAGES + 1):
             path = f"/events/index/limit:{INDEX_PAGE_SIZE}/page:{page}"
@@ -186,6 +188,7 @@ class MispReportReader:
             raise MispReadError(
                 f"GET /events/index: still full after {INDEX_MAX_PAGES} pages (the listing is incomplete)"
             )
+        self.listed_event_ids = frozenset(seen)
         out: List[ReportEvent] = []
         for event_id, event in seen.items():
             info = event.get("info")
@@ -259,7 +262,9 @@ class MispReports:
     timestamp and event timestamp are both known, ``rows_untimed`` the others, and ``rows_newer_than_event`` lists the
     rows newer than their event's index timestamp (``event_id`` and ``uuid`` only): an incremental sync, which lists
     the events changed since its last run, would miss such an edit. A row newer than the first listing is judged
-    against a second listing read after every event's rows: a report written during the read moved its event too."""
+    against a second listing read after every event's rows: a report written during the read moved its event too.
+
+    2026-12-24: ``event_ids`` holds the id of every event MISP lists, of any source (None when the events were given)."""
 
     records: Dict[str, MispRecord] = field(default_factory=dict)
     unbound: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
@@ -269,6 +274,7 @@ class MispReports:
     rows_timed: Dict[str, int] = field(default_factory=dict)
     rows_untimed: Dict[str, int] = field(default_factory=dict)
     rows_newer_than_event: Dict[str, List[Dict[str, str]]] = field(default_factory=dict)
+    event_ids: Optional[FrozenSet[str]] = None
 
     def by_source(self) -> Dict[str, Dict[str, Dict[str, Any]]]:
         """``report_graph_checks.misp_records_verdict``'s *misp*: source -> record_ref -> uuid, timestamp, digest,
@@ -368,6 +374,7 @@ def read_report_records(
             current = again.get(event.id, event.timestamp)
             if current is not None and stamp > current:
                 out.rows_newer_than_event.setdefault(event.source, []).append({"event_id": event.id, "uuid": uuid})
+    out.event_ids = getattr(reader, "listed_event_ids", None)  # a double of the reader may have none
     return out
 
 

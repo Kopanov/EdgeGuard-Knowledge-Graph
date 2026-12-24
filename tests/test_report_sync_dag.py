@@ -271,3 +271,57 @@ def test_the_baseline_full_sync_stamps_the_marker(dag_module, env, monkeypatch):
     dag_module.run_baseline_full_sync()
     written = json.loads(env.state_file.read_text())
     assert written["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES == 3 and _stamp(env.state_file) > env.previous
+
+
+# ---- the event tag digests and the read counts of the state file (2026-12-24)
+
+
+@pytest.mark.parametrize("task", ["scheduled", "baseline"])
+def test_the_sync_knows_the_state_file_while_it_runs(dag_module, env, monkeypatch, task):
+    """It takes an event's tag digest out of that file before it writes the event otherwise (``sync_state``)."""
+    seen = []
+    monkeypatch.setattr(_Sync, "run", lambda self, **_kw: seen.append(self.sync_state_file) or True)
+    if task == "baseline":
+        monkeypatch.setattr(dag_module, "_require_baseline_start", lambda *a, **k: None)
+        monkeypatch.setattr(dag_module, "_require_baseline_lock", lambda *a, **k: None)
+        dag_module.run_baseline_full_sync()
+    else:
+        dag_module.run_neo4j_sync(ti=SimpleNamespace(try_number=1))
+    assert seen == [str(env.state_file)]
+
+
+class _SyncDouble:
+    def __init__(self, stats=None, digests=None):
+        self.stats = stats if stats is not None else {}
+        self._digests = digests
+
+    def event_tags_after(self):
+        return self._digests
+
+
+def test_the_state_file_keeps_the_event_tags_and_the_read_counts(dag_module, tmp_path):
+    started = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
+    sync = _SyncDouble({"events_index_total": 9, "events_incomplete": 1}, {"52": "d1"})
+    payload = dag_module.sync_state_payload(started, sync)
+    assert payload["last_sync"] == started.isoformat() and payload["report_nodes"] == dag_module.SYNC_STATE_REPORT_NODES
+    assert (payload["event_tags"], payload["event_reads"]) == ({"52": "d1"}, {"read": 9, "incomplete": 1})
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(payload))
+    assert dag_module.known_event_tags(str(path)) == {"52": "d1"}
+
+
+def test_a_sync_without_them_writes_a_state_file_the_readers_accept(dag_module, tmp_path):
+    started = datetime(2026, 12, 24, 3, 0, tzinfo=timezone.utc)
+    payload = dag_module.sync_state_payload(started)
+    assert set(payload) == {"last_sync", "report_nodes"}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps(payload))
+    assert dag_module.known_event_tags(str(path)) == {}
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{", '{"event_tags": []}', '{"event_tags": null}'])
+def test_unreadable_event_tags_read_as_none_known(dag_module, tmp_path, text):
+    path = tmp_path / "state.json"
+    path.write_text(text)
+    assert dag_module.known_event_tags(str(path)) == {}
+    assert dag_module.known_event_tags(str(tmp_path / "missing.json")) == {}

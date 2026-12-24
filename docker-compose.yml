@@ -169,6 +169,7 @@ x-common-env: &common-env
   # Report nodes (2026-11-28, src/run_misp_to_neo4j.py): the most report nodes one MISP -> Neo4j sync may delete
   # (0 disables deletion). Default mirrors src/config.py.
   EDGEGUARD_REPORT_SYNC_MAX_DELETIONS: ${EDGEGUARD_REPORT_SYNC_MAX_DELETIONS:-100}
+  EDGEGUARD_RECORD_RETRACTION_MAX: ${EDGEGUARD_RECORD_RETRACTION_MAX:-1000}
   # Report links (2026-11-28, src/neo4j_client.py write_report_links, src/run_misp_to_neo4j.py link pass): the
   # template rows one link transaction holds at most (a record is never split); the records one sync reads again from
   # MISP to link them when no event of the run holds them, and up to how many of those it reads one by one (more are

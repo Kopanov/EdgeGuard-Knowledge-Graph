@@ -3858,6 +3858,7 @@ class TestRankedDescriptionsAndAging:
         assert vfb.main() == 0
         # 2026-11-28: the report checks' options (17c, 17h, 17b; 17o, 17p with --misp) only add what is judged or listed
         report_options = {"require_otx_reports": False, "report_state": None, "sync_cutoff": None, "misp": None}
+        report_options["sync_event_reads"] = None  # 2026-12-24: only with --sync-state
         assert seen["args"] == (False, False, False, False, False) and seen["kwargs"] == report_options
         monkeypatch.setattr(sys, "argv", ["verify_fresh_baseline.py", "--require-otx-industries"])
         assert vfb.main() == 0

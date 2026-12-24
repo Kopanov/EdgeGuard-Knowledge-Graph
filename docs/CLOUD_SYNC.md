@@ -489,8 +489,8 @@ duplicate actors and malware, and report nodes whose record left MISP
 So do the links the link compiler removes, at the sync's settle or in build
 step 2d: an OTX technique link no report states any more, an attribution; and the
 `SOURCED_FROM` edges the sync deletes when they are left with no record entry
-and no fact (a record whose `source:` tag moved it to another feed, a curated
-claim moved to another curated source). The
+and no fact (an attribute deleted in MISP, a record whose `source:` tag moved it
+to another feed, a curated claim moved to another curated source). The
 node reconcile below does not find them, since their nodes stay; rebuild a
 cloud copy from each fresh baseline, or compare the edges of both sides the
 same way (type, `src_uuid`, `trg_uuid`).
@@ -833,6 +833,7 @@ _Last updated: 2026-12-24_
 ## History
 
 - 2026-12-24 — `build_relationships` named as it runs: step 1c (the OTX node lists) and step 2d (the 22 kinds of the link compiler).
+- 2026-12-24 — The delta carries no deletions: the sync also deletes the `SOURCED_FROM` edges of attributes deleted in MISP.
 - 2026-12-23 — Link compiler: `REFERS_TO` between a finding and its CVE is compiled at the sync's settle and in step 2d; the enrichment job that wrote it is gone.
 - 2026-12-23 — The `Sector` nodes of sector links are created in one place, the link compiler.
 - 2026-12-23 — The delta carries no deletions: the link compiler removes the technique links nothing states any more, also at the sync's settle.

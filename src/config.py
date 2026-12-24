@@ -840,6 +840,18 @@ def report_sync_max_deletions() -> int:
     return value if value >= 0 else REPORT_SYNC_MAX_DELETIONS_DEFAULT
 
 
+RECORD_RETRACTION_MAX_DEFAULT = 1000
+
+
+def record_retraction_max() -> int:
+    """``EDGEGUARD_RECORD_RETRACTION_MAX`` (default 1000; 0 removes nothing, 2026-12-24): the most entries (a MISP
+    attribute on a node's edge to its source) one MISP -> Neo4j sync may take off the graph because MISP no longer holds
+    them. A run that would remove more removes none, closes them (restricted), logs ``[RECORD-RETRACT-REFUSED]`` and
+    fails. A value that is not a whole number, or is negative, uses the default."""
+    value = _env_int("EDGEGUARD_RECORD_RETRACTION_MAX", RECORD_RETRACTION_MAX_DEFAULT)
+    return value if value >= 0 else RECORD_RETRACTION_MAX_DEFAULT
+
+
 # The link compiler's removal guard (2026-12-19, S2a, build spec 0.6.1, S2-12, O-C14): a compile pass of one kind
 # deletes the own links no generator states any more ("lost") only while they are at most
 # max(share x the kind's own links, min links); above that it closes them and fails the step. Links that yield to a

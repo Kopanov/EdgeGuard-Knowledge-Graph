@@ -19,7 +19,21 @@ import sys
 import time
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from uuid import uuid4 as _uuid4
 
 # Add src to path if needed
@@ -1295,6 +1309,63 @@ def _strip_other_edges(
     return _strip_other_fact_edges(node_var, rel_var, fact_prefixes_expr, carry) + _strip_other_item_edges(
         node_var, rel_var, rec_prefixes_expr, carry
     )
+
+
+# 2026-12-24 (S4): the attribute and the event of an entry, read off its text. ``link_records.encode`` escapes every quote
+# inside a value, so ``"a":"`` and ``"e":"`` occur only as the entry's own keys.
+def _entry_text_value(entry: str, key: str) -> str:
+    """Cypher: the text value of the key *key* of the entry text *entry*; null when the text has no such key."""
+    return f"""split(split({entry}, '"{key}":"')[1], '"')[0]"""
+
+
+# Per managed ``SOURCED_FROM`` edge the attribute and event of its entries; ``$events`` null: of every event, else a map
+# whose keys are the events asked for. One pass over the edges: an edge's ``misp_event_ids`` is capped, so it picks none.
+_RECORD_ENTRY_OWNERS_QUERY = f"""
+MATCH ()-[r:SOURCED_FROM]->(:Source)
+WHERE r.edgeguard_managed = true AND (r.record_tlps IS NOT NULL OR r.link_facts IS NOT NULL)
+WITH r, [_x IN coalesce(r.record_tlps, []) + coalesce(r.link_facts, []) |
+    [{_entry_text_value("_x", "a")}, {_entry_text_value("_x", "e")}]] AS pairs
+WITH r, [_p IN pairs WHERE _p[0] IS NOT NULL AND _p[1] IS NOT NULL
+    AND ($events IS NULL OR $events[_p[1]] IS NOT NULL)] AS pairs
+WHERE size(pairs) > 0
+WITH r, pairs, startNode(r) AS n
+RETURN elementId(r) AS edge, r.src_uuid AS node, r.source AS source, pairs,
+       CASE WHEN n:ThreatActor OR n:Malware THEN n.name END AS name,
+       CASE WHEN n:ThreatActor OR n:Malware THEN coalesce(n.merged_from, []) ELSE [] END AS merged_from
+"""
+
+_RECORD_ENTRY_TEXTS_QUERY = """
+UNWIND $edges AS id
+MATCH ()-[r:SOURCED_FROM]->(:Source) WHERE elementId(r) = id
+RETURN id AS edge, coalesce(r.record_tlps, []) AS record_tlps, coalesce(r.link_facts, []) AS link_facts
+"""
+
+
+def _replace_record_entries_query() -> str:
+    """The statement of ``Neo4jClient.replace_record_entries`` (2026-12-24, S4): per row, one ``SOURCED_FROM`` edge
+    (``edge``, checked against its ``node`` and ``source``) loses the entries of the attributes ``prefixes`` name from
+    both lists and gets the row's ``recs`` and ``facts`` (closed entries; ``[]`` for a removal). Its values follow the
+    entries left, as after a write (``_sourced_entry_fold``; ``_facts_level`` for a curated claim edge). An edge left
+    with neither list is deleted and its node stamped ``sourced_removed_at``, so the settle visits the node either
+    way."""
+    return f"""
+UNWIND $rows AS row
+MATCH (n)-[r:SOURCED_FROM]->(s:Source)
+WHERE elementId(r) = row.edge AND r.src_uuid = row.node AND r.source = row.source
+WITH n, r, s, row, size(coalesce(r.record_tlps, [])) AS recs0, size(coalesce(r.link_facts, [])) AS facts0
+SET {_record_tlps_item("r", "row.recs", "row.prefixes")}
+SET {_link_facts_item("r", "row.facts", "row.prefixes")}
+SET r += CASE WHEN r.record_tlps IS NULL THEN {{}} ELSE {_sourced_entry_fold("r")} END,
+    r.updated_at = datetime()
+SET r.tlp = CASE WHEN r.record_tlps IS NULL AND r.link_facts IS NOT NULL AND s.source_id IN {_CURATED_SOURCE_IDS_CYPHER}
+    THEN {_facts_level("r")} ELSE r.tlp END
+WITH n, r, recs0 - size(coalesce(r.record_tlps, [])) AS recs, facts0 - size(coalesce(r.link_facts, [])) AS facts,
+    r.record_tlps IS NULL AND r.link_facts IS NULL AS emptied
+FOREACH (_e IN CASE WHEN emptied THEN [1] ELSE [] END |
+    SET n.{link_records.SOURCED_REMOVED_AT} = datetime()
+    DELETE r)
+RETURN count(*) AS edges, sum(recs) AS records, sum(facts) AS facts, sum(CASE WHEN emptied THEN 1 ELSE 0 END) AS deleted
+"""
 
 
 def _curated_claim_facts_query(label: str, key: str) -> str:
@@ -3074,6 +3145,8 @@ REPORT_BATCH_ROWS = 100
 REPORT_BATCH_BYTES = 5 * 1024 * 1024
 # A delete statement removes at most this many nodes (each with all of its relationships).
 REPORT_DELETE_BATCH = 100
+# 2026-12-24 (S4): ``SOURCED_FROM`` edges per statement of ``Neo4jClient.replace_record_entries``.
+RECORD_RETRACTION_BATCH = 500
 # At most this many per-row lines (refused rows, failed refs) are logged per call; the rest are counted.
 _REPORT_LOG_ROWS = 20
 
@@ -5476,6 +5549,7 @@ class Neo4jClient:
                 sizes = _result_rows(result)
                 result.consume()
             self._note_link_input_sizes(sizes)
+            self._record_written(src_uuid, source_id, inputs["rec_prefixes"])
             return True
         except (
             neo4j_exceptions.ServiceUnavailable,
@@ -5522,6 +5596,81 @@ class Neo4jClient:
                 f" [{code}]" if code else "",
             )
             return False
+
+    def note_record_writes(self) -> Dict[str, Set[Tuple[str, str]]]:
+        """Start (or restart) the map of the record entries this client writes (2026-12-24, S4): per attribute the
+        ``(node uuid, feed)`` of every ``SOURCED_FROM`` edge a finished write put its entry on. The sync reads it to
+        tell an entry the attribute left behind on another node. Off until called: other callers keep no map."""
+        self._record_writes: Optional[Dict[str, Set[Tuple[str, str]]]] = {}
+        return self._record_writes
+
+    def _record_written(self, node_uuid: Any, source: Any, prefixes: Iterable[str]) -> None:
+        """Add a finished write's records (their ``prefixes``, ``link_records.record_prefix``) to the map of
+        ``note_record_writes``."""
+        writes = self.__dict__.get("_record_writes")
+        if writes is None:
+            return
+        target = (str(node_uuid), str(source))
+        for prefix in prefixes:
+            writes.setdefault(json.loads(prefix[:-1] + "}")["a"], set()).add(target)
+
+    def _record_written_nowhere(self, prefix: str) -> None:
+        """Note a finished write of an attribute that may state nothing: a curated package attribute whose claims were
+        all withdrawn (2026-12-24). What it stated on another node then goes."""
+        writes = self.__dict__.get("_record_writes")
+        if writes is not None:
+            writes.setdefault(json.loads(prefix[:-1] + "}")["a"], set())
+
+    def _records_written(self, rows: Iterable[Mapping[str, Any]], node_key: str) -> None:
+        """``_record_written`` for the rows of a finished batch (``_record_params``)."""
+        for row in rows:
+            self._record_written(row[node_key], row["source_id"], row["rec_prefixes"])
+
+    def record_entry_owners(self, events: Optional[Iterable[str]]) -> List[Dict[str, Any]]:
+        """Which attributes the managed ``SOURCED_FROM`` edges hold entries of, for the MISP *events* (None: all): per
+        edge ``edge``, ``node``, ``source`` and ``pairs`` of ``[attribute, event]``, and of an actor or malware its
+        ``name`` and ``merged_from`` (2026-12-24, S4). Raises when the read fails: the caller then retracts nothing."""
+        wanted = None if events is None else {str(e): True for e in events}
+        with self.driver.session(default_access_mode=READ_ACCESS) as session:
+            result = session.run(_RECORD_ENTRY_OWNERS_QUERY, events=wanted, timeout=NEO4J_READ_TIMEOUT)
+            return [dict(record) for record in result]
+
+    def record_entry_texts(self, edges: Sequence[str]) -> Dict[str, Tuple[List[str], List[str]]]:
+        """The stored ``record_tlps`` and ``link_facts`` of the *edges* (element ids), by edge (2026-12-24, S4)."""
+        out: Dict[str, Tuple[List[str], List[str]]] = {}
+        with self.driver.session(default_access_mode=READ_ACCESS) as session:
+            for start in range(0, len(edges), RECORD_RETRACTION_BATCH):
+                batch = list(edges[start : start + RECORD_RETRACTION_BATCH])
+                for record in session.run(_RECORD_ENTRY_TEXTS_QUERY, edges=batch, timeout=NEO4J_READ_TIMEOUT):
+                    out[record["edge"]] = (list(record["record_tlps"]), list(record["link_facts"]))
+        return out
+
+    def replace_record_entries(self, rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
+        """Take record entries and facts off ``SOURCED_FROM`` edges, or put closed ones in their place (2026-12-24, S4;
+        ``_replace_record_entries_query``): rows of ``edge``, ``node``, ``source``, ``prefixes``, ``recs`` and ``facts``.
+        Returns ``edges``, ``records``, ``facts`` (entries fewer than before) and ``deleted`` (edges), and ``failed``,
+        the rows of a batch that failed for good (logged and counted by ``_execute_batch_with_retry``)."""
+        out = {"edges": 0, "records": 0, "facts": 0, "deleted": 0, "failed": 0}
+        query = _replace_record_entries_query()
+        for start in range(0, len(rows), RECORD_RETRACTION_BATCH):
+            batch = [dict(row) for row in rows[start : start + RECORD_RETRACTION_BATCH]]
+            counts: List[Dict[str, Any]] = []
+            ok, _attempted = _execute_batch_with_retry(
+                self.driver,
+                query,
+                label="SOURCED_FROM",
+                source_id="misp",
+                batch_len=len(batch),
+                query_kwargs={"rows": batch, **link_records.ENTRY_PARAMS},
+                rows_out=counts,
+            )
+            if not ok:
+                out["failed"] += len(batch)
+                continue
+            for row in counts:
+                for key in ("edges", "records", "facts", "deleted"):
+                    out[key] += int(row.get(key) or 0)
+        return out
 
     def _note_link_input_sizes(self, rows: Iterable[Mapping[str, Any]]) -> None:
         """Log and count the ``SOURCED_FROM`` lists a write left above a bound (2026-12-19, S1b, build spec 0.2.4;
@@ -5684,6 +5833,9 @@ class Neo4jClient:
             for row in batch:
                 if row["idx"] in written:
                     out["attributes_written"] += 1
+                    self._record_written_nowhere(row["prefix"])
+                    for group in row["groups"]:
+                        self._record_written(group["src_uuid"], group["source"], [row["prefix"]])
                 else:
                     out["attributes_subject_missing"] += 1
                     out["claims_subject_missing"] += row["claims"]
@@ -6251,6 +6403,7 @@ class Neo4jClient:
                     tx.commit()
             # 2026-12-19 (S1b): the bounds of the written lists, once the batch is committed
             self._note_link_input_sizes(sizes)
+            self._records_written([p["edge"] for p in written], "src_uuid")
         except Exception as exc:
             _log_if_timed_out(
                 exc,
@@ -6964,6 +7117,7 @@ class Neo4jClient:
                 )
                 if ok:
                     self._note_link_input_sizes(sizes)
+                    self._records_written(batch_data, "node_uuid")
                     success_count += rows_attempted
                     logger.debug(f"Batch merged {rows_attempted} indicators")
                 else:

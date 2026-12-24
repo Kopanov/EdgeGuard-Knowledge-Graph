@@ -524,6 +524,27 @@ SYNC_LINK_TLP_UNJOINED = Gauge(
     multiprocess_mode="mostrecent",
 )
 
+# 2026-12-24: what MISP no longer holds (``MISPToNeo4jSync._retract_records``).
+RETRACTION_OUTCOMES: Tuple[str, ...] = ("retracted", "closed", "moved_unconfirmed", "refused")
+SYNC_RECORD_ENTRIES = Gauge(
+    "edgeguard_sync_record_entries",
+    "Entries of the graph that MISP no longer holds, in the most recent MISP->Neo4j sync run, by outcome: retracted "
+    "(taken off), closed (kept, restricted), moved_unconfirmed (kept) and refused (above the limit, closed)",
+    ["outcome"],
+    multiprocess_mode="mostrecent",
+)
+SYNC_RECORD_RETRACTION_ERRORS = Gauge(
+    "edgeguard_sync_record_retraction_errors",
+    "Failed or refused steps of the retraction in the most recent MISP->Neo4j sync run; a value above 0 fails the run",
+    multiprocess_mode="mostrecent",
+)
+SYNC_EVENTS_INCOMPLETE = Gauge(
+    "edgeguard_sync_events_incomplete",
+    "Events of the most recent MISP->Neo4j sync run that brought fewer attribute rows than the MISP index lists, "
+    "however they were fetched",
+    multiprocess_mode="mostrecent",
+)
+
 SYNC_LINK_TLP_ERRORS = Gauge(
     "edgeguard_sync_link_tlp_errors",
     "Feed-link level steps that failed in the most recent MISP->Neo4j sync run (levels map, settler reads, visits, "
@@ -1532,6 +1553,15 @@ def record_sync_report_records(
         for reason, value in reasons.items():
             if int(value or 0) > 0:
                 SYNC_REPORT_RECORDS_REJECTED.labels(source=source, reason=reason).inc(int(value))
+
+
+def record_sync_retraction(outcomes: Mapping[str, int], errors: int, events_incomplete: int) -> None:
+    """Export what a MISP->Neo4j sync run took off the graph (2026-12-24): every outcome of ``RETRACTION_OUTCOMES`` is
+    set, 0 when absent, so a value of the previous run is reset."""
+    for outcome in RETRACTION_OUTCOMES:
+        SYNC_RECORD_ENTRIES.labels(outcome=outcome).set(max(int(outcomes.get(outcome, 0) or 0), 0))
+    SYNC_RECORD_RETRACTION_ERRORS.set(max(int(errors or 0), 0))
+    SYNC_EVENTS_INCOMPLETE.set(max(int(events_incomplete or 0), 0))
 
 
 def record_sync_link_tlp(

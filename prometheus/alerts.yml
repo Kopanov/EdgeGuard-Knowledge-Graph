@@ -800,6 +800,39 @@ groups:
             [REPORT-BINDING-ORG] in the sync log for the stage. See docs/RUNBOOK.md § "Report records in the
             MISP → Neo4j sync".
 
+      - alert: EdgeGuardSyncRetractionFailed
+        # 2026-12-24: the sync takes off the graph what MISP no longer holds (deleted attributes and events, edited
+        # values). Above EDGEGUARD_RECORD_RETRACTION_MAX entries it removes none, closes them (restricted) and the run
+        # fails ([RECORD-RETRACT-REFUSED]); a failed read or write fails it too ([RECORD-RETRACT-FAILED]). last_sync
+        # stays, so every run finds them again until an operator acts. Set by every sync run that connects.
+        expr: edgeguard_sync_record_retraction_errors > 0
+        for: 10m
+        labels:
+          severity: warning
+          component: sync
+        annotations:
+          summary: "MISP->Neo4j sync did not take off the graph what MISP no longer holds"
+          description: |
+            The most recent MISP->Neo4j sync failed at the retraction (last_sync kept). grep -F -e
+            [RECORD-RETRACT-REFUSED] -e [RECORD-RETRACT-FAILED] in the sync log: a refusal names the entries per feed.
+            See docs/RUNBOOK.md § "What MISP no longer holds".
+
+      - alert: EdgeGuardSyncEventsIncomplete
+        # 2026-12-24: more than 1% of the run's events brought fewer attributes than the MISP index counts. Nothing is
+        # removed for such an event: what it does not list is closed (restricted) and stays, so a count rule that
+        # marked every event incomplete would silently stop the retraction.
+        expr: edgeguard_sync_events_incomplete > 0.01 * edgeguard_sync_events_index_total
+        for: 10m
+        labels:
+          severity: warning
+          component: sync
+        annotations:
+          summary: "MISP->Neo4j sync read {{ $value }} event(s) incompletely"
+          description: |
+            {{ $value }} event(s) of the most recent MISP->Neo4j sync brought fewer attributes than the MISP index
+            counts. What they do not list is restricted, not removed. grep -F [RECORD-RETRACT-INCOMPLETE] in the sync
+            log and see docs/RUNBOOK.md § "What MISP no longer holds".
+
       - alert: EdgeGuardLinkRemovalRefused
         # 2026-12-19 (link compiler, S2a): a compile pass of a link kind closed the kind's stale links instead of
         # deleting them ([LINK-COMPILE-REFUSED] or [LINK-COMPILE-INPUT] at ERROR): more links lost every record than
